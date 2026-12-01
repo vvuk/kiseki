@@ -228,9 +228,12 @@ impl StatusLatch {
     }
 }
 
-/// Poll period, µs (STATUS read; conversions are 4 ms at the default
-/// 250 samples/s).
-pub const POLL_US: u32 = 1_000;
+/// Poll period, µs, for a bus at `khz` (STATUS read; conversions are 4 ms
+/// at the default 250 samples/s): 1 ms at 400 kHz, 2 ms at 100 kHz
+/// ([`crate::i2c::poll_us`]).
+pub const fn poll_us(khz: u16) -> u32 {
+    crate::i2c::poll_us(khz)
+}
 /// Delay after `RESET_DEV` before the next transaction, µs. The datasheet
 /// gives none; 1 ms is margin. PROPOSED (hardware test queue).
 pub const RESET_DELAY_US: u32 = 1_000;
@@ -244,6 +247,7 @@ mod tests {
         ProbeConfig {
             probe: 0,
             bus: kiseki_proto::ProbeBus::Board(0),
+            bus_mode: 0,
             address: 0x2A,
             channel: ch,
             rcount: 2999,
@@ -265,8 +269,12 @@ mod tests {
             crate::i2c::write_frame(reg::RESET_DEV, RESET_VALUE),
             [0x1C, 0x80, 0x00]
         );
-        // Three reads per conversion fit the poll period with margin.
-        assert!(3 * crate::i2c::read_us() < POLL_US);
+        // Three reads per conversion fit the poll period with margin, and
+        // a poll period is well inside the 4 ms conversion at both clocks.
+        for khz in [100, 400] {
+            assert!(3 * crate::i2c::read_us(khz) < poll_us(khz));
+            assert!(poll_us(khz) <= 2_000);
+        }
     }
 
     #[test]

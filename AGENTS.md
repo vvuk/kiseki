@@ -109,7 +109,11 @@ steps, refuses an implausible start reading and with Z unhomed stops
 after `home-max-approach` (default 10 mm; ksk-qp36, "Approach bounds",
 simulator only); first-run config `printers/ender3-eddy-hwtest.kdl`
 (does not load until its PLACEHOLDERs are measured; hardware tests
-190-194). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
+195, 190-194; every Z step in one interactive `machine` session because
+the belted Z drops on release); the probe bus clock (400 or 100 kHz)
+and the MCU's internal pull-ups are build options the config must match
+(`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`); no temperature
+compensation (user decision 2026-12-01). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
 "Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe
 by probe-at-point, eddy probe by static readings; bilinear Z compensation
@@ -315,6 +319,7 @@ cargo build --release --target thumbv6m-none-eabi \
 # fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
   && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
+  && KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 KISEKI_PROBE_PULLUPS=internal cargo build --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small \

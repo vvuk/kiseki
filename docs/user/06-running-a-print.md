@@ -214,9 +214,9 @@ kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 30,30,6 machi
 1. `probe` shows the chip ids, the calibration state and a reading.
 2. `probe-calibrate start` moves to the calibration position. Z is now
    unhomed.
-3. `zjog -1`, then smaller steps, lowers the nozzle until a sheet of paper
-   under it just drags. Each step prints the reading. Steps are at most
-   1 mm, and total travel is bounded.
+3. `zjog -<mm>` (at most 5 mm per jog), then smaller steps, lowers the
+   nozzle until a sheet of paper under it just drags. Each jog prints the
+   reading. The total travel is bounded (`calibrate { max-descent }`).
 4. `probe-calibrate accept` declares this position Z = 0, lifts, samples
    every 0.1 mm on the way down, fits the map and writes it.
 5. `home z` then homes with the probe.
@@ -238,11 +238,18 @@ type.
 On a real printer, start `home z` with the nozzle less than
 `home-max-approach` (10 mm by default) above the bed: with Z unhomed the
 probe approach goes no further than that, in 1 mm steps, and faults if
-the reading does not show the bed coming closer. How to get an unhomed Z
-near the bed on a printer whose Z drops when the motors are off is an
-open decision; see `docs/eddy-probe.md`, "User procedure". The first-run
-config for the Ender 3 is `printers/ender3-eddy-hwtest.kdl`; it does not
-load until its PLACEHOLDER values are measured and filled in. None of
+the reading does not show the bed coming closer. An unhomed Z is brought
+to the bed by guarded `zjog` steps of a distance you type, inside
+`probe-calibrate`. On a printer whose Z drops when the motors are
+released (a belted Z), do every Z step in **one interactive session**
+(`kiseki-cli --config FILE machine` with no commands: one command per
+line), because the motors are released at the end of every `machine`
+run, on `disable`, and 5 s after the program dies: support the carriage
+before you `quit` (see `docs/eddy-probe.md`, "User procedure"). The
+first-run config for the Ender 3 is `printers/ender3-eddy-hwtest.kdl`;
+it does not load until its PLACEHOLDER values are measured and filled
+in. (`--sim` widens `home-max-approach` to the whole Z travel because
+the simulated toolhead starts mid-Z; the example keeps 10 mm.) None of
 the probe path has run on hardware yet.
 
 ## Z tilt
@@ -339,7 +346,8 @@ It shows the same data as charts with zoom into history. Reference:
 
 * Pause does not park, retract or lift.
 * No resume after a power loss or a fault; a faulted job is over.
-* No rapid eddy scan for the mesh, no temperature compensation of the probe.
+* No rapid eddy scan for the mesh. No temperature compensation of the probe
+  (by decision, not planned).
 * Pressure advance and input shaping exist but have run on the simulator
   only, and there is no calibration tool for either yet (chapter 5).
 * No object cancel, no filament change, no multiple tools.

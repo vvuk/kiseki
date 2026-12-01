@@ -2172,7 +2172,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         .filter(|(_, l)| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
         .map(|(i, _)| i + 1)
         .collect();
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
     for l in &lines {
         assert!(
             msg.contains(&format!("ender3-eddy-hwtest.kdl:{l}:")),
@@ -2180,7 +2180,6 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         );
     }
     let filled = text
-        .replace("rotation-distance \"PLACEHOLDER\"", "rotation-distance 4")
         .replace(
             "invert-direction \"PLACEHOLDER\"",
             "invert-direction #false",
@@ -2192,4 +2191,43 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
     assert_eq!(p.clock_hz, 12.0e6);
     assert_eq!(p.fref_divider, 1);
     assert_eq!(c.axis(kiseki_config::Axis::Z).max, 30.0);
+    // User decisions 2026-12-01: Z rotation distance 8, EXP1.8/EXP1.6
+    // (PA9/PA10) at 100 kHz on the internal pull-ups, a faulted machine
+    // never releases on its own, zjog budget 30 mm.
+    let z = c.steppers.iter().find(|s| s.name == "z").unwrap();
+    assert_eq!(z.rotation_distance, 8.0);
+    assert!(matches!(
+        &p.bus,
+        kiseki_config::probe::ProbeBusConfig::Pins { scl, sda } if scl == "PA9" && sda == "PA10"
+    ));
+    assert_eq!(
+        p.wire_bus(),
+        kiseki_proto::ProbeBus::Pins {
+            scl: 0x09,
+            sda: 0x0A
+        }
+    );
+    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
+    assert_eq!(p.address, 0x2a);
+    assert_eq!(c.machine.faulted_release, None);
+    assert_eq!(p.calibrate.max_descent, 30.0);
+    // 100 kHz: 2 ms poll, about 10.1 ms worst-case stop latency.
+    assert!((p.poll_s() - 0.002).abs() < 1e-12);
+    assert!(
+        (p.stop_latency_s() - 0.010_056).abs() < 1e-9,
+        "{}",
+        p.stop_latency_s()
+    );
+    // Only standard and fast mode.
+    let bad = filled.replace("i2c-khz 100", "i2c-khz 200");
+    let e = load("eddy-hwtest-khz", &[("p.kdl", &bad)]).unwrap_err();
+    assert!(e.to_string().contains("i2c-khz"), "{e}");
+    // Defaults: 400 kHz, external pull-ups, 8 ms.
+    let def = filled
+        .replace("i2c-khz 100", "")
+        .replace("i2c-internal-pull-ups #true", "");
+    let c = load("eddy-hwtest-def", &[("p.kdl", &def)]).unwrap();
+    let p = c.probe.as_ref().unwrap();
+    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
+    assert!((p.stop_latency_s() - 0.008).abs() < 1e-12);
 }

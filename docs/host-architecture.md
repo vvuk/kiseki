@@ -548,13 +548,14 @@ trigger + safe + 1)` mm (blind unless Z was homed, then limited by the axis
 top) and read again, still near -> `Homing` error; a start reading
 implausible for the calibration (a frequency more than one calibrated
 span outside it) -> `Homing` error before motion; the approach as
-triggered steps of at most 1 mm (and half the trigger height)
+triggered steps of at most 1 mm (and half the trigger height; a third
+of it once the last in-range height is within two steps of it)
 (`TriggerCondition::Probe`, `above`, threshold = DATA of the trigger
 height through the map), at most `home-max-approach` (default 10 mm)
 with Z unhomed or down to the floor above the known bed with Z homed,
 with a 20 ms stationary reading between steps that must show the bed
-approaching (in range: at least half the step closer, never back to
-far) else machine fault (eddy-probe.md, "Approach bounds"); `AlreadyTriggered`
+approaching (in range: at least half the step closer and at most twice
+the step plus 0.1 mm, never back to far) else machine fault (eddy-probe.md, "Approach bounds"); `AlreadyTriggered`
 lifts once (`2 x retract` clamped to the axis top when Z was homed, else
 trigger height + 1 mm), reads again (must be far) and retries once;
 the bound used up without a trigger -> machine fault, no retry; a device fault during the approach (probe error or
@@ -564,7 +565,7 @@ through the map **sets Z** (it must lie within -0.5/+0.25 mm of the
 trigger height, else `Homing` error); retract to trigger height + retract
 (absolute). Calibration: `probe_calibrate_start` (X/Y homed, move to
 `calibration-xy`, Z unhomed), `probe_jog` (only in the session, at most
-1 mm per step at `calibrate { speed }`; budget M = `max-descent` kept
+5 mm per jog, the user's distance, at `calibrate { speed }`; budget M = `max-descent` kept
 across sessions until a successful Z homing or `probe_jog_reset`: down
 total <= M, net up <= M, up total <= 2 M), `probe_calibrate_accept`
 (Z = 0 here, one move up to the top + 0.5 mm, then sampling every step

@@ -171,12 +171,10 @@ probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
     deglitch "10mhz"
     offset x=0 y=0          // VERIFY: coil centre minus nozzle, mm
     home-trigger-height 2   // mm above the bed at which homing's trigger fires
-    // The longest approach with Z unhomed. SIMULATOR VALUE: the simulated
-    // toolhead starts in the middle of Z (125 mm), so this example allows
-    // the whole travel. On a real printer keep the default 10 mm (leave
-    // the line out) and start with the nozzle less than that above the
-    // bed (docs/eddy-probe.md, "Approach bounds").
-    home-max-approach 254
+    // The longest approach with Z unhomed: the default 10 mm (no line).
+    // Start Z homing with the nozzle less than that above the bed
+    // (docs/eddy-probe.md, "Approach bounds"). `--sim` widens it to the
+    // whole Z travel (the simulated toolhead starts mid-Z); hardware never.
     // Chip flags tolerated as "far" (never a trigger, never a height):
     // amplitude-high, which a fixed drive current gives with the coil far
     // from metal. The default; `far-flags` with no name makes every flag

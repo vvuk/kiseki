@@ -254,8 +254,9 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// probe at bring-up now approaches in 1 mm steps with a reading between
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
-/// (`check_all` still holds).
-const LEGACY_STREAM: (usize, u64) = (426, 0x880f_b47e_e98e_4c3c);
+/// (`check_all` still holds). Again in its fix round: shorter steps near
+/// the trigger height (`approach_step_at`), same cause.
+const LEGACY_STREAM: (usize, u64) = (426, 0x420a_d5cb_f78b_2140);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -266,8 +267,9 @@ const LEGACY_STREAM: (usize, u64) = (426, 0x880f_b47e_e98e_4c3c);
 /// probe at bring-up now approaches in 1 mm steps with a reading between
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
-/// (`check_all` still holds).
-const UNSHAPED_STREAM: (usize, u64) = (344, 0xa514_1917_5e9d_c28c);
+/// (`check_all` still holds). Again in its fix round: shorter steps near
+/// the trigger height (`approach_step_at`), same cause.
+const UNSHAPED_STREAM: (usize, u64) = (346, 0xa7f0_9304_5b31_51e9);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -287,8 +289,9 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// probe at bring-up now approaches in 1 mm steps with a reading between
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
-/// (`check_all` still holds).
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x90e3_af99_113c_383b);
+/// (`check_all` still holds). Again in its fix round: shorter steps near
+/// the trigger height (`approach_step_at`), same cause.
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x05af_5a6b_8d58_b7a0);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).
@@ -419,9 +422,12 @@ fn fitted_stream_stays_within_the_bound_of_the_exact_one() {
         for (sa, sb) in a.iter().zip(&b) {
             assert_eq!(sa.len(), sb.len(), "motor {i}: ticks");
             // The same whole microstep at the end (the fraction is the
-            // end segment's rounding, below 2^-12).
+            // end segment's rounding, below 2^-12; rounded, not floored:
+            // an end just below a whole microstep floors one lower,
+            // eddyprep fix round).
             let (ea, eb) = (sa[sa.len() - 1], sb[sb.len() - 1]);
-            assert_eq!(ea.floor(), eb.floor(), "motor {i}: end position");
+            assert_eq!(ea.round(), eb.round(), "motor {i}: end position");
+            assert!((ea - eb).abs() < 2.0 / 4096.0, "motor {i}: {ea} vs {eb}");
             for (x, y) in sa.iter().zip(sb) {
                 worst = worst.max((x - y).abs());
             }

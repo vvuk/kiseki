@@ -93,6 +93,8 @@ Environment variables read by the build script. Unset means the default.
 | `KISEKI_NEOPIXEL` | `board`, `off` | `board`, but `off` on 128 KiB boards (EBB36) | `board`: the board file's `neopixel` pin with a `timer=` drives an addressable LED strip (STM32G0 only). `off`: no LED code. On the EBB36 `board` makes the image too big for the default size budget |
 | `KISEKI_TEST_NEOPIXEL` | `<pin>:TIMx_CHy`, e.g. `PB9:TIM17_CH1` | none | bench measurement only: the LED data line moves to the named free pin. Send frames with `kiseki-cli --serial DEV led <hex bytes>` |
 | `KISEKI_PROBE` | unset; `off`; a board `i2c-bus` name; or `<scl>,<sda>` as header pins (`EXP1.4,EXP1.5`) or MCU pins (`@PB8,@PB9`) | the board's first `i2c-bus`, or no probe if it has none | the I2C bus for the eddy probe. The printer config must name the same bus |
+| `KISEKI_PROBE_KHZ` | `400`, `100` | `400` | the probe bus clock; the printer config's `i2c-khz` must match |
+| `KISEKI_PROBE_PULLUPS` | `external`, `internal` | `external` | `internal` turns on the MCU's weak pull-ups on SCL and SDA (a coil board without pull-ups, with `KISEKI_PROBE_KHZ=100`); the config's `i2c-internal-pull-ups` must match |
 
 ### Safety and timing
 
@@ -157,6 +159,7 @@ path on a real board: `panic-test`, `watchdog-test`, `slow-tick-test`,
 ```sh
 cd fw
 KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                    # SKR with the eddy probe on EXP1
+KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 KISEKI_PROBE_PULLUPS=internal cargo build --release  # coil board without pull-ups
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36 with the probe on its I2C header
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9 cargo build-small # EBB36 keeping SWD usable
 KISEKI_BOOTLOADER=sd-card@0x2000 cargo build --release              # SKR with the vendor's SD-card bootloader

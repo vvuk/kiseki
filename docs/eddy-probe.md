@@ -151,7 +151,7 @@ DATA bit 28 stays 0 with AH/AL_ERR2OUT off.
 
 | message | kind | body |
 |---|---|---|
-| `kiseki/probe/cfg` (0x30) | request -> `Result<ProbeChipId, ProbeError>` | `ProbeConfig { probe, bus, address, channel, rcount, settlecount, clock_dividers, idrive, clock, deglitch, sample_offset_ticks, stale_ticks, far_status }` |
+| `kiseki/probe/cfg` (0x30) | request -> `Result<ProbeChipId, ProbeError>` | `ProbeConfig { probe, bus, bus_mode, address, channel, rcount, settlecount, clock_dividers, idrive, clock, deglitch, sample_offset_ticks, stale_ticks, far_status }` (`bus_mode`: bit 0 100 kHz, bit 1 internal pull-ups, "Firmware") |
 | `kiseki/probe/stream` (0x31) | request -> `Result<(), ProbeError>` | `ProbeStream { probe, decimate }` (0 = off, boots off) |
 | `kiseki/probe/batch` (0x4c) | topic device -> host | `ProbeBatch { probe, dropped, count, samples: [ProbeSample { tick, reading }; 4] }` |
 | `kiseki/trigger/arm` | (existing) | new `TriggerCondition::Probe { probe, above, threshold, count }` |
@@ -230,8 +230,9 @@ biased, only noisier).
 poll period, reset delay) and `fw/kiseki-fw-support/src/i2c.rs` (generic
 bus logic: timing constants, bus matching, health, recovery, frames;
 host-tested). Async embassy-stm32 I2C
-(DMA1 CH1/CH2 + the I2C interrupt) at 400 kHz in a thread-mode task,
-never in the motion interrupt. `probe_count` is 1 when the build has a
+(DMA1 CH1/CH2 + the I2C interrupt) at the build's bus clock (400 kHz by
+default, 100 kHz as an option, below) in a thread-mode task, never in
+the motion interrupt. `probe_count` is 1 when the build has a
 probe bus, 0 otherwise.
 
 * **Bus selection is a build-time choice** (`KISEKI_PROBE`, `build.rs`):
@@ -246,8 +247,32 @@ probe bus, 0 otherwise.
   bus it was built for (the board's `i2c-bus` number, and the two pin
   codes, so naming the board bus's own pins also matches) and answers
   `ProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
-  bring-up. Ender 3 config: `scl="main:EXP1.4" sda="main:EXP1.5"` and
-  `KISEKI_PROBE=EXP1.4,EXP1.5`. The simulator's `SimProbeSpec.bus`
+  bring-up. Ender 3 example config: `scl="main:EXP1.4" sda="main:EXP1.5"`
+  and `KISEKI_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
+  `printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
+  sda="main:EXP1.6"` and `KISEKI_PROBE=EXP1.8,EXP1.6`.
+* **Bus clock and pull-ups are build-time choices too** (user decision
+  2026-12-01, for a coil board without pull-ups): `KISEKI_PROBE_KHZ=100`
+  (standard mode; default 400, fast mode) and
+  `KISEKI_PROBE_PULLUPS=internal` (the STM32's own pull-ups on SCL and
+  SDA, embassy's `scl_pullup`/`sda_pullup`; default `external`: the
+  boards have them). The printer config says the same in the probe
+  block (`i2c-khz 100`, `i2c-internal-pull-ups #true`); the host sends
+  it as one byte in `kiseki/probe/cfg` (`ProbeConfig::bus_mode`, bit 0
+  standard mode, bit 1 internal pull-ups; part of `SCHEMA_HASH`) and the
+  image refuses a mismatch with `ProbeError::Bus`, exactly like a pin
+  mismatch. Unset, the image is the same as before (the byte is 0 on
+  both sides; the EBB36 images are unchanged in function and still fit).
+  Derived from the clock (`kiseki_proto::probe_timing`, shared by the
+  firmware and the host): register read 47 bit times = 118 µs at
+  400 kHz, **470 µs at 100 kHz**; poll period (a poll = STATUS + DATA
+  MSB + LSB, at most three quarters of the period, at least 1 ms) 1 ms
+  at 400 kHz, **2 ms at 100 kHz**; per-transfer timeout (eight reads,
+  rounded up to 0.5 ms) 1 ms at 400 kHz, **4 ms at 100 kHz**. A poll at
+  100 kHz is 3 x 470 = 1.41 ms on the wire: inside the 2 ms period, far
+  inside the 4 ms conversion and the 26 ms stale timeout; bus load about
+  1.41 ms per conversion plus a 0.47 ms STATUS read per idle poll, about
+  47 % of the wire time. The simulator's `SimProbeSpec.bus`
   (default `None`: any bus) does the same when set.
 * **Init per job** (outside the device lock): read MANUFACTURER_ID and
   DEVICE_ID (NACK -> `NoChip`, other failures -> `Bus`, other ids ->
@@ -257,17 +282,17 @@ probe bus, 0 otherwise.
   | RP_OVERRIDE_EN | AUTO_AMP_DIS | REF_CLK_SRC (external) | INTB_DIS |
   0x0001 with sleep cleared (starts conversions). Ids are read before the
   reset, so nothing is written to a chip that is not an LDC161x.
-* **Poll** every 1 ms (`Timer::at`, no catch-up bursts) while fw-core has
+* **Poll** every 1 ms (2 ms at 100 kHz; `Timer::at`, no catch-up bursts) while fw-core has
   the probe configured: read STATUS; a fatal error bit pushes
   `Status(v)`; else UNREADCONVx of the channel reads DATAx_MSB then
   DATAx_LSB and pushes `Data(msb << 16 | lsb)` (or `Far` after a tolerated
   bit) with the TIM2 tick read under the lock right after the transfer.
 * **Faults**: every await on the bus is one register read or write in
   `probe.rs` (`read`, `write`), each wrapped in
-  `embassy_time::with_timeout(1 ms)`, so an async DMA/interrupt wait that
+  `embassy_time::with_timeout(1 ms)` (4 ms at 100 kHz), so an async DMA/interrupt wait that
   never completes is cut off too (the fix round's answer to the review:
   `Config::timeout` alone bounds only embassy's busy waits on BUSY/START);
-  a timeout counts as a bus failure. Those busy waits (up to 1 ms) and the
+  a timeout counts as a bus failure. Those busy waits (up to the timeout) and the
   recovery (~110 µs) run in the executor shared with the supervisor and
   delay it by that much (CPU budget, hardware test queue). A failed transfer
   pushes `Bus` (an armed trigger stops on it at the next motion tick),
@@ -276,7 +301,7 @@ probe bus, 0 otherwise.
   ~110 µs of busy wait), waits 10 ms, rebuilds the driver and rewrites the
   configuration fw-core still holds (a chip that lost power is back in its
   reset state). A dead bus therefore costs about 1 ms of thread time per
-  11 ms. If the task stalls completely, fw-core's `stale_ticks` rule stops
+  11 ms (4 ms per 14 ms at 100 kHz). If the task stalls completely, fw-core's `stale_ticks` rule stops
   an armed trigger. Link loss cancels a pending job (`cancel_probe_job`,
   next to `cancel_driver_job`).
 * **Clock stretching**: none needed; the LDC1612 does not stretch
@@ -297,6 +322,33 @@ EXP1 pin 1 is **5 V**; a bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3),
 so take 3.3 V from SPI1 pin 7 unless the coil board has its own
 regulator. Pull-ups on PB8/PB9: none recorded in the board file
 (VERIFY on the schematic and the coil board; `fw/README.md`).
+
+**The user's wiring** (user-stated 2026-12-01, the first run): a BTT
+Eddy coil board with its own 12 MHz oscillator and 3.3 V regulator,
+LDC1612 at 0x2A, I2C lines at 3.3 V, **no I2C pull-ups on the coil
+board and none can be added**: SCL on EXP1 pin 8 (PA9), SDA on EXP1
+pin 6 (PA10), 5 V from EXP1 pin 1, GND on pin 2. DS13560 Rev 6 Table 13
+(p. 56): PA9 = I2C1_SCL and PA10 = I2C1_SDA at AF6 (also USART1_TX/RX
+at AF1; Table 14, p. 57: I2C2 at AF8). The SKR image uses no USART1
+(the board file's links: USART2 for the TFT header, USART4 for the TMC
+drivers; EXP1 pins 6 and 8 are only labelled RX1/TX1), and
+`KISEKI_PROBE=EXP1.8,EXP1.6` resolves to I2C1 on PA9/PA10
+(`tables::probe_bus`, host-tested). Pull-ups: the STM32's internal ones
+(`KISEKI_PROBE_PULLUPS=internal`), R_PU 25/40/55 kOhm min/typ/max
+(DS13560 Rev 6, I/O static characteristics, p. 93), so the bus runs at
+100 kHz (`KISEKI_PROBE_KHZ=100`). Rise time (30 to 70 %) = 0.847 R C:
+with 40 kOhm and a bus capacitance of 50 pF (two pins of about 5 pF,
+DS13560 p. 94, the coil board and some 20 to 30 cm of cable, assumed)
+about **1.7 µs**, 0.6 µs at best (25 kOhm, 30 pF), 4.7 µs at worst
+(55 kOhm, 100 pF). The I2C specification allows at most 1 µs at
+100 kHz (standard mode; NXP UM10204, not in `kiseki-docs`), so this bus
+is **outside the specification**: it can work because the STM32 master
+waits for SCL to rise before counting the high time (clock
+synchronisation; the clock just runs slower) and the LDC1612 needs only
+0.7 x VDD at its inputs and 100 ns of data set-up (SNOSCY9A §6.6, p. 7);
+SDA has the low half of the clock (about 5 µs) to rise. Hardware test
+195 measures the edges with the analyser before anything else is done
+with the probe.
 
 **EBB36 V1.2**: its board file has a 4-pin `I2C` header (PB3 SCL, PB4
 SDA, 5 V, GND) but no `i2c-bus`, so default EBB36 images have no probe;
@@ -339,6 +391,22 @@ dividers, and the calibration refuses one within 2 % of it) is checked
 on hardware (test 94).
 
 ## Latency budget and overshoot
+
+At 400 kHz (the default) as below; at 100 kHz (the user's first run,
+`printers/ender3-eddy-hwtest.kdl`) the poll period is 2 ms and the
+three reads take 1.41 ms: the firmware share grows from about 2.0 ms to
+about 3.1 ms and the total from about 8 ms to **about 10.1 ms**
+(`ProbeConfig::stop_latency_s`: 8 ms + 1 ms longer poll + 3 x 352 µs
+longer reads). Overshoot at the first run's homing speed of 3 mm/s:
+about **30 µm** (40 µm at 4 mm/s, 50 µm at 5 mm/s, the Z max-velocity
+there); the speed limit `0.25 x trigger height / latency` is 49.7 mm/s
+at a 2 mm trigger, so the 10 mm/s cap still decides. The sample's
+mid-point estimate (`sample_offset_ticks`) uses half the bus's poll
+period (1 ms at 100 kHz). The stepped approach ("Approach bounds")
+runs steps of at most 1 mm with a 20 ms read between them; with
+`max-accel 100` a 1 mm step at 3 mm/s reaches its cruise speed (a
+trapezoid: 30 ms to reach 3 mm/s over 0.045 mm), so the trigger fires
+at the commanded speed unless it lands in a step's last 0.045 mm.
 
 Defaults (PROPOSED): external 12 MHz, FREF_DIVIDER 1 (f_REF = 12 MHz),
 FIN_DIVIDER 2 (f_IN about 1.5 MHz < f_REF / 4 = 3 MHz, Table 43, for a
@@ -401,7 +469,7 @@ outside the calibrated range (`height` returns Below/AboveRange beyond a
 Procedure, for a machine with no other Z reference: home X and Y, move
 to the probe's calibration XY (coil over the bed), the user lowers the
 nozzle onto a sheet of paper with a **guarded manual Z jog** (allowed
-only in this session, Z unhomed, steps of at most 1 mm at 2 mm/s, a bound
+only in this session, Z unhomed, jogs of the user's distance up to 5 mm at 2 mm/s, a bound
 on the total descent; risk: the user can still press the nozzle into the
 bed by jogging too far: documented), accepts: that position is Z = 0.
 Then the host moves Z up once to the top point plus 0.5 mm and samples
@@ -476,7 +544,11 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/probe.rs`):
 |---|---|---|
 | start reading implausible for the calibration | refused before any motion: a numeric reading must lie within one calibrated span (`f_hi - f_lo`) below the calibration's lowest or above its highest frequency (`plausible_start`); far (amplitude-high) is plausible; an error reading was already refused | no motion |
 | reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the approach stops after `home-max-approach` (default **10 mm**, PROPOSED) instead of the axis travel, and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | 10 mm of travel (about 2 s at 5 mm/s) |
-| reading in range but not following the bed (frozen value, coil lifted mid-approach) | the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed; between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d`, and it may not go back to far (`approach_progress`); else stop and fault | one step (1 mm; 0.5 mm with a 1 mm trigger) after the first in-range reading: the nozzle stays at least half the trigger height above the bed (1 mm on the Ender 3) for a freeze anywhere above the trigger |
+| reading in range but not following the bed (frozen value, coil lifted mid-approach) | the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed, and of at most a **third of the trigger height once the last in-range height is within two steps of it** (`approach_step_at`, fix round); between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d` (and at most `2 d + 0.1 mm`, below), and it may not go back to far (`approach_progress`); else stop and fault | a freeze during a step can pass that step's check (the step really moved the height at least `0.5 d` before it froze) and let one more step run: the worst case is `trig - 0.5 d1 - d2` above the bed. With near-trigger steps of `trig / 3` that is at least **half the trigger height** (1.0 mm on the Ender 3; the review measured 0.60 mm with 1 mm steps before the fix); simulated over freeze points 3.4 to 2.0 mm: lowest stop 1.33 mm |
+| Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist (steps up to about 3x too long); steps much longer jump from out of range to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (10 mm, 1 mm steps, the jog budget, the lifts) is in believed millimetres**: 4x longer steps make the 10 mm bound 40 mm. Precondition: rotation distance verified with a ruler (hardware test 191) |
+| Z moves the wrong way (`invert-direction` wrong) | the approach is caught (in range: the first step raises the height, fault; far: 10 mm up, harmless); the **lifts are blind** (near-bed lift 4 mm, re-arm lift 3 mm with Z unhomed, the calibration sweep's 5.5 mm) and would move down | not bounded by the probe. Precondition: direction verified (hardware test 191) before any probe homing or calibration; in the first-run order 191 comes before every test that lifts (95, 96, 98), and the first `zjog 1` of a session is watched (it must go up) |
+| repeated attempts | each `recover` + `home z` with Z unhomed grants another `home-max-approach`: after "did not see the bed" the nozzle may already be within 10 mm of the bed, and the next attempt can reach it | not bounded by the machine (it does not remember the fault). Procedure: after that fault, raise Z (`probe-calibrate start` + `zjog`, or by hand with the carriage held) and check `probe` before homing again; the fault message says so |
+| the drivers release (a Z that drops when not energised) | none in the probe: the motors release at the end of every `kiseki-cli machine` run, on `disable`/`shutdown`/M84, 5 s after host loss and `faulted-release-timeout` after a fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step in **one interactive session** and supports the carriage before it ends ("User procedure"; bean ksk-p09v for a general answer) |
 | host stalls during the approach | each step is a complete bounded triggered move: the device runs at most the one step it holds, armed, then stops (nothing more is queued); errors and a stale stream still stop it on the device | 1 mm of travel |
 
 Device or host: these checks are on the host. The bound they enforce is
@@ -487,7 +559,8 @@ wire, fw-core and the images are unchanged (no EBB36 flash cost). The
 device-side checks that must hold without the host (error readings,
 stale stream) are unchanged.
 
-What the bounds do **not** cover: with Z unhomed nothing knows where the
+What the bounds do **not** cover (besides the preconditions in the
+table: Z direction and rotation distance verified, test 191): with Z unhomed nothing knows where the
 bed is. A probe that never sees the bed still travels the full
 `home-max-approach`: if the nozzle started lower than that above the
 bed, it reaches the bed (the motors' current limits the force). So the
@@ -513,7 +586,12 @@ far: stops after exactly 10 mm), `valid_free_air_reading_stops_at_the_unhomed_bo
 `implausible_start_reading_is_refused_before_motion` (a 16 MHz CLKIN
 under a 12 MHz config), `stuck_in_range_reading_stops_after_one_step`
 (fault `Stuck` before the start), `reading_frozen_mid_approach_stops_above_the_bed`
-(frozen at 3.2 mm: stops at 2.0 mm), `coil_lifted_mid_approach_stops`
+(frozen at 3.2 mm: stops at 2.67 mm), `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height`
+(review finding 2: freeze points every 0.06 mm from 3.4 mm down to the
+trigger height; every stop at or above 1.0 mm, lowest 1.33 mm),
+`steps_longer_than_believed_stop_the_approach` (steps 2.5x longer than
+the config believes: stops 2.3 mm above the bed with the rotation
+distance named), `coil_lifted_mid_approach_stops`
 (fault `Far` at 4.0 mm: stops at 3.0 mm),
 `homed_rehome_with_a_probe_always_far_stops_above_the_bed` (homed floor);
 the faults during a moving step still stop on the device
@@ -533,19 +611,20 @@ faults; the message names both causes (the probe does not see the bed,
 or the known Z is wrong) and how to home over the full travel (release
 the motors, Z becomes unhomed, check `probe` near the bed, home).
 
-### Temperature drift (WARNING)
+### Temperature drift (no compensation: user decision 2026-12-01)
 
 The coil's and the bed's conductivity change with temperature, so the
 frequency at a given height drifts. eddy-ng's docs (`tap.md`) put the
 difference between the sensor's height and the real one, hot vs. the
 calibration temperature, at "usually less than 1 mm", and call its probe
-homing coarse. Kiseki has no compensation (bean ksk-azb8) and **does not
-detect** the drift: the trigger and the stationary reading use the same
-map, so a drifted map still passes the -0.5/+0.25 mm agreement check, and
-Z is set wrong by up to about 1 mm. The first layer may then be pressed
-into the bed or float. For now: **calibrate and home at the same,
-consistent temperature** (e.g. both with the bed at print temperature
-and the nozzle warm), and check the first layer.
+homing coarse. **Kiseki does not compensate for it and will not** (user
+decision 2026-12-01; bean ksk-azb8 scrapped): calibration and homing are
+done at whatever temperature the user chooses, and the drift between
+them is ignored. It is not detected either: the trigger and the
+stationary reading use the same map, so a drifted map still passes the
+-0.5/+0.25 mm agreement check, and Z is set wrong by the drift (up to
+about 1 mm by eddy-ng's account). Calibrating and homing at the same
+temperature keeps that error small; that is the user's choice.
 
 ### Probe on another device than the Z motors
 
@@ -560,82 +639,103 @@ Implementation details (sequence, refusals, error mapping):
 `docs/host-architecture.md`, "Homing", and `crates/kiseki-machine/src/probe.rs`.
 Wire values the host computes: RCOUNT `round((f_REF / rate - 4) / 16)`
 (3000 at the defaults: t_C = 4.0003 ms), SETTLECOUNT `ceil(settle x f_REF
-/ 16)` (750), `sample_offset_ticks` = t_C / 2 + 0.5 ms, `stale_ticks` = 4
+/ 16)` (750), `sample_offset_ticks` = t_C / 2 + poll / 2, `stale_ticks` = 4
 t_C + 10 ms (26 ms: at most about 0.13 mm of blind travel at 5 mm/s
-before the device stops on a stalled probe). Samples are read with the
+before the device stops on a stalled probe). `sample_offset_ticks` uses
+half the bus's poll period: 0.5 ms at 400 kHz, 1 ms at 100 kHz. Samples are read with the
 stream at decimate 1 and only those whose whole conversion lies inside the
 dwell window are averaged.
 
 ## User procedure (PROPOSED; nothing run on hardware)
 
-Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
-(or the interactive `machine` prompt; `;` separates commands).
+**One interactive session** (review finding 1; the user's Z is belted
+through a geared motor and **drops** when the drivers release). The
+drivers release at the end of every `kiseki-cli machine` run (also the
+interactive one), on `disable`, `shutdown` and M84/M18, 5 s after the
+host program dies (device host-loss timeout), and `faulted-release-
+timeout` after a fault (600 s by default; the first-run config sets it
+`"off"`: a faulted machine then holds its motors until the user acts).
+So every Z step below runs in **one** session that starts and ends with
+the carriage supported:
 
-1. Check the probe: `machine "probe"` prints the chip ids (0x5449
-   0x3055), the calibration state and a reading (frequency, samples,
-   errors). Errors here: wiring, `chip address=`, `reference-clock`,
-   `drive-current` (hardware tests 90, 94).
-2. Before calibrating, the nozzle must be within `max-descent` (20 mm)
-   of the bed, and before a probe homing with Z unhomed within
-   `home-max-approach` (10 mm). Z is unknown until calibrated and homed,
-   and the machine refuses ordinary moves on an unhomed axis, so the
-   nozzle has to get there another way. How depends on the Z drive:
-   - a Z that holds its position when the motors are off (a lead screw
-     that does not back-drive): `disable`, turn the screw by hand to about
-     5 mm above the bed;
-   - a Z that drops when not energised (belted, geared or counterweighted
-     Z: the user's Ender 3 is belted through a reduction gear and drops,
-     user-stated 2026-12-01; hardware test 192): do **not** `disable` with
-     the nozzle over the bed; the motors must hold Z the whole time.
+```
+kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine
+```
 
-   **OPEN (user decision, `docs/decisions.md` "Unhomed Z near the bed"):**
-   how an unhomed Z gets near the bed on a printer of the second kind.
-   Candidates: (a) hand positioning with the motors off, where test 192
-   shows the drop is short and stops on its own or the carriage can be
-   held; (b) a declared position for unhomed Z (force-home / set position,
-   bean ksk-z3v9, not built) followed by ordinary moves; (c) the guarded
-   `zjog` inside a calibration session (1 mm steps, 20 mm per session
-   budget; `probe-calibrate reset-jog` to continue, with its warning).
-   Hardware test 193 runs the chosen method.
-   Calibrate at the temperature you will home at ("Temperature drift").
-3. `machine "home x y; probe-calibrate start"`: homes X and Y, moves to
-   `calibration-xy` (the coil over the bed); Z is now unhomed.
-4. Paper test: a sheet of paper under the nozzle; `zjog -1` until close,
-   then `zjog -0.1`, then `zjog -0.02` until the paper just drags (each
-   prints the reading). A step is at most 1 mm. Bounds (M = `max-descent`,
-   20 mm): total descent at most M, net up at most M (and never above
-   the axis top when Z was homed before `start`; with Z unhomed the top is
-   unknown and a start near it can reach it: start mid-travel or lower),
-   total up at most 2 M, counted **since Z was last homed**, across sessions (`abort` and
-   `start` again do not reset them); only a successful Z homing or
-   `probe-calibrate reset-jog` (prints a warning; use it only with the
-   nozzle visibly clear of the bed and the top) resets them. **WARNING:
-   zjog is blind; each step goes down by what you type; going too far
-   presses the nozzle into the bed.** End with a small upward step if you
-   went too far.
+with no commands: a prompt reads one command per line (the same commands
+as `machine "a; b"`), prints a banner listing what releases the motors,
+warns before `disable`/`shutdown`/M84, and asks for `quit` twice
+(anything else in between cancels); end of input (Ctrl-D) ends it at
+once with a warning. Ctrl-C halts the devices (heaters off) and keeps
+the motors enabled until the 5 s host-loss timeout releases them: also
+a drop.
+
+0. **Carriage supported.** Before starting the session the carriage
+   rests on the bed or on a block (the drivers are off). Bed clear.
+1. Lift the carriage by hand to about 20 to 25 mm above the bed and hold
+   it; `enable`: Z holds. (The machine refuses ordinary moves on an
+   unhomed Z; `home x y` must not drag the nozzle over the bed.) Then
+   `home x y`.
+2. Check the probe: `probe` prints the chip ids (0x5449 0x3055), the
+   calibration state and a reading (frequency, samples, errors). Errors
+   here: wiring, `chip address=`, `reference-clock`, `drive-current`,
+   bus clock and pull-ups (hardware tests 195, 90, 94).
+3. `probe-calibrate start`: moves to `calibration-xy` (the coil over the
+   bed); Z is now unhomed. The **first** jog is `zjog 1` (up): watch that
+   it goes up; if it goes down, `invert-direction` is wrong: support the
+   carriage and end the session.
+4. Bring the nozzle to the bed by guarded jogs of a distance you type
+   (user decision 2026-12-01): `zjog -5`, `zjog -2`, ... while the gap is
+   clearly larger than the jog, then `zjog -0.1`, `zjog -0.02` with a
+   sheet of paper until it just drags (each prints the reading). Bounds
+   (PROPOSED): **at most 5 mm per jog**, at `calibrate { speed }`
+   (2 mm/s); total descent at most M = `max-descent` (20 mm default, 30
+   in the first-run config), net up at most M (and never above the axis
+   top when Z was homed before `start`), total up at most 2 M, counted
+   **since Z was last homed**, across sessions (`abort` and `start` do
+   not reset them); only a successful Z homing or `probe-calibrate
+   reset-jog` (warning; only with the nozzle visibly clear of the bed
+   and the top) resets them. Only inside a calibration session (which
+   needs the machine Ready and idle: never while a job runs). **What
+   guards remain while the probe is uncalibrated:** only those bounds and
+   the reading printed after each jog (a frequency that rises towards
+   the bed); nothing stops a jog at the bed. **WARNING: zjog is blind;
+   each jog goes down by what you type; too far presses the nozzle into
+   the bed.** End with a small upward step if you went too far.
 5. `probe-calibrate accept`: this position is Z = 0; the machine goes up
    to 5.5 mm and samples every 0.1 mm on the way down to 0 (settle 50 ms,
-   100 ms sampling each), fits,
-   prints RMS and largest residual, refuses an RMS above 0.05 mm, a map
-   that is not monotonic, too small a range or a reading with errors, and
-   writes `<printer>.probe.kdl` next to the config (atomically).
+   100 ms sampling each), fits, prints RMS and largest residual,
+   refuses an RMS above 0.05 mm, a map that is not monotonic, too small
+   a range or a reading with errors, and writes `<printer>.probe.kdl`
+   next to the config (atomically). Z is left unhomed at about 0 mm.
    `probe-calibrate abort` gives up (Z stays unhomed).
-6. Before the first `home z`: with the nozzle a few mm above the bed
-   (within the calibrated 0..5 mm; how: step 2) run `probe`: a numeric
-   height must appear. `far (amplitude-high)` there means homing would not trigger
-   (lower `drive-current`, check the sheet and coil; "No metal under the
-   coil").
+6. Before the first `home z`: raise the nozzle a few mm (`probe-calibrate
+   start`, `zjog 3`, `probe-calibrate abort`) and run `probe`: a numeric
+   height must appear. `far (amplitude-high)` there means homing would
+   not trigger (lower `drive-current`, check the sheet and coil; "No
+   metal under the coil").
 7. `home z` (or `home`, G28) with the nozzle less than
    `home-max-approach` (10 mm) above the bed: Z homes with the probe in
-   1 mm steps ("Approach bounds"); `probe` at a known Z should read that
-   height.
+   steps ("Approach bounds"); `probe` at a known Z should read that
+   height. After a "did not see the bed" fault the nozzle may be within
+   10 mm of the bed: `recover`, raise it (step 6) and check `probe`
+   before homing again; each attempt grants another 10 mm.
+8. **End: carriage supported.** Move Z down to a few mm (or put a block
+   under the carriage, or hold it), then `quit`, `quit`: the motors
+   release and the carriage settles on the support.
+
+Calibration and homing are done at whatever temperature you choose; no
+temperature compensation ("Temperature drift").
 
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.probe.kdl`, never next to the config. Try
 it: `kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start
 30,30,6 machine "home x y; probe-calibrate start; zjog -1; ...;
-probe-calibrate accept; home z"`.
+probe-calibrate accept; home z"`. The simulator widens
+`home-max-approach` to the whole Z travel (`sim::with_model_calibration`:
+its toolhead starts mid-Z); the example config keeps the hardware
+default of 10 mm.
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
@@ -701,7 +801,15 @@ or reversed probe's calibration is refused and nothing is written.
 ## Limits
 
 One probe per device, one channel. Single trigger threshold (no
-safe-start-time check as eddy-ng has). No temperature compensation (see
-"Temperature drift": up to about 1 mm, undetected). With Z unhomed a
+safe-start-time check as eddy-ng has). No temperature compensation, by
+decision (see "Temperature drift": up to about 1 mm, undetected). With Z unhomed a
 probe that never sees the bed still travels `home-max-approach` (see
 "Approach bounds"): nothing knows where the bed is.
+
+## Planned: BTT Eddy USB as a second device (bean ksk-aqh1)
+
+Later work, nothing built: the BTT Eddy USB (an RP2040 with the
+LDC1612 on the same board) as a second Kiseki device next to the
+mainboard, after the I2C coil board on the SKR has run (user decision
+2026-12-01). Z homing would then go through the host relay ("Probe on
+another device than the Z motors").

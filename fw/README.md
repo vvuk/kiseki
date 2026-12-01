@@ -377,6 +377,8 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
 ```sh
 cargo build --release                                              # SKR Mini E3 V3.0, USB
 KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
+KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 KISEKI_PROBE_PULLUPS=internal \
+    cargo build --release                                          # the user's Ender 3: coil board without pull-ups
 KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
@@ -1329,6 +1331,20 @@ Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
 transfer, 9-clock bus recovery after a failure); a bit-banged master is
 bean ksk-7j8t, not needed on these boards.
 
+Bus clock and pull-ups (user decision 2026-12-01, for a coil board
+without pull-ups):
+
+| variable | values | effect |
+|---|---|---|
+| `KISEKI_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms and the per-transfer timeout 4 ms (1 ms each at 400 kHz; `kiseki_proto::probe_timing`) |
+| `KISEKI_PROBE_PULLUPS` | `external` (default), `internal` | the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) on SCL and SDA |
+
+The printer config must say the same (`probe { i2c-khz 100;
+i2c-internal-pull-ups #true }`): the host sends it with the probe
+configuration and the image refuses a mismatch (`ProbeError::Bus`, the
+log names the build's values). Unset, the image is unchanged. Either
+variable without a probe bus fails the build.
+
 ### Wiring on the SKR Mini E3 V3.0
 
 ```sh
@@ -1342,8 +1358,14 @@ bean ksk-7j8t, not needed on these boards.
 | GND | EXP1 pin 2 | |
 | VCC | SPI1 pin 7 (3.3 V) | EXP1 pin 1 is **5 V**: only for a coil board with its own regulator. A bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3). VERIFY the coil board |
 
-Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1
-(`KISEKI_PROBE=EXP1.8,EXP1.6`). Either uses the display header: no Ender
+Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1 at
+AF6 (`KISEKI_PROBE=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
+image uses no USART1, whose TX/RX these pins also carry). **The user's
+Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
+its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
+0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
+with `KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100
+KISEKI_PROBE_PULLUPS=internal`; config `printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1352,9 +1374,12 @@ pull-ups R75/R76 to 3.3 V ([SCH], board file).
 on PB8/PB9 (EXP1 is the encoder header; any pull-ups there are on the
 display side). **VERIFY** on the SKR schematic and on the coil board:
 if neither has them, fit 2.2 to 4.7 kOhm from SCL and SDA to 3.3 V (to
-3.3 V, never 5 V). The firmware does not enable the MCU's ~40 kOhm
-internal pull-ups for I2C (too weak for 400 kHz); hardware test 92
-checks the rise time. Keep the cable short (a few tens of cm); the
+3.3 V, never 5 V). The MCU's ~40 kOhm internal pull-ups are too weak
+for 400 kHz; they are enabled only with `KISEKI_PROBE_PULLUPS=internal`,
+meant with `KISEKI_PROBE_KHZ=100` (rise time about 1.7 µs at 50 pF,
+still above the 1 µs the I2C specification allows at 100 kHz:
+hardware test 195 measures it; `docs/eddy-probe.md` "Firmware").
+Hardware test 92 checks the rise time with external pull-ups. Keep the cable short (a few tens of cm); the
 coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
 
 ### EBB36 V1.2

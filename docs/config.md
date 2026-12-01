@@ -748,6 +748,8 @@ probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
     home-max-approach 10    // mm, 1..1000 (default 10, PROPOSED): longest approach with Z unhomed
+    i2c-khz 400             // bus clock: 400 (default) or 100; the image must match (KISEKI_PROBE_KHZ)
+    i2c-internal-pull-ups #false  // MCU pull-ups on SCL/SDA (default #false; KISEKI_PROBE_PULLUPS=internal)
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.probe.kdl"   // default `<config stem>.probe.kdl`, next to the config
@@ -768,8 +770,13 @@ otherwise). The derived register values are checked at load (f_REF <= 35
 MHz, RCOUNT range). `endstop probe=` only on Z, with `direction "min"` and
 `xy-position` required; `position`, `second-speed` and `second-approach`
 are refused (one approach; the probe's reading sets Z); the homing speed
-must be at most `min(10, 0.25 x home-trigger-height / (8 ms + (trigger-samples
-- 1) x t_C))` mm/s; `home-trigger-height + safe-start-offset` must lie within
+must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
+- 1) x t_C))` mm/s with L the worst-case stop latency (8 ms on a 400 kHz
+bus, about 10.1 ms at 100 kHz; eddy-probe.md, "Latency budget");
+`i2c-khz` is 100 or 400 and, with `i2c-internal-pull-ups`, must match
+the firmware build (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`): the
+device refuses a mismatch with `Bus` at bring-up (eddy-probe.md,
+"Firmware"); `home-trigger-height + safe-start-offset` must lie within
 `calibrate { height }`; `home-max-approach` must be above
 `home-trigger-height` (eddy-probe.md, "Approach bounds"); an external
 `reference-clock` must be 2..40 MHz (SNOSCY9A p. 6). For probe homing `xy-position` and `calibration-xy`

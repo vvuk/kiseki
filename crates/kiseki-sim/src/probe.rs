@@ -47,6 +47,10 @@ pub struct SimProbeSpec {
     /// [`ProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
     /// build; the default, so every printer config simulates).
     pub bus: Option<kiseki_proto::ProbeBus>,
+    /// With `bus` set: the image's bus clock and pull-ups
+    /// ([`kiseki_proto::ProbeBusMode::code`], 0 = 400 kHz, external), also
+    /// refused [`ProbeError::Bus`] on a mismatch.
+    pub bus_mode: u8,
     /// Nozzle height above which every conversion carries `STATUS.ERR_AHE`
     /// (amplitude high: the coil far from metal, little damping), mm;
     /// infinite = never. Reported as [`ProbeReading::Far`] when the
@@ -71,6 +75,7 @@ impl Default for SimProbeSpec {
             address: 0x2A,
             poll_s: 0.001,
             bus: None,
+            bus_mode: 0,
             ahe_above_mm: 8.0,
         }
     }
@@ -181,7 +186,11 @@ impl SimProbe {
             SimProbeFault::Bus => return Err(ProbeError::Bus),
             _ => {}
         }
-        if self.spec.bus.is_some_and(|b| b != c.bus) {
+        if self
+            .spec
+            .bus
+            .is_some_and(|b| b != c.bus || self.spec.bus_mode != c.bus_mode)
+        {
             return Err(ProbeError::Bus);
         }
         if c.address != self.spec.address {
@@ -289,6 +298,7 @@ mod tests {
         ProbeConfig {
             probe: 0,
             bus: kiseki_proto::ProbeBus::Board(0),
+            bus_mode: 0,
             address: 0x2A,
             channel: 0,
             rcount: 2999,
@@ -339,6 +349,20 @@ mod tests {
         });
         assert_eq!(p.configure(cfg(), 0.0), Err(ProbeError::Bus));
         assert!(p.configure(ProbeConfig { bus: pins, ..cfg() }, 0.0).is_ok());
+        // The right pins at another clock or pull-up setting.
+        let slow =
+            kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+        assert_eq!(
+            p.configure(
+                ProbeConfig {
+                    bus: pins,
+                    bus_mode: slow,
+                    ..cfg()
+                },
+                0.0
+            ),
+            Err(ProbeError::Bus)
+        );
         // No built bus: anything goes.
         let mut any = SimProbe::new(SimProbeSpec::default());
         assert!(

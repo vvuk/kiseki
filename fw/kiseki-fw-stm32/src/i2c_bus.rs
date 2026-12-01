@@ -7,10 +7,12 @@
 //! `kiseki_fw_support::i2c`).
 //!
 //! [`Bus`] owns the hardware setup (embassy-stm32 async driver, DMA +
-//! interrupts, 400 kHz) and offers the 16-bit register read and write a
+//! interrupts, the build's clock and pull-ups: `board::PROBE_BUILT.mode`,
+//! 400 kHz without internal pull-ups unless `KISEKI_PROBE_KHZ` /
+//! `KISEKI_PROBE_PULLUPS` say otherwise) and offers the 16-bit register read and write a
 //! chip driver borrows. Every await on the bus is one of those two calls,
 //! each wrapped in `embassy_time::with_timeout` of
-//! `TRANSACTION_TIMEOUT_US`, so an async DMA wait that never completes is
+//! `bus::transaction_timeout_us` of the build's clock, so an async DMA wait that never completes is
 //! cut off too; embassy's `Config::timeout` (same value) bounds its own
 //! busy waits on BUSY/START inside a transfer. A timed-out transfer is a
 //! failure like any other ([`Failed`]); the owner then drops the [`Bus`],
@@ -48,15 +50,21 @@ pub type Parts = (
     Peri<'static, DMA1_CH2>,
 );
 
+/// The build's bus clock, kHz.
+const KHZ: u16 = board::PROBE_BUILT.mode.khz;
+
 fn deadline() -> Duration {
-    Duration::from_micros(u64::from(bus::TRANSACTION_TIMEOUT_US))
+    Duration::from_micros(u64::from(bus::transaction_timeout_us(KHZ)))
 }
 
 /// The hardware bus, master mode.
 pub struct Bus<'a>(I2c<'a, Async, i2c::Master>);
 
 impl<'a> Bus<'a> {
-    /// Set the peripheral up at [`bus::I2C_HZ`].
+    /// Set the peripheral up at the build's clock, with the MCU's
+    /// internal pull-ups on SCL and SDA when the build asks for them
+    /// (about 40 kOhm, DS13560 Rev 6 p. 93: only for a slow bus whose
+    /// boards have none, `docs/eddy-probe.md` "Firmware").
     pub fn new(
         periph: Peri<'a, board::ProbeI2c>,
         scl: Peri<'a, board::ProbeScl>,
@@ -65,8 +73,10 @@ impl<'a> Bus<'a> {
         rx: Peri<'a, DMA1_CH2>,
     ) -> Self {
         let mut c = i2c::Config::default();
-        c.frequency = Hertz(bus::I2C_HZ);
+        c.frequency = Hertz(u32::from(KHZ) * 1_000);
         c.timeout = deadline();
+        c.scl_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
+        c.sda_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
         Self(I2c::new(periph, scl, sda, tx, rx, board::ProbeIrqs, c))
     }
 

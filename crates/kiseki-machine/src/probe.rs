@@ -36,8 +36,12 @@ use kiseki_proto::{GroupError, ProbeChipId, ProbeReading, TriggerCondition};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Largest single manual Z jog, mm.
-pub const MAX_JOG_MM: f64 = 1.0;
+/// Largest single manual Z jog, mm (user decision 2026-12-01: an unhomed
+/// Z is brought to the bed by repeated guarded jogs of a distance the
+/// user types; 5 mm at `calibrate { speed }` (2 mm/s) is 2.5 s of motion
+/// the user watches; PROPOSED bound). The total stays bounded by the jog
+/// budget ([`JogBudget`], `calibrate { max-descent }`).
+pub const MAX_JOG_MM: f64 = 5.0;
 /// Stationary sampling time for homing and `probe`, ms.
 pub const READ_MS: u64 = 100;
 /// After the approach stops, Z from the stationary reading must lie
@@ -67,12 +71,36 @@ pub const APPROACH_STEP_MAX: f64 = 1.0;
 /// Once the reading is inside the calibrated range, each approach step of
 /// `d` mm must lower the measured height by at least this times `d`.
 pub const APPROACH_MIN_RATIO: f64 = 0.5;
+/// ... and by at most this times `d` plus [`APPROACH_SLACK`]: a height
+/// that falls much faster than the commanded steps means the steps are
+/// longer than the config believes (a wrong `rotation-distance` or
+/// microstep setting) and every millimetre bound is off by that factor.
+pub const APPROACH_MAX_RATIO: f64 = 2.0;
+/// Noise allowance of the upper ratio check, mm.
+pub const APPROACH_SLACK: f64 = 0.1;
 /// Stationary reading between approach steps, ms.
 pub const STEP_READ_MS: u64 = 20;
 
-/// The approach step for trigger height `trig`, mm.
+/// The approach step for trigger height `trig`, mm, far from the
+/// trigger height.
 pub fn approach_step(trig: f64) -> f64 {
     APPROACH_STEP_MAX.min(trig / 2.0)
+}
+
+/// The approach step after the last in-range height `prev`, mm: the
+/// normal [`approach_step`], but at most a third of the trigger height
+/// once `prev` lies within two normal steps of the trigger height. A
+/// reading that freezes during a step can pass that step's check (the
+/// step really moved it) and let one more step run blind; with the near
+/// steps of `trig / 3` the nozzle then still stops at least `trig / 2`
+/// above the bed (`docs/eddy-probe.md`, "Approach bounds": worst case
+/// `trig - 1.5 x trig / 3`).
+pub fn approach_step_at(trig: f64, prev: Option<f64>) -> f64 {
+    let s = approach_step(trig);
+    match prev {
+        Some(p) if p < trig + 2.0 * s => s.min(trig / 3.0),
+        _ => s,
+    }
 }
 
 /// What a reading between approach steps says.
@@ -91,7 +119,8 @@ pub enum Progress {
 /// "Approach bounds"): `prev` is the last in-range height (if any),
 /// `now` the reading after a step of `moved` mm down. Once in range the
 /// height must fall by at least [`APPROACH_MIN_RATIO`] x `moved` per
-/// step, and may not go back to far.
+/// step and by at most [`APPROACH_MAX_RATIO`] x `moved` +
+/// [`APPROACH_SLACK`], and may not go back to far.
 pub fn approach_progress(
     prev: Option<f64>,
     now: MapHeight,
@@ -114,6 +143,14 @@ pub fn approach_progress(
                 return Err(format!(
                     "the probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at least {:.3} mm less): the reading is stuck or does not follow the bed",
                     APPROACH_MIN_RATIO * moved
+                ));
+            }
+            if let Some(p) = prev
+                && p - h > APPROACH_MAX_RATIO * moved + APPROACH_SLACK
+            {
+                return Err(format!(
+                    "the probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at most {:.3} mm less): Z moves farther than commanded (check the Z `rotation-distance` and microsteps) or the calibration is wrong",
+                    APPROACH_MAX_RATIO * moved + APPROACH_SLACK
                 ));
             }
             Ok(Progress::InRange(h))
@@ -359,6 +396,11 @@ pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
     kiseki_proto::ProbeConfig {
         probe: 0,
         bus: p.wire_bus(),
+        bus_mode: kiseki_proto::ProbeBusMode {
+            khz: p.i2c_khz,
+            internal_pull_ups: p.i2c_internal_pull_ups,
+        }
+        .code(),
         address: p.address,
         channel: p.channel,
         rcount: p.rcount(),
@@ -370,8 +412,9 @@ pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
             kiseki_config::probe::ClockSource::Internal => kiseki_proto::ProbeClock::Internal,
         },
         deglitch: p.deglitch,
-        // Half a conversion plus half the firmware's 1 ms poll.
-        sample_offset_ticks: ticks(t_c / 2.0 + 0.0005),
+        // Half a conversion plus half the firmware's poll (1 ms at 400 kHz,
+        // 2 ms at 100 kHz).
+        sample_offset_ticks: ticks(t_c / 2.0 + p.poll_s() / 2.0),
         // Four conversions plus 10 ms of task and batch slack: at 5 mm/s
         // that is at most about 0.13 mm of blind travel before the device
         // stops on a stalled probe.
@@ -924,7 +967,6 @@ impl Inner {
         // Unhomed: `home-max-approach` (never more than the full travel).
         let unhomed_bound = p.cfg.max_approach.min(full_travel);
         let floor = homed_approach_floor(trig);
-        let step = approach_step(trig);
         let start_z = self.toolhead()[2];
         let mut prev = match start {
             MapHeight::Height(v) => Some(v),
@@ -964,7 +1006,7 @@ impl Inner {
                 self.fault(msg.clone());
                 return Err(MachineError::Faulted(msg));
             }
-            let d = step.min(left);
+            let d = approach_step_at(trig, prev).min(left);
             let z_before = self.toolhead()[2];
             let (rep, members) = match self.triggered(
                 axis,
@@ -1291,6 +1333,14 @@ mod tests {
                 "{now:?}"
             );
         }
+        // Falling more than twice the step (+0.1 mm): the steps are longer
+        // than believed (review finding 6: a rotation distance 4x off).
+        assert_eq!(
+            approach_progress(Some(5.0), Height(3.0), 1.0, t),
+            Ok(Progress::InRange(3.0))
+        );
+        let e = approach_progress(Some(5.0), Height(2.8), 1.0, t).unwrap_err();
+        assert!(e.contains("rotation-distance"), "{e}");
         // At or past the trigger: arrived (also with no earlier height).
         assert_eq!(
             approach_progress(Some(3.0), Height(2.0), 1.0, t),
@@ -1304,6 +1354,11 @@ mod tests {
         assert_eq!(approach_step(2.0), 1.0);
         assert_eq!(approach_step(1.0), 0.5);
         assert_eq!(approach_step(5.0), 1.0);
+        // Near the trigger height: a third of it.
+        assert_eq!(approach_step_at(2.0, None), 1.0);
+        assert_eq!(approach_step_at(2.0, Some(4.5)), 1.0);
+        assert!((approach_step_at(2.0, Some(3.9)) - 2.0 / 3.0).abs() < 1e-12);
+        assert!((approach_step_at(1.0, Some(1.5)) - 1.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]

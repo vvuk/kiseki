@@ -699,6 +699,20 @@ fn main() {
         }
         Family::H7 => None,
     };
+    // The probe bus's clock and pull-ups (KISEKI_PROBE_KHZ,
+    // KISEKI_PROBE_PULLUPS; docs/eddy-probe.md "Firmware"): unset = 400 kHz
+    // and no internal pull-ups (the image is unchanged).
+    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_KHZ");
+    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_PULLUPS");
+    let (khz_spec, pu_spec) = (env("KISEKI_PROBE_KHZ"), env("KISEKI_PROBE_PULLUPS"));
+    let mut probe = probe;
+    if let Some(pb) = probe.as_mut() {
+        pb.mode =
+            kiseki_fw_support::tables::probe_bus_mode(khz_spec.as_deref(), pu_spec.as_deref())
+                .unwrap_or_else(|e| fail(e));
+    } else if khz_spec.is_some() || pu_spec.is_some() {
+        fail("KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS: this build has no probe bus");
+    }
     size_budget(&out, &board.id, probe.is_some(), flash_len);
     println!("cargo::rustc-check-cfg=cfg(probe_bus)");
     match &probe {
@@ -719,7 +733,7 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// Probe I2C: peripheral, SCL, SDA ({src}).\npub const PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
-                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
+                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd}, mode: kiseki_proto::ProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
                  pub type ProbeI2c = embassy_stm32::peripherals::{periph};\n\
                  pub type ProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type ProbeSda = embassy_stm32::peripherals::{sda};\n\
@@ -733,6 +747,8 @@ fn main() {
                 },
                 sc = built.scl,
                 sd = built.sda,
+                khz = built.mode.khz,
+                pu = built.mode.internal_pull_ups,
                 periph = pb.periph,
                 scl = pb.scl,
                 sda = pb.sda,

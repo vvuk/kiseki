@@ -1,10 +1,11 @@
 ---
 # ksk-azb8
 title: 'Eddy probe: temperature compensation'
-status: todo
+status: scrapped
 type: feature
+priority: normal
 created_at: 2026-11-28T01:53:35Z
-updated_at: 2026-11-28T01:53:35Z
+updated_at: 2026-12-01T20:49:31Z
 parent: ksk-ppoi
 ---
 
@@ -27,3 +28,7 @@ Deferred from ksk-g84e. The frequency-to-height map drifts with coil and bed tem
   differ by more than N C, (3) per-temperature maps or a coil-temperature
   sensor model, (4) a tap-style nozzle-contact reference (out of scope by
   user decision for now). Data first: hardware test 104.
+
+## Reasons for Scrapping
+
+User decision 2026-12-01: temperature compensation is not wanted; the drift is ignored. Calibration and homing are done at whatever temperature the user chooses, with no compensation (docs/eddy-probe.md 'Temperature drift', docs/decisions.md). Hardware test 104 stays as information only.

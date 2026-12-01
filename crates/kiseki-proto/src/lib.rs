@@ -1464,6 +1464,91 @@ pub enum ProbeBus {
     },
 }
 
+/// Clock and pull-ups of a probe's I2C bus: the printer config's choice
+/// (`probe { i2c-khz; i2c-internal-pull-ups }`), fixed in the image at
+/// build time (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`). Carried as one
+/// byte ([`ProbeBusMode::code`], [`ProbeConfig::bus_mode`]) so the device
+/// refuses a config its image was not built for ([`ProbeError::Bus`]),
+/// like [`ProbeBus`]; the byte keeps the decoder small (the EBB36 image
+/// has little flash to spare).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeBusMode {
+    /// SCL clock, kHz: [`PROBE_I2C_KHZ_FAST`] (the default) or
+    /// [`PROBE_I2C_KHZ_STANDARD`].
+    pub khz: u16,
+    /// The MCU's internal pull-ups on SCL and SDA (a coil board without
+    /// its own, `docs/eddy-probe.md` "Firmware"); default off.
+    pub internal_pull_ups: bool,
+}
+
+/// [`ProbeConfig::bus_mode`] bit: standard mode (100 kHz); clear = fast
+/// mode (400 kHz).
+pub const PROBE_BUS_STANDARD_MODE: u8 = 1 << 0;
+/// [`ProbeConfig::bus_mode`] bit: the MCU's internal pull-ups on.
+pub const PROBE_BUS_INTERNAL_PULL_UPS: u8 = 1 << 1;
+
+/// I2C fast mode, kHz (the default; the LDC1612's maximum, SNOSCY9A
+/// §7.5.1).
+pub const PROBE_I2C_KHZ_FAST: u16 = 400;
+/// I2C standard mode, kHz.
+pub const PROBE_I2C_KHZ_STANDARD: u16 = 100;
+
+impl ProbeBusMode {
+    /// 400 kHz, no internal pull-ups.
+    pub const DEFAULT: ProbeBusMode = ProbeBusMode {
+        khz: PROBE_I2C_KHZ_FAST,
+        internal_pull_ups: false,
+    };
+
+    /// The wire byte (0 = the default).
+    pub const fn code(self) -> u8 {
+        let mut c = 0;
+        if self.khz == PROBE_I2C_KHZ_STANDARD {
+            c |= PROBE_BUS_STANDARD_MODE;
+        }
+        if self.internal_pull_ups {
+            c |= PROBE_BUS_INTERNAL_PULL_UPS;
+        }
+        c
+    }
+}
+
+/// Probe bus timing derived from the bus clock, shared by the firmware
+/// (poll period, per-transfer timeout) and the host (latency budget, the
+/// sample's mid-point estimate): `docs/eddy-probe.md`, "Latency budget".
+pub mod probe_timing {
+    /// Bit times of one 16-bit register read (SNOSCY9A Fig. 12): START,
+    /// address+W (9), register (9), repeated START, address+R (9), two
+    /// bytes (18), STOP: 47 including the START/STOP conditions.
+    pub const READ_BITS: u32 = 47;
+
+    /// Wire time of one register read at `khz`, µs (rounded up): 118 µs at
+    /// 400 kHz, 470 µs at 100 kHz.
+    pub const fn read_us(khz: u16) -> u32 {
+        let khz = if khz == 0 { 1 } else { khz as u32 };
+        (READ_BITS * 1_000).div_ceil(khz)
+    }
+
+    const fn up_to_500(us: u32) -> u32 {
+        us.div_ceil(500) * 500
+    }
+
+    /// Poll period of the probe task, µs: a poll (STATUS, DATA MSB, LSB =
+    /// three reads) takes at most three quarters of it, at least 1 ms;
+    /// 1 000 µs at 400 kHz, 2 000 µs at 100 kHz.
+    pub const fn poll_us(khz: u16) -> u32 {
+        let p = up_to_500((3 * read_us(khz) * 4).div_ceil(3));
+        if p < 1_000 { 1_000 } else { p }
+    }
+
+    /// Timeout of one bus transaction, µs: about eight reads on the wire
+    /// (the motion interrupt can delay the driver between DMA phases),
+    /// rounded up to 0.5 ms: 1 000 µs at 400 kHz, 4 000 µs at 100 kHz.
+    pub const fn transaction_timeout_us(khz: u16) -> u32 {
+        up_to_500(8 * read_us(khz))
+    }
+}
+
 /// Request of [`ProbeConfigEp`]: (re)configure probe `probe`, an LDC1612
 /// on the I2C bus `bus`, single channel, continuous conversion.
 /// The register values are the chip's (SNOSCY9A §7.6); the host computes
@@ -1476,6 +1561,10 @@ pub struct ProbeConfig {
     pub probe: u8,
     /// The I2C bus.
     pub bus: ProbeBus,
+    /// The bus's clock and pull-ups ([`ProbeBusMode::code`]: bit 0
+    /// [`PROBE_BUS_STANDARD_MODE`], bit 1 [`PROBE_BUS_INTERNAL_PULL_UPS`];
+    /// 0 = 400 kHz, external pull-ups).
+    pub bus_mode: u8,
     /// 7-bit I2C address (0x2A ADDR low, 0x2B ADDR high, §7.5.1).
     pub address: u8,
     /// Channel 0 or 1 (`CONFIG.ACTIVE_CHAN`).
@@ -2840,6 +2929,7 @@ mod tests {
         let c = ProbeConfig {
             probe: 255,
             bus: ProbeBus::Pins { scl: 255, sda: 255 },
+            bus_mode: u8::MAX,
             address: 255,
             channel: 255,
             rcount: u16::MAX,

@@ -37,9 +37,9 @@ fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     cfg
 }
 
-/// The Ender 3 example with the model calibration (its
-/// `home-max-approach` covers the whole Z travel: tests may start Z
-/// homing from far above the bed).
+/// The Ender 3 example with the model calibration (the simulator widens
+/// `home-max-approach` to the whole Z travel, `sim::SIM_MAX_APPROACH`:
+/// tests may start Z homing from far above the bed).
 fn ender() -> kiseki_config::PrinterConfig {
     config("ender3-skr-mini.kdl")
 }
@@ -94,8 +94,8 @@ fn calibrate_then_home_z_within_tolerance() {
     println!("start: {r}");
     assert_eq!(r.height, None);
     assert!(!m.homed()[2]);
-    // A step above 1 mm is refused.
-    assert!(matches!(m.probe_jog(-1.5), Err(MachineError::Refused(_))));
+    // A step above 5 mm is refused.
+    assert!(matches!(m.probe_jog(-5.5), Err(MachineError::Refused(_))));
     let h0 = paper(&m, &sim);
     let rep = m.probe_calibrate_accept().unwrap();
     println!(
@@ -151,6 +151,38 @@ fn opts_load() -> kiseki_config::LoadOptions {
     let mut o = common::opts();
     o.board_dirs.push(root().join("printers/boards"));
     o
+}
+
+/// User decision 2026-12-01: the jog distance is the user's, up to 5 mm
+/// per jog; the total descent stays bounded by `max-descent`.
+#[test]
+fn zjog_takes_a_distance_up_to_5_mm_within_the_budget() {
+    let cfg = uncalibrated("distance");
+    let (m, sim) = bring_up(&cfg, &opts(40.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.probe_calibrate_start().unwrap();
+    let z0 = sim.toolhead()[2];
+    for d in [-5.0, -5.0, -2.5, -0.1] {
+        m.probe_jog(d).unwrap();
+    }
+    assert!((z0 - sim.toolhead()[2] - 12.6).abs() < 0.01);
+    for d in [-5.01, 5.01, 0.0, f64::NAN] {
+        let a = sim.motor_steps();
+        assert!(
+            matches!(m.probe_jog(d), Err(MachineError::Refused(_))),
+            "{d}"
+        );
+        assert_eq!(a, sim.motor_steps(), "{d}");
+    }
+    // 12.6 of 20 used: a 5 mm jog fits, the next 5 mm one does not.
+    m.probe_jog(-5.0).unwrap();
+    let e = m.probe_jog(-5.0).unwrap_err();
+    assert!(e.to_string().contains("max-descent"), "{e}");
+    m.probe_jog(-2.4).unwrap();
+    assert!((z0 - sim.toolhead()[2] - 20.0).abs() < 0.01);
+    m.probe_calibrate_abort();
+    drop(m);
+    sim.stop();
 }
 
 #[test]
@@ -532,6 +564,33 @@ fn reading_frozen_mid_approach_stops_above_the_bed() {
     assert!(stop > trig / 2.0 - 0.02, "{stop}");
 }
 
+/// Review finding 2: a reading that freezes during a step just above the
+/// trigger height passes that step's check (the step really moved it),
+/// and one more step runs before the check fails. The near-trigger steps
+/// (a third of the trigger height) keep the stop at least half the
+/// trigger height above the bed for every freeze point in the last steps.
+#[test]
+fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
+    let trig = ender().probe.unwrap().trigger_height;
+    let mut lowest = f64::INFINITY;
+    for i in 0..24 {
+        // Freeze points from 3.4 mm down to just above the trigger height.
+        let at = 3.4 - f64::from(i) * 0.06;
+        let (e, z_at, stop) = fault_in_range(SimProbeFault::Stuck, at);
+        if z_at < trig {
+            // Past the trigger already: the device stopped it.
+            continue;
+        }
+        assert!(e.to_string().contains("stuck"), "{at}: {e}");
+        assert!(
+            stop >= trig / 2.0 - 1e-3,
+            "freeze at {z_at:.3}: stopped at {stop:.3}"
+        );
+        lowest = lowest.min(stop);
+    }
+    println!("lowest stop {lowest:.3} mm (trigger {trig} mm)");
+}
+
 /// In range, then every reading far (the coil lifted away, pulled off its
 /// mount): stopped at the end of the step.
 #[test]
@@ -664,4 +723,77 @@ fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
     assert!((t[1] - (py - 12.0)).abs() < 1e-3, "nozzle Y {}", t[1]);
     drop(m);
     sim.stop();
+}
+
+/// Review finding 6: the config believes Z steps 2.5x shorter than they
+/// are (a wrong `rotation-distance`). Once the reading is in range, the
+/// next step falls 2.5x what was commanded and the approach stops with a
+/// fault naming the rotation distance, above the bed. (Much longer
+/// steps jump from out of range to past the trigger height in one step:
+/// the device trigger then stops Z and homing is right, but every
+/// unhomed millimetre bound is off by that factor: rotation distance is
+/// a precondition, test 191.)
+#[test]
+fn steps_longer_than_believed_stop_the_approach() {
+    let real = default_bound();
+    let mut wrong = real.clone();
+    for s in wrong
+        .steppers
+        .iter_mut()
+        .filter(|s| s.name.starts_with('z'))
+    {
+        s.rotation_distance /= 2.5;
+    }
+    // Real steps of 2.5 mm: readings at 9.8 (far), 7.3 (far), 4.8 (in
+    // range), then 2.3.
+    let so = opts(BED_Z + 9.8);
+    let (sim, links) = SimPrinter::spawn(&real, &so).unwrap();
+    let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}; stopped {:.3} mm above the bed", height(&sim));
+    assert!(e.to_string().contains("rotation-distance"), "{e}");
+    assert!(height(&sim) > 1.0, "{}", height(&sim));
+    drop(m);
+    sim.stop();
+}
+
+/// User decision 2026-12-01: the bus clock and pull-ups reach the device
+/// with the probe configuration; an image built for other values refuses
+/// (`Bus`, the probe is not ready), the matching one configures.
+#[test]
+fn bus_clock_and_pull_ups_must_match_the_image() {
+    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let slow = text.replace(
+        "    home-trigger-height 2",
+        "    i2c-khz 100\n    i2c-internal-pull-ups #true\n    home-trigger-height 2",
+    );
+    assert_ne!(slow, text);
+    let pins = kiseki_proto::ProbeBus::Pins {
+        scl: 0x18,
+        sda: 0x19,
+    };
+    let built_slow =
+        kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+    for (name, cfg_text, image_mode, ok) in [
+        ("bus-slow-slow", &slow, built_slow, true),
+        ("bus-slow-fast", &slow, 0, false),
+        ("bus-fast-slow", &text, built_slow, false),
+        ("bus-fast-fast", &text, 0, true),
+    ] {
+        let cfg = config_text(name, cfg_text);
+        let mut so = opts(BED_Z + 20.0);
+        so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+            bus: Some(pins),
+            bus_mode: image_mode,
+            ..Default::default()
+        });
+        let (m, sim) = bring_up(&cfg, &so);
+        let st = m.probe_status().unwrap();
+        println!("{name}: {:?}", st.ready);
+        assert_eq!(st.ready.is_ok(), ok, "{name}: {:?}", st.ready);
+        drop(m);
+        sim.stop();
+    }
 }

@@ -1236,6 +1236,8 @@ pub struct ProbeBus {
     /// Its number among the board's `i2c-bus` nodes (file order) when it
     /// is one of them (what the printer config's `ProbeBus::Board` names).
     pub board_index: Option<u8>,
+    /// Clock and pull-ups ([`probe_bus_mode`]; default 400 kHz, none).
+    pub mode: kiseki_proto::ProbeBusMode,
 }
 
 impl ProbeBus {
@@ -1244,10 +1246,43 @@ impl ProbeBus {
         let code = |p: &str| port_pin(p).map(|(port, n)| (port << 4) | n);
         Some(crate::i2c::BuiltBus {
             board_index: self.board_index,
+            mode: self.mode,
             scl: code(&self.scl)?,
             sda: code(&self.sda)?,
         })
     }
+}
+
+/// The probe bus's clock and pull-ups from `KISEKI_PROBE_KHZ` (`100` or
+/// `400`, default 400) and `KISEKI_PROBE_PULLUPS` (`internal` or
+/// `external`, default external: the coil board or the main board has
+/// them). Unset = the defaults, so other boards' images are unchanged.
+pub fn probe_bus_mode(
+    khz: Option<&str>,
+    pull_ups: Option<&str>,
+) -> Result<kiseki_proto::ProbeBusMode, String> {
+    let khz = match khz.map(str::trim) {
+        None | Some("400") => kiseki_proto::PROBE_I2C_KHZ_FAST,
+        Some("100") => kiseki_proto::PROBE_I2C_KHZ_STANDARD,
+        Some(v) => {
+            return Err(format!(
+                "KISEKI_PROBE_KHZ={v}: 100 (standard mode) or 400 (fast mode)"
+            ));
+        }
+    };
+    let internal_pull_ups = match pull_ups.map(str::trim) {
+        None | Some("external") => false,
+        Some("internal") => true,
+        Some(v) => {
+            return Err(format!(
+                "KISEKI_PROBE_PULLUPS={v}: internal (the MCU's, about 40 kOhm) or external"
+            ));
+        }
+    };
+    Ok(kiseki_proto::ProbeBusMode {
+        khz,
+        internal_pull_ups,
+    })
 }
 
 /// Hardware I2C SCL/SDA alternate functions of the STM32G0B1 (every
@@ -1318,6 +1353,7 @@ pub fn probe_bus(
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{}\"", b.name),
                 board_index: Some(0),
+                mode: kiseki_proto::ProbeBusMode::DEFAULT,
             }),
             _ => None,
         })
@@ -1340,6 +1376,7 @@ pub fn probe_bus(
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{s}\""),
                 board_index: index_of(s),
+                mode: kiseki_proto::ProbeBusMode::DEFAULT,
             }),
             _ => return Err(format!("KISEKI_PROBE={s}: no i2c-bus `{s}` on the board")),
         },
@@ -1376,6 +1413,7 @@ pub fn probe_bus(
                 sda,
                 source: format!("{a}/{b}"),
                 board_index: None,
+                mode: kiseki_proto::ProbeBusMode::DEFAULT,
             })
         }
     };
@@ -2582,11 +2620,24 @@ mod tests {
                 .filter(|i| i.pin == "PB8" || i.pin == "PB9")
                 .all(|i| !i.available)
         );
-        // EXP1 8/6 (TX1 PA9 / RX1 PA10): I2C1 too.
+        // EXP1 8/6 (TX1 PA9 / RX1 PA10): I2C1 too (DS13560 Rev 6 Table 13,
+        // p. 56: PA9 I2C1_SCL AF6, PA10 I2C1_SDA AF6), the first-run wiring.
         let tx = probe_bus(&d, Some("EXP1.8,EXP1.6"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(tx.periph, "I2C1");
+        assert_eq!((tx.scl.as_str(), tx.sda.as_str()), ("PA9", "PA10"));
+        let b = tx.built().unwrap();
+        assert_eq!((b.scl, b.sda), (0x09, 0x0A));
+        // Clock and pull-ups: defaults, the first-run choice, refusals.
+        assert_eq!(
+            probe_bus_mode(None, None).unwrap(),
+            kiseki_proto::ProbeBusMode::DEFAULT
+        );
+        let m = probe_bus_mode(Some("100"), Some("internal")).unwrap();
+        assert_eq!((m.khz, m.internal_pull_ups), (100, true));
+        assert!(probe_bus_mode(Some("1000"), None).is_err());
+        assert!(probe_bus_mode(None, Some("yes")).is_err());
         // Swapped, no I2C function, power pin, on-board pin.
         assert!(probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
         assert!(probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());

@@ -1,33 +1,50 @@
 // First-run config for the eddy-current Z probe on the Ender 3 + SKR Mini
 // E3 V3.0: `printers/ender3-hwtest.kdl` (the 2026-11-30 session: device
 // id, X/Y directions and currents measured there) plus the probe and Z
-// homing by probe. Hardware tests 190-194 and 90-104
+// homing by probe. Hardware tests 195, 190-194 and 90-104
 // (docs/hardware-test-queue.md, "Eddy-current Z probe", order there).
 //
-// THIS FILE DOES NOT LOAD AS COMMITTED: three Z/probe facts are unknown
+// THIS FILE DOES NOT LOAD AS COMMITTED: two Z/probe facts are unknown
 // and are written as the string "PLACEHOLDER" where a number or a boolean
-// belongs, so the loader stops at each one. Measure them (tests 191, 192;
-// the probe offset with a ruler) and replace each PLACEHOLDER; never guess:
-//   1. stepper "z" rotation-distance  (Z is belted through a reduction
-//      gear; mm of Z per motor revolution; test 191)
-//   2. stepper "z" invert-direction   (#true or #false so that + moves the
+// belongs, so the loader stops at each one. Measure them (test 191; the
+// probe offset with a ruler) and replace each PLACEHOLDER; never guess:
+//   1. stepper "z" invert-direction   (#true or #false so that + moves the
 //      nozzle AWAY from the bed; test 191)
-//   3. probe offset x= y=             (coil centre minus nozzle, mm)
+//   2. probe offset x= y=             (coil centre minus nozzle, mm)
 // Every other "VERIFY" below is a check, not a blank.
 //
-// Probe hardware (user-stated 2026-12-01): an LDC1612 coil board with its
-// own 12 MHz oscillator on CLKIN, 3.3 V supply, I2C wired directly to the
-// SKR's EXP1 header. Firmware built for those pins (normal image, never a
-// bench image: bench images use PB8/PB9 for the analyser mirror):
-//     (cd fw && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release)
+// Probe hardware (user-stated 2026-12-01): a BTT Eddy coil board (LDC1612
+// at 0x2A, its own 12 MHz oscillator on CLKIN, its own 3.3 V regulator,
+// I2C at 3.3 V, NO I2C pull-ups) on the SKR's EXP1 header: SCL pin 8
+// (PA9), SDA pin 6 (PA10), 5 V from pin 1, GND pin 2. The bus runs at
+// 100 kHz on the STM32's internal pull-ups (about 40 kOhm: slow edges,
+// outside the I2C specification, checked first by test 195). Firmware
+// built for exactly that (normal image, never a bench image):
+//     (cd fw && KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 \
+//         KISEKI_PROBE_PULLUPS=internal cargo build --release)
 //
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
-// energised (on `disable`, at reset, at power-up before `enable`). Keep
-// the bed clear under the nozzle or support the carriage before any of
-// those (test 192).
+// energised. The motors are released by: the end of every `kiseki-cli
+// machine` run (also the interactive one: `quit`, Ctrl-D), `disable`,
+// `shutdown`, 5 s after the host program dies, at reset and power-up.
+// Do every Z step in ONE interactive session (`kiseki-cli --config
+// printers/ender3-eddy-hwtest.kdl machine`, one command per line) and
+// support the carriage (a block under it, or a hand) before it ends
+// (docs/eddy-probe.md, "User procedure"; test 192).
 //
 // NO HEATER is configured (as in ender3-hwtest.kdl).
 format-version 1
+
+machine {
+    // A faulted machine keeps every motor energised until the user acts
+    // (`recover`, `disable` or the end of the session) instead of
+    // releasing after 600 s: a Z that drops must not fall onto the bed
+    // while nobody watches. The cost: a faulted machine holds its
+    // motors (warm, drawing current) indefinitely; no heater is
+    // configured here. Restore the default (leave this out) once Z
+    // cannot drop (docs/decisions.md, PROPOSED 2026-12-01).
+    faulted-release-timeout "off"
+}
 
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="jv4d97r6md1r"
@@ -61,11 +78,11 @@ stepper "y" motor="main:Y" {
     invert-direction #true  // measured 2026-11-30
 }
 stepper "z" motor="main:Z" {
-    // PLACEHOLDER (unknown): mm of Z travel per motor revolution through
-    // the belt and the reduction gear. Measure it (hardware test 191);
-    // every millimetre the probe uses (bounds, trigger height, jog steps)
-    // scales with it.
-    rotation-distance "PLACEHOLDER"
+    // mm of Z travel per motor revolution: user-stated 2026-12-01 (the
+    // belted Z kit needs no change from the 8 mm lead screw setup).
+    // VERIFY with a ruler (hardware test 191): every millimetre the
+    // probe uses (bounds, trigger height, jog steps) scales with it.
+    rotation-distance 8
     microsteps 16
     run-current 0.58        // held Z on 2026-11-30; VERIFY it lifts the carriage
     max-current 0.8
@@ -131,12 +148,14 @@ axis "z" {
     }
 }
 
-// Eddy-current probe: SCL on EXP1 pin 4 (PB8), SDA on EXP1 pin 5 (PB9),
-// GND on EXP1 pin 2, 3.3 V from SPI1 pin 7 (EXP1 pin 1 is 5 V: not this
-// board). No Ender display on EXP1 at the same time. VERIFY pull-ups on
-// SCL/SDA to 3.3 V (on the coil board or added; test 92).
-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
-    chip "ldc1612" address=0x2a channel=0  // VERIFY: 0x2b if ADDR is high (test 90)
+// Eddy-current probe (user-stated wiring 2026-12-01): SCL on EXP1 pin 8
+// (PA9, I2C1 AF6), SDA on EXP1 pin 6 (PA10), 5 V from EXP1 pin 1 (the
+// coil board regulates to 3.3 V), GND on EXP1 pin 2. No Ender display on
+// EXP1 at the same time. No pull-ups anywhere but the STM32's own.
+probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {
+    chip "ldc1612" address=0x2a channel=0  // user-stated: 0x2A
+    i2c-khz 100               // standard mode: the weak pull-ups (test 195)
+    i2c-internal-pull-ups #true // the coil board has none, none can be added
     reference-clock "external" hz=12_000_000  // user-stated: 12 MHz on CLKIN
     fin-divider 2           // coil below 6 MHz (f_IN < f_REF / 4)
     fref-divider 1          // f_REF 12 MHz (docs/eddy-probe.md, "Dividers with a 12 MHz CLKIN")
@@ -156,7 +175,10 @@ probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
         height 5
         step 0.1
         speed 2
-        max-descent 20
+        // Total downward jog before Z is homed (zjog, at most 5 mm per
+        // jog): the axis's 30 mm, for a carriage lifted by hand to about
+        // that height before `enable` (docs/eddy-probe.md, "User procedure").
+        max-descent 30
     }
 }
 

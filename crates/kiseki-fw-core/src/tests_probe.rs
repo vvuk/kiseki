@@ -130,6 +130,7 @@ fn cfg() -> ProbeConfig {
     ProbeConfig {
         probe: 0,
         bus: kiseki_proto::ProbeBus::Board(0),
+        bus_mode: 0,
         address: 0x2A,
         channel: 0,
         rcount: 2999,

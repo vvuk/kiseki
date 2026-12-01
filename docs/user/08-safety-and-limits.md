@@ -123,13 +123,22 @@ These are gaps in the design as built, not missing tests.
   endstop polarity or motor direction drives an axis into its end. Only the
   axis limits of a *homed* machine prevent out-of-range moves.
 * **The probe at the wrong temperature.** The eddy probe's reading drifts
-  with temperature and nothing compensates; Z can be off by a large fraction
-  of a millimetre.
+  with temperature and nothing compensates (by decision: calibrate and
+  home at whatever temperature you choose); Z can be off by a large
+  fraction of a millimetre between the two.
+* **An axis that drops when the motors release.** A belted or geared Z
+  falls onto the bed whenever the drivers release: at the end of every
+  `kiseki-cli machine` run, on `disable`, 5 s after the program dies, and
+  10 minutes after a fault (unless `faulted-release-timeout "off"`).
+  Nothing parks it first (bean ksk-p09v); support the carriage yourself.
+* **A wrong Z direction or rotation distance.** Every probe bound is in
+  the millimetres the config believes; lifts before an approach are
+  blind. Check both with a ruler before the first probe homing.
 * **A probe that never triggers.** With no metal under the coil, or too much
   drive current, the probe reports "far" all the way down. Z homing then
   stops after `home-max-approach` (10 mm by default) with Z unhomed and
   faults, and stops a reading that is in range but does not follow the bed
-  within one 1 mm step; but if the nozzle started less than 10 mm above
+  at least half the trigger height above it; but if the nozzle started less than 10 mm above
   the bed, it reaches the bed. Start Z homing a few mm above the bed and
   check `probe` first (simulator only so far).
 * **A single motion tick that never returns** is caught only by the

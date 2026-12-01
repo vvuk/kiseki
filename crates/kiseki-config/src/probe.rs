@@ -18,14 +18,16 @@ use std::path::{Path, PathBuf};
 
 const PROBE_CHILDREN: &str = "chip, reference-clock, fin-divider, fref-divider, drive-current, \
      sample-rate, settle-us, deglitch, trigger-samples, offset, home-trigger-height, \
-     safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, far-flags";
+     safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, far-flags, i2c-khz, \
+     i2c-internal-pull-ups";
 const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed, max-descent";
 
 /// Highest homing approach speed with a probe, mm/s (PROPOSED,
 /// `docs/eddy-probe.md`, "Latency budget").
 pub const PROBE_MAX_HOMING_SPEED: f64 = 10.0;
 /// Worst-case time from the true threshold crossing to the motors
-/// stopping, s (the latency budget's total at `trigger-samples 1`).
+/// stopping, s (the latency budget's total at `trigger-samples 1` on a
+/// 400 kHz bus; [`ProbeConfig::stop_latency_s`] for the configured bus).
 pub const PROBE_STOP_LATENCY_S: f64 = 0.008;
 /// Lowest `home-trigger-height`, mm (eddy-ng's minimum).
 pub const PROBE_LOWEST_TRIGGER_HEIGHT: f64 = 1.0;
@@ -178,6 +180,13 @@ pub struct ProbeConfig {
     /// `home-max-approach`: the longest probe approach with Z unhomed, mm
     /// (with Z homed the known-Z floor bounds it instead).
     pub max_approach: f64,
+    /// `i2c-khz`: the bus clock, kHz (400 default, or 100). The firmware
+    /// image must be built for the same (`KISEKI_PROBE_KHZ`); the device
+    /// refuses a mismatch.
+    pub i2c_khz: u16,
+    /// `i2c-internal-pull-ups`: the MCU's pull-ups on SCL and SDA (default
+    /// off; the image must be built with `KISEKI_PROBE_PULLUPS=internal`).
+    pub i2c_internal_pull_ups: bool,
     /// Coil X/Y for calibration (default the Z homing `xy-position`, which
     /// for probe homing is also where the coil goes; the nozzle goes to
     /// this minus `offset`).
@@ -264,12 +273,31 @@ impl ProbeConfig {
             },
         }
     }
+    /// The firmware's poll period on this bus, s
+    /// ([`kiseki_proto::probe_timing::poll_us`]).
+    pub fn poll_s(&self) -> f64 {
+        f64::from(kiseki_proto::probe_timing::poll_us(self.i2c_khz)) * 1e-6
+    }
+
+    /// Worst-case time from the true threshold crossing to the motors
+    /// stopping at `trigger-samples 1`, s: [`PROBE_STOP_LATENCY_S`] at
+    /// 400 kHz, plus the longer poll period and the three longer reads of
+    /// a slower bus (`docs/eddy-probe.md`, "Latency budget"): about
+    /// 10.1 ms at 100 kHz.
+    pub fn stop_latency_s(&self) -> f64 {
+        use kiseki_proto::probe_timing::{poll_us, read_us};
+        let fast = kiseki_proto::PROBE_I2C_KHZ_FAST;
+        let extra = f64::from(poll_us(self.i2c_khz)) - f64::from(poll_us(fast))
+            + 3.0 * (f64::from(read_us(self.i2c_khz)) - f64::from(read_us(fast)));
+        PROBE_STOP_LATENCY_S + extra.max(0.0) * 1e-6
+    }
+
     /// The homing speed limit of this probe, mm/s: at most
     /// [`PROBE_MAX_HOMING_SPEED`] and at most a quarter of the trigger
     /// height per worst-case stop latency (one more conversion per extra
     /// trigger sample).
     pub fn max_homing_speed(&self) -> f64 {
-        let lat = PROBE_STOP_LATENCY_S
+        let lat = self.stop_latency_s()
             + f64::from(self.trigger_samples.saturating_sub(1)) * self.conversion_s();
         PROBE_MAX_HOMING_SPEED.min(0.25 * self.trigger_height / lat)
     }
@@ -721,6 +749,8 @@ pub(crate) struct RawProbe {
     trigger_height: f64,
     safe_start: f64,
     max_approach: f64,
+    i2c_khz: u16,
+    i2c_internal_pull_ups: bool,
     calibration_xy: Option<(f64, f64)>,
     calibration: Option<String>,
     calibrate: CalibrateConfig,
@@ -789,6 +819,8 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
         trigger_height: 2.0,
         safe_start: 1.0,
         max_approach: PROBE_DEFAULT_MAX_APPROACH,
+        i2c_khz: kiseki_proto::PROBE_I2C_KHZ_FAST,
+        i2c_internal_pull_ups: false,
         calibration_xy: None,
         calibration: None,
         calibrate: CalibrateConfig::default(),
@@ -902,6 +934,27 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
                 }
                 "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
                 "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
+                "i2c-khz" => {
+                    shape(ctx, c, 1, &[], false);
+                    let e = arg(ctx, c, 0, "the I2C clock in kHz (100 or 400)")?;
+                    let v = v_int::<i128>(ctx, e)?;
+                    p.i2c_khz = match v {
+                        100 => kiseki_proto::PROBE_I2C_KHZ_STANDARD,
+                        400 => kiseki_proto::PROBE_I2C_KHZ_FAST,
+                        _ => {
+                            ctx.err(
+                                c.span().offset(),
+                                format!("`i2c-khz` {v}: 100 (standard mode) or 400 (fast mode)"),
+                            );
+                            return None;
+                        }
+                    };
+                }
+                "i2c-internal-pull-ups" => {
+                    shape(ctx, c, 1, &[], false);
+                    let e = arg(ctx, c, 0, "#true or #false")?;
+                    p.i2c_internal_pull_ups = v_bool(ctx, e)?;
+                }
                 "calibration-xy" => {
                     shape(ctx, c, 2, &[], false);
                     let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
@@ -1155,6 +1208,8 @@ pub(crate) fn resolve(
             trigger_height: r.trigger_height,
             safe_start: r.safe_start,
             max_approach: r.max_approach,
+            i2c_khz: r.i2c_khz,
+            i2c_internal_pull_ups: r.i2c_internal_pull_ups,
             calibration_xy: r.calibration_xy.unwrap_or((f64::NAN, f64::NAN)),
             calibration_file: dir.join(&cal_name),
             calibrate: r.calibrate,

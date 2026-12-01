@@ -13,7 +13,7 @@
 //! I2C device so far; they hold for any 400 kHz device with 16-bit
 //! registers.
 
-use kiseki_proto::{ProbeBus, ProbeError};
+use kiseki_proto::{ProbeBus, ProbeBusMode, ProbeError};
 
 /// A write of register `r`: address byte then the value MSB first
 /// (§7.5.1, Fig. 11).
@@ -27,29 +27,19 @@ pub fn read_value(b: [u8; 2]) -> u16 {
     u16::from_be_bytes(b)
 }
 
-/// I2C clock, Hz: fast mode. Every device on the bus must support it (the
-/// LDC1612's maximum, SNOSCY9A §7.5.1).
-pub const I2C_HZ: u32 = 400_000;
-/// Bit times of one register read (Fig. 12): START, address+W (9),
-/// register (9), repeated START, address+R (9), two bytes (18), STOP: 47
-/// including the START/STOP conditions.
-pub const READ_BITS: u32 = 47;
+/// Bus timing from the bus clock (kHz): one definition shared with the
+/// host's latency budget ([`kiseki_proto::probe_timing`]): register read
+/// time ([`read_us`]: 118 µs at 400 kHz, 470 µs at 100 kHz), poll period,
+/// per-transaction timeout ([`transaction_timeout_us`]: about eight reads
+/// on the wire, since the motion interrupt can delay the driver's steps
+/// between the DMA phases; the firmware wraps every await on the bus in
+/// `with_timeout` of this, and embassy's own busy waits on BUSY/START use
+/// it as their deadline, so a stuck bus costs at most this long per
+/// attempt: 1 ms at 400 kHz, 4 ms at 100 kHz; PROPOSED).
+pub use kiseki_proto::probe_timing::{READ_BITS, poll_us, read_us, transaction_timeout_us};
 /// Bit times of one register write (Fig. 11): START, address (9), register
 /// (9), two bytes (18), STOP.
 pub const WRITE_BITS: u32 = 38;
-
-/// Wire time of a register read at [`I2C_HZ`], µs (rounded up): 118 µs.
-pub const fn read_us() -> u32 {
-    (READ_BITS * 1_000_000).div_ceil(I2C_HZ)
-}
-
-/// Timeout of one bus transaction, µs. A read takes [`read_us`] on the
-/// wire; the motion interrupt can delay the driver's steps between the
-/// DMA phases, so allow about 8 times that. The firmware wraps every
-/// await on the bus in `with_timeout` of this, and embassy's own busy waits
-/// on BUSY/START use it as their deadline, so a stuck bus costs at most
-/// this long per attempt. PROPOSED.
-pub const TRANSACTION_TIMEOUT_US: u32 = 1_000;
 
 /// After a bus failure: wait this long before the next attempt, µs
 /// (a dead bus costs at most one timeout per this period). PROPOSED.
@@ -76,6 +66,8 @@ pub struct BuiltBus {
     pub scl: u8,
     /// SDA pin code.
     pub sda: u8,
+    /// Clock and pull-ups (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`).
+    pub mode: ProbeBusMode,
 }
 
 /// Does the host's requested bus name the one this image drives? A board
@@ -89,10 +81,12 @@ pub fn bus_matches(built: &BuiltBus, requested: ProbeBus) -> bool {
     }
 }
 
-/// [`bus_matches`] as a configuration result: a mismatch is
-/// [`ProbeError::Bus`], refused before any bus traffic.
-pub fn check_bus(built: &BuiltBus, requested: ProbeBus) -> Result<(), ProbeError> {
-    if bus_matches(built, requested) {
+/// [`bus_matches`] and the same clock and pull-ups (`mode`, the wire byte
+/// [`ProbeBusMode::code`]), as a configuration
+/// result: a mismatch is [`ProbeError::Bus`], refused before any bus
+/// traffic.
+pub fn check_bus(built: &BuiltBus, requested: ProbeBus, mode: u8) -> Result<(), ProbeError> {
+    if bus_matches(built, requested) && built.mode.code() == mode {
         Ok(())
     } else {
         Err(ProbeError::Bus)
@@ -203,32 +197,44 @@ mod tests {
         board_index: None,
         scl: 0x18,
         sda: 0x19,
+        mode: ProbeBusMode::DEFAULT,
     };
     const SKR_BOARD: BuiltBus = BuiltBus {
         board_index: Some(0),
         scl: 0x16,
         sda: 0x17,
+        mode: ProbeBusMode::DEFAULT,
     };
+    const D: u8 = 0;
 
     #[test]
     fn bus_check_pins() {
         let pins = |scl, sda| ProbeBus::Pins { scl, sda };
-        assert_eq!(check_bus(&SKR_PINS, pins(0x18, 0x19)), Ok(()));
+        assert_eq!(check_bus(&SKR_PINS, pins(0x18, 0x19), D), Ok(()));
         // Swapped, other pins, unresolved pin, a board bus the image is not.
-        assert_eq!(check_bus(&SKR_PINS, pins(0x19, 0x18)), Err(ProbeError::Bus));
-        assert_eq!(check_bus(&SKR_PINS, pins(0x16, 0x17)), Err(ProbeError::Bus));
-        assert_eq!(check_bus(&SKR_PINS, pins(0xFF, 0xFF)), Err(ProbeError::Bus));
         assert_eq!(
-            check_bus(&SKR_PINS, ProbeBus::Board(0)),
+            check_bus(&SKR_PINS, pins(0x19, 0x18), D),
+            Err(ProbeError::Bus)
+        );
+        assert_eq!(
+            check_bus(&SKR_PINS, pins(0x16, 0x17), D),
+            Err(ProbeError::Bus)
+        );
+        assert_eq!(
+            check_bus(&SKR_PINS, pins(0xFF, 0xFF), D),
+            Err(ProbeError::Bus)
+        );
+        assert_eq!(
+            check_bus(&SKR_PINS, ProbeBus::Board(0), D),
             Err(ProbeError::Bus)
         );
     }
 
     #[test]
     fn bus_check_board_bus() {
-        assert_eq!(check_bus(&SKR_BOARD, ProbeBus::Board(0)), Ok(()));
+        assert_eq!(check_bus(&SKR_BOARD, ProbeBus::Board(0), D), Ok(()));
         assert_eq!(
-            check_bus(&SKR_BOARD, ProbeBus::Board(1)),
+            check_bus(&SKR_BOARD, ProbeBus::Board(1), D),
             Err(ProbeError::Bus)
         );
         // The config may name the board bus's own pins (PB6/PB7).
@@ -249,6 +255,40 @@ mod tests {
     }
 
     #[test]
+    fn bus_check_mode() {
+        // The first-run SKR bus: EXP1.8/EXP1.6 (PA9/PA10), 100 kHz,
+        // internal pull-ups. The config must say the same.
+        let slow = ProbeBusMode {
+            khz: kiseki_proto::PROBE_I2C_KHZ_STANDARD,
+            internal_pull_ups: true,
+        };
+        let built = BuiltBus {
+            board_index: None,
+            scl: 0x09,
+            sda: 0x0A,
+            mode: slow,
+        };
+        let pins = ProbeBus::Pins {
+            scl: 0x09,
+            sda: 0x0A,
+        };
+        assert_eq!(slow.code(), 3);
+        assert_eq!(ProbeBusMode::DEFAULT.code(), 0);
+        assert_eq!(check_bus(&built, pins, slow.code()), Ok(()));
+        assert_eq!(check_bus(&built, pins, D), Err(ProbeError::Bus));
+        let no_pu = ProbeBusMode {
+            internal_pull_ups: false,
+            ..slow
+        };
+        assert_eq!(check_bus(&built, pins, no_pu.code()), Err(ProbeError::Bus));
+        let fast_pu = ProbeBusMode { khz: 400, ..slow };
+        assert_eq!(
+            check_bus(&built, pins, fast_pu.code()),
+            Err(ProbeError::Bus)
+        );
+    }
+
+    #[test]
     fn frames() {
         assert_eq!(write_frame(0x1C, 0x8000), [0x1C, 0x80, 0x00]);
         assert_eq!(read_value([0x54, 0x49]), 0x5449);
@@ -256,8 +296,20 @@ mod tests {
 
     #[test]
     fn timing_numbers() {
-        assert_eq!(read_us(), 118);
-        assert!(TRANSACTION_TIMEOUT_US >= 8 * read_us());
+        // 400 kHz: unchanged from the fixed values before the bus clock
+        // became an option.
+        assert_eq!(read_us(400), 118);
+        assert_eq!(poll_us(400), 1_000);
+        assert_eq!(transaction_timeout_us(400), 1_000);
+        // 100 kHz: a poll (three reads, 1.41 ms) fits the 2 ms period, the
+        // timeout is eight reads rounded up.
+        assert_eq!(read_us(100), 470);
+        assert_eq!(poll_us(100), 2_000);
+        assert_eq!(transaction_timeout_us(100), 4_000);
+        for khz in [100, 400] {
+            assert!(transaction_timeout_us(khz) >= 8 * read_us(khz));
+            assert!(4 * 3 * read_us(khz) <= 3 * poll_us(khz));
+        }
         assert_eq!(config_error(true), ProbeError::NoChip);
         assert_eq!(config_error(false), ProbeError::Bus);
     }

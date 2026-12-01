@@ -91,7 +91,7 @@ async fn poll(bus: &mut Bus<'_>, c: &ProbeConfig, latch: &mut StatusLatch) -> Re
 /// the configuration fw-core still holds after a recovery, written again
 /// before polling.
 async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut restore: bool) {
-    let period = Duration::from_micros(u64::from(ldc::POLL_US));
+    let period = Duration::from_micros(u64::from(ldc::poll_us(board::PROBE_BUILT.mode.khz)));
     let mut next = Instant::now();
     let mut latch = StatusLatch::default();
     loop {
@@ -100,12 +100,15 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
         {
             // The bus is fixed at build time: a config naming another bus is
             // refused with no bus traffic (and no recovery).
-            if let Err(e) = bus_logic::check_bus(&board::PROBE_BUILT, job.cfg.bus) {
+            if let Err(e) = bus_logic::check_bus(&board::PROBE_BUILT, job.cfg.bus, job.cfg.bus_mode)
+            {
                 warn!(
-                    "probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}); rebuild with KISEKI_PROBE=<the config's pins>",
+                    "probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}, {} kHz, internal pull-ups {}); rebuild with KISEKI_PROBE=<the config's pins> and KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS matching `i2c-khz` / `i2c-internal-pull-ups`",
                     board::PROBE_BUILT.scl,
                     board::PROBE_BUILT.sda,
-                    board::PROBE_BUILT.board_index
+                    board::PROBE_BUILT.board_index,
+                    board::PROBE_BUILT.mode.khz,
+                    board::PROBE_BUILT.mode.internal_pull_ups
                 );
                 // A session end cancelled the job: finishing it is then a no-op.
                 let _ = crate::outbox::wait_room(&motion::TX).await;
@@ -177,11 +180,12 @@ pub async fn run(parts: Parts) -> ! {
     let (mut periph, mut scl, mut sda, mut tx, mut rx) = parts;
     let (name, scl_name, sda_name) = board::PROBE_BUS;
     info!(
-        "probe bus {} (SCL {}, SDA {}) at {} Hz",
+        "probe bus {} (SCL {}, SDA {}) at {} kHz, internal pull-ups {}",
         name,
         scl_name,
         sda_name,
-        bus_logic::I2C_HZ
+        board::PROBE_BUILT.mode.khz,
+        board::PROBE_BUILT.mode.internal_pull_ups
     );
     let mut health = bus_logic::BusHealth::default();
     let mut restore = false;

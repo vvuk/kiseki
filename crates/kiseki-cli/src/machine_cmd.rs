@@ -866,12 +866,28 @@ fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {
     if args.is_empty() {
         let stdin = std::io::stdin();
         let mut line = String::new();
+        eprintln!("{SESSION_BANNER}");
+        let mut quit_asked = false;
         loop {
             eprint!("> ");
             let _ = std::io::stderr().flush();
             line.clear();
             if stdin.lock().read_line(&mut line)? == 0 {
+                eprintln!("end of input: {RELEASE_WARNING}");
                 return Ok(());
+            }
+            match quit_gate(&mut quit_asked, line.trim()) {
+                QuitGate::Ask => {
+                    eprintln!(
+                        "{RELEASE_WARNING} Support the carriage, then type `quit` again (anything else cancels)."
+                    );
+                    continue;
+                }
+                QuitGate::Quit => return Ok(()),
+                QuitGate::Run => {}
+            }
+            if is_release(line.trim()) {
+                eprintln!("{RELEASE_WARNING}");
             }
             match one(m, &mut it, line.trim(), sim) {
                 Ok(true) => return Ok(()),
@@ -887,6 +903,49 @@ fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {
         }
     }
     Ok(())
+}
+
+/// Printed when the interactive session starts (review finding: a belted
+/// Z that drops on release needs the whole Z sequence in one session).
+const SESSION_BANNER: &str = "Interactive machine session: one command per line. Motors stay energised between commands. They are released by `quit` (asks first), end of input (Ctrl-D), `disable`, `shutdown`, 5 s after this program dies, and after `faulted-release-timeout` once faulted: an axis that drops when released (a belted Z) falls then. Support it first.";
+/// Printed before anything that releases the motors.
+const RELEASE_WARNING: &str =
+    "WARNING: every motor is released now: an axis that drops when released (a belted Z) falls.";
+
+/// What a line does to the interactive session's quit confirmation.
+#[derive(Debug, PartialEq)]
+enum QuitGate {
+    /// First `quit`: warn and ask again.
+    Ask,
+    /// Confirmed: end the session (the motors release).
+    Quit,
+    /// Any other line: run it (and cancel a pending confirmation).
+    Run,
+}
+
+fn quit_gate(asked: &mut bool, line: &str) -> QuitGate {
+    let q = matches!(line.to_ascii_lowercase().as_str(), "quit" | "exit");
+    match (q, *asked) {
+        (true, true) => QuitGate::Quit,
+        (true, false) => {
+            *asked = true;
+            QuitGate::Ask
+        }
+        (false, _) => {
+            *asked = false;
+            QuitGate::Run
+        }
+    }
+}
+
+/// Does this command release the motors?
+fn is_release(line: &str) -> bool {
+    let h = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(h.as_str(), "disable" | "shutdown" | "m84" | "m18")
 }
 
 /// Run one command; `Ok(true)` to stop.
@@ -1283,7 +1342,7 @@ fn one(
                     println!("probe calibration: at the calibration X/Y; Z is NOT homed now.");
                     println!("  reading: {r}");
                     println!(
-                        "  Put a sheet of paper under the nozzle. Lower it with `zjog -1`, then smaller steps (`zjog -0.1`, `zjog -0.02`) until the paper just drags; finish with a small upward step if you went too far."
+                        "  Put a sheet of paper under the nozzle. Lower it with `zjog -<mm>` (at most 5 mm per jog: large steps only while the gap is clearly larger), then smaller steps (`zjog -0.1`, `zjog -0.02`) until the paper just drags; finish with a small upward step if you went too far."
                     );
                     println!(
                         "  WARNING: zjog moves blind (Z is unhomed): every step goes down by what you type. Too far presses the nozzle into the bed. Then `probe-calibrate accept` (or `abort`)."
@@ -1324,10 +1383,9 @@ fn one(
             }
         }
         "zjog" => {
-            let d: f64 = w
-                .next()
-                .and_then(|v| v.parse().ok())
-                .ok_or("zjog <mm> (negative = down, at most 1 mm; only during probe-calibrate)")?;
+            let d: f64 = w.next().and_then(|v| v.parse().ok()).ok_or(
+                "zjog <mm> (negative = down, at most 5 mm per jog; only during probe-calibrate)",
+            )?;
             let r = m.probe_jog(d)?;
             println!("zjog {d:+}: {r}");
         }
@@ -1364,6 +1422,20 @@ mod tests {
     fn parse(a: &[&str]) -> Result<super::Opts, String> {
         let v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
         super::parse(&v)
+    }
+
+    #[test]
+    fn interactive_quit_asks_first() {
+        use super::{QuitGate, is_release, quit_gate};
+        let mut a = false;
+        assert_eq!(quit_gate(&mut a, "status"), QuitGate::Run);
+        assert_eq!(quit_gate(&mut a, "quit"), QuitGate::Ask);
+        // Anything else cancels the confirmation.
+        assert_eq!(quit_gate(&mut a, "zjog 1"), QuitGate::Run);
+        assert_eq!(quit_gate(&mut a, "QUIT"), QuitGate::Ask);
+        assert_eq!(quit_gate(&mut a, "exit"), QuitGate::Quit);
+        assert!(is_release("disable") && is_release("M84") && is_release("shutdown"));
+        assert!(!is_release("enable") && !is_release("home z"));
     }
 
     #[test]
