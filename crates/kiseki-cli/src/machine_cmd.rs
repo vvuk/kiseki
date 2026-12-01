@@ -82,7 +82,7 @@ use kiseki_config::{Axis, LoadOptions, PrinterConfig, Transport};
 use kiseki_gcode::{Interpreter, format_mesh_readout, format_position};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::{Machine, MachineOptions, State};
-use std::io::{BufRead, Write};
+use std::io::Write;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -872,9 +872,16 @@ fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {
             eprint!("> ");
             let _ = std::io::stderr().flush();
             line.clear();
-            if stdin.lock().read_line(&mut line)? == 0 {
-                eprintln!("end of input: {RELEASE_WARNING}");
-                return Ok(());
+            match read_session_line(&mut stdin.lock(), &mut line) {
+                Ok(0) => {
+                    eprintln!("end of input: {RELEASE_WARNING}");
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("cannot read input ({e}): {RELEASE_WARNING}");
+                    return Ok(());
+                }
             }
             match quit_gate(&mut quit_asked, line.trim()) {
                 QuitGate::Ask => {
@@ -905,9 +912,20 @@ fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {
     Ok(())
 }
 
+/// Read one line of the interactive session as bytes, lossily decoded:
+/// a stray non-UTF-8 byte (a pasted Latin-1 "µ") is a bad command, not
+/// the end of the session. `Ok(0)` is end of input, `Err` a real I/O
+/// error (a hung-up terminal); the caller treats both as a release.
+fn read_session_line(r: &mut impl std::io::BufRead, line: &mut String) -> std::io::Result<usize> {
+    let mut buf = Vec::new();
+    let n = r.read_until(b'\n', &mut buf)?;
+    line.push_str(&String::from_utf8_lossy(&buf));
+    Ok(n)
+}
+
 /// Printed when the interactive session starts (review finding: a belted
 /// Z that drops on release needs the whole Z sequence in one session).
-const SESSION_BANNER: &str = "Interactive machine session: one command per line. Motors stay energised between commands. They are released by `quit` (asks first), end of input (Ctrl-D), `disable`, `shutdown`, 5 s after this program dies, and after `faulted-release-timeout` once faulted: an axis that drops when released (a belted Z) falls then. Support it first.";
+const SESSION_BANNER: &str = "Interactive machine session: one command per line. Motors stay energised between commands. They are released by `quit` (asks first), end of input (Ctrl-D, an ended pipe, a closed terminal, a dropped SSH session: no confirmation), `disable`, `shutdown`, 5 s after this program dies, and after `faulted-release-timeout` once faulted: an axis that drops when released (a belted Z) falls then. Support it first, and run the session locally or inside tmux/screen, not over a connection that can drop.";
 /// Printed before anything that releases the motors.
 const RELEASE_WARNING: &str =
     "WARNING: every motor is released now: an axis that drops when released (a belted Z) falls.";
@@ -940,11 +958,20 @@ fn quit_gate(asked: &mut bool, line: &str) -> QuitGate {
 
 /// Does this command release the motors?
 fn is_release(line: &str) -> bool {
-    let h = line
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    // Drop a comment and a checksum, then an `N<digits>` line number.
+    let body = line.split([';', '*']).next().unwrap_or("");
+    let mut words = body.split_whitespace();
+    let mut h = words.next().unwrap_or("").to_ascii_lowercase();
+    if h.len() > 1 && h.starts_with('n') && h[1..].bytes().all(|b| b.is_ascii_digit()) {
+        h = words.next().unwrap_or("").to_ascii_lowercase();
+    }
+    // `M084` is `M84`.
+    if let Some(num) = h.strip_prefix('m')
+        && !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+    {
+        h = format!("m{}", num.trim_start_matches('0'));
+    }
     matches!(h.as_str(), "disable" | "shutdown" | "m84" | "m18")
 }
 
@@ -1436,6 +1463,33 @@ mod tests {
         assert_eq!(quit_gate(&mut a, "exit"), QuitGate::Quit);
         assert!(is_release("disable") && is_release("M84") && is_release("shutdown"));
         assert!(!is_release("enable") && !is_release("home z"));
+        // Line numbers, comments, leading zeros and checksums (review 8).
+        assert!(is_release("N10 M84") && is_release("M84;comment"));
+        assert!(is_release("M084") && is_release("M84*71") && is_release("n7 m18 x"));
+        assert!(!is_release("M840") && !is_release("N10 M104 S0"));
+    }
+
+    #[test]
+    fn session_line_reads_survive_bad_utf8_and_report_io_errors() {
+        use super::read_session_line;
+        // A Latin-1 "µ" is a bad command, not the end of the session.
+        let mut r: &[u8] = b"zjog 0.1 \xb5m\nquit\n";
+        let mut l = String::new();
+        assert!(read_session_line(&mut r, &mut l).unwrap() > 0);
+        assert!(l.starts_with("zjog 0.1 ") && l.ends_with('\n'));
+        l.clear();
+        assert!(read_session_line(&mut r, &mut l).unwrap() > 0 && l == "quit\n");
+        l.clear();
+        assert_eq!(read_session_line(&mut r, &mut l).unwrap(), 0); // EOF
+        // A real I/O error (a hung-up terminal) comes back as Err.
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("EIO"))
+            }
+        }
+        let mut b = std::io::BufReader::new(Broken);
+        assert!(read_session_line(&mut b, &mut l).is_err());
     }
 
     #[test]

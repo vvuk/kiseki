@@ -772,7 +772,7 @@ MHz, RCOUNT range). `endstop probe=` only on Z, with `direction "min"` and
 are refused (one approach; the probe's reading sets Z); the homing speed
 must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
 - 1) x t_C))` mm/s with L the worst-case stop latency (8 ms on a 400 kHz
-bus, about 10.1 ms at 100 kHz; eddy-probe.md, "Latency budget");
+bus, about 10.1 ms at 100 kHz with a 10 µs bit, up to about 12 ms with slow rise; eddy-probe.md, "Latency budget");
 `i2c-khz` is 100 or 400 and, with `i2c-internal-pull-ups`, must match
 the firmware build (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`): the
 device refuses a mismatch with `Bus` at bring-up (eddy-probe.md,

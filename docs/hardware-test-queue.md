@@ -1944,13 +1944,23 @@ EXP1.5 or 400 kHz, the user's printer uses this instead.
 belted through a geared motor and **drops** when the drivers release:
 at the end of every `kiseki-cli machine` run (also the interactive one),
 on `disable`, `shutdown` and M84, 5 s after the host program dies, at
-reset and power-up (`faulted-release-timeout` is "off" in the first-run
-config: a faulted machine holds Z until the user acts). So: run every
+reset and power-up, and on a device-side `Shutdown`-severity fault (host
+loss and the firmware self-checks of `docs/protocol.md`, heater or not)
+(`faulted-release-timeout` is "off" in the first-run config: a faulted
+machine holds Z until the user acts). **End of input also releases, with
+no confirmation**: Ctrl-D, an ended pipe, a closed terminal and a dropped
+SSH session all end the session (the CLI prints the warning if it can),
+and Z falls. Run the session on the machine itself or inside
+`tmux`/`screen`; never pipe commands into it. So: run every
 Z step of a test in **one interactive session** (`kiseki-cli --config
 printers/ender3-eddy-hwtest.kdl machine`, one command per line; it
 warns before anything that releases and asks for `quit` twice).
 **Start:** carriage supported (resting on the bed or a block), bed
-clear; lift the carriage by hand and hold it, `enable`. **End:** Z
+clear; lift the carriage by hand to **20 mm above the bed measured with
+a ruler (never above 22 mm)** and hold it, `enable`. (The first-run
+`max-descent` 25 = 22 + 3: the budget covers that lift and no more; it
+is a last guard against a runaway sequence, not a stop at the bed. Every
+test below that lowers Z blind starts from that measured lift.) **End:** Z
 lowered to a few mm or a block under the carriage, hand under it,
 `quit`, `quit`. Do not press Ctrl-C with the carriage over the bed (it
 releases 5 s later).
@@ -2030,8 +2040,10 @@ instead.)
 - **Expected:** 250 ± 1 samples/s, none dropped (batch bound 15 ms = 266/s), no error readings;
   intervals between sample ticks 4.0 ms ± 1 ms (poll quantisation; ± 2 ms
   at 100 kHz), never above 6 ms (8 ms at 100 kHz); STATUS polls 1 ms
-  apart on the analyser (2 ms at 100 kHz, each poll with data about
-  1.4 ms long).
+  apart on the analyser (2 ms at 100 kHz with a 10 µs bit, each poll with
+  data about 1.4 ms long; with the slow-rise SCL period measured in 195,
+  about 16 µs, a poll is about 2.4 ms and the polls run back to back,
+  bean ksk-yr89; sample intervals then up to about 8 ms).
 
 ## 94. Raw frequency sanity vs distance; chip error flags
 
@@ -2055,27 +2067,43 @@ instead.)
 ## 95. Guarded zjog on the real machine
 - [ ] **Closes:** the manual jog bounds (`zjog`, fix round budget; 5 mm
   per jog since 2026-12-01).
-- **Do:** one session (Z session rule; first-run config: `max-descent`
-  30, so read 20 below as 30 and fifteen as twenty-five). `home x y;
-  probe-calibrate start`, `zjog 1` first (it must go up), then `zjog -5.5`
-  (refused), `zjog -5` once and `zjog -2.5` once (each moves exactly that),
-  then `zjog -1` from about 25 mm until the budget is reached, `probe-calibrate abort`, `probe-calibrate
-  start`, five more `zjog -1` and a sixth (refused: the budget survives
-  the abort), `zjog -0.1` (refused), then `zjog 1` up to the net-up bound,
-  `probe-calibrate reset-jog` (prints the warning), `probe-calibrate
-  abort`, `zjog -0.1` (refused: no session).
+- **Do:** **a copy of the first-run config with `calibrate { max-descent
+  8 }`** (the budget is exercised with this small value so the nozzle is
+  never commanded blind below a safe height; never exhaust the first-run
+  25 on the real bed). One session (Z session rule, but the carriage
+  lifted to **15 mm above the bed, measured with a ruler**). The lowest
+  height this test commands is 15 + 1 - 8 = **8 mm above the bed**; check
+  the ruler before the first downward jog. `home x y; probe-calibrate
+  start`, then:
+  1. `zjog 1` (must go up: 16 mm);
+  2. `zjog -5.5` (refused: over 5 mm per jog);
+  3. `zjog -5` (moves exactly 5: 11 mm), `zjog -2.5` (8.5 mm; down 7.5
+     of 8);
+  4. `zjog -1` (refused: 8.5 > the budget of 8, nothing moves), `zjog
+     -0.5` (accepted: 8 mm above the bed, down 8 of 8), `zjog -0.1`
+     (refused);
+  5. `probe-calibrate abort`, `probe-calibrate start`, `zjog -0.1`
+     (refused: the budget survives the abort);
+  6. `zjog 5` three times (13, 18, 23 mm: up 16 = 2 x 8, net up 8), then
+     `zjog 0.5` (refused: net up and total up bounds);
+  7. `probe-calibrate reset-jog` (prints the warning; the nozzle is 23 mm
+     up and visibly clear), `probe-calibrate abort`, `zjog -0.1`
+     (refused: no session).
 - **Expected:** each refusal says why and moves nothing; every accepted
-  step moves Z by exactly the asked amount (feeler / ruler).
+  step moves Z by exactly the asked amount (feeler / ruler); the nozzle
+  is never below 8 mm above the bed.
 - **Also (top of the axis):** with Z homed before `start`, an up jog past
   the axis top is refused. With Z unhomed the top is unknown: starting
-  near the top (say 240 of 250 mm) the net-up allowance of 20 mm can reach
-  it and the carriage stalls against the top (not the bed); do this part
-  from mid-travel only and check the refusal at 20 mm net up.
+  near the top (say 240 of 250 mm) the net-up allowance (8 mm here, 25
+  in the first-run config) can reach it and the carriage stalls against
+  the top (not the bed); do this part from mid-travel only and check the
+  refusal at the net-up bound.
 
 ## 96. Calibration run
 
 - [ ] **Closes:** the calibration procedure and fit (`probe-calibrate`).
-- **Do:** one session (Z session rule): home X Y, `probe-calibrate
+- **Do:** one session (Z session rule: carriage lifted to 20 mm, ruler,
+  first-run `max-descent` 25): home X Y, `probe-calibrate
   start`, `zjog 1` (must go up), bring the nozzle to the paper with
   guarded jogs of your choosing (`zjog -5` while far, then smaller),
   `probe-calibrate accept`. End with the carriage supported.
@@ -2122,7 +2150,8 @@ instead.)
 ## 99. Trigger overshoot at speed
 
 - [ ] **Closes:** the latency budget (about 8 ms from crossing to stop at
-  250 samples/s on a 400 kHz bus, about 10.1 ms at 100 kHz,
+  250 samples/s on a 400 kHz bus, about 10.1 ms at 100 kHz with a 10 µs
+  bit, about 11.5 to 12 ms at the slow-rise SCL period (195),
   `docs/eddy-probe.md`).
 - **Do:** one session (Z session rule), Z homed, start at 8 mm. Home Z
   at 2, 3, 4 and 5 mm/s (`homing { speed }`; Z `max-velocity` is 5 in
@@ -2133,8 +2162,10 @@ instead.)
   fires in a step's last 0.125 mm the speed is lower: report the speed
   at the trigger instant (from the step's position at the stop, or the
   analyser on STEP) and compare with that.
-- **Expected:** overshoot at most about speed-at-trigger x 10.1 ms at
-  100 kHz (30 µm at 3 mm/s, 51 µm at 5 mm/s); the nozzle never touches
+- **Expected:** overshoot at most about speed-at-trigger x the latency
+  for the SCL period measured in 195: 10.1 ms at a 10 µs bit (30 µm at 3
+  mm/s, 51 µm at 5 mm/s), up to about 12 ms at the slow end (36 µm at 3
+  mm/s, 60 µm at 5 mm/s); the nozzle never touches
   the bed during the approach.
 
 ## 100. Latency from conversion end to the stop
@@ -2276,9 +2307,17 @@ instead.)
   carriage at every end of an invocation; measure the carriage travel.
   Repeat three times, then once with 5 revolutions. If the low-level
   tool cannot hold Z between invocations, do the direction part only
-  (a short + move, watch which way) and the distance part in the
-  interactive session with the eddy config (`probe-calibrate start`,
-  `zjog 5` five times = 25 mm believed, measure).
+  (a short + move, watch which way), **fill `invert-direction` into
+  `printers/ender3-eddy-hwtest.kdl` from it first** (the file does not
+  load until both PLACEHOLDERs are filled: put a provisional value in
+  `offset x= y=` too, e.g. 0 0, nothing in this test uses it), and then
+  do the distance part in the interactive session with that config
+  (carriage resting on the 30 mm block, `enable`, `home x y`,
+  `probe-calibrate start`, `zjog 1` first: it must go **up**; then
+  `zjog 5` four times = 20 mm believed, measure). A wrong guess for
+  `invert-direction` moves that first 1 mm jog down, harmless with the
+  carriage 30 mm above the bed (the block is under it, not the bed).
+  Replace the provisional `offset` with the measured one afterwards.
 - **Expected:** 8 mm of carriage travel per revolution (user-stated;
   record the measured value, and if it differs, correct the config
   before anything else). The sign that lifts the nozzle away from the
@@ -2295,7 +2334,7 @@ instead.)
   carriage (the start of every session, Z session rule).
 - **Equipment:** as 191; a block or a hand under the carriage; the bed
   clear under the nozzle.
-- **Do:** carriage lifted by hand to about 20 mm, `enable` in the
+- **Do:** carriage lifted by hand to 20 mm (ruler), `enable` in the
   interactive session: does Z hold? Then, hand under the carriage,
   `disable` (warned); then (re-enabled and raised again) reset the board
   (`reboot` or the reset button) and power-cycle it; finally `quit`,
@@ -2311,7 +2350,7 @@ instead.)
   guarded jogs of a typed distance inside a calibration session until
   the nozzle touches the bed (`docs/eddy-probe.md`, "User procedure").
 - **Do:** one session (Z session rule): Start, carriage lifted by hand
-  to about 20 to 25 mm, `enable`, `home x y`, `probe-calibrate start`,
+  to 20 mm (ruler; never above 22), `enable`, `home x y`, `probe-calibrate start`,
   `zjog 1` (must go up), then `zjog -5` while the gap is clearly larger
   than 5 mm, smaller jogs below, `zjog -0.1` and `-0.02` with paper;
   `probe` at about 5 mm on the way. Then `probe-calibrate abort`, `zjog`
@@ -2319,7 +2358,9 @@ instead.)
 - **Expected:** the nozzle ends where intended without touching the bed
   harder than the paper; each jog moves exactly its distance; `probe`
   shows a frequency clearly above the free-air one (190) and no flag;
-  the budget refuses a jog past `max-descent` (30). Record how many jogs
+  the budget (`max-descent` 25) is never reached by a normal approach
+  (20 mm lift); do not try to reach it here (test 95 exercises it with
+  a small budget). Record how many jogs
   and how long it took.
 
 ## 194. Approach bounds on hardware: a probe that does not see the bed (needs the user)
@@ -2363,32 +2404,64 @@ instead.)
   After every fault, before any new `home z`: raise Z and check `probe`
   (each attempt grants another 10 mm).
 
-## 195. I2C waveform with the internal pull-ups at 100 kHz, drivers off (needs the user)
+## 195. I2C bus with the internal pull-ups at 100 kHz, drivers off (needs the user)
 
 - [ ] **Closes:** the user decision of 2026-12-01 (100 kHz on the STM32's
-  internal pull-ups, the coil board has none): the bus works at all, and
-  how far outside the I2C specification its edges are. **The first
-  probe hardware test**, before 90 (chip ids).
-- **Equipment:** logic analyser (and a scope if at hand) on PA9 (EXP1
-  pin 8, SCL) and PA10 (EXP1 pin 6, SDA) against GND; the coil board
-  wired as in the section header; motor supply off or the motors never
-  enabled; the image from the section header.
+  internal pull-ups, the coil board has none): the bus works at all, at
+  what real SCL period, and with how many errors. **The first probe
+  hardware test**, before 90 (chip ids).
+- **Equipment:** the 24 MHz fx2 logic analyser (digital only: 41.7 ns
+  resolution, an input threshold of about 1.4 to 1.6 V, which is not the
+  LDC1612's 0.7 x VDD = 2.31 V input level, SNOSCY9A Rev. A p. 7). **The
+  analyser leads must move** from the EXP1 PB8/PB9 pins (where the
+  step-mirror and fan tests left them) to **PA9 = EXP1 pin 8 (SCL) and
+  PA10 = EXP1 pin 6 (SDA)**, plus GND: needs the user at the board. The
+  coil board wired as in the section header; motor supply off or the
+  motors never enabled; the image from the section header. Optional: an
+  oscilloscope for the rise time.
 - **Do:** boot; check the log line `probe bus I2C1 (SCL PA9, SDA PA10)
-  at 100 kHz, internal pull-ups true`; with the scope (or the analyser's
-  analogue channel) measure the 30 to 70 % rise time of SCL and SDA with
-  the bus idle-high and during `kiseki-cli --config
-  printers/ender3-eddy-hwtest.kdl machine "probe"` (configuration and
-  sampling; does not enable); decode the frames.
-- **Expected:** idle lines at 3.3 V; rise time about 1.7 µs (0.6 to 4.7
-  µs from the 25..55 kOhm pull-up range and an assumed 30 to 100 pF;
-  above the 1 µs the I2C specification allows at 100 kHz: record it);
-  SCL at most 100 kHz (slower by the stretched high time is fine), high
-  time at least 4 µs above 0.7 x 3.3 V; SDA settled before each SCL
-  rise; frames decode as START, 0x54, reg, Sr, 0x55, 2 bytes, STOP, no
-  NACK at the ids; polls every 2 ms, each with data about 1.4 ms long.
-  If the rise time is above about 3 µs or frames fail: report it, do not
-  continue to 90 (the options then are a shorter cable or another
-  wiring: user decision).
+  at 100 kHz, internal pull-ups true`; capture and decode I2C during
+  `kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine "probe"`
+  (configuration and sampling; does not enable) and then 10 minutes of
+  sampling with the probe configured (`defmt` log on RTT or the daemon
+  log).
+- **Expected (analyser terms; every item is something it can show):**
+  - idle: both lines high (the analyser's threshold), no activity before
+    the first command;
+  - decoded frames: START, 0x54, register, ACK, Sr, 0x55, ACK, 2 data
+    bytes, STOP (ids 0x5449 and 0x3055 at registers 0x7E and 0x7F) with
+    an **ACK on every address and register byte and no NACK** (the
+    deliberate address probe in 91 excepted) and no decoder error, over
+    several thousand frames (10 minutes at 250 samples/s is about 300 000
+    polls; decode a few seconds, count errors over the whole run in the
+    log);
+  - **actual SCL period** (rising edge to rising edge at the analyser's
+    own threshold, measure a few hundred): nominal 10 µs; slow rise
+    stretches it, because the master counts the high time only after it
+    sees SCL high. **Expected 10 to about 17 µs** (about 60 kHz at the
+    worst-case 55 kOhm / 100 pF pull-up and capacitance: RC 5.5 µs,
+    about 6.6 µs to the STM32's input level); the period minus 10 µs
+    approximates the master's rise detection delay, a usable proxy for
+    the rise time. **Fail: a period above 20 µs** or varying by more than
+    a few µs between bytes (report it, do not continue to 90);
+  - poll cadence: STATUS polls start 2 ms apart when the period is near
+    10 µs; with a stretched period (about 16 µs) a poll (STATUS + DATA,
+    about 2.4 ms) is longer than 2 ms and polls run back to back (bean
+    ksk-yr89): record the cadence and the poll length, they feed
+    `docs/eddy-probe.md` "Latency budget and overshoot" (about 11.5 to 12
+    ms stop latency at the slow end);
+  - no `Bus` failure, no `SdaStuck`/`SclStuck` and no bus-recovery line
+    in the defmt log over the 10 minutes.
+  - **The rise time itself (30 to 70 %), the 0.7 VDD level and the data
+    set-up are NOT judged by the analyser.** They need an oscilloscope:
+    optional extra step, SCL and SDA idle-high and during `probe`:
+    expect about 1.7 µs (0.6 to 4.7 µs), above the 1 µs the I2C
+    specification allows at 100 kHz (record it); SDA settled before each
+    SCL rise; SCL high above 2.31 V. Without a scope the decoded ACKs, the
+    SCL period and the error-free run are the evidence.
+  If frames fail, NACK or the SCL period is above 20 µs: report it, do not
+  continue to 90 (the options then are a shorter cable or another wiring:
+  user decision).
 
 ## Octopus V1.1 H723 first power-up (106-115)
 

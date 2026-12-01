@@ -523,8 +523,14 @@ fn stuck_in_range_reading_stops_after_one_step() {
 /// above the bed (inside the calibrated range); returns the error and the
 /// height where it stopped.
 fn fault_in_range(fault: SimProbeFault, at: f64) -> (MachineError, f64, f64) {
+    fault_in_range_from(fault, at, 20.0)
+}
+
+/// As `fault_in_range`, homing from `start` mm above the bed (the start
+/// height sets the phase of the approach steps against the freeze point).
+fn fault_in_range_from(fault: SimProbeFault, at: f64, start: f64) -> (MachineError, f64, f64) {
     let cfg = ender();
-    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let p = sim.probe().unwrap();
     let (r, z_at) = std::thread::scope(|s| {
@@ -573,22 +579,33 @@ fn reading_frozen_mid_approach_stops_above_the_bed() {
 fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
     let trig = ender().probe.unwrap().trigger_height;
     let mut lowest = f64::INFINITY;
-    for i in 0..24 {
-        // Freeze points from 3.4 mm down to just above the trigger height.
-        let at = 3.4 - f64::from(i) * 0.06;
-        let (e, z_at, stop) = fault_in_range(SimProbeFault::Stuck, at);
-        if z_at < trig {
-            // Past the trigger already: the device stopped it.
-            continue;
+    // Dense sweep (delta review): six start heights (the phase of the
+    // approach steps) x freeze points every 0.05 mm from 2.75 mm down to
+    // the trigger height, found 1.110 mm as the lowest stop where a
+    // coarse sweep saw 1.33 mm. The analytic worst case is exactly
+    // trig / 2 (docs/eddy-probe.md, "Approach bounds"), less the reading
+    // noise, which this noise-free simulator does not have.
+    for k in 0..6 {
+        let start = 8.0 + f64::from(k) * 0.11;
+        for i in 0..14 {
+            let at = 2.75 - f64::from(i) * 0.05;
+            let (e, z_at, stop) = fault_in_range_from(SimProbeFault::Stuck, at, start);
+            if z_at < trig {
+                // Past the trigger already: the device stopped it.
+                continue;
+            }
+            assert!(e.to_string().contains("stuck"), "{at}: {e}");
+            assert!(
+                stop >= trig / 2.0 - 1e-3,
+                "start {start:.2}, freeze at {z_at:.3}: stopped at {stop:.3}"
+            );
+            lowest = lowest.min(stop);
         }
-        assert!(e.to_string().contains("stuck"), "{at}: {e}");
-        assert!(
-            stop >= trig / 2.0 - 1e-3,
-            "freeze at {z_at:.3}: stopped at {stop:.3}"
-        );
-        lowest = lowest.min(stop);
     }
     println!("lowest stop {lowest:.3} mm (trigger {trig} mm)");
+    // The bound is tight (no hidden margin): the sweep must come within
+    // 0.2 mm of it, else it no longer reaches the worst phase.
+    assert!(lowest < trig / 2.0 + 0.2, "sweep too coarse: {lowest:.3}");
 }
 
 /// In range, then every reading far (the coil lifted away, pulled off its

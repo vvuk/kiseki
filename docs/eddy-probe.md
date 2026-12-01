@@ -262,15 +262,18 @@ probe bus, 0 otherwise.
   standard mode, bit 1 internal pull-ups; part of `SCHEMA_HASH`) and the
   image refuses a mismatch with `ProbeError::Bus`, exactly like a pin
   mismatch. Unset, the image is the same as before (the byte is 0 on
-  both sides; the EBB36 images are unchanged in function and still fit).
+  both sides; the EBB36 images are unchanged in function and still fit: the CAN default image measures text 104060 + data 272 = 104332 of 104448 bytes, **116 bytes of headroom** (delta review, 2026-12-01), so the next probe-related byte there may break the size budget).
   Derived from the clock (`kiseki_proto::probe_timing`, shared by the
   firmware and the host): register read 47 bit times = 118 µs at
   400 kHz, **470 µs at 100 kHz**; poll period (a poll = STATUS + DATA
   MSB + LSB, at most three quarters of the period, at least 1 ms) 1 ms
   at 400 kHz, **2 ms at 100 kHz**; per-transfer timeout (eight reads,
   rounded up to 0.5 ms) 1 ms at 400 kHz, **4 ms at 100 kHz**. A poll at
-  100 kHz is 3 x 470 = 1.41 ms on the wire: inside the 2 ms period, far
-  inside the 4 ms conversion and the 26 ms stale timeout; bus load about
+  100 kHz with a 10 µs bit is 3 x 470 = 1.41 ms on the wire: inside the
+  2 ms period, far inside the 4 ms conversion and the 26 ms stale
+  timeout. **With slow rise the bit is stretched** (about 16 to 17 µs,
+  "Latency budget and overshoot"): a poll is about 2.4 ms, longer than
+  the period; bus load about
   1.41 ms per conversion plus a 0.47 ms STATUS read per idle poll, about
   47 % of the wire time. The simulator's `SimProbeSpec.bus`
   (default `None`: any bus) does the same when set.
@@ -347,8 +350,10 @@ waits for SCL to rise before counting the high time (clock
 synchronisation; the clock just runs slower) and the LDC1612 needs only
 0.7 x VDD at its inputs and 100 ns of data set-up (SNOSCY9A §6.6, p. 7);
 SDA has the low half of the clock (about 5 µs) to rise. Hardware test
-195 measures the edges with the analyser before anything else is done
-with the probe.
+195 first: the digital-only analyser shows the decoded traffic with its
+ACKs and the real SCL period (the slow rise shows as a longer period,
+"Latency budget and overshoot"); the rise time itself needs an
+oscilloscope (optional step there).
 
 **EBB36 V1.2**: its board file has a 4-pin `I2C` header (PB3 SCL, PB4
 SDA, 5 V, GND) but no `i2c-bus`, so default EBB36 images have no probe;
@@ -400,7 +405,24 @@ about 3.1 ms and the total from about 8 ms to **about 10.1 ms**
 longer reads). Overshoot at the first run's homing speed of 3 mm/s:
 about **30 µm** (40 µm at 4 mm/s, 50 µm at 5 mm/s, the Z max-velocity
 there); the speed limit `0.25 x trigger height / latency` is 49.7 mm/s
-at a 2 mm trigger, so the 10 mm/s cap still decides. The sample's
+at a 2 mm trigger, so the 10 mm/s cap still decides. **These 100 kHz numbers assume a 10 µs bit.** On the internal pull-ups
+the edges are slow (Firmware, "Rise time") and a slow SCL rise stretches
+every bit, because the master counts the high time only after it sees
+SCL high. At the documented worst case (55 kOhm, 100 pF: RC 5.5 µs,
+about 6.6 µs to the 0.7 VDD level) the SCL period is about 16 to 17 µs,
+about **60 kHz effective**: a register read takes about 0.78 ms (47
+bits), a STATUS + DATA poll about **2.4 ms**, **longer than the 2 ms poll
+period** (the task is `Timer::at` without catch-up, so polls then run
+back to back plus the executor's slack; nothing is queued or doubled).
+What holds: STATUS is still read within 4 ms of every conversion end (no
+conversion is skipped; the latch is read once, no double count), the
+4 ms per-transfer timeout, the 26 ms stale bound. What grows: the worst
+stop latency to about **11.5 to 12 ms** and the overshoot to about
+**36 µm at 3 mm/s** (60 µm at 5 mm/s). Test 195 measures the real SCL
+period; the latency and overshoot above scale with it (a bit of 10 µs
+gives 10.1 ms, 30 µm). Whether the poll period should follow the
+measured transfer time (or be 3 ms at 100 kHz) is open (bean ksk-yr89,
+after the `rp2040` branch lands). The sample's
 mid-point estimate (`sample_offset_ticks`) uses half the bus's poll
 period (1 ms at 100 kHz). The stepped approach ("Approach bounds")
 runs steps of at most 1 mm with a 20 ms read between them; with
@@ -544,11 +566,11 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/probe.rs`):
 |---|---|---|
 | start reading implausible for the calibration | refused before any motion: a numeric reading must lie within one calibrated span (`f_hi - f_lo`) below the calibration's lowest or above its highest frequency (`plausible_start`); far (amplitude-high) is plausible; an error reading was already refused | no motion |
 | reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the approach stops after `home-max-approach` (default **10 mm**, PROPOSED) instead of the axis travel, and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | 10 mm of travel (about 2 s at 5 mm/s) |
-| reading in range but not following the bed (frozen value, coil lifted mid-approach) | the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed, and of at most a **third of the trigger height once the last in-range height is within two steps of it** (`approach_step_at`, fix round); between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d` (and at most `2 d + 0.1 mm`, below), and it may not go back to far (`approach_progress`); else stop and fault | a freeze during a step can pass that step's check (the step really moved the height at least `0.5 d` before it froze) and let one more step run: the worst case is `trig - 0.5 d1 - d2` above the bed. With near-trigger steps of `trig / 3` that is at least **half the trigger height** (1.0 mm on the Ender 3; the review measured 0.60 mm with 1 mm steps before the fix); simulated over freeze points 3.4 to 2.0 mm: lowest stop 1.33 mm |
+| reading in range but not following the bed (frozen value, coil lifted mid-approach) | the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed, and of at most a **third of the trigger height once the last in-range height is within two steps of it** (`approach_step_at`, fix round); between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d` (and at most `2 d + 0.1 mm`, below), and it may not go back to far (`approach_progress`); else stop and fault | a freeze during a step can pass that step's check (the step really moved the height at least `0.5 d` before it froze) and let one more step run: the worst case is `trig - 0.5 d1 - d2` above the bed. With near-trigger steps of `trig / 3` that is at least **half the trigger height** (1.0 mm on the Ender 3; the review measured 0.60 mm with 1 mm steps before the fix) **minus the noise on the reading that sets `prev`**, which subtracts directly: there is no margin beyond that (an optional `trig / 4` near step would buy some, not built). Simulated, noise-free, over six start heights (the phase of the steps) x freeze points every 0.05 mm from 2.75 mm down to the trigger height: lowest stop 1.110 mm (the delta review's dense sweep; the earlier 1.33 mm was a coarse-sweep artefact) |
 | Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist (steps up to about 3x too long); steps much longer jump from out of range to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (10 mm, 1 mm steps, the jog budget, the lifts) is in believed millimetres**: 4x longer steps make the 10 mm bound 40 mm. Precondition: rotation distance verified with a ruler (hardware test 191) |
 | Z moves the wrong way (`invert-direction` wrong) | the approach is caught (in range: the first step raises the height, fault; far: 10 mm up, harmless); the **lifts are blind** (near-bed lift 4 mm, re-arm lift 3 mm with Z unhomed, the calibration sweep's 5.5 mm) and would move down | not bounded by the probe. Precondition: direction verified (hardware test 191) before any probe homing or calibration; in the first-run order 191 comes before every test that lifts (95, 96, 98), and the first `zjog 1` of a session is watched (it must go up) |
 | repeated attempts | each `recover` + `home z` with Z unhomed grants another `home-max-approach`: after "did not see the bed" the nozzle may already be within 10 mm of the bed, and the next attempt can reach it | not bounded by the machine (it does not remember the fault). Procedure: after that fault, raise Z (`probe-calibrate start` + `zjog`, or by hand with the carriage held) and check `probe` before homing again; the fault message says so |
-| the drivers release (a Z that drops when not energised) | none in the probe: the motors release at the end of every `kiseki-cli machine` run, on `disable`/`shutdown`/M84, 5 s after host loss and `faulted-release-timeout` after a fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step in **one interactive session** and supports the carriage before it ends ("User procedure"; bean ksk-p09v for a general answer) |
+| the drivers release (a Z that drops when not energised) | none in the probe: the motors release at the end of every `kiseki-cli machine` run, on `disable`/`shutdown`/M84, 5 s after host loss, a device-side `Shutdown`-severity fault (host loss and the firmware self-checks of docs/protocol.md; they release every driver with or without a heater) and `faulted-release-timeout` after a host-raised fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step in **one interactive session** and supports the carriage before it ends ("User procedure"; bean ksk-p09v for a general answer) |
 | host stalls during the approach | each step is a complete bounded triggered move: the device runs at most the one step it holds, armed, then stops (nothing more is queued); errors and a stale stream still stop it on the device | 1 mm of travel |
 
 Device or host: these checks are on the host. The bound they enforce is
@@ -587,8 +609,10 @@ far: stops after exactly 10 mm), `valid_free_air_reading_stops_at_the_unhomed_bo
 under a 12 MHz config), `stuck_in_range_reading_stops_after_one_step`
 (fault `Stuck` before the start), `reading_frozen_mid_approach_stops_above_the_bed`
 (frozen at 3.2 mm: stops at 2.67 mm), `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height`
-(review finding 2: freeze points every 0.06 mm from 3.4 mm down to the
-trigger height; every stop at or above 1.0 mm, lowest 1.33 mm),
+(dense sweep: six start heights x freeze points every 0.05 mm from
+2.75 mm down to the trigger height; every stop at or above half the
+trigger height, 1.0 mm; lowest 1.110 mm; the test also asserts the sweep
+gets within 0.2 mm of the bound),
 `steps_longer_than_believed_stop_the_approach` (steps 2.5x longer than
 the config believes: stops 2.3 mm above the bed with the rotation
 distance named), `coil_lifted_mid_approach_stops`
@@ -665,15 +689,26 @@ kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine
 with no commands: a prompt reads one command per line (the same commands
 as `machine "a; b"`), prints a banner listing what releases the motors,
 warns before `disable`/`shutdown`/M84, and asks for `quit` twice
-(anything else in between cancels); end of input (Ctrl-D) ends it at
-once with a warning. Ctrl-C halts the devices (heaters off) and keeps
+(anything else in between cancels); end of input ends it at once with a
+warning and no confirmation: Ctrl-D, but also an ended pipe
+(`printf ... | kiseki-cli machine`), a closed terminal window, a dropped
+SSH session and an input read error (the same warning is printed, if the
+terminal is still there to show it). The program then exits and the
+motors release (the devices' 5 s host-loss timeout when it was killed
+rather than ending): **Z falls**. Run the session on the machine itself
+or inside `tmux`/`screen` (a detached multiplexer keeps the process, so a
+dropped SSH connection does not end it), never over a connection that can
+drop, and do not pipe commands into it. Nothing keeps the motors
+energised after the process ends (not wanted: a dead host must not hold a
+heater or a motor). Ctrl-C halts the devices (heaters off) and keeps
 the motors enabled until the 5 s host-loss timeout releases them: also
 a drop.
 
 0. **Carriage supported.** Before starting the session the carriage
    rests on the bed or on a block (the drivers are off). Bed clear.
-1. Lift the carriage by hand to about 20 to 25 mm above the bed and hold
-   it; `enable`: Z holds. (The machine refuses ordinary moves on an
+1. Lift the carriage by hand to 20 mm above the bed, **measured with a
+   ruler** (not above 22 mm: the first-run `max-descent` 25 is that plus
+   3 mm), and hold it; `enable`: Z holds. (The machine refuses ordinary moves on an
    unhomed Z; `home x y` must not drag the nozzle over the bed.) Then
    `home x y`.
 2. Check the probe: `probe` prints the chip ids (0x5449 0x3055), the
@@ -689,8 +724,11 @@ a drop.
    clearly larger than the jog, then `zjog -0.1`, `zjog -0.02` with a
    sheet of paper until it just drags (each prints the reading). Bounds
    (PROPOSED): **at most 5 mm per jog**, at `calibrate { speed }`
-   (2 mm/s); total descent at most M = `max-descent` (20 mm default, 30
-   in the first-run config), net up at most M (and never above the axis
+   (2 mm/s); total descent at most M = `max-descent` (20 mm default, 25
+   in the first-run config: the 20 mm lift of step 1 measured up to 22
+   mm, plus 3 mm; the budget is sized to the lift and no more, so that it
+   is a real last guard: it ends a runaway sequence a few mm below where
+   the nozzle touches the bed, it does not stop at the bed), net up at most M (and never above the axis
    top when Z was homed before `start`), total up at most 2 M, counted
    **since Z was last homed**, across sessions (`abort` and `start` do
    not reset them); only a successful Z homing or `probe-calibrate

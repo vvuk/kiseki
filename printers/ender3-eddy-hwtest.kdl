@@ -26,11 +26,15 @@
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
 // energised. The motors are released by: the end of every `kiseki-cli
 // machine` run (also the interactive one: `quit`, Ctrl-D), `disable`,
-// `shutdown`, 5 s after the host program dies, at reset and power-up.
+// `shutdown`, 5 s after the host program dies, at reset and power-up, and
+// by a device-side Shutdown-severity fault (host loss, and the firmware's
+// own self-check faults listed in docs/protocol.md; none needs a heater).
 // Do every Z step in ONE interactive session (`kiseki-cli --config
 // printers/ender3-eddy-hwtest.kdl machine`, one command per line) and
 // support the carriage (a block under it, or a hand) before it ends
-// (docs/eddy-probe.md, "User procedure"; test 192).
+// (docs/eddy-probe.md, "User procedure"; test 192). End of input (a
+// closed terminal, an ended pipe, a dropped SSH session) releases them
+// too: run the session locally or inside tmux/screen.
 //
 // NO HEATER is configured (as in ender3-hwtest.kdl).
 format-version 1
@@ -176,9 +180,17 @@ probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {
         step 0.1
         speed 2
         // Total downward jog before Z is homed (zjog, at most 5 mm per
-        // jog): the axis's 30 mm, for a carriage lifted by hand to about
-        // that height before `enable` (docs/eddy-probe.md, "User procedure").
-        max-descent 30
+        // jog). The user lifts the carriage by hand to 20 mm above the
+        // bed (measured with a ruler, never above 22 mm) and lowers it by
+        // repeated jogs until the nozzle touches the bed, so the budget
+        // must cover that lift plus a small margin and no more: 25 =
+        // 22 + 3. It is the last guard against a runaway jog sequence,
+        // not a stop at the bed (nothing stops a blind jog at the bed:
+        // docs/eddy-probe.md, "User procedure"). A larger value only
+        // lets a mistyped sequence press the nozzle deeper into the bed.
+        // Hardware test 95 exercises the budget with a copy of this file
+        // at max-descent 8, never with this value.
+        max-descent 25
     }
 }
 

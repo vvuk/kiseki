@@ -2210,7 +2210,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
     assert_eq!(p.address, 0x2a);
     assert_eq!(c.machine.faulted_release, None);
-    assert_eq!(p.calibrate.max_descent, 30.0);
+    assert_eq!(p.calibrate.max_descent, 25.0);
     // 100 kHz: 2 ms poll, about 10.1 ms worst-case stop latency.
     assert!((p.poll_s() - 0.002).abs() < 1e-12);
     assert!(

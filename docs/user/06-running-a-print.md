@@ -244,8 +244,11 @@ to the bed by guarded `zjog` steps of a distance you type, inside
 released (a belted Z), do every Z step in **one interactive session**
 (`kiseki-cli --config FILE machine` with no commands: one command per
 line), because the motors are released at the end of every `machine`
-run, on `disable`, and 5 s after the program dies: support the carriage
-before you `quit` (see `docs/eddy-probe.md`, "User procedure"). The
+run, on `disable`, on end of input (Ctrl-D, an ended pipe, a closed
+terminal, a dropped SSH session: no confirmation) and 5 s after the
+program dies: support the carriage before you `quit`, and run the session
+locally or inside `tmux`/`screen` (see `docs/eddy-probe.md`, "User
+procedure"). The
 first-run config for the Ender 3 is `printers/ender3-eddy-hwtest.kdl`;
 it does not load until its PLACEHOLDER values are measured and filled
 in. (`--sim` widens `home-max-approach` to the whole Z travel because
