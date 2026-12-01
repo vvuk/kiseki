@@ -51,8 +51,20 @@ Profile c is not a bench-profile or host stream-start bug: `profile_c` takes the
 - [x] `KISEKI_BURST_LIMIT` (bench images), `bench stream --steps N`, profile `s` (sweep with verdicts)
 - [x] simulator takes the firmware's limit per board (`kiseki_sim::firmware_step_limit`)
 - [x] docs, decisions rows, hardware test #73/#164 commands
-- [ ] hardware: #73 burst limit section (profile c bit-exact at 5; sweep sets the final number)
+- [ ] hardware: #73 sweep and refit (superseded numbers: see the fix round below)
 
 ## Summary of Changes (cost-model round)
 
 `fw/kiseki-fw-support/src/step.rs`: `BurstCost`, `G0_BURST_COST`, `max_steps_per_tick(h7, ports, motors)` (G0 from the model with every driven motor at the limit; compile-time asserts). `fw/kiseki-fw-stm32/build.rs`: passes the driven motor count, refuses a zero limit, `KISEKI_BURST_LIMIT` for bench images. `kiseki-cli bench stream`: `--steps N` for profile c, profile `s` (sweep, `--from`), `verdict`. `kiseki-sim::firmware_step_limit` and its use in `kiseki-machine` sim. Tests: `g0_burst_limit_from_the_cost_model`, `step_limits_per_chip_and_ports`, `firmware_step_limit_per_board`, `profile_c_steps_and_sweep_on_the_simulated_bench`, `sweep_verdict_fails_on_fault_loss_overrun_or_budget`, `simulator_enforces_its_step_limit` (now 5). Bean stays in progress until the bench confirms.
+
+## Review fix round (2026-11-30)
+
+The first model could not carry the number (review findings 1-2): its two fitted terms came from profiles stepping on a minority of ticks, it had no term for `emit`'s fixed cost, and a catch-up tick was five `emit`s, not two bursts. Rebuilt from the code's structure (`docs/motion.md` "Burst cost model"): FIT `other` 92, `motor` 48; ESTIMATE `emit` 84, `plan` 9, `run` 27, `dir` 10, `slot` 10 (cycle counts), +25 % on estimates; single tick <= 350, catch-up tick <= 600.
+
+- [x] burst `step` merges a motor's second sample of a catch-up tick into the same burst when the direction is the same (`step::merges`; test `catch_up_tick_is_one_emit_when_directions_agree`)
+- [x] limits: EBB36 6 (120 000 steps/s); 2..=4 G0 motors fit no step: floor 1 (SKR 20 000 steps/s per motor); PROPOSED pending #73
+- [x] `KISEKI_BURST_LIMIT` enters the build hash (`step::burst_limit_hash`; bring-up refuses: `burst_limit_bench_image_is_refused`)
+- [x] sweep: steady 1/2/4 motors and reversing 4, verdict by firmware faults only (single overruns are data), retry once, table for the refit; #73 rewritten with the refit procedure; #69/#70/#14/#164 and docs updated
+- [ ] hardware: #73 sweep and refit (sets the final numbers; if steady 4 motors fails at 1, ksk-l9ro)
+
+Related beans: ksk-l9ro (cheaper `emit`), ksk-e9cn (forcing catch-up ticks on a bench image), ksk-74xx (flaky real-time pty test seen in the review).

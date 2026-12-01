@@ -71,6 +71,10 @@ fn motors_on_two_devices_start_and_end_together() {
     let cfg = config_text("split", SPLIT);
     let mut so = sim_opts([12.0, 10.0, 2.0]);
     so.drift_ppm = vec![90.0, -130.0];
+    // Clock skew between devices, not the step limit: the SKR's firmware
+    // limit (1 step per tick, PROPOSED) would refuse this test config's
+    // 300 mm/s on 160 steps/mm belts.
+    so.max_steps_per_tick = Some(25);
     let (m, sim) = bring_up(&cfg, &so);
     m.home(&[]).unwrap();
     let mut worst_start = 0.0f64;

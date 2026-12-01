@@ -80,7 +80,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
-  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 500000 steps/s per motor`
+  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 20000 steps/s per motor`
+  (the build's limit times 20 kHz: 1 step per tick on the SKR since
+  ksk-afus; 500000 on images before it)
   (`pins ["IO.1"] (["PD5"])` in an image built with `KISEKI_SPARE_PINS=IO.1`),
   and `reset cause ResetCause { power: true, ... }, watchdog IWDG 500 ms`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
@@ -279,8 +281,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 14. Step-burst limit faults cleanly
 
-- [ ] **Closes:** PROPOSED decision "at most 25 steps per motor per motion
-  tick" (parallel step slots, docs/decisions.md), blt-dram, ksk-puy1.
+- [ ] **Closes:** an over-limit sample faults cleanly (the build's limit,
+  `board::MAX_STEPS_PER_TICK`: SKR 1 since ksk-afus, so 26 steps is far
+  over it; parallel step slots, docs/decisions.md), blt-dram, ksk-puy1.
 - **Equipment:** logic analyser on E STEP PB3 (optional). No motor on E.
 - **Do:** start a stream on motor 3 (E) whose first sample takes 26 steps
   (`d1 = 26 << 19` at duration 100, where the wire carries 19 fractional
@@ -1454,29 +1457,36 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 - **Equipment:** logic analyser on X STEP PB13 and X DIR PB12 (>= 24 MS/s;
   50 MS/s or more is better for the widths). No motor needed (VM on for
   `driver setup`).
-- **Do:** as #14, but on motor 0 with exactly 25 steps per sample for
-  100 samples (`d1 = 25 << 19`, duration 100, then a decelerating end
-  segment, or stream a move at 500 k steps/s from `kiseki-cli`), forward
-  then backward.
-- **Expected:** 25 pulses per 50 us tick, no `Late` fault; STEP high
-  >= 250 ns (estimate about 0.5 us), low >= 250 ns (about 0.6 us), slot
-  about 1.2 us (record it: it sets `MAX_STEPS_PER_TICK`); the burst of a
-  tick ends within about 31 us of its start; DIR changes >= 250 ns before
-  the first STEP edge after a reversal and >= 250 ns after the last edge
-  before it.
+- **Do:** on the sweep bench image of #73 (`KISEKI_BURST_LIMIT=25`,
+  drivers held off: the analyser sees the STEP and DIR pins all the same),
+  `$CLI --serial $DEV bench stream --profile c --steps 25 --seconds 2`
+  (motors 0-3 at 25 steps per tick, reversing every 400 ticks; it may end
+  in `Late`, which does not matter here), capturing X STEP and DIR. On a
+  normal image the limit is the build's (SKR 1): a 25-step sample faults
+  `Late` `Motor(0)` at once (as #14), so this test needs the bench image.
+- **Expected:** 25 pulses per burst (one burst per 50 us tick until a
+  fault); STEP high >= 250 ns (analyser on 2026-11-30: 417-542 ns), low
+  >= 250 ns, slot about 1.1 us (record it: it is `G0_BURST_COST.slot`, 8
+  device ticks per us, cross-check with #73's refit); DIR changes >= 250 ns
+  before the first STEP edge after a reversal and >= 250 ns after the
+  last edge before it.
 
-## 70. Four motors at 500 k steps/s at once
+## 70. Four motors stepping in parallel slots
 
 - [ ] **Closes:** "any number of motors at once" for the parallel slots.
 - **Equipment:** logic analyser on all four STEP pins (PB13, PB10, PB0,
-  PB3) and the debug probe for the tick cost.
-- **Do:** the same 25-step stream on motors 0-3 together, the counts
-  different per motor in a second run (25, 20, 10, 1).
+  PB3).
+- **Do:** on #73's sweep bench image (`KISEKI_BURST_LIMIT=25`),
+  `$CLI --serial $DEV bench stream --profile c --steps 5 --seconds 2`
+  (motors 0-3 at 5 steps per tick together). Pin timing only: whether the
+  tick fits is #73's sweep, not this test (it may end in `Late`).
 - **Expected:** every motor gets exactly its count per tick (rising edges
-  per 50 us), pulses of all motors start together in each slot and a
-  motor's pulses stop after its count; the burst ends within about 31 us;
-  `motion tick max cost` at most 320 ticks (40 us; #73 has the pass rule)
-  and no tick-overrun fault; the stream's position check bit-exact.
+  per 50 us), pulses of all motors start together in each slot; the
+  stream's position check bit-exact if it ends without a fault. Counts
+  that differ per motor (a motor's pulses stop after its count, the run
+  bookkeeping `G0_BURST_COST.run`) are not covered by the bench profiles
+  (all motors of a profile c run have the same count): record that as
+  untested.
 
 ## 71. Step evenness and motor noise at high rates
 
@@ -1504,56 +1514,92 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   overruns, detail > 400 (cost in device ticks); motion stops, drivers
   stay enabled, USB still answers; no fault while idle.
 
-## 73. CPU headroom with USB traffic at the step limit
+## 73. Burst step limit on the SKR: sweep, refit, CPU headroom
 
-- [ ] **Closes:** thread-mode headroom with the motion tick at its worst.
-- **Equipment:** debug probe, logic analyser (#70 setup).
-- **Do:** #70's four-motor stream while the host polls status and
-  temperatures as fast as it can (`kiseki-cli ... call` in a loop for
-  30 s), heaters configured but off.
-- **Expected:** no fault, no supervisor stall, no IWDG reset, Credit
-  keeps up (no underrun). **Pass: worst-case motion-interrupt time at 4
-  motors x 25 steps <= 40 us (320 device ticks)**: `tick_cost_max` from
-  the log, cross-checked with a spare pin toggled at interrupt entry and
-  exit on a scope or analyser. If it is more, lower
-  `MAX_STEPS_PER_TICK` until it passes (docs/motion.md budget table).
-  Also record the request round-trip time with and without the stream
-  and the overrunning-tick count.
-- **Burst limit from the cost model (ksk-afus, 2026-11-30).** The G0
-  limit is no longer 25: it is `step::G0_BURST_COST.limit(driven
-  motors)`, SKR (4 motors) **5 steps/tick = 100 000 steps/s per motor**
-  (modelled tick 344 of the guard's 350 budget = 7/8 of 400), EBB36 20
-  (PROPOSED; model and sources in `docs/motion.md` "Step output"). Bench
-  session (SKR on USB, drivers held off, no motor driven; bench images
-  only; in `fw/`; `$CLI` = `target/release/kiseki-cli` of the same
-  commit, run from the repo root):
+- [ ] **Closes:** the PROPOSED burst G0 limit (decisions "Burst G0 limit
+  from the cost model", ksk-afus): SKR (4 motors) 1 step/tick = 20 000
+  steps/s per motor (the floor: the model fits no step with two or more
+  motors stepping in the same tick), EBB36 (1 motor) 6 = 120 000 steps/s;
+  the terms of `step::G0_BURST_COST` (model, labels and sources in
+  `docs/motion.md` "Burst cost model").
+- **Equipment:** SKR Mini E3 V3.0 on USB, drivers held off by the bench
+  image (no motor driven, no VM needed). Bench images only.
+- **Pass (each sweep run, `bench stream` prints the verdict):** what the
+  firmware itself treats as a failure: no fault (`Late` is three
+  overrunning ticks in a row), final positions bit-exact, `motion ticks
+  lost` 0, overrun guard not tripped, and the typical tick (highest
+  running mean of the samples) <= 350 (7/8 of 400). The longest tick and
+  the count of ticks over the period are DATA, not a failure: single long
+  ticks (segment starts, the thermal chore at up to 194, USB) are expected
+  and tolerated by the firmware.
+- **Do** (in `fw/` of the commit under test; `$CLI` =
+  `target/release/kiseki-cli` of the same commit,
+  `cargo build --release -p kiseki-cli`, run from the repo root because
+  profiles b and d read `printers/...`):
+
   ```sh
-  # (1) bench image at the modelled limit, (2) bench image advertising 25 for the sweep
-  CARGO_TARGET_DIR=target-burst5 cargo build --release --features bench-stream
+  # (1) bench image at the build's own limit (SKR: 1)
+  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  # (2) sweep bench image advertising 25 (own build hash: no printer config brings it up)
   CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
-  # with image (1):
-  $CLI --serial $DEV identify                        # max_steps_per_tick 5
+  # flash (1):
+  $CLI --serial $DEV identify                           # max_steps_per_tick 1, bench true
   $CLI --serial $DEV bench stream --profile c --seconds 30
   $CLI --serial $DEV bench stream --profile all --seconds 20
-  # with image (2):
-  $CLI --serial $DEV bench stream --profile s --seconds 10
+  # flash (2):
+  $CLI --serial $DEV identify                           # max_steps_per_tick 25
+  $CLI --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
+  # while (2) streams profile c at the PASS limit found, in a second shell for 30 s:
+  #   for i in $(seq 300); do $CLI --serial $DEV identify >/dev/null || echo FAIL; done
+  #   (thread-mode headroom: every request answered, no FAIL; then the stream's verdict as above)
   ```
-  Expected: (1) profile c ends `fault: none; final positions bit-exact`,
-  `motion ticks lost (merged) since boot: 0`, overrunning ticks 0, guard
-  not tripped, tick typical max <= 350 (model 344) and below 400; a, b, d
-  as on 2026-11-30. (2) one `sweep N steps/tick: PASS|FAIL` line per
-  count from 1 up, stopping at the first FAIL (pass: no fault, bit-exact,
-  no motion tick lost, no overrunning tick, typical tick <= 350); the
-  model predicts PASS up to 5 and FAIL from 6 or 7. Record each count's
-  typical and max tick. **Turning it into the number:** the final limit is
-  the highest PASS count (the last line, `sweep result: highest passing
-  N`); refit `G0_BURST_COST.slot` = (typical tick at N - typical tick at
-  1) / (N - 1) and `other + 4 * motor + dir` = typical at 1 - slot, so
-  that `limit(4)` equals N (and `limit(1)` gives the EBB36's), then move
-  the decisions row "Burst G0 limit from the cost model" to DECIDED
-  with the measurement. Ticks at 4 x N above 400 in the max column while
-  passing are expected (segment starts, chores, USB), only the typical
-  must stay under 350.
+
+  The sweep runs four series, each from 1 (or `--from N`) up to 25: steady
+  stepping (exactly N steps every tick, one direction, a segment start
+  every second) on 1, 2 and 4 motors, then profile c (4 motors reversing
+  together every 400 ticks). A failed count is run again once; a second
+  failure ends its series (the fault is cleared). A tripped guard
+  (`TickOverrun`, Shutdown) ends the sweep: power-cycle the board (or
+  reset it with the probe) and rerun with `--from` past the failed count
+  only if a later series still matters. The end of the
+  output: a table (`sweep table ...`, one row per run: kind, motors, N,
+  PASS/FAIL, typical highest and median, fast-path typical, longest tick,
+  ticks over the period, longest entry lateness) and one `sweep result:
+  <kind> <m> motors: highest passing N` line per series. Expected by the
+  model: steady 1 motor passes up to about 6 to 8 (single tick modelled
+  243 + 10 N without the margin), 2 and 4 motors fail at 1 or pass only
+  narrowly (modelled 4 motors at 1 step: 424 with equal counts). A pass at
+  N with 4 motors means the model is pessimistic there.
+- **Refit** (device ticks; `T(k, N)` = `typ-max` of the steady row with k
+  motors at N; use the highest N that passed on each line, several N per
+  line where available):
+  1. `slot` = slope of `T(k, N)` over N (least squares over the passing N
+     of each k; they should agree across k).
+  2. `motor + plan` = slope of `T(k, N) - N * slot` over k (k = 1, 2, 4).
+  3. `other + emit` = intercept of the same (k -> 0). Split with profile a
+     of image (1) (one motor, an `emit` on 5 % of ticks): `other + motor`
+     = profile a's highest typical (140 on 2026-11-30); keep `plan` 9
+     unless the table says otherwise, so `motor` = (2.) - 9 and `emit` =
+     (3.) - `other`.
+  4. `dir`: `tick-max` of the reversing row minus `tick-max` of the
+     steady 4-motor row at the same N (an upper bound: it also holds the
+     reversal's segment starts).
+  5. `run` stays ESTIMATE (all motors of a sweep run have the same
+     count); catch-up stays modelled (the bench image cannot force a
+     catch-up tick, bean ksk-e9cn).
+  6. Enter the values in `G0_BURST_COST` with labels MEASURED (slot,
+     motor + plan, other + emit, dir), set `margin_pct` for what is still
+     estimated, and check: `g0_burst_limit(4)` must not exceed the highest
+     reversing 4-motor PASS, `g0_burst_limit(1)` not the highest steady
+     1-motor PASS. Then move the decisions row to DECIDED with the
+     numbers, update `docs/motion.md`, `fw/README.md`, `docs/user/08`.
+  If steady 4 motors fails at N = 1, the SKR cannot stream four motors
+  that step every tick: keep the floor 1, record it, and raise bean
+  ksk-l9ro (cheaper `emit`).
+- **Earlier text of this test** (before ksk-afus): pass was "worst-case
+  motion-interrupt time at 4 motors x 25 <= 40 us", which the bench of
+  2026-11-30 showed cannot hold (#164); the headroom part is the second
+  shell above.
 
 ## 74. Octopus V1.1: board facts before first power-up
 
@@ -2824,8 +2870,9 @@ ksk-4jsr.
   late.
 - **Expected:** no `TickOverrun` (no triple-flash LED, no
   `motion tick over budget` log line, the stream completes); the 10 s log
-  line shows `motion tick cost max` at or below 320 (#73's pass figure;
-  the guard's per-tick budget is 350) and `longest Device::handle`:
+  line shows `motion tick cost max` (data; #73's pass rule is the
+  typical tick <= 350 with no fault, no lost tick and the guard not
+  tripped) and `longest Device::handle`:
   record max, typical, max entry lateness, longest `Device::handle` and
   the per-phase profile in ksk-2823. If the guard trips here, the step
   limit or the tick rate must come down.
@@ -3251,8 +3298,9 @@ ksk-4jsr.
   gap per motor, fault, `final positions bit-exact`. Shape: (a) close to
   the idle figures of #158 (tick typical about 70, max a few hundred
   with host traffic); (b) and (d) a little above (a); (c) the worst: the
-  tick max is the #73 figure (pass there: <= 320 device ticks; the guard
-  trips at 350 for 8 ticks in a row), no `TickOverrun`, no fault. `s`
+  tick max is data (#73's pass rule: typical <= 350, no fault, no lost
+  tick, guard not tripped; the guard trips at 350 for 8 ticks in a row),
+  no `TickOverrun`, no fault. `s`
   slower than 2. No fault in any profile; if `c` trips the guard (the
   device locks out until reset, LED triple flash), record the figures
   and reset. The 10 s defmt log lines should agree with the tables (they
@@ -3386,10 +3434,12 @@ fit. Results: (pending hardware run).
   fault. The bench profile and host stream start are exercised bit-exact
   at 25 steps/tick on the simulator. Decision owed (user-visible): lower
   the burst `MAX_STEPS_PER_TICK` of the SKR until #73 passes.
-  User decision 2026-11-30: set from the cost model now (SKR 5 steps per
-  tick, PROPOSED); the profile c rerun and the sweep are in #73 ("Burst
-  limit from the cost model"): profile c is now expected to end
-  bit-exact with 0 lost ticks and no `Late`.
+  User decision 2026-11-30: set from the cost model now (after the
+  review's fix round: SKR 1 step per tick, the floor, PROPOSED); the
+  profile c rerun and the sweep are in #73: profile c at the build's limit
+  is expected to end bit-exact with 0 lost ticks and no `Late` if the
+  model is pessimistic; if it is right, even 1 step per tick on four
+  motors overruns (see #73's refit).
 
 
 ## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)

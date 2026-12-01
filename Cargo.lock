@@ -769,6 +769,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-board",
  "kiseki-config",
+ "kiseki-fw-support",
  "kiseki-host",
  "kiseki-link",
  "kiseki-motion-eval",

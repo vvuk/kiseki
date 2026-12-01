@@ -31,6 +31,7 @@ kiseki-telemetry.workspace = true
 kiseki-time.workspace = true
 proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
+kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 
 [lints]
 workspace = true

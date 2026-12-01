@@ -247,6 +247,12 @@ fn heated_print_at_finer_microsteps() {
         {
             s.microsteps = ms;
         }
+        if printer.starts_with("ender3") {
+            // The SKR's step limit is 1 step per tick (burst cost model
+            // floor, PROPOSED): 320 microsteps/mm allow 59 mm/s; bring-up
+            // refuses the config's 200 (`StepRate`).
+            cfg.kinematics.max_velocity = 55.0;
+        }
         heated_print_with(printer, cfg, can_bus, f64::INFINITY);
     }
 }

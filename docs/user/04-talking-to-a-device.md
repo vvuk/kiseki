@@ -82,6 +82,11 @@ SystemInfo {
 }
 ```
 
+This is the built-in simulated device without a board file: its
+`max_steps_per_tick` is the simulator's default, 25. A real board reports
+its firmware's own limit (SKR Mini E3 V3.0: 1; EBB36: 6), and a simulated
+printer from a config takes the same per board.
+
 How to read it:
 
 | field | meaning |
@@ -281,17 +286,25 @@ How to read a report from a real board:
 
 Known result on the SKR Mini E3 V3.0: profiles `a`, `b` and `d` run
 bit-exact; profile `c` failed at once with `System/Late` at the old limit
-of 25 steps per tick. The limit is now 5 on the SKR (from a cost model, not
-yet confirmed on the board), and profile `c` is expected to run bit-exact.
+of 25 steps per tick. The limit is now 1 on the SKR (20 000 steps/s per
+motor; from a cost model, not yet confirmed on the board: the model says
+even one step per tick on four motors at once may not fit, and the bench
+sweep decides).
 
 `--steps N` runs profile `c` at N steps per tick (at most the device's
-limit). Profile `s` sweeps: profile `c` at `--from` (default 1), 2, ...
-steps per tick up to the device's limit, `--seconds` each, with a
-`PASS`/`FAIL` line per step count (pass: no fault, bit-exact, no lost or
-overrunning tick, typical tick within 7/8 of the period), stopping at the
-first failure; the last line names the highest passing count. To find the
-real limit, build the bench image with `KISEKI_BURST_LIMIT=25` (bench
-images only), which advertises 25 instead of the modelled limit.
+limit). Profile `s` sweeps four series, each from `--from` (default 1)
+up to the device's limit, `--seconds` per run: steady stepping (exactly N
+steps every tick, one direction) on 1, 2 and 4 motors, then profile `c`.
+Each run prints a `PASS`/`FAIL` line. Pass means no fault, bit-exact, no
+lost tick, the guard not tripped and the typical tick within 7/8 of the
+period. Single ticks over the period are counted and shown, not failed:
+the firmware tolerates them. A failed count is run once more, and a
+second failure ends that series. The output ends with a table of every
+run (typical, longest tick, ticks over the period) and the highest
+passing count per series. To find the real limit, build the bench image
+with `KISEKI_BURST_LIMIT=25` (bench images only), which advertises 25
+instead of the modelled limit. Its build hash differs, so a printer
+config will not bring it up.
 
 ## Reboot into the bootloader
 

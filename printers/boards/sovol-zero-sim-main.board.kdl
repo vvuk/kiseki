@@ -7,8 +7,9 @@
 // chip below is the supported STM32H723 (same core, 550 MHz class) as a
 // stand-in so that the file loads. What the simulator models for it is NOT
 // set here but by the simulator: a 20 kHz motion tick (500 ticks of its
-// 10 MHz clock) and a step limit per motor per tick (the simulator's default
-// is 25; the H723 estimate in docs/motion.md is 16, which the CLI cannot set).
+// 10 MHz clock) and a step limit per motor per tick: the firmware's own for
+// this file (kiseki_sim::firmware_step_limit: H723, STEP pins on one port:
+// 20, an unmeasured estimate; docs/motion.md "Step output").
 format-version 1
 
 board {

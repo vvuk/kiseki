@@ -1504,7 +1504,11 @@ impl StepOutput for BoardHal {
     /// Buffer the sample's steps for `flush_steps`. A sample above the
     /// limit is still emitted in full and recorded as an overrun. A second
     /// sample for a motor before the flush (fw-core catching up after a
-    /// late tick) first emits what is buffered, so samples stay in order.
+    /// late tick) joins the buffered count when its direction is the same
+    /// (`step::merges`: one `emit` per catch-up tick instead of one per
+    /// motor and sample, review of ksk-afus finding 2); in the other
+    /// direction what is buffered is emitted first, so samples stay in
+    /// order.
     fn step(&mut self, motor: u8, steps: i32) {
         // fw-core never streams an unavailable motor; this keeps the inert
         // slot's (unconfigured) STEP/DIR out of `emit` regardless.
@@ -1517,12 +1521,14 @@ impl StepOutput for BoardHal {
         if self
             .pending
             .get(usize::from(motor))
-            .is_some_and(|p| *p != 0)
+            .is_some_and(|p| !step::merges(*p, steps))
         {
             self.emit_pending();
         }
         if let Some(p) = self.pending.get_mut(usize::from(motor)) {
-            *p = steps;
+            // |sum| <= 2 x 128 (the evaluator's bound per sample, CATCH_UP
+            // samples); `emit` caps a burst at 256 slots.
+            *p = p.saturating_add(steps);
         }
     }
 

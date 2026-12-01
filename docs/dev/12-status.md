@@ -126,7 +126,7 @@ defects.
 
 | bean | problem |
 |---|---|
-| ksk-afus | bench profile `c` (four motors at 25 steps per tick) failed at once with `Late` on the SKR Mini. The G0 burst limit now comes from a cost model of the measured tick (SKR 5 steps per tick, EBB36 20); the bench confirmation (hardware test #73, sweep) is owed |
+| ksk-afus | bench profile `c` (four motors at 25 steps per tick) failed at once with `Late` on the SKR Mini. The G0 burst limit now comes from a cost model of the measured tick (SKR 1 step per tick, the floor, because the model fits no step with two or more motors stepping in the same tick; EBB36 6); the bench sweep (hardware test #73) that measures it is owed; a cheaper `emit` is ksk-l9ro |
 | ksk-2823 | motion tick cost on the G0: idle cost cut and guarded, but ticks over the period still occur with four motors streaming (647 of 1.18 million on one run) |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
 | ksk-dxqj | homing reports "did not trigger" and stays `Ready` when the device was halted from outside mid-approach |

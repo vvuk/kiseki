@@ -327,55 +327,120 @@ poll) first emits what is buffered, so samples keep their order.
   20 on the first version).
   Expected high time about 0.5 us, low about 0.6 us.
 * Limit (G0, burst; PROPOSED 2026-11-30, ksk-afus, from the cost model
-  below, the user's decision to set it from the model): a build's own
-  limit is `step::max_steps_per_tick(chip, STEP ports, driven motors)`,
-  generated as `board::MAX_STEPS_PER_TICK` and reported as
-  `Capabilities::max_steps_per_tick`; `step::MAX_STEPS_PER_TICK` = 25 is
-  only the cap of every build. **SKR Mini E3 V3.0 (4 motors): 5 steps per
-  tick = 100 000 steps/s per motor, the same with all four running;
-  EBB36 (1 motor): 20 = 400 000 steps/s.** The simulator takes the
-  firmware's limit of the device's board (`kiseki_sim::firmware_step_limit`:
-  G0 from the cost model, H7 from the slot estimate; other chips keep
-  `SIM_MAX_STEPS_PER_TICK` = 25) unless a test sets one; the host planner
-  stays 0.05 below the device's value.
-* **Burst cost model (G0, `step::G0_BURST_COST`).** A tick with `m`
-  motors moving and at most `n` steps each costs
-  `other + m * motor + dir + n * slot` device ticks (slots are parallel:
-  `max(count)`, not the sum), and must fit the overrun guard's budget,
-  7/8 of the 400-tick period (350; the last eighth, 6.25 us per tick, is
-  left for USB, the link and thread mode, as for the timed build):
+  below, the user's decision to set it from the model; pending hardware
+  test #73): a build's own limit is `step::max_steps_per_tick(chip, STEP
+  ports, driven motors)`, generated as `board::MAX_STEPS_PER_TICK` and
+  reported as `Capabilities::max_steps_per_tick`; `step::MAX_STEPS_PER_TICK`
+  = 25 is only the cap of every build (and of a bench image's
+  `KISEKI_BURST_LIMIT`). **SKR Mini E3 V3.0 (4 motors): 1 step per tick =
+  20 000 steps/s per motor (the floor: the model fits no step with two or
+  more motors stepping in the same tick); EBB36 (1 motor): 6 = 120 000
+  steps/s.** The simulator takes the firmware's limit of the device's
+  board (`kiseki_sim::firmware_step_limit`: G0 from the cost model, H7
+  from the slot estimate; other chips keep `SIM_MAX_STEPS_PER_TICK` = 25)
+  unless a test sets one; the host planner stays 0.05 below the device's
+  value. What the example printers keep (planner at 0.95 steps per tick):
+  Ender 3 X/Y 237 mm/s at 80 steps/mm (max-velocity 200), Z 47 mm/s at
+  400 (max 5), extruder 204 mm/s of filament at 93 (max 50); Trident and
+  corexy-4z-ebb36 extruders on the EBB36 168 mm/s at 705 steps/mm (max
+  60) and 211 mm/s at 561 (max 60); Sovol Zero sim tool board (G0 stand-in,
+  one motor) 238 mm/s at 500 (max 100). None fails the bring-up check.
+  Finer microstepping on the SKR does: at 64 microsteps (320 steps/mm)
+  X/Y allow 59 mm/s, and bring-up refuses a higher `max-velocity`
+  (`StepRate`) until #73 raises the limit.
+* **Burst cost model (G0, `step::G0_BURST_COST`), from the code's
+  structure.** A burst tick runs: SysTick entry, fw-core's fast path
+  (per moving motor: evaluate the sample, hand its steps to the board's
+  `step`, which buffers them), then `flush_steps`, which calls
+  `BoardHal::emit_pending` once if any motor has steps: copy the pin and
+  DIR tables, `plan` each motor (count, DIR change), build the slot words,
+  write every changed DIR and wait the setup, then one run of parallel
+  slots per distinct count (`pulse_run_one`, one BSRR store per edge for
+  all motors), then the tick's chore and the statistics. Serial per motor:
+  the evaluation and `plan`; per tick: entry, chore, statistics and one
+  `emit` setup; per slot: the slot loop, shared by every motor (`max(count)`,
+  not the sum); per extra run: the run bookkeeping.
 
-  | term | device ticks | source |
-  |---|---|---|
-  | `other` (entry/exit, fw-core tick, chore, statistics) | 92 | MEASURED: SKR burst bench image, 2026-11-30 (main 5f031b8, #164): highest running-mean tick 140 with one motor (profile a; d 138), 284 with four (profile b), fitted as `other + motor = 140`, `other + 4 motor = 284` |
-  | `motor` (evaluation, staging, `emit` setup per moving motor) | 48 | MEASURED, same fit (profiles a and b step at most about 0.2 steps per tick, so slots are nearly absent from these figures) |
-  | `dir` (DIR writes, 250 ns setup) | 10 | ESTIMATE |
-  | `slot` (one parallel step slot) | 10 | ESTIMATE: 73 cycles at 64 MHz by cycle count = 9.1, rounded up; the analyser saw STEP high 417-542 ns |
+  A **catch-up tick** (entry a whole period late or more: fw-core runs
+  `CATCH_UP` = 2 samples per motor, both samples of motor 0, then motor 1,
+  ...): before this fix round the burst `step` emitted what was buffered
+  whenever a motor got its second sample, so four motors cost five `emit`
+  calls of up to `n` slots each (m0 alone; m0 + m1; m1 + m2; m2 + m3; m3
+  at the flush), about 3x a normal tick. Now a second sample in the same
+  direction joins the buffered count (`step::merges`): one `emit` of up to
+  `2n` slots; a motor reversing between its samples still emits first
+  (one more `emit`; a reversal passes through zero speed, so its counts are
+  small). Test `catch_up_tick_is_one_emit_when_directions_agree`.
 
-  Four motors: `92 + 192 + 10 + 5 * 10 = 344 <= 350`, 6 would be 354.
-  One motor: `150 + 20 * 10 = 350`. Two motors 15, three 10; five or
-  more motors on a G0 fit no step (the build refuses; mark motors
-  unused). The per-motor cap is enough to bound the whole tick because it
-  is derived with every driven motor at the cap at once (the device
-  enforces it per motor and sample; the host is told the same number).
-  The maximum ticks (as opposed to the running mean) are higher (profile
-  b 519, single ticks with a segment start, a chore or a USB preemption);
-  the guard's window rule and the three-in-a-row overrun rule tolerate
-  single long ticks, and the catch-up (`CATCH_UP` = 2 samples per motor)
-  recovers in the 50 ticks of slack. Hardware test #73 confirms or moves
-  the number (`bench stream --profile s`, a bench image built with
-  `KISEKI_BURST_LIMIT=25`).
+  Single tick: `other + m*motor + est(emit + m*plan + (m-1)*run + dir +
+  n*slot)`. Catch-up tick: `other + 2m*motor + est(emit + m*plan +
+  (m-1)*run + dir + 2n*slot)`. `est` adds 25 % to the ESTIMATE terms.
+
+  | term | device ticks | label | source |
+  |---|---|---|---|
+  | `other` (entry/exit, fast-path fixed part, chore, statistics) | 92 | FIT to MEASURED | SKR burst bench image 2026-11-30 (main 5f031b8, #164): highest running-mean tick 140 with one motor (profile a; d 138) and 284 with four (profile b); `other + motor = 140`, `other + 4 motor = 284`. Two points, two unknowns, no check. 49 of it is the chore and statistics (tick less fast path, a/b/d: MEASURED) |
+  | `motor` (evaluation, staging, per moving motor and sample) | 48 | FIT to MEASURED | same fit. Profiles a and b step at most about 0.2 steps per tick, so the fit holds part of `emit` and of segment starts, counted again below (conservative). The medians (136, 235) would give 33 |
+  | `emit` (one `emit_pending`: table copies, slot words, one run, the slot-loop call, exit) | 84 | ESTIMATE | cycle count of the release build (code in SRAM, 8 cycles per device tick): entry and table copies 113 instructions with 76 loads/stores, about 190 cycles; slot words about 165; run setup about 55; one run about 215; exit about 25: about 670 cycles. Consistent with profile a's longest fast path without a segment start, 196 against a typical 88 (one `emit` of one step on one motor: 108 = emit + plan + slot + 5) |
+  | `plan` (per motor with steps in an `emit`) | 9 | ESTIMATE | the per-motor loop body on its path with steps, about 50 instructions, 70 cycles |
+  | `run` (per run of slots beyond the first: counts that differ) | 27 | ESTIMATE | one more pass of the run loop, about 135 instructions with 45 loads/stores, 215 cycles |
+  | `dir` (DIR stores, 250 ns setup) | 10 | ESTIMATE | 3 device ticks of wait from a read after the stores, plus the stores |
+  | `slot` (one parallel step slot) | 10 | ESTIMATE | two waits of at least 3 device ticks (each ends at the first read past 3: 3-4) plus about 14 cycles per edge (`pulse_run_one`); the analyser saw STEP high 417-542 ns = 3.3-4.3 device ticks (#164 profile a), the low time is not measured |
+
+  Budgets: a single tick within the overrun guard's window rule, 7/8 of
+  the 400-tick period (350; the last eighth, 6.25 us per tick, is left
+  for USB, the link and thread mode, as for the timed build); a catch-up
+  tick within 3/2 of the period (600), so that an entry up to one whole
+  period late (lateness below 800: one missed SysTick) is worked off in at
+  most two catch-up ticks: each catch-up tick that costs `C` takes
+  `800 - C` off the lateness, and `Late` needs three overrunning ticks in
+  a row.
+
+  Results: **one motor 6** (single 344 of 350, catch-up 467 of 600; 7
+  would be 357). **Two to four motors: no step fits** (four motors at one
+  step: 561 with the margin and four different counts, 424 with equal
+  counts and no margin, both over the 400-tick period; two motors at one
+  step 362). A G0 build with 2..=4 driven motors therefore takes the
+  floor `step::G0_FLOOR_LIMIT` = 1 (the least a board can move with,
+  PROPOSED pending #73); more than four is refused. The model is
+  pessimistic where it double counts (the FIT terms already hold part of
+  `emit`), but no bench run has measured four motors stepping in the same
+  tick: profiles a, b and d step on a minority of ticks. If the model is
+  right, the SKR streaming four motors that step every tick overruns the
+  period whatever the limit, and the remedy is a cheaper `emit` (bean
+  ksk-l9ro), not a lower limit.
+
+  **What the model does not explain.** Profile c at 25 steps per tick on
+  four motors latched `System/Late`; the detail (own cost of the third
+  overrunning tick in a row) was 1832 device ticks on 2026-11-30 (main
+  5f031b8) and 4236 and 6172 on 2026-11-29 (older images). A single tick
+  at 4 x 25 models 664 (equal counts, no margin), the old five-`emit`
+  catch-up tick about 2300 (no margin). 1832 lies between: it fits a
+  catch-up tick if the per-motor or `emit` terms are smaller than modelled
+  (one equation, two unknowns), which the data cannot settle. 4236 and
+  6172 are above any tick the model gives at 4 x 25; something the model
+  leaves out contributed (in a burst image the tick's own cost is wall
+  time, so a preempting interrupt of higher priority counts in it; the
+  older images also differ in code). The model is therefore not
+  validated by any of the three; #73 is what validates or replaces it.
+
+  The maximum ticks (as opposed to the running mean) are higher than the
+  model (profile b 519: a segment start, the thermal chore at up to 194,
+  a USB preemption); the guard's window rule and the three-in-a-row rule
+  tolerate single long ticks. Hardware test #73 measures every term but
+  `run` (steady sweeps on 1, 2 and 4 motors, then reversing on 4:
+  `bench stream --profile s` on a bench image built with
+  `KISEKI_BURST_LIMIT=25`) and gives the refit procedure.
 * **Whole-interrupt budget** (the limits rest on this; only the slot-loop
   lines come from the disassembly, the rest are estimates, none measured):
 
-  | part | G0B1, 64 MHz, 1 port, 4 motors x 25 | H723, 400 MHz, 4 ports, 8 motors x 16 | basis |
+  | part | G0B1, 64 MHz, 1 port, 4 motors x 25 (historical: the G0 limit is now the burst cost model above) | H723, 400 MHz, 4 ports, 8 motors x 16 | basis |
   |---|---|---|---|
   | slot loop | 19..29 us | 12..34 us (16 slots of 0.75..2.10 us) | G0: cycle count of the release loop, 48..73 cycles per slot; H7: the cost model below |
   | DIR setup wait | 0.25 us | 0.25..0.75 us | by construction (+ read-back, DSB and timer reads on the H7) |
   | `emit` setup (per-motor plan, slot words, run bookkeeping) | about 5..9 us | about 1..3 us | estimate: 300..600 cycles on the M0+; on the M7 fewer cycles, but stack loads from AXI SRAM with the D-cache off |
   | `Device::poll`: evaluating the motors | about 4..12 us (1..3 us per motor, no 64-bit multiply) | about 2..6 us (8 motors, single-cycle 32x32->64 multiply) | estimate |
   | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | about 1..2 us | estimate, not every tick |
-  | total at the limit | about 30..55 us | about 16..46 us | against the 50 us period |
+  | total at the limit | about 30..55 us (wrong: four motors at 25 latch `Late`, #164) | about 16..46 us | against the 50 us period |
 
   These are estimates and the G0 ones were too low: before ksk-2823 the
   idle tick alone measured 443 device ticks max (hardware test 17,
@@ -383,8 +448,8 @@ poll) first emits what is buffered, so samples keep their order.
   and flash prefetch it is unmeasured (hardware tests 148 and 150).
   The G0 column at 25 does not fit: four motors at 25 steps per tick
   latch `System/Late` within three ticks on the SKR (#164, ksk-afus), so
-  the G0 limit now comes from the measured burst cost model above (SKR 5);
-  hardware test #73 confirms it with the sweep. The H7 column's 40 us rule is the Octopus
+  the G0 limit now comes from the burst cost model above (SKR 1, the
+  floor; EBB36 6); hardware test #73 measures it with the sweep. The H7 column's 40 us rule is the Octopus
   test at 8 motors x 16 (hardware test queue, Octopus step output).
 * **Several GPIO ports (ksk-kv0j, implemented, PROPOSED).** The board's
   STEP ports are listed at build time (`board::STEP_PORTS`, ascending,
@@ -470,7 +535,7 @@ poll) first emits what is buffered, so samples keep their order.
 * Bunching: per motor the steps are no more clumped than with the old
   sequential bursts (same slot length); all motors now start together at
   the tick start instead of up to ~20 us apart. The new regime only makes
-  bursts longer (up to 25 steps at roughly 0.8..1.3 MHz instantaneous,
+  bursts longer (up to the build's limit, at most 25 steps, at roughly 0.8..1.3 MHz instantaneous,
   then a gap). That instantaneous rate is below the TMC2209 maximum step
   frequency, `docs/tmc2209.md` "STEP rate limit". How the driver's
   MicroPlyer and the motor respond to bunched steps is unverified
@@ -482,7 +547,8 @@ poll) first emits what is buffered, so samples keep their order.
 * Tick overrun: new. The interrupt takes its start time as its first
   statement (so lock entry and the liveness/supervisor checks count) and
   compares the whole body's cost with the period. A single long tick, or
-  a catch-up poll that emits two bursts, only delays the next tick and
+  a catch-up tick (two samples per motor, one `emit` when directions
+  agree; cost in the burst cost model above), only delays the next tick and
   keeps positions exact (fw-core catches up), so it is counted, not
   faulted (`OverrunMonitor`, saturating, logged with the cost line). When
   `OVERRUN_FAULT_TICKS` = 3 ticks in a row overrun while a motor is busy,
@@ -492,8 +558,9 @@ poll) first emits what is buffered, so samples keep their order.
   long thread-mode critical section is not measured by this (the start is
   taken after entry); the counter is not in the status report (bean).
 * Evenness: steps of a tick come as a clump at up to ~830 k steps/s
-  then a gap. At 500 k steps/s that is 25 steps in the first ~30 us of
-  each 50 us. Its effect on motor noise and torque is a hardware test;
+  then a gap. At the old 25-step limit (500 k steps/s) that was 25 steps
+  in the first ~30 us of each 50 us; at the EBB36's 6, 6 steps in about
+  7 us. Its effect on motor noise and torque is a hardware test;
   (b)/(c) are the fix if it matters.
 
 What would go further: (d) doubles any generator; (b) or (c) give even
@@ -755,7 +822,8 @@ and must keep the property tests in `crates/kiseki-motion-eval/tests/prop.rs`
 - Per-step-timing generator design.
 - Device motion tick rate on real hardware (sim uses 20 kHz: 10 MHz / 500).
   The STM32 firmware uses 20 kHz too (8 MHz / 400, SysTick), PROPOSED; with
-  its parallel step limit of 5 steps per tick on the SKR (4 motors) that
-  is 100 k steps/s per motor, 400 k on the EBB36 ("Step output" above).
+  its parallel step limit of 1 step per tick on the SKR (4 motors, the
+  floor) that is 20 k steps/s per motor, 120 k on the EBB36 (6; "Step
+  output" above; PROPOSED pending #73).
   The Embassy time driver tick (1 MHz on the SKR firmware) is not the
   protocol device tick; that choice is separate and open.

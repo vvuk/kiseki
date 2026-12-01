@@ -2241,11 +2241,11 @@ mod tests {
     }
 
     /// The simulated device takes the firmware's burst step limit of its
-    /// board: SKR 5 (four motors; one unused: 10), EBB36 20, Octopus H723
-    /// 16 (four STEP ports, estimate), the Zero stand-in H723 20 (one
-    /// port, estimate); the simulator-only six-motor G0
-    /// board is one the firmware would refuse (`None`: the simulator keeps
-    /// its default of 25).
+    /// board: SKR 1 (four motors, the floor; one unused: still the floor),
+    /// EBB36 6 and the Zero tool stand-in (G0, one motor) 6, Octopus H723
+    /// 16 (four STEP ports, estimate), the Zero main stand-in H723 20 (one
+    /// port, estimate); the simulator-only seven-motor G0 board is one the
+    /// firmware would refuse (the simulator keeps its default of 25).
     #[test]
     fn firmware_step_limit_per_board() {
         let lim = |file: &str, unused: u8| {
@@ -2254,12 +2254,16 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused)
         };
-        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(5));
+        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(1));
         assert_eq!(
             lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
-            Some(10)
+            Some(1)
         );
-        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(20));
+        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(6));
+        assert_eq!(
+            lim("printers/boards/sovol-zero-sim-tool.board.kdl", 0),
+            Some(6)
+        );
         assert_eq!(lim("boards/btt-octopus-v1.1-h723.board.kdl", 0), Some(16));
         assert_eq!(
             lim("printers/boards/sovol-zero-sim-main.board.kdl", 0),

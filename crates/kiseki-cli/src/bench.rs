@@ -27,11 +27,18 @@
 //! * `c`: up to four motors at the step-rate limit (the device's
 //!   `max_steps_per_tick` every tick, or `--steps N` below it), direction
 //!   reversed every 20 ms;
-//! * `s`: sweep: profile c at 1 (or `--from N`), 2, ... steps per tick up
-//!   to the device's limit, `--seconds` each, with a verdict per step
-//!   count ([`verdict`]); it stops at the first failure. With a bench image
-//!   built with `KISEKI_BURST_LIMIT=25` it finds the real burst limit
-//!   (hardware test #73);
+//! * `s`: sweep ([`sweep`]): four series at 1 (or `--from N`), 2, ...
+//!   steps per tick up to the device's limit, `--seconds` each: steady
+//!   stepping (every tick exactly N steps, no reversal, a segment start
+//!   every second) on 1, 2 and 4 motors, then profile c (4 motors
+//!   reversing together every 20 ms). A verdict per run ([`verdict`]: no
+//!   fault, bit-exact, no lost tick, guard not tripped, typical tick within
+//!   7/8 of the period; the longest tick and the count of ticks over the
+//!   period are reported, not judged); a failed count is run once more and
+//!   a second failure ends its series. The last lines are a table with
+//!   every run's numbers (the refit of the burst cost model, hardware test
+//!   #73) and the highest passing count per series. With a bench image
+//!   built with `KISEKI_BURST_LIMIT=25` it finds the real burst limit;
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
@@ -235,21 +242,47 @@ pub fn profile_a(caps: &Capabilities, motor: u8, seconds: f64) -> Profile {
 /// Profile c: up to four motors at `steps` per tick (`None`: the step
 /// limit), reversing every 20 ms.
 pub fn profile_c(caps: &Capabilities, seconds: f64, steps: Option<u8>) -> Profile {
-    let h = hz(caps);
     let n = steps.unwrap_or(caps.max_steps_per_tick);
+    constant_profile(caps, seconds, 4, n, true)
+}
+
+/// Up to `motors` motors at exactly `n` steps per tick: reversing together
+/// every 20 ms (`reverse`, profile c), or steady (one direction, a segment
+/// every second, as profile a).
+pub fn constant_profile(
+    caps: &Capabilities,
+    seconds: f64,
+    motors: usize,
+    n: u8,
+    reverse: bool,
+) -> Profile {
+    let h = hz(caps);
     let v = f64::from(n);
     let ticks = (seconds * h) as u64;
-    let chunk = (0.02 * h).round().max(2.0) as u32;
-    let motors: Vec<u8> = usable(caps).into_iter().take(4).collect();
-    Profile {
-        name: format!(
+    let chunk = if reverse {
+        (0.02 * h).round().max(2.0) as u32
+    } else {
+        h.round().max(2.0) as u32
+    };
+    let motors: Vec<u8> = usable(caps).into_iter().take(motors).collect();
+    let name = if reverse {
+        format!(
             "c: motors {motors:?} at {n} steps/tick = {:.0} steps/s (device limit {}), reversing every {chunk} ticks",
             v * h,
             caps.max_steps_per_tick
-        ),
+        )
+    } else {
+        format!(
+            "steady: motors {motors:?} at {n} steps/tick = {:.0} steps/s (device limit {}), one direction",
+            v * h,
+            caps.max_steps_per_tick
+        )
+    };
+    Profile {
+        name,
         motors: motors
             .iter()
-            .map(|m| (*m, constant(v, ticks, chunk, true)))
+            .map(|m| (*m, constant(v, ticks, chunk, reverse)))
             .collect(),
     }
 }
@@ -1193,10 +1226,13 @@ where
     Ok(out)
 }
 
-/// Pass or fail of one sweep step: no fault, final positions bit-exact,
-/// no motion tick lost and no overrunning tick during the profile, and
-/// the typical tick (highest running mean) within the overrun guard's
-/// budget, 7/8 of the period. `Err` names what failed.
+/// Pass or fail of one sweep run, by what the firmware itself treats as a
+/// failure: no fault (`Late` is three overrunning ticks in a row), final
+/// positions bit-exact, no motion tick lost, the overrun guard not
+/// tripped, and the typical tick (highest running mean) within the guard's
+/// budget, 7/8 of the period. Single ticks over the period (segment
+/// starts, the thermal chore, USB) are not a failure: [`SweepRow`] reports
+/// their count and the longest tick as data. `Err` names what failed.
 pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> Result<u32, String> {
     let typ = v.samples.iter().map(|t| t.tick_typical).max().unwrap_or(0);
     let budget = period - (period >> 3);
@@ -1216,11 +1252,8 @@ pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> R
             t1.lost.wrapping_sub(t0.lost)
         ));
     }
-    if t1.overruns != t0.overruns {
-        bad.push(format!(
-            "{} overrunning ticks",
-            t1.overruns.wrapping_sub(t0.overruns)
-        ));
+    if t1.tripped {
+        bad.push("overrun guard tripped".into());
     }
     if v.samples.is_empty() {
         bad.push("no statistics sampled".into());
@@ -1234,10 +1267,117 @@ pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> R
     }
 }
 
-/// Profile `s`: profile c at `--from`, `--from + 1`, ... steps per tick up
-/// to the device's limit; a report and a verdict line per step count;
-/// stops at the first failure (clearing its fault). The last line names
-/// the highest passing count.
+/// One series of the sweep: `motors` at N steps per tick, steady or
+/// reversing (profile c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Series {
+    /// Motors stepping.
+    pub motors: usize,
+    /// Reversing together every 20 ms (profile c) instead of steady.
+    pub reverse: bool,
+}
+
+impl Series {
+    fn kind(&self) -> &'static str {
+        if self.reverse { "reversing" } else { "steady" }
+    }
+}
+
+/// The sweep's series on a device with `usable` motors: steady on 1, 2
+/// and 4 (each at most `usable`, no repeats), then reversing on 4 (or
+/// all).
+pub fn series(usable: usize) -> Vec<Series> {
+    let mut out: Vec<Series> = Vec::new();
+    for m in [1, 2, 4] {
+        let m = m.min(usable);
+        if m > 0 && !out.iter().any(|s| s.motors == m) {
+            out.push(Series {
+                motors: m,
+                reverse: false,
+            });
+        }
+    }
+    if usable > 0 {
+        out.push(Series {
+            motors: usable.min(4),
+            reverse: true,
+        });
+    }
+    out
+}
+
+/// One sweep run's numbers (device ticks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepRow {
+    /// The series.
+    pub series: Series,
+    /// Steps per tick per motor.
+    pub steps: u8,
+    /// Verdict ([`verdict`]).
+    pub pass: Result<(), String>,
+    /// Typical tick (running mean): highest and median over the samples.
+    pub typ_max: u32,
+    /// See `typ_max`.
+    pub typ_med: u32,
+    /// Fast path typical: highest over the samples.
+    pub fast_typ: u32,
+    /// Longest tick.
+    pub tick_max: u32,
+    /// Ticks over the period while moving in this run.
+    pub over: u32,
+    /// Longest entry lateness.
+    pub late_max: u32,
+}
+
+impl SweepRow {
+    fn of(
+        series: Series,
+        steps: u8,
+        period: u32,
+        t0: &TickTiming,
+        t1: &TickTiming,
+        v: &HostView,
+    ) -> Self {
+        let (_, med, mx) = spread(v.samples.iter().map(|t| t.tick_typical).collect());
+        Self {
+            series,
+            steps,
+            pass: verdict(period, t0, t1, v).map(|_| ()),
+            typ_max: mx,
+            typ_med: med,
+            fast_typ: v.samples.iter().map(|t| t.fast_typical).max().unwrap_or(0),
+            tick_max: v.samples.iter().map(|t| t.tick_max).max().unwrap_or(0),
+            over: t1.overruns.wrapping_sub(t0.overruns),
+            late_max: v.samples.iter().map(|t| t.late_max).max().unwrap_or(0),
+        }
+    }
+
+    /// The table line.
+    pub fn line(&self) -> String {
+        format!(
+            "{:<9} {:>6} {:>5} {:<5} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8}",
+            self.series.kind(),
+            self.series.motors,
+            self.steps,
+            if self.pass.is_ok() { "PASS" } else { "FAIL" },
+            self.typ_max,
+            self.typ_med,
+            self.fast_typ,
+            self.tick_max,
+            self.over,
+            self.late_max
+        )
+    }
+}
+
+/// Header of the sweep table.
+pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; late = longest entry lateness)\nkind      motors steps result typ-max typ-med fast-typ tick-max   over late-max";
+
+/// Profile `s`: every [`series`] at `--from`, `--from + 1`, ... steps per
+/// tick up to the device's limit; a report and a verdict line per run. A
+/// failed count is run once more; a second failure ends the series (its
+/// fault cleared); a tripped guard ends the sweep (the device needs a
+/// reset). Then the table and the highest passing count per series.
 fn sweep<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
@@ -1248,51 +1388,107 @@ where
     L::Error: std::fmt::Debug,
 {
     let mut out = Vec::new();
-    let mut best = None;
     let h = hz(caps);
-    for n in o.from..=caps.max_steps_per_tick {
-        let prof = profile_c(caps, o.seconds, Some(n));
-        if prof.motors.is_empty() {
-            return Err("profile s: no motor of this device".into());
-        }
-        require_idle_unconfigured(c, caps)?;
-        let t0 = timing(c, true)?;
-        let view = stream(c, caps, &prof, stop, o.leds)?;
-        let t1 = timing(c, false)?;
-        let r = report(&prof, caps, &t0, &t1, &view);
-        println!("{r}");
-        out.push(r);
-        let v = verdict(caps.motion_tick_ticks, &t0, &t1, &view);
-        let line = match &v {
-            Ok(typ) => format!(
-                "sweep {n} steps/tick ({:.0} steps/s per motor, {} motors): PASS (typical tick {typ} of {})",
-                f64::from(n) * h,
-                prof.motors.len(),
-                caps.motion_tick_ticks
-            ),
-            Err(e) => format!("sweep {n} steps/tick: FAIL ({e})"),
-        };
-        println!("{line}");
-        out.push(line);
-        if let Some(f) = view.fault {
-            eprintln!("sweep at {n} ended by a fault: {f:?}; clearing it");
-            let _ = c.clear_fault();
-        }
-        if v.is_err() {
-            break;
-        }
-        best = Some(n);
+    let all = series(usable(caps).len());
+    if all.is_empty() {
+        return Err("profile s: no motor of this device".into());
     }
-    let last = match best {
-        Some(n) => format!(
-            "sweep result: highest passing {n} steps/tick ({:.0} steps/s per motor); device limit {}",
-            f64::from(n) * h,
-            caps.max_steps_per_tick
-        ),
-        None => "sweep result: no step count passed".into(),
-    };
-    println!("{last}");
-    out.push(last);
+    if o.from > caps.max_steps_per_tick {
+        let l = format!(
+            "sweep: nothing to sweep (--from {} above the device's limit {})",
+            o.from, caps.max_steps_per_tick
+        );
+        println!("{l}");
+        out.push(l);
+        return Ok(out);
+    }
+    let mut rows: Vec<SweepRow> = Vec::new();
+    let mut tripped = false;
+    'series: for s in &all {
+        let mut tries = 0;
+        let mut n = o.from;
+        while n <= caps.max_steps_per_tick {
+            let prof = constant_profile(caps, o.seconds, s.motors, n, s.reverse);
+            require_idle_unconfigured(c, caps)?;
+            let t0 = timing(c, true)?;
+            let view = stream(c, caps, &prof, stop, o.leds)?;
+            let t1 = timing(c, false)?;
+            let r = report(&prof, caps, &t0, &t1, &view);
+            println!("{r}");
+            out.push(r);
+            let row = SweepRow::of(*s, n, caps.motion_tick_ticks, &t0, &t1, &view);
+            let line = match &row.pass {
+                Ok(()) => format!(
+                    "sweep {} {} motors {n} steps/tick ({:.0} steps/s per motor): PASS (typical tick {} of {}; longest {}, {} over the period)",
+                    s.kind(),
+                    s.motors,
+                    f64::from(n) * h,
+                    row.typ_max,
+                    caps.motion_tick_ticks,
+                    row.tick_max,
+                    row.over
+                ),
+                Err(e) => format!(
+                    "sweep {} {} motors {n} steps/tick: FAIL ({e})",
+                    s.kind(),
+                    s.motors
+                ),
+            };
+            println!("{line}");
+            out.push(line);
+            if let Some(f) = view.fault {
+                eprintln!("sweep at {n} ended by a fault: {f:?}; clearing it");
+                let _ = c.clear_fault();
+            }
+            let failed = row.pass.is_err();
+            rows.push(row);
+            if t1.tripped {
+                tripped = true;
+                break 'series;
+            }
+            if failed {
+                tries += 1;
+                if tries >= 2 {
+                    break;
+                }
+                continue;
+            }
+            tries = 0;
+            n += 1;
+        }
+    }
+    for l in std::iter::once(SWEEP_HEADER.to_string()).chain(rows.iter().map(SweepRow::line)) {
+        println!("{l}");
+        out.push(l);
+    }
+    if tripped {
+        let l = "sweep: the overrun guard tripped (TickOverrun, Shutdown): sweep ended; reset the board".to_string();
+        println!("{l}");
+        out.push(l);
+    }
+    for s in &all {
+        let best = rows
+            .iter()
+            .filter(|r| r.series == *s && r.pass.is_ok())
+            .map(|r| r.steps)
+            .max();
+        let l = match best {
+            Some(n) => format!(
+                "sweep result: {} {} motors: highest passing {n} steps/tick ({:.0} steps/s per motor); device limit {}",
+                s.kind(),
+                s.motors,
+                f64::from(n) * h,
+                caps.max_steps_per_tick
+            ),
+            None => format!(
+                "sweep result: {} {} motors: no step count passed",
+                s.kind(),
+                s.motors
+            ),
+        };
+        println!("{l}");
+        out.push(l);
+    }
     Ok(out)
 }
 
@@ -1794,26 +1990,67 @@ mod tests {
         assert!(e.contains("above the device's limit"), "{e}");
         let mut o = opts("s");
         o.seconds = 0.2;
-        o.from = lim - 2;
+        o.from = lim - 1;
         let r = main(&mut c, &caps, &o).unwrap();
+        let all = series(usable(&caps).len());
+        assert_eq!(all.len(), 4, "{all:?}");
         let passes = r.iter().filter(|l| l.contains(": PASS")).count();
-        assert_eq!(passes, 3, "{r:?}");
+        assert_eq!(passes, 2 * all.len(), "{r:?}");
+        // Steady runs are named so and do not reverse.
         assert!(
-            r.last()
-                .unwrap()
-                .contains(&format!("highest passing {lim} steps/tick")),
+            r.iter()
+                .any(|l| l.starts_with("profile steady: motors [0, 1]")),
             "{r:?}"
         );
+        // The table: header plus one row per run.
+        let h = r.iter().position(|l| l.starts_with("sweep table")).unwrap();
+        assert_eq!(
+            r[h + 1..].iter().filter(|l| l.contains(" PASS ")).count(),
+            2 * all.len()
+        );
+        for (s, kind) in [
+            (1, "steady"),
+            (2, "steady"),
+            (4, "steady"),
+            (4, "reversing"),
+        ] {
+            let want = format!("sweep result: {kind} {s} motors: highest passing {lim} steps/tick");
+            assert!(r.iter().any(|l| l.starts_with(&want)), "{want}: {r:?}");
+        }
+        // Nothing to sweep above the limit (finding 4).
+        o.from = lim + 1;
+        let r = main(&mut c, &caps, &o).unwrap();
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("nothing to sweep"), "{r:?}");
         assert_stopped(&mut c, &caps);
         drop(c);
         sim.stop().unwrap();
     }
 
     #[test]
-    fn sweep_verdict_fails_on_fault_loss_overrun_or_budget() {
+    fn sweep_series_per_motor_count() {
+        let f = |u| {
+            series(u)
+                .iter()
+                .map(|s| (s.motors, s.reverse))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(f(4), [(1, false), (2, false), (4, false), (4, true)]);
+        assert_eq!(f(8), [(1, false), (2, false), (4, false), (4, true)]);
+        assert_eq!(f(1), [(1, false), (1, true)]);
+        assert_eq!(f(3), [(1, false), (2, false), (3, false), (3, true)]);
+        assert!(f(0).is_empty());
+    }
+
+    /// Review finding 3: the verdict fails on what the firmware treats as
+    /// a failure (fault, lost tick, guard, typical over budget, positions)
+    /// and not on single ticks over the period, which are data.
+    #[test]
+    fn sweep_verdict_fails_on_fault_loss_guard_or_budget_not_single_overruns() {
         let t = TickTiming::default();
         let ok = TickTiming {
             tick_typical: 344,
+            tick_max: 519,
             ..TickTiming::default()
         };
         let mut v = HostView {
@@ -1822,6 +2059,25 @@ mod tests {
             ..HostView::default()
         };
         assert_eq!(verdict(400, &t, &t, &v), Ok(344));
+        // 610 single overrunning ticks (profile b on 2026-11-30): a pass.
+        let over = TickTiming {
+            overruns: 610,
+            ..TickTiming::default()
+        };
+        assert_eq!(verdict(400, &t, &over, &v), Ok(344));
+        let row = SweepRow::of(
+            Series {
+                motors: 4,
+                reverse: false,
+            },
+            3,
+            400,
+            &t,
+            &over,
+            &v,
+        );
+        assert_eq!((row.over, row.tick_max, row.typ_max), (610, 519, 344));
+        assert!(row.line().contains("PASS"), "{}", row.line());
         v.samples[0].tick_typical = 351;
         assert!(
             verdict(400, &t, &t, &v)
@@ -1830,17 +2086,26 @@ mod tests {
         );
         v.samples[0].tick_typical = 300;
         let t1 = TickTiming {
-            overruns: 2,
             lost: 1,
+            tripped: true,
             ..TickTiming::default()
         };
         let e = verdict(400, &t, &t1, &v).unwrap_err();
         assert!(
-            e.contains("2 overrunning") && e.contains("1 motion ticks lost"),
+            e.contains("guard tripped") && e.contains("1 motion ticks lost"),
             "{e}"
         );
         v.exact = false;
         assert!(verdict(400, &t, &t, &v).unwrap_err().contains("bit-exact"));
+        v.exact = true;
+        v.fault = Some(Fault {
+            source: FaultSource::System,
+            code: FaultCode::Late,
+            severity: Severity::StopMotion,
+            tick: 0,
+            detail: 1832,
+        });
+        assert!(verdict(400, &t, &t, &v).unwrap_err().contains("Late"));
     }
 
     /// Profile b over a simulated USB-like transmit path (`tx`), 10 s:

@@ -376,14 +376,19 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
             let h = env("KISEKI_TEST_FANS").map_or(device.build_hash(), |spec| {
                 kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
             });
-            env("KISEKI_TEST_NEOPIXEL").map_or(h, |spec| {
+            let h = env("KISEKI_TEST_NEOPIXEL").map_or(h, |spec| {
                 kiseki_fw_support::tables::test_neopixel_hash(h, &spec)
-            })
+            });
+            // Validated further down (bench images only, 1..=25); an
+            // unparsable value fails there.
+            env("KISEKI_BURST_LIMIT")
+                .and_then(|v| v.parse::<u32>().ok())
+                .map_or(h, |n| kiseki_fw_support::step::burst_limit_hash(h, n))
         }
     );
     let _ = writeln!(
@@ -614,8 +619,9 @@ fn main() {
     // (kiseki_fw_support::step_interval::g0_timed).
     if !timed && max_steps == 0 {
         fail(format!(
-            "board {}: burst step output: a motion tick with {driven} motors does not fit the period (kiseki_fw_support::step::G0_BURST_COST); mark motors unused (KISEKI_UNUSED_MOTORS)",
-            board.id
+            "board {}: burst step output: a G0 build drives at most {} motors, this one {driven} (kiseki_fw_support::step::G0_BURST_COST); mark motors unused (KISEKI_UNUSED_MOTORS)",
+            board.id,
+            kiseki_fw_support::step::G0_FLOOR_MOTORS
         ));
     }
     let (max_steps, why) = if timed {
@@ -630,6 +636,11 @@ fn main() {
         (
             l.steps_per_tick,
             "timed step output: kiseki_fw_support::step_interval::g0_timed, the handler's share and the tick budget with every motor at the limit",
+        )
+    } else if family != Family::H7 && kiseki_fw_support::step::G0_BURST_COST.limit(driven) == 0 {
+        (
+            max_steps,
+            "G0 burst: the cost model fits no step with every driven motor stepping in the same tick, so the floor kiseki_fw_support::step::G0_FLOOR_LIMIT; PROPOSED pending hardware test #73",
         )
     } else {
         (

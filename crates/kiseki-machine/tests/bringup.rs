@@ -30,6 +30,27 @@ fn board_hash_mismatch_says_reflash() {
     sim.stop();
 }
 
+/// A sweep bench image (`KISEKI_BURST_LIMIT=25`) reports a build hash of
+/// its own: a printer config's bring-up refuses it instead of planning to
+/// its hand-set step limit (review of ksk-afus, finding 7).
+#[test]
+fn burst_limit_bench_image_is_refused() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let d = &cfg.devices[0];
+    let normal = d.board.resolve(&d.choices).unwrap().build_hash();
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(kiseki_fw_support::step::burst_limit_hash(normal, 25))];
+    so.max_steps_per_tick = Some(25);
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+        Err(e @ MachineError::BoardMismatch { .. }) => {
+            assert!(e.to_string().contains("rebuild the firmware"), "{e}");
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
 #[test]
 fn missing_device_does_not_answer() {
     let cfg = config("corexy-4z-ebb36.kdl");

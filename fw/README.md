@@ -152,14 +152,19 @@ in `docs/hardware-test-queue.md`.
   >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
   the write; a slot is about 1.2 us by cycle count). **Step limit from the
   burst cost model (`kiseki_fw_support::step::G0_BURST_COST`, PROPOSED
-  2026-11-30, ksk-afus; `docs/motion.md` "Step output"): SKR (4 motors) 5
-  steps per motor per tick = 100 000 steps/s per motor with all four
-  running; EBB36 (1 motor) 20 = 400 000 steps/s**; a larger sample is emitted in full (position stays right) and then
+  2026-11-30, ksk-afus, pending hardware test #73; `docs/motion.md` "Burst
+  cost model"): SKR (4 motors) 1 step per motor per tick = 20 000 steps/s
+  per motor (the floor `G0_FLOOR_LIMIT`: the model fits no step with two
+  or more motors stepping in the same tick); EBB36 (1 motor) 6 = 120 000
+  steps/s**; a larger sample is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
 * Tick overrun: a motion interrupt body longer than its period (400
   device ticks) on 3 consecutive ticks while a motor is busy raises
   `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
-  single long tick is only counted.
+  single long tick is only counted. A catch-up tick (fw-core runs two
+  samples per motor after an entry a whole period late) merges a motor's
+  second sample into its buffered count when the direction is the same
+  (`step::merges`): one `emit` per tick, not one per motor and sample.
 * **Overrun guard** (ksk-2823; user requirement: USB must always come
   up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
   from handler entry to its end (late entry because thread mode held the
@@ -1256,11 +1261,14 @@ KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
 
 **Burst limit by hand** (bench images only, burst output):
 `KISEKI_BURST_LIMIT=N` (1..=25) advertises N steps per motor per tick
-instead of the modelled limit (`step::G0_BURST_COST`; SKR 5), with a build
+instead of the modelled limit (`step::G0_BURST_COST`; SKR 1), with a build
 warning; refused without `--features bench-stream` and with
-`KISEKI_STEP_OUTPUT=timed`. With N = 25, `kiseki-cli bench stream
---profile s` sweeps four motors from 1 step per tick upward and stops at
-the first failing count (hardware test #73):
+`KISEKI_STEP_OUTPUT=timed`. The image's build hash includes N
+(`tables::burst_limit_hash`), so a printer config's bring-up refuses it
+(board hash mismatch) and never plans to the hand-set limit. With N = 25,
+`kiseki-cli bench stream --profile s` sweeps steady stepping on 1, 2 and 4
+motors and then profile c, each from 1 step per tick upward, and prints a
+table for the refit of the cost model (hardware test #73):
 
 ```sh
 CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
