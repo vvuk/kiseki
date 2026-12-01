@@ -37,6 +37,20 @@ fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     cfg
 }
 
+/// The Ender 3 example with the model calibration (its
+/// `home-max-approach` covers the whole Z travel: tests may start Z
+/// homing from far above the bed).
+fn ender() -> kiseki_config::PrinterConfig {
+    config("ender3-skr-mini.kdl")
+}
+
+/// The same with the default unhomed approach bound (10 mm).
+fn default_bound() -> kiseki_config::PrinterConfig {
+    let mut cfg = ender();
+    cfg.probe.as_mut().unwrap().max_approach = kiseki_config::probe::PROBE_DEFAULT_MAX_APPROACH;
+    cfg
+}
+
 fn opts(z: f64) -> SimOptions {
     let mut so = sim_opts([30.0, 25.0, z]);
     so.bed_z = BED_Z;
@@ -165,7 +179,7 @@ fn zjog_total_descent_is_bounded() {
 /// Home Z with the model calibration while a fault hits the probe after
 /// `after` of the approach.
 fn fault_mid_approach(fault: SimProbeFault) {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(60.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let p = sim.probe().unwrap();
@@ -177,6 +191,19 @@ fn fault_mid_approach(fault: SimProbeFault) {
         // The stationary reading and the start: then well into the
         // approach (5 mm/s from about 60 mm).
         m.clock().sleep(Duration::from_secs(3));
+        // The approach moves in 1 mm steps with a reading between them:
+        // inject while a step is moving, so the device's own stop is what
+        // is tested.
+        let mut last = sim.motor_steps();
+        for _ in 0..1000 {
+            m.clock().sleep(Duration::from_millis(1));
+            let now = sim.motor_steps();
+            if now != last {
+                break;
+            }
+            last = now;
+        }
+        assert_ne!(last, sim.motor_steps(), "Z never moving");
         let z_at = height(&sim);
         p.lock().unwrap().fault = fault;
         (h.join().unwrap(), z_at)
@@ -217,7 +244,7 @@ fn amplitude_error_mid_approach_stops_and_faults() {
 
 #[test]
 fn near_the_bed_lifts_first_and_stuck_near_refuses() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = ender();
     // 1 mm above the bed: below trigger 2 + safe-start 1.
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 1.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
@@ -249,7 +276,7 @@ fn near_the_bed_lifts_first_and_stuck_near_refuses() {
 
 #[test]
 fn reading_through_the_model_calibration() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 2.5));
     let st = m.probe_status().unwrap();
     let r = st.reading.unwrap().unwrap();
@@ -309,7 +336,7 @@ fn noisy_or_reversed_probe_calibration_is_refused() {
 /// and triggers on real data; Z is right.
 #[test]
 fn homing_from_far_with_amplitude_high() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = ender();
     assert_eq!(
         cfg.probe.as_ref().unwrap().far_status,
         kiseki_proto::PROBE_STATUS_AHE
@@ -333,7 +360,7 @@ fn homing_from_far_with_amplitude_high() {
 /// moved Z.
 #[test]
 fn far_flags_none_makes_amplitude_high_fatal() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = ender();
     cfg.probe.as_mut().unwrap().far_status = 0;
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
@@ -348,13 +375,16 @@ fn far_flags_none_makes_amplitude_high_fatal() {
 }
 
 /// No metal under the coil (wrong `xy-position`, a removed sheet on a
-/// non-metal bed, a fallen coil): the probe never triggers. The approach
-/// runs to its bound (Z travel + 2 x retract) and ends there; homing fails,
+/// non-metal bed, a fallen coil): every reading is far and the probe
+/// never triggers. With Z unhomed the approach stops at
+/// `home-max-approach` (default 10 mm, not the axis travel); homing fails,
 /// the machine faults (no automatic retry), Z stays unhomed and a second
 /// homing is refused.
 #[test]
-fn no_metal_under_the_coil_runs_to_the_bound_and_faults() {
-    let cfg = config("ender3-skr-mini.kdl");
+fn no_metal_under_the_coil_stops_at_the_unhomed_bound_and_faults() {
+    let cfg = default_bound();
+    let bound = cfg.probe.as_ref().unwrap().max_approach;
+    assert_eq!(bound, 10.0);
     let mut so = opts(BED_Z + 20.0);
     so.probe_spec = Some(kiseki_sim::SimProbeSpec {
         delta: 0.0,
@@ -367,22 +397,148 @@ fn no_metal_under_the_coil_runs_to_the_bound_and_faults() {
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(
-        matches!(e, MachineError::Faulted(ref s) if s.contains("did not trigger")),
+        matches!(e, MachineError::Faulted(ref s) if s.contains("did not see the bed") && s.contains("home-max-approach")),
         "{e}"
     );
     assert!(matches!(m.state(), State::Faulted(_)));
     assert!(!m.homed()[2]);
-    let z = cfg.axis(Axis::Z);
-    let bound = (z.max - z.min) + 2.0 * z.homing.as_ref().unwrap().retract;
     let ran = z0 - sim.toolhead()[2];
     println!("ran {ran:.3} mm of the {bound:.3} mm bound");
     assert!((ran - bound).abs() < 0.01, "{ran} vs {bound}");
+    assert!(height(&sim) > 9.9, "{}", height(&sim));
     let a = sim.motor_steps();
     assert!(m.home(&[Axis::Z]).is_err(), "no retry while faulted");
     m.clock().sleep(Duration::from_millis(100));
     assert_eq!(a, sim.motor_steps());
     drop(m);
     sim.stop();
+}
+
+/// The same with a chip that does not flag amplitude-high: valid readings
+/// at the free-air frequency (plausible, above the calibrated range) the
+/// whole way. The unhomed bound stops it too. The bound limits travel, not
+/// contact: a start lower than the bound above the bed would reach the bed
+/// (`docs/eddy-probe.md`, "Approach bounds").
+#[test]
+fn valid_free_air_reading_stops_at_the_unhomed_bound() {
+    let cfg = default_bound();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::NoMetal;
+    m.clock().sleep(Duration::from_millis(50));
+    let r = m.probe_status().unwrap().reading.unwrap().unwrap();
+    assert!(r.samples > 0 && r.far == 0, "{r}");
+    assert_eq!(r.height, Some(MapHeight::AboveRange));
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(e.to_string().contains("did not see the bed"), "{e}");
+    let h = height(&sim);
+    assert!((h - 5.0).abs() < 0.02, "{h}");
+    drop(m);
+    sim.stop();
+}
+
+/// A start reading far outside the calibration (here the coil board's
+/// clock runs at 16 MHz while the config says 12 MHz, so every frequency
+/// reads 25 % low): refused before anything moves.
+#[test]
+fn implausible_start_reading_is_refused_before_motion() {
+    let cfg = ender();
+    let mut so = opts(BED_Z + 3.0);
+    so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+        external_hz: 16.0e6,
+        ..Default::default()
+    });
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Homing { ref msg, .. } if msg.contains("plausible")),
+        "{e}"
+    );
+    assert_eq!(sim.toolhead()[2], z0, "nothing moved");
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
+/// A reading frozen inside the calibrated range above the trigger height
+/// (stuck chip or stream): the first approach step does not lower it and
+/// the approach stops there, well above the bed.
+#[test]
+fn stuck_in_range_reading_stops_after_one_step() {
+    let cfg = ender();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 5.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.clock().sleep(Duration::from_millis(50));
+    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::Stuck;
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Faulted(ref s) if s.contains("stuck")),
+        "{e}"
+    );
+    let h = height(&sim);
+    assert!((h - 4.0).abs() < 0.02, "one 1 mm step: {h}");
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
+/// Home Z from far above; inject `fault` once the nozzle is below `at` mm
+/// above the bed (inside the calibrated range); returns the error and the
+/// height where it stopped.
+fn fault_in_range(fault: SimProbeFault, at: f64) -> (MachineError, f64, f64) {
+    let cfg = ender();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let p = sim.probe().unwrap();
+    let (r, z_at) = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        let mut z_at = f64::NAN;
+        for _ in 0..20_000 {
+            if height(&sim) < at {
+                z_at = height(&sim);
+                p.lock().unwrap().fault = fault;
+                break;
+            }
+            m.clock().sleep(Duration::from_millis(1));
+        }
+        (h.join().unwrap(), z_at)
+    });
+    assert!(z_at.is_finite(), "never got below {at} mm");
+    let e = r.unwrap_err();
+    let stop = height(&sim);
+    println!("{fault:?} at {z_at:.3} mm, stopped at {stop:.3} mm: {e}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+    (e, z_at, stop)
+}
+
+/// Plausible readings, then frozen just above the trigger height: stopped
+/// within one more step (never below half the trigger height).
+#[test]
+fn reading_frozen_mid_approach_stops_above_the_bed() {
+    let (e, _, stop) = fault_in_range(SimProbeFault::Stuck, 3.2);
+    assert!(e.to_string().contains("stuck"), "{e}");
+    let trig = config("ender3-skr-mini.kdl").probe.unwrap().trigger_height;
+    assert!(stop > trig / 2.0 - 0.02, "{stop}");
+}
+
+/// In range, then every reading far (the coil lifted away, pulled off its
+/// mount): stopped at the end of the step.
+#[test]
+fn coil_lifted_mid_approach_stops() {
+    let (e, z_at, stop) = fault_in_range(SimProbeFault::Far, 4.0);
+    assert!(e.to_string().contains("then far"), "{e}");
+    assert!(z_at - stop < 2.0 + 0.02, "{z_at} -> {stop}");
 }
 
 /// The manual jog budget outlives abort/start, bounds upward jogs, and
@@ -430,7 +586,8 @@ fn probe_on_another_device_than_the_z_motors() {
         &t[..a],
         &t[b..]
     );
-    let cfg = config_text("probe-other-device", &text);
+    let mut cfg = config_text("probe-other-device", &text);
+    cfg.probe.as_mut().unwrap().max_approach = 100.0; // default 10 mm
     let p = cfg.probe.as_ref().unwrap();
     let zdev: Vec<usize> = cfg
         .steppers
@@ -461,7 +618,7 @@ fn probe_on_another_device_than_the_z_motors() {
 /// stops above the bed and faults with the reason, Z unhomed.
 #[test]
 fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
     m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
     assert!(m.homed()[2]);
@@ -497,7 +654,7 @@ fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
 /// homing (`offset` = coil minus nozzle), so the coil is over the point.
 #[test]
 fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = ender();
     cfg.probe.as_mut().unwrap().offset = (-30.0, 12.0);
     let (px, py) = cfg.axis(Axis::Z).homing.as_ref().unwrap().xy.unwrap();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));

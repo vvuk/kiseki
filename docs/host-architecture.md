@@ -545,13 +545,19 @@ the coil to `xy-position` (nozzle = it minus the coil offset); a stationary 100 
 "far" samples read as above the range); below trigger height +
 safe-start offset (or below the calibrated range) -> lift `max(2 x retract,
 trigger + safe + 1)` mm (blind unless Z was homed, then limited by the axis
-top) and read again, still near -> `Homing` error; one triggered approach
+top) and read again, still near -> `Homing` error; a start reading
+implausible for the calibration (a frequency more than one calibrated
+span outside it) -> `Homing` error before motion; the approach as
+triggered steps of at most 1 mm (and half the trigger height)
 (`TriggerCondition::Probe`, `above`, threshold = DATA of the trigger
-height through the map, at most travel + 2 x retract); `AlreadyTriggered`
+height through the map), at most `home-max-approach` (default 10 mm)
+with Z unhomed or down to the floor above the known bed with Z homed,
+with a 20 ms stationary reading between steps that must show the bed
+approaching (in range: at least half the step closer, never back to
+far) else machine fault (eddy-probe.md, "Approach bounds"); `AlreadyTriggered`
 lifts once (`2 x retract` clamped to the axis top when Z was homed, else
 trigger height + 1 mm), reads again (must be far) and retries once;
-`NotTriggered` (the whole bound ran: the nozzle most likely reached the
-bed) -> machine fault, no retry; a device fault during the approach (probe error or
+the bound used up without a trigger -> machine fault, no retry; a device fault during the approach (probe error or
 stale stream: the device stopped the group itself) -> machine fault;
 `ProbeNotReady` at arm -> `Homing` error; then a stationary 100 ms reading
 through the map **sets Z** (it must lie within -0.5/+0.25 mm of the

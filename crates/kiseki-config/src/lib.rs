@@ -2392,7 +2392,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 // coil point and the nozzle point must lie inside the X/Y
                 // limits (the only bed geometry known here). A point that
                 // is inside the limits but off the bed still homes into
-                // the bed: docs/eddy-probe.md, "No metal under the coil".
+                // the bed: docs/eddy-probe.md, "Approach bounds".
                 if let (Some(x), Some(y)) = (&axes[0], &axes[1]) {
                     for (what, (cx, cy)) in [
                         ("xy-position", xy),

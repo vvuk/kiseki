@@ -11,8 +11,12 @@
 //! map ([`kiseki_config::probe::FreqMap`]).
 //!
 //! Safety (a Z homing bug drives the nozzle into the bed): every refusal
-//! is checked before motion; the approach is a triggered move bounded to
-//! the axis travel plus `2 x retract`; a probe error or stale stream
+//! is checked before motion, including a plausible start reading; the
+//! approach is a series of triggered steps of at most 1 mm, bounded with Z
+//! unhomed by `home-max-approach` (default 10 mm) and with Z homed by a
+//! floor above the known bed, and between steps the reading must show the
+//! bed approaching (`docs/eddy-probe.md`, "Approach bounds"); a probe
+//! error or stale stream
 //! during the approach stops the motors on the device (fw-core) and faults
 //! the machine here; Z is set from a stationary reading after the stop,
 //! which must agree with the trigger height; the manual jog moves at most
@@ -54,6 +58,88 @@ pub const SWEEP_OVERSHOOT: f64 = 0.5;
 pub const HOMED_APPROACH_BELOW: f64 = 1.5;
 /// ... and never below this known Z, mm.
 pub const HOMED_APPROACH_FLOOR: f64 = 0.3;
+
+/// The approach moves in steps of at most this, mm (and at most half the
+/// trigger height): between steps the host checks the reading
+/// ([`approach_progress`]), and a stalled host leaves at most one step
+/// queued on the device.
+pub const APPROACH_STEP_MAX: f64 = 1.0;
+/// Once the reading is inside the calibrated range, each approach step of
+/// `d` mm must lower the measured height by at least this times `d`.
+pub const APPROACH_MIN_RATIO: f64 = 0.5;
+/// Stationary reading between approach steps, ms.
+pub const STEP_READ_MS: u64 = 20;
+
+/// The approach step for trigger height `trig`, mm.
+pub fn approach_step(trig: f64) -> f64 {
+    APPROACH_STEP_MAX.min(trig / 2.0)
+}
+
+/// What a reading between approach steps says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Progress {
+    /// Above the calibrated range or far: no height yet.
+    Far,
+    /// A height inside the range, above the trigger height, mm.
+    InRange(f64),
+    /// At or past the trigger height (the device did not stop because the
+    /// step ended between samples): the stationary check decides.
+    Arrived,
+}
+
+/// The progress check between approach steps (`docs/eddy-probe.md`,
+/// "Approach bounds"): `prev` is the last in-range height (if any),
+/// `now` the reading after a step of `moved` mm down. Once in range the
+/// height must fall by at least [`APPROACH_MIN_RATIO`] x `moved` per
+/// step, and may not go back to far.
+pub fn approach_progress(
+    prev: Option<f64>,
+    now: MapHeight,
+    moved: f64,
+    trig: f64,
+) -> Result<Progress, String> {
+    match now {
+        MapHeight::BelowRange => Ok(Progress::Arrived),
+        MapHeight::Height(h) if h <= trig => Ok(Progress::Arrived),
+        MapHeight::AboveRange => match prev {
+            Some(p) => Err(format!(
+                "the probe read {p:.3} mm, then far after moving {moved:.3} mm toward the bed: the reading does not follow the bed"
+            )),
+            None => Ok(Progress::Far),
+        },
+        MapHeight::Height(h) => {
+            if let Some(p) = prev
+                && p - h < APPROACH_MIN_RATIO * moved
+            {
+                return Err(format!(
+                    "the probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at least {:.3} mm less): the reading is stuck or does not follow the bed",
+                    APPROACH_MIN_RATIO * moved
+                ));
+            }
+            Ok(Progress::InRange(h))
+        }
+    }
+}
+
+/// Is a start reading plausible for the calibration `map`? Far
+/// (amplitude-high) is; a frequency is when it lies within one calibrated
+/// span (`f_hi - f_lo`) beyond either end of the calibrated range. Far
+/// outside it (another coil, a wrong `reference-clock`, dividers or
+/// calibration file, a broken coil) the map's heights mean nothing.
+pub fn plausible_start(m: &ProbeMeasurement, map: &FreqMap) -> Result<(), String> {
+    if m.samples == 0 {
+        return Ok(());
+    }
+    let span = map.f_hi - map.f_lo;
+    let (lo, hi) = (map.f_lo - span, map.f_hi + span);
+    if !(lo..=hi).contains(&m.freq) {
+        return Err(format!(
+            "the probe reads {:.0} Hz, outside the plausible {lo:.0}..{hi:.0} Hz for its calibration ({:.0}..{:.0} Hz over {:.2}..{:.2} mm): check `reference-clock`, the dividers, the coil and the calibration file",
+            m.freq, map.f_lo, map.f_hi, map.h_lo, map.h_hi
+        ));
+    }
+    Ok(())
+}
 
 /// The lowest known Z a probe approach may be commanded to when Z was
 /// homed before it (a guard against a probe that reads "far" all the way
@@ -807,8 +893,9 @@ impl Inner {
             MapHeight::BelowRange => true,
             MapHeight::AboveRange => false,
         };
-        let (_, now) = self.probe_height_now()?;
-        if near(now) {
+        let (m0, mut start) = self.probe_height_now()?;
+        plausible_start(&m0, &map).map_err(|e| self.homing_error(e))?;
+        if near(start) {
             self.probe_lift(lift, known, &h)?;
             *moved = true;
             lifted = true;
@@ -818,8 +905,12 @@ impl Inner {
                     "the probe still reads near the bed after lifting {lift} mm ({m2}): check the probe, its calibration and that the coil is over the bed"
                 )));
             }
+            plausible_start(&m2, &map).map_err(|e| self.homing_error(e))?;
+            start = now2;
         }
-        // 3. Approach with the device trigger at the trigger height.
+        // 3. Approach in steps with the device trigger at the trigger
+        // height armed in each; between steps the reading must show the
+        // bed approaching (`docs/eddy-probe.md`, "Approach bounds").
         let f_trig = map
             .freq_at(trig)
             .ok_or_else(|| self.homing_error("trigger height outside the calibration".into()))?;
@@ -830,29 +921,54 @@ impl Inner {
             count: p.cfg.trigger_samples,
         };
         let full_travel = (ac.max - ac.min) + 2.0 * h.retract;
+        // Unhomed: `home-max-approach` (never more than the full travel).
+        let unhomed_bound = p.cfg.max_approach.min(full_travel);
         let floor = homed_approach_floor(trig);
+        let step = approach_step(trig);
         let start_z = self.toolhead()[2];
+        let mut prev = match start {
+            MapHeight::Height(v) => Some(v),
+            _ => None,
+        };
+        let mut ran = 0.0f64;
         let mut clock_retries = 0;
         let mut retried_trigger = false;
         let rep = loop {
             // Z homed before: never below `floor` of the known Z. Unhomed:
-            // the full travel bound.
-            let travel = if known {
-                let t = self.toolhead()[2] - floor;
-                if t <= 0.0 {
+            // at most `unhomed_bound` of travel in this approach.
+            let left = if known {
+                self.toolhead()[2] - floor
+            } else {
+                unhomed_bound - ran
+            };
+            if left <= 1e-6 {
+                let msg = if known && ran == 0.0 {
                     return Err(self.homing_error(format!(
                         "the known Z {:.2} is at or below the approach floor {floor:.2} mm: {}",
                         self.toolhead()[2],
                         HOMED_BOUND_ADVICE
                     )));
-                }
-                t.min(full_travel)
-            } else {
-                full_travel
-            };
+                } else if known {
+                    format!(
+                        "homing z: the probe did not trigger before the approach floor Z{floor:.2} (trigger height {trig} - {HOMED_APPROACH_BELOW} mm, at least {HOMED_APPROACH_FLOOR} mm, of the Z known from the last homing): {HOMED_BOUND_ADVICE}"
+                    )
+                } else {
+                    format!(
+                        "homing z: the probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm (`home-max-approach`); the last reading was {}. Either the nozzle started higher than that above the bed, or the probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading). Check `probe` a few mm above the bed before `recover`",
+                        match prev {
+                            Some(v) => format!("{v:.3} mm"),
+                            None => "far".into(),
+                        }
+                    )
+                };
+                self.fault(msg.clone());
+                return Err(MachineError::Faulted(msg));
+            }
+            let d = step.min(left);
+            let z_before = self.toolhead()[2];
             let (rep, members) = match self.triggered(
                 axis,
-                -travel,
+                -d,
                 h.speed,
                 h.accel,
                 p.cfg.device,
@@ -865,7 +981,7 @@ impl Inner {
                     clock_retries += 1;
                     continue;
                 }
-                Err(TrigErr::Host(HostError::Group(GroupError::ProbeNotReady))) => {
+                Err(TrigErr::Host(HostError::Group(GroupError::ProbeNotReady))) if ran == 0.0 => {
                     // Refused at arm: nothing of this move ran.
                     return Err(self.homing_error(
                             "the device refused to arm the probe trigger (not configured, no fresh error-free sample): check `probe`".into(),
@@ -883,6 +999,9 @@ impl Inner {
             }
             match &rep.outcome {
                 Outcome::Triggered => break rep,
+                // Past the threshold at the arm of a later step: the last
+                // step ended between samples just at the trigger height.
+                Outcome::AlreadyTriggered if prev.is_some() => break rep,
                 Outcome::AlreadyTriggered if !retried_trigger => {
                     // Read far enough a moment ago, past the threshold at
                     // arm: one bounded lift (limit-checked when Z's
@@ -909,25 +1028,35 @@ impl Inner {
                         "the probe reads past the trigger height even after lifting: check the probe and its calibration".into(),
                     ));
                 }
-                Outcome::NotTriggered if known => {
-                    // Z was homed: the approach stopped at the floor above
-                    // the known bed, without a trigger.
-                    let msg = format!(
-                        "homing z: the probe did not trigger before the approach floor Z{floor:.2} (trigger height {trig} - {HOMED_APPROACH_BELOW} mm, at least {HOMED_APPROACH_FLOOR} mm, of the Z known from the last homing): {HOMED_BOUND_ADVICE}"
-                    );
-                    self.fault(msg.clone());
-                    return Err(MachineError::Faulted(msg));
-                }
                 Outcome::NotTriggered => {
-                    // The whole bound ran without a trigger: the nozzle has
-                    // most likely reached the bed and the Z motors stalled
-                    // against it. Fault (no automatic retry; the user must
-                    // look and recover).
-                    let msg = format!(
-                        "homing z: the probe did not trigger within the approach bound {travel:.1} mm: the nozzle has most likely reached the bed. Check that the coil is over the metal bed at `xy-position`, the coil `offset`, the sheet and the probe before `recover`"
-                    );
-                    self.fault(msg.clone());
-                    return Err(MachineError::Faulted(msg));
+                    // The step ended without a trigger: the reading must
+                    // show the bed approaching.
+                    let moved_now = (z_before - self.toolhead()[2]).max(0.0);
+                    ran += moved_now;
+                    self.abort_point(axis)?;
+                    let verdict = match self.probe_measure(Duration::from_millis(STEP_READ_MS)) {
+                        Ok(m) if m.errors > 0 => Err(format!("probe reading has errors: {m}")),
+                        Ok(m) => approach_progress(
+                            prev,
+                            m.height.unwrap_or(MapHeight::AboveRange),
+                            moved_now,
+                            trig,
+                        ),
+                        Err(MachineError::Faulted(f)) => return Err(MachineError::Faulted(f)),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    match verdict {
+                        Ok(Progress::Far) => {}
+                        Ok(Progress::InRange(v)) => prev = Some(v),
+                        Ok(Progress::Arrived) => break rep,
+                        Err(e) => {
+                            let msg = format!(
+                                "homing z: stopped the probe approach after {ran:.2} mm: {e}; check the probe, the coil and its `offset` before `recover`"
+                            );
+                            self.fault(msg.clone());
+                            return Err(MachineError::Faulted(msg));
+                        }
+                    }
                 }
                 Outcome::Fault(f) => {
                     let msg = format!(
@@ -1131,6 +1260,85 @@ mod tests {
             t = t.after(1.0, 20.0).unwrap();
         }
         assert!(t.after(0.5, 20.0).is_err());
+    }
+
+    #[test]
+    fn approach_progress_rules() {
+        use MapHeight::*;
+        let t = 2.0;
+        // Far until the range: fine.
+        assert_eq!(
+            approach_progress(None, AboveRange, 1.0, t),
+            Ok(Progress::Far)
+        );
+        assert_eq!(
+            approach_progress(None, Height(4.5), 1.0, t),
+            Ok(Progress::InRange(4.5))
+        );
+        // Following the bed (exactly the minimum ratio passes).
+        assert_eq!(
+            approach_progress(Some(4.5), Height(3.5), 1.0, t),
+            Ok(Progress::InRange(3.5))
+        );
+        assert_eq!(
+            approach_progress(Some(4.0), Height(3.5), 1.0, t),
+            Ok(Progress::InRange(3.5))
+        );
+        // Too little, unchanged, rising, back to far: refused.
+        for now in [Height(3.6), Height(4.0), Height(4.2), AboveRange] {
+            assert!(
+                approach_progress(Some(4.0), now, 1.0, t).is_err(),
+                "{now:?}"
+            );
+        }
+        // At or past the trigger: arrived (also with no earlier height).
+        assert_eq!(
+            approach_progress(Some(3.0), Height(2.0), 1.0, t),
+            Ok(Progress::Arrived)
+        );
+        assert_eq!(
+            approach_progress(None, BelowRange, 1.0, t),
+            Ok(Progress::Arrived)
+        );
+        // Step size: at most 1 mm, at most half the trigger height.
+        assert_eq!(approach_step(2.0), 1.0);
+        assert_eq!(approach_step(1.0), 0.5);
+        assert_eq!(approach_step(5.0), 1.0);
+    }
+
+    #[test]
+    fn plausible_start_is_one_span_beyond_the_calibration() {
+        let map = FreqMap {
+            f_lo: 3.0e6,
+            f_hi: 3.1e6,
+            h_lo: 0.0,
+            h_hi: 5.0,
+            coeffs: vec![],
+            rms: 0.0,
+            max_residual: 0.0,
+            points: vec![],
+            settings: String::new(),
+        };
+        let m = |freq: f64, samples: usize, far: usize| ProbeMeasurement {
+            samples,
+            errors: 0,
+            far,
+            first_error: None,
+            data: 0.0,
+            freq,
+            freq_std: 0.0,
+            height: None,
+        };
+        assert!(
+            plausible_start(&m(0.0, 0, 5), &map).is_ok(),
+            "far is plausible"
+        );
+        for f in [2.9e6, 3.0e6, 3.05e6, 3.2e6] {
+            assert!(plausible_start(&m(f, 10, 0), &map).is_ok(), "{f}");
+        }
+        for f in [2.89e6, 3.21e6, 2.25e6, 6.0e6] {
+            assert!(plausible_start(&m(f, 10, 0), &map).is_err(), "{f}");
+        }
     }
 
     #[test]

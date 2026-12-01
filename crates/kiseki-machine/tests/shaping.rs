@@ -250,14 +250,24 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// motor at connect to seed the motor fans, a fan duty resent every 5 s);
 /// the print is the same moves, only the segment boundaries moved with the
 /// clock (every motor still ends exactly on target: `check_all`).
-const LEGACY_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
+/// Re-recorded on the `eddyprep` branch (ksk-qp36): Z homing by the
+/// probe at bring-up now approaches in 1 mm steps with a reading between
+/// them, which shifts the host's virtual-time clock before the print; the
+/// print is the same moves, only the segment boundaries moved
+/// (`check_all` still holds).
+const LEGACY_STREAM: (usize, u64) = (426, 0x880f_b47e_e98e_4c3c);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
 /// deliberately on the `queuefit` branch: the segmentation changed, the
 /// moves did not ([`fitted_stream_stays_within_the_bound_of_the_exact_one`]
 /// checks the trajectory against the exact stream).
-const UNSHAPED_STREAM: (usize, u64) = (344, 0xd6fa_3a38_f745_7aca);
+/// Re-recorded on the `eddyprep` branch (ksk-qp36): Z homing by the
+/// probe at bring-up now approaches in 1 mm steps with a reading between
+/// them, which shifts the host's virtual-time clock before the print; the
+/// print is the same moves, only the segment boundaries moved
+/// (`check_all` still holds).
+const UNSHAPED_STREAM: (usize, u64) = (344, 0xa514_1917_5e9d_c28c);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -273,7 +283,12 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// the segment boundaries differ (the digest changes; the request count
 /// happens to stay 344); every motor still ends exactly on target
 /// (`check_all`).
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xc88e_6620_94b7_54a3);
+/// Re-recorded on the `eddyprep` branch (ksk-qp36): Z homing by the
+/// probe at bring-up now approaches in 1 mm steps with a reading between
+/// them, which shifts the host's virtual-time clock before the print; the
+/// print is the same moves, only the segment boundaries moved
+/// (`check_all` still holds).
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x90e3_af99_113c_383b);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

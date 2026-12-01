@@ -736,7 +736,7 @@ Design, chip facts, latency budget and the user procedure:
 probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two pins:
 // probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {   // header pins / `@PB8`
     chip "ldc1612" address=0x2a channel=0   // required; address 0x2a or 0x2b, channel 0 or 1
-    reference-clock "external" hz=12_000_000  // REQUIRED, no default: "external" needs hz=; "internal": 43.4 MHz nominal
+    reference-clock "external" hz=12_000_000  // REQUIRED, no default: "external" needs hz= (2..40 MHz); "internal": 43.4 MHz nominal
     fin-divider 2           // 1..15 (default 2): f_IN = f_coil / FIN must stay below f_REF / 4
     fref-divider 1          // 1..1023 (default 1): f_REF = clock / FREF <= 35 MHz
     drive-current 15        // IDRIVE code 0..31 (default 15)
@@ -747,6 +747,7 @@ probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two
     offset x=0 y=0          // coil minus nozzle, mm (default 0 0)
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
+    home-max-approach 10    // mm, 1..1000 (default 10, PROPOSED): longest approach with Z unhomed
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.probe.kdl"   // default `<config stem>.probe.kdl`, next to the config
@@ -769,7 +770,9 @@ MHz, RCOUNT range). `endstop probe=` only on Z, with `direction "min"` and
 are refused (one approach; the probe's reading sets Z); the homing speed
 must be at most `min(10, 0.25 x home-trigger-height / (8 ms + (trigger-samples
 - 1) x t_C))` mm/s; `home-trigger-height + safe-start-offset` must lie within
-`calibrate { height }`. For probe homing `xy-position` and `calibration-xy`
+`calibrate { height }`; `home-max-approach` must be above
+`home-trigger-height` (eddy-probe.md, "Approach bounds"); an external
+`reference-clock` must be 2..40 MHz (SNOSCY9A p. 6). For probe homing `xy-position` and `calibration-xy`
 are where the **coil** goes (the nozzle goes there minus `offset`); error
 if the coil point or the nozzle point is outside the X/Y limits (fix round;
 was a warning about the nozzle-based point). `reference-clock` is required.

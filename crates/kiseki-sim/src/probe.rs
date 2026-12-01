@@ -96,8 +96,16 @@ pub enum SimProbeFault {
     /// Conversions report amplitude-low (`STATUS.ERR_ALE`, fatal: a
     /// damped or failing coil).
     Amplitude,
-    /// Conversions keep coming with one frozen value.
+    /// Conversions keep coming with one frozen value (the first after the
+    /// fault is set: plausible, then frozen).
     Stuck,
+    /// Every conversion reports amplitude-high (far) whatever the height:
+    /// the coil lifted away from the bed, or no metal under it.
+    Far,
+    /// Valid conversions at the free-air frequency `f_far` whatever the
+    /// height, never amplitude-high: no metal under the coil on a chip
+    /// that does not flag it.
+    NoMetal,
     /// The sampling task stops delivering (stale).
     Silent,
 }
@@ -228,7 +236,11 @@ impl SimProbe {
                 SimProbeFault::Silent | SimProbeFault::Missing => continue,
                 SimProbeFault::Bus => ProbeReading::Bus,
                 fault => {
-                    let f = self.spec.freq(mean) + self.spec.noise_hz * self.noise();
+                    let f = if fault == SimProbeFault::NoMetal {
+                        self.spec.f_far
+                    } else {
+                        self.spec.freq(mean)
+                    } + self.spec.noise_hz * self.noise();
                     let fin = f64::from((c.clock_dividers >> 12).max(1));
                     let data = (f / fin / self.f_ref(&c) * (1u64 << 28) as f64)
                         .round()
@@ -243,7 +255,9 @@ impl SimProbe {
                     if fault == SimProbeFault::Amplitude {
                         // STATUS ERR_ALE with UNREADCONV0.
                         ProbeReading::Status(0x0208)
-                    } else if mean > self.spec.ahe_above_mm {
+                    } else if fault == SimProbeFault::Far
+                        || (fault != SimProbeFault::NoMetal && mean > self.spec.ahe_above_mm)
+                    {
                         if c.far_status & AHE != 0 {
                             ProbeReading::Far(AHE)
                         } else {
@@ -375,5 +389,22 @@ mod tests {
         p.fault = SimProbeFault::Stuck;
         let r = p.advance(0.4);
         assert!(r.len() > 2 && r.iter().all(|(_, x)| *x == r[0].1));
+        // At 2 mm (in reach of the bed) a lifted coil reads amplitude-high
+        // (an error here: this configuration does not tolerate it) ...
+        p.fault = SimProbeFault::Far;
+        let r = p.advance(0.5);
+        assert!(!r.is_empty());
+        assert!(r.iter().all(
+            |(_, r)| matches!(r, ProbeReading::Status(w) if w & kiseki_proto::PROBE_STATUS_AHE != 0)
+        ));
+        // ... and a coil over no metal reads the free-air frequency.
+        p.fault = SimProbeFault::NoMetal;
+        let r = p.advance(0.6);
+        let free = (p.spec.f_far / 2.0 / 12.0e6 * (1u64 << 28) as f64) as u32;
+        assert!(!r.is_empty());
+        for (_, x) in r {
+            let v = x.value().unwrap();
+            assert!(v.abs_diff(free) < 100, "{v} vs {free}");
+        }
     }
 }

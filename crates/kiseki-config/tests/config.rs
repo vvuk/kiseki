@@ -1550,6 +1550,43 @@ fn probe_config_forms_and_checks() {
         );
         assert!(has(&e, "stays fatal"), "{bad}: {e:?}");
     }
+    // Unhomed approach bound: default 10 mm, settable, above the trigger.
+    assert_eq!(p.max_approach, 10.0);
+    let c = load(
+        "probe-approach",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 25; }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.probe.unwrap().max_approach, 25.0);
+    let e = errors(
+        "probe-approach-low",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 2; }}"),
+                ok_h,
+            ),
+        )],
+    );
+    assert!(has(&e, "not above home-trigger-height"), "{e:?}");
+    // CLKIN below the datasheet's 2 MHz.
+    let e = errors(
+        "probe-clk-low",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
+                ok_h,
+            ),
+        )],
+    );
+    assert!(has(&e, "outside 2..40 MHz"), "{e:?}");
     // The coil goes to xy-position, the nozzle to xy-position - offset:
     // both must be inside the X/Y limits (0..200 here).
     let e = errors(
@@ -2117,4 +2154,42 @@ fn neopixel_errors_are_explained() {
         let e = errors(&format!("neo_err{i}"), &[("p.kdl", &with(text))]);
         assert!(has(&e, msg), "case {i} `{text}`: want `{msg}` in {e:#?}");
     }
+}
+
+/// The first-run eddy config for the Ender 3 does not load as committed:
+/// every unknown Z/probe fact is a "PLACEHOLDER" string the loader stops
+/// at. With numbers in their place it loads, with the probe homing Z,
+/// the small Z travel and the default unhomed approach bound.
+#[test]
+fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
+    let path = root().join("printers/ender3-eddy-hwtest.kdl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let e = PrinterConfig::load(&path, &opts()).unwrap_err();
+    let msg = e.to_string();
+    let lines: Vec<usize> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for l in &lines {
+        assert!(
+            msg.contains(&format!("ender3-eddy-hwtest.kdl:{l}:")),
+            "no error at line {l}: {msg}"
+        );
+    }
+    let filled = text
+        .replace("rotation-distance \"PLACEHOLDER\"", "rotation-distance 4")
+        .replace(
+            "invert-direction \"PLACEHOLDER\"",
+            "invert-direction #false",
+        )
+        .replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
+    let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
+    let p = c.probe.as_ref().unwrap();
+    assert_eq!(p.max_approach, 10.0);
+    assert_eq!(p.clock_hz, 12.0e6);
+    assert_eq!(p.fref_divider, 1);
+    assert_eq!(c.axis(kiseki_config::Axis::Z).max, 30.0);
 }

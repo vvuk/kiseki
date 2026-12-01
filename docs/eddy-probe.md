@@ -311,7 +311,32 @@ with an LDC1612 (BTT Eddy Coil style) carry a 12 MHz oscillator on CLKIN
 (eddy-ng's generic default; it runs the BTT Eddy at FREF_DIVIDER 2);
 others tie CLKIN to GND and need `internal` (43.4 MHz typ., wide
 tolerance, still fine because the calibration is in the same units).
-VERIFY on the user's board.
+VERIFY on the user's board. The user's Ender 3 coil board has its own
+12 MHz oscillator on CLKIN and a 3.3 V supply (user-stated 2026-12-01;
+facts for that printer, not general defaults).
+
+**Dividers with a 12 MHz CLKIN, checked against SNOSCY9A Rev. A**
+(2026-12-01): CLKIN 2..40 MHz, duty 40..60 % (6.5 Electrical
+Characteristics, p. 6; the loader now refuses an external clock below
+2 MHz, it allowed 1 MHz before); single-channel f_REF <= 35 MHz, f_IN <
+f_REF / 4, RCOUNT > 8, SETTLECOUNT > 3, FIN_DIVIDER >= 2 for a sensor at
+or above 8.75 MHz (Table 43, p. 46; Table 21, p. 24). Kiseki's defaults
+FREF_DIVIDER 1, FIN_DIVIDER 2 give f_REF = 12 MHz (inside 35 MHz) and
+accept a coil up to 2 x 12 / 4 = 6 MHz; RCOUNT 3000 (> 8), t_C = 4.0 ms
+(Eq. 7, p. 20); SETTLECOUNT 750 (> 3; Eq. 9, p. 40: 1 ms, also above
+Eq. 10's minimum `Q x f_REF / (16 f_SENSOR)` = 7.5 for a Q of 30 at
+3 MHz, an assumed coil). eddy-ng's FREF_DIVIDER 2 (f_REF = 6 MHz) is
+also inside the limits but halves the measurable coil frequency (3 MHz
+at FIN_DIVIDER 2, too close to a 3 MHz coil) and, at the same 250
+samples/s, halves RCOUNT (1500) and so the resolution; Kiseki keeps
+FREF_DIVIDER 1 (`fref-divider` sets it). Cadence for the trigger path:
+one sample every 4.0 ms against the G0 motion tick of 100 µs, so the
+check sees a new sample every 40 ticks; `stale_ticks` = 4 t_C + 10 ms =
+26 ms, i.e. six missed conversions before the device stops on a stale
+stream; nothing here is outside a datasheet limit, so no default
+changed. The coil's real frequency (must be below 6 MHz with these
+dividers, and the calibration refuses one within 2 % of it) is checked
+on hardware (test 94).
 
 ## Latency budget and overshoot
 
@@ -405,9 +430,12 @@ config's is refused, as is a missing one ("run probe-calibrate").
 Config: `probe "eddy" sensor="main:I2C1" { ... }` plus `axis "z" {
 endstop probe="eddy"; homing { direction "min"; speed 5; xy-position ...
 } }`. Sequence: X and Y homed, move to the safe XY (coil offset applied),
-read the probe stationary: below trigger height + 1 mm (eddy-ng's safe
-start offset) -> lift first (bounded); fast approach with the trigger at
-the trigger height's DATA, at most (axis travel + 2 x retract), stop;
+read the probe stationary (it must be plausible for the calibration):
+below trigger height + 1 mm (eddy-ng's safe start offset) -> lift first
+(bounded); approach in steps of at most 1 mm with the trigger at the
+trigger height's DATA, the reading checked between steps, at most
+`home-max-approach` (default 10 mm) with Z unhomed ("Approach bounds"),
+stop;
 stationary averaged reading (100 ms) through the map -> set Z from it
 (more accurate than the trigger instant: no motion, no timing; expected
 within the calibration's RMS plus repeatability, a few µm on the
@@ -427,46 +455,83 @@ homing the lift is `2 x retract` clamped to the axis maximum (refused when
 less than 0.1 mm is left); with Z unknown one blind lift of
 `home-trigger-height + 1 mm` (`REARM_LIFT_MARGIN`; 3 mm on the Ender 3).
 
-### No metal under the coil (WARNING)
+### Approach bounds: a probe that does not see the bed (ksk-qp36, PROPOSED)
 
-If the coil is not over metal (a wrong `xy-position` or `offset`, the
-spring steel sheet removed from a non-metal bed, a coil fallen off its
-mount, a probe reading that never changes), the probe never triggers.
-This is the same as a dead switch: inherent to any probe. **The nozzle
-is then driven into the bed** until the approach bound ends the move:
-the axis travel plus `2 x retract` (254 mm on the Ender 3) with Z unhomed,
-as for switches. Kiseki then **faults the machine** (no automatic retry,
-a second G28 is refused until `recover`), and Z stays unhomed. What
-limits the damage: the bound, the motors' current, and the user. A cheap
-extra check (the reading must change by a minimum over the first mm) needs
-streaming during the approach: not done (bean ksk-qp36).
-Simulated in `no_metal_under_the_coil_runs_to_the_bound_and_faults`.
+Hazard: a probe that answers but does not see the bed approach never
+triggers, and the approach drives the nozzle into the bed. Causes: no
+metal under the coil (a wrong `xy-position` or `offset`, the spring steel
+sheet removed from a non-metal bed), a coil lifted off its mount or
+unplugged at the coil end while the chip answers, every reading
+amplitude-high ("far") down to the bed (too much `drive-current`, a
+thinner sheet than at calibration, a hot bed, a coil moved up), a frozen
+value (chip or stream stuck), a reading far outside the calibration (a
+wrong `reference-clock`, dividers or calibration file). Before this
+change the only bound with Z unhomed was the axis travel plus `2 x
+retract` (254 mm on the Ender 3, about 51 s at 5 mm/s). Errors and a
+stopped stream were already caught (device stop, "Device behaviour").
 
-**The same happens with metal under the coil when every reading is "far"
-(amplitude-high).** Too much `drive-current`, a different (thinner) sheet
-than at calibration, a hot bed (higher resistivity, less eddy loss, more
-amplitude) or a coil moved up on its mount can keep amplitude-high set all
-the way down to the bed. Far readings never trigger, so the nozzle reaches
-the bed. Calibration only proves amplitude-high was absent in 0..5 mm at
-calibration time. Guards:
+Mechanisms and bounds (all on the host, `kiseki-machine/src/probe.rs`):
 
-- `probe` shows `far (amplitude-high)` explicitly. Before the first
-  `home z` (and after changing the sheet, the drive current or the coil
-  mount), hold the nozzle a few mm above the bed with `probe` and confirm
-  a numeric height appears, not far.
-- When Z is already homed at the start of a probe home (PROPOSED,
-  `docs/decisions.md`), the approach is bounded by the known Z: the nozzle
-  is never commanded below `trigger height - 1.5 mm`, at least 0.3 mm
-  (0.5 mm on the Ender 3 with a 2 mm trigger), of the Z from the last
-  homing. Reaching that floor without a trigger faults the machine; the
-  message names both causes (the probe does not see the bed, or the known
-  Z is wrong) and how to home over the full travel: release the motors
-  (`disable`, Z becomes unhomed), check the probe near the bed with
-  `probe`, then home. With Z unhomed the full-travel bound above applies
-  unchanged. Simulated in
-  `homed_rehome_with_a_probe_always_far_stops_above_the_bed`.
-- A far run lasting more than N mm of approach travel (bean ksk-qp36):
-  not done.
+| hazard | mechanism | bound |
+|---|---|---|
+| start reading implausible for the calibration | refused before any motion: a numeric reading must lie within one calibrated span (`f_hi - f_lo`) below the calibration's lowest or above its highest frequency (`plausible_start`); far (amplitude-high) is plausible; an error reading was already refused | no motion |
+| reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the approach stops after `home-max-approach` (default **10 mm**, PROPOSED) instead of the axis travel, and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | 10 mm of travel (about 2 s at 5 mm/s) |
+| reading in range but not following the bed (frozen value, coil lifted mid-approach) | the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed; between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d`, and it may not go back to far (`approach_progress`); else stop and fault | one step (1 mm; 0.5 mm with a 1 mm trigger) after the first in-range reading: the nozzle stays at least half the trigger height above the bed (1 mm on the Ender 3) for a freeze anywhere above the trigger |
+| host stalls during the approach | each step is a complete bounded triggered move: the device runs at most the one step it holds, armed, then stops (nothing more is queued); errors and a stale stream still stop it on the device | 1 mm of travel |
+
+Device or host: these checks are on the host. The bound they enforce is
+millimetres of travel at homing speed (at most 10 mm/s), checked between
+steps of at most 1 mm, and a host that stalls cannot extend it: the device
+only ever holds one step. Nothing here needs a device-side check, so the
+wire, fw-core and the images are unchanged (no EBB36 flash cost). The
+device-side checks that must hold without the host (error readings,
+stale stream) are unchanged.
+
+What the bounds do **not** cover: with Z unhomed nothing knows where the
+bed is. A probe that never sees the bed still travels the full
+`home-max-approach`: if the nozzle started lower than that above the
+bed, it reaches the bed (the motors' current limits the force). So the
+procedure is: start Z homing with the nozzle a known few mm above the bed
+(less than `home-max-approach`), and check `probe` first (a numeric
+height a few mm above the bed, not far). A numeric reading that moves
+but with the wrong slope (a wrong calibration file for this coil but
+within the plausible span) is caught only by the agreement check after
+the trigger (-0.5/+0.25 mm). Plausibility is a coarse check: one span
+is a guess about how far a real coil's free-air frequency lies below
+the calibrated top (on the simulator 4.8 kHz below a 69 kHz span);
+hardware test 194 checks it.
+
+Cost: each step stops, reads for 20 ms plus the stream delay, and
+re-arms; at 5 mm/s an approach of 10 mm takes about 2.5 s instead of 2 s
+(virtual time on the simulator). The trigger check during a step is
+unchanged (overshoot and latency as above).
+
+Simulated (`crates/kiseki-machine/tests/probe.rs`):
+`no_metal_under_the_coil_stops_at_the_unhomed_bound_and_faults` (always
+far: stops after exactly 10 mm), `valid_free_air_reading_stops_at_the_unhomed_bound`
+(simulated fault `NoMetal`: valid free-air readings), 
+`implausible_start_reading_is_refused_before_motion` (a 16 MHz CLKIN
+under a 12 MHz config), `stuck_in_range_reading_stops_after_one_step`
+(fault `Stuck` before the start), `reading_frozen_mid_approach_stops_above_the_bed`
+(frozen at 3.2 mm: stops at 2.0 mm), `coil_lifted_mid_approach_stops`
+(fault `Far` at 4.0 mm: stops at 3.0 mm),
+`homed_rehome_with_a_probe_always_far_stops_above_the_bed` (homed floor);
+the faults during a moving step still stop on the device
+(`*_mid_approach_stops_and_faults`, injected while a step moves).
+
+**Every reading "far" (amplitude-high) with metal under the coil**:
+too much `drive-current`, a different (thinner) sheet than at
+calibration, a hot bed (higher resistivity, less eddy loss, more
+amplitude) or a coil moved up on its mount can keep amplitude-high set
+all the way down to the bed. Calibration only proves amplitude-high was
+absent in 0..5 mm at calibration time. `probe` shows `far
+(amplitude-high)` explicitly: before the first `home z` (and after
+changing the sheet, the drive current or the coil mount), hold the
+nozzle a few mm above the bed with `probe` and confirm a numeric height
+appears. With Z homed the floor applies: reaching it without a trigger
+faults; the message names both causes (the probe does not see the bed,
+or the known Z is wrong) and how to home over the full travel (release
+the motors, Z becomes unhomed, check `probe` near the bed, home).
 
 ### Temperature drift (WARNING)
 
@@ -510,9 +575,28 @@ Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
    0x3055), the calibration state and a reading (frequency, samples,
    errors). Errors here: wiring, `chip address=`, `reference-clock`,
    `drive-current` (hardware tests 90, 94).
-2. Before calibrating, the nozzle should be within `max-descent` (20 mm)
-   of the bed: `disable`, turn the Z lead screw by hand to about 5 to 10
-   mm above the bed (Z is unknown until calibrated: nothing can home it).
+2. Before calibrating, the nozzle must be within `max-descent` (20 mm)
+   of the bed, and before a probe homing with Z unhomed within
+   `home-max-approach` (10 mm). Z is unknown until calibrated and homed,
+   and the machine refuses ordinary moves on an unhomed axis, so the
+   nozzle has to get there another way. How depends on the Z drive:
+   - a Z that holds its position when the motors are off (a lead screw
+     that does not back-drive): `disable`, turn the screw by hand to about
+     5 mm above the bed;
+   - a Z that drops when not energised (belted, geared or counterweighted
+     Z: the user's Ender 3 is belted through a reduction gear and drops,
+     user-stated 2026-12-01; hardware test 192): do **not** `disable` with
+     the nozzle over the bed; the motors must hold Z the whole time.
+
+   **OPEN (user decision, `docs/decisions.md` "Unhomed Z near the bed"):**
+   how an unhomed Z gets near the bed on a printer of the second kind.
+   Candidates: (a) hand positioning with the motors off, where test 192
+   shows the drop is short and stops on its own or the carriage can be
+   held; (b) a declared position for unhomed Z (force-home / set position,
+   bean ksk-z3v9, not built) followed by ordinary moves; (c) the guarded
+   `zjog` inside a calibration session (1 mm steps, 20 mm per session
+   budget; `probe-calibrate reset-jog` to continue, with its warning).
+   Hardware test 193 runs the chosen method.
    Calibrate at the temperature you will home at ("Temperature drift").
 3. `machine "home x y; probe-calibrate start"`: homes X and Y, moves to
    `calibration-xy` (the coil over the bed); Z is now unhomed.
@@ -536,13 +620,15 @@ Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
    that is not monotonic, too small a range or a reading with errors, and
    writes `<printer>.probe.kdl` next to the config (atomically).
    `probe-calibrate abort` gives up (Z stays unhomed).
-6. Before the first `home z`: hold the nozzle a few mm above the bed
-   (within the calibrated 0..5 mm) and run `probe`: a numeric height must
-   appear. `far (amplitude-high)` there means homing would not trigger
+6. Before the first `home z`: with the nozzle a few mm above the bed
+   (within the calibrated 0..5 mm; how: step 2) run `probe`: a numeric
+   height must appear. `far (amplitude-high)` there means homing would not trigger
    (lower `drive-current`, check the sheet and coil; "No metal under the
    coil").
-7. `home z` (or `home`, G28): Z homes with the probe; `probe` at a known Z
-   should read that height.
+7. `home z` (or `home`, G28) with the nozzle less than
+   `home-max-approach` (10 mm) above the bed: Z homes with the probe in
+   1 mm steps ("Approach bounds"); `probe` at a known Z should read that
+   height.
 
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
@@ -616,5 +702,6 @@ or reversed probe's calibration is refused and nothing is written.
 
 One probe per device, one channel. Single trigger threshold (no
 safe-start-time check as eddy-ng has). No temperature compensation (see
-"Temperature drift": up to about 1 mm, undetected). No check that metal is
-under the coil (see "No metal under the coil").
+"Temperature drift": up to about 1 mm, undetected). With Z unhomed a
+probe that never sees the bed still travels `home-max-approach` (see
+"Approach bounds"): nothing knows where the bed is.

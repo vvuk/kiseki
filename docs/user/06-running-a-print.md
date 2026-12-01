@@ -235,6 +235,16 @@ to the config. On a real machine the file is `<printer>.probe.kdl` next to
 the config, and **`zjog` moves blind**: every step goes down by what you
 type.
 
+On a real printer, start `home z` with the nozzle less than
+`home-max-approach` (10 mm by default) above the bed: with Z unhomed the
+probe approach goes no further than that, in 1 mm steps, and faults if
+the reading does not show the bed coming closer. How to get an unhomed Z
+near the bed on a printer whose Z drops when the motors are off is an
+open decision; see `docs/eddy-probe.md`, "User procedure". The first-run
+config for the Ender 3 is `printers/ender3-eddy-hwtest.kdl`; it does not
+load until its PLACEHOLDER values are measured and filled in. None of
+the probe path has run on hardware yet.
+
 ## Z tilt
 
 For a bed on three or more Z motors (`z-tilt` in the config). The Trident

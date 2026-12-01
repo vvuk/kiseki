@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const PROBE_CHILDREN: &str = "chip, reference-clock, fin-divider, fref-divider, drive-current, \
      sample-rate, settle-us, deglitch, trigger-samples, offset, home-trigger-height, \
-     safe-start-offset, calibration-xy, calibration, calibrate, far-flags";
+     safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, far-flags";
 const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed, max-descent";
 
 /// Highest homing approach speed with a probe, mm/s (PROPOSED,
@@ -29,6 +29,10 @@ pub const PROBE_MAX_HOMING_SPEED: f64 = 10.0;
 pub const PROBE_STOP_LATENCY_S: f64 = 0.008;
 /// Lowest `home-trigger-height`, mm (eddy-ng's minimum).
 pub const PROBE_LOWEST_TRIGGER_HEIGHT: f64 = 1.0;
+/// Default `home-max-approach`: the longest probe approach with Z unhomed,
+/// mm (PROPOSED, `docs/eddy-probe.md` "Approach bounds"): the nozzle must
+/// start at most this far above the bed.
+pub const PROBE_DEFAULT_MAX_APPROACH: f64 = 10.0;
 /// Calibration fit: degree of the Chebyshev series (PROPOSED; eddy-ng
 /// fits degree 9 too: a degree-5 fit of the simulator's exponential model
 /// leaves 16 µm RMS, degree 9 under 1 µm).
@@ -171,6 +175,9 @@ pub struct ProbeConfig {
     /// Homing lifts first when the probe reads below
     /// `trigger_height + safe_start`, mm.
     pub safe_start: f64,
+    /// `home-max-approach`: the longest probe approach with Z unhomed, mm
+    /// (with Z homed the known-Z floor bounds it instead).
+    pub max_approach: f64,
     /// Coil X/Y for calibration (default the Z homing `xy-position`, which
     /// for probe homing is also where the coil goes; the nozzle goes to
     /// this minus `offset`).
@@ -713,6 +720,7 @@ pub(crate) struct RawProbe {
     offset: (f64, f64),
     trigger_height: f64,
     safe_start: f64,
+    max_approach: f64,
     calibration_xy: Option<(f64, f64)>,
     calibration: Option<String>,
     calibrate: CalibrateConfig,
@@ -780,6 +788,7 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
         offset: (0.0, 0.0),
         trigger_height: 2.0,
         safe_start: 1.0,
+        max_approach: PROBE_DEFAULT_MAX_APPROACH,
         calibration_xy: None,
         calibration: None,
         calibrate: CalibrateConfig::default(),
@@ -892,6 +901,7 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
                     p.trigger_height = ranged(ctx, c, PROBE_LOWEST_TRIGGER_HEIGHT, 10.0)?;
                 }
                 "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
+                "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
                 "calibration-xy" => {
                     shape(ctx, c, 2, &[], false);
                     let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
@@ -1105,11 +1115,12 @@ pub(crate) fn resolve(
             (ClockSource::Internal, None) => 43.4e6,
             (ClockSource::Internal, Some(hz)) => hz,
         };
-        if !(1.0e6..=40.0e6).contains(&clock_hz) && clock.0 == ClockSource::External {
+        // f_CLKIN 2..40 MHz (SNOSCY9A Rev. A, 6.5 Electrical Characteristics, p. 6).
+        if !(2.0e6..=40.0e6).contains(&clock_hz) && clock.0 == ClockSource::External {
             e.at(
                 &r.origin,
                 format!(
-                    "probe `{}`: reference clock {clock_hz} Hz is outside 1..40 MHz",
+                    "probe `{}`: reference clock {clock_hz} Hz is outside 2..40 MHz (SNOSCY9A p. 6)",
                     r.name
                 ),
                 None,
@@ -1143,6 +1154,7 @@ pub(crate) fn resolve(
             offset: r.offset,
             trigger_height: r.trigger_height,
             safe_start: r.safe_start,
+            max_approach: r.max_approach,
             calibration_xy: r.calibration_xy.unwrap_or((f64::NAN, f64::NAN)),
             calibration_file: dir.join(&cal_name),
             calibrate: r.calibrate,
@@ -1173,6 +1185,17 @@ pub(crate) fn resolve(
                 format!(
                     "probe `{}`: home-trigger-height {} + safe-start-offset {} is above the calibrated height {} (`calibrate {{ height }}`)",
                     r.name, p.trigger_height, p.safe_start, p.calibrate.height
+                ),
+                None,
+            );
+            continue;
+        }
+        if p.max_approach <= p.trigger_height {
+            e.at(
+                &r.origin,
+                format!(
+                    "probe `{}`: home-max-approach {} is not above home-trigger-height {}",
+                    r.name, p.max_approach, p.trigger_height
                 ),
                 None,
             );

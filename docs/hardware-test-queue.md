@@ -1926,9 +1926,20 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   stays in Katapult (no valid application) and the flash can be repeated
   over CAN.
 
-## Eddy-current Z probe: LDC1612 (90-105)
+## Eddy-current Z probe: LDC1612 (90-105, 190-194)
 
 In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
+
+**Order for the first run on the Ender 3** (added 2026-12-01, ksk-qp36;
+config `printers/ender3-eddy-hwtest.kdl`, which does not load until its
+three PLACEHOLDERs are measured and filled): 90, 91, 92 (chip and bus,
+drivers off), 191, 192 (Z axis facts, with `printers/ender3-hwtest.kdl`;
+then fill the placeholders), 190 (first light with the eddy config,
+drivers off), 93, 94, 193 (getting near the bed), 95, 96 (calibration),
+194 (approach bounds), 98, 97, 99, 100, 101, 102, 103, 104. 105 is not
+this printer. Tests 190-194 are at the end of this section. **Needs the
+user at the printer:** 190 to 194 and 94 to 104 (Z moves or the coil is
+handled); 90 to 93 need the wiring done but no motion.
 
 ## 90. Probe image, chip detect and ids (SKR Mini E3 V3.0)
 
@@ -2147,6 +2158,110 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
   and overshoot.
 - **Expected:** stop latency below the 8 ms budget plus one link round
   trip; overshoot at most speed x that; homed Z as repeatable as in 97.
+
+## 190. First light: the eddy config on the real device, drivers off (needs the user)
+
+- [ ] **Closes:** the host's probe bring-up against a real device
+  (`ProbeRt::connect` has only run on the simulator) and the `probe`
+  readout with nothing moving (ksk-qp36 prerequisites).
+- **Equipment:** the Ender 3, SKR with the `KISEKI_PROBE=EXP1.4,EXP1.5`
+  normal image, coil board wired (test 90), motor supply off or the
+  motors never enabled; a ruler or feeler stack; a steel sheet.
+- **Do:** `printers/ender3-eddy-hwtest.kdl` with the placeholders filled
+  (191, 192, the measured offset); `kiseki-cli --config
+  printers/ender3-eddy-hwtest.kdl machine "probe"` with the coil in free
+  air (lifted well away from any metal), then held by hand (or on the
+  printer with Z supported) about 10, 5, 3, 2 and 1 mm above the sheet,
+  `probe` at each.
+- **Expected:** bring-up prints no probe warning and `probe` shows ids
+  0x5449 0x3055, "not calibrated", and a reading: in free air FAR
+  (amplitude-high) or a steady frequency; near the sheet a frequency that
+  rises as the coil gets closer, no error flags at 1 to 5 mm. Record the
+  free-air frequency (or FAR) and the frequency at each height: they are
+  the input for the plausibility span check in 194. No motor energised
+  at any time.
+
+## 191. Z direction and rotation distance (needs the user)
+
+- [ ] **Closes:** the PLACEHOLDERs `rotation-distance` and
+  `invert-direction` of stepper "z" in `printers/ender3-eddy-hwtest.kdl`
+  (Z is belted through a reduction gear; the 2026-11-30 session never
+  moved Z).
+- **Equipment:** the Ender 3, VM on, `printers/ender3-hwtest.kdl`
+  (loads as committed), a dial indicator or calipers on the carriage; the
+  nozzle at least 30 mm above the bed and the bed clear.
+- **Do:** `enable`, then the low-level per-motor move used on
+  2026-11-30 (`kiseki-cli move`, as in tests 31 and 187) on the Z motor:
+  +1600 microsteps (one revolution at 16 microsteps) and back, slowly
+  (at most 2 mm/s at any plausible ratio); measure the carriage travel.
+  Repeat three times, then once with 5 revolutions.
+- **Expected:** a repeatable travel per revolution: that is
+  `rotation-distance` (mm). The sign that lifts the nozzle away from the
+  bed is "+": if +microsteps lowered it, `invert-direction` is the
+  opposite of what the move used. Record both, fill them in, and note
+  the motor sound and whether 0.58 A lifts the carriage without lost steps
+  (raise `run-current` within `max-current` if not).
+
+## 192. Z with the motor disabled and at reset (needs the user)
+
+- [ ] **Closes:** what the belted, geared Z does when not energised: the
+  user states it drops; the docs' calibration procedure and the OPEN
+  question of how an unhomed Z gets near the bed depend on it
+  (`docs/eddy-probe.md`, "User procedure").
+- **Equipment:** as 191; a block or a hand under the carriage; the bed
+  clear under the nozzle.
+- **Do:** Z at about 30 mm, energised; then `disable`; then (re-enabled
+  and raised again) reset the board (`reboot` or the reset button) and
+  power-cycle it.
+- **Expected:** record for each: does the carriage drop, how far, how
+  fast, does it stop on its own (gear friction) or on the bed. If it
+  drops onto the bed, every disable, reset, fault that releases the
+  motors and host loss can put the nozzle on the bed: record it in the
+  bean and decide the starting method (193) with that in mind.
+
+## 193. Getting an unhomed Z within range of the bed (needs the user)
+
+- [ ] **Closes:** the procedure for the step the docs left OPEN: an
+  unhomed Z must start a calibration within `max-descent` (20 mm) and a
+  probe homing within `home-max-approach` (10 mm) of the bed.
+- **Do:** with the method the user picks (`docs/decisions.md`, row
+  "Unhomed Z near the bed": hand positioning with the motors off where
+  192 shows that is safe, a declared position (ksk-z3v9, not built), or
+  guarded `zjog` steps inside a calibration session), bring the nozzle to
+  about 5 mm above the bed at the homing X/Y, then `probe`.
+- **Expected:** the nozzle ends where intended without touching the bed;
+  `probe` shows a frequency clearly above the free-air one (190) and no
+  flag. Record the method and how long it took.
+
+## 194. Approach bounds on hardware: a probe that does not see the bed (needs the user)
+
+- [ ] **Closes:** the ksk-qp36 checks (`docs/eddy-probe.md`, "Approach
+  bounds"): implausible start refused, the unhomed bound
+  `home-max-approach` 10 mm, the in-range progress check. Before the
+  first real Z homing (98).
+- **Equipment:** calibrated probe (96), X/Y homed, a feeler gauge, hand
+  on the power switch for every approach.
+- **Do:**
+  (a) Plausibility: compare the free-air frequency from 190 with the
+  calibration's `f_lo`, `f_hi` (the calibration file): it must lie within
+  one span below `f_lo`. Then load the config with `reference-clock
+  "external" hz=16_000_000` (wrong on purpose) and `home z`: refused
+  before any motion ("plausible"); restore 12 MHz.
+  (b) No metal / coil lifted: the nozzle about 15 mm above the bed (193);
+  lift the coil off its mount and hold it in free air, `home z`.
+  (c) Coil lifted mid-approach: nozzle about 8 mm up, coil on its mount,
+  `home z`; when the reading is in range (the nozzle about 4 mm up) pull
+  the coil up away from the bed by hand.
+  (d) Normal: coil back, nozzle about 8 mm up, `home z`.
+- **Expected:** (a) the free-air frequency inside the span (else report
+  the numbers: the span rule needs changing); the wrong clock refused
+  with nothing moved. (b) Z travels exactly 10 mm (measure) and stops
+  about 5 mm above the bed; the machine faults with "did not see the bed
+  within the unhomed approach bound 10.0 mm". (c) Z stops within one 1 mm
+  step of the pull, faults with "then far"; nothing reaches the bed.
+  (d) Z homes; it moves in 1 mm steps with a short pause between them
+  (audible); record the approach time from 8 mm (about 2.5 s expected at
+  3 mm/s plus pauses; report it).
 
 ## Octopus V1.1 H723 first power-up (106-115)
 

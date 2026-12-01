@@ -104,7 +104,12 @@ H723 driver (ksk-zp13). Eddy-current Z probe (LDC1612 over I2C,
 simulated chip, the `probe` config, calibration (`probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
-is in progress (ksk-g84e). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
+is built, not run on hardware; probe homing approaches in checked 1 mm
+steps, refuses an implausible start reading and with Z unhomed stops
+after `home-max-approach` (default 10 mm; ksk-qp36, "Approach bounds",
+simulator only); first-run config `printers/ender3-eddy-hwtest.kdl`
+(does not load until its PLACEHOLDERs are measured; hardware tests
+190-194). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
 "Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe
 by probe-at-point, eddy probe by static readings; bilinear Z compensation

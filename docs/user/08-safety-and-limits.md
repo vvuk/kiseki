@@ -126,8 +126,12 @@ These are gaps in the design as built, not missing tests.
   with temperature and nothing compensates; Z can be off by a large fraction
   of a millimetre.
 * **A probe that never triggers.** With no metal under the coil, or too much
-  drive current, the probe reports "far" all the way down, and the nozzle
-  reaches the bed.
+  drive current, the probe reports "far" all the way down. Z homing then
+  stops after `home-max-approach` (10 mm by default) with Z unhomed and
+  faults, and stops a reading that is in range but does not follow the bed
+  within one 1 mm step; but if the nozzle started less than 10 mm above
+  the bed, it reaches the bed. Start Z homing a few mm above the bed and
+  check `probe` first (simulator only so far).
 * **A single motion tick that never returns** is caught only by the
   watchdog, which is off by default.
 * **Stack overflow** in the firmware is not detected.
