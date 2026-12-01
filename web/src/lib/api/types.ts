@@ -49,6 +49,8 @@ export const LEVELS = ['info', 'warn', 'error'] as const;
 export type Level = (typeof LEVELS)[number];
 export const RELOAD_OUTCOMES = ['unchanged', 'invalid', 'reloaded'] as const;
 export type ReloadOutcome = (typeof RELOAD_OUTCOMES)[number];
+export const ABORT_EFFECTS = ['nothing', 'signalled', 'not-abortable'] as const;
+export type AbortEffect = (typeof ABORT_EFFECTS)[number];
 
 export interface Hello {
   type: 'hello';
@@ -213,8 +215,10 @@ export interface ReloadResult {
   machine: S;
 }
 export interface AbortResult {
-  /** The command told to end; null: nothing was running. */
+  /** The queued command that was running; null: none. */
   running: S;
+  /** Whether the abort was passed on to it; estop is the reliable stop. */
+  effect: AbortEffect;
 }
 export interface QueueClearResult {
   dropped: number;

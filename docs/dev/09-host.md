@@ -299,7 +299,7 @@ flowchart LR
   broken one changes nothing, a changed one ends the session through the
   reconnect path and brings it up with the new config (the latch is
   untouched). `machine.abort` calls `Machine::abort` for the running
-  console command (no latch, the queue is kept; refused during a job);
+  console command (no latch, the queue is kept; refused during a job; the result's `effect` says whether it was passed on: a reload, reconnect or recover is `not-abortable`);
   `queue.clear` drops what waits; `log.get` pages the kept event log
   (`docs/daemon-proposal.md` section 14).
 * **Tests** drive the core in virtual time through an in-process client

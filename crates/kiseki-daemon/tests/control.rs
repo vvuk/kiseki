@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
-    AbortResult, ApiError, Call, ErrorCode, EstopResult, GcodeRunParams, HomeParams,
+    AbortEffect, AbortResult, ApiError, Call, ErrorCode, EstopResult, GcodeRunParams, HomeParams,
     JobStartParams, LogGetParams, LogResult, QueueClearResult, ReloadOutcome, ReloadResult,
     StateDoc, Summary,
 };
@@ -63,6 +63,8 @@ struct Rig {
     dir: PathBuf,
     /// What the next `config.reload` loads.
     next: Next,
+    /// The next this many bring-ups fail (no device).
+    fail: Arc<AtomicU32>,
 }
 
 impl Rig {
@@ -84,6 +86,16 @@ impl Rig {
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
         });
+        let fail = Arc::new(AtomicU32::new(0));
+        let f = fail.clone();
+        let mut source = source;
+        let source: kiseki_daemon::LinkSource = Box::new(move |cfg| {
+            if f.load(Ordering::SeqCst) > 0 {
+                f.fetch_sub(1, Ordering::SeqCst);
+                return Err("simulated: no device".into());
+            }
+            source(cfg)
+        });
         let next: Next = Arc::new(Mutex::new(Ok(config())));
         let mut opts = DaemonOptions::new("ender3-skr-mini", first, source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
@@ -96,6 +108,7 @@ impl Rig {
             sim,
             dir,
             next,
+            fail,
         }
     }
 
@@ -434,6 +447,7 @@ fn abort_mid_move_ends_it_without_a_latch() {
     let t0 = r.clock.now();
     let a = abort(&other).unwrap();
     assert_eq!(a.running.as_deref(), Some("gcode.run"));
+    assert_eq!(a.effect, AbortEffect::Signalled);
     let resp = answer(&c, mv, 5);
     let took = r.clock.elapsed(t0);
     println!(
@@ -448,6 +462,10 @@ fn abort_mid_move_ends_it_without_a_latch() {
     assert_eq!(d.summary, Summary::Faulted);
     assert_eq!(d.machine.as_ref().unwrap().homed, [false; 3]);
     assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    assert!(
+        r.heaters_on().iter().all(|on| !on),
+        "device heaters stay on"
+    );
     let at = r.toolhead();
     r.sleep(500);
     assert_eq!(r.toolhead(), at, "moved after the abort");
@@ -467,6 +485,7 @@ fn abort_with_nothing_running_does_nothing() {
     home(&c);
     let a = abort(&c).unwrap();
     assert_eq!(a.running, None);
+    assert_eq!(a.effect, AbortEffect::Nothing);
     // The next command is not affected.
     gcode(&c, "G1 X10 F6000").unwrap();
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
@@ -483,11 +502,17 @@ fn abort_ends_a_heat_wait_without_a_fault() {
         c.state().unwrap().queue.running.as_deref(),
         Some("gcode.run")
     );
-    abort(&c).unwrap();
+    let a = abort(&c).unwrap();
+    assert_eq!(a.effect, AbortEffect::Signalled);
     let _ = answer(&c, w, 5);
     let d = c.state().unwrap();
     assert_eq!(d.summary, Summary::Idle, "{d:?}");
     assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    r.sleep(300);
+    assert!(
+        r.heaters_on().iter().all(|on| !on),
+        "device heaters stay on"
+    );
     assert_eq!(homed(&c), [true; 3]);
 }
 
@@ -507,6 +532,46 @@ fn abort_is_refused_during_a_job() {
     r.sleep(200);
     assert_eq!(c.state().unwrap().summary, Summary::Printing);
     c.call(Call::JobCancel).unwrap();
+}
+
+#[test]
+fn abort_does_not_claim_to_end_a_reload() {
+    let (r, c) = Rig::up(34, &[]);
+    let other = r.client();
+    r.set_next(Ok(changed()));
+    let id = c.send(Call::ConfigReload);
+    r.sleep(20);
+    let a = abort(&other).unwrap();
+    assert_eq!(a.running.as_deref(), Some("config.reload"), "{a:?}");
+    assert_eq!(a.effect, AbortEffect::NotAbortable, "{a:?}");
+    // The reload finishes as if nothing had happened; the machine is not
+    // faulted by a stale mark and takes the next command.
+    let x: ReloadResult = serde_json::from_value(answer(&c, id, 60).unwrap()).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    wait(&c, 10, |d| {
+        d.summary == Summary::Idle && d.machine.is_some()
+    });
+    home(&c);
+    gcode(&c, "G1 X10 F6000").unwrap();
+    assert!(
+        all_events(&c)
+            .iter()
+            .any(|e| e.contains("cannot be aborted")),
+    );
+}
+
+#[test]
+fn abort_during_a_reconnect_is_not_abortable() {
+    let (r, c) = Rig::up(35, &[]);
+    let other = r.client();
+    let id = c.send(Call::SessionReconnect);
+    r.sleep(20);
+    let a = abort(&other).unwrap();
+    assert_eq!(a.running.as_deref(), Some("session.reconnect"), "{a:?}");
+    assert_eq!(a.effect, AbortEffect::NotAbortable, "{a:?}");
+    answer(&c, id, 60).unwrap();
+    wait(&c, 10, |d| d.summary == Summary::Idle);
+    home(&c);
 }
 
 // ---- queue.clear ----
@@ -584,4 +649,124 @@ fn log_get_pages_through_the_kept_events() {
     assert!(p.events.is_empty() && !p.more);
     // Default page: at most 100.
     assert!(log(&c, None, None).events.len() <= 100);
+}
+
+// ---- SIGHUP bursts ----
+
+/// A burst of signals is one reload; a stream of refused ones does not push
+/// the rest out of the event log.
+#[test]
+fn a_sighup_storm_leaves_the_log_alone() {
+    let (r, c) = Rig::up(60, &[("ring.gcode", &program(1))]);
+    home(&c);
+    c.call(Call::Estop).unwrap();
+    c.call(Call::MachineRecover).unwrap();
+    wait(&c, 5, |d| d.summary == Summary::Idle);
+    home(&c);
+    c.call(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    }))
+    .unwrap();
+    for _ in 0..300 {
+        r.handle().reload_from_signal();
+    }
+    r.sleep(200);
+    let ev = all_events(&c);
+    let sighup = ev.iter().filter(|e| e.contains("SIGHUP")).count();
+    assert!(sighup <= 3, "{sighup} SIGHUP events: {ev:#?}");
+    assert!(ev.iter().any(|e| e.contains("emergency stop")), "{ev:#?}");
+    // Spread over three seconds: the refusals are logged at most once a
+    // second.
+    for _ in 0..30 {
+        r.handle().reload_from_signal();
+        r.sleep(100);
+    }
+    let ev = all_events(&c);
+    let sighup = ev.iter().filter(|e| e.contains("SIGHUP")).count();
+    assert!(sighup <= 8, "{sighup} SIGHUP events: {ev:#?}");
+    assert!(ev.iter().any(|e| e.contains("emergency stop")), "{ev:#?}");
+    c.call(Call::JobCancel).unwrap();
+}
+
+#[test]
+fn a_sighup_burst_when_idle_is_one_reload() {
+    let (r, c) = Rig::up(61, &[]);
+    for _ in 0..50 {
+        r.handle().reload_from_signal();
+    }
+    r.sleep(200);
+    let ev = all_events(&c);
+    let n = ev
+        .iter()
+        .filter(|e| *e == "config reload: unchanged")
+        .count();
+    assert!((1..=3).contains(&n), "{n} reloads: {ev:#?}");
+}
+
+// ---- a reload whose bring-up fails ----
+
+#[test]
+fn a_reload_whose_bring_up_fails_leaves_a_safe_session_less_daemon() {
+    let (r, c) = Rig::up(62, &[]);
+    home(&c);
+    gcode(&c, "M104 S200").unwrap();
+    gcode(&c, "M140 S60").unwrap();
+    r.sleep(300);
+    // The old device's outputs, which outlive its session.
+    let thermal = r.sim.lock().unwrap().as_ref().unwrap().device(0).thermal();
+    let on = || thermal.lock().unwrap().heater_on.to_vec();
+    assert!(on().iter().any(|on| *on), "heating");
+    // The new config applies but its bring-up fails twice (the reload's
+    // own, and the first retry).
+    r.fail.store(2, Ordering::SeqCst);
+    r.set_next(Ok(changed()));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    assert_eq!(x.machine, None, "{x:?}");
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::NoDevice, "{d:?}");
+    assert!(d.config.ok, "{:?}", d.config);
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    // The old machine's heaters are off on the device, and stay off.
+    for _ in 0..10 {
+        assert!(on().iter().all(|on| !on), "heater left on");
+        r.sleep(100);
+    }
+    // Commands are refused with a state error, not queued forever.
+    let e = gcode(&c, "M114").unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e:?}");
+    // Retry every 2 s: the first fails (same reason, nothing logged), the
+    // second comes up with the new config.
+    let d = wait(&c, 10, |d| d.summary == Summary::Idle);
+    assert!(d.machine.is_some());
+    let ev = all_events(&c);
+    let failed = ev.iter().filter(|e| e.contains("bring-up failed")).count();
+    assert_eq!(failed, 1, "no retry storm: {ev:#?}");
+    assert!(r.heaters_on().iter().all(|on| !on));
+    c.call(Call::Estop).unwrap();
+    let d = wait(&c, 5, |d| d.summary == Summary::Faulted);
+    assert!(d.machine.unwrap().release_in_s.unwrap() <= 300.0);
+}
+
+#[test]
+fn a_failed_reload_bring_up_can_be_left_by_reload_or_reconnect() {
+    let (r, c) = Rig::up(63, &[]);
+    r.fail.store(1, Ordering::SeqCst);
+    r.set_next(Ok(changed()));
+    reload(&c).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::NoDevice);
+    // Another reload (the file changed again) is accepted and brings it up.
+    r.set_next(Ok(config()));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    home(&c);
+    // Same through a reconnect.
+    r.fail.store(1, Ordering::SeqCst);
+    r.set_next(Ok(changed()));
+    reload(&c).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::NoDevice);
+    c.call_within(Call::SessionReconnect, Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
 }

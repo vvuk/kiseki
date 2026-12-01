@@ -914,10 +914,10 @@ updated).
 
 | method | class | answer | what it does |
 |---|---|---|---|
-| `config.reload` | queued (also `SIGHUP`) | `{outcome, errors, output, machine}`, `outcome` one of `unchanged`, `invalid`, `reloaded` | section 6: the file is loaded again (`DaemonOptions::reload`, a `ConfigLoader`; `kiseki-daemon` uses the start-up loader: same file, board directories and `--sim` adjustments). Invalid: `errors` holds the diagnostics, nothing changes (with no config loaded yet the state's diagnostics are replaced). Equal to the running config (`same_config`: `Debug` without warnings and without the board files' `origins` positions): nothing happens. Changed: the session ends as for `session.reconnect` (`Machine::shutdown`: heaters off, every device halted, motors released; the telemetry tap keeps its sockets), the new config is taken (state `config` updated, `config-error` left), a fresh console interpreter, and a bring-up; a failed bring-up is `reloaded` with `machine: null` and the 2 s retry continues with the new config. Allowed in `config-error`, `no-device`, `idle`, `faulted`, `shutdown` (section 3's table), and while an estop is latched |
-| `machine.abort` | immediate | `{running}`: the method told to end, `null` when nothing ran | `Machine::abort` on the running console or typed command (see below). Refused while `printing` or `paused` |
+| `config.reload` | queued (also `SIGHUP`) | `{outcome, errors, output, machine}`, `outcome` one of `unchanged`, `invalid`, `reloaded` | section 6: the file is loaded again (`DaemonOptions::reload`, a `ConfigLoader`; `kiseki-daemon` uses the start-up loader: same file, board directories and `--sim` adjustments). Invalid: `errors` holds the diagnostics, nothing changes (with no config loaded yet the state's diagnostics are replaced). Equal to the running config (`same_config`: `Debug` without warnings and without the board files' `origins` positions, cut out with a scanner that knows the string literals; text that cannot be cut cleanly counts as changed): nothing happens. Changed: the session ends as for `session.reconnect` (`Machine::shutdown`: heaters off, every device halted, motors released; the telemetry tap keeps its sockets), the new config is taken (state `config` updated, `config-error` left), a fresh console interpreter, and a bring-up; a failed bring-up is `reloaded` with `machine: null` and the 2 s retry continues with the new config. Allowed in `config-error`, `no-device`, `idle`, `faulted`, `shutdown` (section 3's table), and while an estop is latched |
+| `machine.abort` | immediate | `{running, effect}`: the queued method that was running (`null`: none) and `effect`: `nothing`, `signalled` (passed on; it ends at its next check, a dwell does not look: not a guarantee) or `not-abortable` (`config.reload`, `session.reconnect`, `machine.recover`: nothing was done, no mark set, no `Machine::abort`) | `Machine::abort` on the running console or typed command (see below). Refused while `printing` or `paused`. `estop` is the reliable stop |
 | `queue.clear` | immediate | `{dropped}` | every queued command not yet started, of every client, is answered `cancelled` ("cancelled by queue.clear") and dropped; the running one goes on; a dropped `job.start` unblocks the queue. Every state |
-| `log.get` | read | `{events, more, first_seq}` | a page of the kept event log (500, the `event` topic's), oldest first: `after` (a `seq`), `limit` (default 100, at most 500). Copied under the publisher's short lock; no machine lock, no file access. It shows nothing a subscriber to `event` does not already get; the console log is not served |
+| `log.get` | read | `{events, more, first_seq}` | a page of the kept event log (500, the `event` topic's), oldest first: `after` (a `seq`), `limit` (default 100, at most 500). Copied under the publisher's short lock; no machine lock, no file access. It shows nothing a subscriber to `event` does not already get; the console log is not served. Values out of range or of the wrong type are `bad-request`; `limit` 0 gives 1; an `after` past the end gives an empty page; a positional `params` array is read as `[after, limit]` (serde's sequence form, harmless, not a supported form) |
 
 **Abort, cancel and the emergency stop.** Three different things:
 
@@ -928,7 +928,7 @@ updated).
 | motion | halted on every device | a move, homing or probing ends on the abort flag and **faults** the machine (every device halted, homing lost) | stopped cleanly at the job's end of motion |
 | heaters | off | off when the operation faults; a heat wait (M109/M190) ends with every target 0 and no fault; otherwise unchanged | off (the job's end) |
 | a dwell (`G4`) | ended (the halt) | **not ended**: runs to its end | the job's |
-| reload, reconnect running | the new machine halted as it comes up | not ended (both are bounded; nothing moves) | n/a |
+| reload, reconnect running | the new machine halted as it comes up | not ended (both are bounded; nothing moves); answered `effect: not-abortable` | n/a |
 | queued commands | all cancelled | **kept**: they run next (refused while faulted); `queue.clear` drops them | n/a (nothing queues during a job) |
 | latch | set; only a later `machine.recover` clears it | none: `machine.recover` (or nothing, after a heat wait) | none |
 
@@ -937,7 +937,7 @@ started when the abort arrived is answered `cancelled` (the queue's
 `aborted` mark, read just before the machine is called). The mark is
 read before the operation's start, which clears the machine's abort flag:
 an abort in the microseconds between that read and the start is lost (the
-answer names the command as told to end; bean ksk-3qge). `estop` has no
+answer says `signalled`; bean ksk-3qge). `estop` has no
 such window (the halt-pending marker), and stays the only path that
 always works, also when the command thread is stuck.
 
@@ -951,6 +951,8 @@ always works, also when the command thread is stuck.
 | a broken file stops the printer | the file is parsed before anything is ended; invalid: nothing changes | none |
 | a reload during a print | refused while `printing`/`paused`/`connecting` (also from SIGHUP: an event) | none |
 | the signal does work in the signal context | SIGHUP only writes to signal-hook's pipe; the signal thread queues the reload through the intake (`DaemonHandle::reload_from_signal`, never blocks) | |
+| a burst of SIGHUPs floods the 500-event log (an estop record pushed out) | signals before the intake takes one are one reload (a pending flag, as SIGUSR1); a refused signal reload is logged at most once a second | a burst of 300 gives at most 3 events; 30 over 3 s at most 8 |
+| SIGHUP before the signal thread is registered at start | default disposition (terminates), as SIGUSR1 before its registration; a SIGHUP after registration but before the handle exists is dropped | the first moments of start-up only |
 
 No new thread: the reload runs on the command thread, abort, clear and
 log on the intake thread (both already guarded by `FatalGuard`); every
@@ -973,8 +975,12 @@ up); while latched (new machine halted, still latched until recover); an
 `estop` racing a reload at 7 instants; the SIGHUP path's events. Abort
 mid-move (fault, heaters 0, no motion afterwards, the command behind it
 still runs, recover without a latch); abort with nothing running; abort
-of a heat wait (no fault, targets 0, still homed); abort refused during a
-job. `queue.clear` with four waiters of two clients incl. a `job.start`
+of a heat wait (no fault, targets 0, still homed, device heaters off);
+abort during a reload or a reconnect (`not-abortable`, nothing marked);
+abort refused during a job; a SIGHUP storm (the log keeps an estop
+record); a reload whose new bring-up fails (`reloaded`, no device,
+heaters off on the device, one `bring-up failed` event, the retry brings
+it up, a second reload or a reconnect leaves `no-device`). `queue.clear` with four waiters of two clients incl. a `job.start`
 (each `cancelled`, the running move finishes, the queue free again).
 `log.get` paging. `tests/signal.rs` (the real binary): SIGHUP logs
 "config reload: unchanged". `kiseki-api`: the round trip of every method,

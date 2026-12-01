@@ -603,12 +603,30 @@ pub struct ReloadResult {
     pub machine: Option<String>,
 }
 
+/// What a `machine.abort` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AbortEffect {
+    /// Nothing was running: nothing was done.
+    Nothing,
+    /// The abort was passed to the running console or typed command (or
+    /// stopped a taken command from starting). The operation ends at its
+    /// next check: a dwell (`G4`) does not look, so even this is not a
+    /// guarantee; `estop` is the reliable stop.
+    Signalled,
+    /// A command is running that an abort cannot end (`config.reload`,
+    /// `session.reconnect`, `machine.recover`: each is bounded): nothing
+    /// was done.
+    NotAbortable,
+}
+
 /// Result of `machine.abort`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AbortResult {
-    /// The queued command that was running and was told to end; `null`:
-    /// nothing was running and nothing was done.
+    /// The queued command that was running (`null`: none).
     pub running: Option<String>,
+    /// Whether the abort was passed on to it.
+    pub effect: AbortEffect,
 }
 
 /// Result of `queue.clear`.

@@ -131,12 +131,19 @@ allowed after an emergency stop: the printer then comes up halted and
 still needs `recover`. A daemon that started with a broken config
 (`config-error`) comes up once a reload finds the file fixed. Restart the
 daemon instead to change its command-line options or the real-time
-priority setting.
+priority setting. A burst of SIGHUPs counts as one reload and refused ones
+are logged at most once a second. A SIGHUP in the first moments of start
+(before the daemon has registered its signal handlers) ends the daemon
+with the default action.
 
 ## Ending a long command
 
-`kiseki-cli --daemon abort` ends the console or typed command that is
-running now (a slow move, a homing, a probing run, a heat wait):
+`kiseki-cli --daemon abort` asks the console or typed command that is
+running now (a slow move, a homing, a probing run, a heat wait) to end.
+It says what it did: abort requested, or the command cannot be aborted (a
+reload, reconnect or recover), or nothing was running. It is a request,
+not a guarantee (a dwell does not end); the emergency stop is the
+reliable stop:
 
 * a move, homing or probing stops, and the machine is `faulted` (every
   device halted, heaters off, homing lost) until `recover`; a heat wait
@@ -214,7 +221,7 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | `pause`, `resume`, `cancel` | job control (from another terminal) |
 | `estop` | emergency stop |
 | `reload` | load the config file again (above); exit code 1 when it does not load |
-| `abort` | end the running console or typed command (above) |
+| `abort` | ask the running console or typed command to end (above; `estop` is the reliable stop) |
 | `clear-queue` | drop every waiting command |
 | `log [--after SEQ] [--limit N]` | the event log |
 

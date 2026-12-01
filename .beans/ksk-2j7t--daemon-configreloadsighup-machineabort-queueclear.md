@@ -41,3 +41,14 @@ simulator only, docs/daemon-proposal.md section 14:
   AGENTS.md, hardware tests #220, #221.
 - Left: abort window and dwell (ksk-3qge); files.list off the intake,
   server thread joins, CAN test (ksk-e8bj).
+
+## Fix round
+
+Review findings acted on: `machine.abort` answers `effect` (`nothing`,
+`signalled`, `not-abortable`; a reload, reconnect or recover is not marked
+or signalled), CLI/web text no longer claims an end; SIGHUP bursts coalesce
+(pending flag) and refused signal reloads log at most once a second;
+`same_config` cuts the `origins` maps with a string-aware scanner and
+treats uncuttable text as changed; web Abort and Reload ask for a confirm;
+tests for a failed reload bring-up, abort during reload/reconnect, SIGHUP
+storms, braces in strings. Reconnect still has no web confirm (pre-existing).

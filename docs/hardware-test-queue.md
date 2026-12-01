@@ -4981,7 +4981,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   ```
 
 - **Pass:** `clear-queue` reports 1 cancelled and the `M114` client gets
-  `cancelled`; `abort` answers `gcode.run: told to end`; the toolhead
+  `cancelled`; `abort` answers `abort requested for gcode.run`; the toolhead
   stops within one motion tick of the move's answer (no further steps)
   and stays; `status` is `faulted` with the abort's reason; `recover`
   succeeds without anything else.

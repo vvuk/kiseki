@@ -10,7 +10,7 @@
 // value elsewhere in the fixture must be a member.
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json';
-import { ERROR_CODES, LEVELS, RELOAD_OUTCOMES, SESSIONS, SUMMARIES, TOPICS } from './types';
+import { ABORT_EFFECTS, ERROR_CODES, LEVELS, RELOAD_OUTCOMES, SESSIONS, SUMMARIES, TOPICS } from './types';
 
 const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   summary: SUMMARIES,
@@ -19,6 +19,7 @@ const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   session: SESSIONS,
   level: LEVELS,
   reload_outcome: RELOAD_OUTCOMES,
+  abort_effect: ABORT_EFFECTS,
 };
 
 /** Which enum a key holds, wherever it appears in a message. */
@@ -30,6 +31,7 @@ const keys: Record<string, readonly string[]> = {
   topic: TOPICS,
   topics: TOPICS,
   outcome: RELOAD_OUTCOMES,
+  effect: ABORT_EFFECTS,
 };
 
 function walk(v: unknown, path: string, seen: string[]): void {

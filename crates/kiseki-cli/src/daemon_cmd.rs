@@ -17,7 +17,7 @@
 //! kiseki-cli --daemon [SOCK] pause | resume | cancel
 //! kiseki-cli --daemon [SOCK] estop             emergency stop (never waits for the queue)
 //! kiseki-cli --daemon [SOCK] reload            load the config file again (exit 1: it does not load)
-//! kiseki-cli --daemon [SOCK] abort             end the running console or typed command
+//! kiseki-cli --daemon [SOCK] abort             ask the running console or typed command to end (estop is the reliable stop)
 //! kiseki-cli --daemon [SOCK] clear-queue       drop the queued commands not yet started
 //! kiseki-cli --daemon [SOCK] log [--after SEQ] [--limit N]
 //!                                              the kept event log, oldest first
@@ -28,7 +28,7 @@
 //! `--config ... print`); interrupting the client leaves the job running.
 
 use kiseki_api::{
-    AbortResult, ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams,
+    AbortEffect, AbortResult, ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams,
     JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, Notification, OutputResult,
     QueueClearResult, ReloadOutcome, ReloadResult, ServerMessage, StateDoc, Topic, TopicsParams,
 };
@@ -259,9 +259,16 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
         }
         "abort" => {
             let r: AbortResult = c.call(&Call::MachineAbort, ignore)?;
-            match r.running {
-                Some(m) => writeln!(out, "{m}: told to end")?,
-                None => writeln!(out, "nothing was running")?,
+            match (r.effect, r.running) {
+                (AbortEffect::Signalled, Some(m)) => writeln!(
+                    out,
+                    "abort requested for {m} (it ends at its next check, a dwell does not; estop is the reliable stop)"
+                )?,
+                (AbortEffect::NotAbortable, Some(m)) => writeln!(
+                    out,
+                    "{m} is running and cannot be aborted; nothing was done (estop stops everything)"
+                )?,
+                _ => writeln!(out, "nothing was running")?,
             }
         }
         "clear-queue" => {

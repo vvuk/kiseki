@@ -1,5 +1,10 @@
 {
   "enums": {
+    "abort_effect": [
+      "nothing",
+      "signalled",
+      "not-abortable"
+    ],
     "error_code": [
       "bad-request",
       "unknown-method",
@@ -405,6 +410,7 @@
       "more": true
     },
     "machine.abort": {
+      "effect": "signalled",
       "running": "gcode.run"
     },
     "machine.disable": {

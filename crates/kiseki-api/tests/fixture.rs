@@ -188,9 +188,20 @@ fn enums() -> Value {
             ReloadOutcome::Unchanged | ReloadOutcome::Invalid | ReloadOutcome::Reloaded => {}
         }
     }
+    let abort = [
+        AbortEffect::Nothing,
+        AbortEffect::Signalled,
+        AbortEffect::NotAbortable,
+    ];
+    for v in &abort {
+        match v {
+            AbortEffect::Nothing | AbortEffect::Signalled | AbortEffect::NotAbortable => {}
+        }
+    }
     json!({
         "summary": summary,
         "reload_outcome": reload,
+        "abort_effect": abort,
         "error_code": error_code,
         "topic": TOPICS,
         "session": session,
@@ -280,6 +291,7 @@ fn fixture() -> Value {
             }),
             Call::MachineAbort => serde_json::to_value(AbortResult {
                 running: Some("gcode.run".into()),
+                effect: AbortEffect::Signalled,
             }),
             Call::QueueClear => serde_json::to_value(QueueClearResult { dropped: 3 }),
             Call::LogGet(_) => serde_json::to_value(LogResult {

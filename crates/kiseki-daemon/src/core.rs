@@ -32,11 +32,11 @@
 use crate::convert;
 use crate::files;
 use kiseki_api::{
-    AbortResult, Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult,
-    Event, FilesResult, Hello, JobReport, JobStartResult, LOG_PAGE_DEFAULT, LOG_PAGE_MAX, Level,
-    LogGetParams, LogResult, METHODS, Notification, OutputResult, QueueClearResult, QueueState,
-    ReloadOutcome, ReloadResult, Response, ServerMessage, Session, StateDoc, Summary, Topic,
-    TopicsResult,
+    AbortEffect, AbortResult, Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode,
+    EstopResult, Event, FilesResult, Hello, JobReport, JobStartResult, LOG_PAGE_DEFAULT,
+    LOG_PAGE_MAX, Level, LogGetParams, LogResult, METHODS, Notification, OutputResult,
+    QueueClearResult, QueueState, ReloadOutcome, ReloadResult, Response, ServerMessage, Session,
+    StateDoc, Summary, Topic, TopicsResult,
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
@@ -118,6 +118,9 @@ pub type ConfigLoader = Box<dyn FnMut() -> Result<PrinterConfig, Vec<String>> + 
 /// connection, so their answers go nowhere; the outcome is in the event
 /// log.
 pub const SIGNAL_CLIENT: ClientId = ClientId(0);
+
+/// The least gap between two logged refusals of a signal reload.
+const SIGNAL_REFUSAL_GAP_MS: u64 = 1000;
 
 /// What a daemon is started with.
 pub struct DaemonOptions {
@@ -332,6 +335,14 @@ struct Shared {
     /// A signal stop is in the inbox and not yet taken: repeated signals
     /// before the intake runs it add nothing.
     signal_estop: AtomicBool,
+    /// A signal reload is in the inbox and not yet taken (the same
+    /// coalescing as `signal_estop`).
+    signal_reload: AtomicBool,
+    /// When (milliseconds since start, plus one) a refused signal reload
+    /// was last logged: at most one such event per
+    /// `SIGNAL_REFUSAL_GAP_MS`, so a stream of SIGHUPs while printing
+    /// cannot push the rest out of the 500-event log. 0: never.
+    signal_refusal_ms: AtomicU64,
     /// Where the latch is kept across restarts (`None`: not kept).
     latch_file: Option<PathBuf>,
     /// A daemon thread failed ([`Shared::fatal`] began).
@@ -936,6 +947,8 @@ impl Daemon {
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
             signal_estop: AtomicBool::new(false),
+            signal_reload: AtomicBool::new(false),
+            signal_refusal_ms: AtomicU64::new(0),
             latch_file,
             failed: AtomicBool::new(false),
             halt_done: Monitor::new(clock, false),
@@ -1201,6 +1214,9 @@ impl DaemonHandle {
     /// thread; never blocks.
     pub fn reload_from_signal(&self) {
         let s = &self.shared;
+        if s.signal_reload.swap(true, Ordering::SeqCst) {
+            return;
+        }
         s.inbox.lock().items.push_back(Incoming::SignalReload);
         if s.clock.can_block() {
             s.inbox.notify_all();
@@ -1469,7 +1485,7 @@ fn intake_loop(s: &Arc<Shared>) {
                     estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON);
                 }
                 Incoming::SignalReload => {
-                    s.event(Level::Info, "config reload requested by signal SIGHUP");
+                    s.signal_reload.store(false, Ordering::SeqCst);
                     intake(s, SIGNAL_CLIENT, 0, Call::ConfigReload);
                 }
             }
@@ -1596,41 +1612,81 @@ fn log_page(s: &Shared, p: &LogGetParams) -> LogResult {
 /// through `Debug` (`PrinterConfig` has no `PartialEq`), without the board
 /// files' `origins` maps (where each board item was written: diagnostics
 /// only, and a `HashMap`, whose order differs between two loads). Errs
-/// towards "changed", which only costs a session restart.
+/// towards "changed", which only costs a session restart: when the text
+/// cannot be cut cleanly the configs count as different.
 fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
     let text = |c: &PrinterConfig| {
         let mut c = c.clone();
         c.warnings.clear();
-        without_maps(&format!("{c:?}"), "origins: {")
+        without_maps(&format!("{c:?}"), " origins: {")
     };
-    text(a) == text(b)
+    match (text(a), text(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
 }
 
-/// `text` without every `{...}` that follows `key` (braces balanced).
-fn without_maps(text: &str, key: &str) -> String {
+/// `text` without every `{...}` that follows `key` (which ends in the
+/// opening brace). Aware of the string literals `Debug` prints (quotes
+/// escaped inside), so a brace or the key itself inside a user string
+/// counts for nothing. `None` when the text is not cleanly cut (an
+/// unterminated string or an unbalanced brace).
+fn without_maps(text: &str, key: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(key) {
-        out.push_str(&rest[..i]);
-        let mut depth = 0usize;
-        let mut end = rest.len();
-        for (j, ch) in rest[i + key.len() - 1..].char_indices() {
+    let mut in_str = false;
+    let mut esc = false;
+    // Brace depth inside a map being skipped (0: not skipping).
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let ch = rest.chars().next()?;
+        let n = ch.len_utf8();
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+        } else if depth == 0 && rest.starts_with(key) {
+            // The key's last character is the brace that opens the map.
+            depth = 1;
+            i += key.len();
+            continue;
+        } else if ch == '"' {
+            in_str = true;
+        } else if depth > 0 {
             match ch {
                 '{' => depth += 1,
                 '}' => {
                     depth -= 1;
                     if depth == 0 {
-                        end = i + key.len() - 1 + j + 1;
-                        break;
+                        i += n;
+                        continue;
                     }
                 }
                 _ => {}
             }
         }
-        rest = &rest[end..];
+        if depth == 0 {
+            out.push(ch);
+        }
+        i += n;
     }
-    out.push_str(rest);
-    out
+    (!in_str && depth == 0).then_some(out)
+}
+
+/// Whether `machine.abort` can end the queued command `method`: the ones
+/// that run a machine operation (which looks at the machine's abort flag)
+/// or may be about to start one. A reload, a reconnect and a recover are
+/// bounded and look at nothing.
+fn is_abortable(method: &str) -> bool {
+    matches!(
+        method,
+        "gcode.run" | "machine.home" | "machine.enable" | "machine.disable" | "job.start"
+    )
 }
 
 /// Whether a fault a board held at bring-up (cleared by `Machine::start`)
@@ -1787,25 +1843,46 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
             // Read and marked under the queue lock the command thread takes
             // its commands with: the mark belongs to the command running now.
-            let running = {
+            // Only a command that looks at the abort is marked and signalled
+            // (a reload, reconnect or recover is bounded and does not).
+            let (running, abortable) = {
                 let mut q = s.queue.lock();
-                if q.running.is_some() {
+                let abortable = q.running.is_some_and(is_abortable);
+                if abortable {
                     q.aborted = true;
                 }
-                q.running
+                (q.running, abortable)
             };
-            if let (Some(r), Some(m)) = (running, s.machine()) {
-                m.abort();
-                s.event(
-                    Level::Warn,
-                    format!("machine.abort by client {}: {r} told to end", c.0),
-                );
+            let effect = match (running, abortable) {
+                (None, _) => AbortEffect::Nothing,
+                (Some(_), false) => AbortEffect::NotAbortable,
+                (Some(_), true) => AbortEffect::Signalled,
+            };
+            if let Some(r) = running {
+                if abortable {
+                    if let Some(m) = s.machine() {
+                        m.abort();
+                    }
+                    s.event(
+                        Level::Warn,
+                        format!("machine.abort by client {}: {r} told to end", c.0),
+                    );
+                } else {
+                    s.event(
+                        Level::Info,
+                        format!(
+                            "machine.abort by client {}: {r} cannot be aborted (estop stops everything)",
+                            c.0
+                        ),
+                    );
+                }
             }
             s.respond_ok(
                 c,
                 id,
                 &AbortResult {
                     running: running.map(String::from),
+                    effect,
                 },
             );
         }
@@ -1827,7 +1904,15 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // an event.
             let refuse = |e: ApiError| {
                 if c == SIGNAL_CLIENT {
-                    s.event(Level::Warn, format!("refused: {}", e.message));
+                    let now = (s.t_s() * 1000.0) as u64 + 1;
+                    let last = s.signal_refusal_ms.load(Ordering::SeqCst);
+                    if last == 0 || now >= last + SIGNAL_REFUSAL_GAP_MS {
+                        s.signal_refusal_ms.store(now, Ordering::SeqCst);
+                        s.event(
+                            Level::Warn,
+                            format!("config reload (signal SIGHUP) refused: {}", e.message),
+                        );
+                    }
                 }
                 s.respond(c, Some(id), Err(e));
             };
@@ -1883,6 +1968,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     format!("the command queue is full ({QUEUE_BOUND})"),
                 );
                 return refuse(e);
+            }
+            if c == SIGNAL_CLIENT {
+                s.event(Level::Info, "config reload requested by signal SIGHUP");
             }
             s.queue.notify_all();
             // The document shows what waits.
@@ -2622,21 +2710,69 @@ fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::without_maps;
+    use super::{same_config, without_maps};
+    use kiseki_config::{LoadOptions, PrinterConfig};
+    use std::path::{Path, PathBuf};
+
+    const KEY: &str = " origins: {";
 
     #[test]
     fn maps_after_the_key_are_left_out() {
         assert_eq!(
             without_maps(
                 "a { origins: {(x): O { l: 1 }, (y): O { l: 2 }} }, b: 1",
-                "origins: {"
-            ),
-            "a {  }, b: 1"
+                KEY
+            )
+            .as_deref(),
+            Some("a { }, b: 1")
         );
-        assert_eq!(without_maps("no maps", "origins: {"), "no maps");
+        assert_eq!(without_maps("no maps", KEY).as_deref(), Some("no maps"));
         assert_eq!(
-            without_maps("origins: {1} x origins: {2}", "origins: {"),
-            " x "
+            without_maps("o origins: {1} x origins: {2}", KEY).as_deref(),
+            Some("o x")
         );
+    }
+
+    #[test]
+    fn braces_and_the_key_inside_strings_count_for_nothing() {
+        // A string that holds the key, an unbalanced brace and a quote.
+        let t = r#"P { file: "a origins: {\" }", n: 1 }, m { origins: {"}": 1} }"#;
+        assert_eq!(
+            without_maps(t, KEY).as_deref(),
+            Some(r#"P { file: "a origins: {\" }", n: 1 }, m { }"#)
+        );
+        // Unbalanced or unterminated: not cleanly cut.
+        assert_eq!(without_maps("a { origins: {{1}", KEY), None);
+        assert_eq!(without_maps("a \"open", KEY), None);
+    }
+
+    fn config() -> PrinterConfig {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        PrinterConfig::load(
+            root.join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root.join("boards")],
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_change_after_a_brace_in_a_string_is_seen() {
+        let mut a = config();
+        a.file = PathBuf::from("dir/x origins: {/y.kdl");
+        let mut b = a.clone();
+        assert!(same_config(&a, &b));
+        // Something after the string that holds the key and a brace.
+        b.steppers.pop();
+        assert!(!same_config(&a, &b));
+        // Also when the unbalanced brace sits in a path that ends the text
+        // of the earlier fields.
+        let mut c = a.clone();
+        c.file = PathBuf::from("{");
+        let mut d = c.clone();
+        d.steppers.pop();
+        assert!(!same_config(&c, &d));
+        assert!(same_config(&c, &c.clone()));
     }
 }
