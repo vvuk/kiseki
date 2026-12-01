@@ -1,11 +1,11 @@
 ---
 # ksk-afus
 title: Step-limit bench profile c fails at once with System/Late (4 motors x 25 steps/tick)
-status: todo
+status: in-progress
 type: bug
 priority: high
 created_at: 2026-11-29T21:51:48Z
-updated_at: 2026-11-30T21:02:06Z
+updated_at: 2026-12-01T05:07:33Z
 ---
 
 Hardware 2026-11-29 (SKR, bench images at e52ca555, RAM and flash): profile c ends immediately with System/Late, detail 4236 / 6172 device ticks (10-15 periods), zero samples. Builder diagnosis: tick cost at the step limit at or above the 400-tick period, but the reported cost is more than the cost model explains. Next: tick-profile bench run on profile c; decide whether the advertised 25 steps/tick limit holds on the G0 at 20 kHz. Related: step-timing proposal (ksk-anuh).
@@ -43,3 +43,16 @@ four stream starts pop in their own tick), `late_tick_catch_up_is_bounded`.
 ## Diagnosis, burst build (stale-beans audit 2026-11-30)
 
 Profile c is not a bench-profile or host stream-start bug: `profile_c` takes the device's advertised `max_steps_per_tick` and the existing simulator test `profiles_a_and_c_stream_on_the_simulated_bench` streams it bit-exact at 25 steps/tick; start margins and StartInPast are covered above. On the burst build the cause is the advertised limit itself: `kiseki_fw_support::step::MAX_STEPS_PER_TICK = 25` is a PROPOSED estimate (slot loop about 29 us of the 50 us tick, not measured) that was always gated on hardware test #73 (worst tick at 4 motors x 25 steps <= 40 us, else lower the limit). The measured costs (#164: profile b alone typical 176, max 730 of 400 device ticks) show four motors at 25 steps/tick cannot fit, so the overrun monitor latches System/Late within three ticks of the start. The timed build already lowered its limit from the cost model (ksk-3kkc). No device-side change made: lowering the burst limit for the SKR is user-visible (max step rate 500 k to something lower) and is left as a decision. Hardware rerun noted under #164 in docs/hardware-test-queue.md.
+
+## Burst limit from the cost model (2026-11-30, user decision: set from the model, then confirm on the bench)
+
+- [x] cost model `step::G0_BURST_COST` (other 92, motor 48 measured; dir 10, slot 10 estimated; budget 7/8 of 400)
+- [x] SKR 5 steps/tick (100 000 steps/s per motor, all four running), EBB36 20; build refuses > 4 driven motors on a G0
+- [x] `KISEKI_BURST_LIMIT` (bench images), `bench stream --steps N`, profile `s` (sweep with verdicts)
+- [x] simulator takes the firmware's limit per board (`kiseki_sim::firmware_step_limit`)
+- [x] docs, decisions rows, hardware test #73/#164 commands
+- [ ] hardware: #73 burst limit section (profile c bit-exact at 5; sweep sets the final number)
+
+## Summary of Changes (cost-model round)
+
+`fw/kiseki-fw-support/src/step.rs`: `BurstCost`, `G0_BURST_COST`, `max_steps_per_tick(h7, ports, motors)` (G0 from the model with every driven motor at the limit; compile-time asserts). `fw/kiseki-fw-stm32/build.rs`: passes the driven motor count, refuses a zero limit, `KISEKI_BURST_LIMIT` for bench images. `kiseki-cli bench stream`: `--steps N` for profile c, profile `s` (sweep, `--from`), `verdict`. `kiseki-sim::firmware_step_limit` and its use in `kiseki-machine` sim. Tests: `g0_burst_limit_from_the_cost_model`, `step_limits_per_chip_and_ports`, `firmware_step_limit_per_board`, `profile_c_steps_and_sweep_on_the_simulated_bench`, `sweep_verdict_fails_on_fault_loss_overrun_or_budget`, `simulator_enforces_its_step_limit` (now 5). Bean stays in progress until the bench confirms.

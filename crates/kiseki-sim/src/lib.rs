@@ -40,6 +40,38 @@ pub const SIM_PIN_SLOTS: usize = 8;
 /// `Late` `StopMotion` fault after the sample, like the firmware.
 pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 
+/// The burst step limit the STM32 firmware advertises for `device` with
+/// the motors in `unavailable` (bit i = motor i) not driven
+/// (`kiseki_fw_support::step::max_steps_per_tick`, as the firmware's
+/// build script computes it): G0 from the burst tick cost model, H7 from
+/// the slot estimate. `None`: a chip the firmware does not build (the
+/// simulator then keeps [`SIM_MAX_STEPS_PER_TICK`]).
+pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -> Option<u8> {
+    let chip = device.mcu.chip.to_ascii_uppercase();
+    let h7 = if chip.starts_with("STM32H7") {
+        true
+    } else if chip.starts_with("STM32G0") {
+        false
+    } else {
+        return None;
+    };
+    let mut ports: Vec<char> = Vec::new();
+    let mut driven = 0u32;
+    for (i, (_, s)) in device.board.steppers().enumerate() {
+        if i < 8 && unavailable & (1 << i) != 0 {
+            continue;
+        }
+        driven += 1;
+        if let Some(p) = s.step.pin.as_str().chars().nth(1)
+            && !ports.contains(&p)
+        {
+            ports.push(p);
+        }
+    }
+    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32, driven)
+        .and_then(|n| u8::try_from(n).ok())
+}
+
 /// Digital inputs (trigger sources) of the default simulated device.
 pub const SIM_INPUTS: usize = 2;
 
@@ -2206,6 +2238,37 @@ mod tests {
         let r = SimResources::from_board(&b).unwrap();
         assert_eq!(r.pins, 0);
         assert_eq!(r.motors.len(), 4);
+    }
+
+    /// The simulated device takes the firmware's burst step limit of its
+    /// board: SKR 5 (four motors; one unused: 10), EBB36 20, Octopus H723
+    /// 16 (four STEP ports, estimate), the Zero stand-in H723 20 (one
+    /// port, estimate); the simulator-only six-motor G0
+    /// board is one the firmware would refuse (`None`: the simulator keeps
+    /// its default of 25).
+    #[test]
+    fn firmware_step_limit_per_board() {
+        let lim = |file: &str, unused: u8| {
+            let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+            let b = kiseki_board::Board::load(&p).unwrap();
+            let d = b.resolve(&Default::default()).unwrap();
+            firmware_step_limit(&d, unused)
+        };
+        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(5));
+        assert_eq!(
+            lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
+            Some(10)
+        );
+        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(20));
+        assert_eq!(lim("boards/btt-octopus-v1.1-h723.board.kdl", 0), Some(16));
+        assert_eq!(
+            lim("printers/boards/sovol-zero-sim-main.board.kdl", 0),
+            Some(20)
+        );
+        assert_eq!(
+            lim("printers/boards/kiseki-sim-mainboard.board.kdl", 0),
+            None
+        );
     }
 
     /// Send `kiseki/bootloader/enter` on `b` and check the reply.

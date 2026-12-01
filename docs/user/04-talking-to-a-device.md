@@ -280,8 +280,18 @@ How to read a report from a real board:
 | `fault` and `final positions` | any fault, and the bit-exact position check | `none`, `bit-exact` |
 
 Known result on the SKR Mini E3 V3.0: profiles `a`, `b` and `d` run
-bit-exact; profile `c` fails at once with `System/Late`, because four motors
-at 25 steps per tick cost more than the tick period.
+bit-exact; profile `c` failed at once with `System/Late` at the old limit
+of 25 steps per tick. The limit is now 5 on the SKR (from a cost model, not
+yet confirmed on the board), and profile `c` is expected to run bit-exact.
+
+`--steps N` runs profile `c` at N steps per tick (at most the device's
+limit). Profile `s` sweeps: profile `c` at `--from` (default 1), 2, ...
+steps per tick up to the device's limit, `--seconds` each, with a
+`PASS`/`FAIL` line per step count (pass: no fault, bit-exact, no lost or
+overrunning tick, typical tick within 7/8 of the period), stopping at the
+first failure; the last line names the highest passing count. To find the
+real limit, build the bench image with `KISEKI_BURST_LIMIT=25` (bench
+images only), which advertises 25 instead of the modelled limit.
 
 ## Reboot into the bootloader
 

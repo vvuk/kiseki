@@ -8,8 +8,8 @@
 //! real link.
 //!
 //! ```text
-//! kiseki-cli --serial PATH bench stream [--profile a|b|c|d|all] [--seconds N]
-//!     [--config FILE] [--gcode FILE] [--motor M]
+//! kiseki-cli --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
+//!     [--config FILE] [--gcode FILE] [--motor M] [--steps N] [--from N]
 //! kiseki-cli --sim-bench bench stream ...     (simulated bench device, virtual time)
 //! ```
 //!
@@ -25,7 +25,13 @@
 //!   the replay is the recorded motion in steps per second on any tick
 //!   rate);
 //! * `c`: up to four motors at the step-rate limit (the device's
-//!   `max_steps_per_tick` every tick), direction reversed every 20 ms;
+//!   `max_steps_per_tick` every tick, or `--steps N` below it), direction
+//!   reversed every 20 ms;
+//! * `s`: sweep: profile c at 1 (or `--from N`), 2, ... steps per tick up
+//!   to the device's limit, `--seconds` each, with a verdict per step
+//!   count ([`verdict`]); it stops at the first failure. With a bench image
+//!   built with `KISEKI_BURST_LIMIT=25` it finds the real burst limit
+//!   (hardware test #73);
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
@@ -86,12 +92,17 @@ pub struct Opts {
     /// Send a whole addressable LED frame (the device's `max_bytes`) this
     /// often while streaming (`--leds MS`; hardware test #183).
     pub leds: Option<Duration>,
+    /// Profile c at this many steps per tick instead of the device's
+    /// limit (`--steps N`, 1..=limit).
+    pub steps: Option<u8>,
+    /// First step count of the sweep (`--from N`, default 1).
+    pub from: u8,
 }
 
 impl Opts {
     /// Parse `bench stream ...` (`args[0]` is `stream`).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS]";
+        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N]";
         if args.first().map(String::as_str) != Some("stream") {
             return Err(usage.into());
         }
@@ -103,6 +114,8 @@ impl Opts {
             boards: "boards".into(),
             motor: None,
             leds: None,
+            steps: None,
+            from: 1,
         };
         let mut it = args.iter().skip(1);
         while let Some(a) = it.next() {
@@ -119,7 +132,7 @@ impl Opts {
                     } else {
                         v.split(',')
                             .map(|p| match p {
-                                "a" | "b" | "c" | "d" => Ok(p.chars().next().unwrap_or('a')),
+                                "a" | "b" | "c" | "d" | "s" => Ok(p.chars().next().unwrap_or('a')),
                                 _ => Err(format!("unknown profile `{p}` ({usage})")),
                             })
                             .collect::<Result<_, _>>()?
@@ -136,6 +149,22 @@ impl Opts {
                 "--gcode" => o.gcode = val()?,
                 "--boards" => o.boards = val()?,
                 "--motor" => o.motor = Some(val()?.parse().map_err(|_| "--motor: a number")?),
+                "--steps" => {
+                    o.steps = Some(
+                        val()?
+                            .parse()
+                            .ok()
+                            .filter(|n: &u8| *n >= 1)
+                            .ok_or("--steps: 1..=255")?,
+                    );
+                }
+                "--from" => {
+                    o.from = val()?
+                        .parse()
+                        .ok()
+                        .filter(|n: &u8| *n >= 1)
+                        .ok_or("--from: 1..=255")?;
+                }
                 "--leds" => {
                     o.leds = Some(Duration::from_millis(
                         val()?
@@ -203,18 +232,20 @@ pub fn profile_a(caps: &Capabilities, motor: u8, seconds: f64) -> Profile {
     }
 }
 
-/// Profile c: up to four motors at the step limit, reversing every 20 ms.
-pub fn profile_c(caps: &Capabilities, seconds: f64) -> Profile {
+/// Profile c: up to four motors at `steps` per tick (`None`: the step
+/// limit), reversing every 20 ms.
+pub fn profile_c(caps: &Capabilities, seconds: f64, steps: Option<u8>) -> Profile {
     let h = hz(caps);
-    let v = f64::from(caps.max_steps_per_tick);
+    let n = steps.unwrap_or(caps.max_steps_per_tick);
+    let v = f64::from(n);
     let ticks = (seconds * h) as u64;
     let chunk = (0.02 * h).round().max(2.0) as u32;
     let motors: Vec<u8> = usable(caps).into_iter().take(4).collect();
     Profile {
         name: format!(
-            "c: motors {motors:?} at the limit ({} steps/tick = {:.0} steps/s), reversing every {chunk} ticks",
-            caps.max_steps_per_tick,
-            v * h
+            "c: motors {motors:?} at {n} steps/tick = {:.0} steps/s (device limit {}), reversing every {chunk} ticks",
+            v * h,
+            caps.max_steps_per_tick
         ),
         motors: motors
             .iter()
@@ -1119,7 +1150,22 @@ where
     for &p in &o.profiles {
         let prof = match (p, &rec) {
             ('a', _) => profile_a(caps, o.motor.unwrap_or(0), o.seconds),
-            ('c', _) => profile_c(caps, o.seconds),
+            ('c', _) => {
+                if let Some(n) = o.steps
+                    && n > caps.max_steps_per_tick
+                {
+                    return Err(format!(
+                        "--steps {n}: above the device's limit {} (a bench image built with KISEKI_BURST_LIMIT raises it)",
+                        caps.max_steps_per_tick
+                    )
+                    .into());
+                }
+                profile_c(caps, o.seconds, o.steps)
+            }
+            ('s', _) => {
+                out.extend(sweep(c, caps, o, stop)?);
+                continue;
+            }
             ('b', Some(r)) => profile_b(r, caps, o.seconds),
             ('d', Some(r)) => {
                 let motor = o.motor.unwrap_or_else(|| {
@@ -1144,6 +1190,109 @@ where
             let _ = c.clear_fault();
         }
     }
+    Ok(out)
+}
+
+/// Pass or fail of one sweep step: no fault, final positions bit-exact,
+/// no motion tick lost and no overrunning tick during the profile, and
+/// the typical tick (highest running mean) within the overrun guard's
+/// budget, 7/8 of the period. `Err` names what failed.
+pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> Result<u32, String> {
+    let typ = v.samples.iter().map(|t| t.tick_typical).max().unwrap_or(0);
+    let budget = period - (period >> 3);
+    let mut bad = Vec::new();
+    if let Some(f) = v.fault {
+        bad.push(format!(
+            "fault {:?}/{:?} detail {}",
+            f.source, f.code, f.detail
+        ));
+    }
+    if !v.exact {
+        bad.push("final positions not bit-exact".into());
+    }
+    if t1.lost != t0.lost {
+        bad.push(format!(
+            "{} motion ticks lost",
+            t1.lost.wrapping_sub(t0.lost)
+        ));
+    }
+    if t1.overruns != t0.overruns {
+        bad.push(format!(
+            "{} overrunning ticks",
+            t1.overruns.wrapping_sub(t0.overruns)
+        ));
+    }
+    if v.samples.is_empty() {
+        bad.push("no statistics sampled".into());
+    } else if typ > budget {
+        bad.push(format!("typical tick {typ} above the budget {budget}"));
+    }
+    if bad.is_empty() {
+        Ok(typ)
+    } else {
+        Err(bad.join(", "))
+    }
+}
+
+/// Profile `s`: profile c at `--from`, `--from + 1`, ... steps per tick up
+/// to the device's limit; a report and a verdict line per step count;
+/// stops at the first failure (clearing its fault). The last line names
+/// the highest passing count.
+fn sweep<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    o: &Opts,
+    stop: &dyn Fn() -> bool,
+) -> Res<Vec<String>>
+where
+    L::Error: std::fmt::Debug,
+{
+    let mut out = Vec::new();
+    let mut best = None;
+    let h = hz(caps);
+    for n in o.from..=caps.max_steps_per_tick {
+        let prof = profile_c(caps, o.seconds, Some(n));
+        if prof.motors.is_empty() {
+            return Err("profile s: no motor of this device".into());
+        }
+        require_idle_unconfigured(c, caps)?;
+        let t0 = timing(c, true)?;
+        let view = stream(c, caps, &prof, stop, o.leds)?;
+        let t1 = timing(c, false)?;
+        let r = report(&prof, caps, &t0, &t1, &view);
+        println!("{r}");
+        out.push(r);
+        let v = verdict(caps.motion_tick_ticks, &t0, &t1, &view);
+        let line = match &v {
+            Ok(typ) => format!(
+                "sweep {n} steps/tick ({:.0} steps/s per motor, {} motors): PASS (typical tick {typ} of {})",
+                f64::from(n) * h,
+                prof.motors.len(),
+                caps.motion_tick_ticks
+            ),
+            Err(e) => format!("sweep {n} steps/tick: FAIL ({e})"),
+        };
+        println!("{line}");
+        out.push(line);
+        if let Some(f) = view.fault {
+            eprintln!("sweep at {n} ended by a fault: {f:?}; clearing it");
+            let _ = c.clear_fault();
+        }
+        if v.is_err() {
+            break;
+        }
+        best = Some(n);
+    }
+    let last = match best {
+        Some(n) => format!(
+            "sweep result: highest passing {n} steps/tick ({:.0} steps/s per motor); device limit {}",
+            f64::from(n) * h,
+            caps.max_steps_per_tick
+        ),
+        None => "sweep result: no step count passed".into(),
+    };
+    println!("{last}");
+    out.push(last);
     Ok(out)
 }
 
@@ -1620,6 +1769,78 @@ mod tests {
         assert!(sim.outputs().steps.iter().any(|s| *s != 0));
         drop(c);
         sim.stop().unwrap();
+    }
+
+    /// Profile c at `--steps` below the limit, and the sweep: every step
+    /// count from `--from` to the device's limit passes on the simulated
+    /// bench (no tick costs there), each bit-exact, and the last line names
+    /// the device's limit.
+    #[test]
+    fn profile_c_steps_and_sweep_on_the_simulated_bench() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("c");
+        o.steps = Some(3);
+        let r = main(&mut c, &caps, &o).unwrap();
+        assert!(r[0].contains("at 3 steps/tick"), "{}", r[0]);
+        assert!(
+            r[0].contains("fault: none; final positions bit-exact"),
+            "{}",
+            r[0]
+        );
+        let lim = caps.max_steps_per_tick;
+        o.steps = Some(lim + 1);
+        let e = main(&mut c, &caps, &o).unwrap_err().to_string();
+        assert!(e.contains("above the device's limit"), "{e}");
+        let mut o = opts("s");
+        o.seconds = 0.2;
+        o.from = lim - 2;
+        let r = main(&mut c, &caps, &o).unwrap();
+        let passes = r.iter().filter(|l| l.contains(": PASS")).count();
+        assert_eq!(passes, 3, "{r:?}");
+        assert!(
+            r.last()
+                .unwrap()
+                .contains(&format!("highest passing {lim} steps/tick")),
+            "{r:?}"
+        );
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn sweep_verdict_fails_on_fault_loss_overrun_or_budget() {
+        let t = TickTiming::default();
+        let ok = TickTiming {
+            tick_typical: 344,
+            ..TickTiming::default()
+        };
+        let mut v = HostView {
+            exact: true,
+            samples: vec![ok],
+            ..HostView::default()
+        };
+        assert_eq!(verdict(400, &t, &t, &v), Ok(344));
+        v.samples[0].tick_typical = 351;
+        assert!(
+            verdict(400, &t, &t, &v)
+                .unwrap_err()
+                .contains("above the budget 350")
+        );
+        v.samples[0].tick_typical = 300;
+        let t1 = TickTiming {
+            overruns: 2,
+            lost: 1,
+            ..TickTiming::default()
+        };
+        let e = verdict(400, &t, &t1, &v).unwrap_err();
+        assert!(
+            e.contains("2 overrunning") && e.contains("1 motion ticks lost"),
+            "{e}"
+        );
+        v.exact = false;
+        assert!(verdict(400, &t, &t, &v).unwrap_err().contains("bit-exact"));
     }
 
     /// Profile b over a simulated USB-like transmit path (`tx`), 10 s:

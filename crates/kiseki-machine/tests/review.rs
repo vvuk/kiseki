@@ -308,12 +308,11 @@ fn simulator_enforces_its_step_limit() {
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     let f = m.with_devices(|devs, _| {
         let d = &mut devs[0];
-        assert_eq!(
-            d.info.caps.max_steps_per_tick,
-            kiseki_sim::SIM_MAX_STEPS_PER_TICK
-        );
+        // The SKR's firmware limit (burst cost model, 4 motors), not the
+        // simulator's default of 25.
+        assert_eq!(d.info.caps.max_steps_per_tick, 5);
         let start = d.clock.tick_in(Duration::from_millis(50));
-        // 40 microsteps per motion tick, the limit is 25.
+        // 40 microsteps per motion tick, the limit is 5.
         let seg = kiseki_host::motion::decel_to_rest(40.0, 50);
         d.client
             .request::<kiseki_proto::StartStream>(&kiseki_proto::StreamStart {

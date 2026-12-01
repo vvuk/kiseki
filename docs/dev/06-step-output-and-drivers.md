@@ -54,25 +54,30 @@ analyser (hardware tests 13 and 69).
 ### The step limit
 
 A motor may take at most `board::MAX_STEPS_PER_TICK` steps in one tick. The
-build derives it from the chip and the number of GPIO ports that carry STEP
-pins (`step::max_steps_per_tick`):
+build derives it from the chip, the number of GPIO ports that carry STEP
+pins and, on the G0, the number of driven motors (`step::max_steps_per_tick`):
 
 | build | STEP ports | steps per tick | steps per second per motor |
 |---|---|---|---|
-| STM32G0B1 (SKR Mini E3 V3.0, EBB36) | 1 | 25 | 500 000 |
+| STM32G0B1, SKR Mini E3 V3.0 (4 motors) | 1 | 5 | 100 000 |
+| STM32G0B1, EBB36 (1 motor) | 1 | 20 | 400 000 |
 | STM32H723 (Octopus V1.1) | 4 | 16 | 320 000 |
 
 A G0 board with STEP pins on more than one port is refused at build time.
-Both figures are upper-end estimates. The device reports the limit in
+The G0 figures come from the burst cost model `step::G0_BURST_COST`
+(per-tick and per-motor costs measured on the SKR, slot cost estimated;
+`docs/motion.md` "Step output"), with every driven motor at the limit so
+that the tick fits 7/8 of its period; PROPOSED until hardware test #73's
+sweep confirms them. The H7 figure is an unmeasured upper-end estimate. The device reports the limit in
 `Capabilities::max_steps_per_tick` and the host plans just below it. A sample
 above the limit is still emitted in full, so the pins carry the evaluator's
 count, and then the motor raises `Late` (`StopMotion`,
 `detail` = the step count).
 
-**Known problem.** On the SKR Mini, four motors at 25 steps per tick cost
-more than the tick period, and the overrun monitor stops motion at once
-(bench profile `c`; bean ksk-afus). The limit of 25 is therefore not usable
-with four motors at the limit simultaneously on that chip today.
+**History.** The G0 limit was 25 (an estimate); four motors at 25 steps
+per tick cost more than the tick period and the overrun monitor stopped
+motion at once (bench profile `c`; bean ksk-afus), so it now comes from the
+cost model.
 
 ### Where the code is
 

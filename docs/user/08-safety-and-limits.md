@@ -141,7 +141,7 @@ These are gaps in the design as built, not missing tests.
 | limit | value |
 |---|---|
 | motion tick | 20 kHz (5 kHz in an experimental STM32G0 build with timed steps, `KISEKI_STEP_OUTPUT=timed`) |
-| step rate per motor | 500 000 steps/s on STM32G0 boards, 320 000 on the Octopus H723: estimates, and not reachable with four motors at once on the G0 |
+| step rate per motor | 100 000 steps/s on the SKR Mini E3 V3.0 (also with all four motors running; 1250 mm/s at 80 microsteps/mm), 400 000 on the EBB36: from a cost model of the measured tick, not yet confirmed on the board; 320 000 on the Octopus H723: an unmeasured estimate |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
 | heaters, fans, thermistors per device | 4 each |

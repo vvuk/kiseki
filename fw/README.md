@@ -150,9 +150,11 @@ in `docs/hardware-test-queue.md`.
   250 ns setup) and all motors pulse **in parallel** step slots: STEP of
   every motor with steps left goes active in one BSRR write per GPIO port,
   >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
-  the write; a slot is about 1.2 us by cycle count). **At most 25 steps per
-  motor per tick = 500 000 steps/s per motor**, any number of motors at
-  once; a larger sample is emitted in full (position stays right) and then
+  the write; a slot is about 1.2 us by cycle count). **Step limit from the
+  burst cost model (`kiseki_fw_support::step::G0_BURST_COST`, PROPOSED
+  2026-11-30, ksk-afus; `docs/motion.md` "Step output"): SKR (4 motors) 5
+  steps per motor per tick = 100 000 steps/s per motor with all four
+  running; EBB36 (1 motor) 20 = 400 000 steps/s**; a larger sample is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
 * Tick overrun: a motion interrupt body longer than its period (400
   device ticks) on 3 consecutive ticks while a motor is busy raises
@@ -215,7 +217,9 @@ in `docs/hardware-test-queue.md`.
   write one BSRR per port that has a pulse; the build derives the step
   limit from the chip and the number of STEP ports
   (`board::MAX_STEPS_PER_TICK`, logged at boot and reported in identify):
-  G0B1 one port only, 25 per tick (a multi-port G0 board is refused);
+  G0B1 one port only, from the burst cost model and the driven motor
+  count (SKR 5, EBB36 20; more than four driven motors fit no step and
+  are refused; a multi-port G0 board is refused);
   H723 20 / 19 / 17 / 16 for 1 / 2 / 3 / 4 ports (Octopus: 16 = 320 000
   steps/s per motor; upper-end estimates until hardware test 118).
   `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes named steppers inert slots:
@@ -1248,6 +1252,18 @@ stay off in bench images, so no motor moves (VM may stay off).
 # (1) timed bench image with mirrors, (2) burst bench image with the same mirrors
 KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
 KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
+```
+
+**Burst limit by hand** (bench images only, burst output):
+`KISEKI_BURST_LIMIT=N` (1..=25) advertises N steps per motor per tick
+instead of the modelled limit (`step::G0_BURST_COST`; SKR 5), with a build
+warning; refused without `--features bench-stream` and with
+`KISEKI_STEP_OUTPUT=timed`. With N = 25, `kiseki-cli bench stream
+--profile s` sweeps four motors from 1 step per tick upward and stops at
+the first failing count (hardware test #73):
+
+```sh
+CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
 ```
 
 **Size** (text + data, 2026-11-29, interval mechanism; before it, the

@@ -1519,6 +1519,41 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   `MAX_STEPS_PER_TICK` until it passes (docs/motion.md budget table).
   Also record the request round-trip time with and without the stream
   and the overrunning-tick count.
+- **Burst limit from the cost model (ksk-afus, 2026-11-30).** The G0
+  limit is no longer 25: it is `step::G0_BURST_COST.limit(driven
+  motors)`, SKR (4 motors) **5 steps/tick = 100 000 steps/s per motor**
+  (modelled tick 344 of the guard's 350 budget = 7/8 of 400), EBB36 20
+  (PROPOSED; model and sources in `docs/motion.md` "Step output"). Bench
+  session (SKR on USB, drivers held off, no motor driven; bench images
+  only; in `fw/`; `$CLI` = `target/release/kiseki-cli` of the same
+  commit, run from the repo root):
+  ```sh
+  # (1) bench image at the modelled limit, (2) bench image advertising 25 for the sweep
+  CARGO_TARGET_DIR=target-burst5 cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  # with image (1):
+  $CLI --serial $DEV identify                        # max_steps_per_tick 5
+  $CLI --serial $DEV bench stream --profile c --seconds 30
+  $CLI --serial $DEV bench stream --profile all --seconds 20
+  # with image (2):
+  $CLI --serial $DEV bench stream --profile s --seconds 10
+  ```
+  Expected: (1) profile c ends `fault: none; final positions bit-exact`,
+  `motion ticks lost (merged) since boot: 0`, overrunning ticks 0, guard
+  not tripped, tick typical max <= 350 (model 344) and below 400; a, b, d
+  as on 2026-11-30. (2) one `sweep N steps/tick: PASS|FAIL` line per
+  count from 1 up, stopping at the first FAIL (pass: no fault, bit-exact,
+  no motion tick lost, no overrunning tick, typical tick <= 350); the
+  model predicts PASS up to 5 and FAIL from 6 or 7. Record each count's
+  typical and max tick. **Turning it into the number:** the final limit is
+  the highest PASS count (the last line, `sweep result: highest passing
+  N`); refit `G0_BURST_COST.slot` = (typical tick at N - typical tick at
+  1) / (N - 1) and `other + 4 * motor + dir` = typical at 1 - slot, so
+  that `limit(4)` equals N (and `limit(1)` gives the EBB36's), then move
+  the decisions row "Burst G0 limit from the cost model" to DECIDED
+  with the measurement. Ticks at 4 x N above 400 in the max column while
+  passing are expected (segment starts, chores, USB), only the typical
+  must stay under 350.
 
 ## 74. Octopus V1.1: board facts before first power-up
 
@@ -3351,6 +3386,10 @@ fit. Results: (pending hardware run).
   fault. The bench profile and host stream start are exercised bit-exact
   at 25 steps/tick on the simulator. Decision owed (user-visible): lower
   the burst `MAX_STEPS_PER_TICK` of the SKR until #73 passes.
+  User decision 2026-11-30: set from the cost model now (SKR 5 steps per
+  tick, PROPOSED); the profile c rerun and the sweep are in #73 ("Burst
+  limit from the cost model"): profile c is now expected to end
+  bit-exact with 0 lost ticks and no `Late`.
 
 
 ## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)

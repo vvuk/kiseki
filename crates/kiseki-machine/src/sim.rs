@@ -409,7 +409,8 @@ impl SimPrinter {
         });
         let mut on_bus: Vec<(usize, &str, String)> = Vec::new();
         for (i, d) in cfg.devices.iter().enumerate() {
-            let mut res = SimResources::from_device(&d.board.resolve(&d.choices)?)?;
+            let resolved = d.board.resolve(&d.choices)?;
+            let mut res = SimResources::from_device(&resolved)?;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
             }
@@ -427,6 +428,13 @@ impl SimPrinter {
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
             };
+            // The firmware's own limit for this board (G0 burst cost
+            // model, H7 estimate), unless the options set one.
+            let max_steps_per_tick = opts.max_steps_per_tick.unwrap_or_else(|| {
+                kiseki_sim::firmware_step_limit(&resolved, res.unavailable_motors)
+                    .filter(|n| *n > 0)
+                    .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK)
+            });
             let sc = SimConfig {
                 drift_ppm: pick(&opts.drift_ppm, 75.0),
                 time_scale: opts.time_scale,
@@ -437,9 +445,7 @@ impl SimPrinter {
                     LinkClass::Uart => LinkKind::Uart,
                 },
                 resources: res,
-                max_steps_per_tick: opts
-                    .max_steps_per_tick
-                    .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK),
+                max_steps_per_tick,
                 record_steps: opts.record_steps,
                 record_segments: opts.record_segments,
                 device_id: sim_device_id(d),
