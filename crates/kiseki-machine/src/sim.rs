@@ -114,7 +114,8 @@ pub struct SimOptions {
     /// `SimTx::FIRMWARE`); `None`: unbounded (the default).
     pub tx: Option<kiseki_sim::SimTx>,
     /// Device ticks per motion tick every simulated device reports and
-    /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz). `None`: the
+    /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz); not applied
+    /// to an RP2040 device, which keeps its firmware's rates. `None`: the
     /// target firmware's rate: with burst steps the board's
     /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 1000 = 10 kHz,
     /// H7 500 = 20 kHz, boards the firmware does not build 500), with timed steps the G0 timed
@@ -442,7 +443,13 @@ impl SimPrinter {
             // simulator's default of 25: the timed firmware's limit
             // (`step_interval::g0_timed`, 2 steps per tick on the SKR at
             // 5 kHz) is not modelled here (bean ksk-sj09).
+            let rp = kiseki_sim::firmware_rp_ticks(&resolved);
+            // An RP2040 probe-only device advertises 0 steps per tick (it
+            // drives no motor), as its firmware does.
             let max_steps_per_tick = opts.max_steps_per_tick.unwrap_or_else(|| {
+                if rp.is_some() {
+                    return 0;
+                }
                 if opts.step_output != kiseki_sim::SimStepOutput::Burst {
                     return kiseki_sim::SIM_MAX_STEPS_PER_TICK;
                 }
@@ -475,11 +482,18 @@ impl SimPrinter {
                 },
                 heat_without_watchdog: !opts.heat_without_watchdog.is_empty()
                     && opts.heat_without_watchdog[i % opts.heat_without_watchdog.len()],
-                probe: cfg
-                    .probe
-                    .as_ref()
-                    .filter(|p| p.device == i)
-                    .map(|_| opts.probe_spec.unwrap_or_default()),
+                probe: cfg.probe.as_ref().filter(|p| p.device == i).map(|_| {
+                    opts.probe_spec.unwrap_or_else(|| match rp {
+                        // The RP2040 image's default build: its board
+                        // bus 0 at 100 kHz with internal pull-ups.
+                        Some(_) => kiseki_sim::SimProbeSpec {
+                            bus: Some(kiseki_proto::ProbeBus::Board(0)),
+                            bus_mode: kiseki_sim::RP_PROBE_BUS_MODE,
+                            ..Default::default()
+                        },
+                        None => Default::default(),
+                    })
+                }),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
@@ -487,21 +501,23 @@ impl SimPrinter {
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: opts.step_output,
                 // An RP2040 device runs at its firmware's rates (1 MHz
-                // device tick, 10 kHz motion tick).
-                tick_rate_hz: kiseki_sim::firmware_rp_ticks(&resolved)
-                    .map_or(SimConfig::default().tick_rate_hz, |(hz, _)| hz),
-                motion_tick_ticks: opts.motion_tick_ticks.unwrap_or(match opts.step_output {
-                    _ if kiseki_sim::firmware_rp_ticks(&resolved).is_some() => {
-                        kiseki_sim::firmware_rp_ticks(&resolved).map_or(100, |(_, t)| t)
-                    }
-                    kiseki_sim::SimStepOutput::Burst => {
-                        kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
-                            .unwrap_or(SimConfig::default().motion_tick_ticks)
-                    }
-                    kiseki_sim::SimStepOutput::Timed(_) => {
-                        kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
-                    }
-                }),
+                // device tick, 10 kHz motion tick) whatever the options
+                // set for the others (`motion_tick_ticks` is in 10 MHz
+                // ticks of the STM32 simulation).
+                tick_rate_hz: rp.map_or(SimConfig::default().tick_rate_hz, |(hz, _)| hz),
+                motion_tick_ticks: match (rp, opts.motion_tick_ticks) {
+                    (Some((_, t)), _) => t,
+                    (None, Some(t)) => t,
+                    (None, None) => match opts.step_output {
+                        kiseki_sim::SimStepOutput::Burst => {
+                            kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
+                                .unwrap_or(SimConfig::default().motion_tick_ticks)
+                        }
+                        kiseki_sim::SimStepOutput::Timed(_) => {
+                            kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
+                        }
+                    },
+                },
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

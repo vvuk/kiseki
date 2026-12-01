@@ -15,6 +15,16 @@
 //!
 //! LED: off before USB is configured, slow blink (1 Hz) with no host
 //! session, on with a session, fast blink (5 Hz) with a fault latched.
+//!
+//! Reboot into the ROM's USB bootloader: when fw-core has accepted
+//! `kiseki/bootloader/enter` (`bootloader_pending`; fw-core first stops
+//! every motion stream, releases the drivers and turns heaters off), this
+//! task waits `BOOTLOADER_REBOOT_DELAY_MS` for the reply to leave, then
+//! calls the ROM's `reset_to_usb_boot` (RP2040 datasheet 2.8.3.1.5): the
+//! chip resets through the watchdog into BOOTSEL mode (USB mass storage,
+//! UF2). The probe-only Eddy USB has no outputs; a future RP2040 board
+//! with motors or heaters relies on the same fw-core refusal while a
+//! stream runs and on fw-core's outputs-off step before the flag is set.
 
 use crate::motion::MOTION_TICKS;
 use core::sync::atomic::Ordering;
@@ -28,15 +38,23 @@ pub const PERIOD_MS: u64 = 50;
 /// Watchdog timeout (the STM32 IWDG's). PROPOSED.
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
 
-/// The reset cause of this boot, from the watchdog's reason register: a
-/// watchdog reset, a forced (software) reset, or otherwise power-on or
-/// the RUN pin (the RP2040 does not tell those apart here).
+/// The reset cause of this boot. The watchdog's REASON register says
+/// whether the watchdog reset the chip (timer: `independent_watchdog`;
+/// forced: `software`, nothing in this firmware forces one). Otherwise
+/// the chip-level CHIP_RESET register (datasheet 2.10.7, VREG_AND_CHIP_
+/// RESET): HAD_POR -> `power` (power-on or brown-out), HAD_RUN (the RUN
+/// pin) and HAD_PSM_RESTART (the debug port) -> `pin`. None of them set
+/// reports nothing.
 pub fn reset_cause(wd: &Watchdog) -> ResetCause {
     let mut c = ResetCause::default();
     match wd.reset_reason() {
         Some(ResetReason::TimedOut) => c.independent_watchdog = true,
         Some(ResetReason::Forced) => c.software = true,
-        None => c.power = true,
+        None => {
+            let r = embassy_rp::pac::VREG_AND_CHIP_RESET.chip_reset().read();
+            c.power = r.had_por();
+            c.pin = r.had_run() || r.had_psm_restart();
+        }
     }
     c
 }
@@ -58,6 +76,19 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             wd.feed(timeout);
         }
         last = ticks;
+        if crate::motion::with_link(|l| l.ctx.bootloader_pending()).unwrap_or(false) {
+            // Accepted by fw-core (outputs already off): let the reply
+            // leave, then the ROM resets into BOOTSEL. Bounded: the delay
+            // (well under the watchdog timeout), then no return.
+            if let Some(led) = led.as_mut() {
+                led.set(false);
+            }
+            Timer::after_millis(u64::from(kiseki_fw_core::BOOTLOADER_REBOOT_DELAY_MS)).await;
+            if watchdog {
+                wd.feed(timeout);
+            }
+            embassy_rp::rom_data::reset_to_usb_boot(0, 0);
+        }
         if let Some(led) = led.as_mut() {
             let faulted = crate::motion::with_link(|l| l.ctx.fault().is_some()).unwrap_or(false);
             let on = if faulted {

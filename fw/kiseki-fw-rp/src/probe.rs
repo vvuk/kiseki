@@ -11,8 +11,9 @@
 //! (`StatusLatch`), the 9-clock bus clear (`i2c::recover`), retry pacing
 //! (`BusHealth`) and the build-time bus check (`i2c::check_bus`). This
 //! file is the same loop as the STM32 `probe.rs` over embassy-rp's I2C:
-//! configure on a host job, then poll STATUS every `ldc1612::POLL_US`
-//! (1 ms) and read DATA on a new conversion; each reading is stamped with
+//! configure on a host job, then poll STATUS every `ldc1612::poll_us` of
+//! the built bus clock (2 ms at 100 kHz, 1 ms at 400 kHz) and read DATA
+//! on a new conversion; each reading is stamped with
 //! the device tick right after the read and handed to fw-core
 //! (`LinkCtx::probe_sample`), whose motion tick checks the trigger.
 //!
@@ -47,16 +48,16 @@ struct Bus<'d, T: Instance> {
     i2c: I2c<'d, T, i2c::Async>,
 }
 
+/// Bound of one transaction at the built clock (1 ms at 400 kHz, 4 ms at
+/// 100 kHz; `kiseki_proto::probe_timing`).
+const TRANSACTION_TIMEOUT_US: u32 =
+    kiseki_proto::probe_timing::transaction_timeout_us(board::PROBE_BUILT.mode.khz);
+
 impl<T: Instance> Bus<'_, T> {
     async fn bounded<R>(
         f: impl core::future::Future<Output = Result<R, i2c::Error>>,
     ) -> Result<R, Failed> {
-        match with_timeout(
-            Duration::from_micros(u64::from(bus_logic::TRANSACTION_TIMEOUT_US)),
-            f,
-        )
-        .await
-        {
+        match with_timeout(Duration::from_micros(u64::from(TRANSACTION_TIMEOUT_US)), f).await {
             Ok(Ok(r)) => Ok(r),
             Ok(Err(i2c::Error::Abort(i2c::AbortReason::NoAcknowledge))) => {
                 Err(Failed { nack: true })
@@ -115,8 +116,8 @@ fn clear_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) -> bus_logic::Rec
         scl: OutputOpenDrain::new(scl, Level::High),
         sda: OutputOpenDrain::new(sda, Level::High),
     };
-    l.scl.set_pullup(board::PROBE_PULL_UP);
-    l.sda.set_pullup(board::PROBE_PULL_UP);
+    l.scl.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+    l.sda.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
     bus_logic::recover(&mut l)
 }
 
@@ -179,15 +180,20 @@ async fn session<T: Instance>(
     health: &mut bus_logic::BusHealth,
     mut restore: bool,
 ) {
-    let period = Duration::from_micros(u64::from(ldc::POLL_US));
+    let period = Duration::from_micros(u64::from(kiseki_proto::probe_timing::poll_us(
+        board::PROBE_BUILT.mode.khz,
+    )));
     let mut next = Instant::now();
     let mut latch = StatusLatch::default();
     loop {
         if let Some(job) = motion::with_link(|l| l.ctx.take_probe_job()).flatten() {
-            if let Err(e) = bus_logic::check_bus(&board::PROBE_BUILT, job.cfg.bus) {
+            if let Err(e) = bus_logic::check_bus(&board::PROBE_BUILT, job.cfg.bus, job.cfg.bus_mode)
+            {
                 warn!(
-                    "probe: config names another bus than this image's (board i2c-bus {})",
-                    board::PROBE_BUS.0
+                    "probe: config does not match this image (board i2c-bus {}, {} kHz, internal pull-ups {}); set `i2c-khz` / `i2c-internal-pull-ups` to match or rebuild with KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS",
+                    board::PROBE_BUS.0,
+                    board::PROBE_BUILT.mode.khz,
+                    board::PROBE_BUILT.mode.internal_pull_ups
                 );
                 finish(Err(e)).await;
                 continue;
@@ -245,12 +251,31 @@ pub async fn run<T: Instance>(
 ) -> ! {
     let (name, scl_name, sda_name) = board::PROBE_BUS;
     info!(
-        "probe bus {} (SCL {}, SDA {}) at {} Hz",
+        "probe bus {} (SCL {}, SDA {}) at {} kHz, internal pull-ups {}",
         name,
         scl_name,
         sda_name,
-        bus_logic::I2C_HZ
+        board::PROBE_BUILT.mode.khz,
+        board::PROBE_BUILT.mode.internal_pull_ups
     );
+    {
+        // The idle line levels with this build's pull-ups, before any
+        // traffic (hardware test #217: high with internal pull-ups off
+        // means the board has external ones).
+        let mut l = Lines {
+            scl: OutputOpenDrain::new(scl.reborrow(), Level::High),
+            sda: OutputOpenDrain::new(sda.reborrow(), Level::High),
+        };
+        l.scl.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+        l.sda.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+        l.half_bit();
+        info!(
+            "probe bus idle levels: SCL high {}, SDA high {} (internal pull-ups {})",
+            l.scl_high(),
+            l.sda_high(),
+            board::PROBE_BUILT.mode.internal_pull_ups
+        );
+    }
     let mut health = bus_logic::BusHealth::default();
     let mut restore = false;
     loop {
@@ -260,11 +285,11 @@ pub async fn run<T: Instance>(
         }
         {
             let mut cfg = i2c::Config::default();
-            cfg.frequency = bus_logic::I2C_HZ;
-            // The board file's `internal-pull-up` (Eddy USB: on, UNVERIFIED
-            // whether external ones exist).
-            cfg.sda_pullup = board::PROBE_PULL_UP;
-            cfg.scl_pullup = board::PROBE_PULL_UP;
+            cfg.frequency = u32::from(board::PROBE_BUILT.mode.khz) * 1_000;
+            // KISEKI_PROBE_PULLUPS (default internal on this crate: the
+            // Eddy USB's external pull-ups are unconfirmed, test #217).
+            cfg.sda_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
+            cfg.scl_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
             let mut bus = Bus {
                 i2c: I2c::new_async(periph.reborrow(), scl.reborrow(), sda.reborrow(), irqs, cfg),
             };

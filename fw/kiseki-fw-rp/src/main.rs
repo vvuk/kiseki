@@ -6,12 +6,12 @@
 //! device (BTT Eddy USB: RP2040 + LDC1612 on I2C, its own USB link).
 //!
 //! Brings up the clocks (12 MHz crystal, 125 MHz system clock), the
-//! device tick (the system timer, 1 MHz), the LDC1612's reference clock
-//! when the board drives it from a GPOUT pin, fw-core's contexts with no
+//! device tick (the system timer, 1 MHz), fw-core's contexts with no
 //! motors (the motion interrupt on SysTick runs the probe trigger check
 //! and housekeeping, `motion.rs`), the USB CDC-ACM link with the Kiseki
-//! stream framing (`usb_link.rs`), the probe sampling task (`probe.rs`)
-//! and the supervisor (`status.rs`: watchdog, LED). defmt logs go over
+//! stream framing (`usb_link.rs`), the probe sampling task (`probe.rs`),
+//! the thermistor ADC task (`adc.rs`, shared source) and the supervisor
+//! (`status.rs`: watchdog, LED, reboot into the ROM's USB bootloader). defmt logs go over
 //! RTT through the STM32 image's logger (`logger.rs`, shared source).
 //! `docs/rp2040.md` has the design.
 #![no_std]
@@ -21,8 +21,11 @@
 // SysTick/NVIC priority writes below.
 #![deny(unsafe_code)]
 
-// Shared source with the STM32 image; `dropped_total` (its statistics
-// line) has no user here.
+// Shared source with the STM32 image (`logger.rs`, `outbox.rs`,
+// `adc.rs`); `dropped_total` (its statistics line) has no user here.
+#[cfg(adc)]
+#[path = "../../kiseki-fw-stm32/src/adc.rs"]
+mod adc;
 mod hal;
 #[allow(dead_code)]
 #[path = "../../kiseki-fw-stm32/src/logger.rs"]
@@ -46,10 +49,28 @@ mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
 }
 
-/// What the shared logger needs from a chip module.
+/// What the shared logger and ADC task need from a chip module.
 mod chip {
     /// Core clock.
     pub const SYSCLK_HZ: u32 = crate::board::SYSCLK_HZ;
+
+    /// The thermistor inputs on the RP2040's ADC (12-bit, ADC_AVDD as the
+    /// reference; datasheet 4.9). One-shot conversions (2 µs each at the
+    /// 48 MHz ADC clock, 4.9.2.1), a short busy wait in the ADC task.
+    #[cfg(adc)]
+    pub struct Thermistors {
+        pub adc: embassy_rp::adc::Adc<'static, embassy_rp::adc::Blocking>,
+        pub ch: [embassy_rp::adc::Channel<'static>; crate::board::ADC_COUNT],
+    }
+
+    #[cfg(adc)]
+    impl Thermistors {
+        /// Convert channel `i` (12 bits), `None` on an ADC error.
+        pub fn read(&mut self, i: usize) -> Option<u16> {
+            let ch = self.ch.get_mut(i)?;
+            self.adc.blocking_read(ch).ok()
+        }
+    }
 }
 
 /// The status LED (the board's first `led`).
@@ -113,24 +134,15 @@ async fn main(_spawner: Spawner) {
     }
     let wd = embassy_rp::watchdog::Watchdog::new(p.WATCHDOG);
     let reset_cause = status::reset_cause(&wd);
-
-    // The LDC1612's reference clock first, so the chip has it before the
-    // host configures it.
-    #[cfg(clock_out)]
-    let _clock_out = {
-        let g = embassy_rp::clocks::Gpout::new(board::clock_out_pin!(p));
-        g.set_src(embassy_rp::clocks::GpoutSrc::Xosc);
-        g.set_div(board::CLOCK_OUT_DIV, 0);
-        g.enable();
-        info!(
-            "clock out {} on {}: {} Hz (crystal / {})",
-            board::CLOCK_OUT.0,
-            board::CLOCK_OUT.1,
-            board::CLOCK_OUT.2,
-            board::CLOCK_OUT_DIV
+    // The SysTick reload (motion.rs) assumes this system clock.
+    let sys = embassy_rp::clocks::clk_sys_freq();
+    if sys != board::SYSCLK_HZ {
+        defmt::error!(
+            "system clock {} Hz, built for {} Hz: the motion tick rate is wrong",
+            sys,
+            board::SYSCLK_HZ
         );
-        g
-    };
+    }
 
     // The flash chip's 64-bit unique id: the device id (USB serial number,
     // identify). Read once with nothing else running.
@@ -180,7 +192,8 @@ async fn main(_spawner: Spawner) {
         max_segment_order: 3,
         max_message: usb_link::MAX_MESSAGE as u16,
         max_steps_per_tick: 0,
-        bootloader: kiseki_proto::BootloaderKind::None,
+        // The RP2040's mask ROM always holds the USB bootloader.
+        bootloader: kiseki_proto::BootloaderKind::RomUsb,
         reset_cause,
         watchdog: board::WATCHDOG,
         bench: false,
@@ -208,5 +221,19 @@ async fn main(_spawner: Spawner) {
     };
     #[cfg(not(probe_bus))]
     let probe_task = core::future::pending::<()>();
-    join4(link_task, supervisor, probe_task, motion::link_work()).await;
+    #[cfg(adc)]
+    let adc_task = {
+        let (a, ch) = board::adc_parts!(p);
+        adc::run(chip::Thermistors {
+            adc: embassy_rp::adc::Adc::new_blocking(a, embassy_rp::adc::Config::default()),
+            ch,
+        })
+    };
+    #[cfg(not(adc))]
+    let adc_task = core::future::pending::<()>();
+    embassy_futures::join::join(
+        join4(link_task, supervisor, probe_task, motion::link_work()),
+        adc_task,
+    )
+    .await;
 }

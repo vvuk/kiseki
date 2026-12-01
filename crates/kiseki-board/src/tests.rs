@@ -1222,13 +1222,12 @@ fn neopixel_timer_function() {
 }
 
 #[test]
-fn rp2040_board_pins_pull_ups_placeholder_and_clock_out() {
+fn rp2040_board_pins_and_placeholder() {
     let eddy = Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
     assert_eq!(eddy.mcu.chip, "RP2040");
     assert_eq!(eddy.mcu.app_offset(), 0);
     assert_eq!(eddy.info.placeholder, None);
     let bus = &eddy.buses[0];
-    assert_eq!(bus.internal_pull_up, Some(true));
     assert!(
         matches!(&bus.kind, BusKind::I2c { periph, scl, sda } if periph == "I2C0" && scl.as_str() == "GPIO21" && sda.as_str() == "GPIO20")
     );
@@ -1239,18 +1238,18 @@ fn rp2040_board_pins_pull_ups_placeholder_and_clock_out() {
     for bad in ["GPIO", "GPIO01", "GPIO48", "GPIO-1", "USB_D", "gpio3"] {
         assert!(Pin::parse(bad).is_none(), "{bad}");
     }
-    // placeholder, clock-out, internal-pull-up only on i2c-bus.
-    let text = MINI.replace(
-        "board {",
-        "clock-out \"CLK\" pin=\"PA8\" hz=12_000_000\nboard {\n    placeholder \"pins unknown\"",
-    );
+    // placeholder; pull-ups and the bus clock are not board facts (the
+    // printer config's `i2c-khz` / `i2c-internal-pull-ups`), and there is
+    // no `clock-out` resource.
+    let text = MINI.replace("board {", "board {\n    placeholder \"pins unknown\"");
     let b = load_text(&text).unwrap();
     assert_eq!(b.info.placeholder.as_deref(), Some("pins unknown"));
-    assert!(b.resources.iter().any(
-        |r| matches!(&r.kind, ResourceKind::ClockOut { pin, hz } if pin.as_str() == "PA8" && *hz == 12_000_000)
-    ));
     assert!(
-        !errors(&MINI.replace("board {", "clock-out \"CLK\" pin=\"PA8\" hz=0\nboard {")).is_empty()
+        !errors(&MINI.replace(
+            "board {",
+            "clock-out \"CLK\" pin=\"PA8\" hz=12_000_000\nboard {"
+        ))
+        .is_empty()
     );
     let e = errors(&MINI.replace(
         "{ uart \"USART4\"",

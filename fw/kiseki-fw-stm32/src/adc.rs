@@ -4,6 +4,9 @@
 
 //! Thermistor ADC sampling.
 //!
+//! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
+//! here must build there too: `cargo build-rp && cargo clippy-rp`).
+//!
 //! A thread-mode task converts every board `thermistor` pin once per
 //! millisecond (`chip::Thermistors`: ADC1 on the G0, ADC3 on the H723;
 //! 12-bit results, the wire's scale) and publishes each result with a

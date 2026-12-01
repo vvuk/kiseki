@@ -36,8 +36,9 @@ const RAM_KIB: u32 = 256;
 /// second-stage bootloader the ROM loads and checks (datasheet 2.8.1).
 const FLASH_ORIGIN: u32 = 0x1000_0000;
 const BOOT2_BYTES: u32 = 256;
-/// Flash size budget of the image, bytes (second stage included).
-const SIZE_BUDGET: u32 = 128 * 1024;
+/// Flash size budget of the image, bytes (second stage included): 512 KiB
+/// (user decision 2026-12-01; the Eddy USB has 2 MiB of flash).
+const SIZE_BUDGET: u32 = 512 * 1024;
 
 fn fail(msg: impl AsRef<str>) -> ! {
     eprintln!("\nerror: {}\n", msg.as_ref());
@@ -56,6 +57,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KISEKI_ALLOW_PLACEHOLDER");
     println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
     println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
+    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_KHZ");
+    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_PULLUPS");
     println!("cargo:rerun-if-changed=build.rs");
     let board_path = match std::env::var("KISEKI_BOARD") {
         Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
@@ -232,7 +235,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(link_can)");
     println!("cargo::rustc-cfg=link_usb");
     println!("cargo::rustc-check-cfg=cfg(probe_bus)");
-    println!("cargo::rustc-check-cfg=cfg(clock_out)");
+    println!("cargo::rustc-check-cfg=cfg(adc)");
     let led = board.resources.iter().find_map(|r| match &r.kind {
         ResourceKind::Led(o) => Some((r.name.clone(), o.clone())),
         _ => None,
@@ -266,17 +269,28 @@ fn main() {
         .iter()
         .enumerate()
         .find_map(|(i, b)| match &b.kind {
-            BusKind::I2c { periph, scl, sda } => Some((
-                i,
-                b.name.clone(),
-                periph.clone(),
-                scl.clone(),
-                sda.clone(),
-                b.internal_pull_up,
-            )),
+            BusKind::I2c { periph, scl, sda } => {
+                Some((i, b.name.clone(), periph.clone(), scl.clone(), sda.clone()))
+            }
             _ => None,
         });
-    if let Some((i, name, periph, scl, sda, pull)) = &i2c {
+    // The bus clock and the internal pull-ups: build options shared with
+    // the STM32 image (`KISEKI_PROBE_KHZ` 100|400, `KISEKI_PROBE_PULLUPS`
+    // internal|external), checked by the device against the printer
+    // config's `i2c-khz` / `i2c-internal-pull-ups` (the `bus_mode` byte).
+    // Unset, this crate builds 100 kHz with internal pull-ups on: a board
+    // whose external pull-ups are not confirmed (the Eddy USB, test #217)
+    // is only in spec at standard mode (docs/rp2040.md, "Bus clock").
+    let (khz_spec, pu_spec) = (env("KISEKI_PROBE_KHZ"), env("KISEKI_PROBE_PULLUPS"));
+    if i2c.is_none() && (khz_spec.is_some() || pu_spec.is_some()) {
+        fail("KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS: this board has no i2c-bus");
+    }
+    if let Some((i, name, periph, scl, sda)) = &i2c {
+        let mode = kiseki_fw_support::tables::probe_bus_mode(
+            Some(khz_spec.as_deref().unwrap_or("100")),
+            Some(pu_spec.as_deref().unwrap_or("internal")),
+        )
+        .unwrap_or_else(|e| fail(e));
         let block = match periph.as_str() {
             "I2C0" => 0u8,
             "I2C1" => 1,
@@ -309,42 +323,61 @@ fn main() {
         let _ = writeln!(
             rs,
             "/// The probe bus (board `i2c-bus`, its block and pins).\npub const PROBE_BUS: (&str, &str, &str) = ({name:?}, {:?}, {:?});\n\
-             /// The RP2040's internal pull-ups on SCL/SDA (board `internal-pull-up`; default off).\npub const PROBE_PULL_UP: bool = {};\n\
-             /// The bus this image drives, for the host's request check.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE }};\n\
+             /// The bus this image drives with its clock and pull-ups, for the host's request check.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE, mode: kiseki_proto::ProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
              /// (I2C block, SCL, SDA) peripherals.\nmacro_rules! probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{scl_n}, $p.PIN_{sda_n}) }}; }}\npub(crate) use probe_parts;\n\
              // The I2C block's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct ProbeIrqs {{ {periph}_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::{periph}>; }});",
             scl.as_str(),
             sda.as_str(),
-            pull.unwrap_or(false)
+            khz = mode.khz,
+            pu = mode.internal_pull_ups,
         );
     }
 
-    // A clock output for an on-board chip (the LDC1612's CLKIN): GPOUT0..3
-    // on GPIO21, 23, 24, 25 (datasheet 1.4.3, Table 2, function F8). The
-    // source is the crystal (exact), divided by an integer.
-    let clk = board.resources.iter().find_map(|r| match &r.kind {
-        ResourceKind::ClockOut { pin, hz } => Some((r.name.clone(), pin.clone(), *hz)),
-        _ => None,
-    });
-    if let Some((name, pin, hz)) = &clk {
-        let n = gpio(pin.as_str()).unwrap_or(0xFF);
-        if !kiseki_fw_support::chip::RP2040_GPOUT_PINS.contains(&n) {
-            fail(format!(
-                "clock-out `{name}`: {pin} is not a GPOUT pin (GPIO21, 23, 24, 25; RP2040 datasheet 1.4.3)"
-            ));
-        }
-        if *hz > XOSC_HZ || !XOSC_HZ.is_multiple_of(*hz) {
-            fail(format!(
-                "clock-out `{name}`: {hz} Hz is not the {XOSC_HZ} Hz crystal divided by an integer"
-            ));
-        }
-        println!("cargo::rustc-cfg=clock_out");
+    // Thermistors: the board's `thermistor`s in order, ADC channel i =
+    // the i-th. The RP2040's ADC inputs AIN0..3 are GPIO26..29 (datasheet
+    // section 4.9, "ADC and Temperature Sensor", CS.AINSEL 0..3).
+    let therms: Vec<(String, u8)> = board
+        .resources
+        .iter()
+        .filter_map(|r| match &r.kind {
+            ResourceKind::Thermistor(t) => Some((r.name.clone(), t.pin.clone())),
+            _ => None,
+        })
+        .map(|(name, pin)| {
+            let n = gpio(pin.as_str())
+                .filter(|n| (26..=29).contains(n))
+                .unwrap_or_else(|| {
+                    fail(format!(
+                        "thermistor `{name}`: {pin} is not an ADC input (GPIO26..29, RP2040 datasheet 4.9)"
+                    ))
+                });
+            (name, n)
+        })
+        .collect();
+    if therms.len() > 4 {
+        fail("more than 4 thermistors (the wire carries 4)");
+    }
+    let _ = writeln!(
+        rs,
+        "/// Board `thermistor`s (ADC channels).\npub const ADC_COUNT: usize = {};\n/// Their names and GPIOs.\n#[allow(dead_code)]\npub const ADC_PINS: [(&str, u8); {}] = {:?};",
+        therms.len(),
+        therms.len(),
+        therms
+    );
+    if !therms.is_empty() {
+        println!("cargo::rustc-cfg=adc");
+        let chans: Vec<String> = therms
+            .iter()
+            .map(|(_, n)| {
+                format!(
+                    "embassy_rp::adc::Channel::new_pin($p.PIN_{n}, embassy_rp::gpio::Pull::None)"
+                )
+            })
+            .collect();
         let _ = writeln!(
             rs,
-            "/// Clock output `{name}` on {pin}: crystal / CLOCK_OUT_DIV = {hz} Hz.\npub const CLOCK_OUT: (&str, &str, u32) = ({name:?}, {:?}, {hz});\npub const CLOCK_OUT_DIV: u32 = {};\n\
-             /// The GPOUT pin.\nmacro_rules! clock_out_pin {{ ($p:ident) => {{ $p.PIN_{n} }}; }}\npub(crate) use clock_out_pin;",
-            pin.as_str(),
-            XOSC_HZ / hz
+            "/// (ADC, its channels) for the thermistors.\nmacro_rules! adc_parts {{ ($p:ident) => {{ ($p.ADC, [{}]) }}; }}\npub(crate) use adc_parts;",
+            chans.join(", ")
         );
     }
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));

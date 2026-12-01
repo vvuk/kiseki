@@ -8,7 +8,8 @@
 //! kiseki-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
 //!   identify                 identify + schema check, bootloader kind, reset
 //!                            cause and watchdog state (kiseki/system/info)
-//!   bootloader               reboot the device into its bootloader (Katapult;
+//!   bootloader               reboot the device into its bootloader (Katapult,
+//!                            the RP2040 ROM's USB drive (UF2);
 //!                            USB, or CAN with `--can IF --id ID`) and print
 //!                            the flashing command; refused while a
 //!                            motor moves or for bootloaders without software
@@ -198,6 +199,13 @@ where
                         "next: wait ~1 s, then (Katapult's flashtool, same interface)\n  \
                          python3 flashtool.py -i <IFNAME> -q          # lists Katapult nodes and their UUIDs\n  \
                          python3 flashtool.py -i <IFNAME> -u <UUID> -f fw/kiseki.bin"
+                    );
+                } else if ack.kind == BootloaderKind::RomUsb {
+                    // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
+                    println!(
+                        "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
+                         (cd fw && cargo build-rp) && cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-fw-rp.uf2\n  \
+                         cp kiseki-fw-rp.uf2 /media/$USER/RPI-RP2/      # the drive reboots into the new image"
                     );
                 } else if ack.kind == BootloaderKind::Katapult {
                     println!(

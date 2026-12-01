@@ -1541,25 +1541,42 @@ cargo clippy-rp
 ```
 
 Toolchain: stable Rust with the `thumbv6m-none-eabi` target (the same as
-the G0). Flash budget 128 KiB (the link fails above it); the Eddy USB
-image is about 99 KB. `KISEKI_DEVICE_ID`, `KISEKI_WATCHDOG=on|off` (default
-on) work as on the STM32 images; a board file with `placeholder` is refused
-unless `KISEKI_ALLOW_PLACEHOLDER=1` (test image, never flash it).
+the G0). Flash budget 512 KiB (user decision 2026-12-01; the link fails
+above it); the Eddy USB image is about 100 KB. `KISEKI_DEVICE_ID`,
+`KISEKI_WATCHDOG=on|off` (default on) work as on the STM32 images; a board
+file with `placeholder` is refused unless `KISEKI_ALLOW_PLACEHOLDER=1`
+(test image, never flash it).
+
+Probe bus: `KISEKI_PROBE_KHZ=100|400` and `KISEKI_PROBE_PULLUPS=internal|external`
+as on the STM32 images, but unset this crate builds **100 kHz with
+internal pull-ups** (the Eddy USB's external pull-ups are unconfirmed,
+hardware test #217). The printer config's probe must match:
+`i2c-khz 100` and `i2c-internal-pull-ups #true` (else the device refuses
+the configuration). After #217 shows external pull-ups:
+`KISEKI_PROBE_KHZ=400 KISEKI_PROBE_PULLUPS=external cargo build-rp` and
+drop both config lines.
 
 Flash by UF2 (the ROM bootloader; nothing else to install): hold BOOTSEL
 while plugging in USB (or while pressing reset), the board appears as a
-USB drive `RPI-RP2`; convert and copy:
+USB drive `RPI-RP2`; convert with the in-repo `kiseki-uf2` (no network,
+no other tool; it checks the file it wrote: magics, RP2040 family id
+0xe48bff56, block numbering, first block at 0x1000_0000) and copy:
 
 ```sh
-elf2uf2-rs target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2   # cargo install elf2uf2-rs
+# from the repository root, after `cargo build-rp` in fw/
+cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
 cp kiseki-eddy.uf2 /media/$USER/RPI-RP2/
-# or: picotool load -x target/thumbv6m-none-eabi/release/kiseki-fw-rp -t elf
 ```
+
+(`elf2uf2-rs` 2.1.1 refuses rustc's ELF: "Unrecognized ABI", OS/ABI byte
+GNU.) Once a Kiseki image runs, `kiseki-cli --serial /dev/serial/by-id/usb-Kiseki_*
+bootloader` reboots it into the same ROM drive (BOOTSEL by software; the
+ROM's `reset_to_usb_boot`), so the button is needed only the first time.
 
 The device then enumerates as the same CDC-ACM `Kiseki device` as the
 STM32 images, serial number = device id from the flash chip's 64-bit
 unique id. defmt logs go over RTT (SWD debug probe only). Hardware tests
-#210 to #216.
+#210 to #219.
 
 ## Flash and run with a debug probe (probe-rs)
 

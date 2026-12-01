@@ -97,6 +97,13 @@ pub fn firmware_rp_ticks(device: &kiseki_board::Device<'_>) -> Option<(u32, u32)
 /// The RP-series firmware's device tick rate (the system timer, 1 MHz).
 pub const RP_TICK_HZ: u32 = 1_000_000;
 
+/// The probe bus mode an RP2040 image is built with by default
+/// (`fw/kiseki-fw-rp/build.rs`: 100 kHz, internal pull-ups on, while the
+/// Eddy USB's external pull-ups are unconfirmed); the printer config's
+/// `i2c-khz` / `i2c-internal-pull-ups` must match it.
+pub const RP_PROBE_BUS_MODE: u8 =
+    kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+
 /// The simulator's clock rate (Hz): [`SimConfig::default`]'s `tick_rate_hz`.
 pub const SIM_TICK_HZ: u32 = 10_000_000;
 

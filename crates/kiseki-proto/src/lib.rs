@@ -531,12 +531,16 @@ pub enum BootloaderKind {
     Other,
     /// Simulated device: entering the bootloader makes the device go away.
     Simulated,
+    /// The MCU's mask-ROM USB bootloader (RP2040: BOOTSEL mode, a USB
+    /// mass-storage drive taking a UF2 file), entered from the application
+    /// by the ROM's `reset_to_usb_boot` (RP2040 datasheet 2.8.3.1.5).
+    RomUsb,
 }
 
 impl BootloaderKind {
     /// Whether [`BootloaderEnterEp`] can reach this bootloader.
     pub const fn software_entry(self) -> bool {
-        matches!(self, Self::Katapult | Self::Simulated)
+        matches!(self, Self::Katapult | Self::Simulated | Self::RomUsb)
     }
 }
 

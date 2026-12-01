@@ -5014,18 +5014,25 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 ## 210. BTT Eddy USB: boot and USB enumeration (ksk-aqh1)
 
-RP2040 image of `fw/kiseki-fw-rp` (`cargo build-rp`, `docs/rp2040.md`),
-flashed by UF2 (BOOTSEL; `fw/README.md` "RP2040"). Nothing else connected
-to the Eddy USB but the host's USB.
+Order for the Eddy USB: #210, #211, #217, #212, #218, #213, #219, #214,
+#215, #216. Every test needs the user to plug, press BOOTSEL or look; #216
+needs the user at the printer. RP2040 image of `fw/kiseki-fw-rp`
+(`cargo build-rp`, default 100 kHz with internal pull-ups,
+`docs/rp2040.md`), flashed by UF2 (BOOTSEL; `fw/README.md` "RP2040").
+Nothing else connected to the Eddy USB but the host's USB.
 
-- [ ] The UF2 copy completes and the board leaves BOOTSEL mode by itself;
+- [ ] `cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2`
+  reports the blocks from 0x10000000; hold BOOTSEL while plugging in,
+  copy the file to `RPI-RP2`. The copy completes and the board leaves
+  BOOTSEL mode by itself;
   expected a CDC-ACM device `Kiseki device`, VID 1209 PID 0001, serial
   number = a device id derived from the flash unique id, stable across
   power cycles. If it does not boot: the second-stage bootloader
   (`boot2-generic-03h`) against the flash part (the user stated a flash
   clock divider of 4; check what embassy-rp's generic stage 2 uses).
 - [ ] With a debug probe on SWD (optional): the boot log lines (board, device
-  tick 1 MHz, motion tick 10 kHz, reset cause, watchdog on).
+  tick 1 MHz, motion tick 10 kHz, reset cause, watchdog on, no system
+  clock error, probe bus 100 kHz with internal pull-ups).
 - [ ] Unplug and replug 5 times, close and reopen the port 5 times: it
   enumerates each time; no watchdog reset (system info reset cause).
 
@@ -5033,8 +5040,11 @@ to the Eddy USB but the host's USB.
 
 - [ ] `kiseki-cli --serial PATH identify`: schema hash equal to the host's,
   board hash = `btt-eddy-usb`'s, link USB, `tick_rate_hz` 1000000,
-  `motion_tick_ticks` 100, no motors, `max_message` 512, one probe.
-- [ ] `system info`: bootloader none, watchdog true, reset cause power.
+  `motion_tick_ticks` 100, no motors, `max_steps_per_tick` 0,
+  `max_message` 512, one probe, one ADC channel.
+- [ ] `system info`: bootloader `RomUsb`, watchdog true, reset cause
+  `power` after plugging in; after pressing a reset button or a debugger
+  reset, `pin` (CHIP_RESET HAD_RUN / HAD_PSM_RESTART).
 
 ## 212. BTT Eddy USB: clock exchange quality
 
@@ -5047,17 +5057,19 @@ to the Eddy USB but the host's USB.
 ## 213. BTT Eddy USB: LDC1612 chip id and raw readings on GPIO20/GPIO21
 
 The pins (I2C0, GPIO20 SDA, GPIO21 SCL) are user-stated, the address 0x2A
-assumed and the pull-ups unverified (internal ones switched on).
+assumed. After #217; the image and config as #217 decided (default 100 kHz,
+internal pull-ups).
 
 - [ ] `probe` configuration from a printer config with
-  `probe "eddy" sensor="eddy:LDC"` and `reference-clock "external"
-  hz=12_000_000`: the device logs the LDC1612 ids (0x5449/0x3055); a
-  `Nack` result means another address (try 0x2B) or wrong pins.
+  `probe "eddy" sensor="eddy:LDC"`, `i2c-khz 100`, `i2c-internal-pull-ups
+  #true` and `reference-clock "external" hz=12_000_000`: the device logs
+  the LDC1612 ids (0x5449/0x3055); a `Nack` result means another address
+  (try 0x2B) or wrong pins. A config without the two bus lines is refused
+  (`Bus`, the log names the image's mode).
 - [ ] Raw readings with the coil in air, then over the bed at about 5, 2
   and 0.5 mm: values change monotonically; no `Bus` readings over 10 min of
   streaming; record the sample rate seen by the host (expected 250/s).
-- [ ] With a scope (optional): SCL at 400 kHz, rise time with internal
-  pull-ups only (decides whether `internal-pull-up` stays).
+- [ ] With a scope (optional): SCL at 100 kHz, rise time.
 
 ## 214. Two devices: SKR Mini E3 + BTT Eddy USB bring-up
 
@@ -5070,20 +5082,68 @@ assumed and the pull-ups unverified (internal ones switched on).
 
 - [ ] Bench, Z driver held off (or a bench image): arm a probe stop group
   with the SKR's Z motor as member and trigger it by bringing metal to the
-  coil; record the Eddy's trigger tick, the SKR's stop tick (both mapped to
+  coil; record the Eddy's sample tick, the SKR's stop tick (both mapped to
   host time) and the host arrival times of `Triggered` and of the relayed
-  stop. Repeat 50 times. Expected (estimate, `docs/rp2040.md`): trigger to
-  stop about 1.5 ms typical, under 4 ms worst; record the distribution.
+  stop. Repeat 50 times and record the distribution. No pass bound: the
+  estimate in `docs/rp2040.md` (relay part about 1.5 ms typical, 3.7 ms
+  worst) and the simulator's 4.2 ms model different things and agree only
+  roughly; investigate anything above 10 ms (the keepalive's 50 ms is the
+  hard bound).
 
 ## 216. Z homing through the relay on the Ender 3 (needs the user)
 
-- [ ] After #214 and #215: `home z` at 5 mm/s, then at 3 mm/s, 10 times
-  each; record the reported stop latency and overshoot (simulator: 3.7 ms,
-  0.019 mm at 5 mm/s, 0.011 mm at 3 mm/s) and the repeatability of the
+Needs the bounded probe approach of `eddyprep` (on `main`): with Z unhomed
+the approach stops after `home-max-approach` (10 mm by default) in checked
+steps of at most 1 mm (`docs/eddy-probe.md` "Approach bounds"); start
+less than 10 mm above the bed. Every Z step in one interactive `machine`
+session (the Z session rule of the eddy section).
+
+- [ ] First at reduced Z run current (half the config's), then normal:
+  after #214 and #215, `home z` at 5 mm/s, then at 3 mm/s, 10 times each;
+  record the reported stop latency and overshoot (simulator: 4.2 ms, at
+  most 0.001 mm with the stepped approach) and the repeatability of the
   homed Z (paper test or a dial gauge). The user watches with a hand on
-  the power switch; a probe that never triggers drives the nozzle into the
-  bed until the approach bound (`docs/eddy-probe.md`, "No metal under the
-  coil").
+  the power switch; a probe that never triggers travels at most
+  `home-max-approach` (10 mm) before the machine faults.
+
+## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
+
+Before any I2C traffic at the default settings: decides the bus clock.
+Image built with `KISEKI_PROBE_PULLUPS=external cargo build-rp` (internal
+pull-ups off, 100 kHz).
+
+- [ ] The image logs the idle levels at start, before any traffic
+  (`probe bus idle levels: SCL high .., SDA high ..`; SWD probe for the
+  log). Without a probe for the log: configure the probe with a config
+  saying `i2c-khz 100` and no `i2c-internal-pull-ups` and read the result.
+- [ ] Idle SCL and SDA high and the chip id read (`LDC1612 at 0x2a`):
+  external pull-ups exist; then build `KISEKI_PROBE_KHZ=400
+  KISEKI_PROBE_PULLUPS=external` and set `i2c-khz 400` (or leave the
+  config default), repeat #213 at 400 kHz, and record it in the board
+  file and `docs/rp2040.md`. Lines low or `Bus`/`Nack`: no external
+  pull-ups; keep the default image (100 kHz, internal).
+- [ ] With a scope (optional): rise time with internal pull-ups only; 400
+  kHz needs it under 300 ns, which 50-80 kOhm (datasheet 5.5.3.4) cannot
+  give with any real bus capacitance.
+
+## 218. BTT Eddy USB: coil thermistor at room temperature
+
+- [ ] Printer config with `temperature-sensor "coil" sensor="eddy:TH0" {
+  sensor-type "ntc-100k-3950" }`: the reported temperature is within 3 °C
+  of a room thermometer after 10 min unpowered-coil idle. A reading off
+  by more (for example about 10 °C) points at another pull-up than the
+  assumed 4.7 kOhm: measure it (power off, resistance from GPIO26's net to
+  3.3 V) and fix `pullup-ohm` in the board file. Warming the coil board by
+  hand raises the reading.
+
+## 219. BTT Eddy USB: reboot into the ROM bootloader by software (ksk-cmut)
+
+- [ ] `kiseki-cli --serial PATH bootloader`: the reply says `RomUsb`, the
+  CDC-ACM device disappears and the `RPI-RP2` drive appears within 2 s
+  without pressing BOOTSEL; copying a UF2 flashes and reboots into it;
+  `system info` then reports a fresh reset (not a watchdog timeout).
+- [ ] With the probe configured and streaming: the same; the host sees the
+  session end (no fault on the SKR when no stop group is armed).
 
 ## 220. Config reload with the SKR attached (ksk-2j7t) (needs the user)
 

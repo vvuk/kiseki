@@ -193,12 +193,6 @@ pub struct Bus {
     pub name: String,
     /// Bus type and pins.
     pub kind: BusKind,
-    /// `i2c-bus` only: the MCU's internal pull-ups on SCL and SDA
-    /// (`internal-pull-up #true`), for boards without (or with unknown)
-    /// external ones. `None`: not stated (firmware default). Absent, it is
-    /// not serialized: existing board hashes stay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub internal_pull_up: Option<bool>,
 }
 
 /// Type and pins of a [`Bus`].
@@ -300,14 +294,6 @@ pub enum ResourceKind {
     Rtd(Device),
     /// `header`.
     Header(Header),
-    /// `clock-out`: a clock the MCU drives on a pin for an on-board chip
-    /// (e.g. an LDC1612's CLKIN from an RP2040 GPOUT).
-    ClockOut {
-        /// Output pin.
-        pin: Pin,
-        /// Frequency in Hz.
-        hz: u32,
-    },
 }
 
 impl ResourceKind {
@@ -327,7 +313,6 @@ impl ResourceKind {
             ResourceKind::Accelerometer(_) => "accelerometer",
             ResourceKind::Rtd(_) => "rtd",
             ResourceKind::Header(_) => "header",
-            ResourceKind::ClockOut { .. } => "clock-out",
         }
     }
 
@@ -339,7 +324,6 @@ impl ResourceKind {
             ResourceKind::Input(i) => Some(&i.pin),
             ResourceKind::Output(o) | ResourceKind::Led(o) => Some(&o.pin),
             ResourceKind::Neopixel { pin, .. } => Some(pin),
-            ResourceKind::ClockOut { pin, .. } => Some(pin),
             _ => None,
         }
     }

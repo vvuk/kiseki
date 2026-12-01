@@ -18,6 +18,9 @@
 //! The wait ends early when the host session ends ([`end_session`]): the
 //! queue is cleared and the old session's requests are dropped, so a new
 //! session never receives an old reply (review round 4, major 1).
+//!
+//! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
+//! here must build there too: `cargo build-rp && cargo clippy-rp`).
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;

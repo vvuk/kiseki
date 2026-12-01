@@ -9,15 +9,19 @@
 // (2026-12-01), from the RP2040 datasheet, or marked ASSUMED/UNVERIFIED.
 // (docs/rp2040.md, "Board facts".)
 // Still needed:
-//   1. I2C0 external pull-ups fitted or not (internal ones on meanwhile).
+//   1. I2C0 external pull-ups fitted or not: hardware test #217 decides.
+//      The bus clock and the internal pull-ups are not board facts here:
+//      build options KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS (this board's
+//      image defaults to 100 kHz with internal pull-ups) that the printer
+//      config's `i2c-khz` / `i2c-internal-pull-ups` must match.
 //   2. Status LED: GPIO and polarity, if there is one (none declared).
 //   3. LDC1612 ADDR level (0x2A assumed) and whether SD or INTB reach
 //      RP2040 GPIOs.
-//   4. Flash size (2 MiB assumed).
-//   5. Any temperature sensor (thermistor on an ADC pin) on the coil.
-// User-stated 2026-12-01: 12 MHz crystal; generic 03h QSPI flash; LDC1612
-// CLKIN from its own 12 MHz oscillator; ROM bootloader (BOOTSEL, UF2);
-// LDC1612 on I2C0, GPIO20/GPIO21.
+//   4. The thermistor's pull-up value (4.7 kOhm ASSUMED; test #218).
+// User-stated 2026-12-01: 12 MHz crystal; generic 03h QSPI flash, 2 MB;
+// LDC1612 CLKIN from its own 12 MHz oscillator; ROM bootloader (BOOTSEL,
+// UF2); LDC1612 on I2C0, GPIO20/GPIO21; an NTC 100k beta 3950 thermistor
+// on GPIO26 (ADC0).
 
 format-version 1
 
@@ -35,7 +39,7 @@ mcu "RP2040" {
     bootloader "none"
     // External QSPI flash, a generic part read with the plain 03h command
     // (user-stated 2026-12-01; the image uses the generic 03h second-stage
-    // bootloader). Size not known: 2 MiB ASSUMED.
+    // bootloader), 2 MB (user-stated 2026-12-01).
     flash-kib 2048
 }
 
@@ -58,9 +62,15 @@ i2c-bus "LDC" {
     // datasheet section 1.4.3, Table 2 (printed page 14): GPIO20 is
     // I2C0 SDA, GPIO21 is I2C0 SCL (function F3).
     i2c "I2C0" scl="GPIO21" sda="GPIO20"
-    // UNVERIFIED: whether the board has external pull-ups is unknown;
-    // the RP2040's internal ones (weak) are switched on.
-    internal-pull-up #true
 }
+
+// ---------------------------------------------------------------- Sensors
+
+// A thermistor on the coil board (user-stated 2026-12-01): NTC 100k,
+// beta 3950 ("Generic 3950" in the printer config), on GPIO26 = ADC input
+// AIN0 (RP2040 datasheet 4.9). The pull-up to 3.3 V is ASSUMED 4.7 kOhm
+// (the usual value; not read off the PCB): hardware test #218 checks it
+// by a room-temperature reading.
+thermistor "TH0" pin="GPIO26" pullup-ohm=4700
 
 // No `led`: whether the board has a status LED on a GPIO is not known.

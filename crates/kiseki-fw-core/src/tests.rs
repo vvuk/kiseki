@@ -1109,6 +1109,36 @@ fn bootloader_refused_for_kinds_without_software_entry() {
     }
 }
 
+/// The RP2040's ROM USB bootloader (`BootloaderKind::RomUsb`): accepted
+/// like Katapult, refused while a stream runs, every driver released and
+/// heaters off before the flag the board code resets on.
+#[test]
+fn rom_usb_bootloader_is_entered_like_katapult() {
+    assert!(BootloaderKind::RomUsb.software_entry());
+    let mut d = dev_with_bootloader(BootloaderKind::RomUsb);
+    let mut o = Out::default();
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::Start(100), 1000, P1 as i64),
+    );
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &MAGIC);
+    let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+    assert_eq!(v, [Err(BootloaderError::MotorsMoving)]);
+    d.halt();
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &MAGIC);
+    let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+    assert_eq!(
+        v,
+        [Ok(BootloaderAck {
+            kind: BootloaderKind::RomUsb,
+            reboot_after_ms: BOOTLOADER_REBOOT_DELAY_MS,
+        })]
+    );
+    assert!(d.bootloader_pending());
+    assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
+}
+
 #[test]
 fn bootloader_refused_while_moving_then_accepted_after_halt() {
     let mut d = dev_with_bootloader(BootloaderKind::Katapult);

@@ -4,9 +4,10 @@
 
 //! fw-core's board traits for a probe-only RP2040 device.
 //!
-//! No motors, toggle pins, inputs, heaters, fans or ADC sensors: every
-//! trait takes its "nothing here" default; the probe count comes from the
-//! board file (`cfg(probe_bus)`). The same type serves the motion
+//! No motors, toggle pins, inputs, heaters or fans: every such trait takes
+//! its "nothing here" default; the probe count comes from the board file
+//! (`cfg(probe_bus)`), the ADC channels are the board's `thermistor`s
+//! (values from the ADC task, `adc.rs`, shared with the STM32 image). The same type serves the motion
 //! interrupt's half and thread mode's half (two instances; neither holds
 //! a peripheral: the LED and the I2C bus belong to their own tasks).
 //!
@@ -37,12 +38,18 @@ impl TickTimer {
 pub struct Hal {
     /// The flash chip's 64-bit unique id (read once at boot).
     uid: [u8; 8],
+    /// Per ADC channel: sequence number of the last conversion taken.
+    #[cfg_attr(not(adc), allow(dead_code))]
+    adc_seen: [u16; crate::board::ADC_COUNT],
 }
 
 impl Hal {
     /// A half with the device's unique id.
     pub const fn new(uid: [u8; 8]) -> Self {
-        Self { uid }
+        Self {
+            uid,
+            adc_seen: [0; crate::board::ADC_COUNT],
+        }
     }
 }
 
@@ -73,7 +80,19 @@ impl Sensors for Hal {
     }
 }
 
-impl Thermal for Hal {}
+impl Thermal for Hal {
+    fn adc_count(&self) -> u8 {
+        crate::board::ADC_COUNT as u8
+    }
+    fn adc_bits(&self) -> u8 {
+        12
+    }
+    #[cfg(adc)]
+    fn adc_read(&mut self, channel: u8) -> Option<u16> {
+        let seen = self.adc_seen.get_mut(usize::from(channel))?;
+        crate::adc::take(usize::from(channel), seen)
+    }
+}
 
 impl Leds for Hal {}
 

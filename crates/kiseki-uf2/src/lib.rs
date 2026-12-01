@@ -1,0 +1,256 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! ELF to UF2 conversion for the RP2040's ROM bootloader (BOOTSEL mode,
+//! a USB mass-storage drive that flashes a copied UF2 file).
+//!
+//! UF2 (the format the RP2040 ROM accepts; RP2040 datasheet section
+//! 2.8.4.2, "UF2 Format Details"): 512-byte blocks, each with two start
+//! magics, flags, a target flash address, a payload size, its block
+//! number, the block count, the family id (flag 0x2000) and an end
+//! magic; the RP2040 ROM wants 256-byte payloads at 256-byte aligned flash
+//! addresses and the RP2040 family id `0xe48bff56`.
+//!
+//! The input is the firmware ELF (32-bit little-endian, ARM). Every
+//! `PT_LOAD` program header with file bytes contributes its bytes at its
+//! physical (load) address, so initialised data is written where the
+//! startup code copies it from. Bytes of a 256-byte page that no segment
+//! covers are zero. Segments outside flash are refused. Written from the
+//! ELF specification and the datasheet; no other tool's code.
+
+use std::collections::BTreeMap;
+
+/// UF2 block size.
+pub const BLOCK: usize = 512;
+/// Payload bytes per block (the RP2040 ROM's page size).
+pub const PAYLOAD: usize = 256;
+/// First start magic ("UF2\n").
+pub const MAGIC_START0: u32 = 0x0A32_4655;
+/// Second start magic.
+pub const MAGIC_START1: u32 = 0x9E5D_5157;
+/// End magic.
+pub const MAGIC_END: u32 = 0x0AB1_6F30;
+/// Flag: the family id field is present.
+pub const FLAG_FAMILY: u32 = 0x0000_2000;
+/// RP2040 family id.
+pub const FAMILY_RP2040: u32 = 0xE48B_FF56;
+/// RP2040 flash (XIP) window: start and largest size (16 MiB).
+pub const RP2040_FLASH: (u32, u32) = (0x1000_0000, 16 * 1024 * 1024);
+
+fn u16_at(b: &[u8], o: usize) -> Result<u16, String> {
+    b.get(o..o + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+        .ok_or_else(|| format!("ELF truncated at {o}"))
+}
+
+fn u32_at(b: &[u8], o: usize) -> Result<u32, String> {
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .ok_or_else(|| format!("ELF truncated at {o}"))
+}
+
+/// A loadable segment: (physical address, file bytes).
+pub type Segment = (u32, Vec<u8>);
+
+/// The `PT_LOAD` segments with file bytes of a 32-bit little-endian ELF.
+/// The OS/ABI byte is not looked at (rustc's ARM ELFs say GNU).
+pub fn load_segments(elf: &[u8]) -> Result<Vec<Segment>, String> {
+    if elf.get(0..4) != Some(b"\x7fELF".as_slice()) {
+        return Err("not an ELF file".into());
+    }
+    if elf.get(4) != Some(&1) || elf.get(5) != Some(&1) {
+        return Err("not a 32-bit little-endian ELF".into());
+    }
+    if u16_at(elf, 18)? != 40 {
+        return Err("not an ARM ELF (e_machine != 40)".into());
+    }
+    let phoff = u32_at(elf, 28)? as usize;
+    let phentsize = usize::from(u16_at(elf, 42)?);
+    let phnum = usize::from(u16_at(elf, 44)?);
+    if phentsize < 32 {
+        return Err("program header entries too small".into());
+    }
+    let mut out = Vec::new();
+    for i in 0..phnum {
+        let h = phoff + i * phentsize;
+        let (ty, off, paddr, filesz) = (
+            u32_at(elf, h)?,
+            u32_at(elf, h + 4)? as usize,
+            u32_at(elf, h + 12)?,
+            u32_at(elf, h + 16)? as usize,
+        );
+        if ty != 1 || filesz == 0 {
+            continue;
+        }
+        let bytes = elf
+            .get(off..off + filesz)
+            .ok_or_else(|| format!("segment {i} runs past the end of the file"))?;
+        out.push((paddr, bytes.to_vec()));
+    }
+    if out.is_empty() {
+        return Err("no loadable segment".into());
+    }
+    Ok(out)
+}
+
+/// UF2 blocks for `segments`, every byte inside `flash` (start, size).
+pub fn to_uf2(segments: &[Segment], flash: (u32, u32), family: u32) -> Result<Vec<u8>, String> {
+    let (start, size) = flash;
+    let end = u64::from(start) + u64::from(size);
+    let mut pages: BTreeMap<u32, [u8; PAYLOAD]> = BTreeMap::new();
+    for (addr, bytes) in segments {
+        let last = u64::from(*addr) + bytes.len() as u64;
+        if *addr < start || last > end {
+            return Err(format!(
+                "segment at {addr:#010x}..{last:#010x} is outside flash {start:#010x}..{end:#010x}"
+            ));
+        }
+        for (k, b) in bytes.iter().enumerate() {
+            let a = addr + k as u32;
+            let page = a & !(PAYLOAD as u32 - 1);
+            pages.entry(page).or_insert([0; PAYLOAD])[(a - page) as usize] = *b;
+        }
+    }
+    let n = pages.len() as u32;
+    let mut out = Vec::with_capacity(pages.len() * BLOCK);
+    for (i, (addr, data)) in pages.iter().enumerate() {
+        let mut blk = [0u8; BLOCK];
+        let words = [
+            MAGIC_START0,
+            MAGIC_START1,
+            FLAG_FAMILY,
+            *addr,
+            PAYLOAD as u32,
+            i as u32,
+            n,
+            family,
+        ];
+        for (j, w) in words.iter().enumerate() {
+            blk[j * 4..j * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        blk[32..32 + PAYLOAD].copy_from_slice(data);
+        blk[BLOCK - 4..].copy_from_slice(&MAGIC_END.to_le_bytes());
+        out.extend_from_slice(&blk);
+    }
+    Ok(out)
+}
+
+/// One parsed block: (target address, block number, block count, family).
+pub type BlockInfo = (u32, u32, u32, u32);
+
+/// Checks a UF2 file's structure (magics, flags, payload size, numbering,
+/// family, ascending 256-byte aligned addresses) and returns its blocks.
+pub fn check(uf2: &[u8], family: u32) -> Result<Vec<BlockInfo>, String> {
+    if uf2.is_empty() || !uf2.len().is_multiple_of(BLOCK) {
+        return Err(format!("{} bytes: not whole 512-byte blocks", uf2.len()));
+    }
+    let n = uf2.len() / BLOCK;
+    let mut out = Vec::with_capacity(n);
+    let mut prev: Option<u32> = None;
+    for (i, b) in uf2.chunks(BLOCK).enumerate() {
+        let w = |k: usize| u32_at(b, k * 4);
+        let fail = |what: &str| Err(format!("block {i}: {what}"));
+        if w(0)? != MAGIC_START0 || w(1)? != MAGIC_START1 || u32_at(b, BLOCK - 4)? != MAGIC_END {
+            return fail("bad magic");
+        }
+        if w(2)? & FLAG_FAMILY == 0 || w(7)? != family {
+            return fail("family id missing or wrong");
+        }
+        let (addr, size, no, count) = (w(3)?, w(4)?, w(5)?, w(6)?);
+        if size as usize != PAYLOAD || addr % PAYLOAD as u32 != 0 {
+            return fail("payload not 256 bytes at a 256-byte boundary");
+        }
+        if no as usize != i || count as usize != n {
+            return fail("block number or count wrong");
+        }
+        if prev.is_some_and(|p| addr <= p) {
+            return fail("addresses not ascending");
+        }
+        prev = Some(addr);
+        out.push((addr, no, count, w(7)?));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A minimal ARM ELF32 with the given (paddr, bytes) PT_LOAD segments
+    /// plus one PT_LOAD with no file bytes (bss) and OS/ABI GNU.
+    fn elf(segs: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let phnum = segs.len() + 1;
+        let mut e = vec![0u8; 52 + 32 * phnum];
+        e[0..4].copy_from_slice(b"\x7fELF");
+        e[4] = 1;
+        e[5] = 1;
+        e[6] = 1;
+        e[7] = 3; // OS/ABI GNU, as rustc writes it
+        e[18..20].copy_from_slice(&40u16.to_le_bytes());
+        e[28..32].copy_from_slice(&52u32.to_le_bytes());
+        e[42..44].copy_from_slice(&32u16.to_le_bytes());
+        e[44..46].copy_from_slice(&(phnum as u16).to_le_bytes());
+        let mut data = Vec::new();
+        let base = e.len();
+        for (i, (addr, b)) in segs.iter().enumerate() {
+            let h = 52 + 32 * i;
+            e[h..h + 4].copy_from_slice(&1u32.to_le_bytes());
+            e[h + 4..h + 8].copy_from_slice(&((base + data.len()) as u32).to_le_bytes());
+            e[h + 8..h + 12].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+            e[h + 12..h + 16].copy_from_slice(&addr.to_le_bytes());
+            e[h + 16..h + 20].copy_from_slice(&(b.len() as u32).to_le_bytes());
+            data.extend_from_slice(b);
+        }
+        let h = 52 + 32 * segs.len();
+        e[h..h + 4].copy_from_slice(&1u32.to_le_bytes());
+        e[h + 12..h + 16].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+        e.extend_from_slice(&data);
+        e
+    }
+
+    #[test]
+    fn boot2_text_and_data_become_rp2040_blocks() {
+        // boot2 (256 B at the start of flash), text right after it, and
+        // initialised data loaded at an unaligned flash address.
+        let boot2: Vec<u8> = (0..=255u8).collect();
+        let text = vec![0xAA; 600];
+        let data = vec![0x55; 10];
+        let segs = vec![
+            (0x1000_0000, boot2.clone()),
+            (0x1000_0100, text),
+            (0x1000_0100 + 600, data),
+        ];
+        let s = load_segments(&elf(&segs)).unwrap();
+        assert_eq!(s.len(), 3, "the bss segment has no file bytes");
+        let u = to_uf2(&s, RP2040_FLASH, FAMILY_RP2040).unwrap();
+        let blocks = check(&u, FAMILY_RP2040).unwrap();
+        // 256 + 600 + 10 = 866 bytes: pages 0x000, 0x100, 0x200, 0x300.
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0], (0x1000_0000, 0, 4, FAMILY_RP2040));
+        assert_eq!(blocks[3].0, 0x1000_0300);
+        assert_eq!(&u[32..32 + 256], boot2.as_slice(), "block 0 is boot2");
+        // Data follows text within page 0x300 (offset 856 - 768 = 88).
+        let b3 = &u[3 * BLOCK + 32..3 * BLOCK + 32 + PAYLOAD];
+        assert_eq!(b3[87], 0xAA);
+        assert_eq!(&b3[88..98], &[0x55; 10]);
+        assert!(b3[98..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn refuses_bad_input() {
+        assert!(load_segments(b"not an elf").is_err());
+        let s = load_segments(&elf(&[(0x2000_0000, vec![1; 4])])).unwrap();
+        assert!(
+            to_uf2(&s, RP2040_FLASH, FAMILY_RP2040).is_err(),
+            "RAM address"
+        );
+        let u = to_uf2(&[(0x1000_0000, vec![1; 4])], RP2040_FLASH, FAMILY_RP2040).unwrap();
+        assert!(check(&u, 0x1234).is_err(), "wrong family");
+        let mut bad = u.clone();
+        bad[0] ^= 1;
+        assert!(check(&bad, FAMILY_RP2040).is_err(), "bad magic");
+        assert!(check(&u[..500], FAMILY_RP2040).is_err(), "short");
+    }
+}

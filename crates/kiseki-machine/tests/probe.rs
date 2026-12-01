@@ -22,6 +22,10 @@ use std::time::Duration;
 const BED_Z: f64 = 0.37;
 /// Stated Z homing tolerance on the simulator, mm.
 const HOME_TOL: f64 = 0.010;
+/// The host's keepalive timeout of a cross-device group
+/// (`kiseki_host::trigger::Keepalive::default`, 50 ms): without alives the
+/// motor device stops its motors within it.
+const KEEPALIVE_BOUND_MS: f64 = 50.0;
 
 /// The Ender 3 example in its own directory, with NO calibration (the
 /// test's own run writes `printer.probe.kdl` there).
@@ -688,27 +692,71 @@ fn probe_on_another_device_than_the_z_motors() {
     sim.stop();
 }
 
-/// The probe on its own probe-only USB device (BTT Eddy USB: RP2040,
-/// `boards/btt-eddy-usb.board.kdl`, no motors), Z on the SKR: the
-/// first real two-device layout (ksk-aqh1). The simulated RP2040 runs at
-/// its firmware's rates (1 MHz device tick, 10 kHz motion tick) next to
-/// the mainboard's 10 MHz, and the trigger reaches the Z motor through the
-/// host relay. Homes Z within tolerance at 5 mm/s and 3 mm/s and reports
-/// the stop latency and overshoot the simulator shows (link delays 0.3 ms
-/// and 0.8 ms, `sim_opts`; not USB frame timing).
+/// The Eddy USB case: the probe on a second, motorless RP2040 device
+/// (`boards/btt-eddy-usb.board.kdl`, 1 MHz device tick, 10 kHz motion
+/// tick, its image's default bus: 100 kHz, internal pull-ups), the Z motor
+/// on the mainboard (10 MHz simulated), the trigger reaching Z through the
+/// host relay. The two clocks drift apart (+150 / -150 ppm). Cases:
+///
+/// * modelled links (0.3 ms down, 0.8 ms up): Z homes within tolerance at
+///   5 and 3 mm/s, stop latency under 5 ms;
+/// * the probe device's up-link 6 ms: the relay is late by that much,
+///   latency under 10 ms, Z still within tolerance;
+/// * the up-link 40 ms (relay far too late): the mainboard's own
+///   keepalive stops Z (the probe device's alives arrive late too) before
+///   the relay: latency below the keepalive bound, and the homed Z is
+///   still corrected from the trigger tick.
+///
+/// Also: the coil thermistor reads as a `temperature-sensor`, and a config
+/// that does not state the image's bus mode is refused.
+fn eddy_usb_config(text: &str) -> String {
+    text.replace(
+        "probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
+        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\nprobe \"eddy\" sensor=\"eddy:LDC\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true",
+    )
+}
+
 #[test]
 fn probe_on_a_probe_only_usb_device() {
-    let t = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
-    let t = t.replace(
-        "probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
-        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\nprobe \"eddy\" sensor=\"eddy:LDC\" {",
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap(),
     );
-    for speed in [5.0, 3.0] {
+    struct Case {
+        speed: f64,
+        up_ms: f64,
+        max_latency_ms: f64,
+    }
+    let cases = [
+        Case {
+            speed: 5.0,
+            up_ms: 0.0,
+            max_latency_ms: 5.0,
+        },
+        Case {
+            speed: 3.0,
+            up_ms: 0.0,
+            max_latency_ms: 5.0,
+        },
+        Case {
+            speed: 5.0,
+            up_ms: 6.0,
+            max_latency_ms: 10.0,
+        },
+        Case {
+            speed: 5.0,
+            up_ms: 40.0,
+            max_latency_ms: KEEPALIVE_BOUND_MS,
+        },
+    ];
+    for c in cases {
         let text = t.replace(
             "        speed 5                     // at most the probe's limit (10 mm/s)",
-            &format!("        speed {speed}"),
+            &format!("        speed {}", c.speed),
         );
-        let cfg = config_text(&format!("probe-only-usb-device-{speed}"), &text);
+        let cfg = config_text(
+            &format!("probe-only-usb-device-{}-{}", c.speed, c.up_ms),
+            &text,
+        );
         let p = cfg.probe.as_ref().unwrap();
         assert_eq!(cfg.devices[p.device].name, "eddy");
         assert!(
@@ -717,19 +765,65 @@ fn probe_on_a_probe_only_usb_device() {
                 .filter(|s| s.role.moves(Axis::Z))
                 .all(|s| s.motor.device != p.device)
         );
-        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+        let mut so = opts(BED_Z + 15.0);
+        so.drift_ppm = vec![150.0, -150.0];
+        if c.up_ms > 0.0 {
+            so.delay_up = vec![
+                Duration::from_micros(800),
+                Duration::from_micros((c.up_ms * 1000.0) as u64),
+            ];
+        }
+        let (m, sim) = bring_up(&cfg, &so);
         m.home(&[Axis::X, Axis::Y]).unwrap();
         let r = m.home(&[Axis::Z]).unwrap();
         let a = &r[0].approaches[0];
-        println!(
-            "speed {speed} mm/s: stop latency {:?} s, overshoot {:.4} mm, uncertainty {:.4} mm",
-            a.stop_latency, a.overshoot, a.uncertainty
-        );
+        let lat = a.stop_latency.unwrap() * 1e3;
         let err = m.position().toolhead[2].unwrap() - height(&sim);
+        println!(
+            "speed {} mm/s, up-link {} ms: stop latency {lat:.2} ms, overshoot {:.4} mm, Z error {:.2} um",
+            c.speed,
+            c.up_ms,
+            a.overshoot,
+            err * 1e3
+        );
+        assert!(lat < c.max_latency_ms, "latency {lat} ms");
+        if c.up_ms >= 40.0 {
+            // The relay cannot arrive before the up-link delay: the stop
+            // came from the mainboard's own keepalive.
+            assert!(lat < c.up_ms, "latency {lat} ms: not the keepalive");
+        }
+        // Overshoot is the distance travelled during the latency.
+        assert!(
+            a.overshoot <= c.speed * c.max_latency_ms * 1e-3 + 1e-3,
+            "overshoot {}",
+            a.overshoot
+        );
         assert!(err.abs() < HOME_TOL, "{err}");
         drop(m);
         sim.stop();
     }
+    // The coil board's thermistor (GPIO26, ADC0) reads as a temperature
+    // sensor on the motorless device: room temperature in the simulator.
+    {
+        let cfg = config_text("probe-only-usb-device-coil", &t);
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+        m.clock().sleep(Duration::from_secs(3));
+        let coil = m.sensors().into_iter().find(|s| s.name == "coil").unwrap();
+        println!("coil thermistor: {:?}", coil.temp);
+        assert!((coil.temp.unwrap() - 22.0).abs() < 1.5, "{coil:?}");
+        drop(m);
+        sim.stop();
+    }
+    // The image is built for 100 kHz with internal pull-ups: a config at
+    // the 400 kHz default is refused before anything moves.
+    let fast = t.replace("    i2c-khz 100\n    i2c-internal-pull-ups #true\n", "");
+    assert_ne!(fast, t);
+    let cfg = config_text("probe-only-usb-device-mode", &fast);
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+    let st = m.probe_status().unwrap();
+    assert!(st.ready.is_err(), "{:?}", st.ready);
+    drop(m);
+    sim.stop();
 }
 
 /// Z homed, then the probe reads "far" all the way down (too much drive

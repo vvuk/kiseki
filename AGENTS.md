@@ -119,8 +119,10 @@ and the MCU's internal pull-ups are build options the config must match
 (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`); no temperature
 compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 stage 1):
 firmware for the BTT Eddy USB as a probe-only second device (fw-core with
-no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0) builds, not
-run on hardware; on the simulator Z homes through the host relay by a
+no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
+with internal pull-ups by default, the coil thermistor on ADC0, reboot into
+the ROM's USB bootloader by `kiseki-cli bootloader`; UF2 by the in-repo
+`kiseki-uf2`) builds, not run on hardware; on the simulator Z homes through the host relay by a
 probe on a motorless RP2040 device (`docs/rp2040.md`). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
 "Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe
@@ -158,6 +160,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), input shaping and pressure advance (`shaping.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
+| `crates/kiseki-uf2` | `kiseki-uf2 IN.elf OUT.uf2`: UF2 file of a firmware ELF for the RP2040 ROM bootloader (no dependencies), with a structure check |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-daemon` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
@@ -340,7 +343,10 @@ cargo build --release --target thumbv6m-none-eabi \
   && cargo clippy --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && cargo build-rp && cargo clippy-rp \
+  && KISEKI_PROBE_KHZ=400 KISEKI_PROBE_PULLUPS=external cargo build-rp \
+  && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
+       fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
+  && cargo clippy-rp \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 

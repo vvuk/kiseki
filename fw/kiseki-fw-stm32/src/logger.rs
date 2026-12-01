@@ -5,6 +5,9 @@
 //! defmt global logger over RTT that never masks interrupts for a frame
 //! (ksk-z0tu; replaces defmt-rtt).
 //!
+//! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
+//! here must build there too: `cargo build-rp && cargo clippy-rp`).
+//!
 //! defmt-rtt held a critical section (PRIMASK: the G0 has no BASEPRI) for
 //! the whole encode and copy of every frame, so a statistics line held
 //! SysTick off for up to 0.36 ms. Here only the [`Gate`] operations run in

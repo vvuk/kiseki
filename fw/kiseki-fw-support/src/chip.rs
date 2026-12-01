@@ -216,10 +216,6 @@ pub fn rp2040_i2c_pin(n: u8) -> Option<(u8, bool)> {
     (n <= 29).then_some(((n / 2) % 2, n % 2 == 1))
 }
 
-/// RP2040 GPIOs with a clock output (GPOUT0..3; datasheet 1.4.3, Table 2,
-/// function F8).
-pub const RP2040_GPOUT_PINS: [u8; 4] = [21, 23, 24, 25];
-
 #[cfg(test)]
 mod rp_tests {
     use super::*;
