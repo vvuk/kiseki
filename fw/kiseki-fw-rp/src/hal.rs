@@ -97,6 +97,7 @@ impl Thermal for Hal {
 impl Leds for Hal {}
 
 impl Probes for Hal {
+    const EDDY_PROBE: bool = cfg!(probe_bus);
     fn probe_count(&self) -> u8 {
         u8::from(cfg!(probe_bus))
     }

@@ -231,8 +231,9 @@ recovery, generic over `embedded_hal_async::i2c::I2c`, embassy-time
 timeouts; host-tested against a mock bus on embassy-time's mock driver,
 `ldc1612_task_tests.rs`). Per chip only the seams:
 `fw/kiseki-fw-stm32/src/i2c_bus.rs` (`BusPort`: build the embassy-stm32
-driver at the build's clock and pull-ups, clear the bus with the pins
-as GPIO) and `fw/kiseki-fw-stm32/src/ldc1612.rs` (`ProbeLink`: the
+driver at the build's clock and pull-ups, give the pins as pulled-up
+open-drain GPIOs for the retry pause and the bus clear) and
+`fw/kiseki-fw-stm32/src/ldc1612.rs` (`EddyProbeLink`: the
 hand-off to fw-core under the device lock); the RP2040 has both in
 `fw/kiseki-fw-rp/src/ldc1612.rs` (`docs/rp2040.md`);
 `fw/kiseki-fw-support/src/ldc1612.rs` (register logic, STATUS decisions,
@@ -271,7 +272,11 @@ probe bus, 0 otherwise.
   standard mode, bit 1 internal pull-ups; part of `SCHEMA_HASH`) and the
   image refuses a mismatch with `ProbeError::Bus`, exactly like a pin
   mismatch. Unset, the image is the same as before (the byte is 0 on
-  both sides; the EBB36 images are unchanged in function and still fit: the CAN default image measures text 104060 + data 272 = 104332 of 104448 bytes, **116 bytes of headroom** (delta review, 2026-12-01), so the next probe-related byte there may break the size budget).
+  both sides; the EBB36 images are unchanged in function and still fit
+  the 85 % budget: the CAN default image (no probe bus) measures text
+  104144 + data 272 = 104416 of 104448 bytes after the shared task
+  branch's fix round, **32 bytes of headroom**; images without the
+  eddy probe do not carry `kiseki/eddy-probe/stats`, `Probes::EDDY_PROBE`).
   Derived from the clock (`kiseki_proto::probe_timing`, shared by the
   firmware and the host): register read 47 bit times = 118 µs at
   400 kHz, **470 µs at 100 kHz**; poll period (a poll = STATUS + DATA
@@ -308,7 +313,11 @@ probe bus, 0 otherwise.
   between poll starts since the previous report with its reading;
   fw-core keeps minimum, typical (running mean, 1/16) and maximum and
   answers `kiseki/eddy-probe/stats` (0x32, `EddyProbeStats`; each read
-  starts a new window). `kiseki-cli --config ... machine`, command
+  starts a new window, so one reader at a time: a second reader takes
+  the first one's window; the window is not reset on reconfiguration or
+  a new link session). Only images with the eddy probe have the
+  endpoint (fw-core `Probes::EDDY_PROBE`); the others answer it as an
+  unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing. `kiseki-cli --config ... machine`, command
   `probe`, prints it after the reading. A poll with DATA is three 47-bit
   reads, so the real SCL period is about `poll / 141` (10 µs = 100 kHz
   nominal), read without a logic analyser.
@@ -316,22 +325,39 @@ probe bus, 0 otherwise.
   the probe configured: read STATUS; a fatal error bit pushes
   `Status(v)`; else UNREADCONVx of the channel reads DATAx_MSB then
   DATAx_LSB and pushes `Data(msb << 16 | lsb)` (or `Far` after a tolerated
-  bit) with the TIM2 tick read under the lock right after the transfer.
+  bit) stamped with the device tick read right after the transfer,
+  before the device lock is taken (`EddyProbeLink::push` on both chips).
+  The first poll after a (re)configuration starts right after its last
+  register write, with no gap (it usually finds no conversion yet).
 * **Faults**: every await on the bus is one register read or write in
   the shared task (`Regs::read16`, `write16`), each wrapped in
   `embassy_time::with_timeout(1 ms)` (4 ms at 100 kHz), so an async DMA/interrupt wait that
   never completes is cut off too (the fix round's answer to the review:
   `Config::timeout` alone bounds only embassy's busy waits on BUSY/START);
   a timeout counts as a bus failure. Those busy waits (up to the timeout) and the
-  recovery (~110 µs) run in the executor shared with the supervisor and
-  delay it by that much (CPU budget, hardware test queue). A failed transfer
+  recovery (about 0.15-0.2 ms on a healthy bus, at most about 0.7 ms)
+  run in the executor shared with the supervisor and delay it by that
+  much (CPU budget, hardware test queue). On the STM32 even a good
+  transfer does not yield throughout: embassy-stm32 0.6.0 awaits the DMA
+  but then busy-waits for transfer complete (`wait_tc`) and for BUSY in
+  thread mode, about 0.2 ms per register read at 100 kHz (0.3 ms with
+  slow edges), 0.55 to 0.9 ms per poll with DATA (as before the shared
+  task; the RP2040 driver yields throughout). To be measured by the CPU budget
+  hardware test (#103); no fix planned unless that shows a problem. A failed transfer
   pushes `Bus` (an armed trigger stops on it at the next motion tick),
-  drops the driver, clears the bus with GPIO (up to 9 SCL clocks at
+  drops the driver, takes the pins at once as released open-drain GPIOs
+  with pull-ups (internal ones on the STM32 always, on the RP2040 as
+  built) and holds them so through the 10 ms pause (dropping the driver
+  alone would leave them in analog mode on the STM32, pad reset state
+  on the RP2040: floating lines on a bus with internal pull-ups only),
+  then clears the bus with them (up to 9 SCL clocks at
   100 kHz until SDA is released, then a STOP: `i2c::recover`; each SCL
-  release waits for the line to read high, at most 50 µs
-  (`i2c::RISE_WAIT_US`, ksk-yr89), before its 5 µs high half is counted,
-  so the clocks register on slow internal pull-ups; about 110 µs of busy
-  wait plus the rise times, at most about 0.7 ms), waits 10 ms, rebuilds the driver and rewrites the
+  release waits for the line to read high, giving up only after at
+  least 50 µs (`i2c::RISE_WAIT_US`, ksk-yr89), before its high half of
+  at least 5 µs is counted, so the clocks register on slow internal
+  pull-ups; every wait is a deadline on the 1 MHz embassy-time clock
+  plus one count, a lower bound in time; about 0.15-0.2 ms on a healthy
+  bus, at most about 0.7 ms), rebuilds the driver and rewrites the
   configuration fw-core still holds (a chip that lost power is back in its
   reset state). A dead bus therefore costs about 1 ms of thread time per
   11 ms (4 ms per 14 ms at 100 kHz). If the task stalls completely, fw-core's `stale_ticks` rule stops
@@ -454,7 +480,18 @@ period. The poll rule (Firmware, ksk-yr89) then spaces STATUS reads by
 the poll plus the 0.5 ms gap: **2.9 ms**, so the firmware share is
 2.9 + 2.4 + 0.5 + 0.1 = about **5.9 ms** (3.1 ms at a 10 µs bit) and the
 worst stop latency about **12 ms** (6.0 conversion + 5.9); overshoot
-about **36 µm at 3 mm/s** (60 µm at 5 mm/s). What holds: STATUS is
+about **36 µm at 3 mm/s** (60 µm at 5 mm/s). **A worse bus is not
+bounded by these figures**: a transfer is cut off only at the 4 ms
+timeout, so a bus slow enough that each register read takes just under
+4 ms (heavy capacitance, a marginal pull-up, a slave stretching the
+clock) still works and spaces STATUS reads by `3 x 4 + 0.5` = about
+**12.5 ms**; the firmware share is then about 25 ms (the `ldc` review
+measured this in virtual time), overshoot about 75 µm at 3 mm/s, still
+inside the 26 ms stale bound, so an armed trigger is stopped either way.
+The `probe` command shows such a bus (poll maximum of several ms in
+`kiseki/eddy-probe/stats`), and the hardware tests (195, 213) fail a
+bus whose maximum poll duration exceeds about 3 ms (a bit slower than
+60 kHz effective) instead of accepting it. What holds: STATUS is
 read within 2.9 ms of every conversion end (no conversion is skipped;
 the latch is read once, no double count), the 4 ms per-transfer
 timeout, the 26 ms stale bound; the bus is idle at least 0.5 ms per
@@ -498,7 +535,7 @@ From the true crossing of the threshold height to the motors stopping
 
 Firmware share (conversion end to the trigger check): at most about
 1.0 + 0.5 + 0.4 + 0.1 = **2.0 ms** on a G0 burst image (1.95 ms at
-20 kHz) (design analysis of `probe.rs`;
+20 kHz) (design analysis of the sampling task, now `ldc1612_task.rs`;
 the 0.5 ms task latency is still an estimate, hardware test 100). The
 ~8 ms total stands.
 

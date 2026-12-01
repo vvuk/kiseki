@@ -864,6 +864,7 @@ impl SimChain {
 }
 
 impl kiseki_fw_core::Probes for SimHal {
+    const EDDY_PROBE: bool = true;
     fn probe_count(&self) -> u8 {
         self.probes
     }

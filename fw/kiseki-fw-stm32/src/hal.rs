@@ -1679,6 +1679,7 @@ impl StepOutput for BoardHal {
 impl kiseki_fw_core::Leds for BoardHal {}
 
 impl kiseki_fw_core::Probes for BoardHal {
+    const EDDY_PROBE: bool = cfg!(probe_bus);
     fn probe_count(&self) -> u8 {
         u8::from(cfg!(probe_bus))
     }
@@ -2011,6 +2012,7 @@ impl kiseki_fw_core::Leds for BoardLink {
 impl kiseki_fw_core::Leds for BoardLink {}
 
 impl kiseki_fw_core::Probes for BoardLink {
+    const EDDY_PROBE: bool = cfg!(probe_bus);
     fn probe_count(&self) -> u8 {
         u8::from(cfg!(probe_bus))
     }

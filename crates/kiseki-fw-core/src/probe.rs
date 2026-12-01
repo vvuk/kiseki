@@ -29,6 +29,12 @@ pub const MAX_PROBES: usize = 1;
 
 /// The board's probe buses. Every method has a default (no probe).
 pub trait Probes {
+    /// The image has an eddy-current probe (LDC1612) sampling task.
+    /// `false` (the default) compiles `kiseki/eddy-probe/stats` out: the
+    /// device answers [`kiseki_proto::EddyProbeStatsEp`] like any unknown
+    /// key (its reply encoder is about 0.7-1 KB of flash, finding 1 of the
+    /// `ldc` review).
+    const EDDY_PROBE: bool = false;
     /// Probes this image samples (0 or 1; at most [`MAX_PROBES`]).
     fn probe_count(&self) -> u8 {
         0
@@ -76,12 +82,13 @@ pub(crate) struct ProbeState {
     /// Tick of the last batch sent (rate bound).
     pub last_batch: Option<Tick>,
     /// Poll timing reported by the sampling task (`kiseki/eddy-probe/stats`).
-    pub poll: PollStats,
+    pub eddy_poll: EddyProbePollStats,
 }
 
-/// The sampling task's poll timing since the last stats read, µs.
+/// The eddy probe (LDC1612) sampling task's poll timing since the last
+/// stats read, µs.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct PollStats {
+pub(crate) struct EddyProbePollStats {
     polls: u32,
     min: u32,
     max: u32,
@@ -90,7 +97,7 @@ pub(crate) struct PollStats {
     interval_max: u32,
 }
 
-impl PollStats {
+impl EddyProbePollStats {
     /// A poll that read DATA took `dur_us`; the longest interval between
     /// poll starts since the previous one was `interval_us`.
     pub(crate) fn record(&mut self, dur_us: u32, interval_us: u32) {
@@ -143,7 +150,7 @@ impl ProbeState {
             fill: 0,
             dropped: 0,
             last_batch: None,
-            poll: PollStats {
+            eddy_poll: EddyProbePollStats {
                 polls: 0,
                 min: 0,
                 max: 0,

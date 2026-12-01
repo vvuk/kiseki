@@ -19,7 +19,7 @@ use crate::motion;
 use crate::outbox::ChannelOutbox;
 use crate::sites::Site;
 use defmt::info;
-use kiseki_fw_support::ldc1612_task::{self as task, PollTime, ProbeLink};
+use kiseki_fw_support::ldc1612_task::{self as task, EddyProbeLink, PollTime};
 use kiseki_proto::{ProbeConfig, ProbeConfigResult, ProbeReading};
 
 /// Probe index this task samples.
@@ -27,7 +27,7 @@ const PROBE: u8 = 0;
 
 struct Link;
 
-impl ProbeLink for Link {
+impl EddyProbeLink for Link {
     fn take_job(&mut self) -> Option<ProbeConfig> {
         motion::with_link_at(Site::Probe, |l| l.ctx.take_probe_job())
             .flatten()

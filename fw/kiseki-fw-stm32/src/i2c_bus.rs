@@ -16,7 +16,11 @@
 //! peripheral (`rcc.enable_and_reset`), dropping it gates its clock, and
 //! a transfer future dropped mid-flight disables its DMA requests and
 //! interrupts (embassy-stm32 0.6.0 `i2c/v2.rs`, `OnDrop`).
-//! [`Port::clear`] clocks the bus free with the pins as GPIO.
+//! [`Port::lines`] gives the pins as open-drain GPIOs with the internal
+//! pull-ups on; the task holds them through the retry pause (dropping the
+//! driver puts the pins in analog mode, pull-ups off, so without this the
+//! lines would float for the whole pause on a bus with internal pull-ups
+//! only) and clocks the bus free with them.
 
 use crate::board;
 use embassy_stm32::Peri;
@@ -43,21 +47,21 @@ pub struct Port {
 
 impl BusPort for Port {
     type Bus<'a> = I2c<'a, Async, i2c::Master>;
+    type Lines<'a> = OdLines<Flex<'a>>;
 
-    /// Up to 9 SCL clocks until SDA is released, then a STOP (about
-    /// 110 µs of busy wait plus the rise times, `i2c::recover`).
-    fn clear(&mut self) -> bus::Recovery {
+    /// Open drain, released, with the weak internal pull-up in parallel
+    /// with the bus's own (always: it costs nothing on a bus with external
+    /// pull-ups and keeps one without them from floating).
+    fn lines(&mut self) -> Self::Lines<'_> {
         let mut l = OdLines {
             scl: Flex::new(self.scl.reborrow()),
             sda: Flex::new(self.sda.reborrow()),
         };
-        // Open drain, released, with the weak internal pull-up in
-        // parallel with the bus's own.
         l.scl.set_high();
         l.sda.set_high();
         l.scl.set_as_input_output_pull(Speed::Low, Pull::Up);
         l.sda.set_as_input_output_pull(Speed::Low, Pull::Up);
-        bus::recover(&mut l)
+        l
     }
 
     /// The MCU's internal pull-ups on SCL and SDA when the build asks for

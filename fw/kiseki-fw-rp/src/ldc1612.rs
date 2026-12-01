@@ -30,7 +30,7 @@ use embassy_rp::gpio::{Level, OutputOpenDrain};
 use embassy_rp::i2c::{self, I2c, Instance, SclPin, SdaPin};
 use embassy_rp::interrupt::typelevel::Binding;
 use kiseki_fw_support::i2c::{self as bus_logic, OpenDrainPair};
-use kiseki_fw_support::ldc1612_task::{self as task, BusPort, OdLines, PollTime, ProbeLink};
+use kiseki_fw_support::ldc1612_task::{self as task, BusPort, EddyProbeLink, OdLines, PollTime};
 use kiseki_proto::{ProbeConfig, ProbeConfigResult, ProbeReading};
 
 /// Probe index this task samples.
@@ -44,20 +44,6 @@ pub struct Port<T: Instance + 'static, C: SclPin<T> + 'static, D: SdaPin<T> + 's
     pub irqs: B,
 }
 
-impl<T: Instance + 'static, C: SclPin<T> + 'static, D: SdaPin<T> + 'static, B> Port<T, C, D, B> {
-    /// The two pins as open-drain GPIOs, released, with this build's
-    /// pull-ups (the I2C block not attached).
-    fn lines(&mut self) -> OdLines<OutputOpenDrain<'_>> {
-        let mut l = OdLines {
-            scl: OutputOpenDrain::new(self.scl.reborrow(), Level::High),
-            sda: OutputOpenDrain::new(self.sda.reborrow(), Level::High),
-        };
-        l.scl.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
-        l.sda.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
-        l
-    }
-}
-
 impl<T, C, D, B> BusPort for Port<T, C, D, B>
 where
     T: Instance + 'static,
@@ -69,9 +55,23 @@ where
         = I2c<'a, T, i2c::Async>
     where
         Self: 'a;
+    type Lines<'a>
+        = OdLines<OutputOpenDrain<'a>>
+    where
+        Self: 'a;
 
-    fn clear(&mut self) -> bus_logic::Recovery {
-        bus_logic::recover(&mut self.lines())
+    /// The two pins as open-drain GPIOs, released, with this build's
+    /// pull-ups (the I2C block not attached); the task holds them through
+    /// the retry pause, so with internal pull-ups the lines stay pulled up
+    /// instead of taking the pad reset state (pull-down) for the pause.
+    fn lines(&mut self) -> Self::Lines<'_> {
+        let mut l = OdLines {
+            scl: OutputOpenDrain::new(self.scl.reborrow(), Level::High),
+            sda: OutputOpenDrain::new(self.sda.reborrow(), Level::High),
+        };
+        l.scl.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+        l.sda.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+        l
     }
 
     fn open(&mut self) -> Self::Bus<'_> {
@@ -93,7 +93,7 @@ where
 
 struct Link;
 
-impl ProbeLink for Link {
+impl EddyProbeLink for Link {
     fn take_job(&mut self) -> Option<ProbeConfig> {
         motion::with_link(|l| l.ctx.take_probe_job())
             .flatten()
@@ -138,7 +138,7 @@ where
         // traffic (hardware test #217: high with internal pull-ups off
         // means the board has external ones).
         let mut l = port.lines();
-        l.delay_us(bus_logic::HALF_BIT_US);
+        bus_logic::wait_us(&mut l, bus_logic::HALF_BIT_US);
         info!(
             "ldc1612 bus idle levels: SCL high {}, SDA high {} (internal pull-ups {})",
             l.scl_high(),

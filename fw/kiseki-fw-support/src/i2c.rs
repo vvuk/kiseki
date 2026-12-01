@@ -120,7 +120,8 @@ impl BusHealth {
     }
 }
 
-/// Two open-drain lines driven by GPIO for bus recovery.
+/// Two open-drain lines driven by GPIO for bus recovery, with the clock
+/// every wait of the bus clear is measured on.
 pub trait OpenDrainPair {
     /// Release (true) or pull low (false) SCL.
     fn scl(&mut self, release: bool);
@@ -130,31 +131,49 @@ pub trait OpenDrainPair {
     fn scl_high(&mut self) -> bool;
     /// SDA reads high.
     fn sda_high(&mut self) -> bool;
-    /// Busy-wait at least `us` µs (preemption only makes it longer, which
-    /// I2C tolerates because the master owns SCL).
-    fn delay_us(&mut self, us: u32);
+    /// A monotonic count of whole µs (any origin) that advances with real
+    /// time at a resolution of 1 µs or finer (embassy-time's 1 MHz tick on
+    /// both chips). Every wait below is a deadline on it, so a wait is a
+    /// lower bound in time whatever a loop pass costs (`ldc` review
+    /// finding 3: a count of 1 µs passes was as short as 25 µs).
+    fn now_us(&mut self) -> u64;
+}
+
+/// Busy-wait at least `us` µs on the pair's clock: the deadline is one
+/// count past `us` from the first reading, since that reading may be up to
+/// one count old. Preemption only makes it longer, which I2C tolerates
+/// because the master owns SCL.
+pub fn wait_us(p: &mut impl OpenDrainPair, us: u32) {
+    let end = p.now_us().saturating_add(u64::from(us) + 1);
+    while p.now_us() < end {}
 }
 
 /// Half a bit of the bus clear, µs: 100 kHz standard mode, which any I2C
-/// device accepts. Counted from the moment SCL is seen high (a high half)
-/// or from the pull-down (a low half).
+/// device accepts; at least this long ([`wait_us`]). Counted from the
+/// moment SCL is seen high (a high half) or from the pull-down (a low
+/// half).
 pub const HALF_BIT_US: u32 = 5;
 
-/// Longest wait for a released line to read high, µs (ksk-yr89): the
-/// internal pull-ups (25-55 kOhm against 30-100 pF, RC up to 5.5 µs, about
-/// 6.6 µs to 0.7 VDD) are far inside it; a line still low after it is held
-/// by something else. PROPOSED.
+/// Shortest wait for a released line to read high before it counts as
+/// held, µs (ksk-yr89; a lower bound on the clock, at most about 1 µs plus
+/// one loop pass more): the internal pull-ups (STM32G0 25-55 kOhm, RP2040
+/// 50-80 kOhm, against up to 100 pF: about 6.6 µs and 9.6 µs to 0.7 VDD)
+/// are well inside it; a line still low after it is held by something
+/// else. PROPOSED.
 pub const RISE_WAIT_US: u32 = 50;
 
-/// Wait (bounded by [`RISE_WAIT_US`]) for a released line to read high.
+/// Wait (at least [`RISE_WAIT_US`] before giving up) for a released line
+/// to read high.
 fn rise<P: OpenDrainPair>(p: &mut P, high: fn(&mut P) -> bool) -> bool {
-    for _ in 0..RISE_WAIT_US {
+    let end = p.now_us().saturating_add(u64::from(RISE_WAIT_US) + 1);
+    loop {
         if high(p) {
             return true;
         }
-        p.delay_us(1);
+        if p.now_us() >= end {
+            return high(p);
+        }
     }
-    high(p)
 }
 
 /// Release SCL and wait for it to rise, then hold the high half.
@@ -163,7 +182,7 @@ fn scl_high_half(p: &mut impl OpenDrainPair) -> bool {
     if !rise(p, |p| p.scl_high()) {
         return false;
     }
-    p.delay_us(HALF_BIT_US);
+    wait_us(p, HALF_BIT_US);
     true
 }
 
@@ -185,9 +204,11 @@ pub enum Recovery {
 /// NACK), then a STOP condition. Every SCL release waits for the line to
 /// read high (at most [`RISE_WAIT_US`]) before its high half is counted,
 /// so the clocks register at the slave on slow pull-ups too (ksk-yr89).
-/// Bounded: at most 9 clocks + STOP, 22 half bits (~110 µs at 5 µs) plus
-/// the rise times (at most [`RISE_WAIT_US`] each, 11 SCL rises and the
-/// last SDA rise, about 0.7 ms in the worst case).
+/// Bounded: at most 9 clocks + STOP, 22 half bits of at least 5 µs (about
+/// 0.13 ms with the 1 µs rounding) plus the rise times (11 SCL rises and
+/// the last SDA rise; each ends when the line reads high, or after about
+/// [`RISE_WAIT_US`] for a held line): about 0.15-0.2 ms on a healthy bus,
+/// at most about 0.7 ms.
 pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
     p.sda(true);
     if !scl_high_half(p) {
@@ -198,7 +219,7 @@ pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
             break;
         }
         p.scl(false);
-        p.delay_us(HALF_BIT_US);
+        wait_us(p, HALF_BIT_US);
         if !scl_high_half(p) {
             return Recovery::SclStuck;
         }
@@ -208,15 +229,15 @@ pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
     }
     // STOP: SDA low while SCL low, SCL high, then SDA high.
     p.scl(false);
-    p.delay_us(HALF_BIT_US);
+    wait_us(p, HALF_BIT_US);
     p.sda(false);
-    p.delay_us(HALF_BIT_US);
+    wait_us(p, HALF_BIT_US);
     if !scl_high_half(p) {
         return Recovery::SclStuck;
     }
     p.sda(true);
     let sda = rise(p, |p| p.sda_high());
-    p.delay_us(HALF_BIT_US);
+    wait_us(p, HALF_BIT_US);
     if sda && p.scl_high() {
         Recovery::Free
     } else {
@@ -364,7 +385,9 @@ mod tests {
     }
 
     /// A simulated bus: a slave that holds SDA low for `hold` more SCL
-    /// rising edges; `scl_short` = SCL held low.
+    /// rising edges; `scl_short` = SCL held low. Real time runs in ns;
+    /// the pair's clock is whole µs (floor), like a 1 MHz timer read at
+    /// any phase, and each clock reading costs `step_ns` (one loop pass).
     struct Bus {
         scl_rel: bool,
         sda_rel: bool,
@@ -373,16 +396,18 @@ mod tests {
         sda_short: bool,
         clocks: u32,
         stop: bool,
-        halves: u32,
-        /// Time a released SCL needs to read high, µs (slow pull-up).
-        rise_us: u32,
-        /// µs since SCL was last released.
-        since_rel: u32,
+        /// Time a released SCL needs to read high, ns (slow pull-up).
+        rise_ns: u64,
+        /// When SCL was last released, ns.
+        rel_at: u64,
         /// Shortest time SCL read high before being pulled low again
-        /// (after its rise), µs.
-        min_high: u32,
-        now: u32,
-        high_at: Option<u32>,
+        /// (after its rise), and shortest low time, ns.
+        min_high: u64,
+        min_low: u64,
+        now_ns: u64,
+        step_ns: u64,
+        high_at: Option<u64>,
+        low_at: Option<u64>,
     }
 
     impl Bus {
@@ -395,12 +420,15 @@ mod tests {
                 sda_short: false,
                 clocks: 0,
                 stop: false,
-                halves: 0,
-                rise_us: 0,
-                since_rel: 0,
-                min_high: u32::MAX,
-                now: 0,
+                rise_ns: 0,
+                rel_at: 0,
+                min_high: u64::MAX,
+                min_low: u64::MAX,
+                // An odd phase against the µs clock.
+                now_ns: 999,
+                step_ns: 250,
                 high_at: None,
+                low_at: None,
             }
         }
     }
@@ -410,12 +438,16 @@ mod tests {
             if release && !self.scl_rel && !self.scl_short {
                 self.clocks += 1;
                 self.hold = self.hold.saturating_sub(1);
-                self.since_rel = 0;
+                self.rel_at = self.now_ns;
+                if let Some(t) = self.low_at.take() {
+                    self.min_low = self.min_low.min(self.now_ns - t);
+                }
             }
             if !release && self.scl_rel {
                 if let Some(t) = self.high_at.take() {
-                    self.min_high = self.min_high.min(self.now - t);
+                    self.min_high = self.min_high.min(self.now_ns - t);
                 }
+                self.low_at = Some(self.now_ns);
             }
             self.scl_rel = release;
         }
@@ -426,21 +458,18 @@ mod tests {
             self.sda_rel = release;
         }
         fn scl_high(&mut self) -> bool {
-            let h = self.scl_rel && !self.scl_short && self.since_rel >= self.rise_us;
+            let h = self.scl_rel && !self.scl_short && self.now_ns - self.rel_at >= self.rise_ns;
             if h && self.high_at.is_none() {
-                self.high_at = Some(self.now);
+                self.high_at = Some(self.now_ns);
             }
             h
         }
         fn sda_high(&mut self) -> bool {
             self.sda_high_now(self.sda_rel)
         }
-        fn delay_us(&mut self, us: u32) {
-            if us == HALF_BIT_US {
-                self.halves += 1;
-            }
-            self.now += us;
-            self.since_rel = self.since_rel.saturating_add(us);
+        fn now_us(&mut self) -> u64 {
+            self.now_ns += self.step_ns;
+            self.now_ns / 1_000
         }
     }
 
@@ -460,7 +489,8 @@ mod tests {
         assert_eq!(recover(&mut b), Recovery::Free);
         assert_eq!(b.clocks, 5 + 1);
         assert!(b.stop);
-        assert!(b.halves <= 22);
+        // 9 clocks + STOP at about 10 µs a clock, no rise time.
+        assert!(b.now_ns < 200_000, "{} ns", b.now_ns);
     }
 
     #[test]
@@ -482,15 +512,50 @@ mod tests {
         // 12 µs to VIH (slower than the documented worst case): every high
         // half still lasts a full half bit after SCL reads high.
         let mut b = Bus::new(5);
-        b.rise_us = 12;
+        b.rise_ns = 12_000;
         assert_eq!(recover(&mut b), Recovery::Free);
         assert_eq!(b.clocks, 5 + 1);
         assert!(b.stop);
-        assert!(b.min_high >= HALF_BIT_US, "high half {} µs", b.min_high);
-        // Within the bound: a rise slower than RISE_WAIT_US is a held line.
+        assert!(b.min_high >= 5_000, "high half {} ns", b.min_high);
+        // A rise slower than RISE_WAIT_US is a held line.
         let mut b = Bus::new(0);
-        b.rise_us = RISE_WAIT_US + 1;
+        b.rise_ns = 1_000_000;
         assert_eq!(recover(&mut b), Recovery::SclStuck);
-        assert!(b.now <= RISE_WAIT_US + 1);
+        assert!(b.now_ns < 53_000, "{} ns", b.now_ns);
+    }
+
+    /// The waits are lower bounds in time, whatever a clock reading
+    /// costs and wherever in a µs the wait starts (`ldc` review finding 3:
+    /// pass-counted waits gave a 4 µs half bit and a 25 µs rise bound).
+    #[test]
+    fn bus_clear_waits_are_time_lower_bounds() {
+        for step_ns in [1, 37, 250, 999, 1_000, 1_700] {
+            for phase in [0, 1, 500, 999] {
+                // Half bits: both halves of every clock at least 5 µs.
+                let mut b = Bus::new(9);
+                b.step_ns = step_ns;
+                b.now_ns = phase;
+                assert_eq!(recover(&mut b), Recovery::Free);
+                assert!(b.min_high >= 5_000, "high {} ns ({step_ns})", b.min_high);
+                assert!(b.min_low >= 5_000, "low {} ns ({step_ns})", b.min_low);
+                // Rise wait: a held SCL is given at least 50 µs.
+                let mut b = Bus::new(0);
+                b.step_ns = step_ns;
+                b.now_ns = phase;
+                b.rise_ns = u64::MAX / 2;
+                assert_eq!(recover(&mut b), Recovery::SclStuck);
+                let waited = b.now_ns - phase;
+                assert!(
+                    (50_000..53_000 + 2 * step_ns).contains(&waited),
+                    "rise wait {waited} ns ({step_ns}, {phase})"
+                );
+                // Any wait.
+                let mut b = Bus::new(0);
+                b.step_ns = step_ns;
+                b.now_ns = phase;
+                wait_us(&mut b, 5);
+                assert!(b.now_ns - phase >= 5_000);
+            }
+        }
     }
 }

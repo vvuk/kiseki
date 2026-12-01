@@ -71,7 +71,9 @@ enum Ev {
     Cancelled,
     /// The driver dropped.
     Close,
-    /// The bus clear ran (its result).
+    /// The pins taken as GPIO lines (pulled up, released).
+    Lines,
+    /// The lines given back after the bus clear (its result).
     Clear(Recovery),
     /// A driver built.
     Open,
@@ -218,10 +220,37 @@ impl I2c for MockBus {
 
 struct Port(Shared);
 
-impl BusPort for Port {
-    type Bus<'a> = MockBus;
-    fn clear(&mut self) -> Recovery {
-        let mut c = self.0.borrow_mut();
+/// The pins as GPIO lines: SDA reads low while the bus is stuck; a µs
+/// clock that advances with each reading (the clear busy-waits on it).
+struct MockLines {
+    chip: Shared,
+    us: u64,
+    scl_rel: bool,
+    sda_rel: bool,
+}
+
+impl bus::OpenDrainPair for MockLines {
+    fn scl(&mut self, release: bool) {
+        self.scl_rel = release;
+    }
+    fn sda(&mut self, release: bool) {
+        self.sda_rel = release;
+    }
+    fn scl_high(&mut self) -> bool {
+        self.scl_rel
+    }
+    fn sda_high(&mut self) -> bool {
+        self.sda_rel && self.chip.borrow().stuck_clears == 0
+    }
+    fn now_us(&mut self) -> u64 {
+        self.us += 1;
+        self.us
+    }
+}
+
+impl Drop for MockLines {
+    fn drop(&mut self) {
+        let mut c = self.chip.borrow_mut();
         let r = if c.stuck_clears > 0 {
             c.stuck_clears -= 1;
             Recovery::SdaStuck
@@ -229,7 +258,20 @@ impl BusPort for Port {
             Recovery::Free
         };
         c.ev(Ev::Clear(r));
-        r
+    }
+}
+
+impl BusPort for Port {
+    type Bus<'a> = MockBus;
+    type Lines<'a> = MockLines;
+    fn lines(&mut self) -> MockLines {
+        self.0.borrow_mut().ev(Ev::Lines);
+        MockLines {
+            chip: self.0.clone(),
+            us: 0,
+            scl_rel: true,
+            sda_rel: true,
+        }
     }
     fn open(&mut self) -> MockBus {
         self.0.borrow_mut().ev(Ev::Open);
@@ -249,7 +291,7 @@ struct Core {
 
 struct Link(Rc<RefCell<Core>>);
 
-impl ProbeLink for Link {
+impl EddyProbeLink for Link {
     fn take_job(&mut self) -> Option<ProbeConfig> {
         let mut c = self.0.borrow_mut();
         let j = c.job.take();
@@ -382,8 +424,9 @@ fn configuration_sequence_then_polling_at_the_period() {
     let b = configured_bench();
     b.run(BUILT, 30_000);
     let log = b.log();
-    assert_eq!(log[0].1, Ev::Clear(Recovery::Free));
-    assert_eq!(log[1].1, Ev::Open);
+    assert_eq!(log[0].1, Ev::Lines);
+    assert_eq!(log[1].1, Ev::Clear(Recovery::Free));
+    assert_eq!(log[2].1, Ev::Open);
     let t = transfers(&log);
     let want = expected_config_writes();
     assert_eq!(&t[..want.len()], &want[..]);
@@ -505,11 +548,13 @@ fn a_bus_error_during_configuration_ends_the_session() {
         .filter(|e| !matches!(e, Ev::Read(_) | Ev::Write(..)))
         .collect();
     assert_eq!(
-        &ev[..4],
+        &ev[..6],
         &[
+            Ev::Lines,
             Ev::Clear(Recovery::Free),
             Ev::Open,
             Ev::Close,
+            Ev::Lines,
             Ev::Clear(Recovery::Free)
         ]
     );
@@ -561,19 +606,27 @@ fn a_stale_chip_pushes_nothing() {
     assert!(b.reads(ldc::reg::data_msb(0)).is_empty());
 }
 
-/// After a fault in polling: Bus pushed, driver dropped, bus cleared, a
-/// pause of RETRY_US, a new driver, the configuration written again and
-/// polling resumed.
+/// After a fault in polling: Bus pushed, driver dropped, the pins taken
+/// at once as pulled-up GPIO lines and held through the pause of RETRY_US
+/// (they never float, `ldc` review finding 5), the bus clear, the lines
+/// given back, a new driver, the configuration written again and polling
+/// resumed.
 fn assert_recovered(b: &Bench) {
     let log = b.log();
     let core = b.core.borrow();
     assert_eq!(core.pushes.first().map(|p| p.1), Some(ProbeReading::Bus));
-    // Driver dropped, the retry pause, the bus clear, a new driver.
     let close = log.iter().position(|e| e.1 == Ev::Close).unwrap();
-    assert_eq!(log[close + 1].1, Ev::Clear(Recovery::Free));
-    assert_eq!(log[close + 2].1, Ev::Open);
-    assert!(log[close + 1].0 - log[close].0 >= Duration::from_micros(u64::from(bus::RETRY_US)));
-    let open = close + 2;
+    assert_eq!(log[close + 1].1, Ev::Lines);
+    assert_eq!(log[close + 1].0, log[close].0, "lines taken at the close");
+    assert_eq!(log[close + 2].1, Ev::Clear(Recovery::Free));
+    assert_eq!(log[close + 3].1, Ev::Open);
+    assert_eq!(
+        log[close + 3].0,
+        log[close + 2].0,
+        "driver built at the clear"
+    );
+    assert!(log[close + 2].0 - log[close + 1].0 >= Duration::from_micros(u64::from(bus::RETRY_US)));
+    let open = close + 3;
     let after: Vec<Ev> = transfers(&log[open..]);
     let want = expected_config_writes();
     assert_eq!(&after[..want.len()], &want[..]);

@@ -962,7 +962,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     self.reply(out, &hdr, ProbeConfigEp::RESP_ID, &res);
                 }
             });
-        } else if key_matches(k, EddyProbeStatsEp::REQ_ID) {
+        } else if H::EDDY_PROBE && key_matches(k, EddyProbeStatsEp::REQ_ID) {
             req!(u8, |probe| {
                 let res = self.eddy_probe_stats(hal, probe);
                 self.reply(out, &hdr, EddyProbeStatsEp::RESP_ID, &res);
@@ -1624,7 +1624,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// (ksk-yr89): called with the reading of a poll that read DATA.
     pub(crate) fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
         if let Some(st) = self.probes.get_mut(usize::from(probe)) {
-            st.poll.record(dur_us, interval_us);
+            st.eddy_poll.record(dur_us, interval_us);
         }
     }
 
@@ -1634,7 +1634,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         self.probes
             .get_mut(usize::from(probe))
-            .map(|st| st.poll.take())
+            .map(|st| st.eddy_poll.take())
             .ok_or(ProbeError::NoSuchProbe)
     }
 

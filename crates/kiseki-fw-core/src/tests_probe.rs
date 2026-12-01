@@ -36,6 +36,7 @@ impl StepOutput for Mock {
 }
 impl DeviceIdentity for Mock {}
 impl Probes for Mock {
+    const EDDY_PROBE: bool = true;
     fn probe_count(&self) -> u8 {
         self.probes
     }

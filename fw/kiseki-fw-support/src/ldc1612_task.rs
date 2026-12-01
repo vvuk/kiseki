@@ -12,9 +12,10 @@
 //! small seams:
 //!
 //! * [`BusPort`]: build the bus driver for one session (pins, clock,
-//!   pull-ups) and clear the bus with the pins as GPIO while no driver
-//!   exists ([`BusPort::clear`], usually [`OdLines`] + [`i2c::recover`]);
-//! * [`ProbeLink`]: the hand-off to fw-core (take a configuration job,
+//!   pull-ups) and, while no driver exists, take the pins as open-drain
+//!   GPIOs with the build's pull-ups ([`BusPort::lines`], usually
+//!   [`OdLines`]) for the bus clear ([`i2c::recover`]);
+//! * [`EddyProbeLink`]: the hand-off to fw-core (take a configuration job,
 //!   the configuration in force, push a reading stamped with the device
 //!   tick, finish a job once the reply has room);
 //! * the build's bus ([`BuiltBus`]) for the configuration check.
@@ -31,8 +32,10 @@
 //!   a fatal STATUS error bit pushes `Status`; a conversion after only
 //!   tolerated bits pushes `Far` (`ldc1612::StatusLatch`); a failed
 //!   transfer pushes `Bus` and ends the session;
-//! * after a failed session: drop the driver, clear the bus, wait
-//!   `i2c::RETRY_US`, build the driver again and rewrite the configuration
+//! * after a failed session: drop the driver, take the pins as released
+//!   GPIOs with the build's pull-ups and hold them so through the pause of
+//!   `i2c::RETRY_US` (the lines never float, `ldc` review finding 5),
+//!   clear the bus, build the driver again and rewrite the configuration
 //!   fw-core still holds (a chip that lost power comes back in its reset
 //!   state).
 //!
@@ -81,18 +84,26 @@ macro_rules! log_warn {
     }};
 }
 
-/// The bus of one chip crate: builds the driver for a session and clears
-/// the lines while no driver exists.
+/// The bus of one chip crate: builds the driver for a session, and the
+/// pins as GPIO lines while no driver exists.
 pub trait BusPort {
     /// The driver (borrows the peripheral and pins from the port).
     type Bus<'a>: I2c
     where
         Self: 'a;
-    /// Clear the bus with the two pins as open-drain GPIOs
-    /// ([`bus::recover`]). Called with no driver alive.
-    fn clear(&mut self) -> Recovery;
-    /// Build the driver at the build's clock and pull-ups. The peripheral
-    /// is reset here (both chip libraries do so in their constructors).
+    /// The two pins as open-drain GPIOs (borrowed from the port).
+    type Lines<'a>: bus::OpenDrainPair
+    where
+        Self: 'a;
+    /// The pins as open-drain GPIOs, released, with the build's internal
+    /// pull-ups on when it has them, held so for as long as the value
+    /// lives (the task keeps them through the retry pause and clears the
+    /// bus with them, [`bus::recover`]). Called with no driver alive.
+    fn lines(&mut self) -> Self::Lines<'_>;
+    /// Build a new driver at the build's clock and pull-ups. Contract the
+    /// recovery depends on: this constructs a fresh driver that resets the
+    /// peripheral (both chip libraries do so in their constructors), never
+    /// a handle on a driver kept from an earlier session.
     fn open(&mut self) -> Self::Bus<'_>;
 }
 
@@ -108,7 +119,7 @@ pub struct PollTime {
 
 /// The hand-off to fw-core (the chip crate wraps its device lock).
 #[allow(async_fn_in_trait)]
-pub trait ProbeLink {
+pub trait EddyProbeLink {
     /// A configuration job, if one is pending (marks it taken).
     fn take_job(&mut self) -> Option<ProbeConfig>;
     /// The configuration fw-core holds (`None`: not sampling).
@@ -222,7 +233,7 @@ impl PollClock {
 }
 
 /// One poll: STATUS, and DATA on a new conversion.
-async fn poll<B: I2c, L: ProbeLink>(
+async fn poll<B: I2c, L: EddyProbeLink>(
     regs: &mut Regs<'_, B>,
     link: &mut L,
     c: &ProbeConfig,
@@ -251,7 +262,7 @@ async fn poll<B: I2c, L: ProbeLink>(
 /// Runs until a transfer fails (the caller recovers the bus). `restore`:
 /// the configuration fw-core still holds after a recovery, written again
 /// before polling.
-async fn session<B: I2c, L: ProbeLink>(
+async fn session<B: I2c, L: EddyProbeLink>(
     bus: &mut B,
     link: &mut L,
     built: &BuiltBus,
@@ -342,7 +353,7 @@ async fn session<B: I2c, L: ProbeLink>(
 
 /// The sampling task (never returns): sessions separated by a bus clear
 /// and the retry pause.
-pub async fn run<P: BusPort, L: ProbeLink>(port: &mut P, link: &mut L, built: &BuiltBus) -> ! {
+pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built: &BuiltBus) -> ! {
     log_info!(
         "ldc1612 bus: SCL 0x{=u8:x} SDA 0x{=u8:x} at {} kHz, internal pull-ups {}",
         built.scl,
@@ -352,8 +363,18 @@ pub async fn run<P: BusPort, L: ProbeLink>(port: &mut P, link: &mut L, built: &B
     );
     let mut health = BusHealth::default();
     let mut restore = false;
+    let mut pause = None;
     loop {
-        let rec = port.clear();
+        let rec = {
+            // Released, pulled up as built, through the pause; then the
+            // clear (the lines are dropped only right before the driver is
+            // built).
+            let mut l = port.lines();
+            if let Some(us) = pause {
+                Timer::after_micros(u64::from(us)).await;
+            }
+            bus::recover(&mut l)
+        };
         if rec != Recovery::Free && health.should_log() {
             log_warn!("ldc1612 bus: {} ({} failures)", &rec, health.failures);
         }
@@ -361,7 +382,7 @@ pub async fn run<P: BusPort, L: ProbeLink>(port: &mut P, link: &mut L, built: &B
             let mut b = port.open();
             session(&mut b, link, built, &mut health, restore).await;
         }
-        let pause = health.failed();
+        pause = Some(health.failed());
         if health.should_log() {
             log_warn!(
                 "ldc1612 bus: transfer failed ({} in a row)",
@@ -369,13 +390,13 @@ pub async fn run<P: BusPort, L: ProbeLink>(port: &mut P, link: &mut L, built: &B
             );
         }
         restore = true;
-        Timer::after_micros(u64::from(pause)).await;
     }
 }
 
 /// Two GPIO pins in open-drain mode as the bus clear's lines (the chip
 /// crate sets the pins up: open drain, released, pull-ups as built).
-/// Delays busy-wait on embassy-time.
+/// The bus clear's waits are deadlines on embassy-time's clock
+/// ([`bus::OpenDrainPair::now_us`]).
 pub struct OdLines<P> {
     /// SCL.
     pub scl: P,
@@ -404,8 +425,8 @@ impl<P: InputPin + OutputPin> bus::OpenDrainPair for OdLines<P> {
     fn sda_high(&mut self) -> bool {
         self.sda.is_high().unwrap_or(false)
     }
-    fn delay_us(&mut self, us: u32) {
-        embassy_time::block_for(Duration::from_micros(u64::from(us)));
+    fn now_us(&mut self) -> u64 {
+        Instant::now().as_micros()
     }
 }
 

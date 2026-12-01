@@ -18,3 +18,5 @@ From the eddy-probe delta review (/tmp/claude-1000/-home-vladimir-proj-bullet/a8
 ## Summary of Changes
 
 (a) i2c::recover waits up to RISE_WAIT_US=50 us for each SCL release (and the final SDA) before counting the half bit; OpenDrainPair now delay_us + &mut reads; slow-rise host test. (b) Poll rule next_poll: max(scheduled+period, end+poll_gap_us) with gap = period/4; worst STATUS spacing max(P, T+G): 2.9 ms at 60 kHz effective, stop latency about 12 ms. (c) kiseki/eddy-probe/stats (0x32, EddyProbeStats: polls, min/typical/max duration, longest interval), fw-core PollStats, host eddy_probe_stats, shown by machine probe. Docs and hardware tests 93/102/195/213/217 updated. Not changed: host stop_latency_s (still 10 us bit).
+
+ldc fix round: the bus clear's waits are now deadlines on the clock (`OpenDrainPair::now_us`, `i2c::wait_us`): half bit at least 5 µs, rise wait at least 50 µs before a line counts as held (were counts of loop passes: as short as 4 µs and 25 µs). `PollStats` renamed `EddyProbePollStats` (field `eddy_poll`); the endpoint only in images with the eddy probe (`Probes::EDDY_PROBE`).

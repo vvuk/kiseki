@@ -2233,6 +2233,12 @@ instead.)
   is back): the clear now waits up to 50 µs for each SCL rise before
   counting its high half (`i2c::RISE_WAIT_US`). A `SclStuck` with every
   line connected means the rise is slower than 50 µs: report it.
+- **Also (ldc fix round, lines held through the pause):** after a
+  failure the task drops the driver and holds SCL/SDA as released GPIOs
+  with the internal pull-ups for the whole 10 ms pause (before, the
+  STM32 pins went to analog mode and floated on this wiring). With the
+  analyser (optional) on the first-run image: during the pauses between
+  failures both lines sit high, no stray edges.
 
 ## 103. CPU cost at the step-rate limit
 
@@ -2244,9 +2250,15 @@ instead.)
 - **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
   most a few µs (I2C and DMA interrupts only).
 - **Also:** the probe task shares the executor with the supervisor;
-  blocking parts (embassy BUSY waits up to 1 ms, bus recovery ~110 µs)
+  blocking parts (embassy BUSY waits up to the transfer timeout, 1 ms or
+  4 ms at 100 kHz; bus recovery about 0.15-0.2 ms, at most about 0.7 ms)
   delay it: with SDA shorted, check no supervisor deadline or host-loss
   timer misfires.
+- **Also (ldc review note 9):** on the STM32 every good transfer
+  busy-waits in thread mode after its DMA (`wait_tc`, BUSY): computed
+  about 0.2 ms per register read at 100 kHz (0.3 ms with slow edges),
+  0.55 to 0.9 ms per poll with data. Measure it (a GPIO toggled around
+  the task's poll, or the executor's idle time) and record it.
 
 ## 104. Thermal drift observation (information only)
 
@@ -2435,6 +2447,10 @@ instead.)
 > 1 410 and 2 500 µs, I at most max(2 000, MAX + 500) + 500 µs. The
 > firmware share of the stop latency is then about I + MAX + 0.6 ms;
 > enter it in `docs/eddy-probe.md` "Latency budget and overshoot".
+> **Fail: MAX above 3 000 µs** (a bit slower than about 60 kHz
+> effective): the task tolerates transfers up to the 4 ms timeout, which
+> gives STATUS reads up to about 12.5 ms apart and a stop latency near
+> 25 ms (`docs/eddy-probe.md`), so such a bus is reported, not accepted.
 
 
 - [ ] **Closes:** the user decision of 2026-12-01 (100 kHz on the STM32's
@@ -5089,7 +5105,8 @@ internal pull-ups).
   and 0.5 mm: values change monotonically; no `Bus` readings over 10 min of
   streaming; record the sample rate seen by the host (expected 250/s). Read the
   device's poll timing after it (`probe` prints "eddy probe polls with
-  data"): record it as in #217.
+  data"): record it as in #217. **Fail:** a maximum poll duration above
+  3 000 µs (as #195: the bus is too slow for the latency budget).
 - [ ] With a scope (optional): SCL at 100 kHz, rise time.
 
 ## 214. Two devices: SKR Mini E3 + BTT Eddy USB bring-up

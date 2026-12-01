@@ -489,8 +489,10 @@ the flash image (`objcopy -O binary -j .text -j .rodata -j .data | strings`).
 Margin of the EBB36 default image (neopixel off): 104 368 of 104 448
 bytes, 80 bytes (0.08 %) under the 85 % budget after ksk-dphk
 (2026-12-01, +212 bytes: the two-bank step buffer and the scheduled due
-time; 104 156 and 292 bytes before): a very small margin, to be handled
-with bean ksk-01vg.
+time; 104 156 and 292 bytes before); 104 416, **32 bytes**, after the
+shared LDC1612 task (2026-12-01; the eddy probe stats endpoint is
+compiled out of images without the probe, `Probes::EDDY_PROBE`): a very
+small margin, to be handled with bean ksk-01vg.
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
 text + data):

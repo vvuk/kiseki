@@ -386,3 +386,18 @@ fn limit_is_cached_in_ticks_when_set() {
         Some(u64::from(u32::MAX) * u64::from(u32::MAX) / 1000)
     );
 }
+
+/// An image without the eddy probe (`Probes::EDDY_PROBE` false, the
+/// default) has no `kiseki/eddy-probe/stats` handler: the request is an
+/// unknown key (`ldc` review finding 1: its reply encoder costs flash in
+/// every image otherwise).
+#[test]
+fn an_image_without_the_eddy_probe_answers_stats_as_an_unknown_key() {
+    let mut d = dev_at(0);
+    let mut o = out();
+    send(&mut d, &mut o, kiseki_proto::EddyProbeStatsEp::REQ_ID, &0u8);
+    assert_eq!(o.0.len(), 1);
+    let (h, b) = split(&o.0[0]).unwrap();
+    assert!(key_matches(&h.key, ERROR_KEY));
+    assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
+}
