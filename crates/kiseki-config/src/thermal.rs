@@ -900,7 +900,7 @@ fn cool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<RawCool> {
         sensor,
         target: 0.0,
         min_temp: None,
-        min_duty: 0.3,
+        min_duty: 0.2,
         max_duty: 1.0,
         hysteresis: 2.0,
         kick: 0.0,
@@ -967,7 +967,7 @@ fn cool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<RawCool> {
                 "`cool`: min-duty {} must not exceed max-duty {}, and max-duty must be above 0",
                 r.min_duty, r.max_duty
             ),
-            "defaults: min-duty 0.3, max-duty 1",
+            "defaults: min-duty 0.2, max-duty 1",
         );
     }
     if r.max_temp.is_some_and(|m| m <= t) {

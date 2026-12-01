@@ -553,7 +553,7 @@ compensation where the toolhead stands (printed); it is refused where that
 Z would be outside `position-min`..`position-max` (raise Z first). Clear at or above
 `fade-end`, or home, before relative Z moves that must not see the step.
 
-### Input shaping (PROPOSED, 2026-11-30, ksk-flk6)
+### Input shaping (DECIDED by the user 2026-11-30, ksk-flk6)
 
 ```kdl
 axis "x" {
@@ -573,7 +573,7 @@ shapers. There is no measurement tool yet: the frequency comes from a
 ringing test print (hardware-test-queue #177). A top-level `input-shaper`
 node is refused with a hint.
 
-### Pressure advance (PROPOSED, 2026-11-30, ksk-flk6)
+### Pressure advance (DECIDED by the user 2026-11-30, ksk-flk6)
 
 ```kdl
 extruder {
@@ -650,7 +650,7 @@ fan "controller" output="main:FAN2" {                                   // motor
 }
 temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; min-temp -20; max-temp 150; }
 fan "bay-fan" output="main:FAN1" {                                      // temperature-controlled
-    cool "bay" { target 45; min-temp 35; min-duty 0.3; max-duty 1.0; hysteresis 2; kick 0; fault-duty 1.0; }
+    cool "bay" { target 45; min-temp 35; min-duty 0.2; max-duty 1.0; hysteresis 2; kick 0; fault-duty 1.0; }
 }
 led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED strip on a switched output
 ```
@@ -671,21 +671,21 @@ above 150 °C. `control "model"` needs `gain`, `time-constant`,
 heater-linked fan needs both `heater` and `on-above`; it runs at full
 power while that heater is at or above the temperature (host rule; the
 device enforces it too when the heater's sensor is on the fan's device).
-A `with-motors` fan (PROPOSED names and defaults; [thermal.md](thermal.md)
+A `with-motors` fan (names and defaults DECIDED by the user 2026-11-30; [thermal.md](thermal.md)
 "Bound fans") runs at `duty` (default 1) while any of its `steppers`
 (default: every stepper; unknown names refused) is enabled and for
 `off-delay` seconds after (default 30, 0..3600), else at `idle-duty`
 (default 0); all children optional (`with-motors` alone is valid). A fan
 has at most one of `heater`, `with-motors` and `cool`; a bound fan cannot
 be set by M106 and does not count in `M106 P<n>`.
-A `temperature-sensor` (PROPOSED) is a board `thermistor` read without a
+A `temperature-sensor` (DECIDED by the user 2026-11-30) is a board `thermistor` read without a
 heater: `sensor-type` required (as for a heater), `min-temp` (default -20,
 -100..100) and `max-temp` (default 150, 30..500, at least 10 °C above)
 bound the plausible readings (outside: a sensor-fault warning, never a
 machine fault); its name may not be a heater's; each thermistor once. A
-`cool "<sensor or heater>"` fan (PROPOSED) keeps that reading at or below
+`cool "<sensor or heater>"` fan (DECIDED by the user 2026-11-30) keeps that reading at or below
 `target` (required): off below `min-temp` (default `target - 10`),
-`min-duty` (default 0.3) there rising linearly to `max-duty` (default 1)
+`min-duty` (default 0.2) there rising linearly to `max-duty` (default 1)
 at `target`, stopping again below `min-temp - hysteresis` (default 2,
 0.1..50), `kick` seconds at full duty on each start (default 0, 0..10),
 `fault-duty` (default 1) while the sensor has no reading, optional
@@ -699,17 +699,17 @@ hysteresis); the caps are hard. A sensor on another device than the fan
 gets 2 s for its device's first report, and a reading not refreshed for 1
 s counts as no reading. `max-temp`'s 1 s counts time with readings, at
 most 0.5 s per reading.
-An `led` (PROPOSED; [thermal.md](thermal.md) "LEDs") is a single-colour
+An `led` (DECIDED by the user 2026-11-30; [thermal.md](thermal.md) "LEDs") is a single-colour
 LED or strip on a board `fan` output of its own (the board's `led`
 resources are the firmware's status LEDs and are refused): `default`
 (0..1, default 0) is the brightness set when the host connects,
 `max-power` (default 1) the duty at brightness 1. Set with `SET_LED`.
-`max-power 0` is refused on `led`, `fan` and `heater` alike (PROPOSED; it
+`max-power 0` is refused on `led`, `fan` and `heater` alike (DECIDED by the user 2026-11-30; it
 used to drop the node without a message): remove the node to disable it.
 A `fan` or `led` on a board output with index 4 or above (the Octopus's
 FAN4 and FAN5) is refused at load: the protocol addresses four switched
 outputs per device (bean ksk-jf0j).
-A `neopixel` (PROPOSED; [thermal.md](thermal.md) "Addressable LEDs") is an
+A `neopixel` (DECIDED by the user 2026-11-30; [thermal.md](thermal.md) "Addressable LEDs") is an
 addressable LED chain (WS2812B / SK6812) on a board `neopixel` pin that
 has a `timer=`: `neopixel "<name>" output="<device>:<neopixel>" { count
 <1..=1024>; color-order "GRB"|"RGB"|"GRBW"|"RGBW"; max-brightness

@@ -1148,7 +1148,7 @@ with it at least 100 ms on every device, Trident print time +0.7 %. The
 the path slows. The simulated bus counts frames but does not
 model bit timing: the loads are computed.
 
-## Input shaping and pressure advance (implemented on the simulator, PROPOSED)
+## Input shaping and pressure advance (implemented on the simulator; user-accepted as built 2026-11-30)
 
 Bean ksk-flk6; design history in
 [motion-shaping-proposal.md](motion-shaping-proposal.md). Code:
@@ -1271,7 +1271,7 @@ superpose.
   time 0.04 s), the file takes 7:23 (cartesian) and 7:08 (CoreXY), least
   queued motion 150 ms on every device. The corner floor of the segment-rate
   limit is not scaled by the impulse count (bean ksk-znog). The cubic
-  refit of dense stretches from the proposal is not built (bean ksk-g79n).
+  refit of dense stretches from the proposal is not built for now; the user decided it is built with the queue-shortfall work (beans ksk-g79n, ksk-s9ay).
 
 **Limits: the proofs.** `Inner::mixed_axis_caps`, `Inner::advance_limits`
 (`machine.rs`), `Cornering::e_window` (`lookahead.rs`); read back with
@@ -1479,7 +1479,7 @@ placeholder.
 ## OPEN
 
 - Input shaping and pressure advance: the user-visible choices of
-  "Input shaping and pressure advance" above are PROPOSED; whether the
+  "Input shaping and pressure advance" above are DECIDED (user, 2026-11-30, accepted as built); whether the
   extrusion should also follow the shaper's smoothing of the toolhead
   speed (it follows the planned speed, delayed) is OPEN.
 - Horizon, window and merge tolerance values are PROPOSED; an adaptive

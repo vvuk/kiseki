@@ -599,7 +599,7 @@ socket).
 Topics `state`, `event`, `console`, `job` as in section 4. Errors as in
 section 4; a request without a readable `id` is answered with `"id":null`.
 
-**Differences from sections 1 to 9** (each is `impl` or PROPOSED in
+**Differences from sections 1 to 9** (each is `impl` or, since the user accepted slice 1 as built on 2026-11-30, DECIDED in
 [decisions.md](decisions.md)):
 
 | proposal | built |

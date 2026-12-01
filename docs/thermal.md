@@ -408,7 +408,7 @@ config load).
 
 ### Fans that follow the motors (`with-motors`)
 
-User decision 2026-11-30 (the feature; names and defaults PROPOSED), bean
+User decision 2026-11-30 (the feature; names and defaults accepted as built), bean
 ksk-lb6k. For an electronics-bay fan over the stepper drivers.
 
 ```kdl
@@ -504,7 +504,7 @@ calibration words on the wire and a fifth channel).
 ### Fans that keep a sensor cool (`cool`)
 
 User decision 2026-11-30 (the feature, and that a temperature which does
-not fall must never abort; names, defaults and the law PROPOSED), bean
+not fall must never abort; names, defaults and the law accepted as built, user 2026-11-30), bean
 ksk-k4bt. For MCU, driver and electronics-bay cooling.
 
 ```kdl
@@ -512,7 +512,7 @@ fan "bay-fan" output="main:FAN1" {
     cool "bay" {          // a temperature-sensor, or a heater (its sensor)
         target 45         // required: keep the reading at or below this
         min-temp 35       // the fan starts here (default target - 10)
-        min-duty 0.3      // duty at min-temp (default 0.3)
+        min-duty 0.2      // duty at min-temp (default 0.2)
         max-duty 1.0      // duty at target and above (default 1)
         hysteresis 2      // a running fan stops below min-temp - hysteresis (default 2)
         kick 0            // s at full duty on each start (default 0, up to 10)
@@ -543,9 +543,9 @@ fan "bay-fan" output="main:FAN1" {
 * **Sensor failure**: no reading (open, shorted, ADC stalled; for a
   heater's sensor: no conversion) → the fan runs at `fault-duty` (default
   full) with a warning; back to the law when the reading returns. Not a
-  machine fault and not a print abort (PROPOSED; an option to fault is
+  machine fault and not a print abort (DECIDED, user 2026-11-30; an option to fault is
   parked in ksk-mhwq). Two timing rules for a sensor on **another device**
-  than the fan (PROPOSED): the fan waits up to `COOL_START_WAIT_S` (2 s)
+  than the fan (DECIDED, user 2026-11-30): the fan waits up to `COOL_START_WAIT_S` (2 s)
   for the first report of the sensor's device before it counts the
   sensor as failed (no warning and no burst at full speed at start; a
   device that never reports then does count as failed); and a reading
@@ -565,7 +565,7 @@ fan "bay-fan" output="main:FAN1" {
   running at full. Default off because a warm electronics bay is not a
   hazard the firmware can remove by stopping (the drivers go on holding),
   and the user asked for no abort; set it where stopping is wanted
-  (PROPOSED). It must lie above `target` and inside the sensor's range.
+  (DECIDED, user 2026-11-30). It must lie above `target` and inside the sensor's range.
 * **Where and host loss**: the law runs on the host at every thermal
   report (250 ms). The device gets a **backstop** when it reads the
   sensor itself (sensor and fan on one device) **and the host's own law
@@ -605,7 +605,7 @@ fan "bay-fan" output="main:FAN1" {
 ## LEDs on switched outputs (`led`)
 
 User decision 2026-11-30 (the feature; names, defaults and the output
-choice PROPOSED), bean ksk-qlgv (part 1; neopixels are part 2: "Addressable LEDs" below).
+choice accepted as built, user 2026-11-30), bean ksk-qlgv (part 1; neopixels are part 2: "Addressable LEDs" below).
 
 ```kdl
 led "case" output="main:FAN0" {
@@ -629,7 +629,7 @@ led "case" output="main:FAN0" {
   config error at load that lists the usable ones
   (`kiseki_config::thermal::MAX_FAN_OUTPUTS`). `max-power 0` is a config
   error on an `led`, a `fan` and a `heater` alike (it used to drop the
-  node silently); remove the node to disable it. PROPOSED.
+  node silently); remove the node to disable it. Accepted as built, user 2026-11-30.
 * **Machine**: `Machine::set_led(name, 0..1)` (every state but Shutdown,
   Faulted included: a light is no hazard and is wanted when looking at a
   faulted printer), `queue_led` (at print time, like a fan), `leds()`.
@@ -648,7 +648,7 @@ led "case" output="main:FAN0" {
 ## Addressable LEDs (`neopixel`)
 
 User request 2026-11-30 (DECIDED: the feature), bean ksk-qlgv part 2;
-names, defaults, G-code keys and the fault behaviour PROPOSED. Simulator
+names, defaults, G-code keys and the fault behaviour accepted as built, user 2026-11-30. Simulator
 only: nothing here has run on hardware (`docs/hardware-test-queue.md`
 #182-#184).
 
@@ -776,7 +776,7 @@ or VIN by jumper "Neo-PWR1", see the board file).
 
 **Machine and G-code.** `Machine::set_neopixel(name, range, [r, g, b,
 w])` (every state but Shutdown), `queue_neopixel` (at print time, as
-`queue_led`), `neopixels()`. G-code (PROPOSED, `SET_LED` style):
+`queue_led`), `neopixels()`. G-code (accepted as built, user 2026-11-30, `SET_LED` style):
 `SET_LED [LED=<name>] [INDEX=<n>|RANGE=<a>-<b>] [RED=] [GREEN=] [BLUE=]
 [WHITE=]`: LEDs counted from 1, colours 0..1, a colour not given is 0,
 no INDEX/RANGE = every LED; `WHITE` only on a GRBW/RGBW chain;
@@ -785,7 +785,7 @@ colours on an `led`). `LED` may be left out when the config has exactly
 one light *of the kind the form addresses* (BRIGHTNESS: the only `led`;
 colours, INDEX, RANGE: the only `neopixel`), so adding a neopixel to a
 printer with one `led` leaves its `SET_LED BRIGHTNESS=` lines working
-(PROPOSED); ambiguity inside a kind is an error naming that kind's lights. CLI `neopixel <name> <r> <g> <b> [<w>]
+(accepted as built, user 2026-11-30); ambiguity inside a kind is an error naming that kind's lights. CLI `neopixel <name> <r> <g> <b> [<w>]
 [@<n>|@<a>-<b>]`. An `led` and a `neopixel` may not share a name.
 
 Tests: `fw/kiseki-fw-support/src/neopixel.rs` (timing per clock, encoder

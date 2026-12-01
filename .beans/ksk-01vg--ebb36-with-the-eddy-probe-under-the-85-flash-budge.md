@@ -23,3 +23,5 @@ session-bounded transmit wait (+916 B); exception stays 92 %, 245 bytes
 left.
 
 2026-11-30 (neopixel fix round): the EBB36 default image (no probe, no neopixel, `release-small`) is 104 156 of 104 448 bytes under the 85 % budget: 292 bytes (0.24 %) of margin, independent of the checkout path now. The neopixel branch adds nothing to it (it was +36 B before the LED RAM and code were moved out of fw-core's `LinkCore`; now -4 B). `KISEKI_NEOPIXEL=board` on the EBB36 still fails the budget (+4.6 KiB).
+
+2026-11-30 (user decision, DECIDED): the EBB36 small image stays at its 85 % budget for now (292 bytes of headroom; the neopixel code does not fit) and the size is sorted out when the EBB36 work is done. The budget is not changed.
