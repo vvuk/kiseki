@@ -16,8 +16,10 @@ kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-gcode.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
-# MIT OR Apache-2.0. SIGINT/SIGTERM end the daemon cleanly (sockets removed).
-ctrlc = { version = "3.4", features = ["termination"] }
+# MIT OR Apache-2.0. SIGINT/SIGTERM end the daemon cleanly (sockets
+# removed); SIGUSR1 is an emergency stop. Its handler only writes to a
+# pipe; a thread reads it (`signal_hook::iterator`).
+signal-hook = "0.3.18"
 
 [dev-dependencies]
 kiseki-sim.workspace = true

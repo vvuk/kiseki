@@ -1,0 +1,162 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A real `kiseki-daemon --sim` process: SIGUSR1 is an emergency stop and
+//! the daemon keeps serving; SIGTERM then ends it and removes its socket.
+//! Real time and real processes: every wait is bounded and generous (a
+//! loaded machine), and the daemon is killed whatever happens.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::disallowed_methods)] // a real process in real time
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Kills the daemon (and removes the directory) if the test fails early.
+struct Proc {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn kill(pid: u32, sig: &str) {
+    let st = Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success(), "kill {sig} {pid}");
+}
+
+struct Conn {
+    r: BufReader<UnixStream>,
+    w: UnixStream,
+    next: u64,
+}
+
+impl Conn {
+    fn open(path: &Path) -> Conn {
+        let s = UnixStream::connect(path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut c = Conn {
+            w: s.try_clone().unwrap(),
+            r: BufReader::new(s),
+            next: 1,
+        };
+        assert_eq!(c.read()["type"], "hello");
+        c
+    }
+    fn read(&mut self) -> Value {
+        let mut l = String::new();
+        assert!(self.r.read_line(&mut l).unwrap() > 0, "connection closed");
+        serde_json::from_str(&l).unwrap()
+    }
+    fn call(&mut self, method: &str, params: Option<Value>) -> Value {
+        let id = self.next;
+        self.next += 1;
+        let mut req = serde_json::json!({"id": id, "method": method});
+        if let Some(p) = params {
+            req["params"] = p;
+        }
+        self.w.write_all(format!("{req}\n").as_bytes()).unwrap();
+        loop {
+            let v = self.read();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+    fn summary(&mut self) -> String {
+        let v = self.call("state.get", None);
+        v["result"]["summary"].as_str().unwrap_or("").to_string()
+    }
+}
+
+fn wait_until(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < limit, "not within {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
+    let dir = std::env::temp_dir().join(format!("kiseki-sig-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("d.sock");
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+        .current_dir(root())
+        .args(["--config", "printers/ender3-skr-mini.kdl", "--sim"])
+        .args(["--pace", "4", "--no-listen", "--socket"])
+        .arg(&sock)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut p = Proc { child, dir };
+    let pid = p.child.id();
+    wait_until("the socket", Duration::from_secs(60), || {
+        assert!(p.child.try_wait().unwrap().is_none(), "the daemon exited");
+        UnixStream::connect(&sock).is_ok()
+    });
+    let mut c = Conn::open(&sock);
+    wait_until("idle", Duration::from_secs(60), || c.summary() == "idle");
+
+    // Repeated signals are one stop (or further harmless ones).
+    kill(pid, "-USR1");
+    kill(pid, "-USR1");
+    wait_until("faulted", Duration::from_secs(20), || {
+        c.summary() == "faulted"
+    });
+    let v = c.call("state.get", None);
+    assert_eq!(
+        v["result"]["machine"]["reason"],
+        kiseki_daemon::core::ESTOP_SIGNAL_REASON,
+        "{v}"
+    );
+    // Latched: a queued command is refused until a recover.
+    let e = c.call("gcode.run", Some(serde_json::json!({"line": "M114"})));
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("latched"),
+        "{e}"
+    );
+    // Still serving: a new client, and a recover clears the latch.
+    let mut c2 = Conn::open(&sock);
+    assert_eq!(c2.summary(), "faulted");
+    let r = c2.call("machine.recover", None);
+    assert!(r.get("error").is_none_or(Value::is_null), "{r}");
+    wait_until("idle again", Duration::from_secs(20), || {
+        c2.summary() == "idle"
+    });
+    assert!(p.child.try_wait().unwrap().is_none(), "the daemon exited");
+    drop((c, c2));
+
+    // SIGTERM ends it cleanly: socket removed.
+    kill(pid, "-TERM");
+    wait_until("exit", Duration::from_secs(30), || {
+        p.child.try_wait().unwrap().is_some()
+    });
+    assert!(!sock.exists(), "socket file left behind");
+}

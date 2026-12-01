@@ -673,7 +673,6 @@ dependencies = [
 name = "kiseki-daemon"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
  "kiseki-api",
  "kiseki-config",
  "kiseki-gcode",
@@ -683,6 +682,7 @@ dependencies = [
  "kiseki-time",
  "serde",
  "serde_json",
+ "signal-hook",
 ]
 
 [[package]]

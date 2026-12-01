@@ -63,10 +63,23 @@ started with `--allow-origin http://printer.local:8780`.
 
 The daemon serves at most 64 connections at once; one more is refused
 (`503` on the port; on the socket it gets the hello and may send one
-request at once: `kiseki-cli --daemon estop` still stops the printer,
-anything else gets a `busy` error line). Stopping the daemon (Ctrl-C,
-SIGTERM) cancels or aborts what runs; after one second it halts the
-machine, so a long dwell does not hold it up.
+short request within a quarter second: `kiseki-cli --daemon estop` still
+stops the printer, anything else gets a `busy` error line). Stopping the
+daemon (Ctrl-C, SIGTERM) cancels or aborts what runs; after one second it
+halts the machine, so a long dwell does not hold it up; after five
+seconds it stops trying and closes.
+
+## Emergency stop by signal
+
+`kill -USR1 <pid of kiseki-daemon>` is an emergency stop that leaves the
+daemon running: exactly what `kiseki-cli --daemon estop` does (queued
+commands cancelled, heaters off, motion halted, the machine `faulted`
+with "emergency stop (signal)"; sent during start-up it is applied as
+soon as the printer is up). It needs no socket, so it works when every
+connection is taken or a client hangs. Sending it again is harmless.
+Afterwards everything is refused until you `recover`, as after any
+emergency stop; each further stop needs its own `recover` afterwards.
+Simulator only, like the rest of the daemon.
 
 ## Files
 

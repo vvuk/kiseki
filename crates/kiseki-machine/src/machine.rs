@@ -629,8 +629,12 @@ impl HaltGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Count and reason change together under the reason lock, so a
+    /// raised count always has a reason (two halts racing a lower cannot
+    /// leave a pending halt reported as the generic text).
     fn raise(&self, reason: &str) {
-        self.reason_slot().get_or_insert_with(|| reason.to_string());
+        let mut r = self.reason_slot();
+        r.get_or_insert_with(|| reason.to_string());
         self.pending.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -643,14 +647,11 @@ impl HaltGate {
 
     /// The reason of a halt requested and not yet run.
     pub(crate) fn pending(&self) -> Option<String> {
+        let r = self.reason_slot();
         if self.pending.load(Ordering::SeqCst) == 0 {
             return None;
         }
-        Some(
-            self.reason_slot()
-                .clone()
-                .unwrap_or_else(|| "emergency halt".into()),
-        )
+        Some(r.clone().unwrap_or_else(|| "emergency halt".into()))
     }
 }
 
@@ -2362,14 +2363,21 @@ impl Machine {
     /// flag) until the halt has run, and the lock is taken ahead of every
     /// other caller ([`Lock::lock_urgent`]). The halt runs as soon as the
     /// operation holding the lock (if any) has ended on the abort flag.
+    /// The marker is lowered by a guard, so a panic while the fault is
+    /// applied cannot leave it raised.
+    ///
+    /// Precondition: never call it from code that already holds the
+    /// machine lock (a z-tilt or mesh progress callback, the recover gate):
+    /// it would wait for itself, and while it waits every other locker
+    /// waits too.
     pub fn halt(&self, reason: &str) {
         self.halt_gate.raise(reason);
+        let _pending = HaltPendingHold(self.halt_gate.clone());
         self.abort();
-        {
-            let mut g = self.inner.lock_urgent();
-            g.fault(reason.to_string());
-        }
-        self.halt_gate.lower();
+        let mut g = self.inner.lock_urgent();
+        g.fault(reason.to_string());
+        // The lock is released before the marker is lowered (drop order:
+        // `g` first, then `_pending`).
     }
 
     /// Per relay thread: whether its real-time priority request succeeded

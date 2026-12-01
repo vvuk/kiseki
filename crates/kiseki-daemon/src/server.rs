@@ -341,24 +341,30 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
     Ok(server)
 }
 
-/// How long a Unix connection beyond [`MAX_CONNECTIONS`] has to send its
-/// first request after the hello (PROPOSED).
+/// How long a Unix connection beyond [`MAX_CONNECTIONS`] has, from its
+/// accept, to send its whole first request: a total deadline, not a
+/// per-read timeout, so a client that trickles bytes cannot hold the
+/// accept thread (DECIDED 2026-11-30).
 pub const OVERFLOW_READ: Duration = Duration::from_millis(250);
+/// Longest first request read from such a connection, bytes (an `estop`
+/// request is a few dozen); a longer one is answered `busy`.
+pub const OVERFLOW_MAX_REQUEST: usize = 4096;
 /// Longest wait for the answer to an `estop` sent over such a connection
 /// (the stop itself is bounded well below this: docs/daemon-proposal.md
 /// section 12).
 const OVERFLOW_ESTOP_WAIT: Duration = Duration::from_secs(5);
 
 /// A Unix connection beyond [`MAX_CONNECTIONS`], on the accept thread: it
-/// gets the hello and may send ONE request within [`OVERFLOW_READ`]. An
-/// `estop` is honoured and answered as usual (so idle connections can
-/// never keep a new client from stopping the printer, PROPOSED); anything
-/// else, or nothing, is answered `busy` ("too many connections"). Then the
-/// connection is closed. Bounded: the read wait, one stop (its halt), and
-/// 100 ms per write.
+/// gets the hello and may send ONE request of at most
+/// [`OVERFLOW_MAX_REQUEST`] bytes, complete within [`OVERFLOW_READ`] of
+/// the accept. An `estop` is honoured and answered as usual (so idle
+/// connections can never keep a new client from stopping the printer,
+/// DECIDED 2026-11-30); anything else, or nothing, is answered `busy`
+/// ("too many connections"). Then the connection is closed. Bounded: the
+/// read deadline, one stop (its halt), and 100 ms per write.
 fn overflow_conn(h: &DaemonHandle, mut s: UnixStream, max: usize) {
+    let deadline = std::time::Instant::now() + OVERFLOW_READ;
     let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
-    let _ = s.set_read_timeout(Some(OVERFLOW_READ));
     let out = Arc::new(Outbox::default());
     let id = h.connect(out.clone());
     let flush = |s: &mut UnixStream| {
@@ -370,11 +376,7 @@ fn overflow_conn(h: &DaemonHandle, mut s: UnixStream, max: usize) {
         s.write_all(buf.as_bytes())
     };
     let mut line = Vec::new();
-    let got = flush(&mut s).is_ok()
-        && BufReader::new(&s)
-            .take(MAX_REQUEST as u64)
-            .read_until(b'\n', &mut line)
-            .is_ok_and(|n| n > 0);
+    let got = flush(&mut s).is_ok() && read_line_by(&mut s, deadline, &mut line);
     let text = String::from_utf8_lossy(&line);
     match kiseki_api::parse_request(text.trim()) {
         Ok((_, kiseki_api::Call::Estop)) if got => {
@@ -393,6 +395,36 @@ fn overflow_conn(h: &DaemonHandle, mut s: UnixStream, max: usize) {
     h.disconnect(id);
     out.close();
     let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+/// Read one line (without its newline) into `line`, all of it before
+/// `deadline` and at most [`OVERFLOW_MAX_REQUEST`] bytes. `true` when a
+/// complete line arrived, or the client ended its sending side after a
+/// non-empty one.
+fn read_line_by(s: &mut UnixStream, deadline: std::time::Instant, line: &mut Vec<u8>) -> bool {
+    let mut buf = [0u8; 512];
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        // A zero read timeout means "block forever": never pass it.
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match s.read(&mut buf) {
+            Ok(0) => return !line.is_empty(),
+            Ok(n) => {
+                if let Some(i) = buf[..n].iter().position(|&b| b == b'\n') {
+                    line.extend_from_slice(&buf[..i]);
+                    return line.len() <= OVERFLOW_MAX_REQUEST;
+                }
+                line.extend_from_slice(&buf[..n]);
+                if line.len() > OVERFLOW_MAX_REQUEST {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The line a Unix connection beyond [`MAX_CONNECTIONS`] is answered with

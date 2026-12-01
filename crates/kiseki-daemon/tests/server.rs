@@ -544,3 +544,70 @@ fn a_socket_client_drives_a_daemon_in_virtual_time() {
     daemon.shutdown();
     assert!(sim.lock().unwrap().is_none());
 }
+
+/// Review delta 2, finding 1: a client beyond the bound that trickles
+/// bytes (each within the old per-read timeout) must not hold the accept
+/// thread: the over-bound request has a total deadline from its accept.
+#[test]
+fn a_trickling_client_beyond_the_bound_does_not_stall_accepts() {
+    let (daemon, srv, path) = config_error_daemon("trickle");
+    let mut held: Vec<Conn> = (0..server::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut c = Conn::open(&path);
+            assert_eq!(c.read()["type"], "hello");
+            c
+        })
+        .collect();
+    let p2 = path.clone();
+    let tr = std::thread::spawn(move || {
+        let mut s = UnixStream::connect(&p2).unwrap();
+        for _ in 0..20 {
+            if s.write_all(b" ").is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    // Free a place: a new in-bound client is served without waiting for
+    // the trickler (at most the rest of its 250 ms deadline).
+    drop(held.pop());
+    std::thread::sleep(Duration::from_millis(100));
+    let t = std::time::Instant::now();
+    let mut c = Conn::open(&path);
+    assert_eq!(c.read()["type"], "hello");
+    let e = t.elapsed();
+    tr.join().unwrap();
+    // 250 ms deadline plus slack for a loaded machine; the old code took
+    // the whole trickle (2.7 s here).
+    assert!(
+        e < Duration::from_millis(1000),
+        "accept thread stalled {e:?}"
+    );
+    drop(held);
+    drop(srv);
+    drop(daemon);
+}
+
+/// An over-bound request longer than the small cap is refused `busy` at
+/// once, without reading on to the 1 MiB request limit.
+#[test]
+fn an_oversized_request_beyond_the_bound_is_refused() {
+    let (daemon, srv, path) = config_error_daemon("ovbig");
+    let held: Vec<Conn> = (0..server::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut c = Conn::open(&path);
+            assert_eq!(c.read()["type"], "hello");
+            c
+        })
+        .collect();
+    let mut s = UnixStream::connect(&path).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = s.write_all(&vec![b' '; server::OVERFLOW_MAX_REQUEST + 100]);
+    let mut text = String::new();
+    let _ = s.read_to_string(&mut text);
+    assert!(text.contains("too many connections"), "{text}");
+    drop(held);
+    drop(srv);
+    drop(daemon);
+}

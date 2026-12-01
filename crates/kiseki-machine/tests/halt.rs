@@ -276,3 +276,63 @@ fn a_halt_ends_the_enable_settle_wait() {
     assert!(j.join().unwrap().is_err());
     assert_eq!(faulted_reason(&m), "aborted");
 }
+
+/// Review delta 2, finding 2: the marker is lowered by a guard, so code
+/// that unwinds while it is raised (a panic under the halt's lock) cannot
+/// leave every later operation refused. `Machine::halt` holds the same
+/// guard across its lock; this drives the guard through an unwind.
+#[test]
+fn the_halt_marker_is_lowered_when_its_holder_unwinds() {
+    let (m, _sim) = ender();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _h = m.hold_halt_pending("unwinding stop");
+        assert!(m.halt_pending().is_some());
+        panic!("injected panic while the marker is raised");
+    }));
+    assert!(r.is_err());
+    assert_eq!(m.halt_pending(), None);
+    // Normal operation goes on: a home is not refused by a stale marker.
+    m.home(&[Axis::X]).unwrap();
+    // And a real halt lowers it too.
+    m.halt("after the unwind");
+    assert_eq!(m.halt_pending(), None);
+    assert_eq!(faulted_reason(&m), "after the unwind");
+}
+
+/// Review delta 2, finding 3: count and reason change together, so a
+/// pending halt is always reported with a real reason, even while other
+/// halts are raised and lowered around it. Plain threads: the gate does
+/// not touch the clock.
+#[test]
+#[allow(clippy::disallowed_methods)] // real threads racing a lock-free marker; no clock involved
+fn concurrent_halts_always_report_a_real_reason() {
+    let (m, _sim) = ender();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racers: Vec<_> = ["stop A", "stop B"]
+        .into_iter()
+        .map(|why| {
+            let (m, stop) = (m.clone(), stop.clone());
+            std::thread::spawn(move || {
+                for _ in 0..20_000 {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let _h = m.hold_halt_pending(why);
+                }
+            })
+        })
+        .collect();
+    let mut seen = 0;
+    for _ in 0..200_000 {
+        if let Some(r) = m.halt_pending() {
+            seen += 1;
+            assert!(r == "stop A" || r == "stop B", "reported {r:?}");
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in racers {
+        t.join().unwrap();
+    }
+    assert_eq!(m.halt_pending(), None);
+    let _ = seen;
+}

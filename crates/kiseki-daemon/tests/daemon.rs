@@ -1728,3 +1728,91 @@ fn shutdown_during_a_console_dwell_is_bounded() {
     assert!(took < Duration::from_millis(1500), "{took:?}");
     assert!(r.sim.lock().unwrap().is_none());
 }
+
+/// SIGUSR1 (user request 2026-11-30): `DaemonHandle::estop_from_signal`,
+/// the entry point the daemon's signal thread calls, is exactly an API
+/// `estop`: everything queued is cancelled, the machine halts within the
+/// bound, the latch holds until a recover requested afterwards; repeated
+/// signals are harmless and the daemon keeps serving.
+#[test]
+fn a_signal_estop_is_an_api_estop() {
+    let (r, c) = Rig::up(41, &[]);
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event],
+    }))
+    .unwrap();
+    home(&c);
+    let running = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 X200 Y200 F1200".into(),
+    }));
+    r.sleep(500);
+    let queued: Vec<u64> = (0..3)
+        .map(|i| {
+            c.send(Call::GcodeRun(GcodeRunParams {
+                line: format!("G1 X{} Y50 F6000", 50 + 10 * i),
+            }))
+        })
+        .collect();
+    r.sleep(100);
+    let h = r.daemon.as_ref().unwrap().handle();
+    let t = r.clock.now();
+    for _ in 0..5 {
+        h.estop_from_signal();
+    }
+    for id in queued {
+        let e = answer(&c, id, 5).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
+    }
+    assert_eq!(answer(&c, running, 5).unwrap_err().code, ErrorCode::Fault);
+    let d = wait(&c, 1, |d| d.summary == Summary::Faulted);
+    assert!(
+        r.clock.elapsed(t) <= Duration::from_millis(200),
+        "{:?}",
+        r.clock.elapsed(t)
+    );
+    assert_eq!(
+        machine(&d).reason.as_deref(),
+        Some(kiseki_daemon::core::ESTOP_SIGNAL_REASON)
+    );
+    assert_stays_halted(&r, &c, 1000);
+    // More signals while stopped: harmless, still one consistent state.
+    h.estop_from_signal();
+    h.estop_from_signal();
+    r.sleep(200);
+    // Latched: nothing but a recover queues.
+    let e = gcode(&c, "M114").unwrap_err();
+    assert!(e.message.contains("latched"), "{e:?}");
+    let events: Vec<String> = c
+        .take_notifications()
+        .into_iter()
+        .filter_map(|n| match n {
+            Notification::Event(e) => Some(e.message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|m| m.starts_with("emergency stop requested by signal SIGUSR1")),
+        "{events:?}"
+    );
+    c.call(Call::MachineRecover).unwrap();
+    gcode(&c, "M114").unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// A signal stop during bring-up is remembered and applied once the
+/// machine exists, as an API `estop` is.
+#[test]
+fn a_signal_estop_during_bring_up_halts_once_the_machine_exists() {
+    let r = Rig::new(42, &[]);
+    let c = r.client();
+    assert_eq!(c.state().unwrap().summary, Summary::Connecting);
+    r.daemon.as_ref().unwrap().handle().estop_from_signal();
+    let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+    assert_eq!(d.summary, Summary::Faulted, "{d:?}");
+    let e = gcode(&c, "M114").unwrap_err();
+    assert!(e.message.contains("latched"), "{e:?}");
+    c.call(Call::MachineRecover).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}

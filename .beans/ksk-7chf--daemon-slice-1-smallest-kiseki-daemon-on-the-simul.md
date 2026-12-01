@@ -78,3 +78,10 @@ Left for slice 2 (noted in ksk-dbvq): files.list on the intake thread, the hold 
 - A Unix connection beyond the 64 can still deliver an `estop` (hello, one request within 250 ms on the accept thread).
 - An `Origin` header that is not readable text is refused.
 - Tests: kiseki-machine `tests/halt.rs` (8), kiseki-time urgent lock, kiseki-cli signal during enable, daemon sweeps observing the time between request and answer (travel, drivers, heaters).
+
+## Fix round 3 (review delta 2)
+
+- Over-bound Unix request: total 250 ms deadline from the accept and a 4 KiB cap (a trickling client no longer holds the accept thread); regression test.
+- `Machine::halt` lowers the halt-pending marker by a guard; `HaltGate` count and reason change together; `lock_urgent` undoes its waiter count on unwind; `halt` precondition documented.
+- SIGUSR1 = emergency stop with the daemon left running (user decision 2026-11-30): signal-hook replaces ctrlc in the daemon; `DaemonHandle::estop_from_signal`; virtual-time and real-process tests.
+- Decisions: shutdown limits, over-bound estop path and SIGUSR1 DECIDED (user, 2026-11-30).

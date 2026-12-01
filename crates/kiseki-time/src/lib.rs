@@ -551,13 +551,26 @@ impl<T> Lock<T> {
     /// must not be starved by a thread that keeps re-locking.
     #[track_caller]
     pub fn lock_urgent(&self) -> LockGuard<'_, T> {
+        /// Takes the waiter count back down if the wait unwinds (a world
+        /// shut down under it), so ordinary lockers are not shut out for
+        /// good. Only counts; they re-check at the next release.
+        struct Waiting<'a>(&'a Monitor<LockState>, bool);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.lock().urgent -= 1;
+                }
+            }
+        }
         self.held.lock().urgent += 1;
+        let mut waiting = Waiting(&self.held, false);
         self.held.wait_as("Lock::lock_urgent", None, |h| {
             (!h.held).then(|| {
                 h.held = true;
                 h.urgent -= 1;
             })
         });
+        waiting.1 = true;
         LockGuard {
             lock: self,
             g: Some(lock(&self.data)),

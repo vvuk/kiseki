@@ -33,6 +33,10 @@
 //!
 //! SIGINT or SIGTERM: a running job is cancelled, the simulated machine is
 //! shut down and the socket removed; a second signal exits at once.
+//!
+//! SIGUSR1: an emergency stop, exactly as the API's `estop` (latched until
+//! a `machine.recover` requested afterwards); the daemon keeps running.
+//! Works when no client can connect. Repeated signals are harmless.
 
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_daemon::server::{self, ServerOptions};
@@ -244,17 +248,47 @@ fn run(o: Opts) -> Result<(), String> {
     dopts.telemetry = telemetry;
 
     let stop = Arc::new(AtomicBool::new(false));
+    // The signal handlers (signal-hook's) only write to a pipe; this
+    // thread reads it. Registered before the daemon starts so a signal
+    // never takes the default action (SIGUSR1's is to terminate).
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGUSR1,
+    ])
+    .map_err(|e| format!("signals: {e}"))?;
+    let estop_slot: Arc<std::sync::OnceLock<kiseki_daemon::DaemonHandle>> = Arc::default();
+    let early_estop = Arc::new(AtomicBool::new(false));
     {
-        let stop = stop.clone();
-        ctrlc::set_handler(move || {
-            if stop.swap(true, Ordering::SeqCst) {
-                // The second signal: at once (the socket is removed by the
-                // next start, which replaces a stale one).
-                std::process::exit(130);
-            }
-            eprintln!("\nsignal: shutting down (again to exit at once)");
-        })
-        .map_err(|e| e.to_string())?;
+        let (stop, slot, early) = (stop.clone(), estop_slot.clone(), early_estop.clone());
+        // A real-time thread outside any virtual world: it only hands the
+        // stop to the daemon's intake, which never blocks.
+        #[allow(clippy::disallowed_methods)] // a plain OS thread blocking on the signal pipe
+        std::thread::Builder::new()
+            .name("signals".into())
+            .spawn(move || {
+                for sig in signals.forever() {
+                    if sig == signal_hook::consts::SIGUSR1 {
+                        eprintln!("signal: SIGUSR1, emergency stop");
+                        // Before the daemon exists the stop waits in
+                        // `early` and is applied right after the spawn.
+                        early.store(true, Ordering::SeqCst);
+                        if let Some(h) = slot.get()
+                            && early.swap(false, Ordering::SeqCst)
+                        {
+                            h.estop_from_signal();
+                        }
+                    } else if stop.swap(true, Ordering::SeqCst) {
+                        // The second signal: at once (the socket is
+                        // removed by the next start, which replaces a
+                        // stale one).
+                        std::process::exit(130);
+                    } else {
+                        eprintln!("\nsignal: shutting down (again to exit at once)");
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
     }
 
     let pace_stop = Arc::new(AtomicBool::new(false));
@@ -269,6 +303,10 @@ fn run(o: Opts) -> Result<(), String> {
         None
     };
     let daemon = Daemon::spawn(&clock, dopts).map_err(|e| e.to_string())?;
+    let _ = estop_slot.set(daemon.handle());
+    if early_estop.swap(false, Ordering::SeqCst) {
+        daemon.handle().estop_from_signal();
+    }
     let static_dir = o
         .static_dir
         .clone()

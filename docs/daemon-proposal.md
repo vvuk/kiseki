@@ -553,6 +553,36 @@ Per holder, the wait is:
 
 While the intake is inside `halt` it answers nothing else.
 
+**Repeated stops.** Every `estop` (or SIGUSR1) latches again and halts
+again: `halt` is idempotent (the heaters-off and device halts are sent
+again; the machine keeps its first fault reason), and a `recover`
+requested before the latest stop does not clear the latch. While stops
+keep arriving back to back, each waits with `lock_urgent`, so ordinary
+lockers (the publisher's look, a `recover`) wait until they stop
+arriving: the published machine part ages (`machine_age_s`) and a
+`recover` is served once the stops have run. Accepted: the machine is
+being stopped.
+
+**SIGUSR1** (DECIDED 2026-11-30, user): an emergency stop from outside
+the API, the daemon left running. It is exactly an API `estop` (latch,
+queue drained with `cancelled`, `Machine::halt` with the reason
+`emergency stop (signal)`; during bring-up remembered and applied once
+the machine exists, then with the API's reason `emergency stop (api)`; cleared only by a `machine.recover` requested
+afterwards). The signal handler (signal-hook's) only writes a byte to a
+pipe; the daemon's `signals` thread reads it and calls
+`DaemonHandle::estop_from_signal`, which puts the stop in the intake's
+inbox outside every per-client bound and never blocks; the intake runs
+it as it runs an `estop`, not behind the command queue. No socket is
+involved, so it works when every connection is taken or the sockets are
+unreachable. A signal before the daemon object exists is kept and
+applied right after it is spawned. Repeated signals before the intake
+takes the first are one stop; later ones are further, harmless stops.
+SIGINT/SIGTERM keep the shutdown below. Tests: `a_signal_estop_is_an_api_estop`,
+`a_signal_estop_during_bring_up_halts_once_the_machine_exists` (virtual
+time, the same entry point), `sigusr1_stops_the_machine_and_the_daemon_keeps_serving`
+(a real `kiseki-daemon --sim` process, `kill -USR1`, observed over the
+socket).
+
 **API surface (14 methods, `api` 0):**
 
 | method | class | result | notes |
@@ -592,7 +622,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | WebSocket `Origin` equal to the daemon's own address | compared as text with the local address of the connection itself (the address the browser reached the daemon on; on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding). A daemon bound to `0.0.0.0` so serves its own page through any of the machine's addresses; a host name or a forwarded port needs `--allow-origin` |
 | Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then hard-linked into place (fails instead of replacing a socket another daemon bound meanwhile), so it is never reachable with a wider mode; removed at exit only if it is still the same file |
 | default socket `$XDG_RUNTIME_DIR/kiseki.sock` | the same, and no fallback: without `XDG_RUNTIME_DIR` the daemon and the CLI ask for the path (a fixed name in `/tmp` could be taken by another user) |
-| bounds (section 1: outbound 1 MiB) | also: 64 connections at once over both listeners (one more: on TCP `503`, no thread; on the Unix socket the accept thread sends the hello and reads one request within 250 ms: an `estop` is honoured and answered, anything else answered `busy`, then closed, so idle connections never keep a new client from stopping the printer, PROPOSED); requests over 1 MiB end the connection, on the WebSocket at the frame header (`tungstenite` frame and message limits), before the payload is buffered; 256 requests of one client waiting for the intake (one more: `busy`; an `estop` is always taken). No idle timeout: a subscriber is idle by nature |
+| bounds (section 1: outbound 1 MiB) | also: 64 connections at once over both listeners (one more: on TCP `503`, no thread; on the Unix socket the accept thread sends the hello and reads one request of at most 4 KiB that must be complete within 250 ms of the accept, a total deadline rather than a per-read timeout, so a client trickling bytes holds the accept thread at most that long: an `estop` is honoured and answered, anything else answered `busy`, then closed, so idle connections never keep a new client from stopping the printer, DECIDED 2026-11-30); requests over 1 MiB end the connection, on the WebSocket at the frame header (`tungstenite` frame and message limits), before the payload is buffered; 256 requests of one client waiting for the intake (one more: `busy`; an `estop` is always taken). No idle timeout: a subscriber is idle by nature |
 | a Unix client that closes its sending side | still gets its answers (`echo request \| nc -U socket`): the connection is closed once every request it sent is answered, or at the first failed write |
 | the monitor page takes the monitor's address from a setting | not built: each page talks to the server that served it (`#/control` from `kiseki-daemon`, `#/monitor` from `kiseki-monitor --web`); one front door is slice 4 (ksk-htax) |
 | `--data` default, `<data>/gcode/` | as proposed; the directory is created at start |
@@ -647,7 +677,7 @@ starts; then the running one is cancelled (a job) or aborted (anything
 else), repeated every 20 ms until the command thread has left it, so a
 `job.start` caught between being taken and its job existing is not
 missed; a command taken from the queue after the shutdown began is
-answered `cancelled`. Bounded (PROPOSED): if the command has not ended
+answered `cancelled`. Bounded (DECIDED 2026-11-30, user): if the command has not ended
 after 1 s of that (a console dwell, which an abort does not end; a job
 whose homing would finish first), the machine is halted
 (`Machine::halt("daemon shutting down")`), which ends it; after 5 s the

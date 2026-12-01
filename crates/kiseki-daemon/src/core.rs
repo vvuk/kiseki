@@ -77,6 +77,8 @@ const SHUTDOWN_HALT_AFTER: u32 = 50;
 const SHUTDOWN_MAX_POLLS: u32 = 250;
 /// The reason of an API emergency stop (the machine's fault reason).
 pub const ESTOP_REASON: &str = "emergency stop (api)";
+/// The machine's fault reason after a SIGUSR1 emergency stop.
+pub const ESTOP_SIGNAL_REASON: &str = "emergency stop (signal)";
 
 /// Lock, recovering the data of a poisoned lock.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -162,6 +164,9 @@ struct ClientEntry {
 enum Incoming {
     Text(ClientId, String),
     Call(ClientId, u64, Call),
+    /// An emergency stop from outside the API (SIGUSR1:
+    /// [`DaemonHandle::estop_from_signal`]); nobody to answer.
+    SignalEstop,
 }
 
 struct Queued {
@@ -265,6 +270,9 @@ struct Shared {
     build: Mutex<()>,
     /// [`Daemon::shutdown`] has begun: nothing new starts.
     stopping: AtomicBool,
+    /// A signal stop is in the inbox and not yet taken: repeated signals
+    /// before the intake runs it add nothing.
+    signal_estop: AtomicBool,
 }
 
 impl Shared {
@@ -662,6 +670,7 @@ impl Daemon {
             next_client: AtomicU64::new(1),
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            signal_estop: AtomicBool::new(false),
         });
         let command = {
             let s = shared.clone();
@@ -824,9 +833,29 @@ impl DaemonHandle {
         self.push(Incoming::Call(c, id, call));
     }
 
+    /// Emergency stop from outside the API (the SIGUSR1 thread of
+    /// `kiseki-daemon`): exactly an API `estop` (latch, queue drained with
+    /// `cancelled`, `Machine::halt`; during bring-up remembered and applied
+    /// once the machine exists; cleared only by a `machine.recover`
+    /// requested afterwards). Run by the intake thread, never behind the
+    /// command queue, and independent of every socket. Any thread; never
+    /// blocks; repeated calls before the intake takes it are one stop
+    /// (later ones are further, harmless stops).
+    pub fn estop_from_signal(&self) {
+        let s = &self.shared;
+        if s.signal_estop.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        s.inbox.lock().items.push_back(Incoming::SignalEstop);
+        if s.clock.can_block() {
+            s.inbox.notify_all();
+        }
+    }
+
     fn push(&self, i: Incoming) {
         let s = &self.shared;
         let (c, estop) = match &i {
+            Incoming::SignalEstop => return self.estop_from_signal(),
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
@@ -847,6 +876,7 @@ impl DaemonHandle {
         if let Some(i) = refused {
             let id = match i {
                 Incoming::Call(_, id, _) => Some(id),
+                Incoming::SignalEstop => None,
                 Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
                     Ok((id, _)) => Some(id),
                     Err((id, _)) => id,
@@ -1066,9 +1096,95 @@ fn intake_loop(s: &Arc<Shared>) {
                     Err((id, e)) => s.respond(c, id, Err(e)),
                 },
                 Incoming::Call(c, id, call) => intake(s, c, id, call),
+                Incoming::SignalEstop => {
+                    s.signal_estop.store(false, Ordering::SeqCst);
+                    estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON);
+                }
             }
         }
     }
+}
+
+/// The emergency stop ([`Call::Estop`] from client `by`, or a signal):
+/// on the intake thread, never behind the command queue.
+fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
+    // 1. The latch, before anything that can wait: from here on
+    //    nothing but a later `machine.recover` queues, the
+    //    machine's recover gate is shut, and a command the command
+    //    thread has already taken sees a newer `estop_seq`.
+    let (session, machine) = {
+        let mut l = lock(&s.live);
+        l.estop_seq += 1;
+        l.latched = true;
+        l.recover_permit = false;
+        (l.session, l.machine.clone())
+    };
+    // 2. Everything queued before the stop is refused, each with
+    //    its own typed answer. Only this thread queues, so nothing
+    //    can slip in behind the drain.
+    let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+    if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
+        lock(&s.live).starting = false;
+    }
+    for q in &dropped {
+        let e = ApiError::new(
+            ErrorCode::Cancelled,
+            format!("{}: cancelled by an emergency stop", q.call.method()),
+        );
+        s.respond(q.client, Some(q.id), Err(e));
+    }
+    let n = dropped.len() as u32;
+    let note = if n == 0 {
+        String::new()
+    } else {
+        format!("; {n} queued command(s) cancelled")
+    };
+    // 3. The halt, whenever a machine exists: never decided from
+    //    the published state. `Machine::halt` is idempotent (the
+    //    heaters-off and the halts are sent again, the first fault
+    //    reason is kept). It raises the machine's halt-pending
+    //    marker and the abort flag at once and then takes the
+    //    machine lock ahead of every other caller; whatever holds
+    //    the lock ends on the abort flag, and no operation can
+    //    start (or clear the flag) until the halt has run
+    //    (docs/host-architecture.md "Halt and exit paths").
+    let r = match (session, machine) {
+        (_, Some(m)) => {
+            s.event(
+                Level::Warn,
+                format!("emergency stop requested by {by}{note}"),
+            );
+            m.halt(reason);
+            EstopResult {
+                halted: true,
+                pending: false,
+                dropped: n,
+            }
+        }
+        (Session::Connecting, None) => {
+            s.event(
+                    Level::Warn,
+                    format!(
+                        "emergency stop requested by {by} during bring-up: halting once the machine exists"
+                    ),
+                );
+            EstopResult {
+                halted: false,
+                pending: true,
+                dropped: n,
+            }
+        }
+        _ => EstopResult {
+            halted: false,
+            pending: false,
+            dropped: n,
+        },
+    };
+    if r.halted {
+        // The answer follows the published state.
+        s.refresh(true);
+    }
+    r
 }
 
 /// One request on the intake thread: reads and immediate commands are
@@ -1185,83 +1301,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
         }
         Call::Estop => {
-            // 1. The latch, before anything that can wait: from here on
-            //    nothing but a later `machine.recover` queues, the
-            //    machine's recover gate is shut, and a command the command
-            //    thread has already taken sees a newer `estop_seq`.
-            let (session, machine) = {
-                let mut l = lock(&s.live);
-                l.estop_seq += 1;
-                l.latched = true;
-                l.recover_permit = false;
-                (l.session, l.machine.clone())
-            };
-            // 2. Everything queued before the stop is refused, each with
-            //    its own typed answer. Only this thread queues, so nothing
-            //    can slip in behind the drain.
-            let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
-            if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
-                lock(&s.live).starting = false;
-            }
-            for q in &dropped {
-                let e = ApiError::new(
-                    ErrorCode::Cancelled,
-                    format!("{}: cancelled by an emergency stop", q.call.method()),
-                );
-                s.respond(q.client, Some(q.id), Err(e));
-            }
-            let n = dropped.len() as u32;
-            let note = if n == 0 {
-                String::new()
-            } else {
-                format!("; {n} queued command(s) cancelled")
-            };
-            // 3. The halt, whenever a machine exists: never decided from
-            //    the published state. `Machine::halt` is idempotent (the
-            //    heaters-off and the halts are sent again, the first fault
-            //    reason is kept). It raises the machine's halt-pending
-            //    marker and the abort flag at once and then takes the
-            //    machine lock ahead of every other caller; whatever holds
-            //    the lock ends on the abort flag, and no operation can
-            //    start (or clear the flag) until the halt has run
-            //    (docs/host-architecture.md "Halt and exit paths").
-            let r = match (session, machine) {
-                (_, Some(m)) => {
-                    s.event(
-                        Level::Warn,
-                        format!("emergency stop requested by client {}{note}", c.0),
-                    );
-                    m.halt(ESTOP_REASON);
-                    EstopResult {
-                        halted: true,
-                        pending: false,
-                        dropped: n,
-                    }
-                }
-                (Session::Connecting, None) => {
-                    s.event(
-                        Level::Warn,
-                        format!(
-                            "emergency stop requested by client {} during bring-up: halting once the machine exists",
-                            c.0
-                        ),
-                    );
-                    EstopResult {
-                        halted: false,
-                        pending: true,
-                        dropped: n,
-                    }
-                }
-                _ => EstopResult {
-                    halted: false,
-                    pending: false,
-                    dropped: n,
-                },
-            };
-            if r.halted {
-                // The answer follows the published state.
-                s.refresh(true);
-            }
+            let r = estop(s, &format!("client {}", c.0), ESTOP_REASON);
             s.respond_ok(c, id, &r);
         }
         call => {
