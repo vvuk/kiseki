@@ -698,6 +698,7 @@ impl std::fmt::Debug for Machine {
     }
 }
 
+#[track_caller]
 fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
     m.lock()
 }
@@ -2378,6 +2379,16 @@ impl Machine {
         g.fault(reason.to_string());
         // The lock is released before the marker is lowered (drop order:
         // `g` first, then `_pending`).
+    }
+
+    /// The longest time any caller has held the machine lock since the
+    /// machine started (on the machine's clock), and the source location
+    /// that took it. A [`Machine::halt`] waits at most this long for the
+    /// lock (plus the halt's own work), so it is the measured part of the
+    /// emergency-stop bound (`docs/daemon-proposal.md`, section 13).
+    pub fn longest_lock_hold(&self) -> (Duration, Option<String>) {
+        let (d, at) = self.inner.longest_hold();
+        (d, at.map(|l| format!("{}:{}", l.file(), l.line())))
     }
 
     /// Per relay thread: whether its real-time priority request succeeded

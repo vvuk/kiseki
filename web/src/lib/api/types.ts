@@ -90,6 +90,8 @@ export interface MachineState {
   release_in_s: N;
   fault_released: boolean;
   devices: DeviceState[];
+  /** longest machine-lock hold of the session, s (diagnostic) */
+  lock_hold_max_s: number;
 }
 
 export interface HeaterState {
@@ -218,6 +220,7 @@ export interface Methods {
   'machine.enable': { params: Empty; result: OutputResult };
   'machine.disable': { params: Empty; result: OutputResult };
   'machine.recover': { params: Empty; result: OutputResult };
+  'session.reconnect': { params: Empty; result: OutputResult };
   'job.start': { params: { file: string }; result: JobStartResult };
   'job.pause': { params: Empty; result: Ack };
   'job.resume': { params: Empty; result: Ack };

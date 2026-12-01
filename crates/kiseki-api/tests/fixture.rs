@@ -72,6 +72,7 @@ fn state() -> StateDoc {
                 board: "btt-skr-mini-e3-v3".into(),
                 link_failed: Some("link lost".into()),
             }],
+            lock_hold_max_s: 0.25,
         }),
         machine_age_s: 0.5,
         heaters: vec![HeaterState {
@@ -205,6 +206,7 @@ fn fixture() -> Value {
         Call::MachineEnable,
         Call::MachineDisable,
         Call::MachineRecover,
+        Call::SessionReconnect,
         Call::JobStart(JobStartParams {
             file: "benchy.gcode".into(),
         }),
@@ -237,7 +239,8 @@ fn fixture() -> Value {
             | Call::MachineHome(_)
             | Call::MachineEnable
             | Call::MachineDisable
-            | Call::MachineRecover => serde_json::to_value(&output),
+            | Call::MachineRecover
+            | Call::SessionReconnect => serde_json::to_value(&output),
             Call::JobStart(_) => serde_json::to_value(JobStartResult {
                 file: "benchy.gcode".into(),
                 total_bytes: Some(300_000),

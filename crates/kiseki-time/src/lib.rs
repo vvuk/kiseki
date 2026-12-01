@@ -522,6 +522,13 @@ struct LockState {
     held: bool,
     /// [`Lock::lock_urgent`] callers waiting.
     urgent: usize,
+    /// When the current holder took the lock.
+    since: Option<Instant>,
+    /// The longest hold so far, and the caller that held it.
+    longest: Duration,
+    longest_at: Option<&'static std::panic::Location<'static>>,
+    /// The caller of the current hold.
+    at: Option<&'static std::panic::Location<'static>>,
 }
 
 impl<T> Lock<T> {
@@ -536,8 +543,14 @@ impl<T> Lock<T> {
     /// Lock, waiting as long as needed (behind any urgent waiter).
     #[track_caller]
     pub fn lock(&self) -> LockGuard<'_, T> {
+        let at = std::panic::Location::caller();
+        let now = self.held.clock().clone();
         self.held.wait_as("Lock::lock", None, |h| {
-            (!h.held && h.urgent == 0).then(|| h.held = true)
+            (!h.held && h.urgent == 0).then(|| {
+                h.held = true;
+                h.since = Some(now.now());
+                h.at = Some(at);
+            })
         });
         LockGuard {
             lock: self,
@@ -562,12 +575,16 @@ impl<T> Lock<T> {
                 }
             }
         }
+        let at = std::panic::Location::caller();
+        let now = self.held.clock().clone();
         self.held.lock().urgent += 1;
         let mut waiting = Waiting(&self.held, false);
         self.held.wait_as("Lock::lock_urgent", None, |h| {
             (!h.held).then(|| {
                 h.held = true;
                 h.urgent -= 1;
+                h.since = Some(now.now());
+                h.at = Some(at);
             })
         });
         waiting.1 = true;
@@ -578,6 +595,7 @@ impl<T> Lock<T> {
     }
 
     /// Lock if free (and no urgent caller waits).
+    #[track_caller]
     pub fn try_lock(&self) -> Option<LockGuard<'_, T>> {
         {
             let mut h = self.held.lock();
@@ -585,11 +603,21 @@ impl<T> Lock<T> {
                 return None;
             }
             h.held = true;
+            h.since = Some(self.held.clock().now());
+            h.at = Some(std::panic::Location::caller());
         }
         Some(LockGuard {
             lock: self,
             g: Some(lock(&self.data)),
         })
+    }
+
+    /// The longest time any caller has held this lock so far (on its
+    /// clock: virtual time in a world), and where it was taken. A
+    /// diagnostic: bounds how long an urgent caller may have waited.
+    pub fn longest_hold(&self) -> (Duration, Option<&'static std::panic::Location<'static>>) {
+        let h = self.held.lock();
+        (h.longest, h.longest_at)
     }
 }
 
@@ -618,7 +646,17 @@ impl<T> std::ops::DerefMut for LockGuard<'_, T> {
 impl<T> Drop for LockGuard<'_, T> {
     fn drop(&mut self) {
         drop(self.g.take());
-        self.lock.held.lock().held = false;
+        {
+            let mut h = self.lock.held.lock();
+            h.held = false;
+            if let Some(t) = h.since.take() {
+                let d = self.lock.held.clock().elapsed(t);
+                if d > h.longest {
+                    h.longest = d;
+                    h.longest_at = h.at;
+                }
+            }
+        }
         self.lock.held.notify_all();
     }
 }
@@ -1409,6 +1447,29 @@ mod tests {
             Some(5)
         );
         assert_eq!(c.now() - t0, Duration::from_micros(5));
+    }
+
+    #[test]
+    fn a_lock_records_its_longest_hold_and_where() {
+        let c = World::new(3);
+        let l = Lock::new(&c, 0u32);
+        assert_eq!(l.longest_hold().0, Duration::ZERO);
+        {
+            let _g = l.lock();
+            c.sleep(Duration::from_millis(30));
+        }
+        let line = line!() - 3;
+        {
+            let _g = l.try_lock().unwrap();
+            c.sleep(Duration::from_millis(5));
+        }
+        {
+            let _g = l.lock_urgent();
+            c.sleep(Duration::from_millis(10));
+        }
+        let (d, at) = l.longest_hold();
+        assert_eq!(d, Duration::from_millis(30));
+        assert_eq!(at.unwrap().line(), line);
     }
 
     #[test]

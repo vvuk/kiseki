@@ -246,6 +246,11 @@ pub enum Call {
     MachineDisable,
     /// `machine.recover` -> [`OutputResult`].
     MachineRecover,
+    /// `session.reconnect` -> [`OutputResult`]: end the session (if any:
+    /// every device halted, heaters off, motors released) and bring the
+    /// machine up again on newly opened links. Allowed with no device,
+    /// idle, faulted or shut down; the way back after a lost link.
+    SessionReconnect,
     /// `job.start` -> [`JobStartResult`], answered when the job has
     /// started; its progress is in the state and on the `job` topic.
     JobStart(JobStartParams),
@@ -261,7 +266,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 14] = [
+pub const METHODS: [(&str, Class); 15] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -271,6 +276,7 @@ pub const METHODS: [(&str, Class); 14] = [
     ("machine.enable", Class::Queued),
     ("machine.disable", Class::Queued),
     ("machine.recover", Class::Queued),
+    ("session.reconnect", Class::Queued),
     ("job.start", Class::Queued),
     ("job.pause", Class::Immediate),
     ("job.resume", Class::Immediate),
@@ -291,6 +297,7 @@ impl Call {
             Self::MachineEnable => "machine.enable",
             Self::MachineDisable => "machine.disable",
             Self::MachineRecover => "machine.recover",
+            Self::SessionReconnect => "session.reconnect",
             Self::JobStart(_) => "job.start",
             Self::JobPause => "job.pause",
             Self::JobResume => "job.resume",
@@ -343,6 +350,7 @@ impl Call {
             "machine.enable" => Self::MachineEnable,
             "machine.disable" => Self::MachineDisable,
             "machine.recover" => Self::MachineRecover,
+            "session.reconnect" => Self::SessionReconnect,
             "job.start" => Self::JobStart(p(method, params)?),
             "job.pause" => Self::JobPause,
             "job.resume" => Self::JobResume,
@@ -621,6 +629,11 @@ pub struct MachineState {
     pub fault_released: bool,
     /// Devices.
     pub devices: Vec<DeviceState>,
+    /// The longest time anything has held the machine lock since the
+    /// session's bring-up, seconds: an emergency stop waits at most this
+    /// long for the lock (a diagnostic; `Machine::longest_lock_hold`).
+    #[serde(default)]
+    pub lock_hold_max_s: f64,
 }
 
 /// A heater.
@@ -833,6 +846,7 @@ mod tests {
             Call::MachineEnable,
             Call::MachineDisable,
             Call::MachineRecover,
+            Call::SessionReconnect,
             Call::JobStart(JobStartParams {
                 file: "a.gcode".into(),
             }),

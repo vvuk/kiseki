@@ -75,6 +75,10 @@ const SHUTDOWN_HALT_AFTER: u32 = 50;
 /// Shutdown polls after which the daemon closes even with a command still
 /// running: 5 s (PROPOSED). The machine was halted 4 s before.
 const SHUTDOWN_MAX_POLLS: u32 = 250;
+/// How often a bring-up is tried again while there is no session
+/// (`no-device`; decision 6). Only then: after a fault or a lost link the
+/// daemon waits for a `session.reconnect`.
+pub const BRING_UP_RETRY: Duration = Duration::from_secs(2);
 /// The reason of an API emergency stop (the machine's fault reason).
 pub const ESTOP_REASON: &str = "emergency stop (api)";
 /// The machine's fault reason after a SIGUSR1 emergency stop.
@@ -96,7 +100,9 @@ pub struct Links {
 }
 
 /// Opens the device links for a bring-up: a simulated printer
-/// ([`crate::sim_source`]); real devices come with slice 2.
+/// ([`crate::sim_source`]) or the config's real devices
+/// ([`crate::real_source`]). Called again for every bring-up (a retry in
+/// `no-device`, a `session.reconnect`).
 pub type LinkSource = Box<dyn FnMut(&PrinterConfig) -> Result<Links, String> + Send>;
 
 /// What a daemon is started with.
@@ -120,6 +126,9 @@ pub struct DaemonOptions {
     pub telemetry: Option<BoundTap>,
     /// Job status interval (the `job` topic's rate).
     pub job_status_interval: Duration,
+    /// Bring-up retry interval while there is no session (`None`: one
+    /// bring-up at start, never retried by itself).
+    pub retry: Option<Duration>,
 }
 
 impl DaemonOptions {
@@ -141,6 +150,7 @@ impl DaemonOptions {
             unknown: UnknownPolicy::Harmless,
             telemetry: None,
             job_status_interval: Duration::from_millis(250),
+            retry: Some(BRING_UP_RETRY),
         }
     }
 }
@@ -237,6 +247,7 @@ struct Snap {
     at: Instant,
     status: Status,
     fans: Vec<FanStatus>,
+    lock_hold: Duration,
 }
 
 struct Published {
@@ -413,7 +424,10 @@ impl Shared {
         let job = job.as_ref().map(convert::job_status);
         let (machine, heaters, fans, machine_age_s) = match snap {
             Some(s) => (
-                Some(convert::machine_state(&s.status)),
+                Some(kiseki_api::MachineState {
+                    lock_hold_max_s: s.lock_hold.as_secs_f64(),
+                    ..convert::machine_state(&s.status)
+                }),
                 s.status.heaters.iter().map(convert::heater).collect(),
                 s.fans.iter().map(convert::fan).collect(),
                 self.clock
@@ -461,6 +475,9 @@ impl Shared {
             }
         });
         let at = self.clock.now();
+        let lock_hold = machine
+            .as_ref()
+            .map_or(Duration::ZERO, |m| m.longest_lock_hold().0);
         drop(machine);
         let _g = lock(&self.build);
         let snap = {
@@ -470,7 +487,12 @@ impl Shared {
             } else if let Some((status, fans)) = look
                 && p.snap.as_ref().is_none_or(|s| s.at <= at)
             {
-                p.snap = Some(Snap { at, status, fans });
+                p.snap = Some(Snap {
+                    at,
+                    status,
+                    fans,
+                    lock_hold,
+                });
             }
             p.snap.clone()
         };
@@ -573,6 +595,7 @@ impl Daemon {
             unknown,
             telemetry,
             job_status_interval,
+            retry,
         } = opts;
         let (cfg, config) = match config {
             Ok(c) => {
@@ -679,9 +702,14 @@ impl Daemon {
                     s,
                     it: Interpreter::default(),
                     tap: None,
+                    bound: telemetry,
                     on_close: None,
+                    cfg,
+                    source,
+                    mopts: machine,
+                    retry,
                 }
-                .run(cfg, source, machine, telemetry);
+                .run();
             })?
         };
         let intake = {
@@ -1309,7 +1337,12 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             let summary = s.quick_summary();
             // Faulted passes: `machine.recover` is allowed there, the rest
             // is refused by the command thread, which looks at the machine.
-            if !matches!(summary, Summary::Idle | Summary::Faulted) {
+            // `session.reconnect` also with no device and on a shut-down
+            // machine (section 3's table).
+            let reconnect = matches!(call, Call::SessionReconnect);
+            let allowed = matches!(summary, Summary::Idle | Summary::Faulted)
+                || (reconnect && matches!(summary, Summary::NoDevice | Summary::Shutdown));
+            if !allowed {
                 let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
                 return s.respond(c, Some(id), Err(e));
             }
@@ -1317,7 +1350,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 let l = lock(&s.live);
                 (l.latched, l.estop_seq)
             };
-            if latched && !matches!(call, Call::MachineRecover) {
+            // A reconnect is taken while latched: its new machine is
+            // halted as it comes up and the latch stays until a recover
+            // requested after the stop (the way back after a stop on a
+            // lost link, which no recover can clear).
+            if latched && !matches!(call, Call::MachineRecover | Call::SessionReconnect) {
                 let e = ApiError::state(
                     Summary::Faulted,
                     format!(
@@ -1363,25 +1400,54 @@ struct CommandThread {
     s: Arc<Shared>,
     /// The console's interpreter (modal state shared by every client).
     it: Interpreter,
+    /// The telemetry tap on the session's machine.
     tap: Option<Tap>,
+    /// The tap's sockets between sessions (started on the next machine).
+    bound: Option<BoundTap>,
     on_close: Option<Box<dyn FnOnce() + Send>>,
+    /// The config every bring-up starts from (`None`: `config-error`).
+    cfg: Option<PrinterConfig>,
+    source: LinkSource,
+    mopts: MachineOptions,
+    retry: Option<Duration>,
+}
+
+/// Halts the session's machine if the command thread unwinds (a bug in
+/// the daemon): the machine would otherwise stay alive in [`Live`] with
+/// its heaters at their targets and motion queued, and nothing would
+/// serve the queue. Heaters off and every device halted; the machine is
+/// dropped with the daemon (which releases the motors).
+struct HaltOnUnwind(Arc<Shared>);
+
+impl Drop for HaltOnUnwind {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let m = lock(&self.0.live).machine.clone();
+        if let Some(m) = m {
+            m.halt("daemon command thread failed");
+        }
+        let mut q = self.0.queue.lock();
+        q.closing = true;
+        q.running = None;
+    }
 }
 
 impl CommandThread {
-    fn run(
-        mut self,
-        cfg: Option<PrinterConfig>,
-        mut source: LinkSource,
-        mopts: MachineOptions,
-        telemetry: Option<BoundTap>,
-    ) {
+    fn run(mut self) {
+        let _guard = HaltOnUnwind(self.s.clone());
         self.it.unknown = self.s.unknown.clone();
-        if let Some(cfg) = cfg {
-            self.bring_up(cfg, &mut source, mopts, telemetry);
-        }
+        self.bring_up(false);
         self.s.refresh(true);
         loop {
-            let next = self.s.queue.wait_until(None, |q| {
+            // No session (bring-up failed): try again every `retry`, and
+            // at once on a `session.reconnect` (it is in the queue).
+            let deadline = match (lock(&self.s.live).session, self.cfg.is_some(), self.retry) {
+                (Session::None, true, Some(r)) => Some(self.s.clock.now() + r),
+                _ => None,
+            };
+            let next = self.s.queue.wait_until(deadline, |q| {
                 if q.stop {
                     return Some(None);
                 }
@@ -1392,7 +1458,17 @@ impl CommandThread {
                 q.running = Some(c.call.method());
                 Some(Some(c))
             });
-            let Some(Some(cmd)) = next else { break };
+            let cmd = match next {
+                Some(Some(cmd)) => cmd,
+                Some(None) => break,
+                None if deadline.is_some() && !self.s.stopping.load(Ordering::SeqCst) => {
+                    // The retry's deadline passed with nothing queued.
+                    self.bring_up(true);
+                    self.s.refresh(true);
+                    continue;
+                }
+                None => continue,
+            };
             self.execute(cmd);
             self.s.queue.lock().running = None;
             // `Daemon::shutdown` waits for this.
@@ -1402,23 +1478,30 @@ impl CommandThread {
         self.close();
     }
 
-    fn bring_up(
-        &mut self,
-        cfg: PrinterConfig,
-        source: &mut LinkSource,
-        mopts: MachineOptions,
-        telemetry: Option<BoundTap>,
-    ) {
+    /// One bring-up from the config through the link source: `connecting`,
+    /// then `idle` (session up) or `no-device` (`last_error` says why).
+    ///
+    /// `retry`: the periodic retry in `no-device`. The summary stays
+    /// `no-device` while it runs and a failure is logged only when its
+    /// reason changed, so an absent device does not flood the event log.
+    fn bring_up(&mut self, retry: bool) {
+        let Some(cfg) = self.cfg.clone() else { return };
         let s = self.s.clone();
+        if !retry {
+            lock(&s.live).session = Session::Connecting;
+            s.kick();
+        }
         let fail = |e: String| {
-            {
+            let same = {
                 let mut l = lock(&s.live);
                 l.session = Session::None;
-                l.last_error = Some(e.clone());
+                l.last_error.replace(e.clone()).as_deref() == Some(e.as_str())
+            };
+            if !(retry && same) {
+                s.event(Level::Error, format!("bring-up failed: {e}"));
             }
-            s.event(Level::Error, format!("bring-up failed: {e}"));
         };
-        let links = match source(&cfg) {
+        let links = match (self.source)(&cfg) {
             Ok(l) => l,
             Err(e) => return fail(e),
         };
@@ -1426,7 +1509,7 @@ impl CommandThread {
         for n in &links.notes {
             s.event(Level::Info, n.clone());
         }
-        let m = match Machine::start(cfg, links.links, mopts) {
+        let m = match Machine::start(cfg, links.links, self.mopts) {
             Ok(m) => Arc::new(m),
             Err(e) => {
                 if let Some(f) = self.on_close.take() {
@@ -1441,7 +1524,17 @@ impl CommandThread {
         for w in m.warnings().iter().chain(&m.thermal_notices()) {
             s.event(Level::Warn, w.clone());
         }
-        if let Some(b) = telemetry {
+        // Real-time priority for the link threads (real devices, as the
+        // CLI): a refusal is a warning, not a failure.
+        for (n, r) in m.rt_status() {
+            if let Err(e) = r {
+                s.event(
+                    Level::Warn,
+                    format!("{n}: real-time priority refused ({e}); running at normal priority"),
+                );
+            }
+        }
+        if let Some(b) = self.bound.take() {
             match b.start(&m) {
                 Ok(t) => self.tap = Some(t),
                 Err(e) => s.event(Level::Warn, format!("telemetry tap not started: {e}")),
@@ -1453,19 +1546,54 @@ impl CommandThread {
         m.set_recover_gate(Some(Arc::new(move || {
             gate.upgrade().is_none_or(|s| s.recover_allowed())
         })));
-        // An `estop` during bring-up set the latch: under the lock that
-        // makes the machine visible, so a stop either finds the machine
-        // (and halts it itself) or is acted on here.
+        // An `estop` during bring-up (or latched before it: a reconnect
+        // keeps the latch) is acted on under the lock that makes the
+        // machine visible, so a stop either finds the machine (and halts
+        // it itself) or is acted on here.
         let estop = {
             let mut l = lock(&s.live);
             l.machine = Some(m.clone());
             l.session = Session::Up;
+            l.last_error = None;
             l.latched
         };
         if estop {
             m.halt(ESTOP_REASON);
         }
         s.event(Level::Info, format!("machine {}", m.state()));
+    }
+
+    /// End the session for a `session.reconnect`: as at shutdown (every
+    /// device halted, heaters off, motors released), the daemon itself
+    /// stays. The telemetry tap keeps its sockets for the next machine.
+    fn end_session(&mut self) {
+        let s = self.s.clone();
+        let m = {
+            let mut l = lock(&s.live);
+            l.job = None;
+            l.starting = false;
+            if l.session == Session::Up {
+                l.session = Session::Closing;
+            }
+            l.machine.take()
+        };
+        if let Some(t) = self.tap.take() {
+            self.bound = t.detach();
+        }
+        if let Some(m) = m {
+            if m.state() != State::Shutdown
+                && let Err(e) = m.shutdown()
+            {
+                s.event(Level::Warn, format!("session end: {e}"));
+            }
+            m.set_recover_gate(None);
+            drop(m);
+        }
+        if let Some(f) = self.on_close.take() {
+            f();
+        }
+        lock(&s.live).session = Session::None;
+        s.event(Level::Info, "session ended (motors released, heaters off)");
     }
 
     fn close(&mut self) {
@@ -1525,6 +1653,11 @@ impl CommandThread {
             self.clear_starting(&call);
             let e = ApiError::new(ErrorCode::Cancelled, format!("{method}: {why}"));
             return s.respond(client, Some(id), Err(e));
+        }
+        if matches!(call, Call::SessionReconnect) {
+            let r = self.reconnect();
+            s.refresh(true);
+            return s.respond(client, Some(id), r);
         }
         let Some(m) = s.machine() else {
             self.clear_starting(&call);
@@ -1630,6 +1763,45 @@ impl CommandThread {
                     format!("{method} is not a queued method"),
                 )),
             ),
+        }
+    }
+
+    /// `session.reconnect`: end the session (if any), bring up again.
+    fn reconnect(&mut self) -> Result<Value, ApiError> {
+        if self.cfg.is_none() {
+            return Err(ApiError::state(
+                Summary::ConfigError,
+                "session.reconnect: the config did not load",
+            ));
+        }
+        let mut output = Vec::new();
+        if lock(&self.s.live).machine.is_some() {
+            self.end_session();
+            output.push("session ended: every device halted, heaters off, motors released".into());
+        }
+        // The console's modal state belonged to the old machine.
+        self.it = Interpreter {
+            unknown: self.s.unknown.clone(),
+            ..Interpreter::default()
+        };
+        self.bring_up(false);
+        let l = lock(&self.s.live);
+        match (&l.machine, &l.last_error) {
+            (Some(m), _) => {
+                output.push(format!("bring-up: machine {}", m.state()));
+                to_value(&OutputResult {
+                    output,
+                    machine: m.state().to_string(),
+                })
+            }
+            (None, e) => Err(ApiError::new(
+                ErrorCode::Io,
+                format!(
+                    "session.reconnect: bring-up failed: {}; retried every {} s",
+                    e.as_deref().unwrap_or("unknown"),
+                    self.retry.map_or(0, |r| r.as_secs())
+                ),
+            )),
         }
     }
 

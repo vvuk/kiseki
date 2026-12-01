@@ -38,6 +38,7 @@ pub(crate) fn machine_state(s: &Status) -> MachineState {
                 link_failed: d.link_failed.clone(),
             })
             .collect(),
+        lock_hold_max_s: 0.0,
     }
 }
 

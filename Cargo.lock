@@ -676,6 +676,7 @@ dependencies = [
  "kiseki-api",
  "kiseki-config",
  "kiseki-gcode",
+ "kiseki-host",
  "kiseki-httpd",
  "kiseki-machine",
  "kiseki-sim",

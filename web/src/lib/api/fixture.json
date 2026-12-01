@@ -53,6 +53,7 @@
       "machine.enable",
       "machine.disable",
       "machine.recover",
+      "session.reconnect",
       "job.start",
       "job.pause",
       "job.resume",
@@ -187,6 +188,7 @@
             true,
             false
           ],
+          "lock_hold_max_s": 0.25,
           "position": [
             10.5,
             20.5,
@@ -210,7 +212,7 @@
   },
   "requests": {
     "estop": {
-      "id": 14,
+      "id": 15,
       "method": "estop",
       "params": {}
     },
@@ -227,22 +229,22 @@
       }
     },
     "job.cancel": {
-      "id": 13,
+      "id": 14,
       "method": "job.cancel",
       "params": {}
     },
     "job.pause": {
-      "id": 11,
+      "id": 12,
       "method": "job.pause",
       "params": {}
     },
     "job.resume": {
-      "id": 12,
+      "id": 13,
       "method": "job.resume",
       "params": {}
     },
     "job.start": {
-      "id": 10,
+      "id": 11,
       "method": "job.start",
       "params": {
         "file": "benchy.gcode"
@@ -271,6 +273,11 @@
     "machine.recover": {
       "id": 9,
       "method": "machine.recover",
+      "params": {}
+    },
+    "session.reconnect": {
+      "id": 10,
+      "method": "session.reconnect",
       "params": {}
     },
     "state.get": {
@@ -367,6 +374,12 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "session.reconnect": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
     "state.get": {
       "config": {
         "errors": [
@@ -444,6 +457,7 @@
           true,
           false
         ],
+        "lock_hold_max_s": 0.25,
         "position": [
           10.5,
           20.5,

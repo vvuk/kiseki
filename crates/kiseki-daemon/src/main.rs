@@ -2,20 +2,26 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-daemon`: the host daemon (`docs/daemon-proposal.md`), slice 1:
-//! a simulated printer only.
+//! `kiseki-daemon`: the host daemon (`docs/daemon-proposal.md`), slices 1
+//! and 2: the config's real devices, or a simulated printer with `--sim`.
 //!
 //! ```text
-//! kiseki-daemon --config FILE --sim [--boards DIR]... [--seed N]
-//!               [--pace N | --realtime]
+//! kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]]
+//!               [--boards DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
 //!               [--telemetry[=PATH|ADDR:PORT]]
 //! ```
 //!
-//! * `--sim`: required (real devices are slice 2). The printer runs in
-//!   virtual time held to real time (`--pace N`: N times real time,
-//!   default 1), or on the real clock with `--realtime`.
+//! * without `--sim`: the devices of the config over their links (serial
+//!   path, USB id, CAN). A device that is absent or does not answer leaves
+//!   the daemon in `no-device`, tried again every 2 s; a link lost later
+//!   faults the machine and needs `session.reconnect`. The link threads
+//!   ask for real-time priority as `kiseki-cli` does (config
+//!   `realtime-priority #false` or `--no-rt` turns it off).
+//! * `--sim`: a simulated printer in virtual time held to real time
+//!   (`--pace N`: N times real time, default 1), or on the real clock with
+//!   `--realtime`.
 //! * `--socket PATH`: the Unix socket (default
 //!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600; required when
 //!   `XDG_RUNTIME_DIR` is not set).
@@ -31,8 +37,10 @@
 //!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`.
 //! * `--telemetry`: the telemetry tap, as `kiseki-cli print --telemetry`.
 //!
-//! SIGINT or SIGTERM: a running job is cancelled, the simulated machine is
-//! shut down and the socket removed; a second signal exits at once.
+//! SIGINT or SIGTERM: a running job is cancelled, the machine is shut down
+//! (every device halted, heaters off, motors released) and the socket
+//! removed; a second signal exits at once (the devices' host-loss timeout
+//! then releases the drivers).
 //!
 //! SIGUSR1: an emergency stop, exactly as the API's `estop` (latched until
 //! a `machine.recover` requested afterwards); the daemon keeps running.
@@ -59,6 +67,7 @@ struct Opts {
     seed: u64,
     pace: f64,
     realtime: bool,
+    no_rt: bool,
     socket: Option<PathBuf>,
     listen: Option<String>,
     allow_origins: Vec<String>,
@@ -67,8 +76,8 @@ struct Opts {
     telemetry: Option<Listen>,
 }
 
-const USAGE: &str = "usage: kiseki-daemon --config FILE --sim [--boards DIR]... [--seed N] \
-[--pace N | --realtime] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
+const USAGE: &str = "usage: kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]] \
+[--boards DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -79,6 +88,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         seed: 1,
         pace: 1.0,
         realtime: false,
+        no_rt: false,
         socket: kiseki_api::default_socket(),
         listen: Some(kiseki_api::DEFAULT_ADDR.into()),
         allow_origins: Vec::new(),
@@ -98,6 +108,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--boards" => o.boards.push(val("--boards")?.into()),
             "--sim" => o.sim = true,
             "--realtime" => o.realtime = true,
+            "--no-rt" => o.no_rt = true,
             "--seed" => {
                 o.seed = val("--seed")?
                     .parse()
@@ -133,10 +144,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             kiseki_api::NO_DEFAULT_SOCKET
         ));
     }
-    if !o.sim {
-        return Err(
-            "this daemon drives a simulated printer only (real devices: slice 2 of docs/daemon-proposal.md); run with --sim".into(),
-        );
+    if !o.sim && (o.realtime || o.pace != 1.0) {
+        return Err("--pace and --realtime apply to --sim only".into());
     }
     Ok(o)
 }
@@ -172,6 +181,9 @@ fn run(o: Opts) -> Result<(), String> {
     // with the diagnostics in the state.
     let config = PrinterConfig::load(&o.config, &LoadOptions { board_dirs: boards })
         .map(|mut cfg| {
+            if !o.sim {
+                return cfg;
+            }
             // The simulator's probe is not the machine's: its calibration
             // comes from the simulator's model, and a calibration run
             // here never writes the real machine's file.
@@ -201,7 +213,7 @@ fn run(o: Opts) -> Result<(), String> {
 
     // The creator of a virtual world is one of its participants: this
     // thread, which from here on waits only through the clock.
-    let clock = if o.realtime {
+    let clock = if o.realtime || !o.sim {
         kiseki_time::Clock::real()
     } else {
         kiseki_time::World::new(o.seed)
@@ -223,7 +235,18 @@ fn run(o: Opts) -> Result<(), String> {
         },
         ..SimOptions::default()
     };
-    let (source, _sim) = kiseki_daemon::sim_source(so);
+    let mut mopts = kiseki_machine::MachineOptions::default();
+    let source = if o.sim {
+        kiseki_daemon::sim_source(so).0
+    } else {
+        // As kiseki-cli against devices: the link threads ask for
+        // real-time priority unless the config or `--no-rt` says not to.
+        let rt = config.as_ref().is_ok_and(|c| c.machine.realtime_priority);
+        if rt && !o.no_rt {
+            mopts.hub = kiseki_host::relay::HubConfig::realtime();
+        }
+        kiseki_daemon::real_source(kiseki_machine::OpenOptions::default())
+    };
     // Bound before bring-up: a taken address fails before anything runs.
     let telemetry = match &o.telemetry {
         Some(l) => {
@@ -246,6 +269,7 @@ fn run(o: Opts) -> Result<(), String> {
     let mut dopts = DaemonOptions::new(printer.clone(), config, source, gcode_dir.clone());
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
+    dopts.machine = mopts;
 
     let stop = Arc::new(AtomicBool::new(false));
     // The signal handlers (signal-hook's) only write to a pipe; this
@@ -292,7 +316,10 @@ fn run(o: Opts) -> Result<(), String> {
     }
 
     let pace_stop = Arc::new(AtomicBool::new(false));
-    let pacer = if virtual_time {
+    let pacer = if !o.sim {
+        eprintln!("devices: real, from the config");
+        None
+    } else if virtual_time {
         eprintln!("sim: virtual time, paced at {}x real time", o.pace);
         clock
             .pace(o.pace, Duration::from_millis(10), pace_stop.clone())

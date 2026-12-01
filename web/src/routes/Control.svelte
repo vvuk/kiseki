@@ -134,6 +134,7 @@
       <button disabled={!idle || view.isBusy('machine.home')} onclick={() => view.run('machine.home', { axes: [] })}>Home</button>
       <button disabled={!idle || view.isBusy('machine.disable')} onclick={() => view.run('machine.disable', {})}>Release motors</button>
       <button class:primary={summary === 'faulted'} disabled={!open || (summary !== 'faulted' && summary !== 'idle') || view.isBusy('machine.recover')} onclick={() => view.run('machine.recover', {})}>Recover</button>
+      <button title="End the session (motors released, heaters off) and bring the machine up again" disabled={!open || !['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('session.reconnect')} onclick={() => view.run('session.reconnect', {})}>Reconnect</button>
     </div>
   </Panel>
 

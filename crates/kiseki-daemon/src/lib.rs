@@ -6,7 +6,9 @@
 //! machine, accepts commands from several clients at once, runs one print
 //! job at a time and publishes state (`docs/daemon-proposal.md`).
 //!
-//! Slice 1: the simulator only. Two layers:
+//! Slices 1 and 2: a simulated printer ([`sim_source`]) or the config's
+//! real devices ([`real_source`]); bring-up retried while no device
+//! answers, `session.reconnect` after a lost link. Two layers:
 //!
 //! * [`core`]: [`Daemon`], [`DaemonHandle`]; command, intake and
 //!   publisher threads on a `kiseki_time::Clock`. Tests and in-process
@@ -31,6 +33,23 @@ pub use crate::core::{
 
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use std::sync::{Arc, Mutex};
+
+/// A link source for the config's real devices: every bring-up opens
+/// them anew with `kiseki_machine::open_links_with` (serial paths, USB
+/// devices by id under `/dev/serial/by-id`, CAN discovery with the
+/// `socketcan` feature of `kiseki-machine`). Dropping the links closes
+/// them; nothing runs at close.
+pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
+    Box::new(move |cfg| {
+        kiseki_machine::open_links_with(cfg, &opts)
+            .map(|(links, notes)| Links {
+                links,
+                notes,
+                on_close: None,
+            })
+            .map_err(|e| e.to_string())
+    })
+}
 
 /// The simulated printer of a [`sim_source`], while its session is up
 /// (tests inject faults through it).

@@ -116,8 +116,9 @@ pub type JobSource = Box<dyn Fn() -> Option<JobSnap> + Send + Sync>;
 pub struct Tap {
     stop: Arc<AtomicBool>,
     job: Arc<Mutex<Option<JobSource>>>,
-    joiner: Option<Joiner<()>>,
+    joiner: Option<Joiner<Vec<Listener>>>,
     unix_paths: Vec<PathBuf>,
+    opts: TapOptions,
 }
 
 impl std::fmt::Debug for Tap {
@@ -265,12 +266,17 @@ impl BoundTap {
             interval: self.opts.interval.max(Duration::from_millis(1)),
         };
         // On an error the sockets are removed by `self`'s drop.
-        let joiner = clock.spawn_daemon("kiseki-telemetry", move || s.run())?;
+        let joiner = clock.spawn_daemon("kiseki-telemetry", move || {
+            s.run();
+            // Handed back to [`Tap::detach`]; clients are closed here.
+            std::mem::take(&mut s.listeners)
+        })?;
         Ok(Tap {
             stop,
             job,
             joiner: Some(joiner),
             unix_paths: std::mem::take(&mut self.unix_paths),
+            opts: self.opts.clone(),
         })
     }
 }
@@ -327,6 +333,21 @@ impl Tap {
     /// Stop the sampler, close every client, remove the Unix sockets.
     pub fn stop(mut self) {
         self.end();
+    }
+
+    /// Stop the sampler and close every client, keeping the listening
+    /// sockets bound: the returned [`BoundTap`] is started on the next
+    /// machine (a daemon's new session; clients reconnect and get that
+    /// machine's `hello`). `None` if the sampler thread could not be
+    /// joined (the sockets are then removed).
+    pub fn detach(mut self) -> Option<BoundTap> {
+        self.stop.store(true, Ordering::SeqCst);
+        let listeners = self.joiner.take()?.join().ok()?;
+        Some(BoundTap {
+            listeners,
+            unix_paths: std::mem::take(&mut self.unix_paths),
+            opts: self.opts.clone(),
+        })
     }
 
     fn end(&mut self) {
