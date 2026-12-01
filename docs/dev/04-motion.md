@@ -135,12 +135,17 @@ rounding. `MotorGen` builds them:
   chosen from the mirror's exact position so the segment ends on the ideal
   position of its last sample.
 * At a corner a motor's velocity steps between two samples. If the resulting
-  position offset would exceed `KINK_TOLERANCE` (0.01 microstep) a one-sample
-  segment takes the step.
+  position offset would exceed the corner tolerance (the merge tolerance, at
+  least `KINK_TOLERANCE` = 0.01 microstep) a one-sample segment takes the
+  step; below it the offset is spread over the segment.
 * Adjacent pieces merge into one segment when one quadratic stays within the
   device's merge tolerance of all of them (0.25 microstep on CAN, 0.1
-  otherwise by default). This is what keeps the segment rate inside a CAN
-  bus's capacity.
+  otherwise by default). Where no quadratic does (fine-chord arcs, polyline
+  corners, shaped corners), one cubic (order 3, the wire's `d3`) is tried
+  under the same check. This is what keeps the segment rate inside a CAN
+  bus's capacity and the device queues holding their 100 ms. Every sample
+  stays within the merge tolerance plus 0.01 microstep of the ideal
+  (`docs/motion.md`, "Error bound of the fit").
 * The last piece of a run is a deceleration onto each motor's whole-microstep
   target and carries the end flag.
 

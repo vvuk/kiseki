@@ -43,10 +43,16 @@ moves continuously (extruder as a motion axis), slicer G-code
 tests run in deterministic virtual time (`kiseki-time`). Input shaping
 (`zv`, `mzv`, `zvd` per axis) and pressure advance run on the simulator as
 a host transform stage between lookahead and segment generation
-(`kiseki-machine/src/shaping.rs`; exact order-2 segments, no wire change;
+(`kiseki-machine/src/shaping.rs`; no wire change;
 config `input-shaper`, `pressure-advance`; G-code `SET_INPUT_SHAPER`,
 `SET_PRESSURE_ADVANCE`, `M900`; `docs/host-architecture.md` "Input shaping
-and pressure advance"), not on hardware, no calibration tools. Host daemon
+and pressure advance"), not on hardware, no calibration tools. Segment fit
+(user decision 2026-11-30): the corner tolerance follows the merge
+tolerance and dense stretches get one cubic (order-3) segment where no
+quadratic fits (host only, same error bound; `docs/motion.md` "Cubic fit
+of dense stretches"); on the simulator the device queues of a 1200 mm/s
+CoreXY model now hold 100 ms on the dense jobs with and without shaping,
+except the fast print unshaped (77 ms: the speed limiter's lag, ksk-4h5c). Host daemon
 (`docs/daemon-proposal.md`, accepted 2026-11-30): slice 1 runs on the
 simulator only (`kiseki-daemon --config printers/<x>.kdl --sim`: owns the
 machine, one serialised command queue, console G-code, one print job with

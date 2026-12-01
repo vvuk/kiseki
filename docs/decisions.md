@@ -180,6 +180,23 @@ to #178).
 | Whether the extrusion should follow the shaper's smoothing of the toolhead speed (it follows the planned speed on the delayed time base) | second-order effect; needs prints | OPEN | [host-architecture](host-architecture.md) |
 | `MotorGen::add_with` (any quadratic over a sample range), `QueueOptions::capture` test hook, stage history trimmed to the shaper length plus 50 ms | — | impl | `crates/kiseki-machine/src/shaping.rs` |
 
+### Segment fit of dense stretches (2026-11-30, ksk-s9ay, ksk-g79n)
+
+Built on the simulator, host only (no wire, evaluator or firmware change;
+`SCHEMA_HASH` unchanged); nothing run on hardware (hardware-test-queue
+#185). The cubic row completes the DECIDED 2026-11-27 hybrid and replaces
+the "Deviation from the DECIDED hybrid" row of the section above.
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Fix the queue shortfall of fine-chord paths first by (A) tying the corner (kink) tolerance to the merge tolerance and (B) building the cubic (order-3) fit of dense stretches, the half of the 2026-11-27 hybrid not built; then re-measure with shaping on. Not chosen: a larger merge tolerance, a deeper device queue, a sharper speed limiter | 64 full queue slots held 26 to 48 ms on a 1200 mm/s CoreXY model; a quarter of the segments there were 1-tick corner segments | DECIDED 2026-11-30 (user) | [motion](motion.md) "Corners", "Cubic fit of dense stretches" |
+| Corner tolerance = `max(merge tolerance, KINK_TOLERANCE)` (0.1 µstep on USB, 0.25 on CAN; 0.01 at merge tolerance 0, as before) | a corner offset below the merge tolerance is an error merging already accepts; tolerance 0 keeps the exact behaviour | PROPOSED (implemented) | [motion](motion.md) "Corners" |
+| No separate error budget for the fit: the merge check runs on the emitted polynomial (candidate plus the anchoring line from the exact start position) against `merge tolerance + min(carried offset, KINK_TOLERANCE)`. Bound per sample: merge tolerance + 0.01 µstep + wire rounding (1.4 µm at 80 steps/mm on USB, 3.3 µm on CAN), the same as before the change | one knob, one bound, unchanged accuracy; tested against the ideal (`sampled_segments_follow_the_ideal_trajectory`) and against the exact stream on the simulator (`fitted_stream_stays_within_the_bound_of_the_exact_one`) | PROPOSED (implemented) | [motion](motion.md) "Error bound of the fit" |
+| "Dense" = where no quadratic covers the open segment and the next piece within the limit; then one cubic through the ideal one sample before, at 1/3, 2/3 and the end is tried. No rate threshold. Bounds: `MAX_CUBIC_DURATION`, 256 pieces, emitted half a horizon ahead, evaluator cubic delta bound below 100 µstep/tick, per-tick step at least 0.01 below the step cap (else not taken, never a fault); the fit runs after shaping; the last piece of a run is never merged (stops end at rest as before); homing and probing do not use the generator | the smallest rule that removes the measured shortfall on the dense jobs; a rate trigger would leave sparse corners cut by 1-tick segments | PROPOSED (implemented) | same |
+| `QueueOptions::fit` (`FitOptions`): `DEFAULT` = both rules; `LEGACY` = the generator before, bit for bit (test `legacy_fit_sends_the_stream_recorded_before_the_cubic_fit`), kept for comparisons and tests | before/after measurements in one build | impl | `crates/kiseki-machine/src/trajectory.rs` |
+| Corner floor of the segment-rate limit with shaping (ksk-znog): left unscaled | with the fit, every shaped run measured kept 100 ms, with 15 to 26 % fewer segments than before | impl | [host-architecture](host-architecture.md) "Input shaping and pressure advance" |
+| Telemetry `motion.speed_mm_s` is none while an axis is unhomed | the first snapshot read the jump from the origin to the start position as 786 mm/s | impl | [monitor](monitor.md) |
+
 ## Thermal with continuous motion (2026-11-27, motion on thermal main)
 
 | decision | reason | status | doc |

@@ -17,6 +17,15 @@ differs from the recommendation below in these points:
    a CAN toolhead: longer E segments and deeper queues") was likewise not
    needed on the simulator; it stays open for real CAN hardware
    (hardware-test-queue #176).
+   **Update 2026-11-30 (user decision, ksk-s9ay / ksk-g79n): the cubic
+   half is now built**, differently from D: not a per-batch refit with a
+   rate trigger and its own 0.05 µstep budget, but a cubic tried inside the
+   existing merge wherever no quadratic covers the stretch, under the same
+   bound as merging (merge tolerance + 0.01 µstep; `docs/motion.md`,
+   "Cubic fit of dense stretches"), after shaping. Together with the
+   corner tolerance tied to the merge tolerance it was needed on a fast
+   CoreXY model, not on the example printers (`docs/host-architecture.md`,
+   "Queue-time guarantee").
 2. **Smoothed pressure advance is piecewise quadratic, not cubic.** Fact 1
    below says a box window makes the advance piecewise cubic. The box
    average of `de/dt` is the finite difference
@@ -170,7 +179,9 @@ budget.
 * The extruder is the fourth pose coordinate with its own motor map, so PA
   is a per-motor term on that map only.
 * The merge tolerance (`QueueOptions::merge_tolerance`) and `KINK_TOLERANCE`
-  are the existing error knobs; a refit error budget joins them.
+  are the existing error knobs; a refit error budget joins them. (As
+  built, 2026-11-30: no separate budget; the cubic fit uses the merge
+  tolerance.)
 
 Follow-up beans: input shaping ksk-jwq2, pressure advance ksk-l9rq,
 cubic refit of dense stretches ksk-g79n, host stall margin and device queues ksk-rnol.

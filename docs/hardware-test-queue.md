@@ -4087,3 +4087,22 @@ Config: the `neopixel "strip"` node of
 - [ ] `max-brightness 0.25`: visibly dimmer; current at full white about a quarter of the uncapped value (meter in the 5 V line).
 - [ ] An SK6812RGBW strip with `color-order "GRBW"`: `WHITE=1` lights the white LED only.
 - [ ] Machine fault and host kill: the strip keeps its colours; board reset: the strip keeps what it had latched or goes dark (LED-dependent), the data line is low.
+
+## 185. Cubic segments and the queued-time guarantee on hardware (ksk-s9ay)
+
+The segment fit (corner tolerance tied to the merge tolerance, cubic fit
+of dense stretches; `docs/motion.md` "Cubic fit of dense stretches") has
+run on the simulator only. The firmware has always accepted order-3
+segments (the evaluator's `d3`), but no print stream with cubic segments
+has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
+
+- [ ] `kiseki-cli --serial PATH bench stream --profile b` (recorded print
+  segments of `printers/test-print.gcode`, now about 14 % cubic on the
+  Ender example): expected no fault, the final position check bit-exact,
+  motion tick cost within the burst image's budget (`fw/README.md`); record
+  the tick cost next to the last measurement without cubic segments.
+- [ ] The same with `KISEKI_STEP_OUTPUT=timed` (bench image): expected no
+  `INTERNAL_STEPS_LOST`, no late steps beyond the earlier runs.
+- [ ] With a printer printing (after #176): `print printers/test-print.gcode`
+  reports every device's least queued motion at or above 100 ms; record
+  it and the segment count per device with `--sim` for comparison.

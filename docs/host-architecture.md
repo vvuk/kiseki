@@ -1004,6 +1004,44 @@ command thread                          motion thread ("machine-motion")
   ~2 s of a dense stretch (0.05 mm arcs averaged 1924 instead of 2797
   moves/s). The motion thread asks for the relay threads' real-time
   priority on real machines.
+  **Segment fit (user decision 2026-11-30, ksk-s9ay).** On a fast CoreXY
+  model (`printers/sovol-zero-sim.kdl`, 1200 mm/s, 40 000 mm/s², step cap
+  16) fine-chord arcs left the 64-deep queue full with credit 0 yet holding
+  26 to 48 ms: segments of 0.7 to 0.8 ms, a quarter of them 1-tick corner
+  segments ("20, 1, 20, 1" ticks per 0.2 mm chord). Two host-only changes
+  answer it (`docs/motion.md`, "Corners", "Cubic fit of dense stretches",
+  "Error bound of the fit"; the error bound is unchanged at merge
+  tolerance + 0.01 µstep): the corner tolerance is tied to the merge
+  tolerance, and where no quadratic covers a stretch one cubic is tried.
+  Measured on the simulator (virtual time, one run each, scratch probe
+  that runs the `gcode` path with the CLI's simulated link delay and
+  jitter; least queued motion is `MotionStats::min_buffered` of the main
+  device, the toolhead held 150 ms everywhere; before = `FitOptions::LEGACY`,
+  bit for bit the generator before):
+
+  | job | shaping | least queued before / after | below 100 ms before / after | segments (main) before / after | 1-tick share before / after |
+  |---|---|---|---|---|---|
+  | `sovol-zero-dense.gcode`, max-velocity 300 | off | 27.9 / 103.9 ms | 0.138 / 0 s | 9678 / 7705 | 17.2 / 0 % |
+  | same | `mzv` 60/51 Hz | 77.8 / 150 ms | 0.023 / 0 s | 19503 / 14488 | 0.7 / 0 % |
+  | `sovol-zero-dense.gcode`, 1200 | off | 150 / 150 ms | 0 / 0 s | 9258 / 7618 | 14.0 / 0 % |
+  | same | `mzv` 60/51 Hz | 122.9 / 150 ms | 0 / 0 s | 18615 / 14121 | 0.8 / 0 % |
+  | test print x8 speed (perimeters 320, infill 960 mm/s), 1200 | off | 48.0 / **77.3 ms** | 3.003 / 0.248 s | 18851 / 13065 | 5.3 / 0 % |
+  | same | `mzv` 60/51 Hz | 73.5 / 102.8 ms | 1.473 / 0 s | 27708 / 23598 | 0.9 / 0 % |
+  | `test-print.gcode`, Ender 3 / Trident | off and `mzv` 40/34 Hz | 150 / 150 ms | 0 / 0 s | -20 % / -16 to -22 % | 8 to 10 / 0 % |
+
+  The corner rule alone (no cubic) gave 35.4 ms and 56.9 ms on the first
+  and fifth rows. **Still short:** the fast print without shaping, by
+  22.7 ms, 0.25 s in all: once per layer at the start of the circle
+  perimeter (toolhead about (95, 80) to (72, 95) mm), entered at 290 to
+  370 mm/s from long infill; there the speed limit still uses the density
+  learned on the infill (the EWMA lags about 20 moves, the corner floor
+  does not fire on 0.2 mm chords of a gentle arc), the queue fills with
+  about 1.3 ms segments until the limit catches up (toolhead down to
+  140 mm/s). What binds is the limiter's lag, not the fit (bean
+  ksk-4h5c: density from the planned trapezoid, and/or a deeper queue;
+  not chosen). Print time: the fast print's planned motion 92.3 s before,
+  87.3 s after (the limiter slows less); the others within 1 %. Peak
+  µstep per tick unchanged (6.79 Sovol, 0.80 Ender, 3.39 Trident).
 * **Flush points.** `wait_idle` (M400; through the print-time hook, then
   waiting for the run to end), `home`, `move_to`, `disable`. Position: M114
   reports the queued view (`Machine::queued_pose`); `Machine::position` is
@@ -1202,9 +1240,10 @@ quadratic, so every motor's shaped position is exactly a quadratic in the
 sample index between two breakpoints (a planned piece boundary shifted by
 one impulse time). `shaping::emit` gives each such interval to the motor's
 `MotorGen` as one quadratic (`MotorGen::add_with`); anchoring, merging
-within the device's `merge-tolerance`, 1-sample segments at velocity steps
-and the wire limit checks are the generator's as for unshaped motion. No
-cubic segments are produced.
+within the device's `merge-tolerance`, the corner rule, the cubic fit of
+dense stretches and the wire limit checks are the generator's as for
+unshaped motion (the fit runs after shaping, on the shaped pieces: a
+corner's impulse steps are fitted together where one cubic covers them).
 
 **Time alignment.** Every channel's impulse set is shifted so that its
 centre (a shaper's amplitude-weighted mean time; the unit impulse of the
@@ -1270,8 +1309,11 @@ superpose.
   with them, `mzv` at 40 and 35 Hz on X and Y and advance 0.04 s (smooth
   time 0.04 s), the file takes 7:23 (cartesian) and 7:08 (CoreXY), least
   queued motion 150 ms on every device. The corner floor of the segment-rate
-  limit is not scaled by the impulse count (bean ksk-znog). The cubic
-  refit of dense stretches from the proposal is not built for now; the user decided it is built with the queue-shortfall work (beans ksk-g79n, ksk-s9ay).
+  limit is not scaled by the impulse count (bean ksk-znog); with the
+  cubic fit (2026-11-30) shaped corners mostly need no extra segments:
+  segments with `mzv` on the Sovol-class jobs fell 15 to 26 % and every
+  shaped run kept 100 ms (table in "Queue-time guarantee"), so the floor
+  is left as it is.
 
 **Limits: the proofs.** `Inner::mixed_axis_caps`, `Inner::advance_limits`
 (`machine.rs`), `Cornering::e_window` (`lookahead.rs`); read back with
