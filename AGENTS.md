@@ -223,6 +223,15 @@ How work is done in this repo. These rules apply to every agent.
 
 **Coordinating agents (for whoever dispatches work)**
 
+- Agent roles are defined in `.claude/agents/`: `implementer` (builds and
+  tests its own work), `reviewer` (independent, read-only, tries to break
+  it), `fixer` (acts on the review file), `integrator` (rebase, conflicts,
+  checks), `scout` (read-only discovery and simulator measurements),
+  `designer` (proposal and decisions list, no code), `bench` (the only one
+  that touches the board). Name the model on every dispatch (`sonnet` or
+  `opus`); sub-agents never run on the coordinator's model unless the user
+  asks (user decision 2026-11-30).
+
 - Give each agent a narrow brief: the two or three docs that matter and the
   code it will touch, not all of `docs/`.
 - Start a fresh agent for a new round once a builder's context is large
