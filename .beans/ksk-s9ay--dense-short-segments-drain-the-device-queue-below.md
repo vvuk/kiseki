@@ -1,11 +1,11 @@
 ---
 # ksk-s9ay
 title: Dense short segments drain the device queue below the 100 ms guarantee
-status: todo
+status: in-progress
 type: bug
 priority: high
 created_at: 2026-11-30T22:11:37Z
-updated_at: 2026-11-30T22:11:37Z
+updated_at: 2026-12-01T05:17:06Z
 ---
 
 Simulator study of a fast CoreXY printer (printers/sovol-zero-sim.kdl, 2026-11-30): in fine-chord circles (0.2 mm chords at up to 1200 mm/s, 40000 mm/s^2) the 64-deep per-motor queue is full with credit 0, yet holds only 26-46 ms of motion (guarantee: min_queue_time 100 ms, queue.rs; limiter link_limit in machine.rs). Warning only on the simulator; on a real host a stall longer than the queued time gives QueueUnderrun and a halt.

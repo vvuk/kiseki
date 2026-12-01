@@ -751,7 +751,10 @@ impl Machine {
             .map(|(m, &r)| m.mm_at(r))
             .collect();
         let p = g.kin.toolhead_from_motors(&mm);
-        let toolhead = [0, 1, 2].map(|i| Some(p[i]));
+        // Unhomed axes have no speed: the position they report jumps when
+        // bring-up or homing sets it (the first snapshot used to read the
+        // jump from the origin to the start position as a speed).
+        let toolhead = [0, 1, 2].map(|i| g.homed[i].then_some(p[i]));
         let segments: u64 = st.per_device.iter().map(|d| d.0).sum();
         let pieces = st.merged + st.generated;
         let snap = Snapshot {

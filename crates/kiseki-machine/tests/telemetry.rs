@@ -135,6 +135,20 @@ fn tap_streams_and_stays_deterministic() {
             .any(|s| s.motion.speed_mm_s.unwrap_or(0.0) > 50.0),
         "no snapshot saw the toolhead moving"
     );
+    // No speed from a position that bring-up or homing set: none while an
+    // axis is unhomed, and none above the moves' 150 mm/s (the first
+    // snapshot used to read the jump to the start position as a speed).
+    for s in &snaps {
+        if s.motion.toolhead_mm.iter().any(Option::is_none) {
+            assert_eq!(s.motion.speed_mm_s, None, "seq {}", s.seq);
+        }
+        assert!(
+            s.motion.speed_mm_s.unwrap_or(0.0) <= 151.0,
+            "seq {}: {:?} mm/s",
+            s.seq,
+            s.motion.speed_mm_s
+        );
+    }
     assert!(
         snaps.iter().any(|s| s.devices[0]
             .motors

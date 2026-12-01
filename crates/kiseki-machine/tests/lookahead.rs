@@ -260,6 +260,17 @@ fn sampled_segments_follow_the_ideal_trajectory() {
             e,
         ]);
     }
+    // A small circle of 0.2 mm chords (dense: about 1 ms per chord).
+    let l = *pts.last().unwrap();
+    for i in 1..=63 {
+        let a = 2.0 * std::f64::consts::PI * f64::from(i) / 63.0;
+        pts.push([
+            l[0] + 2.0 * (1.0 - a.cos()),
+            l[1] + 2.0 * a.sin(),
+            1.0,
+            l[3] + 0.006 * f64::from(i),
+        ]);
+    }
     let l = *pts.last().unwrap();
     pts.push([l[0] + 30.0, l[1], 1.0, l[3] + 1.0]);
     pts.push([l[0] + 30.0, l[1], 1.0, l[3] + 0.2]); // retract
@@ -280,7 +291,11 @@ fn sampled_segments_follow_the_ideal_trajectory() {
         k_ref: 1,
         period,
     };
-    for tol in [0.0, 0.25] {
+    let mut counts = Vec::new();
+    for (fit, tol) in [FitOptions::LEGACY, FitOptions::DEFAULT]
+        .into_iter()
+        .flat_map(|f| [0.0, 0.1, 0.25].map(|t| (f, t)))
+    {
         let maps: Vec<MotorMap> = (0..4)
             .map(|i| MotorMap {
                 c: [0, 1, 2, 3].map(|j| ROWS[i][j] * SPM[i]),
@@ -294,7 +309,11 @@ fn sampled_segments_follow_the_ideal_trajectory() {
                 .iter()
                 .zip(&start)
                 .enumerate()
-                .map(|(i, (m, &s))| (i, MotorGen::new(*m, s, tol, 1 << 24, 120.0)))
+                .map(|(i, (m, &s))| {
+                    let mut g = MotorGen::new(*m, s, tol, 1 << 24, 120.0);
+                    g.fit = fit;
+                    (i, g)
+                })
                 .collect(),
         };
         let end = *pts.last().unwrap();
@@ -352,8 +371,9 @@ fn sampled_segments_follow_the_ideal_trajectory() {
             assert_eq!(pos, g.tail);
             let _ = ONE;
         }
+        let cubics: u64 = dg.motors.iter().map(|(_, g)| g.cubics).sum();
         println!(
-            "tolerance {tol}: {} pieces -> {segs} segments over 4 motors; worst |sample - ideal| {worst:.2e} µstep (final rest segment {worst_last:.3})",
+            "{fit:?} tolerance {tol}: {} pieces -> {segs} segments ({cubics} cubic) over 4 motors; worst |sample - ideal| {worst:.2e} µstep (final rest segment {worst_last:.3})",
             all.len()
         );
         // Every segment but the last follows the ideal within the merge
@@ -368,5 +388,25 @@ fn sampled_segments_follow_the_ideal_trajectory() {
         );
         let kinks: u64 = dg.motors.iter().map(|(_, g)| g.kinks).sum();
         println!("  1-sample corner segments: {kinks}");
+        counts.push((fit, tol, segs, kinks, cubics));
+    }
+    // The default fit: never more segments than before, fewer once there
+    // is a tolerance (corners and dense stretches fitted), no cubic and
+    // the same corners at tolerance 0 (exact merging only).
+    for &(fit, tol, segs, kinks, cubics) in &counts {
+        if fit != FitOptions::DEFAULT {
+            continue;
+        }
+        let (_, _, old, old_kinks, _) = counts
+            .iter()
+            .find(|c| c.0 == FitOptions::LEGACY && c.1 == tol)
+            .copied()
+            .unwrap();
+        assert!(segs <= old, "tolerance {tol}: {segs} vs {old}");
+        if tol > 0.0 {
+            assert!(segs < old, "tolerance {tol}: {segs} vs {old}");
+            assert!(kinks < old_kinks, "tolerance {tol}: kinks {kinks}");
+            assert!(cubics > 0, "tolerance {tol}: no cubic");
+        }
     }
 }

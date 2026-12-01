@@ -28,7 +28,7 @@
 
 use crate::lookahead::{self, Cornering, Kind, MoveSpec, Speeds, Trapezoid};
 use crate::machine::{Inner, Lost, secs, step_cap};
-use crate::trajectory::{DeviceGen, MotorGen, SampleGrid};
+use crate::trajectory::{DeviceGen, FitOptions, MotorGen, SampleGrid};
 use kiseki_host::Event;
 use kiseki_host::relay::HubLink;
 use kiseki_host::trigger::Device;
@@ -269,6 +269,11 @@ pub struct QueueOptions {
     /// Per-motor merge tolerance override, microsteps; `None`: each
     /// device's config `merge-tolerance` (0.25 on CAN, 0.1 otherwise).
     pub merge_tolerance: Option<f64>,
+    /// How segments are fitted: corner tolerance tied to the merge
+    /// tolerance and the cubic fit of dense stretches (both on by default,
+    /// user decision 2026-11-30); [`FitOptions::LEGACY`] is the generator
+    /// before them (comparisons and tests).
+    pub fit: FitOptions,
     /// Guaranteed queued time per motor on every device: the planner keeps
     /// at least this much sent motion on each device (merging, then a path
     /// speed limit where the device queue cannot hold it at the segment
@@ -301,6 +306,7 @@ impl Default for QueueOptions {
             gather: Duration::from_millis(20),
             period: Duration::from_millis(1),
             merge_tolerance: None,
+            fit: FitOptions::DEFAULT,
             link_fraction: 0.6,
             min_queue_time: Duration::from_millis(100),
             stop_at_corners: false,
@@ -1331,19 +1337,18 @@ impl Inner {
                 .enumerate()
                 .filter(|(_, m)| m.device == d)
             {
-                motors.push((
-                    i,
-                    MotorGen::new(
-                        self.motor_map(i),
-                        m.raw,
-                        self.opts
-                            .queue
-                            .merge_tolerance
-                            .unwrap_or(self.cfg.devices[d].merge_tolerance),
-                        self.opts.max_segment_ticks,
-                        cap,
-                    ),
-                ));
+                let mut g = MotorGen::new(
+                    self.motor_map(i),
+                    m.raw,
+                    self.opts
+                        .queue
+                        .merge_tolerance
+                        .unwrap_or(self.cfg.devices[d].merge_tolerance),
+                    self.opts.max_segment_ticks,
+                    cap,
+                );
+                g.fit = self.opts.queue.fit;
+                motors.push((i, g));
                 streams.push(RunStream {
                     motor: i,
                     index: m.index,

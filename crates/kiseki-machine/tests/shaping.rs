@@ -12,12 +12,18 @@ mod common;
 use common::*;
 use kiseki_config::{Axis, PrinterConfig, ShaperConfig, ShaperKind};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::trajectory::{FitOptions, KINK_TOLERANCE};
 use kiseki_machine::*;
 use kiseki_motion_eval::{ONE, Segment, state_after};
 use kiseki_proto::WireSegment;
 use std::sync::Arc;
 
 fn up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
+    up_q(cfg, so, QueueOptions::default())
+}
+
+/// [`up`] with these queue options (segment capture turned on).
+fn up_q(cfg: &PrinterConfig, so: &SimOptions, queue: QueueOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
     let m = Machine::start(
         cfg.clone(),
@@ -25,7 +31,7 @@ fn up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
         MachineOptions {
             queue: QueueOptions {
                 capture: true,
-                ..QueueOptions::default()
+                ..queue
             },
             ..MachineOptions::default()
         },
@@ -233,7 +239,8 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 }
 
 /// The segment stream of [`print`] on the Ender example without shaping,
-/// as the simulated device receives it: (requests, digest). Recorded on
+/// as the simulated device receives it, with the generator before the
+/// cubic fit ([`FitOptions::LEGACY`]): (requests, digest). Recorded on
 /// `main` at 52047a78, the code before input shaping and pressure advance
 /// existed (422, 0x5212_eb76_b7e9_57b5), with this file's `print` and
 /// [`stream_digest`] (the helpers use nothing that the branch added).
@@ -243,47 +250,144 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// motor at connect to seed the motor fans, a fan duty resent every 5 s);
 /// the print is the same moves, only the segment boundaries moved with the
 /// clock (every motor still ends exactly on target: `check_all`).
-const UNSHAPED_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
+const LEGACY_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
+
+/// The same stream with the default fit (corner tolerance tied to the
+/// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
+/// deliberately on the `queuefit` branch: the segmentation changed, the
+/// moves did not ([`fitted_stream_stays_within_the_bound_of_the_exact_one`]
+/// checks the trajectory against the exact stream).
+const UNSHAPED_STREAM: (usize, u64) = (344, 0xd6fa_3a38_f745_7aca);
+
+/// A segment request as the simulated device logs it (motor, stream
+/// start, segment).
+type Request = (u8, bool, WireSegment);
+
+/// [`print`] on the Ender example without shaping, optionally with the
+/// settings turned on and off again first: the stream digest and the
+/// segment requests the device received (motor, stream start, segment).
+fn unshaped_run(test: &str, queue: QueueOptions, toggled: bool) -> ((usize, u64), Vec<Request>) {
+    // The stream was recorded without the example's LED strip.
+    let cfg = config_without_neopixels(test, "ender3-skr-mini.kdl");
+    let mut so = sim_opts([100.0, 100.0, 20.0]);
+    so.record_segments = true;
+    let (m, sim) = up_q(&cfg, &so, queue);
+    if toggled {
+        m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Zvd, 40.0)))
+            .unwrap();
+        m.set_pressure_advance(Some(0.08), Some(0.01)).unwrap();
+        assert!(m.shaping().active());
+        m.set_input_shaper(Axis::X, None).unwrap();
+        m.set_pressure_advance(Some(0.0), None).unwrap();
+        assert!(!m.shaping().active());
+    }
+    m.take_captured_segments();
+    let n0 = sim.device(0).outputs().segment_log.len();
+    print(&m, [110.0, 110.0], 15.0, 90, 1);
+    m.wait_idle().unwrap();
+    check_all(&m, &sim);
+    let digest = stream_digest(&sim, n0);
+    println!(
+        "toggled {toggled}: {} requests, digest {:#018x}",
+        digest.0, digest.1
+    );
+    let segs = sim.device(0).outputs().segment_log[n0..].to_vec();
+    m.shutdown().unwrap();
+    (digest, segs)
+}
 
 /// With shaping off the planner's pieces go to the segment generators
-/// untouched: the device receives, bit for bit, the stream that the code
-/// before shaping existed sent for the same moves ([`UNSHAPED_STREAM`]),
-/// both on a machine that never had the settings and on one where they
-/// were turned on and off again at run time.
+/// untouched: the device receives, bit for bit, the recorded stream
+/// ([`UNSHAPED_STREAM`]), both on a machine that never had the settings
+/// and on one where they were turned on and off again at run time.
 #[test]
 fn disabled_shaping_sends_the_recorded_unshaped_stream() {
-    // The stream was recorded without the example's LED strip.
-    let cfg = config_without_neopixels("unshaped-stream", "ender3-skr-mini.kdl");
     let mut runs = Vec::new();
     for toggled in [false, true] {
-        let mut so = sim_opts([100.0, 100.0, 20.0]);
-        so.record_segments = true;
-        let (m, sim) = up(&cfg, &so);
-        if toggled {
-            m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Zvd, 40.0)))
-                .unwrap();
-            m.set_pressure_advance(Some(0.08), Some(0.01)).unwrap();
-            assert!(m.shaping().active());
-            m.set_input_shaper(Axis::X, None).unwrap();
-            m.set_pressure_advance(Some(0.0), None).unwrap();
-            assert!(!m.shaping().active());
-        }
-        m.take_captured_segments();
-        let n0 = sim.device(0).outputs().segment_log.len();
-        print(&m, [110.0, 110.0], 15.0, 90, 1);
-        m.wait_idle().unwrap();
-        check_all(&m, &sim);
-        let digest = stream_digest(&sim, n0);
-        println!(
-            "toggled {toggled}: {} requests, digest {:#018x}",
-            digest.0, digest.1
-        );
+        let (digest, segs) = unshaped_run("unshaped-stream", QueueOptions::default(), toggled);
         assert_eq!(digest, UNSHAPED_STREAM, "toggled {toggled}");
-        runs.push(m.take_captured_segments());
-        m.shutdown().unwrap();
+        runs.push(segs);
     }
-    assert!(runs[0].len() > 300);
+    assert!(runs[0].len() > 200);
     assert_eq!(runs[0], runs[1]);
+}
+
+/// [`FitOptions::LEGACY`] is the generator before the cubic fit, bit for
+/// bit: it sends the stream recorded with that code ([`LEGACY_STREAM`]).
+#[test]
+fn legacy_fit_sends_the_stream_recorded_before_the_cubic_fit() {
+    let q = QueueOptions {
+        fit: FitOptions::LEGACY,
+        ..QueueOptions::default()
+    };
+    let (digest, _) = unshaped_run("legacy-stream", q, false);
+    assert_eq!(digest, LEGACY_STREAM);
+}
+
+/// The default fit over the pinned job against the exact stream (the
+/// generator before, merge tolerance 0): every motor, at every motion
+/// tick, within the stated bound (`docs/motion.md` "Error bounds": merge
+/// tolerance plus `KINK_TOLERANCE`, plus the exact stream's own
+/// `KINK_TOLERANCE` and rounding), and fewer segments. The segment-rate
+/// speed limit is off in both runs: it plans from the segment density, so
+/// with it the two runs would plan different speeds (the same path).
+#[test]
+fn fitted_stream_stays_within_the_bound_of_the_exact_one() {
+    let same_plan = QueueOptions {
+        min_queue_time: std::time::Duration::ZERO,
+        link_fraction: 0.0,
+        ..QueueOptions::default()
+    };
+    let exact = QueueOptions {
+        fit: FitOptions::LEGACY,
+        merge_tolerance: Some(0.0),
+        ..same_plan
+    };
+    let (_, ex) = unshaped_run("exact-stream", exact, false);
+    let (_, fitted) = unshaped_run("fitted-stream", same_plan, false);
+    let cfg = config("ender3-skr-mini.kdl");
+    let tol = cfg.devices[0].merge_tolerance;
+    let bound = tol + 2.0 * KINK_TOLERANCE + 2e-3;
+    // Per motor, per stream (a run): positions after every tick.
+    let streams = |log: &[Request], i: u8| -> Vec<Vec<f64>> {
+        let mut out: Vec<Vec<(usize, WireSegment)>> = Vec::new();
+        for (m, start, w) in log.iter().filter(|(m, _, _)| *m == i) {
+            if *start || out.is_empty() {
+                out.push(Vec::new());
+            }
+            out.last_mut().unwrap().push((usize::from(*m), *w));
+        }
+        out.iter().map(|s| trace(s, usize::from(i))).collect()
+    };
+    let motors = 1 + ex.iter().map(|(i, _, _)| *i).max().unwrap();
+    let mut worst = 0.0f64;
+    for i in 0..motors {
+        let (a, b) = (streams(&ex, i), streams(&fitted, i));
+        assert_eq!(a.len(), b.len(), "motor {i}: streams");
+
+        for (sa, sb) in a.iter().zip(&b) {
+            assert_eq!(sa.len(), sb.len(), "motor {i}: ticks");
+            // The same whole microstep at the end (the fraction is the
+            // end segment's rounding, below 2^-12).
+            let (ea, eb) = (sa[sa.len() - 1], sb[sb.len() - 1]);
+            assert_eq!(ea.floor(), eb.floor(), "motor {i}: end position");
+            for (x, y) in sa.iter().zip(sb) {
+                worst = worst.max((x - y).abs());
+            }
+        }
+    }
+    let count = |s: &[Request]| s.len();
+    let cubic = fitted.iter().filter(|(_, _, w)| w.d3 != 0).count();
+    let one = |s: &[Request]| s.iter().filter(|(_, _, w)| w.duration == 1).count();
+    println!(
+        "exact {} segments ({} 1-tick), fitted {} ({} 1-tick, {cubic} cubic); worst |fitted - exact| {worst:.4} ustep, bound {bound:.4}",
+        count(&ex),
+        one(&ex),
+        count(&fitted),
+        one(&fitted)
+    );
+    assert!(worst <= bound, "{worst} > {bound}");
+    assert!(count(&fitted) < count(&ex));
 }
 
 /// The residual vibration of a simulated resonant mode driven by the X

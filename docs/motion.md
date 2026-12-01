@@ -171,11 +171,15 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   below 2^-12 µstep). Errors never accumulate.
 * **Corners.** A motor's velocity steps at a junction; when the step falls
   between samples, a 1-sample segment takes it if the resulting position
-  offset exceeds `KINK_TOLERANCE` = 0.01 µstep (PROPOSED), so every sample
-  is within 0.01 µstep of the ideal (test
-  `sampled_segments_follow_the_ideal_trajectory`: worst 9.7e-3 µstep over
-  four motors incl. E on a drifting 20 kHz grid; 160 corner segments for
-  727 others).
+  offset exceeds the corner tolerance, else the offset is spread over the
+  segment. The corner tolerance is `max(merge tolerance, KINK_TOLERANCE)`
+  (`KINK_TOLERANCE` = 0.01 µstep; tied to the merge tolerance by user
+  decision 2026-11-30, `FitOptions::tie_kinks`; before, the fixed 0.01
+  cut a 1-tick segment at most corners of fine-chord arcs: 14 to 17 % of
+  all segments of the Sovol-class dense job, 25 to 27 % where its queue ran
+  short). Test `sampled_segments_follow_the_ideal_trajectory` (four motors
+  incl. E on a drifting 20 kHz grid, 120 + 63 chords, a corner, a hop):
+  236 corner segments before, 0 now at 0.1 µstep.
 * **Merging** (user decision 2026-11-27). The open segment of a motor takes
   the next piece when one quadratic through the ideal one sample before the
   segment, the ideal at its middle and at its new last sample stays within
@@ -202,6 +206,40 @@ horizon and threads: [host-architecture.md](host-architecture.md),
     corners are at the 150 mm/s cruise limit) and the maximum segment
     duration was not reached. Without a tolerance the rounded ratios still
     differ, so only an exactly constant ratio merges at 0.
+* **Cubic fit of dense stretches** (user decision 2026-11-30, the half of
+  the 2026-11-27 "hybrid" decision that was not built; `FitOptions::cubic`,
+  host only, no wire change: the wire and the evaluator always carried an
+  order-3 `d3`). Where no quadratic covers the open segment and the next
+  piece within the limit, one cubic through the ideal one sample before,
+  at one third, two thirds and the new last sample is tried under the same
+  exact check. "Dense" is exactly that case (short or turning pieces:
+  fine-chord arcs, polyline corners, a shaped corner's impulse steps);
+  there is no separate threshold (PROPOSED). The cubic is bounded like any
+  open segment (`max_segment_ticks`, 256 pieces, emitted half a horizon
+  ahead) and by `MAX_CUBIC_DURATION`; its candidate must keep the
+  evaluator's cubic delta bound below 100 µstep/tick and its per-tick step
+  0.01 below the device's step cap, else it is not taken (never a fault).
+  Measured on the simulator (`docs/host-architecture.md`, "Queue-time
+  guarantee"): segments -18 to -31 % on the Sovol-class jobs without
+  shaping, -15 to -26 % with `mzv`; the test above: 834 to 412 segments at
+  0.1 µstep (199 of them cubic).
+* **Error bound of the fit** (both rules above). The merge check is on
+  what is emitted: the candidate plus the anchoring line `(P - A_0)(1 -
+  j/n)` from the exact start position `P`, against `tolerance + min(|P -
+  A_0|, KINK_TOLERANCE)`; a one-piece segment carries at most the corner
+  tolerance. So every sample is within `tolerance + KINK_TOLERANCE` of the
+  ideal trajectory plus the wire rounding (about 1e-3 µstep for these
+  durations; "Error bounds" above), the same bound as before (merge
+  tolerance plus a carried-in corner offset of at most 0.01): 0.11 µstep =
+  1.4 µm at 80 steps/mm on USB (0.1), 0.26 µstep = 3.3 µm on CAN (0.25);
+  per tick the step differs from the ideal by at most twice that. Nothing
+  accumulates (every segment ends on the ideal), the final whole-microstep
+  positions are unchanged, and the test bound is
+  `sampled_segments_follow_the_ideal_trajectory` (worst 0.103 µstep at
+  0.1, 0.260 at 0.25) plus, on the simulator over the pinned job,
+  `fitted_stream_stays_within_the_bound_of_the_exact_one` (every motor at
+  every tick against the exact stream, merge tolerance 0: worst 0.101 µstep,
+  bound 0.122).
 * **End.** The last piece of a run is a linear decel-to-rest segment onto
   each motor's whole-microstep target (`n + 1/2`), built like
   `decel_to_rest`; it carries the end flag.

@@ -517,6 +517,7 @@ pub fn emit(
                     a0: c[0] + c[1] * x + c[2] * x * x,
                     a1: (c[1] + 2.0 * c[2] * x) * period,
                     a2: c[2] * period * period,
+                    a3: 0.0,
                 }
             })?;
             k = ke;
