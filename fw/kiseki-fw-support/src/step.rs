@@ -303,7 +303,7 @@ impl BurstCost {
         let runs = if runs == 0 { 1 } else { runs };
         let estimated = m
             .saturating_mul(self.plan)
-            .saturating_add((runs - 1).saturating_mul(self.run))
+            .saturating_add(runs.saturating_sub(1).saturating_mul(self.run))
             .saturating_add(self.dir);
         self.emit
             .saturating_add(slots.saturating_mul(self.slot))
@@ -354,8 +354,8 @@ impl BurstCost {
     /// not even one step fits.
     pub const fn limit(&self, motors: u32) -> u32 {
         let mut n = 0;
-        while n < MAX_STEPS_PER_TICK && self.fits(motors, n + 1) {
-            n += 1;
+        while n < MAX_STEPS_PER_TICK && self.fits(motors, n.saturating_add(1)) {
+            n = n.saturating_add(1);
         }
         n
     }
@@ -369,10 +369,10 @@ impl BurstCost {
     pub const fn advertised(&self, motors: u32) -> u32 {
         let mut n = 0;
         while n < MAX_STEPS_PER_TICK
-            && self.tick_cost(motors, n + 1) <= self.advertised_budget()
-            && self.catch_up_cost(motors, n + 1) <= self.catch_up_budget()
+            && self.tick_cost(motors, n.saturating_add(1)) <= self.advertised_budget()
+            && self.catch_up_cost(motors, n.saturating_add(1)) <= self.catch_up_budget()
         {
-            n += 1;
+            n = n.saturating_add(1);
         }
         n
     }
@@ -397,7 +397,14 @@ impl BurstCost {
         } else if busy <= budget {
             100
         } else {
-            (budget - idle) * 100 / (busy - idle)
+            match budget
+                .saturating_sub(idle)
+                .saturating_mul(100)
+                .checked_div(busy.saturating_sub(idle))
+            {
+                Some(p) => p,
+                None => 0,
+            }
         }
     }
 }
