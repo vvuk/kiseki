@@ -53,7 +53,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O (resistance in the sensor leg inside the divider; a resistor between the divider node and the ADC pin carries no DC current and is not one) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; firmware ADC channel i = i-th `thermistor`, heater i = i-th `heater`, fan i = i-th `fan` (`Board::thermal_index`) |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
-| `neopixel` | name, `pin=` | | |
+| `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line. `timer=` names the timer output (datasheet alternate-function name; the complementary `CHyN` is allowed here) that makes the waveform; checked against the chip's timer table like a fan's `pwm=`; without it the firmware only holds the pin low and a printer config cannot use it. The firmware build refuses timers it cannot use or uses itself (G0: only TIM1, TIM16, TIM17 have the update DMA request the driver needs, TIM16 is reserved) and a hardware-PWM fan's timer: `fw/README.md` "Addressable LEDs". SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1, EBB36 `RGB` PD3 = TIM1_CH2N. Absent `timer=` is left out of the hash |
 | `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
@@ -114,7 +114,7 @@ heater "hotend" output="tool:HE0" {
 }
 fan "part" output="main:FAN0"
 probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by number
-led "case" neopixel="main:Neopixel1" count=8
+neopixel "case" output="main:Neopixel1" { count 8; }
 ```
 
 Implemented as printer config format 1 (`crates/kiseki-config`,

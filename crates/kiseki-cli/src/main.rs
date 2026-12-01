@@ -44,6 +44,10 @@
 //!                            the motor must be released) (sense resistor from the board file's
 //!                            stepper in motor order, default the SKR Mini E3 V3.0)
 //!   halt                     stop all motion (a latched fault stays latched)
+//!   led info | led <hex> [--repeat N] [--every MS]
+//!                            addressable LED chain 0: report it, or send a
+//!                            frame of raw bytes in wire order (repeats
+//!                            rotate it by 3 bytes, every MS ms)
 //!   fan <index> <duty> [--hold SECS]
 //!                            set device fan <index> (board `fan` order) to a
 //!                            duty: 0..1, `N%` or `A/B` (e.g. 1/255); raw, no
@@ -346,6 +350,68 @@ where
             );
             if hold > 0.0 {
                 c.clock().sleep(Duration::from_secs_f64(hold));
+            }
+        }
+        Some("led") => {
+            let usage = "led info | led <hex bytes, wire order, e.g. 00ff00 ff0000> [--repeat N] [--every MS]";
+            if cmd.get(1).map(String::as_str) == Some("info") {
+                println!("{:?}", c.led_info()?);
+            } else {
+                let (mut frame, mut repeat, mut every) = (Vec::new(), 1u32, 20u64);
+                let mut i = 1;
+                while let Some(a) = cmd.get(i) {
+                    match a.as_str() {
+                        "--repeat" => {
+                            repeat = arg(cmd, i + 1, usage)?;
+                            i += 1;
+                        }
+                        "--every" => {
+                            every = arg(cmd, i + 1, usage)?;
+                            i += 1;
+                        }
+                        h => {
+                            if h.len() % 2 != 0 {
+                                return Err(usage.into());
+                            }
+                            for k in (0..h.len()).step_by(2) {
+                                frame.push(
+                                    u8::from_str_radix(h.get(k..k + 2).ok_or(usage)?, 16)
+                                        .map_err(|_| usage)?,
+                                );
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if frame.is_empty() {
+                    return Err(usage.into());
+                }
+                let info = c.led_info()?;
+                if info.chains == 0 || frame.len() > usize::from(info.max_bytes) {
+                    return Err(format!(
+                        "the device drives {} chains of up to {} bytes",
+                        info.chains, info.max_bytes
+                    )
+                    .into());
+                }
+                // Repeats rotate the frame by one LED-sized step (3
+                // bytes) so every frame differs on the analyser.
+                for k in 0..repeat {
+                    let mut f = frame.clone();
+                    let n = f.len();
+                    f.rotate_left((usize::try_from(k).unwrap_or(0) * 3) % n);
+                    c.led_frame(0, &f)?;
+                    if k + 1 < repeat {
+                        c.clock().sleep(Duration::from_millis(every));
+                    }
+                }
+                let after = c.led_info()?;
+                println!(
+                    "{repeat} frame(s) of {} bytes; device: frames {}, refused {}",
+                    frame.len(),
+                    after.frames,
+                    after.refused
+                );
             }
         }
         Some("clear-fault") => match c.clear_fault()? {

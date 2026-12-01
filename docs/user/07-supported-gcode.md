@@ -81,6 +81,7 @@ Fans linked to a heater are controlled by that link and cannot be set.
 | command | parameters | behaviour |
 |---|---|---|
 | `SET_LED` | `BRIGHTNESS=<0..1>`, `LED=<name>` (optional with one led) | Set the brightness of an `led` of the printer config (0 off, 1 on). Queued like `M106`: in a print it takes effect where it stands |
+| `SET_LED` (neopixel) | `RED=` `GREEN=` `BLUE=` `WHITE=` (each 0..1, missing = 0; `WHITE` only on an RGBW chain), `INDEX=<n>` or `RANGE=<a>-<b>` (LEDs from 1; neither = all), `LED=<name>` (optional with one led or neopixel) | Set LEDs of a `neopixel` chain; the strip changes in one step. Queued like the brightness form. `BRIGHTNESS=` is refused on a neopixel and colours on an `led` |
 | `Z_TILT_ADJUST` | none | Level the Z motors from probed heights (`z-tilt` in the config), then home Z again. Waits for queued motion; resets the Z offset. Prints progress |
 | `BED_MESH_CALIBRATE`, `G29` | none | Measure the bed mesh (`bed-mesh` in the config) and apply it to later moves. Waits for queued motion. Prints each point and the mesh |
 | `BED_MESH_CLEAR` | none | Drop the mesh. The Z motors stay where they are, so the logical Z changes by the compensation that was in effect |

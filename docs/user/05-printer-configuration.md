@@ -291,7 +291,22 @@ fan "hotend-fan" output="main:FAN1" {
   disable the node: remove the node. A board supplies four switched
   outputs per device; fans and LEDs on a fifth or sixth (the Octopus's
   FAN4 and FAN5) are refused when the config loads.
-  Addressable (neopixel) LEDs are not supported yet. Simulator only so far.
+  Simulator only so far.
+* `neopixel "strip" output="main:Neopixel1" { count 10; color-order "GRB"; max-brightness 0.5; default 0 0 0.2; }`
+  is an addressable LED strip (WS2812B or SK6812) on the board's neopixel
+  header. `count` (required) is the number of LEDs; `color-order` is
+  `GRB` (default, most WS2812B and SK6812 strips), `RGB`, `GRBW` or
+  `RGBW` (SK6812RGBW); `max-brightness` (default 1) scales every colour
+  and so the current the strip draws: check the strip's current at full
+  white against your 5 V supply; `default` is the colour (red green blue
+  and, for RGBW, white, each 0 to 1) when the host connects. Set it with
+  `SET_LED LED=strip RED=1 GREEN=0.5` (all LEDs), `INDEX=3` (one LED,
+  counted from 1) or `RANGE=1-4`. The firmware holds up to 85 RGB or 64
+  RGBW LEDs (checked when the machine starts). It keeps its colours
+  through faults and when the host exits. Supported on the SKR Mini E3
+  V3.0 by default; the EBB36 needs a firmware built with
+  `KISEKI_NEOPIXEL=board` (see Building firmware); not yet on the
+  Octopus (H723). Simulator only so far.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.
 * How a fan output is switched is the board's and the firmware's business,

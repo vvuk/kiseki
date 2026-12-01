@@ -685,6 +685,46 @@ image (a printer config's bring-up refuses it) and from the others. The
 test-fan pins must be free: on-board use, motor pins, the driver bus
 (TMC UART) and the build's other pins are refused.
 
+### Addressable LEDs (`KISEKI_NEOPIXEL`, `KISEKI_TEST_NEOPIXEL`)
+
+The board file's `neopixel "<name>" pin= timer="TIMx_CHy[N]"` is the
+chain's data line: the timer makes one bit per period and DMA1 channel 3
+reloads its compare register once per bit (`src/neopixel.rs`, STM32G0
+only; `docs/thermal.md` "Addressable LEDs" for timing, the motion-tick
+argument and pin states). One chain per device, frame buffer 256 bytes.
+Build checks: the timer must be TIM1, TIM16 or TIM17 (main output enable
+and an update DMA request, RM0444 Rev 6 Table 55), not a timer the build
+uses itself (G0: TIM2, TIM4, TIM16) and not a hardware-PWM fan's timer;
+the pin/channel/AF is checked against the chip table like a fan's
+`pwm=`. Further `neopixel` pins of the board rest low.
+
+* `KISEKI_NEOPIXEL=board` (default on boards above 128 KiB flash: the
+  SKR) or `off` (default on 128 KiB boards: the EBB36, whose image with
+  the chain is above the 85 % size budget: 104 444 bytes without it,
+  +4.6 KiB with it; `KISEKI_SIZE_BUDGET_PCT` for an experiment).
+  `off` leaves the LED code out of fw-core's request handling (the
+  device answers `kiseki/led/info` with "unknown key").
+* H723: no driver yet (bean ksk-zp13); the Octopus's PB0 rests low and
+  the build warns.
+
+**Bench test chain** (`KISEKI_TEST_NEOPIXEL=<pin>:TIMx_CHy[N]`): the
+chain's data line moves to a free pin the analyser reaches, the board's
+own neopixel pin rests low. On the SKR's EXP1: PB9 = TIM17_CH1 (AF2,
+DS13560 Rev 6 Tables 15/16, p. 58-59; `TIM17_UP` is DMAMUX request 49,
+RM0444 Rev 6 Table 55, p. 298); PB8's TIM16 is reserved and PB5 has
+only TIM3, which the driver cannot use. The spec enters the device build
+hash like test fans (a printer config's bring-up refuses the image).
+
+```sh
+KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 cargo build --release
+kiseki-cli --serial /dev/ttyACM0 led info
+kiseki-cli --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in wire order
+kiseki-cli --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
+# motion tick with continuous frames (bench image, hardware test #183)
+KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream
+kiseki-cli --serial /dev/ttyACM0 bench stream --profile all --leds 5
+```
+
 ### Boot-stage marker (`KISEKI_BOOT_MARKER`)
 
 `KISEKI_BOOT_MARKER=<pin>` (a free pin, as for test fans; for test and

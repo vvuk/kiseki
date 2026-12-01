@@ -17,7 +17,7 @@ Z probe on the EBB36's `Probe` header pin on CAN).
 `printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
-what a Trident needs that format 1 cannot express yet: neopixels ksk-qlgv, CAN through the
+what a Trident needs that format 1 cannot express yet: neopixels on the H723 ksk-zp13 (the EBB36's needs `KISEKI_NEOPIXEL=board`), CAN through the
 Octopus ksk-pg52/ksk-no9u).
 `printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
@@ -392,7 +392,7 @@ Rules (all PROPOSED unless noted):
   X/Y offset from the nozzle, for probing at a point (`z-tilt`). Homing
   `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
-  `macro`, `neopixel`.
+  `macro`.
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 
@@ -709,6 +709,17 @@ used to drop the node without a message): remove the node to disable it.
 A `fan` or `led` on a board output with index 4 or above (the Octopus's
 FAN4 and FAN5) is refused at load: the protocol addresses four switched
 outputs per device (bean ksk-jf0j).
+A `neopixel` (PROPOSED; [thermal.md](thermal.md) "Addressable LEDs") is an
+addressable LED chain (WS2812B / SK6812) on a board `neopixel` pin that
+has a `timer=`: `neopixel "<name>" output="<device>:<neopixel>" { count
+<1..=1024>; color-order "GRB"|"RGB"|"GRBW"|"RGBW"; max-brightness
+<(0,1]>; default <r> <g> <b> [<w>]; }` (`count` required; defaults GRB,
+1, off). A white `default` value needs a W order; `max-brightness 0` is
+refused like `max-power 0`; an `led` and a `neopixel` may not share a
+name; one chain per board pin. At bring-up the device must report the
+chain and a frame buffer of at least `count` x 3 (or 4) bytes (256 on
+the G0: 85 RGB / 64 RGBW LEDs), else the machine does not start, naming
+the LEDs that fit. Set with `SET_LED ... RED= GREEN= BLUE= [WHITE=]`.
 The runaway numbers are checked at load against the device's own caps
 (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
 `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve

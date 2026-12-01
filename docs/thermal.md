@@ -605,7 +605,7 @@ fan "bay-fan" output="main:FAN1" {
 ## LEDs on switched outputs (`led`)
 
 User decision 2026-11-30 (the feature; names, defaults and the output
-choice PROPOSED), bean ksk-qlgv (part 1; neopixels are part 2, not built).
+choice PROPOSED), bean ksk-qlgv (part 1; neopixels are part 2: "Addressable LEDs" below).
 
 ```kdl
 led "case" output="main:FAN0" {
@@ -644,6 +644,142 @@ led "case" output="main:FAN0" {
   only heaters go off); panic, HardFault, tick-overrun and bootloader
   entry: forced inactive with the fan pins.
 * Tests: `kiseki-gcode/tests/periph.rs`. Not run on hardware (#181).
+
+## Addressable LEDs (`neopixel`)
+
+User request 2026-11-30 (DECIDED: the feature), bean ksk-qlgv part 2;
+names, defaults, G-code keys and the fault behaviour PROPOSED. Simulator
+only: nothing here has run on hardware (`docs/hardware-test-queue.md`
+#182-#184).
+
+```kdl
+neopixel "strip" output="main:Neopixel1" {
+    count 10                 // LEDs in the chain (required, 1..=1024; the device's buffer is checked at connect)
+    color-order "GRB"        // GRB (default), RGB, GRBW, RGBW
+    max-brightness 0.5       // every channel is scaled by this, (0, 1], default 1
+    default 0 0 0.2          // red green blue [white] at connect, 0..1, default off
+}
+```
+
+**Split.** The host owns colours, colour order and the brightness cap:
+it turns the chain's colours into frame bytes in wire order
+(`round(value x max-brightness x 255)` per channel) and sends them. The
+device stores and clocks out bytes; it knows nothing of colours.
+
+**Wire** (`docs/protocol.md`): `kiseki/led/info` (0x38) reports the
+chains the image drives, the frame buffer (`max_bytes`) and counters;
+topic `kiseki/led/write` (0x6c) carries up to 32 bytes at an offset into
+a *staging* buffer and, on the last chunk of a frame, `show = n`: the
+first `n` staging bytes are copied into the *latched* frame in one step.
+A frame is never torn by a later chunk or by a lost one (a chunk lost
+on the way leaves the old frame showing until the host resends; the
+host resends the whole frame on a failed send). A frame latched while
+another is on the wire waits; a newer one replaces it (latest wins).
+Between frames the line rests low for 500 µs
+(`kiseki_fw_support::neopixel::RESET_GAP_US`), more than six times the
+longest datasheet reset time (SK6812: 80 µs). A write outside the buffer
+or to a chain the device lacks changes nothing and is counted
+(`refused`). Message size: 44 bytes, inside every link's limit (CAN's
+64 B frame payload after the stream framing, USB's 512).
+
+**Frame buffer.** `kiseki_fw_core::MAX_LED_BYTES` = 256 bytes per frame
+(85 RGB or 64 RGBW LEDs), one chain per device
+(`MAX_LED_CHAINS` = 1). RAM: fw-core keeps two 256-byte buffers
+(staging, latched) in every image (528 bytes of `.bss` with the state);
+an image with the driver adds the waveform buffer (one byte per bit:
+2 049 bytes) and the driver: on the SKR +2 648 bytes `.bss`. The config
+is checked against the device's reported `max_bytes` at bring-up (a
+chain too long is refused naming the LEDs that fit).
+
+**Timing** (one waveform serves every part; `fw/kiseki-fw-support/src/neopixel.rs`):
+
+| | T0H | T1H | T0L | T1L | period | reset |
+|---|---|---|---|---|---|---|
+| WS2812B (Worldsemi WS2812B datasheet, no revision mark, p. 3 "Data transfer time") | 0.40 µs ± 150 ns | 0.80 µs ± 150 ns | 0.85 µs ± 150 ns | 0.45 µs ± 150 ns | 1.25 µs ± 600 ns | above 50 µs |
+| SK6812 (SPC/SK6812 Rev. 01, p. 5), SK6812RGBW (SPC/SK6812RGBW Rev. 01, p. 5, section 10) | 0.30 µs ± 150 ns | 0.60 µs ± 150 ns | 0.90 µs ± 150 ns | 0.60 µs ± 150 ns | 1.25 µs ± 600 ns | 80 µs |
+| Kiseki target | 0.35 µs | 0.70 µs | 0.90 µs | 0.55 µs | 1.25 µs | 500 µs |
+
+On the G0B1 (timer clock 64 MHz): 80 counts per bit, T0H 22 counts
+(343.75 ns), T1H 45 counts (703.125 ns); inside every window of both
+parts (`Timing::for_clock` refuses a clock whose rounding leaves one;
+tests for the G0 and H723 timer clocks and a sweep of 3 to 300 MHz).
+
+**Device driver (STM32G0B1).** The board's `neopixel ... timer=` output
+(TIM1, TIM16 or TIM17: a main-output-enable timer with an update DMA
+request) runs in PWM mode 1, one bit per period, compare preload on;
+DMA1 channel 3 (DMAMUX channel 2, request `TIMx_UP`: RM0444 Rev 6
+Table 55, p. 298) writes one compare byte per update event (byte to
+word, zero-extended: RM0444 Table 51, p. 283), and a final 0 leaves the
+line low. Thread mode encodes the frame and starts the channel; no
+interrupt is enabled on the timer or the DMA channel, no code runs per
+bit and nothing masks interrupts. The data pin runs at OSPEEDR "high"
+(edges at most 11 ns at 50 pF against a shortest high time of 344 ns:
+DS13560 Rev 6 Table 58, p. 97). The waveform buffer is one byte per bit
+(2 049 bytes for 256 frame bytes).
+
+*Effect on the motion tick.* No code: the motion interrupt is never
+masked or preempted by the LED path (no LED interrupt exists). Bus: one
+DMA transfer per bit (800 000 per second while a frame is on the wire,
+at most 2.56 ms per 256-byte frame), each an SRAM read and an APB write
+of a few bus cycles at 64 MHz, i.e. the DMA owns the bus for well under
+10 % of the cycles during a frame; the tick code (running from SRAM on
+the G0) can stall on those cycles only. Bound: a tick that overlaps a
+frame runs at most about 10 % longer, measured on the bench by #183.
+Other DMA users on the G0: the eddy probe's I2C on DMA1 channels 1 and 2
+(lower priority; the LED channel is "very high" so a late transfer
+cannot stretch a bit). ADC, TMC UARTs (software UART on the tick),
+fan PWM timers (TIM3, TIM15 on the SKR) and the timed step option
+(TIM2 compare interrupt) use no DMA; a fan on hardware PWM and the
+chain on the same timer is a build error.
+
+*Pin states.* Boot: the pin is a GPIO output driven low (safe levels)
+until the timer runs with compare 0; then it moves to the timer, still
+low. Panic, HardFault, tick overrun and bootloader entry
+(`hal::force_safe_terminal`): the DMA channel stops and the pin goes
+back to a low GPIO output, like the hardware-PWM fan pins; a frame on
+the wire is cut short (LEDs keep what they had latched; the first LEDs
+may take a part of the new frame). Machine fault, device fault, host
+loss, session end: unchanged (as single-colour LEDs: no hazard, and a
+lit printer is wanted when looking at a fault); the device keeps
+accepting LED writes in every state. An image or board without a chain
+is inert (`kiseki/led/info` reports 0 chains; an image built without
+the LED code answers it with "unknown key").
+
+**Families and builds.** G0B1: SKR Mini E3 V3.0 (PA8 = TIM1_CH1) on by
+default; EBB36 (PD3 = TIM1_CH2N) off by default (128 KiB flash:
+`KISEKI_NEOPIXEL=board` builds it but the image is then above the 85 %
+budget, `fw/README.md`). H723 (Octopus PB0): no driver yet, the pin
+rests low (bean ksk-zp13). One chain per device (bean ksk-8g0x);
+effects and animations are host-side future work (bean ksk-o6c5).
+
+**Current.** The datasheets give no supply current per LED in a table
+(WS2812B: none; SK6812 / SK6812RGBW Rev. 01: 1 mA static IDD, LED
+current only in curves). Each channel is a constant-current output
+switched by the LED's own PWM (SK6812RGBW Rev. 01 section 8: FPWM
+1.2 kHz), so the mean current scales with the byte value and therefore
+with `max-brightness`. Take the strip's rated current at full white,
+multiply by `max-brightness`, and keep it under what the 5 V supply and
+the board header carry (the SKR's Neopixel1 header power comes from 5 V
+or VIN by jumper "Neo-PWR1", see the board file).
+
+**Machine and G-code.** `Machine::set_neopixel(name, range, [r, g, b,
+w])` (every state but Shutdown), `queue_neopixel` (at print time, as
+`queue_led`), `neopixels()`. G-code (PROPOSED, `SET_LED` style):
+`SET_LED [LED=<name>] [INDEX=<n>|RANGE=<a>-<b>] [RED=] [GREEN=] [BLUE=]
+[WHITE=]`: LEDs counted from 1, colours 0..1, a colour not given is 0,
+no INDEX/RANGE = every LED; `WHITE` only on a GRBW/RGBW chain;
+`BRIGHTNESS=` stays the single-colour form and is refused on a chain (and
+colours on an `led`). `LED` may be left out when the config has exactly
+one `led` or `neopixel`. CLI `neopixel <name> <r> <g> <b> [<w>]
+[@<n>|@<a>-<b>]`. An `led` and a `neopixel` may not share a name.
+
+Tests: `fw/kiseki-fw-support/src/neopixel.rs` (timing per clock, encoder
+against the datasheet windows, decode), `crates/kiseki-fw-core/src/tests_led.rs`
+(chunks, latch, latest wins, gap, refusals, faulted, image without the
+code), `crates/kiseki-host/tests/led.rs`, `crates/kiseki-config/tests/config.rs`
+(`neopixel_*`), `crates/kiseki-gcode/tests/neopixel.rs` (end to end
+through the simulated chain, which decodes the encoder's waveform
+against both datasheets).
 
 ## Sensor models
 

@@ -96,6 +96,7 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 | Z tilt, bed mesh | 8 | `docs/host-architecture.md` |
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
+| addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
 | host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication; refuses to run without `--sim`) | 9 | `docs/daemon-proposal.md` section 12 |
 

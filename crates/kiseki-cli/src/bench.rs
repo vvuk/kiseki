@@ -83,12 +83,15 @@ pub struct Opts {
     pub boards: String,
     /// Motor for profiles a and d.
     pub motor: Option<u8>,
+    /// Send a whole addressable LED frame (the device's `max_bytes`) this
+    /// often while streaming (`--leds MS`; hardware test #183).
+    pub leds: Option<Duration>,
 }
 
 impl Opts {
     /// Parse `bench stream ...` (`args[0]` is `stream`).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M]";
+        let usage = "usage: bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS]";
         if args.first().map(String::as_str) != Some("stream") {
             return Err(usage.into());
         }
@@ -99,6 +102,7 @@ impl Opts {
             gcode: "printers/test-print.gcode".into(),
             boards: "boards".into(),
             motor: None,
+            leds: None,
         };
         let mut it = args.iter().skip(1);
         while let Some(a) = it.next() {
@@ -132,6 +136,15 @@ impl Opts {
                 "--gcode" => o.gcode = val()?,
                 "--boards" => o.boards = val()?,
                 "--motor" => o.motor = Some(val()?.parse().map_err(|_| "--motor: a number")?),
+                "--leds" => {
+                    o.leds = Some(Duration::from_millis(
+                        val()?
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|v| (1..=10_000).contains(v))
+                            .ok_or("--leds: 1..=10000 ms")?,
+                    ));
+                }
                 _ => return Err(format!("unknown option `{a}` ({usage})")),
             }
         }
@@ -456,11 +469,25 @@ pub fn stream<L: BlockingLink>(
     caps: &Capabilities,
     p: &Profile,
     stop: &dyn Fn() -> bool,
+    leds: Option<Duration>,
 ) -> Res<HostView>
 where
     L::Error: std::fmt::Debug,
 {
     let clk = c.clock().clone();
+    // Continuous LED frames (#183): the device's whole buffer, changing
+    // every frame.
+    let led_bytes = match leds {
+        Some(_) => {
+            let i = c.led_info()?;
+            if i.chains == 0 {
+                return Err("bench stream --leds: the device drives no LED chain".into());
+            }
+            usize::from(i.max_bytes)
+        }
+        None => 0,
+    };
+    let (mut led_last, mut led_n) = (clk.now(), 0u8);
     let mut m = ClockModel::new(caps.tick_rate_hz, &clk);
     for _ in 0..20 {
         let t0 = clk.now();
@@ -557,6 +584,14 @@ where
         if clk.elapsed(last_alive) >= kiseki_host::HOST_ALIVE_INTERVAL {
             c.send_request::<GetClock>(&())?;
             last_alive = clk.now();
+        }
+        if let Some(every) = leds
+            && clk.elapsed(led_last) >= every
+        {
+            led_n = led_n.wrapping_add(1);
+            let f: Vec<u8> = (0..led_bytes).map(|k| (k as u8) ^ led_n).collect();
+            c.led_frame(0, &f)?;
+            led_last = clk.now();
         }
         if stop() {
             return Err("bench stream: interrupted".into());
@@ -1099,7 +1134,7 @@ where
         }
         require_idle_unconfigured(c, caps)?;
         let t0 = timing(c, true)?;
-        let view = stream(c, caps, &prof, stop)?;
+        let view = stream(c, caps, &prof, stop, o.leds)?;
         let t1 = timing(c, false)?;
         let r = report(&prof, caps, &t0, &t1, &view);
         println!("{r}");
@@ -1310,7 +1345,7 @@ mod tests {
             name: "bad".into(),
             motors: vec![(0, segs)],
         };
-        let r = stream(&mut c, &caps, &p, &|| false);
+        let r = stream(&mut c, &caps, &p, &|| false, None);
         assert!(
             r.is_err() || r.as_ref().is_ok_and(|v| v.fault.is_some()),
             "{r:?}"
@@ -1509,7 +1544,7 @@ mod tests {
             name: "refusal".into(),
             motors: vec![(0, segs)],
         };
-        let e = stream(&mut c, &caps, &p, &|| false)
+        let e = stream(&mut c, &caps, &p, &|| false, None)
             .unwrap_err()
             .to_string();
         assert!(e.contains("motor 0: segment refused: EndNotAtRest"), "{e}");
@@ -1525,7 +1560,7 @@ mod tests {
         let (mut c, sim) = setup(true);
         let caps = c.identify().unwrap().caps;
         let p = profile_a(&caps, 0, 2.0);
-        let v = stream(&mut c, &caps, &p, &|| false).unwrap();
+        let v = stream(&mut c, &caps, &p, &|| false, None).unwrap();
         // 2 s run: window 0.5 s .. 1.5 s, a sample every 0.25 s.
         assert!((3..=6).contains(&v.samples.len()), "{}", v.samples.len());
         leave_stopped(&mut c, &caps);

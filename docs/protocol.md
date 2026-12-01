@@ -225,6 +225,18 @@ as "far" (only ERR_AHE, `PROBE_FAR_ALLOWED`); such a conversion arrives as
 flags"). `TriggerCondition::Probe { probe, above, threshold, count
 }` arms a probe threshold (worst `TriggerArm` 20 B).
 
+Addressable LED chains (keys 0x38.., topic 0x6c; [thermal.md](thermal.md)
+"Addressable LEDs"): `kiseki/led/info` (0x38) `()` -> `LedInfo { chains,
+max_bytes, frames, refused }` (13 B; an image built without the LED code
+answers "unknown key"). Host -> device topic `kiseki/led/write` (0x6c,
+`LedWrite { chain, offset, len, data: [u8; 32], show: Option<u16> }`,
+worst 44 B, inside every link's message limit): `data[..len]` goes to
+staging bytes `offset..`; `show = Some(n)` latches staging bytes `..n` as
+one frame (latest wins while one is on the wire; never torn). A write
+out of range changes nothing and counts in `refused`. Accepted in every
+device state (also faulted and in a bench image). The host sends a frame
+as chunks of 32 bytes with `show` on the last (`Client::led_frame`).
+
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
 `kiseki/trigger/fired` (`Triggered { group, tick }`), `kiseki/trigger/alive`

@@ -67,8 +67,12 @@ state (`fan { with-motors }`), temperature sensors without a heater
 (`temperature-sensor`) and fans that keep one below a target
 (`fan { cool }`, proportional band, never a fault for not cooling); host
 rules, `docs/thermal.md` "Bound fans"; single-colour LEDs on a board fan
-output (`led`, G-code `SET_LED`, `docs/thermal.md` "LEDs"). Neopixels
-(WS2812) are requested and not built (ksk-qlgv). Eddy-current Z probe (LDC1612 over I2C,
+output (`led`, G-code `SET_LED`, `docs/thermal.md` "LEDs"). Addressable
+LEDs (WS2812B/SK6812, `neopixel`, `SET_LED ... RED= GREEN= BLUE=`,
+`docs/thermal.md` "Addressable LEDs"): chunked frames latched atomically,
+G0 timer + DMA driver (SKR on by default, EBB36 build option, bench
+chain `KISEKI_TEST_NEOPIXEL`), run on the simulator, not on hardware; no
+H723 driver (ksk-zp13). Eddy-current Z probe (LDC1612 over I2C,
 `docs/eddy-probe.md`): wire types, the fw-core probe trigger, a
 simulated chip, the `probe` config, calibration (`probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end

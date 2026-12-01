@@ -4036,3 +4036,54 @@ led "case" output="main:FAN2" { default 0.25; }
   while the host is alive; reset the board: off.
 - [ ] A config with `led` on `main:FAN4` (Octopus) or `max-power 0` is
   refused by `kiseki-cli --config ... config` with a message.
+
+## 182. Neopixel waveform on the analyser (ksk-qlgv part 2)
+
+Bench chain on a free SKR EXP1 pin (no strip needed): the build moves
+the LED data line to PB9 (TIM17_CH1, DMA1 channel 3 on `TIM17_UP`); the
+board's Neopixel1 pin (PA8) rests low. Analyser on PB9 (and GND),
+sample rate at least 24 MHz.
+
+```sh
+cd fw && KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 cargo build --release   # flash as fw/README.md "Flashing"
+kiseki-cli --serial /dev/serial/by-id/<skr> led info                 # LedInfo { chains: 1, max_bytes: 256, .. }
+kiseki-cli --serial /dev/serial/by-id/<skr> led ff0000 00ff00 0000ff # one 3-LED frame (9 bytes)
+kiseki-cli --serial /dev/serial/by-id/<skr> led 00ff00 --repeat 50 --every 5
+```
+
+- [ ] Boot log: `neopixel on TIM17: 80 counts per bit at 64000000 Hz (0: 22, 1: 45 counts high), up to 256 bytes per frame`.
+- [ ] Idle: PB9 low from reset on (no pulse at boot beyond the documented boot-pulse caveat, #174b).
+- [ ] The 3-LED frame: 72 bits, then low. Bit period 1.25 µs (inside 0.65..1.85 µs), T0H 0.344 µs (WS2812B 0.25..0.55, SK6812 0.15..0.45), T1H 0.703 µs (0.65..0.95 / 0.45..0.75), no gap or stretched bit anywhere in the frame (DMA keeps up). Decoded bytes (MSB first): `ff 00 00 00 ff 00 00 00 ff`.
+- [ ] The repeated frames: every frame whole (24 bits), low time between frames at least 500 µs (datasheet reset: WS2812B above 50 µs, SK6812 80 µs); `led` reports `refused 0`.
+- [ ] Edges: rise/fall well under 50 ns at the pin (OSPEEDR high).
+- [ ] Reset into the bootloader (`kiseki-cli ... bootloader`) during a `--repeat` run: PB9 ends low.
+
+## 183. Motion tick with continuous neopixel frames (ksk-qlgv part 2)
+
+DMA bus contention bound: a tick overlapping a frame should run at most
+about 10 % longer (`docs/thermal.md` "Addressable LEDs"). Bench image
+with the test chain, drivers held off as for #163:
+
+```sh
+cd fw && KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream
+kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20
+kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20 --leds 5
+```
+
+- [ ] Both runs complete; record the tick statistics (mean, max, overruns) of each profile with and without `--leds 5` (a whole 256-byte frame, 2.56 ms on the wire, every 5 ms: the line is busy about half the time).
+- [ ] Max tick time with LEDs within about 10 % of the run without; no overrun that the run without has not.
+- [ ] Analyser on PB9 during the `--leds` run: frames whole, gaps at least 500 µs.
+
+## 184. Neopixel strip on the board header (ksk-qlgv part 2; needs the user)
+
+A real WS2812B or SK6812 strip (a few LEDs) on the SKR's Neopixel1
+header (PA8 through the 74LVC1G125 level shifter), header power by
+jumper "Neo-PWR1" on 5 V. Default image (`cargo build --release`).
+Config: the commented `neopixel "strip"` example of
+`printers/ender3-skr-mini.kdl` with `count` set to the strip.
+
+- [ ] Bring-up (`kiseki-cli --config printers/ender3-skr-mini.kdl machine`): the strip shows the `default` colour.
+- [ ] `neopixel strip 1 0 0`, `neopixel strip 0 1 0 @2`, `neopixel strip 0 0 1 @1-3`, G-code `SET_LED LED=strip RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
+- [ ] `max-brightness 0.25`: visibly dimmer; current at full white about a quarter of the uncapped value (meter in the 5 V line).
+- [ ] An SK6812RGBW strip with `color-order "GRBW"`: `WHITE=1` lights the white LED only.
+- [ ] Machine fault and host kill: the strip keeps its colours; board reset: the strip keeps what it had latched or goes dark (LED-dependent), the data line is low.

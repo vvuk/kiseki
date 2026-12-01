@@ -168,6 +168,21 @@ session end leave fans alone on both paths. A timer keeps running through a
 hang (a fan keeps its duty); a reset stops it. Board pins and the
 measurement plan: `docs/thermal.md` "Fan PWM", hardware test #174.
 
+## Addressable LEDs
+
+Not thermal, but they live beside the fans and single-colour LEDs. The
+host turns colours into frame bytes (colour order, brightness cap) and
+sends them as 32-byte chunks into a staging buffer; the last chunk
+latches the frame (`LedWrite::show`), so the device never shows half a
+frame, and a newer frame replaces one still waiting. fw-core's
+`led.rs` (link context, thread mode) sequences frames and the 500 µs
+reset gap; the G0 driver (`fw/kiseki-fw-stm32/src/neopixel.rs`) runs a
+timer in PWM mode with DMA reloading the compare register once per bit,
+with no interrupt, so the motion interrupt only loses bus cycles while a
+frame is on the wire. The simulator decodes the encoder's waveform
+against the WS2812B and SK6812 windows. Details: `docs/thermal.md`
+"Addressable LEDs".
+
 ## Bench images
 
 The bench measurement image (`bench-stream`, chapter 10) never writes a
