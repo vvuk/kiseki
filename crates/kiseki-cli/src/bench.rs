@@ -1344,7 +1344,9 @@ pub fn select_series(all: &[Series], names: &[String]) -> Result<Vec<Series>, St
 }
 
 /// The command that continues the sweep with `rest` after a reset: the
-/// same seconds, `--from` and `--leds`, one `--series` per series.
+/// same seconds, `--from` and `--leds`, one `--series` per series. Only the
+/// options the sweep profile uses are carried (`--steps`, `--motor`,
+/// `--config` and `--boards` are not used by `--profile s`).
 pub fn resume_command(o: &Opts, rest: &[Series]) -> String {
     let mut cmd = format!(
         "kiseki-cli --serial <PATH> bench stream --profile s --seconds {}",

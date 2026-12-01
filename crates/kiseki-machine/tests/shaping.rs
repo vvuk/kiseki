@@ -270,8 +270,9 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// [`UNSHAPED_STREAM`]'s job at the G0 burst firmware's 10 kHz (the
 /// simulated SKR's default since 2026-11-30). Recorded deliberately on the
 /// `tick10k` branch: the same moves on a 100 us grid instead of 50 us, so
-/// the segment boundaries (and the request count) differ; every motor
-/// still ends exactly on target (`check_all`).
+/// the segment boundaries differ (the digest changes; the request count
+/// happens to stay 344); every motor still ends exactly on target
+/// (`check_all`).
 const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xc88e_6620_94b7_54a3);
 
 /// A segment request as the simulated device logs it (motor, stream

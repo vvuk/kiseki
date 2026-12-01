@@ -266,7 +266,7 @@ in `docs/hardware-test-queue.md`.
   default image has no pins** (`pins: 0`; every toggle is `NoSuchPin`). The
   status LED (and any other `led`), heaters, fans and `output`s (PS-ON) are
   never exposed. 8 schedule slots. A toggle fires at the first motion tick at or
-  after its tick, so 0..50 us late (compare-channel timing: bean blt-ek1u).
+  after its tick, so 0..one motion tick late (100 us G0 burst, 200 us G0 timed, 50 us H723; compare-channel timing: bean blt-ek1u).
 * Power outputs: every `heater` and `fan` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
   FAN1 PC7, FAN2 PB15) is driven to its inactive level as the first thing
   after `embassy_stm32::init` and held there; never exposed. `output`s (SKR:

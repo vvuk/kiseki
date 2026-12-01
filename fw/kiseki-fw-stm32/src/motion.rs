@@ -63,7 +63,7 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
 /// Motion tick rate (H723 burst: 20 kHz).
 #[cfg(all(not(chip_family = "g0"), not(step_timed)))]
-pub const MOTION_HZ: u32 = 20_000;
+pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
 /// Motion tick rate (timed step output: 5 kHz).
 #[cfg(step_timed)]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
@@ -74,6 +74,8 @@ pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 #[cfg(all(chip_family = "g0", not(step_timed)))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
+#[cfg(all(not(chip_family = "g0"), not(step_timed)))]
+const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
 #[cfg(step_timed)]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
 

@@ -217,7 +217,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Observe:** the 8 edges; the 7 intervals between them.
 - **Expected:** 8 edges, alternating. An edge fires at the first motion tick
   at or after its scheduled tick (toggles run from the 20 kHz motion
-  interrupt, not a compare channel), so each edge is 0..50 us late plus
+  interrupt, not a compare channel), so each edge is 0..one motion tick late (0..100 us on a G0 burst image, 50 us H723) plus
   interrupt latency, and each interval is 10.015 375 ms x (1 + ppm/1e6)
   within about +-55 us. That misses the 25 us placeholder target by design;
   the fix is bean blt-ek1u. Record the 7 intervals in blt-8ygf.
@@ -475,7 +475,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** the trigger is checked in the SysTick interrupt right after
   the motion samples (`Device::poll`: `run_motion` then `run_groups`), so
   the motor stops in the motion tick that first sees the low level: at most
-  one more sample (<= 50 us + one burst) after the edge, plus interrupt
+  one more sample (<= one motion tick, 100 us on a G0 burst image, 50 us on the H723, + one burst) after the edge, plus interrupt
   latency. The disarm reply reports `triggered` with a tick within 400
   device ticks after the edge. Record the latency over 10 runs in blt-omot.
 
@@ -2680,14 +2680,16 @@ ksk-4jsr.
 ## 140. Sensorless homing: false and missing stalls, DIAG pulse width
 
 - [ ] **Closes:** the failure paths of sensorless homing on hardware and the
-  unknown DIAG pulse width (the device samples every 50 us tick).
+  unknown DIAG pulse width (the device samples DIAG every motion tick: 100 us on a G0 burst image at 10 kHz, 50 us on the H723).
 - **Equipment:** the Trident; a scope or logic analyser on DIAG0.
 - **Do:** (a) scope DIAG0 during `home x` and measure the stall pulse width
   and repetition; (b) set `threshold 1`, `home x`; (c) set `threshold 255`,
   `home x`; (d) start `home x` with the head 1 mm from the end; (e) pull
   the MOTOR0-DIAG jumper and `home x`.
-- **Expected:** (a) pulses wider than 50 us, or repeated while stalled
-  (record both); (b) and (e) "no stall detected" after travel + 10 mm at
+- **Expected:** (a) pulses wider than the motion tick of the image under
+  test (more than 100 us on the SKR, more than 50 us on the H723; a
+  pulse of 50-100 us can be missed by a G0 burst image and does NOT pass
+  there), or repeated while stalled (record both); (b) and (e) "no stall detected" after travel + 10 mm at
   most, belts skipping at the end meanwhile (keep it short: power switch);
   (c) "before the move reached its speed" twice, or a stop mid-travel
   (then it is a silent false home: note the position); (d) a back-off and a
@@ -2981,7 +2983,7 @@ ksk-4jsr.
   pair; the thermal max (a report tick) is the worst housekeeping item.
   `max entry lateness L device ticks (site S), ...; lock hold max: ...`:
   record L, S and every hold. With defmt-rtt no longer blocking
-  (`disable-blocking-mode`), L should stay below about 400 (50 us);
+  (`disable-blocking-mode`), L should stay below about one motion tick (400 device ticks = 50 us at 20 kHz; 800 on a G0 burst image at 10 kHz);
   if it is still in the milliseconds, S names the thread-mode site that
   was marked at that entry (`unmarked` = executor, an interrupt handler,
   an unmarked log line or embassy internals) and the per-site holds show
@@ -3047,7 +3049,7 @@ ksk-4jsr.
   two). (c) probe attached: #150's stream of four motors at their step
   limit for 30 s with the host polling.
 - **Expected:** every `max entry lateness L device ticks (site S)` line
-  has L below 400 (one motion tick, 50 us) in (a), (b) and (c); site `log`
+  has L below one motion tick (400 device ticks, 50 us, at 20 kHz; 800, 100 us, on a G0 burst image) in (a), (b) and (c); site `log`
   is no longer the worst (before ksk-z0tu: 2897 at `log`). `log lines
   dropped` stays 0 in (a) and (c) unless the host read slowly; in (b) the
   lines written while nobody read are dropped and reported once by an
@@ -4350,8 +4352,13 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 - **Pass:** image (1): profiles a, b, c (four motors reversing at 14
   steps per tick) and d with no fault, final positions bit-exact, `motion
-  ticks lost` 0, guard not tripped, typical tick <= 700; the 300 identify
-  requests all answered. Sweep (2): the verdicts per run as in #73 (now
+  ticks lost` 0, guard not tripped, typical tick <= 700; for profile c at
+  14 steps (4 motors) also record the longest tick, the count of ticks
+  over the period (`over`) and the longest entry lateness: no `Late`
+  (the longest tick may exceed 700 where it carries the thermal chore,
+  see the predictions; it must not repeat 8 in a row or push a 64-tick
+  window mean over 700); the idle tick's first-window spike recorded
+  at about 800 (ksk-t4b7); the 300 identify requests all answered. Sweep (2): the verdicts per run as in #73 (now
   against 700 of 800).
 - **Predictions** (device ticks, the fitted model WITHOUT its margin;
   predictions, not acceptance figures): steady sweep typical (all motors
@@ -4362,7 +4369,15 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   same device-tick costs as at 20 kHz, so steady-state maximum about 255
   of 800 (thermal chore) and a one-time spike of about 400 of 800 in the
   first 10 s after reset (ksk-t4b7). With the margin the model gives four
-  motors at 14 = 593 (the advertised limit's bound, 600).
+  motors at 14 = 593 (the advertised limit's bound, 600): a typical
+  (running-mean) tick. The tick that carries the thermal chore adds about
+  190 device ticks over the typical idle tick (idle max 255 against
+  typical 63, #73), so profile c at 14 is expected to show a longest tick
+  of about 750-785, above the 700 budget and close to the 800 period, and
+  #73's isolated tick-max spikes (200-270 above the mean) can push it
+  over. That is not a fault: the guard needs 8 overruns in a row or a
+  64-tick window mean over 700, and `Late` needs 3 overrunning ticks in a
+  row; the thermal chore runs once in eight ticks.
 - **Then:** refit `G0_BURST_COST` from the 10 kHz table (#73's procedure;
   `dir` from the reversing row now that it should pass) and set the
   advertised limits (decisions row) from the measured highest clean passes.

@@ -228,6 +228,11 @@ pub struct BurstCost {
 /// ([`crate::step_interval::G0_TIMED_PERIOD`]).
 pub const G0_BURST_PERIOD: u32 = 800;
 
+/// The H723's burst motion tick in device ticks (8 MHz): 400, 20 kHz. The
+/// firmware's `motion::MOTION_TICK_TICKS` and the simulator's
+/// `firmware_burst_motion_tick_ticks` both derive from it.
+pub const H7_BURST_PERIOD: u32 = 400;
+
 /// STM32G0B1 at 64 MHz, burst output at 10 kHz ([`G0_BURST_PERIOD`], 800
 /// device ticks of 125 ns, 8 core cycles each). Terms MEASURED by hardware
 /// test #73 (SKR, 2026-11-30, at 20 kHz, drivers off: the burst sweep's
@@ -331,7 +336,7 @@ impl BurstCost {
             .saturating_add(self.emit_cost(m, steps.saturating_mul(2)))
     }
 
-    /// Budget of a single tick: the overrun guard's window rule, 7/8 of
+    /// Budget of a typical (running-mean) tick: the overrun guard's window rule, 7/8 of
     /// the period.
     pub const fn budget(&self) -> u32 {
         crate::tick_guard::budget(self.period)
@@ -361,7 +366,7 @@ impl BurstCost {
     }
 
     /// The advertised limit of a build driving `motors`: the most steps per
-    /// motor per tick (capped at [`MAX_STEPS_PER_TICK`]) whose single tick
+    /// motor per tick (capped at [`MAX_STEPS_PER_TICK`]) whose typical tick
     /// costs at most [`BurstCost::advertised_budget`] (3/4 of the period:
     /// a margin of 1/8 of the period below the guard's window budget, on
     /// top of the margin on the ESTIMATED terms) and whose catch-up tick
@@ -377,7 +382,7 @@ impl BurstCost {
         n
     }
 
-    /// Single-tick budget of the advertised limit: 3/4 of the period.
+    /// Typical-tick budget of the advertised limit: 3/4 of the period.
     pub const fn advertised_budget(&self) -> u32 {
         self.period.saturating_sub(self.period / 4)
     }

@@ -96,11 +96,12 @@ pub fn firmware_burst_motion_tick_ticks(
     unavailable: u8,
 ) -> Option<u32> {
     firmware_step_limit(device, unavailable)?;
-    let hz = if firmware_is_h7(device)? {
-        20_000
+    let period = if firmware_is_h7(device)? {
+        kiseki_fw_support::step::H7_BURST_PERIOD
     } else {
-        8_000_000 / kiseki_fw_support::step::G0_BURST_PERIOD
+        kiseki_fw_support::step::G0_BURST_PERIOD
     };
+    let hz = 8_000_000 / period;
     Some(SIM_TICK_HZ / hz)
 }
 

@@ -387,7 +387,7 @@ poll) first emits what is buffered, so samples keep their order.
   first (one more `emit`). Tests `catch_up_tick_merges_on_the_shipped_logic`
   and `merged_count_at_the_emit_cap_is_conserved`.
 
-  Single tick: `other + m*motor + emit + n*slot + est(m*plan + (r-1)*run
+  Typical tick (the model is fitted to the sweep's highest running mean, so its output is a running-mean tick, not the worst single tick): `other + m*motor + emit + n*slot + est(m*plan + (r-1)*run
   + dir)` with `r = min(m, n)` runs of slots. Catch-up tick: `other +
   2m*motor + emit + 2n*slot + est(m*plan + (r-1)*run + dir)` with `r =
   min(m, 2n)`. `est` adds 25 % to the ESTIMATED terms only.
@@ -407,13 +407,13 @@ poll) first emits what is buffered, so samples keep their order.
   one motor at 15 steps 362 = 352 + `dir` (trip at 351). The steady sweep
   changed no DIR, so the model is 10 pessimistic for it.
 
-  Budgets at 800 device ticks: a single tick within the overrun guard's
+  Budgets at 800 device ticks: a typical tick within the overrun guard's
   window rule, 7/8 of the period (700; the last eighth, 12.5 us per tick,
   is left for USB, the link and thread mode); a catch-up tick within 3/2
   of the period (1200), so that an entry up to one whole period late is
   worked off in at most two catch-up ticks, below the `Late` rule's three
   overrunning ticks in a row. The **advertised** limit keeps the modelled
-  single tick at or below 3/4 of the period (600: a further 100 device
+  typical tick at or below 3/4 of the period (600: a further 100 device
   ticks, 12.5 us, of margin below the guard's budget for the #73
   outliers and the unmeasured terms; PROPOSED).
 
@@ -437,7 +437,15 @@ poll) first emits what is buffered, so samples keep their order.
   The maximum ticks (as opposed to the running mean) are higher than the
   model (a segment start, the thermal chore at up to 186, a USB
   preemption); the guard's window rule and the three-in-a-row rule
-  tolerate single long ticks.
+  tolerate single long ticks. The tick that carries the thermal chore adds
+  about 190 device ticks to the typical tick (idle max 255 against typical
+  63, #73), so a four-motor tick at the advertised limit (modelled 593)
+  lands around 750-785 in that slot, above the 700 budget and near the 800
+  period; with an isolated #73-size spike (200-270 above the mean) it can
+  overrun. That does not trip the guard (8 overruns in a row, or a 64-tick
+  window mean over 700) and does not latch `Late` (3 consecutive
+  overrunning ticks); hardware test #186 records the longest tick, the
+  ticks over the period and `Late` for profile c at 14.
 * **Whole-interrupt budget** (history: the first estimate at 20 kHz, 50 us
   period; superseded on the G0 by the measured burst cost model above;
   only the slot-loop lines come from the disassembly):
