@@ -1,0 +1,66 @@
+// Board definition: BigTreeTech Eddy USB (RP2040 + LDC1612 eddy-current sensor)
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A probe-only device with its own USB connection to the host: an RP2040
+// talks to an LDC1612 over I2C. No motors, heaters or fans.
+//
+// No vendor schematic has been read for this file and no other firmware's
+// sources or configs were consulted: the facts below are user-stated
+// (2026-12-01), from the RP2040 datasheet, or marked ASSUMED/UNVERIFIED.
+// (docs/rp2040.md, "Board facts".)
+// Still needed:
+//   1. I2C0 external pull-ups fitted or not (internal ones on meanwhile).
+//   2. Status LED: GPIO and polarity, if there is one (none declared).
+//   3. LDC1612 ADDR level (0x2A assumed) and whether SD or INTB reach
+//      RP2040 GPIOs.
+//   4. Flash size (2 MiB assumed).
+//   5. Any temperature sensor (thermistor on an ADC pin) on the coil.
+// User-stated 2026-12-01: 12 MHz crystal; generic 03h QSPI flash; LDC1612
+// CLKIN from its own 12 MHz oscillator; ROM bootloader (BOOTSEL, UF2);
+// LDC1612 on I2C0, GPIO20/GPIO21.
+
+format-version 1
+
+board {
+    name "BigTreeTech Eddy USB"
+    vendor "BigTreeTech"
+    revision "unknown"   // not yet read off the PCB
+}
+
+mcu "RP2040" {
+    hse-hz 12_000_000    // user-stated 2026-12-01: 12 MHz crystal
+    // The RP2040's ROM bootloader only (user-stated 2026-12-01: BOOTSEL,
+    // a USB drive taking UF2; no Katapult); the image starts at the
+    // beginning of flash with the 256-byte second-stage bootloader.
+    bootloader "none"
+    // External QSPI flash, a generic part read with the plain 03h command
+    // (user-stated 2026-12-01; the image uses the generic 03h second-stage
+    // bootloader). Size not known: 2 MiB ASSUMED.
+    flash-kib 2048
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// The RP2040's USB device controller has dedicated pins (not GPIOs).
+link "usb" {
+    usb dp="USB_DP" dm="USB_DM"
+}
+
+// ---------------------------------------------------------------- On-board buses
+
+// The LDC1612's I2C bus: the RP2040's I2C0 (user-stated 2026-12-01).
+// LDC1612 address 0x2A assumed (ADDR low), unverified for this board.
+// The LDC1612's CLKIN has its own 12 MHz oscillator on the board
+// (user-stated 2026-12-01): no `clock-out` here; the printer config says
+// `reference-clock "external" hz=12_000_000`.
+i2c-bus "LDC" {
+    // GPIO20/GPIO21 user-stated 2026-12-01; SDA/SCL from the RP2040
+    // datasheet section 1.4.3, Table 2 (printed page 14): GPIO20 is
+    // I2C0 SDA, GPIO21 is I2C0 SCL (function F3).
+    i2c "I2C0" scl="GPIO21" sda="GPIO20"
+    // UNVERIFIED: whether the board has external pull-ups is unknown;
+    // the RP2040's internal ones (weak) are switched on.
+    internal-pull-up #true
+}
+
+// No `led`: whether the board has a status LED on a GPIO is not known.

@@ -58,6 +58,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "sd-card",
     "accelerometer",
     "rtd",
+    "clock-out",
     "header",
     "jumper",
     "shared",
@@ -65,7 +66,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
 
 const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uart-bus, spi-bus, \
      i2c-bus, stepper, heater, fan, thermistor, input, output, led, neopixel, eeprom, sd-card, \
-     accelerometer, rtd, header, jumper, shared";
+     accelerometer, rtd, clock-out, header, jumper, shared";
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
@@ -280,6 +281,7 @@ fn opt_pin(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Option<Pin>> 
 fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
     let (mut name, mut vendor, mut revision, mut constrained) = (None, None, None, Some(false));
     let mut simulated = Some(false);
+    let mut placeholder = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -297,11 +299,12 @@ fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
                 shape(ctx, c, 1, &[], false);
                 simulated = arg(ctx, c, 0, "#true or #false").and_then(|e| v_bool(ctx, e));
             }
+            "placeholder" => placeholder = child_str(ctx, c).map(Some),
             _ => unknown_child(
                 ctx,
                 "board",
                 c,
-                "name, vendor, revision, constrained, simulated",
+                "name, vendor, revision, constrained, simulated, placeholder",
             ),
         }
     }
@@ -320,6 +323,7 @@ fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
         revision: revision?,
         constrained: constrained?,
         simulated: simulated?,
+        placeholder: placeholder?,
     })
 }
 
@@ -498,9 +502,14 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
 
 fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     let want = &ty[..ty.len() - 4]; // "uart" / "spi" / "i2c"
-    let allowed = if want == "uart" { "uart, mode" } else { want };
+    let allowed = match want {
+        "uart" => "uart, mode",
+        "i2c" => "i2c, internal-pull-up",
+        _ => want,
+    };
     let mut kind = None;
     let mut mode = Some(None);
+    let mut internal_pull_up = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -540,6 +549,11 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                     }
                 }
             };
+        } else if cn == "internal-pull-up" && want == "i2c" {
+            shape(ctx, c, 1, &[], false);
+            internal_pull_up = arg(ctx, c, 0, "#true or #false")
+                .and_then(|e| v_bool(ctx, e))
+                .map(Some);
         } else if cn == "mode" && want == "uart" {
             shape(ctx, c, 1, &[], false);
             mode = arg(ctx, c, 0, "the mode")
@@ -568,6 +582,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     Some(Bus {
         name: name.to_string(),
         kind,
+        internal_pull_up: internal_pull_up?,
     })
 }
 
@@ -899,6 +914,16 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
                 pin: req_pin(ctx, node, "pin")?,
                 timer,
             }
+        }
+        "clock-out" => {
+            shape(ctx, node, 1, &["pin", "hz"], false);
+            let pin = req_pin(ctx, node, "pin");
+            let hz = req(ctx, node, "hz").and_then(|e| v_int::<u32>(ctx, e));
+            if hz == Some(0) {
+                ctx.err(node.span().offset(), "clock-out: hz must be above 0");
+                return None;
+            }
+            ResourceKind::ClockOut { pin: pin?, hz: hz? }
         }
         "eeprom" | "sd-card" | "accelerometer" | "rtd" => {
             let d = device(ctx, node, ty)?;

@@ -486,7 +486,14 @@ impl SimPrinter {
                 // An addressable LED chain where the config has one.
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: opts.step_output,
+                // An RP2040 device runs at its firmware's rates (1 MHz
+                // device tick, 10 kHz motion tick).
+                tick_rate_hz: kiseki_sim::firmware_rp_ticks(&resolved)
+                    .map_or(SimConfig::default().tick_rate_hz, |(hz, _)| hz),
                 motion_tick_ticks: opts.motion_tick_ticks.unwrap_or(match opts.step_output {
+                    _ if kiseki_sim::firmware_rp_ticks(&resolved).is_some() => {
+                        kiseki_sim::firmware_rp_ticks(&resolved).map_or(100, |(_, t)| t)
+                    }
                     kiseki_sim::SimStepOutput::Burst => {
                         kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
                             .unwrap_or(SimConfig::default().motion_tick_ticks)

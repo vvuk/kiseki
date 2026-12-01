@@ -206,3 +206,53 @@ mod tests {
         assert!(g0.contains("($p.ADC1, [embassy_stm32::adc::AdcChannel::degrade_adc($p.PA0)])"));
     }
 }
+
+/// RP2040 I2C function of `GPIO<n>` (n 0..=29): `(block, scl)`, where
+/// `block` is 0 for I2C0 and 1 for I2C1 and `scl` is true for SCL, false
+/// for SDA. RP2040 datasheet (build 4c5ccacb2c2f), section 1.4.3, Table 2
+/// (function F3): GPIO 4k is I2C0 SDA, 4k+1 I2C0 SCL, 4k+2 I2C1 SDA,
+/// 4k+3 I2C1 SCL. `None` above GPIO29.
+pub fn rp2040_i2c_pin(n: u8) -> Option<(u8, bool)> {
+    (n <= 29).then_some(((n / 2) % 2, n % 2 == 1))
+}
+
+/// RP2040 GPIOs with a clock output (GPOUT0..3; datasheet 1.4.3, Table 2,
+/// function F8).
+pub const RP2040_GPOUT_PINS: [u8; 4] = [21, 23, 24, 25];
+
+#[cfg(test)]
+mod rp_tests {
+    use super::*;
+
+    #[test]
+    fn rp2040_i2c_pins_follow_the_datasheet_table() {
+        assert_eq!(rp2040_i2c_pin(0), Some((0, false)));
+        assert_eq!(rp2040_i2c_pin(1), Some((0, true)));
+        assert_eq!(rp2040_i2c_pin(2), Some((1, false)));
+        assert_eq!(rp2040_i2c_pin(3), Some((1, true)));
+        assert_eq!(rp2040_i2c_pin(20), Some((0, false)));
+        assert_eq!(rp2040_i2c_pin(21), Some((0, true)));
+        assert_eq!(rp2040_i2c_pin(26), Some((1, false)));
+        assert_eq!(rp2040_i2c_pin(29), Some((0, true)));
+        assert_eq!(rp2040_i2c_pin(30), None);
+        // Every I2C0 pair (SDA 4k, SCL 4k+1): the candidates hardware
+        // test #212 tries.
+        let i2c0: Vec<(u8, u8)> = (0..=29u8)
+            .filter(|&n| rp2040_i2c_pin(n) == Some((0, false)))
+            .map(|n| (n, n + 1))
+            .collect();
+        assert_eq!(
+            i2c0,
+            [
+                (0, 1),
+                (4, 5),
+                (8, 9),
+                (12, 13),
+                (16, 17),
+                (20, 21),
+                (24, 25),
+                (28, 29)
+            ]
+        );
+    }
+}

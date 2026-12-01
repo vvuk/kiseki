@@ -1,0 +1,351 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Reads the board definition file and generates `memory.x` and `board.rs`
+//! for an RP-series board (RP2040).
+//!
+//! The board file is `KISEKI_BOARD`: a board id (`btt-eddy-usb`, the file
+//! `boards/<id>.board.kdl`) or a path (relative paths are taken from the
+//! repository root), defaulting to the BTT Eddy USB. A board file that
+//! still holds placeholders (`board { placeholder "..." }`) is refused
+//! unless `KISEKI_ALLOW_PLACEHOLDER=1` (a test build that is never to be
+//! flashed: its identify reports the firmware version with `-placeholder`).
+
+use kiseki_board::model::{BusKind, LinkKind, ResourceKind};
+use kiseki_board::{Board, DeviceChoices};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+const DEFAULT_BOARD: &str = "boards/btt-eddy-usb.board.kdl";
+
+/// The crystal frequency embassy-rp's `ClockConfig::crystal` set-up is
+/// made for (its system PLL: refdiv 1, feedback divider 125, VCO 1500 MHz,
+/// post dividers 6 and 2: 125 MHz system clock; embassy-rp 0.10.0
+/// `src/clocks.rs`). Another crystal needs its own PLL values (not built).
+const XOSC_HZ: u32 = 12_000_000;
+/// System clock from that set-up.
+const SYSCLK_HZ: u32 = 125_000_000;
+
+/// RP2040 SRAM: 264 KiB, of which the four striped 64 KiB banks at
+/// 0x2000_0000 are used (SRAM4/5, 4 KiB each at 0x2004_0000, are left
+/// free; RP2040 datasheet section 2.6.2).
+const RAM_ORIGIN: u32 = 0x2000_0000;
+const RAM_KIB: u32 = 256;
+/// Flash (XIP) starts at 0x1000_0000; the first 256 bytes are the
+/// second-stage bootloader the ROM loads and checks (datasheet 2.8.1).
+const FLASH_ORIGIN: u32 = 0x1000_0000;
+const BOOT2_BYTES: u32 = 256;
+/// Flash size budget of the image, bytes (second stage included).
+const SIZE_BUDGET: u32 = 128 * 1024;
+
+fn fail(msg: impl AsRef<str>) -> ! {
+    eprintln!("\nerror: {}\n", msg.as_ref());
+    std::process::exit(1);
+}
+
+/// `GPIO<n>` -> n.
+fn gpio(pin: &str) -> Option<u8> {
+    pin.strip_prefix("GPIO")?.parse().ok().filter(|n| *n <= 29)
+}
+
+fn main() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let repo = manifest.join("../..");
+    println!("cargo:rerun-if-env-changed=KISEKI_BOARD");
+    println!("cargo:rerun-if-env-changed=KISEKI_ALLOW_PLACEHOLDER");
+    println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
+    println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
+    println!("cargo:rerun-if-changed=build.rs");
+    let board_path = match std::env::var("KISEKI_BOARD") {
+        Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
+        Ok(p) if !p.contains('/') && !p.ends_with(".kdl") => {
+            repo.join("boards").join(format!("{p}.board.kdl"))
+        }
+        Ok(p) => repo.join(p),
+        Err(_) => repo.join(DEFAULT_BOARD),
+    };
+    if let Some(dir) = board_path.parent() {
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
+    let board = Board::load(&board_path).unwrap_or_else(|e| {
+        fail(format!(
+            "board file {} does not load:\n{e}",
+            board_path.display()
+        ))
+    });
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if board.info.simulated {
+        fail(format!(
+            "board file {} is marked `simulated #true`: simulator only, not firmware",
+            board_path.display()
+        ));
+    }
+    let allow_placeholder = env("KISEKI_ALLOW_PLACEHOLDER").as_deref() == Some("1");
+    if let Some(what) = &board.info.placeholder {
+        if !allow_placeholder {
+            fail(format!(
+                "board file {} still holds placeholders ({what}).\n\
+                 Every line marked PLACEHOLDER must be replaced from the board's schematic and the \
+                 `placeholder` line removed (docs/rp2040.md, \"Board facts needed\").\n\
+                 KISEKI_ALLOW_PLACEHOLDER=1 builds a test image that must never be flashed.",
+                board_path.display()
+            ));
+        }
+        println!(
+            "cargo::warning=PLACEHOLDER board {}: test image only, never flash it ({what})",
+            board.id
+        );
+    }
+    let device = board
+        .resolve(&DeviceChoices::default())
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    let mcu = &device.mcu;
+    if !mcu.chip.eq_ignore_ascii_case("RP2040") {
+        fail(format!(
+            "board {}: mcu \"{}\" is not built by kiseki-fw-rp (RP2040 only); STM32 boards build \
+             with kiseki-fw-stm32 (fw/README.md)",
+            board.id, mcu.chip
+        ));
+    }
+    let target = std::env::var("TARGET").unwrap_or_default();
+    if target != "thumbv6m-none-eabi" {
+        fail(format!(
+            "the RP2040 builds for thumbv6m-none-eabi, not {target}: from fw/, `cargo build-rp`"
+        ));
+    }
+    if mcu.hse_hz != Some(XOSC_HZ) {
+        fail(format!(
+            "board {}: hse-hz {:?}; this crate's clock set-up needs a {XOSC_HZ} Hz crystal",
+            board.id, mcu.hse_hz
+        ));
+    }
+    if mcu.app_offset() != 0 {
+        fail(format!(
+            "board {}: the RP2040 image starts at the beginning of flash (bootloader \"none\")",
+            board.id
+        ));
+    }
+    if !matches!(device.link.kind, LinkKind::Usb { .. }) {
+        fail(format!(
+            "board {}: link `{}` is not USB; kiseki-fw-rp has a USB link only",
+            board.id, device.link.name
+        ));
+    }
+
+    // memory.x
+    let flash_len = mcu
+        .flash_kib
+        .checked_mul(1024)
+        .and_then(|f| f.checked_sub(BOOT2_BYTES))
+        .filter(|l| *l > 0)
+        .unwrap_or_else(|| fail(format!("flash-kib {} does not fit", mcu.flash_kib)));
+    let memory = format!(
+        "MEMORY\n{{\n  BOOT2 : ORIGIN = {FLASH_ORIGIN:#010x}, LENGTH = {BOOT2_BYTES:#x}\n  \
+         FLASH : ORIGIN = {:#010x}, LENGTH = {flash_len:#x}\n  \
+         RAM   : ORIGIN = {RAM_ORIGIN:#010x}, LENGTH = {}K\n}}\n\n\
+         SECTIONS {{\n  .boot2 ORIGIN(BOOT2) :\n  {{\n    KEEP(*(.boot2));\n  }} > BOOT2\n}} INSERT BEFORE .text;\n",
+        FLASH_ORIGIN + BOOT2_BYTES,
+        RAM_KIB
+    );
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
+    std::fs::write(out.join("memory.x"), memory).unwrap_or_else(|e| fail(e.to_string()));
+    println!("cargo:rustc-link-search={}", out.display());
+    println!("cargo:rustc-link-arg-bins=--nmagic");
+    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
+    println!("cargo:rustc-link-arg-bins=-Tsize_budget.x");
+    // Flash size budget (fw/README.md "Size"): the link fails above it.
+    // The image is far below the flash; the budget catches growth.
+    let x = format!(
+        "ASSERT(__sidata + (__edata - __sdata) - ORIGIN(BOOT2) <= {SIZE_BUDGET}, \
+         \"kiseki-fw-rp image above its {SIZE_BUDGET}-byte budget (fw/README.md, Size)\");\n"
+    );
+    std::fs::write(out.join("size_budget.x"), x).unwrap_or_else(|e| fail(e.to_string()));
+
+    // board.rs
+    let mut rs = String::new();
+    let _ = writeln!(
+        rs,
+        "/// Board id (file stem).\npub const BOARD_ID: &str = {:?};",
+        board.id
+    );
+    let _ = writeln!(
+        rs,
+        "/// MCU named in the board file.\npub const CHIP: &str = {:?};",
+        mcu.chip
+    );
+    let _ = writeln!(
+        rs,
+        "/// Device build hash (board hash + chosen link name), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        device.build_hash()
+    );
+    let _ = writeln!(
+        rs,
+        "/// Built from a board file that still holds placeholders (`KISEKI_ALLOW_PLACEHOLDER=1`).\npub const PLACEHOLDER: bool = {};",
+        board.info.placeholder.is_some()
+    );
+    let _ = writeln!(
+        rs,
+        "/// Crystal (checked: the clock set-up's).\npub const XOSC_HZ: u32 = {XOSC_HZ};\n/// System clock.\npub const SYSCLK_HZ: u32 = {SYSCLK_HZ};"
+    );
+    let _ = writeln!(
+        rs,
+        "/// Flash size, KiB.\npub const FLASH_KIB: u32 = {};",
+        mcu.flash_kib
+    );
+    let _ = writeln!(
+        rs,
+        "/// Optimisation level of the firmware crate (Cargo profile).\npub const OPT_LEVEL: &str = {:?};",
+        std::env::var("OPT_LEVEL").unwrap_or_default()
+    );
+    let device_id = env("KISEKI_DEVICE_ID");
+    if let Some(id) = &device_id
+        && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
+    {
+        fail(format!(
+            "KISEKI_DEVICE_ID={id:?}: {e} (1 to {} characters of a-z, 0-9 and -)",
+            kiseki_proto::DEVICE_ID_MAX
+        ));
+    }
+    let _ = writeln!(
+        rs,
+        "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived from the flash unique id.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+    );
+    // Watchdog: on unless KISEKI_WATCHDOG=off (no bootloader that could
+    // be reset by it: the ROM's BOOTSEL mode does not run the watchdog).
+    let watchdog = match env("KISEKI_WATCHDOG").as_deref() {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(v) => fail(format!("KISEKI_WATCHDOG={v}: on or off")),
+    };
+    let _ = writeln!(
+        rs,
+        "/// Hardware watchdog (`KISEKI_WATCHDOG`, default on).\npub const WATCHDOG: bool = {watchdog};"
+    );
+
+    // Status LED: the board's first `led`.
+    println!("cargo::rustc-check-cfg=cfg(status_led)");
+    // The shared outbox (`kiseki-fw-stm32/src/outbox.rs`) has link-specific
+    // parts: this crate's only link is USB.
+    println!("cargo::rustc-check-cfg=cfg(link_usb)");
+    println!("cargo::rustc-check-cfg=cfg(link_can)");
+    println!("cargo::rustc-cfg=link_usb");
+    println!("cargo::rustc-check-cfg=cfg(probe_bus)");
+    println!("cargo::rustc-check-cfg=cfg(clock_out)");
+    let led = board.resources.iter().find_map(|r| match &r.kind {
+        ResourceKind::Led(o) => Some((r.name.clone(), o.clone())),
+        _ => None,
+    });
+    match &led {
+        Some((name, o)) => {
+            let n = gpio(o.pin.as_str())
+                .unwrap_or_else(|| fail(format!("led `{name}`: pin {} is not a GPIO0..29", o.pin)));
+            println!("cargo::rustc-cfg=status_led");
+            let _ = writeln!(
+                rs,
+                "/// Status LED `{name}` ({}).\npub const STATUS_LED_PIN: &str = {:?};\n/// Its polarity.\npub const STATUS_LED_ACTIVE_LOW: bool = {};\n\
+                 /// The LED pin.\nmacro_rules! status_led_pin {{ ($p:ident) => {{ $p.PIN_{n} }}; }}\npub(crate) use status_led_pin;",
+                o.pin,
+                o.pin.as_str(),
+                o.active_low
+            );
+        }
+        None => {
+            let _ = writeln!(
+                rs,
+                "/// No status LED.\npub const STATUS_LED_PIN: &str = \"none\";"
+            );
+        }
+    }
+
+    // The probe bus: the board's first `i2c-bus` (pin functions:
+    // `kiseki_fw_support::chip::rp2040_i2c_pin`, host-tested).
+    let i2c = board
+        .buses
+        .iter()
+        .enumerate()
+        .find_map(|(i, b)| match &b.kind {
+            BusKind::I2c { periph, scl, sda } => Some((
+                i,
+                b.name.clone(),
+                periph.clone(),
+                scl.clone(),
+                sda.clone(),
+                b.internal_pull_up,
+            )),
+            _ => None,
+        });
+    if let Some((i, name, periph, scl, sda, pull)) = &i2c {
+        let block = match periph.as_str() {
+            "I2C0" => 0u8,
+            "I2C1" => 1,
+            _ => fail(format!(
+                "i2c-bus `{name}`: peripheral {periph} is not I2C0 or I2C1"
+            )),
+        };
+        let pin = |p: &kiseki_board::model::Pin, what: &str, odd: u8| {
+            let n = gpio(p.as_str()).unwrap_or_else(|| {
+                fail(format!("i2c-bus `{name}`: {what} {p} is not a GPIO0..29"))
+            });
+            if kiseki_fw_support::chip::rp2040_i2c_pin(n) != Some((block, odd == 1)) {
+                fail(format!(
+                    "i2c-bus `{name}`: {p} is not {periph} {what} (RP2040 datasheet 1.4.3, Table 2)"
+                ));
+            }
+            n
+        };
+        let (scl_n, sda_n) = (pin(scl, "SCL", 1), pin(sda, "SDA", 0));
+        println!("cargo::rustc-cfg=probe_bus");
+        // Board bus index as the printer config's `sensor="<dev>:<bus>"`
+        // sends it (`ProbeBus::Board`); a pin request never matches
+        // (0xFE: no STM32-style pin code exists for an RP2040 GPIO).
+        let index = board
+            .buses
+            .iter()
+            .take(*i)
+            .filter(|b| matches!(b.kind, BusKind::I2c { .. }))
+            .count();
+        let _ = writeln!(
+            rs,
+            "/// The probe bus (board `i2c-bus`, its block and pins).\npub const PROBE_BUS: (&str, &str, &str) = ({name:?}, {:?}, {:?});\n\
+             /// The RP2040's internal pull-ups on SCL/SDA (board `internal-pull-up`; default off).\npub const PROBE_PULL_UP: bool = {};\n\
+             /// The bus this image drives, for the host's request check.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE }};\n\
+             /// (I2C block, SCL, SDA) peripherals.\nmacro_rules! probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{scl_n}, $p.PIN_{sda_n}) }}; }}\npub(crate) use probe_parts;\n\
+             // The I2C block's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct ProbeIrqs {{ {periph}_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::{periph}>; }});",
+            scl.as_str(),
+            sda.as_str(),
+            pull.unwrap_or(false)
+        );
+    }
+
+    // A clock output for an on-board chip (the LDC1612's CLKIN): GPOUT0..3
+    // on GPIO21, 23, 24, 25 (datasheet 1.4.3, Table 2, function F8). The
+    // source is the crystal (exact), divided by an integer.
+    let clk = board.resources.iter().find_map(|r| match &r.kind {
+        ResourceKind::ClockOut { pin, hz } => Some((r.name.clone(), pin.clone(), *hz)),
+        _ => None,
+    });
+    if let Some((name, pin, hz)) = &clk {
+        let n = gpio(pin.as_str()).unwrap_or(0xFF);
+        if !kiseki_fw_support::chip::RP2040_GPOUT_PINS.contains(&n) {
+            fail(format!(
+                "clock-out `{name}`: {pin} is not a GPOUT pin (GPIO21, 23, 24, 25; RP2040 datasheet 1.4.3)"
+            ));
+        }
+        if *hz > XOSC_HZ || !XOSC_HZ.is_multiple_of(*hz) {
+            fail(format!(
+                "clock-out `{name}`: {hz} Hz is not the {XOSC_HZ} Hz crystal divided by an integer"
+            ));
+        }
+        println!("cargo::rustc-cfg=clock_out");
+        let _ = writeln!(
+            rs,
+            "/// Clock output `{name}` on {pin}: crystal / CLOCK_OUT_DIV = {hz} Hz.\npub const CLOCK_OUT: (&str, &str, u32) = ({name:?}, {:?}, {hz});\npub const CLOCK_OUT_DIV: u32 = {};\n\
+             /// The GPOUT pin.\nmacro_rules! clock_out_pin {{ ($p:ident) => {{ $p.PIN_{n} }}; }}\npub(crate) use clock_out_pin;",
+            pin.as_str(),
+            XOSC_HZ / hz
+        );
+    }
+    std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
+}

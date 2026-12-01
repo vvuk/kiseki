@@ -1220,3 +1220,41 @@ fn neopixel_timer_function() {
     .hash();
     assert_ne!(a, b);
 }
+
+#[test]
+fn rp2040_board_pins_pull_ups_placeholder_and_clock_out() {
+    let eddy = Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
+    assert_eq!(eddy.mcu.chip, "RP2040");
+    assert_eq!(eddy.mcu.app_offset(), 0);
+    assert_eq!(eddy.info.placeholder, None);
+    let bus = &eddy.buses[0];
+    assert_eq!(bus.internal_pull_up, Some(true));
+    assert!(
+        matches!(&bus.kind, BusKind::I2c { periph, scl, sda } if periph == "I2C0" && scl.as_str() == "GPIO21" && sda.as_str() == "GPIO20")
+    );
+    // RP pin names: GPIO0..=47 without a leading zero, the USB pins.
+    for ok in ["GPIO0", "GPIO29", "GPIO47", "USB_DP", "USB_DM", "PA0"] {
+        assert!(Pin::parse(ok).is_some(), "{ok}");
+    }
+    for bad in ["GPIO", "GPIO01", "GPIO48", "GPIO-1", "USB_D", "gpio3"] {
+        assert!(Pin::parse(bad).is_none(), "{bad}");
+    }
+    // placeholder, clock-out, internal-pull-up only on i2c-bus.
+    let text = MINI.replace(
+        "board {",
+        "clock-out \"CLK\" pin=\"PA8\" hz=12_000_000\nboard {\n    placeholder \"pins unknown\"",
+    );
+    let b = load_text(&text).unwrap();
+    assert_eq!(b.info.placeholder.as_deref(), Some("pins unknown"));
+    assert!(b.resources.iter().any(
+        |r| matches!(&r.kind, ResourceKind::ClockOut { pin, hz } if pin.as_str() == "PA8" && *hz == 12_000_000)
+    ));
+    assert!(
+        !errors(&MINI.replace("board {", "clock-out \"CLK\" pin=\"PA8\" hz=0\nboard {")).is_empty()
+    );
+    let e = errors(&MINI.replace(
+        "{ uart \"USART4\"",
+        "{ internal-pull-up #true; uart \"USART4\"",
+    ));
+    assert!(has(&e, "internal-pull-up"), "{e:?}");
+}

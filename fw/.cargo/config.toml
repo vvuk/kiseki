@@ -25,5 +25,11 @@ build-h7 = "build --release --target thumbv7em-none-eabihf --no-default-features
 clippy-h7 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
 run-h7 = "run --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
 
+# RP-series boards (kiseki-fw-rp; RP2040: thumbv6m like the G0, the
+# workspace's default target). KISEKI_BOARD names the board (default
+# btt-eddy-usb). The image is flashed as UF2 by BOOTSEL (fw/README.md).
+build-rp = "build --release -p kiseki-fw-rp"
+clippy-rp = "clippy --release -p kiseki-fw-rp"
+
 [env]
 DEFMT_LOG = "info"

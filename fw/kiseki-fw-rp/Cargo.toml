@@ -1,0 +1,40 @@
+[package]
+name = "kiseki-fw-rp"
+description = "Kiseki device firmware for Raspberry Pi RP-series boards (RP2040; Embassy)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["rp2040"]
+# The chip (checked by build.rs against the board file's `mcu`). Only the
+# RP2040 for now; the RP235x would be a second feature (and target).
+# Second-stage bootloader: `boot2-generic-03h` works with any QSPI flash
+# that answers the 03h read command (slow, uncached-miss reads), until the
+# board's flash part is known (docs/rp2040.md, "Board facts needed").
+rp2040 = ["embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
+
+[dependencies]
+embassy-rp = { version = "0.10.0", features = ["defmt", "rt", "unstable-pac", "time-driver", "critical-section-impl"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
+cortex-m = { version = "0.7.7" }
+cortex-m-rt = { version = "0.7.5" }
+defmt = "1.0.1"
+embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
+static_cell = "2.1.1"
+portable-atomic = { version = "1.15.0", features = ["critical-section"] }
+kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
+kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
+# `single-core`: core 1 is never launched (docs/rp2040.md, "One core").
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "single-core"] }
+
+[build-dependencies]
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
+kiseki-board = { path = "../../crates/kiseki-board" }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["build"] }

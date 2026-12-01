@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["kiseki-fw-stm32", "kiseki-fw-support"]
+members = ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support"]
+# A plain `cargo build --release` builds the STM32 firmware for the
+# default board; the RP-series crate has its own command (`cargo build-rp`,
+# .cargo/config.toml), since each crate takes its board from KISEKI_BOARD.
+default-members = ["kiseki-fw-stm32", "kiseki-fw-support"]
 
 [workspace.package]
 version = "0.1.0"

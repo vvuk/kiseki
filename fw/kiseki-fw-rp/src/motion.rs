@@ -1,0 +1,282 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The motion interrupt and the two execution contexts, for a device
+//! without motors (`docs/rp2040.md`, "The probe-only device").
+//!
+//! The same split as the STM32 firmware (`docs/firmware-contexts-proposal.md`
+//! step 3): fw-core's [`Shared`] state is split once at boot into
+//! `MotionCtx` (M and H), owned by the **SysTick exception** alone
+//! ([`MOTION`], an `IrqCell`: no lock), and `LinkCtx` (L) in thread mode
+//! behind a thread-mode mutex. With no motors M's fast path is the stop
+//! group work: the probe trigger check against the latest sample and the
+//! group keepalives, then `Triggered`/`GroupStopped` reports; H's rotation
+//! runs as on every device (credits, host-loss watch, probe batch flush).
+//!
+//! SysTick runs from the core clock (125 MHz) at [`MOTION_HZ`]; the device
+//! tick is the system timer (1 MHz, the same crystal), so they do not
+//! drift apart. fw-core decides from the device tick, so a late SysTick
+//! delays work but loses nothing.
+//!
+//! Core 1 is never launched (it stays in the boot ROM's wait loop,
+//! RP2040 datasheet 2.8.2), so the single-core argument of `IrqCell`
+//! holds: every context that touches [`MOTION`] runs on core 0.
+
+use crate::hal::{Hal, TICK_HZ};
+use crate::outbox::{ChannelOutbox, TxChannel};
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicU32, Ordering};
+use cortex_m::peripheral::SYST;
+use cortex_m::peripheral::syst::SystClkSource;
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
+use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
+use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
+use kiseki_proto::Fault;
+
+/// Core clock (SysTick source).
+pub const SYSCLK_HZ: u32 = crate::board::SYSCLK_HZ;
+
+/// Motion tick rate: 10 kHz, as the G0's burst build (impl): the probe
+/// trigger check and the housekeeping rotation run at the same rates as
+/// on the SKR. With no motors a tick costs a few µs.
+pub const MOTION_HZ: u32 = 10_000;
+
+/// Device ticks per motion tick (100 at 1 MHz), reported as
+/// `motion_tick_ticks`.
+pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
+
+/// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).
+pub const SYSTICK_RELOAD: u32 = SYSCLK_HZ / MOTION_HZ - 1;
+
+const _: () = {
+    assert!(TICK_HZ.is_multiple_of(MOTION_HZ) && SYSCLK_HZ.is_multiple_of(MOTION_HZ));
+    assert!(SYSTICK_RELOAD < (1 << 24), "SysTick is 24-bit");
+};
+
+/// No motors.
+pub const MOTORS: usize = 0;
+/// Segment queue depth per motor: fw-core's minimum (no motor uses it).
+pub const QUEUE_DEPTH: usize = 2;
+/// Scheduled pin toggles held at once (no pins).
+pub const PIN_SLOTS: usize = 1;
+
+/// fw-core's shared state of this build.
+pub type KisekiShared = Shared<MOTORS, QUEUE_DEPTH>;
+/// The motion interrupt's context (M, H).
+pub type Motion = MotionCtx<'static, MOTORS, QUEUE_DEPTH, PIN_SLOTS>;
+/// Thread mode's context (L).
+pub type Link = LinkCtx<'static, MOTORS, QUEUE_DEPTH, PIN_SLOTS>;
+
+static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
+
+/// What the motion interrupt owns.
+pub struct MotionSide {
+    ctx: Motion,
+    hal: Hal,
+    /// Overrun guard (`kiseki_fw_support::tick_guard`).
+    guard: TickGuard,
+}
+
+/// The motion interrupt's state (installed once before SysTick starts).
+static MOTION: IrqCell<MotionSide> = IrqCell::new();
+
+/// The guard tripped, or a refused tick's fault owed.
+static TICK_HOLD: TickHold = TickHold::new();
+
+/// Motion ticks since boot (liveness for the supervisor's watchdog feed).
+pub static MOTION_TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// What thread mode owns: L and the board's link half.
+pub struct LinkSide {
+    /// fw-core's link context.
+    pub ctx: Link,
+    /// The board's link half.
+    pub hal: Hal,
+}
+
+static LINK: Mutex<ThreadModeRawMutex, RefCell<Option<&'static mut LinkSide>>> =
+    Mutex::new(RefCell::new(None));
+static LINK_STORE: static_cell::StaticCell<LinkSide> = static_cell::StaticCell::new();
+
+/// Outgoing datagrams (thread mode only).
+pub static TX: TxChannel = TxChannel::new();
+
+/// Run `f` on the link side (thread mode). `None` before [`install`].
+pub fn with_link<R>(f: impl FnOnce(&mut LinkSide) -> R) -> Option<R> {
+    LINK.lock(|cell| {
+        // Thread mode only, no await inside, never nested; try_ keeps
+        // this panic-free regardless.
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let l = guard.as_mut()?;
+        Some(f(l))
+    })
+}
+
+/// Pump the motion interrupt's datagrams into [`TX`]; `true` when the
+/// next request may be handled (`LinkCtx::ready`).
+pub fn link_ready() -> bool {
+    with_link(|l| {
+        l.ctx.pump(&mut ChannelOutbox::new(&TX));
+        l.ctx.ready()
+    })
+    .unwrap_or(true)
+}
+
+/// The host session ended: run `f` (cancel jobs, `host_link_lost`), then
+/// let M and H take in what L forwarded, dropping what they answer, for
+/// two motion ticks (bounded at 2 ms by the device tick), then start a new
+/// session (`outbox::end_session`).
+pub fn end_session(f: impl FnOnce(&mut LinkSide)) {
+    let _ = with_link(f);
+    let t0 = crate::hal::TickTimer::now_raw();
+    let n0 = MOTION_TICKS.load(Ordering::Relaxed);
+    loop {
+        let ready = with_link(|l| {
+            if TX.is_full() {
+                TX.clear();
+            }
+            l.ctx.pump(&mut ChannelOutbox::new(&TX));
+            l.ctx.ready()
+        })
+        .unwrap_or(true);
+        let ran = MOTION_TICKS.load(Ordering::Relaxed).wrapping_sub(n0);
+        if (ready && ran >= 2) || crate::hal::TickTimer::now_raw().wrapping_sub(t0) > TICK_HZ / 500
+        {
+            break;
+        }
+    }
+    crate::outbox::end_session(&TX);
+}
+
+/// Wakes [`link_work`].
+static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Thread mode: L's transmit path and probe batch flush, woken by the
+/// motion interrupt.
+pub async fn link_work() {
+    loop {
+        LINK_WORK.wait().await;
+        loop {
+            let more = with_link(|l| {
+                let mut out = ChannelOutbox::new(&TX);
+                #[cfg(probe_bus)]
+                l.ctx
+                    .flush_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
+                l.ctx.pump(&mut out)
+            }) == Some(true);
+            if !more {
+                break;
+            }
+            if TX.is_full() && crate::outbox::wait_room(&TX).await.is_err() {
+                break;
+            }
+            embassy_futures::yield_now().await;
+        }
+    }
+}
+
+/// Split fw-core's state, store both halves, apply the boot lock-outs and
+/// start SysTick.
+pub fn install(
+    hal: Hal,
+    link_hal: Hal,
+    cfg: kiseki_fw_core::Config,
+    lock_outs: &[Option<Fault>],
+    mut syst: SYST,
+) {
+    let Some(sh) = SHARED.try_init_with(Shared::new) else {
+        defmt::error!("motion::install called twice: ignored");
+        return;
+    };
+    let mut link_hal = Some(link_hal);
+    let mut hal = Some(hal);
+    let mut link = None;
+    let installed = MOTION.install_with(|| {
+        let lh = link_hal.take().unwrap_or(Hal::new([0; 8]));
+        let mut h = hal.take().unwrap_or(Hal::new([0; 8]));
+        let (mut m, l) = kiseki_fw_core::ctx::split(sh, &lh, cfg);
+        for f in lock_outs.iter().flatten() {
+            m.lock_out(&mut h, *f);
+        }
+        link = LINK_STORE.try_init_with(|| LinkSide { ctx: l, hal: lh });
+        MotionSide {
+            ctx: m,
+            hal: h,
+            guard: TickGuard::new(),
+        }
+    });
+    let (true, Some(link)) = (installed, link) else {
+        return;
+    };
+    LINK.lock(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            *g = Some(link);
+        }
+    });
+    syst.set_clock_source(SystClkSource::Core);
+    syst.set_reload(SYSTICK_RELOAD);
+    syst.clear_current();
+    syst.enable_interrupt();
+    syst.enable_counter();
+}
+
+impl MotionSide {
+    /// One tick's body: fw-core's tick (fast path, one chore), the wake
+    /// of L, then the overrun guard.
+    fn run(&mut self, start: u32) {
+        let done = self.ctx.tick(&mut self.hal);
+        if done.link || done.chore == kiseki_fw_core::Chore::ProbeFlush {
+            LINK_WORK.signal(());
+        }
+        let end = crate::hal::TickTimer::now_raw();
+        if self.guard.tick_split(start, end, 0, MOTION_TICK_TICKS) == Verdict::Trip {
+            TICK_HOLD.trip();
+            self.ctx
+                .tick_overrun(&mut self.hal, end.wrapping_sub(start));
+            LINK_WORK.signal(());
+            defmt::error!(
+                "motion tick over budget: TickOverrun, motion interrupt reduced to intake until reset"
+            );
+        }
+    }
+}
+
+/// A refused earlier tick: latched as `InternalError` like a boot lock-out.
+#[cold]
+#[inline(never)]
+fn latch_refused(m: &mut MotionSide, refusals: u8) {
+    let tick = kiseki_fw_core::Clock::now(&m.hal);
+    m.ctx.lock_out(
+        &mut m.hal,
+        Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: kiseki_proto::FaultCode::InternalError,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick,
+            detail: kiseki_proto::INTERNAL_TICK_REFUSED | u32::from(refusals),
+        },
+    );
+    LINK_WORK.signal(());
+}
+
+#[cortex_m_rt::exception]
+fn SysTick() {
+    let start = crate::hal::TickTimer::now_raw();
+    // Only this interrupt writes it: plain load and store (no RMW on the M0+).
+    MOTION_TICKS.store(
+        MOTION_TICKS.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
+    match TICK_HOLD.run(&MOTION, latch_refused, |m| m.run(start)) {
+        Entry::Ran | Entry::Refused => {}
+        Entry::Tripped => {
+            if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
+                LINK_WORK.signal(());
+            }
+        }
+    }
+}

@@ -13,9 +13,11 @@ use std::fmt;
 
 /// A well-formed MCU pin name in vendor notation (`"PA8"`).
 ///
-/// Only STM32-style `P<port><n>` names (port `A`..=`K`, `n` 0..=15) are
-/// accepted for now. Whether the chip actually has the pin is not checked
-/// (there is no chip database yet).
+/// Accepted: STM32-style `P<port><n>` names (port `A`..=`K`, `n` 0..=15),
+/// Raspberry Pi RP-series `GPIO<n>` names (`n` 0..=47, no leading zero),
+/// and the RP-series dedicated USB pins `USB_DP` and `USB_DM`. Whether the
+/// chip actually has the pin is not checked (there is no chip database
+/// yet).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Pin(String);
@@ -23,6 +25,16 @@ pub struct Pin(String);
 impl Pin {
     /// Parses a pin name, returning `None` if it is not well-formed.
     pub fn parse(s: &str) -> Option<Pin> {
+        if s == "USB_DP" || s == "USB_DM" {
+            return Some(Pin(s.to_string()));
+        }
+        if let Some(num) = s.strip_prefix("GPIO") {
+            if num.is_empty() || num.len() > 2 || (num.len() == 2 && num.starts_with('0')) {
+                return None;
+            }
+            let n: u8 = num.parse().ok()?;
+            return (n <= 47).then(|| Pin(s.to_string()));
+        }
         let rest = s.strip_prefix('P')?;
         let mut chars = rest.chars();
         let port = chars.next()?;
@@ -65,6 +77,12 @@ pub struct BoardInfo {
     /// out of the serialization when false, so existing board hashes stay.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub simulated: bool,
+    /// The file still holds placeholder facts (`placeholder "<what>"`):
+    /// pins or clocks not yet confirmed from the vendor's schematic. The
+    /// firmware build refuses it (unless a test build asks for it
+    /// explicitly). Left out of the serialization when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
 }
 
 /// The `mcu` node.
@@ -175,6 +193,12 @@ pub struct Bus {
     pub name: String,
     /// Bus type and pins.
     pub kind: BusKind,
+    /// `i2c-bus` only: the MCU's internal pull-ups on SCL and SDA
+    /// (`internal-pull-up #true`), for boards without (or with unknown)
+    /// external ones. `None`: not stated (firmware default). Absent, it is
+    /// not serialized: existing board hashes stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub internal_pull_up: Option<bool>,
 }
 
 /// Type and pins of a [`Bus`].
@@ -276,6 +300,14 @@ pub enum ResourceKind {
     Rtd(Device),
     /// `header`.
     Header(Header),
+    /// `clock-out`: a clock the MCU drives on a pin for an on-board chip
+    /// (e.g. an LDC1612's CLKIN from an RP2040 GPOUT).
+    ClockOut {
+        /// Output pin.
+        pin: Pin,
+        /// Frequency in Hz.
+        hz: u32,
+    },
 }
 
 impl ResourceKind {
@@ -295,6 +327,7 @@ impl ResourceKind {
             ResourceKind::Accelerometer(_) => "accelerometer",
             ResourceKind::Rtd(_) => "rtd",
             ResourceKind::Header(_) => "header",
+            ResourceKind::ClockOut { .. } => "clock-out",
         }
     }
 
@@ -306,6 +339,7 @@ impl ResourceKind {
             ResourceKind::Input(i) => Some(&i.pin),
             ResourceKind::Output(o) | ResourceKind::Led(o) => Some(&o.pin),
             ResourceKind::Neopixel { pin, .. } => Some(pin),
+            ResourceKind::ClockOut { pin, .. } => Some(pin),
             _ => None,
         }
     }

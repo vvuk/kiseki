@@ -1,0 +1,212 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Kiseki firmware for RP-series boards (RP2040), stage 1: a probe-only
+//! device (BTT Eddy USB: RP2040 + LDC1612 on I2C, its own USB link).
+//!
+//! Brings up the clocks (12 MHz crystal, 125 MHz system clock), the
+//! device tick (the system timer, 1 MHz), the LDC1612's reference clock
+//! when the board drives it from a GPOUT pin, fw-core's contexts with no
+//! motors (the motion interrupt on SysTick runs the probe trigger check
+//! and housekeeping, `motion.rs`), the USB CDC-ACM link with the Kiseki
+//! stream framing (`usb_link.rs`), the probe sampling task (`probe.rs`)
+//! and the supervisor (`status.rs`: watchdog, LED). defmt logs go over
+//! RTT through the STM32 image's logger (`logger.rs`, shared source).
+//! `docs/rp2040.md` has the design.
+#![no_std]
+#![no_main]
+// `deny`, not `forbid`: the exceptions, each allowed on its item and listed
+// in docs/decisions.md, are the shared defmt logger's (logger.rs) and the
+// SysTick/NVIC priority writes below.
+#![deny(unsafe_code)]
+
+// Shared source with the STM32 image; `dropped_total` (its statistics
+// line) has no user here.
+mod hal;
+#[allow(dead_code)]
+#[path = "../../kiseki-fw-stm32/src/logger.rs"]
+mod logger;
+mod motion;
+#[path = "../../kiseki-fw-stm32/src/outbox.rs"]
+mod outbox;
+mod panic;
+#[cfg(probe_bus)]
+mod probe;
+mod status;
+mod usb_link;
+
+use defmt::info;
+use embassy_executor::Spawner;
+use embassy_futures::join::join4;
+use embassy_rp::gpio::{Level, Output};
+use kiseki_fw_core::Config as CoreConfig;
+
+mod board {
+    include!(concat!(env!("OUT_DIR"), "/board.rs"));
+}
+
+/// What the shared logger needs from a chip module.
+mod chip {
+    /// Core clock.
+    pub const SYSCLK_HZ: u32 = crate::board::SYSCLK_HZ;
+}
+
+/// The status LED (the board's first `led`).
+pub struct Led {
+    pin: Output<'static>,
+    active_low: bool,
+}
+
+impl Led {
+    /// Light it or not.
+    pub fn set(&mut self, on: bool) {
+        if on != self.active_low {
+            self.pin.set_high();
+        } else {
+            self.pin.set_low();
+        }
+    }
+}
+
+/// NVIC priority bits on the Cortex-M0+ (RP2040 datasheet 2.3.2: the two
+/// most significant bits of each 8-bit field, four levels).
+const PRIO_BITS: u8 = 2;
+
+/// SysTick (the motion interrupt) above every NVIC line: the same scheme
+/// as the STM32 G0 burst image (`kiseki_fw_support::irq_prio`).
+fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
+    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
+    let level = u32::from(encode(HAL, PRIO_BITS));
+    let word = level | (level << 8) | (level << 16) | (level << 24);
+    for ipr in cp.NVIC.ipr.iter() {
+        // SAFETY: a plain store to an NVIC priority register (word access,
+        // ARMv6-M); a priority change cannot break memory safety. Lines
+        // embassy-rp's init already enabled (the time driver's TIMER_IRQ_0)
+        // change priority while not active (main runs in thread mode).
+        // Every lock in this firmware is a PRIMASK critical section (plus
+        // a hardware spinlock), none relies on priorities.
+        #[allow(unsafe_code)]
+        unsafe {
+            ipr.write(word)
+        };
+    }
+    // SAFETY: SHPR3's SysTick byte; `unsafe` because a priority change can
+    // break priority-based critical sections, and none are used.
+    #[allow(unsafe_code)]
+    unsafe {
+        cp.SCB.set_priority(
+            cortex_m::peripheral::scb::SystemHandler::SysTick,
+            encode(MOTION, PRIO_BITS),
+        )
+    };
+}
+
+#[embassy_executor::main]
+async fn main(_spawner: Spawner) {
+    let config =
+        embassy_rp::config::Config::new(embassy_rp::clocks::ClockConfig::crystal(board::XOSC_HZ));
+    let p = embassy_rp::init(config);
+    let mut cp = cortex_m::Peripherals::take();
+    if let Some(cp) = cp.as_mut() {
+        set_interrupt_priorities(cp);
+    }
+    let wd = embassy_rp::watchdog::Watchdog::new(p.WATCHDOG);
+    let reset_cause = status::reset_cause(&wd);
+
+    // The LDC1612's reference clock first, so the chip has it before the
+    // host configures it.
+    #[cfg(clock_out)]
+    let _clock_out = {
+        let g = embassy_rp::clocks::Gpout::new(board::clock_out_pin!(p));
+        g.set_src(embassy_rp::clocks::GpoutSrc::Xosc);
+        g.set_div(board::CLOCK_OUT_DIV, 0);
+        g.enable();
+        info!(
+            "clock out {} on {}: {} Hz (crystal / {})",
+            board::CLOCK_OUT.0,
+            board::CLOCK_OUT.1,
+            board::CLOCK_OUT.2,
+            board::CLOCK_OUT_DIV
+        );
+        g
+    };
+
+    // The flash chip's 64-bit unique id: the device id (USB serial number,
+    // identify). Read once with nothing else running.
+    let mut uid = [0u8; 8];
+    {
+        let mut flash = embassy_rp::flash::Flash::<
+            _,
+            embassy_rp::flash::Blocking,
+            { board::FLASH_KIB as usize * 1024 },
+        >::new_blocking(p.FLASH);
+        if flash.blocking_unique_id(&mut uid).is_err() {
+            defmt::warn!("flash unique id not readable: device id from zeros");
+        }
+    }
+    let hal = hal::Hal::new(uid);
+    let link_hal = hal::Hal::new(uid);
+    let device_id = kiseki_fw_core::DeviceIdentity::device_id(&link_hal);
+    info!(
+        "kiseki-fw-rp {} on {} ({}, opt-level {}), board hash {=u64:016x}, device id {}{}",
+        env!("CARGO_PKG_VERSION"),
+        board::BOARD_ID,
+        board::CHIP,
+        board::OPT_LEVEL,
+        board::BOARD_HASH,
+        device_id.as_str(),
+        if board::PLACEHOLDER {
+            " (PLACEHOLDER BOARD FILE: test image)"
+        } else {
+            ""
+        }
+    );
+    info!(
+        "status LED {}, device tick {} Hz (system timer), motion tick {} Hz ({} device ticks), reset cause {}, watchdog {}",
+        board::STATUS_LED_PIN,
+        hal::TICK_HZ,
+        motion::MOTION_HZ,
+        motion::MOTION_TICK_TICKS,
+        &reset_cause,
+        board::WATCHDOG
+    );
+
+    let cfg = CoreConfig {
+        board_hash: board::BOARD_HASH,
+        link: kiseki_proto::LinkKind::Usb,
+        tick_rate_hz: hal::TICK_HZ,
+        motion_tick_ticks: motion::MOTION_TICK_TICKS,
+        max_segment_order: 3,
+        max_message: usb_link::MAX_MESSAGE as u16,
+        max_steps_per_tick: 0,
+        bootloader: kiseki_proto::BootloaderKind::None,
+        reset_cause,
+        watchdog: board::WATCHDOG,
+        bench: false,
+    };
+    match cp.take() {
+        Some(cp) => motion::install(hal, link_hal, cfg, &[], cp.SYST),
+        None => defmt::error!("core peripherals already taken: no motion interrupt"),
+    }
+
+    #[cfg(status_led)]
+    let led = Some(Led {
+        pin: Output::new(board::status_led_pin!(p), Level::Low),
+        active_low: board::STATUS_LED_ACTIVE_LOW,
+    });
+    #[cfg(not(status_led))]
+    let led: Option<Led> = None;
+    let _ = Level::Low;
+
+    let link_task = usb_link::run(p.USB, &device_id);
+    let supervisor = status::run(wd, board::WATCHDOG, led);
+    #[cfg(probe_bus)]
+    let probe_task = {
+        let (periph, scl, sda) = board::probe_parts!(p);
+        probe::run(periph, scl, sda, board::ProbeIrqs)
+    };
+    #[cfg(not(probe_bus))]
+    let probe_task = core::future::pending::<()>();
+    join4(link_task, supervisor, probe_task, motion::link_work()).await;
+}

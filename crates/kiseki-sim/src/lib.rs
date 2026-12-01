@@ -80,6 +80,23 @@ fn firmware_is_h7(device: &kiseki_board::Device<'_>) -> Option<bool> {
     }
 }
 
+/// The device tick and motion tick of the RP-series firmware
+/// (`fw/kiseki-fw-rp`) for `device`: `Some((1 MHz, 100))` on an RP2040
+/// (the system timer as the device tick, a 10 kHz motion tick), `None`
+/// for any other chip (the STM32 rates of [`SIM_TICK_HZ`] apply). A
+/// simulated printer gives such a device the same rates, so the host runs
+/// against devices of different tick rates as on a real printer.
+pub fn firmware_rp_ticks(device: &kiseki_board::Device<'_>) -> Option<(u32, u32)> {
+    device
+        .mcu
+        .chip
+        .eq_ignore_ascii_case("RP2040")
+        .then_some((RP_TICK_HZ, RP_TICK_HZ / 10_000))
+}
+
+/// The RP-series firmware's device tick rate (the system timer, 1 MHz).
+pub const RP_TICK_HZ: u32 = 1_000_000;
+
 /// The simulator's clock rate (Hz): [`SimConfig::default`]'s `tick_rate_hz`.
 pub const SIM_TICK_HZ: u32 = 10_000_000;
 

@@ -460,6 +460,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
             revision: String::new(),
             constrained: false,
             simulated: false,
+            placeholder: None,
         },
         mcu: Mcu {
             chip: String::new(),
