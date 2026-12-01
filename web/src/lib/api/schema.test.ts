@@ -10,7 +10,7 @@
 // value elsewhere in the fixture must be a member.
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json';
-import { ERROR_CODES, LEVELS, SESSIONS, SUMMARIES, TOPICS } from './types';
+import { ERROR_CODES, LEVELS, RELOAD_OUTCOMES, SESSIONS, SUMMARIES, TOPICS } from './types';
 
 const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   summary: SUMMARIES,
@@ -18,6 +18,7 @@ const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   topic: TOPICS,
   session: SESSIONS,
   level: LEVELS,
+  reload_outcome: RELOAD_OUTCOMES,
 };
 
 /** Which enum a key holds, wherever it appears in a message. */
@@ -28,6 +29,7 @@ const keys: Record<string, readonly string[]> = {
   level: LEVELS,
   topic: TOPICS,
   topics: TOPICS,
+  outcome: RELOAD_OUTCOMES,
 };
 
 function walk(v: unknown, path: string, seen: string[]): void {
@@ -62,7 +64,7 @@ describe('enum values', () => {
     const seen: string[] = [];
     walk(fixture, '', seen);
     // The walk found the fields it is meant to check.
-    for (const k of ['summary', 'code', 'session', 'level', 'topic', 'topics']) {
+    for (const k of ['summary', 'code', 'session', 'level', 'topic', 'topics', 'outcome']) {
       expect(seen.some((p) => p.endsWith(`.${k}`)), k).toBe(true);
     }
   });

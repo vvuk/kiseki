@@ -1,10 +1,11 @@
 ---
 # ksk-2j7t
 title: 'Daemon: config.reload/SIGHUP, machine.abort, queue.clear, log.get, files.list off the intake, join server threads'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-01T20:04:47Z
-updated_at: 2026-12-01T20:04:47Z
+updated_at: 2026-12-01T20:58:19Z
 parent: ksk-a7ay
 ---
 

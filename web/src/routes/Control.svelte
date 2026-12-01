@@ -135,6 +135,8 @@
       <button disabled={!idle || view.isBusy('machine.disable')} onclick={() => view.run('machine.disable', {})}>Release motors</button>
       <button class:primary={summary === 'faulted'} disabled={!open || (summary !== 'faulted' && summary !== 'idle') || view.isBusy('machine.recover')} onclick={() => view.run('machine.recover', {})}>Recover</button>
       <button title="End the session (motors released, heaters off) and bring the machine up again" disabled={!open || !['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('session.reconnect')} onclick={() => view.run('session.reconnect', {})}>Reconnect</button>
+      <button title="End the running console or typed command (no latch; motion faults the machine)" disabled={!open || !d?.queue.running || summary === 'printing' || summary === 'paused'} onclick={() => view.run('machine.abort', {})}>Abort</button>
+      <button title="Load the config file again; if it changed, the session is ended (motors released, heaters off) and brought up with it" disabled={!open || !['config-error', 'no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('config.reload')} onclick={() => view.run('config.reload', {})}>Reload config</button>
     </div>
   </Panel>
 

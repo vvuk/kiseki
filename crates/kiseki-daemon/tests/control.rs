@@ -1,0 +1,585 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `config.reload` (and its SIGHUP path), `machine.abort`, `queue.clear`
+//! and `log.get` on the simulated Ender 3 config, in virtual time, through
+//! in-process clients (`docs/daemon-proposal.md`, section 14).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_api::{
+    AbortResult, ApiError, Call, ErrorCode, EstopResult, GcodeRunParams, HomeParams,
+    JobStartParams, LogGetParams, LogResult, QueueClearResult, ReloadOutcome, ReloadResult,
+    StateDoc, Summary,
+};
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
+use kiseki_gcode::testprint::{Heat, TestPrint, generate};
+use kiseki_machine::sim::SimOptions;
+use kiseki_time::Clock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn config() -> PrinterConfig {
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    )
+}
+
+/// The same printer with one setting changed (visible in the state as a
+/// faulted machine's release countdown).
+fn changed() -> PrinterConfig {
+    let mut c = config();
+    c.machine.faulted_release = Some(Duration::from_secs(300));
+    c
+}
+
+fn broken() -> Result<PrinterConfig, Vec<String>> {
+    Err(vec![
+        "ender3.kdl:3:1: error: unknown node `stepers` (did you mean `steppers`?)".into(),
+    ])
+}
+
+type Next = Arc<Mutex<Result<PrinterConfig, Vec<String>>>>;
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+struct Rig {
+    clock: Clock,
+    daemon: Option<Daemon>,
+    sim: SimSlot,
+    dir: PathBuf,
+    /// What the next `config.reload` loads.
+    next: Next,
+}
+
+impl Rig {
+    fn with(seed: u64, first: Result<PrinterConfig, Vec<String>>, files: &[(&str, &str)]) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-daemon-control-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let clock = kiseki_time::World::new(seed);
+        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        });
+        let next: Next = Arc::new(Mutex::new(Ok(config())));
+        let mut opts = DaemonOptions::new("ender3-skr-mini", first, source, &dir);
+        opts.job_status_interval = Duration::from_millis(100);
+        let n = next.clone();
+        opts.reload = Some(Box::new(move || n.lock().unwrap().clone()));
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        Rig {
+            clock,
+            daemon: Some(daemon),
+            sim,
+            dir,
+            next,
+        }
+    }
+
+    fn up(seed: u64, files: &[(&str, &str)]) -> (Rig, LocalClient) {
+        let r = Rig::with(seed, Ok(config()), files);
+        let c = r.client();
+        let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+        assert_eq!(d.summary, Summary::Idle, "{d:?}");
+        (r, c)
+    }
+
+    fn client(&self) -> LocalClient {
+        self.daemon.as_ref().unwrap().handle().client()
+    }
+
+    fn handle(&self) -> kiseki_daemon::DaemonHandle {
+        self.daemon.as_ref().unwrap().handle()
+    }
+
+    fn sleep(&self, ms: u64) {
+        self.clock.sleep(Duration::from_millis(ms));
+    }
+
+    fn set_next(&self, c: Result<PrinterConfig, Vec<String>>) {
+        *self.next.lock().unwrap() = c;
+    }
+
+    fn toolhead(&self) -> [f64; 3] {
+        self.sim.lock().unwrap().as_ref().unwrap().toolhead()
+    }
+
+    fn heaters_on(&self) -> Vec<bool> {
+        let g = self.sim.lock().unwrap();
+        let th = g.as_ref().unwrap().device(0).thermal();
+        th.lock().unwrap().heater_on.to_vec()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            if std::thread::panicking() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.shutdown()));
+            } else {
+                d.shutdown();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait(c: &LocalClient, secs: u64, pred: impl FnMut(&StateDoc) -> bool) -> StateDoc {
+    match c.wait_state(Duration::from_secs(secs), pred) {
+        Some(d) => d,
+        None => panic!("state not reached within {secs} s: {:#?}", c.state()),
+    }
+}
+
+fn gcode(c: &LocalClient, line: &str) -> Result<serde_json::Value, ApiError> {
+    c.call(Call::GcodeRun(GcodeRunParams { line: line.into() }))
+}
+
+fn send_gcode(c: &LocalClient, line: &str) -> u64 {
+    c.send(Call::GcodeRun(GcodeRunParams { line: line.into() }))
+}
+
+fn home(c: &LocalClient) {
+    c.call(Call::MachineEnable).unwrap();
+    c.call(Call::MachineHome(HomeParams::default())).unwrap();
+}
+
+fn reload(c: &LocalClient) -> Result<ReloadResult, ApiError> {
+    c.call_within(Call::ConfigReload, Duration::from_secs(60))
+        .map(|v| serde_json::from_value(v).unwrap())
+}
+
+fn abort(c: &LocalClient) -> Result<AbortResult, ApiError> {
+    c.call(Call::MachineAbort)
+        .map(|v| serde_json::from_value(v).unwrap())
+}
+
+fn answer(c: &LocalClient, id: u64, secs: u64) -> Result<serde_json::Value, ApiError> {
+    c.wait(Some(id), Duration::from_secs(secs))
+        .unwrap_or_else(|| panic!("request {id} was not answered"))
+        .into_result()
+}
+
+fn log(c: &LocalClient, after: Option<u64>, limit: Option<u32>) -> LogResult {
+    serde_json::from_value(c.call(Call::LogGet(LogGetParams { after, limit })).unwrap()).unwrap()
+}
+
+fn all_events(c: &LocalClient) -> Vec<String> {
+    log(c, None, Some(500))
+        .events
+        .into_iter()
+        .map(|e| e.message)
+        .collect()
+}
+
+fn homed(c: &LocalClient) -> [bool; 3] {
+    c.state().unwrap().machine.unwrap().homed
+}
+
+/// A heated test print of `layers` layers.
+fn program(layers: u32) -> String {
+    generate(&TestPrint {
+        layers,
+        centre: [110.0, 110.0],
+        radius: 8.0,
+        chord: 0.4,
+        heat: Some(Heat {
+            bed: 60.0,
+            hotend: 205.0,
+        }),
+    })
+}
+
+// ---- config.reload ----
+
+#[test]
+fn reload_unchanged_invalid_and_changed() {
+    let (r, c) = Rig::up(11, &[]);
+    home(&c);
+    gcode(&c, "M104 S50").unwrap();
+
+    // Unchanged: nothing happens (still homed, heater target kept).
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Unchanged, "{x:?}");
+    assert_eq!(homed(&c), [true; 3]);
+    assert!(c.state().unwrap().heaters.iter().any(|h| h.target == 50.0));
+
+    // Invalid: the diagnostics are the answer; the session is untouched.
+    r.set_next(broken());
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Invalid, "{x:?}");
+    assert_eq!(x.errors, broken().unwrap_err());
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert!(d.config.ok, "{:?}", d.config);
+    assert_eq!(homed(&c), [true; 3]);
+    assert!(d.heaters.iter().any(|h| h.target == 50.0));
+    assert!(
+        all_events(&c)
+            .iter()
+            .any(|e| e.contains("does not load") && e.contains("stepers")),
+    );
+
+    // Changed: the session ends (heaters off, motors released, homing
+    // lost) and comes up with the new config.
+    r.set_next(Ok(changed()));
+    let t0 = r.clock.now();
+    let x = reload(&c).unwrap();
+    let took = r.clock.elapsed(t0);
+    println!(
+        "config.reload (changed, idle): {:.1} ms of virtual time from request to answer",
+        took.as_secs_f64() * 1e3
+    );
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    assert!(
+        x.output.iter().any(|l| l.contains("motors released")),
+        "{x:?}"
+    );
+    assert!(x.machine.is_some(), "{x:?}");
+    let d = wait(&c, 5, |d| d.summary == Summary::Idle && d.machine.is_some());
+    assert_eq!(d.machine.as_ref().unwrap().homed, [false; 3]);
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    assert!(r.heaters_on().iter().all(|on| !on));
+    // The new config is the one running: a fault releases after 300 s.
+    c.call(Call::Estop).unwrap();
+    let d = wait(&c, 5, |d| d.summary == Summary::Faulted);
+    let rel = d.machine.unwrap().release_in_s.unwrap();
+    assert!(rel <= 300.0 && rel > 290.0, "{rel}");
+}
+
+#[test]
+fn reload_is_refused_while_printing() {
+    let (r, c) = Rig::up(12, &[("ring.gcode", &program(1))]);
+    home(&c);
+    c.call(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    }))
+    .unwrap();
+    r.set_next(Ok(changed()));
+    let e = reload(&c).unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Printing)),
+        "{e:?}"
+    );
+    // From a signal: the same refusal, as an event.
+    r.handle().reload_from_signal();
+    r.sleep(50);
+    assert!(
+        all_events(&c)
+            .iter()
+            .any(|e| e.contains("refused") && e.contains("config.reload")),
+        "{:#?}",
+        all_events(&c)
+    );
+    // The job goes on.
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    c.call(Call::JobCancel).unwrap();
+}
+
+#[test]
+fn reload_from_a_config_error_brings_the_machine_up() {
+    let r = Rig::with(13, broken(), &[]);
+    let c = r.client();
+    assert_eq!(c.state().unwrap().summary, Summary::ConfigError);
+    // Still broken, other diagnostics: the state shows the new ones.
+    r.set_next(Err(vec!["ender3.kdl:9:1: error: something else".into()]));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Invalid);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::ConfigError);
+    assert_eq!(
+        d.config.errors,
+        vec!["ender3.kdl:9:1: error: something else"]
+    );
+    // Fixed.
+    r.set_next(Ok(config()));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    let d = wait(&c, 10, |d| d.summary == Summary::Idle);
+    assert!(d.config.ok);
+    home(&c);
+}
+
+#[test]
+fn reload_while_latched_keeps_the_latch() {
+    let (r, c) = Rig::up(14, &[]);
+    home(&c);
+    gcode(&c, "M104 S60").unwrap();
+    let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
+    assert!(e.halted);
+    r.set_next(Ok(changed()));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    // The new machine comes up halted (new config: 300 s release).
+    let d = wait(&c, 5, |d| d.summary == Summary::Faulted);
+    let m = d.machine.unwrap();
+    assert!(m.release_in_s.unwrap() <= 300.0, "{m:?}");
+    assert!(d.heaters.iter().all(|h| h.target == 0.0));
+    // Still latched: nothing else queues until a recover.
+    let e = gcode(&c, "M114").unwrap_err();
+    assert!(e.message.contains("latched"), "{e:?}");
+    c.call(Call::MachineRecover).unwrap();
+    wait(&c, 5, |d| d.summary == Summary::Idle);
+    home(&c);
+}
+
+/// An `estop` at instants across a reload that changes the config: the
+/// daemon always ends halted (old or new machine), never moves or heats
+/// after the stop, and the stop is answered promptly (halted, or pending
+/// while no machine exists).
+#[test]
+fn estop_racing_a_reload_always_ends_halted() {
+    let mut worst = Duration::ZERO;
+    for (i, at_ms) in [0u64, 2, 5, 10, 20, 40, 80].into_iter().enumerate() {
+        let (r, c) = Rig::up(20 + i as u64, &[]);
+        let other = r.client();
+        home(&c);
+        gcode(&c, "M104 S60").unwrap();
+        r.set_next(Ok(changed()));
+        let rl = c.send(Call::ConfigReload);
+        r.sleep(at_ms);
+        let t0 = r.clock.now();
+        let e: EstopResult = serde_json::from_value(other.call(Call::Estop).unwrap()).unwrap();
+        let took = r.clock.elapsed(t0);
+        worst = worst.max(took);
+        assert!(took <= Duration::from_millis(100), "{at_ms} ms: {took:?}");
+        assert!(e.halted || e.pending, "{at_ms} ms: {e:?}");
+        // The reload is answered (reloaded, or cancelled if the stop came
+        // before it was taken).
+        let ans = answer(&c, rl, 60);
+        let d = wait(&c, 10, |d| {
+            d.summary == Summary::Faulted && d.machine.is_some()
+        });
+        assert!(
+            d.heaters.iter().all(|h| h.target == 0.0),
+            "{at_ms} ms: {ans:?} {d:?}"
+        );
+        let at = r.toolhead();
+        r.sleep(500);
+        assert_eq!(r.toolhead(), at, "{at_ms} ms: moved after the stop");
+        assert!(r.heaters_on().iter().all(|on| !on), "{at_ms} ms");
+        // Latched.
+        assert!(gcode(&c, "M114").unwrap_err().message.contains("latched"));
+    }
+    println!(
+        "estop racing a config.reload: worst {:.1} ms of virtual time request to answer",
+        worst.as_secs_f64() * 1e3
+    );
+}
+
+#[test]
+fn sighup_reload_is_logged() {
+    let (r, c) = Rig::up(15, &[]);
+    r.handle().reload_from_signal();
+    r.sleep(100);
+    let ev = all_events(&c);
+    assert!(ev.iter().any(|e| e.contains("SIGHUP")), "{ev:#?}");
+    assert!(
+        ev.iter().any(|e| e == "config reload: unchanged"),
+        "{ev:#?}"
+    );
+    r.set_next(Ok(changed()));
+    r.handle().reload_from_signal();
+    wait(&c, 10, |d| {
+        d.summary == Summary::Idle && d.machine.is_some()
+    });
+    r.sleep(100);
+    let ev = all_events(&c);
+    assert!(
+        ev.iter()
+            .any(|e| e == "config reload: a new config applies"),
+        "{ev:#?}"
+    );
+}
+
+// ---- machine.abort ----
+
+#[test]
+fn abort_mid_move_ends_it_without_a_latch() {
+    let (r, c) = Rig::up(30, &[]);
+    let other = r.client();
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let mv = send_gcode(&c, "G1 X200 Y200 F1200");
+    // Behind it, from another client: stays queued (abort keeps the queue).
+    let behind = send_gcode(&other, "M114");
+    r.sleep(1500);
+    let p = r.toolhead();
+    assert!(p[0] > 25.0 && p[0] < 190.0, "{p:?}");
+    let t0 = r.clock.now();
+    let a = abort(&other).unwrap();
+    assert_eq!(a.running.as_deref(), Some("gcode.run"));
+    let resp = answer(&c, mv, 5);
+    let took = r.clock.elapsed(t0);
+    println!(
+        "machine.abort mid-move: {:.1} ms of virtual time from the request to the move's answer",
+        took.as_secs_f64() * 1e3
+    );
+    assert!(took <= Duration::from_millis(100), "{took:?}");
+    let e = resp.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Fault, "{e:?}");
+    // Motion faults the machine (devices halted, homing lost); no latch.
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted);
+    assert_eq!(d.machine.as_ref().unwrap().homed, [false; 3]);
+    let at = r.toolhead();
+    r.sleep(500);
+    assert_eq!(r.toolhead(), at, "moved after the abort");
+    // The command behind it ran (refused: the machine is faulted).
+    let b = answer(&other, behind, 5).unwrap_err();
+    assert_eq!(b.code, ErrorCode::State, "{b:?}");
+    // A recover needs no latch clearing; then normal operation.
+    c.call(Call::MachineRecover).unwrap();
+    wait(&c, 5, |d| d.summary == Summary::Idle);
+    home(&c);
+    gcode(&c, "G1 X10 F6000").unwrap();
+}
+
+#[test]
+fn abort_with_nothing_running_does_nothing() {
+    let (r, c) = Rig::up(31, &[]);
+    home(&c);
+    let a = abort(&c).unwrap();
+    assert_eq!(a.running, None);
+    // The next command is not affected.
+    gcode(&c, "G1 X10 F6000").unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    drop(r);
+}
+
+#[test]
+fn abort_ends_a_heat_wait_without_a_fault() {
+    let (r, c) = Rig::up(32, &[]);
+    home(&c);
+    let w = send_gcode(&c, "M109 S200");
+    r.sleep(500);
+    assert_eq!(
+        c.state().unwrap().queue.running.as_deref(),
+        Some("gcode.run")
+    );
+    abort(&c).unwrap();
+    let _ = answer(&c, w, 5);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle, "{d:?}");
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    assert_eq!(homed(&c), [true; 3]);
+}
+
+#[test]
+fn abort_is_refused_during_a_job() {
+    let (r, c) = Rig::up(33, &[("ring.gcode", &program(1))]);
+    home(&c);
+    c.call(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    }))
+    .unwrap();
+    let e = abort(&c).unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Printing))
+    );
+    r.sleep(200);
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    c.call(Call::JobCancel).unwrap();
+}
+
+// ---- queue.clear ----
+
+#[test]
+fn queue_clear_cancels_the_waiters_and_keeps_the_running_command() {
+    let (r, c) = Rig::up(40, &[("ring.gcode", &program(1))]);
+    let b = r.client();
+    home(&c);
+    let mv = send_gcode(&c, "G1 X150 Y150 F3000");
+    r.sleep(200);
+    let waiting: Vec<u64> = vec![
+        send_gcode(&b, "G1 X10 F6000"),
+        send_gcode(&b, "M114"),
+        b.send(Call::MachineHome(HomeParams::default())),
+        c.send(Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+        })),
+    ];
+    r.sleep(30);
+    assert_eq!(c.state().unwrap().queue.pending, 4);
+    let x: QueueClearResult = serde_json::from_value(b.call(Call::QueueClear).unwrap()).unwrap();
+    assert_eq!(x.dropped, 4);
+    for (i, id) in waiting.iter().enumerate() {
+        let who = if i == 3 { &c } else { &b };
+        let e = answer(who, *id, 1).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
+        assert!(e.message.contains("queue.clear"), "{e:?}");
+    }
+    // The running move finishes normally.
+    answer(&c, mv, 10).unwrap();
+    let p = r.toolhead();
+    assert!((p[0] - 150.0).abs() < 0.01, "{p:?}");
+    // The dropped job.start no longer blocks the queue.
+    let d = wait(&c, 2, |d| d.summary == Summary::Idle);
+    assert_eq!(d.queue.pending, 0);
+    gcode(&c, "M114").unwrap();
+    // Nothing queued: nothing dropped.
+    let x: QueueClearResult = serde_json::from_value(c.call(Call::QueueClear).unwrap()).unwrap();
+    assert_eq!(x.dropped, 0);
+}
+
+// ---- log.get ----
+
+#[test]
+fn log_get_pages_through_the_kept_events() {
+    let (_r, c) = Rig::up(50, &[]);
+    // Each unchanged reload is one event.
+    for _ in 0..5 {
+        reload(&c).unwrap();
+    }
+    let all = log(&c, None, Some(500));
+    assert!(!all.more);
+    assert!(all.events.len() >= 3, "{all:?}");
+    assert_eq!(all.first_seq, all.events[0].seq);
+    // Pages of two, in order, without gaps or repeats.
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let p = log(&c, after, Some(2));
+        assert!(p.events.len() <= 2);
+        seen.extend(p.events.iter().map(|e| e.seq));
+        if !p.more {
+            break;
+        }
+        after = p.events.last().map(|e| e.seq);
+        assert!(seen.len() < 1000);
+    }
+    let want: Vec<u64> = all.events.iter().map(|e| e.seq).collect();
+    assert_eq!(seen[..want.len()], want[..]);
+    // Limits are clamped: 0 gives one, past the end gives none.
+    assert_eq!(log(&c, None, Some(0)).events.len(), 1);
+    let last = *want.last().unwrap();
+    let p = log(&c, Some(last + 100), None);
+    assert!(p.events.is_empty() && !p.more);
+    // Default page: at most 100.
+    assert!(log(&c, None, None).events.len() <= 100);
+}

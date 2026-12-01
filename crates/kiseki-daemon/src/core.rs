@@ -14,8 +14,10 @@
 //!   state.
 //! * **intake** (participant, wakes with a deadline of [`INTAKE_POLL`]):
 //!   takes requests out of the inbox; answers reads from the published
-//!   state; runs immediate commands (`estop`, job pause/resume/cancel);
-//!   puts queued commands on the command queue.
+//!   state and the kept event log (`log.get`); runs immediate commands
+//!   (`estop`, `machine.abort`, `queue.clear`, job pause/resume/cancel);
+//!   puts queued commands (`config.reload` among them) on the command
+//!   queue.
 //! * **publisher** (daemon participant): every [`STATE_INTERVAL`] and on a
 //!   kick, one look at the machine if its lock is free (it never waits for
 //!   it); builds the state document, derives events, hands both to the
@@ -30,9 +32,11 @@
 use crate::convert;
 use crate::files;
 use kiseki_api::{
-    Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult, Event,
-    FilesResult, Hello, JobReport, JobStartResult, Level, METHODS, Notification, OutputResult,
-    QueueState, Response, ServerMessage, Session, StateDoc, Summary, Topic, TopicsResult,
+    AbortResult, Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult,
+    Event, FilesResult, Hello, JobReport, JobStartResult, LOG_PAGE_DEFAULT, LOG_PAGE_MAX, Level,
+    LogGetParams, LogResult, METHODS, Notification, OutputResult, QueueClearResult, QueueState,
+    ReloadOutcome, ReloadResult, Response, ServerMessage, Session, StateDoc, Summary, Topic,
+    TopicsResult,
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
@@ -105,6 +109,16 @@ pub struct Links {
 /// `no-device`, a `session.reconnect`).
 pub type LinkSource = Box<dyn FnMut(&PrinterConfig) -> Result<Links, String> + Send>;
 
+/// Loads the printer config again for a `config.reload` (`kiseki-daemon`:
+/// the same file, board directories and simulator adjustments as at
+/// start): the config, or its diagnostics. Runs on the command thread.
+pub type ConfigLoader = Box<dyn FnMut() -> Result<PrinterConfig, Vec<String>> + Send>;
+
+/// The client id of requests that come from a signal (`SIGHUP`): never a
+/// connection, so their answers go nowhere; the outcome is in the event
+/// log.
+pub const SIGNAL_CLIENT: ClientId = ClientId(0);
+
 /// What a daemon is started with.
 pub struct DaemonOptions {
     /// The printer's name (the config file's stem).
@@ -138,6 +152,9 @@ pub struct DaemonOptions {
     /// (`kiseki-daemon` exits non-zero). `None`: the daemon stays up,
     /// latched, with the queue closed.
     pub on_fatal: Option<FatalHook>,
+    /// How `config.reload` (and `SIGHUP`) loads the config again. `None`:
+    /// `config.reload` is refused.
+    pub reload: Option<ConfigLoader>,
 }
 
 impl DaemonOptions {
@@ -162,6 +179,7 @@ impl DaemonOptions {
             retry: Some(BRING_UP_RETRY),
             latch_file: None,
             on_fatal: None,
+            reload: None,
         }
     }
 }
@@ -188,6 +206,9 @@ enum Incoming {
     /// An emergency stop from outside the API (SIGUSR1:
     /// [`DaemonHandle::estop_from_signal`]); nobody to answer.
     SignalEstop,
+    /// A `config.reload` from outside the API (SIGHUP:
+    /// [`DaemonHandle::reload_from_signal`]); nobody to answer.
+    SignalReload,
 }
 
 struct Queued {
@@ -211,6 +232,9 @@ struct CmdQueue {
     /// Test hook ([`DaemonHandle::inject_panic`]): the command thread
     /// panics at its next look at the queue.
     inject: bool,
+    /// A `machine.abort` arrived while the running command was taken:
+    /// it does not start a machine operation (reset at every take).
+    aborted: bool,
 }
 
 #[derive(Default)]
@@ -286,8 +310,10 @@ struct Shared {
     clock: Clock,
     t0: Instant,
     hello: Hello,
-    config: ConfigState,
-    config_ok: bool,
+    /// The config part of the state (changed by `config.reload`).
+    config: Mutex<ConfigState>,
+    /// A config loaded (at start or by a reload): a machine can come up.
+    config_ok: AtomicBool,
     gcode_dir: PathBuf,
     unknown: UnknownPolicy,
     job_status_interval: Duration,
@@ -548,7 +574,7 @@ impl Shared {
     /// The one rule for the summary, from the session, the machine state
     /// as last seen and the job.
     fn summary_of(&self, l: &Live, machine: Option<&State>) -> Summary {
-        if !self.config_ok {
+        if !self.config_ok.load(Ordering::SeqCst) {
             return Summary::ConfigError;
         }
         match l.session {
@@ -625,7 +651,7 @@ impl Shared {
         StateDoc {
             summary,
             t_s: self.t_s(),
-            config: self.config.clone(),
+            config: lock(&self.config).clone(),
             session,
             last_error,
             machine,
@@ -783,6 +809,7 @@ impl Daemon {
             retry,
             latch_file,
             on_fatal,
+            reload,
         } = opts;
         // A latch kept by an earlier run of the daemon.
         // Not found: no latch. Any other error (no permission, an I/O
@@ -868,8 +895,8 @@ impl Daemon {
                 instance: format!("{:016x}", clock.random_u64()),
                 methods: METHODS.iter().map(|(n, _)| (*n).to_string()).collect(),
             },
-            config,
-            config_ok,
+            config: Mutex::new(config),
+            config_ok: AtomicBool::new(config_ok),
             gcode_dir,
             unknown,
             job_status_interval,
@@ -940,6 +967,7 @@ impl Daemon {
                     source,
                     mopts: machine,
                     retry,
+                    loader: reload,
                 }
                 .run();
             })?
@@ -1167,10 +1195,23 @@ impl DaemonHandle {
         }
     }
 
+    /// `config.reload` from outside the API (the SIGHUP thread of
+    /// `kiseki-daemon`): queued exactly as an API request, refused in the
+    /// same states; nobody is answered, the outcome is an event. Any
+    /// thread; never blocks.
+    pub fn reload_from_signal(&self) {
+        let s = &self.shared;
+        s.inbox.lock().items.push_back(Incoming::SignalReload);
+        if s.clock.can_block() {
+            s.inbox.notify_all();
+        }
+    }
+
     fn push(&self, i: Incoming) {
         let s = &self.shared;
         let (c, estop) = match &i {
             Incoming::SignalEstop => return self.estop_from_signal(),
+            Incoming::SignalReload => return self.reload_from_signal(),
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
@@ -1191,7 +1232,7 @@ impl DaemonHandle {
         if let Some(i) = refused {
             let id = match i {
                 Incoming::Call(_, id, _) => Some(id),
-                Incoming::SignalEstop => None,
+                Incoming::SignalEstop | Incoming::SignalReload => None,
                 Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
                     Ok((id, _)) => Some(id),
                     Err((id, _)) => id,
@@ -1427,6 +1468,10 @@ fn intake_loop(s: &Arc<Shared>) {
                     s.signal_estop.store(false, Ordering::SeqCst);
                     estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON);
                 }
+                Incoming::SignalReload => {
+                    s.event(Level::Info, "config reload requested by signal SIGHUP");
+                    intake(s, SIGNAL_CLIENT, 0, Call::ConfigReload);
+                }
             }
         }
     }
@@ -1450,18 +1495,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
     // 2. Everything queued before the stop is refused, each with
     //    its own typed answer. Only this thread queues, so nothing
     //    can slip in behind the drain.
-    let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
-    if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
-        lock(&s.live).starting = false;
-    }
-    for q in &dropped {
-        let e = ApiError::new(
-            ErrorCode::Cancelled,
-            format!("{}: cancelled by an emergency stop", q.call.method()),
-        );
-        s.respond(q.client, Some(q.id), Err(e));
-    }
-    let n = dropped.len() as u32;
+    let n = drop_queued(s, "cancelled by an emergency stop");
     let note = if n == 0 {
         String::new()
     } else {
@@ -1501,7 +1535,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
                 Session::None | Session::Up => "with no machine",
             };
             // With a config that did not load no machine ever comes.
-            let pending = s.config_ok;
+            let pending = s.config_ok.load(Ordering::SeqCst);
             let then = if pending {
                 "halting the next machine as it comes up"
             } else {
@@ -1524,6 +1558,79 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
         s.refresh(true);
     }
     r
+}
+
+/// Drop every queued command not yet started, each answered `cancelled`
+/// with `why`; returns how many. Only the intake queues, and this runs on
+/// it, so nothing slips in behind the drain.
+fn drop_queued(s: &Shared, why: &str) -> u32 {
+    let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+    if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
+        lock(&s.live).starting = false;
+    }
+    for q in &dropped {
+        let e = ApiError::new(ErrorCode::Cancelled, format!("{}: {why}", q.call.method()));
+        s.respond(q.client, Some(q.id), Err(e));
+    }
+    dropped.len() as u32
+}
+
+/// One page of the kept event log (`log.get`): a copy taken under the
+/// published lock (never held across anything else).
+fn log_page(s: &Shared, p: &LogGetParams) -> LogResult {
+    let limit = p.limit.unwrap_or(LOG_PAGE_DEFAULT).clamp(1, LOG_PAGE_MAX) as usize;
+    let after = p.after.unwrap_or(0);
+    let pb = lock(&s.published);
+    let first_seq = pb.events.front().map_or(0, |e| e.seq);
+    let mut from = pb.events.iter().skip_while(|e| e.seq <= after);
+    let events: Vec<Event> = from.by_ref().take(limit).cloned().collect();
+    LogResult {
+        events,
+        more: from.next().is_some(),
+        first_seq,
+    }
+}
+
+/// Whether two loaded configs are the same printer: everything but the
+/// warnings (whose positions move with comments and blank lines) compared
+/// through `Debug` (`PrinterConfig` has no `PartialEq`), without the board
+/// files' `origins` maps (where each board item was written: diagnostics
+/// only, and a `HashMap`, whose order differs between two loads). Errs
+/// towards "changed", which only costs a session restart.
+fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
+    let text = |c: &PrinterConfig| {
+        let mut c = c.clone();
+        c.warnings.clear();
+        without_maps(&format!("{c:?}"), "origins: {")
+    };
+    text(a) == text(b)
+}
+
+/// `text` without every `{...}` that follows `key` (braces balanced).
+fn without_maps(text: &str, key: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(key) {
+        out.push_str(&rest[..i]);
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for (j, ch) in rest[i + key.len() - 1..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i + key.len() - 1 + j + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether a fault a board held at bring-up (cleared by `Machine::start`)
@@ -1652,6 +1759,56 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             let r = estop(s, &format!("client {}", c.0), ESTOP_REASON);
             s.respond_ok(c, id, &r);
         }
+        Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
+        Call::QueueClear => {
+            let n = drop_queued(s, &format!("cancelled by queue.clear (client {})", c.0));
+            if n > 0 {
+                s.event(
+                    Level::Info,
+                    format!(
+                        "queue.clear by client {}: {n} queued command(s) cancelled",
+                        c.0
+                    ),
+                );
+                s.kick();
+            }
+            s.respond_ok(c, id, &QueueClearResult { dropped: n });
+        }
+        Call::MachineAbort => {
+            let summary = s.quick_summary();
+            if matches!(summary, Summary::Printing | Summary::Paused) {
+                let e = ApiError::state(
+                    summary,
+                    format!(
+                        "machine.abort: not while {summary}: job.cancel ends a job, estop stops everything"
+                    ),
+                );
+                return s.respond(c, Some(id), Err(e));
+            }
+            // Read and marked under the queue lock the command thread takes
+            // its commands with: the mark belongs to the command running now.
+            let running = {
+                let mut q = s.queue.lock();
+                if q.running.is_some() {
+                    q.aborted = true;
+                }
+                q.running
+            };
+            if let (Some(r), Some(m)) = (running, s.machine()) {
+                m.abort();
+                s.event(
+                    Level::Warn,
+                    format!("machine.abort by client {}: {r} told to end", c.0),
+                );
+            }
+            s.respond_ok(
+                c,
+                id,
+                &AbortResult {
+                    running: running.map(String::from),
+                },
+            );
+        }
         call => {
             debug_assert_eq!(call.class(), Class::Queued);
             let summary = s.quick_summary();
@@ -1659,12 +1816,24 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // is refused by the command thread, which looks at the machine.
             // `session.reconnect` also with no device and on a shut-down
             // machine (section 3's table).
+            // `config.reload` also with a config error (section 3's table).
             let reconnect = matches!(call, Call::SessionReconnect);
+            let reload = matches!(call, Call::ConfigReload);
             let allowed = matches!(summary, Summary::Idle | Summary::Faulted)
-                || (reconnect && matches!(summary, Summary::NoDevice | Summary::Shutdown));
+                || ((reconnect || reload)
+                    && matches!(summary, Summary::NoDevice | Summary::Shutdown))
+                || (reload && summary == Summary::ConfigError);
+            // A request from a signal has nobody to answer: its refusal is
+            // an event.
+            let refuse = |e: ApiError| {
+                if c == SIGNAL_CLIENT {
+                    s.event(Level::Warn, format!("refused: {}", e.message));
+                }
+                s.respond(c, Some(id), Err(e));
+            };
             if !allowed {
                 let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
-                return s.respond(c, Some(id), Err(e));
+                return refuse(e);
             }
             let (latched, estop_seq) = {
                 let l = lock(&s.live);
@@ -1673,8 +1842,14 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // A reconnect is taken while latched: its new machine is
             // halted as it comes up and the latch stays until a recover
             // requested after the stop (the way back after a stop on a
-            // lost link, which no recover can clear).
-            if latched && !matches!(call, Call::MachineRecover | Call::SessionReconnect) {
+            // lost link, which no recover can clear). A reload likewise
+            // (it ends the session the same way, or changes nothing).
+            if latched
+                && !matches!(
+                    call,
+                    Call::MachineRecover | Call::SessionReconnect | Call::ConfigReload
+                )
+            {
                 let e = ApiError::state(
                     Summary::Faulted,
                     format!(
@@ -1682,7 +1857,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         call.method()
                     ),
                 );
-                return s.respond(c, Some(id), Err(e));
+                return refuse(e);
             }
             let full = {
                 let mut q = s.queue.lock();
@@ -1707,7 +1882,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     ErrorCode::Busy,
                     format!("the command queue is full ({QUEUE_BOUND})"),
                 );
-                return s.respond(c, Some(id), Err(e));
+                return refuse(e);
             }
             s.queue.notify_all();
             // The document shows what waits.
@@ -1730,6 +1905,8 @@ struct CommandThread {
     source: LinkSource,
     mopts: MachineOptions,
     retry: Option<Duration>,
+    /// Loads the config again for `config.reload`.
+    loader: Option<ConfigLoader>,
 }
 
 impl CommandThread {
@@ -1753,6 +1930,7 @@ impl CommandThread {
                 }
                 let c = q.items.pop_front()?;
                 q.running = Some(c.call.method());
+                q.aborted = false;
                 Some(Some(c))
             });
             if self.s.injected("daemon-command") {
@@ -1998,6 +2176,11 @@ impl CommandThread {
             s.refresh(true);
             return s.respond(client, Some(id), r);
         }
+        if matches!(call, Call::ConfigReload) {
+            let r = self.reload();
+            s.refresh(true);
+            return s.respond(client, Some(id), r);
+        }
         let Some(m) = s.machine() else {
             self.clear_starting(&call);
             let e = ApiError::state(s.quick_summary(), format!("{method}: no machine"));
@@ -2012,6 +2195,17 @@ impl CommandThread {
         if let Some(summary) = refused {
             self.clear_starting(&call);
             let e = ApiError::state(summary, format!("{method}: not while {summary}"));
+            return s.respond(client, Some(id), Err(e));
+        }
+        // A `machine.abort` that came between this command's take and here
+        // (its operation had not started, so the machine's abort flag would
+        // be cleared by the operation's start): the command does not start.
+        if s.queue.lock().aborted {
+            self.clear_starting(&call);
+            let e = ApiError::new(
+                ErrorCode::Cancelled,
+                format!("{method}: aborted (machine.abort) before it started"),
+            );
             return s.respond(client, Some(id), Err(e));
         }
         s.kick();
@@ -2169,6 +2363,107 @@ impl CommandThread {
         }
     }
 
+    /// `config.reload`: load the file again. Invalid: the diagnostics,
+    /// nothing else changes (with a config error: the state's diagnostics
+    /// are replaced). Unchanged: nothing happens. Changed: the session (if
+    /// any) ends as for a reconnect (heaters off, every device halted,
+    /// motors released), the new config is taken and a bring-up runs. The
+    /// emergency-stop latch is untouched: a latched daemon halts the new
+    /// machine as it comes up. Every outcome is also an event (a reload
+    /// from SIGHUP has nobody to answer).
+    fn reload(&mut self) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let Some(loader) = self.loader.as_mut() else {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "config.reload: this daemon has no config file to load again",
+            ));
+        };
+        let machine_text = |s: &Shared| s.machine().map(|m| m.state().to_string());
+        let new = match loader() {
+            Err(errors) => {
+                s.event(
+                    Level::Error,
+                    format!(
+                        "config reload: the file does not load ({}); {}",
+                        errors.join("; "),
+                        if self.cfg.is_some() {
+                            "the running config stays"
+                        } else {
+                            "still no config"
+                        }
+                    ),
+                );
+                if self.cfg.is_none() {
+                    lock(&s.config).errors = errors.clone();
+                }
+                return to_value(&ReloadResult {
+                    outcome: ReloadOutcome::Invalid,
+                    errors,
+                    output: vec!["the config file does not load; nothing changed".into()],
+                    machine: machine_text(&s),
+                });
+            }
+            Ok(c) => c,
+        };
+        let warnings: Vec<String> = new
+            .warnings
+            .iter()
+            .map(|w| w.to_string().replace(": error: ", ": warning: "))
+            .collect();
+        if self.cfg.as_ref().is_some_and(|old| same_config(old, &new)) {
+            s.event(Level::Info, "config reload: unchanged");
+            return to_value(&ReloadResult {
+                outcome: ReloadOutcome::Unchanged,
+                errors: Vec::new(),
+                output: vec!["the config is unchanged; nothing done".into()],
+                machine: machine_text(&s),
+            });
+        }
+        let mut output = Vec::new();
+        if lock(&s.live).machine.is_some() {
+            self.end_session();
+            output.push("session ended: every device halted, heaters off, motors released".into());
+        }
+        // The new config from here on, also when the bring-up below fails
+        // (the retry in `no-device` then uses it).
+        self.cfg = Some(new);
+        {
+            let mut c = lock(&s.config);
+            c.ok = true;
+            c.errors = warnings.clone();
+        }
+        s.config_ok.store(true, Ordering::SeqCst);
+        lock(&s.live).last_error = None;
+        self.it = Interpreter {
+            unknown: s.unknown.clone(),
+            ..Interpreter::default()
+        };
+        s.event(Level::Info, "config reload: a new config applies");
+        if s.stopping.load(Ordering::SeqCst) {
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "config.reload: the daemon is shutting down (the new config was not brought up)",
+            ));
+        }
+        self.bring_up(false);
+        let l = lock(&s.live);
+        match (&l.machine, &l.last_error) {
+            (Some(m), _) => output.push(format!("bring-up: machine {}", m.state())),
+            (None, e) => output.push(format!(
+                "bring-up failed: {}; retried every {} s",
+                e.as_deref().unwrap_or("unknown"),
+                self.retry.map_or(0, |r| r.as_secs())
+            )),
+        }
+        to_value(&ReloadResult {
+            outcome: ReloadOutcome::Reloaded,
+            errors: warnings,
+            output,
+            machine: l.machine.as_ref().map(|m| m.state().to_string()),
+        })
+    }
+
     fn clear_starting(&self, call: &Call) {
         if matches!(call, Call::JobStart(_)) {
             lock(&self.s.live).starting = false;
@@ -2322,5 +2617,26 @@ fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
         GcodeError::Machine { source, .. } => machine_error(m, source),
         GcodeError::Parse { msg, .. } => ApiError::new(ErrorCode::Refused, msg.clone()),
         GcodeError::Io(e) => ApiError::new(ErrorCode::Io, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_maps;
+
+    #[test]
+    fn maps_after_the_key_are_left_out() {
+        assert_eq!(
+            without_maps(
+                "a { origins: {(x): O { l: 1 }, (y): O { l: 2 }} }, b: 1",
+                "origins: {"
+            ),
+            "a {  }, b: 1"
+        );
+        assert_eq!(without_maps("no maps", "origins: {"), "no maps");
+        assert_eq!(
+            without_maps("origins: {1} x origins: {2}", "origins: {"),
+            " x "
+        );
     }
 }

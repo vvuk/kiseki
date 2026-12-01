@@ -16,6 +16,11 @@
 //!                                              start a job from that directory and follow it
 //! kiseki-cli --daemon [SOCK] pause | resume | cancel
 //! kiseki-cli --daemon [SOCK] estop             emergency stop (never waits for the queue)
+//! kiseki-cli --daemon [SOCK] reload            load the config file again (exit 1: it does not load)
+//! kiseki-cli --daemon [SOCK] abort             end the running console or typed command
+//! kiseki-cli --daemon [SOCK] clear-queue       drop the queued commands not yet started
+//! kiseki-cli --daemon [SOCK] log [--after SEQ] [--limit N]
+//!                                              the kept event log, oldest first
 //! ```
 //!
 //! `SOCK` defaults to `$XDG_RUNTIME_DIR/kiseki.sock`. `print` follows the
@@ -23,9 +28,9 @@
 //! `--config ... print`); interrupting the client leaves the job running.
 
 use kiseki_api::{
-    ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams, JobStartParams,
-    JobStartResult, JobStatus, Notification, OutputResult, ServerMessage, StateDoc, Topic,
-    TopicsParams,
+    AbortResult, ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams,
+    JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, Notification, OutputResult,
+    QueueClearResult, ReloadOutcome, ReloadResult, ServerMessage, StateDoc, Topic, TopicsParams,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -33,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 17] = [
     "status",
     "gcode",
     "home",
@@ -47,10 +52,15 @@ const COMMANDS: [&str; 13] = [
     "resume",
     "cancel",
     "estop",
+    "reload",
+    "abort",
+    "clear-queue",
+    "log",
 ];
 
 const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
-enable | disable | recover | reconnect | files | print FILE [--no-wait] | pause | resume | cancel | estop";
+enable | disable | recover | reconnect | files | print FILE [--no-wait] | pause | resume | cancel | estop | \
+reload | abort | clear-queue | log [--after SEQ] [--limit N]";
 
 /// A connection to the daemon.
 pub struct Conn {
@@ -230,6 +240,65 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
             )?;
             if r.dropped > 0 {
                 writeln!(out, "{} queued command(s) cancelled", r.dropped)?;
+            }
+        }
+        "reload" => {
+            let r: ReloadResult = c.call(&Call::ConfigReload, ignore)?;
+            for e in &r.errors {
+                writeln!(out, "{e}")?;
+            }
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            if let Some(m) = &r.machine {
+                writeln!(out, "machine {m}")?;
+            }
+            if r.outcome == ReloadOutcome::Invalid {
+                return Ok(1);
+            }
+        }
+        "abort" => {
+            let r: AbortResult = c.call(&Call::MachineAbort, ignore)?;
+            match r.running {
+                Some(m) => writeln!(out, "{m}: told to end")?,
+                None => writeln!(out, "nothing was running")?,
+            }
+        }
+        "clear-queue" => {
+            let r: QueueClearResult = c.call(&Call::QueueClear, ignore)?;
+            writeln!(out, "{} queued command(s) cancelled", r.dropped)?;
+        }
+        "log" => {
+            let num = |flag: &str| -> Res<Option<u64>> {
+                match rest.iter().position(|a| *a == flag) {
+                    None => Ok(None),
+                    Some(i) => Ok(Some(
+                        rest.get(i + 1)
+                            .ok_or(format!("{flag} N"))?
+                            .parse()
+                            .map_err(|e| format!("{flag}: {e}"))?,
+                    )),
+                }
+            };
+            let p = LogGetParams {
+                after: num("--after")?,
+                limit: num("--limit")?.map(|n| n.min(u64::from(u32::MAX)) as u32),
+            };
+            let r: LogResult = c.call(&Call::LogGet(p), ignore)?;
+            for e in &r.events {
+                writeln!(
+                    out,
+                    "{:>5} {:>10.3} {:<5} {}",
+                    e.seq,
+                    e.t_s,
+                    format!("{:?}", e.level).to_lowercase(),
+                    e.message
+                )?;
+            }
+            if r.more
+                && let Some(l) = r.events.last()
+            {
+                writeln!(out, "(more: --after {})", l.seq)?;
             }
         }
         other => return Err(format!("unknown command `{other}`\n{USAGE}").into()),

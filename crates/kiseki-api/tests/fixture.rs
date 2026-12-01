@@ -178,8 +178,19 @@ fn enums() -> Value {
             Level::Info | Level::Warn | Level::Error => {}
         }
     }
+    let reload = [
+        ReloadOutcome::Unchanged,
+        ReloadOutcome::Invalid,
+        ReloadOutcome::Reloaded,
+    ];
+    for v in &reload {
+        match v {
+            ReloadOutcome::Unchanged | ReloadOutcome::Invalid | ReloadOutcome::Reloaded => {}
+        }
+    }
     json!({
         "summary": summary,
+        "reload_outcome": reload,
         "error_code": error_code,
         "topic": TOPICS,
         "session": session,
@@ -214,6 +225,13 @@ fn fixture() -> Value {
         Call::JobResume,
         Call::JobCancel,
         Call::Estop,
+        Call::ConfigReload,
+        Call::MachineAbort,
+        Call::QueueClear,
+        Call::LogGet(LogGetParams {
+            after: Some(2),
+            limit: Some(50),
+        }),
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -251,6 +269,28 @@ fn fixture() -> Value {
                 halted: true,
                 pending: false,
                 dropped: 2,
+            }),
+            Call::ConfigReload => serde_json::to_value(ReloadResult {
+                outcome: ReloadOutcome::Reloaded,
+                errors: vec!["printers/trident.kdl:3:1: warning: example".into()],
+                output: vec![
+                    "session ended: every device halted, heaters off, motors released".into(),
+                ],
+                machine: Some("configured (motors released)".into()),
+            }),
+            Call::MachineAbort => serde_json::to_value(AbortResult {
+                running: Some("gcode.run".into()),
+            }),
+            Call::QueueClear => serde_json::to_value(QueueClearResult { dropped: 3 }),
+            Call::LogGet(_) => serde_json::to_value(LogResult {
+                events: vec![Event {
+                    seq: 3,
+                    t_s: 12.5,
+                    level: Level::Info,
+                    message: "state: connecting -> idle".into(),
+                }],
+                more: true,
+                first_seq: 1,
             }),
         }
         .unwrap();

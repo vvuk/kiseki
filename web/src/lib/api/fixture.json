@@ -16,6 +16,11 @@
       "warn",
       "error"
     ],
+    "reload_outcome": [
+      "unchanged",
+      "invalid",
+      "reloaded"
+    ],
     "session": [
       "none",
       "connecting",
@@ -58,7 +63,11 @@
       "job.pause",
       "job.resume",
       "job.cancel",
-      "estop"
+      "estop",
+      "config.reload",
+      "machine.abort",
+      "queue.clear",
+      "log.get"
     ],
     "printer": "trident",
     "type": "hello"
@@ -211,6 +220,11 @@
     }
   },
   "requests": {
+    "config.reload": {
+      "id": 16,
+      "method": "config.reload",
+      "params": {}
+    },
     "estop": {
       "id": 15,
       "method": "estop",
@@ -250,6 +264,19 @@
         "file": "benchy.gcode"
       }
     },
+    "log.get": {
+      "id": 19,
+      "method": "log.get",
+      "params": {
+        "after": 2,
+        "limit": 50
+      }
+    },
+    "machine.abort": {
+      "id": 17,
+      "method": "machine.abort",
+      "params": {}
+    },
     "machine.disable": {
       "id": 8,
       "method": "machine.disable",
@@ -273,6 +300,11 @@
     "machine.recover": {
       "id": 9,
       "method": "machine.recover",
+      "params": {}
+    },
+    "queue.clear": {
+      "id": 18,
+      "method": "queue.clear",
       "params": {}
     },
     "session.reconnect": {
@@ -322,6 +354,16 @@
     }
   },
   "results": {
+    "config.reload": {
+      "errors": [
+        "printers/trident.kdl:3:1: warning: example"
+      ],
+      "machine": "configured (motors released)",
+      "outcome": "reloaded",
+      "output": [
+        "session ended: every device halted, heaters off, motors released"
+      ]
+    },
     "estop": {
       "dropped": 2,
       "halted": true,
@@ -350,6 +392,21 @@
       "total_bytes": 300000,
       "total_lines": 9000
     },
+    "log.get": {
+      "events": [
+        {
+          "level": "info",
+          "message": "state: connecting -> idle",
+          "seq": 3,
+          "t_s": 12.5
+        }
+      ],
+      "first_seq": 1,
+      "more": true
+    },
+    "machine.abort": {
+      "running": "gcode.run"
+    },
     "machine.disable": {
       "machine": "ready (motors enabled)",
       "output": [
@@ -373,6 +430,9 @@
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
+    },
+    "queue.clear": {
+      "dropped": 3
     },
     "session.reconnect": {
       "machine": "ready (motors enabled)",

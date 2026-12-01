@@ -47,6 +47,8 @@ export const SESSIONS = ['none', 'connecting', 'up', 'closing'] as const;
 export type Session = (typeof SESSIONS)[number];
 export const LEVELS = ['info', 'warn', 'error'] as const;
 export type Level = (typeof LEVELS)[number];
+export const RELOAD_OUTCOMES = ['unchanged', 'invalid', 'reloaded'] as const;
+export type ReloadOutcome = (typeof RELOAD_OUTCOMES)[number];
 
 export interface Hello {
   type: 'hello';
@@ -203,6 +205,25 @@ export interface FilesResult {
   dir: string;
   files: FileInfo[];
 }
+export interface ReloadResult {
+  outcome: ReloadOutcome;
+  /** Diagnostics when invalid, the new config's warnings when reloaded. */
+  errors: string[];
+  output: string[];
+  machine: S;
+}
+export interface AbortResult {
+  /** The command told to end; null: nothing was running. */
+  running: S;
+}
+export interface QueueClearResult {
+  dropped: number;
+}
+export interface LogResult {
+  events: Event[];
+  more: boolean;
+  first_seq: number;
+}
 export interface JobStartResult {
   file: string;
   total_bytes: N;
@@ -226,6 +247,10 @@ export interface Methods {
   'job.resume': { params: Empty; result: Ack };
   'job.cancel': { params: Empty; result: Ack };
   estop: { params: Empty; result: EstopResult };
+  'config.reload': { params: Empty; result: ReloadResult };
+  'machine.abort': { params: Empty; result: AbortResult };
+  'queue.clear': { params: Empty; result: QueueClearResult };
+  'log.get': { params: { after: N; limit: N }; result: LogResult };
 }
 export type Method = keyof Methods;
 

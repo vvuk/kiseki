@@ -45,6 +45,9 @@
 //! SIGUSR1: an emergency stop, exactly as the API's `estop` (latched until
 //! a `machine.recover` requested afterwards); the daemon keeps running.
 //! Works when no client can connect. Repeated signals are harmless.
+//!
+//! SIGHUP: a `config.reload`, queued exactly as the API's (refused in the
+//! same states); its outcome is an event in the log.
 
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_daemon::server::{self, ServerOptions};
@@ -165,6 +168,40 @@ fn default_data(printer: &str) -> PathBuf {
     base.join("kiseki").join(printer)
 }
 
+/// Load the printer config (with the simulator's probe calibration under
+/// `--sim`): the config, or its diagnostics one per line.
+fn load_config(
+    path: &std::path::Path,
+    boards: &[PathBuf],
+    sim: bool,
+) -> Result<PrinterConfig, Vec<String>> {
+    PrinterConfig::load(
+        path,
+        &LoadOptions {
+            board_dirs: boards.to_vec(),
+        },
+    )
+    .map(|mut cfg| {
+        if !sim {
+            return cfg;
+        }
+        // The simulator's probe is not the machine's: its calibration
+        // comes from the simulator's model, and a calibration run
+        // here never writes the real machine's file.
+        if let Some(p) = cfg.probe.as_mut() {
+            let name = p
+                .calibration_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("printer.probe.kdl")
+                .to_string();
+            p.calibration_file = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
+        }
+        kiseki_machine::sim::with_model_calibration(cfg)
+    })
+    .map_err(|e| e.to_string().lines().map(String::from).collect::<Vec<_>>())
+}
+
 fn run(o: Opts) -> Result<(), String> {
     let printer = o
         .config
@@ -178,30 +215,16 @@ fn run(o: Opts) -> Result<(), String> {
         boards.push("boards".into());
     }
     // A config that does not load leaves the daemon up in `config-error`
-    // with the diagnostics in the state.
-    let config = PrinterConfig::load(&o.config, &LoadOptions { board_dirs: boards })
-        .map(|mut cfg| {
-            if !o.sim {
-                return cfg;
-            }
-            // The simulator's probe is not the machine's: its calibration
-            // comes from the simulator's model, and a calibration run
-            // here never writes the real machine's file.
-            if let Some(p) = cfg.probe.as_mut() {
-                let name = p
-                    .calibration_file
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("printer.probe.kdl")
-                    .to_string();
-                p.calibration_file = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
-            }
-            kiseki_machine::sim::with_model_calibration(cfg)
-        })
-        .map_err(|e| {
-            eprintln!("config: {e}");
-            e.to_string().lines().map(String::from).collect::<Vec<_>>()
-        });
+    // with the diagnostics in the state. The same loader serves
+    // `config.reload` and SIGHUP.
+    let load = {
+        let (path, sim) = (o.config.clone(), o.sim);
+        move || load_config(&path, &boards, sim)
+    };
+    let config = load();
+    if let Err(e) = &config {
+        eprintln!("config: {}", e.join("\n"));
+    }
     if let Ok(c) = &config {
         for w in &c.warnings {
             eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
@@ -270,6 +293,13 @@ fn run(o: Opts) -> Result<(), String> {
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
+    dopts.reload = Some(Box::new(move || {
+        let r = load();
+        if let Err(e) = &r {
+            eprintln!("config reload: {}", e.join("\n"));
+        }
+        r
+    }));
     // The emergency-stop latch outlives the process.
     dopts.latch_file = Some(latch_file(&data, o.sim));
     // A failed thread anywhere in the process (the daemon's own through
@@ -303,6 +333,7 @@ fn run(o: Opts) -> Result<(), String> {
         signal_hook::consts::SIGINT,
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGUSR1,
+        signal_hook::consts::SIGHUP,
     ])
     .map_err(|e| format!("signals: {e}"))?;
     let estop_slot: Arc<std::sync::OnceLock<kiseki_daemon::DaemonHandle>> = Arc::default();
@@ -316,7 +347,14 @@ fn run(o: Opts) -> Result<(), String> {
             .name("signals".into())
             .spawn(move || {
                 for sig in signals.forever() {
-                    if sig == signal_hook::consts::SIGUSR1 {
+                    if sig == signal_hook::consts::SIGHUP {
+                        // Queued as an API `config.reload`; before the
+                        // daemon exists the config is being loaded anyway.
+                        eprintln!("signal: SIGHUP, config reload");
+                        if let Some(h) = slot.get() {
+                            h.reload_from_signal();
+                        }
+                    } else if sig == signal_hook::consts::SIGUSR1 {
                         eprintln!("signal: SIGUSR1, emergency stop");
                         // Before the daemon exists the stop waits in
                         // `early` and is applied right after the spawn.

@@ -224,6 +224,23 @@ pub struct JobStartParams {
     pub file: String,
 }
 
+/// `log.get` parameters: one page of the event log, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LogGetParams {
+    /// Only events with a `seq` above this (absent: from the oldest kept).
+    #[serde(default)]
+    pub after: Option<u64>,
+    /// At most this many ([`LOG_PAGE_DEFAULT`] when absent, at most
+    /// [`LOG_PAGE_MAX`]).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `log.get` page size without a `limit`.
+pub const LOG_PAGE_DEFAULT: u32 = 100;
+/// The largest `log.get` page (the whole kept log).
+pub const LOG_PAGE_MAX: u32 = 500;
+
 /// A request's method with its parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -262,11 +279,26 @@ pub enum Call {
     JobCancel,
     /// `estop` -> [`EstopResult`].
     Estop,
+    /// `config.reload` -> [`ReloadResult`]: load the config file again;
+    /// unchanged: nothing happens; invalid: the diagnostics are the answer
+    /// and the session is untouched; changed: the session is ended
+    /// (heaters off, every device halted, motors released) and brought up
+    /// with the new config.
+    ConfigReload,
+    /// `machine.abort` -> [`AbortResult`]: end the operation the running
+    /// console or typed command is in (`Machine::abort`). No latch, the
+    /// queue is kept. Refused during a job (`job.cancel`, `estop`).
+    MachineAbort,
+    /// `queue.clear` -> [`QueueClearResult`]: drop every queued command not
+    /// yet started, each answered `cancelled`; the running one goes on.
+    QueueClear,
+    /// `log.get` -> [`LogResult`]: a page of the kept event log.
+    LogGet(LogGetParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 15] = [
+pub const METHODS: [(&str, Class); 19] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -282,6 +314,10 @@ pub const METHODS: [(&str, Class); 15] = [
     ("job.resume", Class::Immediate),
     ("job.cancel", Class::Immediate),
     ("estop", Class::Immediate),
+    ("config.reload", Class::Queued),
+    ("machine.abort", Class::Immediate),
+    ("queue.clear", Class::Immediate),
+    ("log.get", Class::Read),
 ];
 
 impl Call {
@@ -303,6 +339,10 @@ impl Call {
             Self::JobResume => "job.resume",
             Self::JobCancel => "job.cancel",
             Self::Estop => "estop",
+            Self::ConfigReload => "config.reload",
+            Self::MachineAbort => "machine.abort",
+            Self::QueueClear => "queue.clear",
+            Self::LogGet(_) => "log.get",
         }
     }
 
@@ -322,6 +362,7 @@ impl Call {
             Self::GcodeRun(p) => serde_json::to_value(p),
             Self::MachineHome(p) => serde_json::to_value(p),
             Self::JobStart(p) => serde_json::to_value(p),
+            Self::LogGet(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -356,6 +397,10 @@ impl Call {
             "job.resume" => Self::JobResume,
             "job.cancel" => Self::JobCancel,
             "estop" => Self::Estop,
+            "config.reload" => Self::ConfigReload,
+            "machine.abort" => Self::MachineAbort,
+            "queue.clear" => Self::QueueClear,
+            "log.get" => Self::LogGet(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -527,6 +572,63 @@ pub struct EstopResult {
     pub pending: bool,
     /// Queued commands this stop cancelled (each answered `cancelled`).
     pub dropped: u32,
+}
+
+/// What a `config.reload` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReloadOutcome {
+    /// The file loads and equals the running config: nothing happened.
+    Unchanged,
+    /// The file does not load: `errors` says why; the running session (if
+    /// any) is untouched.
+    Invalid,
+    /// The new config applies: the session was ended and brought up again
+    /// with it (or, with no session, the next bring-up uses it).
+    Reloaded,
+}
+
+/// Result of `config.reload`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReloadResult {
+    /// What happened.
+    pub outcome: ReloadOutcome,
+    /// The diagnostics when `invalid`; the new config's warnings when
+    /// `reloaded`.
+    pub errors: Vec<String>,
+    /// What was done, for people.
+    pub output: Vec<String>,
+    /// The machine state afterwards as text; `null` without a machine (no
+    /// device, a failed bring-up, the config never loaded).
+    pub machine: Option<String>,
+}
+
+/// Result of `machine.abort`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AbortResult {
+    /// The queued command that was running and was told to end; `null`:
+    /// nothing was running and nothing was done.
+    pub running: Option<String>,
+}
+
+/// Result of `queue.clear`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueClearResult {
+    /// Queued commands dropped (each answered `cancelled`).
+    pub dropped: u32,
+}
+
+/// Result of `log.get`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogResult {
+    /// The events, oldest first.
+    pub events: Vec<Event>,
+    /// More kept events follow the last one (ask again with `after` set to
+    /// its `seq`).
+    pub more: bool,
+    /// The oldest kept event's `seq` (0: the log is empty); earlier ones
+    /// have been dropped (the log keeps 500).
+    pub first_seq: u64,
 }
 
 /// Result of `subscribe` / `unsubscribe`: the client's topics afterwards.
@@ -854,6 +956,13 @@ mod tests {
             Call::JobResume,
             Call::JobCancel,
             Call::Estop,
+            Call::ConfigReload,
+            Call::MachineAbort,
+            Call::QueueClear,
+            Call::LogGet(LogGetParams {
+                after: Some(3),
+                limit: Some(10),
+            }),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

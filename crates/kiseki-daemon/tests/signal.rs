@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A real `kiseki-daemon --sim` process: SIGUSR1 is an emergency stop and
-//! the daemon keeps serving; SIGTERM then ends it and removes its socket.
+//! the daemon keeps serving; SIGHUP reloads the config; SIGTERM then ends it and removes its socket.
 //! Real time and real processes: every wait is bounded and generous (a
 //! loaded machine), and the daemon is killed whatever happens.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -151,6 +151,16 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
         c2.summary() == "idle"
     });
     assert!(p.child.try_wait().unwrap().is_none(), "the daemon exited");
+
+    // SIGHUP: a config reload (the file is unchanged), logged.
+    kill(pid, "-HUP");
+    wait_until("the reload's event", Duration::from_secs(20), || {
+        let v = c2.call("log.get", Some(serde_json::json!({"limit": 500})));
+        v["result"]["events"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|e| e["message"] == "config reload: unchanged"))
+    });
+    assert_eq!(c2.summary(), "idle");
     drop((c, c2));
 
     // SIGTERM ends it cleanly: socket removed.
