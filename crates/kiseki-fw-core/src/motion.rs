@@ -1103,7 +1103,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         hal.mark(TickPhase::Pins);
         if self.hint_motion {
-            self.run_motion(hal, p, now);
+            // Due samples against the tick's scheduled time, not `now`
+            // (read after the intake): the sample count per tick must not
+            // depend on intake work (ksk-dphk).
+            let at = hal.tick_time();
+            self.run_motion(hal, p, at);
         }
         hal.mark(TickPhase::Motion);
         if self.hint_groups {

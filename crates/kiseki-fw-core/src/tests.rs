@@ -18,11 +18,17 @@ pub(crate) struct Mock {
     /// Buffered like the STM32 HAL: only `flush_steps` moves them to
     /// `steps`, so every test also checks that poll flushes.
     pending: [i64; 4],
+    /// `Clock::tick_time` when set (the firmware's scheduled tick time);
+    /// `None`: the default, `now`.
+    pub(crate) tick_at: Option<Tick>,
 }
 
 impl Clock for Mock {
     fn now(&self) -> Tick {
         self.now
+    }
+    fn tick_time(&self) -> Tick {
+        self.tick_at.unwrap_or(self.now)
     }
 }
 impl Pins for Mock {
@@ -396,6 +402,49 @@ fn position_check_matches_pos_check() {
         let e = kiseki_motion_eval::Evaluator::new(p);
         assert_eq!(e.position(), p);
         assert_eq!(e.position_check(), crate::pos_check(p), "{p}");
+    }
+}
+
+/// Steps per motion tick of motor 0 for a stream starting at 105 (phase 5
+/// on a 10-tick grid, one step per sample), ticks entered at 100, 110, ...
+/// with `now` read `jitter[k % 4]` after the grid time (the intake before
+/// the motion pass); with `scheduled` the HAL reports the grid time as
+/// `tick_time`.
+fn steps_per_tick(scheduled: bool, jitter: [u32; 4]) -> Vec<i64> {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(105), 40, ONE));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 10, 0));
+    let mut per = Vec::new();
+    for k in 0..60u32 {
+        let grid = 100 + 10 * k;
+        d.hal_mut().now = grid + jitter[(k % 4) as usize];
+        d.hal_mut().tick_at = scheduled.then_some(grid);
+        let before = d.hal().steps[0];
+        d.tick(&mut o);
+        per.push(d.hal().steps[0] - before);
+    }
+    assert!(d.fault().is_none());
+    assert_eq!(d.hal().steps[0], 40);
+    per
+}
+
+/// ksk-dphk: with `now` jittering across a sample's phase, deciding due
+/// samples against `now` defers a sample and doubles up on the next tick;
+/// against the scheduled tick time every tick plays exactly one sample,
+/// whatever the jitter.
+#[test]
+fn due_samples_follow_the_scheduled_tick_time() {
+    let jitter = [0, 7, 2, 9];
+    let by_now = steps_per_tick(false, jitter);
+    assert!(by_now.contains(&2), "the mechanism: {by_now:?}");
+    for j in [[0; 4], jitter, [9; 4], [4, 6, 4, 6]] {
+        let per = steps_per_tick(true, j);
+        assert!(per.iter().all(|s| *s <= 1), "{j:?}: {per:?}");
+        // First sample (105) plays at the tick of 110, then one per tick.
+        let first = per.iter().position(|s| *s == 1).unwrap();
+        assert_eq!(first, 1);
+        assert!(per[1..41].iter().all(|s| *s == 1), "{j:?}: {per:?}");
     }
 }
 

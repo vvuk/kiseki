@@ -136,6 +136,20 @@ pub trait Clock {
     /// Current tick (wrapping).
     fn now(&self) -> Tick;
 
+    /// The scheduled time of the motion tick being run: the time the
+    /// motion pass decides against which samples are due (ksk-dphk). Board
+    /// code whose `now` moves while the tick runs (interrupt entry jitter,
+    /// the intake before the motion pass) returns the tick's place on its
+    /// timer grid, so how many samples a tick plays does not depend on how
+    /// long the intake took: each sample plays at the first tick at or
+    /// after its time. Never later than [`Clock::now`]. Default: `now()`
+    /// (a caller whose clock stands still during a tick, as the
+    /// simulator's).
+    #[inline(always)]
+    fn tick_time(&self) -> Tick {
+        self.now()
+    }
+
     /// Profiling hook: [`Device::poll`] finished `phase`. Board code may
     /// read its own timer here (the firmware's `tick-profile` build); the
     /// default does nothing and compiles away. fw-core never reads a timer

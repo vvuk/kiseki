@@ -646,6 +646,11 @@ pub struct BoardHal {
     /// the earliest phase seen), `None` before the first tick.
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     tick_expected: Option<u32>,
+    /// The scheduled time of the motion tick being run (its place on the
+    /// SysTick grid, [`Self::note_tick_entry`]; the entry time on a
+    /// `bench-lean` image): `Clock::tick_time`, the time fw-core decides
+    /// due samples against (ksk-dphk).
+    tick_at: u32,
     /// Largest lateness of a motion tick's entry versus its expected time,
     /// in device ticks, since the last snapshot.
     tick_late_max: u32,
@@ -934,6 +939,7 @@ impl BoardHal {
             #[cfg(feature = "tick-profile")]
             profile: Profile::new(),
             tick_expected: None,
+            tick_at: 0,
             tick_late_max: 0,
             tick_lost: 0,
             tick_late_site: 0,
@@ -1152,7 +1158,15 @@ impl BoardHal {
                 base = base.wrapping_add(k.wrapping_mul(period));
             }
         }
+        self.tick_at = base;
         self.tick_expected = Some(base.wrapping_add(period));
+    }
+
+    /// The scheduled time of this motion tick (see `tick_at`): set from the
+    /// entry `start` before [`Self::note_tick_entry`] places it on the grid.
+    #[inline(always)]
+    pub fn set_tick_entry(&mut self, start: u32) {
+        self.tick_at = start;
     }
 
     /// `bench-stream`: the tick body ended at TIM2 `end` (the base of the
@@ -1380,6 +1394,11 @@ impl Clock for BoardHal {
         self.clock.now()
     }
 
+    #[inline(always)]
+    fn tick_time(&self) -> Tick {
+        self.tick_at
+    }
+
     /// Always: the end of the fast path for the split statistics;
     /// `tick-profile`: every phase.
     #[inline]
@@ -1504,11 +1523,10 @@ impl StepOutput for BoardHal {
     /// limit is still emitted in full and recorded as an overrun. A second
     /// sample for a motor before the flush (fw-core catching up after a
     /// late tick) joins the buffered count when its direction is the same
-    /// (`step::StepBuffer::push`, the logic its tests run: one `emit` per
-    /// catch-up tick instead of one per motor and sample, review of
-    /// ksk-afus finding 2); in the other
-    /// direction what is buffered is emitted first, so samples stay in
-    /// order.
+    /// (`step::StepBuffer::push`, the logic its tests run); in the other
+    /// direction it goes to a second burst emitted after the first, so a
+    /// catch-up tick is at most two `emit` calls (ksk-dphk) and samples
+    /// stay in order per motor.
     fn step(&mut self, motor: u8, steps: i32) {
         // fw-core never streams an unavailable motor; this keeps the inert
         // slot's (unconfigured) STEP/DIR out of `emit` regardless.
@@ -1526,7 +1544,9 @@ impl StepOutput for BoardHal {
     #[cfg(not(step_timed))]
     fn flush_steps(&mut self) {
         // Nothing buffered (every idle tick): no table copies, no `emit`.
-        if let Some(p) = self.pending.take() {
+        // At most two bursts: every motor's first sample, then the second
+        // samples that reverse (`StepBuffer`, ksk-dphk).
+        while let Some(p) = self.pending.take() {
             self.emit_pending(p);
         }
     }

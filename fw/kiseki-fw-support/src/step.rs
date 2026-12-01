@@ -443,55 +443,84 @@ pub const fn merges(pending: i32, steps: i32) -> bool {
 }
 
 /// The steps fw-core handed over this poll and the burst has not emitted
-/// yet, per motor (sign = direction). The burst `step` of the firmware
-/// (`BoardHal::step`) and its tests go through [`StepBuffer::push`] and
-/// [`StepBuffer::take`], so the merge rule is the one that runs.
+/// yet, per motor (sign = direction), in two banks: the first burst and
+/// the second. The burst `step` of the firmware (`BoardHal::step`) and its
+/// tests go through [`StepBuffer::push`] and [`StepBuffer::take`], so the
+/// rule is the one that runs.
 ///
 /// When fw-core catches up after a late tick it hands over two samples per
-/// motor in one poll. A second sample in the same direction joins the
-/// buffered count (one `emit` with up to `2 x 128` = 256 slots, the cap of
-/// [`emit`], instead of one per motor and sample); in the other direction
-/// the buffer is emitted first, so the samples stay in order and every DIR
-/// change comes before its steps. Counts are conserved either way.
+/// motor in one poll (motor 0's both, then motor 1's, ...). A second sample
+/// in the same direction joins the motor's count in the first bank (one
+/// `emit` with up to `2 x 128` = 256 slots, the cap of [`emit`]); in the
+/// other direction it goes to the second bank, which is emitted after the
+/// first. So a catch-up tick is at most two `emit` calls whatever number of
+/// motors reverse in it (ksk-dphk: the earlier single buffer emitted the
+/// whole buffer at each reversing motor, `k + 1` bursts for `k` motors).
+/// Per motor the samples stay in order and every DIR change comes before
+/// its steps (`emit` writes DIR and waits the setup time first). Counts are
+/// conserved. Only a third direction for a motor in one poll (fw-core never
+/// hands over more than `CATCH_UP` = 2 samples per motor) flushes: the first
+/// bank is returned to be emitted at once, the second becomes the first.
 ///
-/// `impl` (ksk-afus): it changes only when steps are emitted inside a late
-/// tick, not how many or in which order per motor; the pulse timing is the
-/// `emit` loop's, unchanged. Not run on hardware (hardware test #73, catch-up check).
+/// `impl` (ksk-afus, ksk-dphk): it changes only when steps are emitted
+/// inside a catch-up tick, not how many or in which order per motor; the
+/// pulse timing is the `emit` loop's, unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepBuffer<const N: usize> {
-    counts: [i32; N],
+    first: [i32; N],
+    second: [i32; N],
 }
 
 impl<const N: usize> StepBuffer<N> {
     /// An empty buffer.
     pub const fn new() -> Self {
-        Self { counts: [0; N] }
+        Self {
+            first: [0; N],
+            second: [0; N],
+        }
     }
 
-    /// Buffer `steps` for `motor`. When the buffer holds the other
-    /// direction for that motor, the whole buffer is returned (and cleared)
-    /// to be emitted first and the sample starts the next one. A `motor`
-    /// beyond `N` is ignored.
+    /// Buffer `steps` for `motor`. Joins the motor's first-bank count when
+    /// the motor has nothing in the second bank and the direction is the
+    /// same, else its second-bank count when that merges. Only when neither
+    /// does (a third direction in one poll) the first bank is returned (and
+    /// the second moved up) to be emitted before the sample is buffered. A
+    /// `motor` beyond `N` is ignored.
     pub fn push(&mut self, motor: usize, steps: i32) -> Option<[i32; N]> {
-        let cur = *self.counts.get(motor)?;
-        let flushed = if merges(cur, steps) {
+        let a = *self.first.get(motor)?;
+        let b = *self.second.get(motor)?;
+        if b == 0 && merges(a, steps) {
+            if let Some(c) = self.first.get_mut(motor) {
+                // |sum| <= 2 x 128: the evaluator's bound per sample,
+                // `CATCH_UP` samples; `emit` caps a burst at 256 slots.
+                *c = c.saturating_add(steps);
+            }
+            return None;
+        }
+        let flushed = if merges(b, steps) {
             None
         } else {
-            Some(core::mem::replace(&mut self.counts, [0; N]))
+            let out = core::mem::replace(&mut self.first, self.second);
+            self.second = [0; N];
+            Some(out)
         };
-        if let Some(c) = self.counts.get_mut(motor) {
-            // |sum| <= 2 x 128: the evaluator's bound per sample, `CATCH_UP`
-            // samples; `emit` caps a burst at 256 slots.
+        if let Some(c) = self.second.get_mut(motor) {
             *c = c.saturating_add(steps);
         }
         flushed
     }
 
-    /// The buffered counts, cleared; `None` when nothing is buffered (every
-    /// idle tick: no table copies, no `emit`).
+    /// The next burst, cleared: the first bank, then (on the next call)
+    /// what was the second; `None` when nothing is buffered (every idle
+    /// tick: no table copies, no `emit`). The caller emits until `None`:
+    /// at most two bursts.
     pub fn take(&mut self) -> Option<[i32; N]> {
-        if self.counts.iter().any(|c| *c != 0) {
-            Some(core::mem::replace(&mut self.counts, [0; N]))
+        if self.first.iter().any(|c| *c != 0) {
+            let out = core::mem::replace(&mut self.first, self.second);
+            self.second = [0; N];
+            Some(out)
+        } else if self.second.iter().any(|c| *c != 0) {
+            Some(core::mem::replace(&mut self.second, [0; N]))
         } else {
             None
         }
@@ -1065,10 +1094,9 @@ mod tests {
                 burst(&mut io, old, &mut f);
             }
         }
-        if let Some(rest) = buf.take() {
+        while let Some(rest) = buf.take() {
             burst(&mut io, rest, &mut f);
         }
-        assert_eq!(buf.take(), None);
         let s = io.sim.into_inner();
         let mut pulses = [0u32; 4];
         for (m, p) in pins.iter().enumerate() {
@@ -1097,20 +1125,20 @@ mod tests {
         let (b, pulses, dirs, slots) = catch_up_run(&both, fwd);
         assert_eq!((b, pulses, slots), (1, [10; 4], 10));
         assert!(dirs.is_empty());
-        // Direction change between a motor's samples: that motor's first
-        // sample is emitted first with the buffer (motor 0 +2, then -1;
-        // motor 1 +3 twice joins); one DIR store, before the -1 steps.
+        // Direction change between a motor's samples: the second sample
+        // goes to the second burst (motor 0 +2, then -1; motor 1 +3 twice
+        // joins the first); one DIR store, before the -1 steps.
         let rev = [(0, 2), (0, -1), (1, 3), (1, 3)];
         let (b, pulses, dirs, _) = catch_up_run(&rev, fwd);
         assert_eq!((b, pulses), (2, [3, 6, 0, 0]));
         assert_eq!(dirs, vec![(0, false)]);
-        // Both motors reversing in turn: the buffer goes out whole each
-        // time, nothing lost, the order per motor kept.
+        // Both motors reversing: still two bursts, the order per motor
+        // kept (motor 1 goes back first, then forward again).
         let rev2 = [(0, 2), (0, -1), (1, -3), (1, 2)];
         let (b, pulses, dirs, _) = catch_up_run(&rev2, fwd);
         assert_eq!(pulses, [3, 5, 0, 0]);
-        assert_eq!(b, 3);
-        assert_eq!(dirs, vec![(0, false), (1, false), (1, true)]);
+        assert_eq!(b, 2);
+        assert_eq!(dirs, vec![(1, false), (0, false), (1, true)]);
         // A zero sample (skipped by the HAL) between two same-direction
         // ones changes nothing.
         let zero = [(2, 4), (2, 0), (2, 4)];
@@ -1122,10 +1150,78 @@ mod tests {
         assert_eq!(buf.push(0, -3), None);
         assert_eq!(buf.push(0, 0), None);
         assert_eq!(buf.push(5, 1), None); // beyond the table: ignored
-        assert_eq!(buf.push(0, 4), Some([-3, 0]));
-        assert_eq!(buf.take(), Some([4, 0]));
+        assert_eq!(buf.push(0, 4), None); // second burst
+        assert_eq!(buf.push(0, 1), None); // joins the second
+        // A third direction (never from fw-core): the first burst goes
+        // out at once, the second moves up.
+        assert_eq!(buf.push(0, -2), Some([-3, 0]));
+        assert_eq!(buf.take(), Some([5, 0]));
+        assert_eq!(buf.take(), Some([-2, 0]));
         assert_eq!(buf.take(), None);
         assert!(merges(0, -3) && merges(4, 1) && merges(-4, -1) && !merges(4, -1));
+    }
+
+    /// ksk-dphk: four motors reversing at full count between the two
+    /// samples of a catch-up tick (hardware test #186 profile c: +N then
+    /// -N) are exactly two bursts of N slots, every motor's +N before its
+    /// -N with its DIR store between them; nothing lost.
+    #[test]
+    fn four_motor_reversal_catch_up_is_two_bursts() {
+        let fwd = [Some(true); 4];
+        for n in [1, 14, 25, 128] {
+            let samples: Vec<(usize, i32)> = (0..4).flat_map(|m| [(m, n), (m, -n)]).collect();
+            let (b, pulses, dirs, slots) = catch_up_run(&samples, fwd);
+            assert_eq!(b, 2, "n = {n}");
+            assert_eq!(pulses, [2 * n as u32; 4]);
+            assert_eq!(slots, 2 * n as u32);
+            assert_eq!(dirs, vec![(0, false), (1, false), (2, false), (3, false)]);
+        }
+        // From the other direction: DIR forward stored in the second burst.
+        let samples: Vec<(usize, i32)> = (0..4).flat_map(|m| [(m, -14), (m, 14)]).collect();
+        let (b, pulses, dirs, _) = catch_up_run(&samples, fwd);
+        assert_eq!((b, pulses), (2, [28; 4]));
+        let back: Vec<(usize, bool)> = (0..4).map(|m| (m, false)).collect();
+        let on: Vec<(usize, bool)> = (0..4).map(|m| (m, true)).collect();
+        assert_eq!(dirs, [back, on].concat());
+    }
+
+    /// Mixed catch-up ticks: some motors reverse, some merge, some step
+    /// once; the bursts never exceed two and the pulses per motor equal
+    /// the sum of its samples' magnitudes, in sample order per motor.
+    #[test]
+    fn mixed_catch_up_ticks_stay_at_two_bursts() {
+        let fwd = [Some(true); 4];
+        // Motor 0 reverses, 1 merges, 2 one sample, 3 reverses back.
+        let s = [(0, 5), (0, -3), (1, 4), (1, 4), (2, -2), (3, -6), (3, 1)];
+        let (b, pulses, dirs, slots) = catch_up_run(&s, fwd);
+        assert_eq!((b, pulses), (2, [8, 8, 2, 7]));
+        // First burst: 0 +5, 1 +8, 2 -2, 3 -6 (slots 8); second: 0 -3,
+        // 3 +1 (slots 3).
+        assert_eq!(slots, 11);
+        assert_eq!(dirs, vec![(2, false), (3, false), (0, false), (3, true)]);
+        // Only one motor reversing among merging ones: two bursts.
+        let s = [(0, 3), (0, 3), (1, 2), (1, -2), (2, 1), (2, 1)];
+        let (b, pulses, _, _) = catch_up_run(&s, fwd);
+        assert_eq!((b, pulses), (2, [6, 4, 2, 0]));
+        // No reversal: one burst; single sample per motor: one burst.
+        let (b, _, _, _) = catch_up_run(&[(0, 3), (1, -3), (2, 3), (3, -3)], fwd);
+        assert_eq!(b, 1);
+        // Exhaustive small check: every sign pattern of two samples for
+        // four motors gives at most two bursts and conserves the steps.
+        for pat in 0u32..256 {
+            let mut s = Vec::new();
+            let mut want = [0u32; 4];
+            for m in 0..4 {
+                let a = if pat >> (2 * m) & 1 == 1 { 3 } else { -3 };
+                let b2 = if pat >> (2 * m + 1) & 1 == 1 { 2 } else { -2 };
+                s.push((m, a));
+                s.push((m, b2));
+                want[m] = 5;
+            }
+            let (b, pulses, _, _) = catch_up_run(&s, fwd);
+            assert!(b <= 2, "pattern {pat:08b}: {b} bursts");
+            assert_eq!(pulses, want, "pattern {pat:08b}");
+        }
     }
 
     /// Two samples at the evaluator's bound (128 each) merge to 256 slots,

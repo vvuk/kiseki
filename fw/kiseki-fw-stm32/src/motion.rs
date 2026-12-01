@@ -455,6 +455,7 @@ impl MotionSide {
             let now = hal.clock.now();
             hal.profile.begin(start, now);
         }
+        hal.set_tick_entry(start);
         #[cfg(not(feature = "bench-lean"))]
         hal.note_tick_entry(start, MOTION_TICK_TICKS, site);
         #[cfg(feature = "bench-lean")]
