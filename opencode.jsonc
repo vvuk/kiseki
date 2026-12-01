@@ -1,0 +1,45 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Kiseki agent roles (AGENTS.md "Coordinating agents"). The prompts live in
+  // .opencode/agents/<id>.md, generated from .claude/agents/<id>.md by
+  // scripts/sync-opencode-agents.sh; that script also sets model and mode, so
+  // keep the two in step when either changes.
+  "agents": {
+    "bench": {
+      "description": "Hardware measurement on the real board: builds and flashes the images the brief names, runs the bench and analyser captures, analyses them, restores the normal image. The only agent allowed to touch the board, and only within the brief's limits.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-flash-latest",
+    },
+    "designer": {
+      "description": "Design pass before building: reads the existing docs and code and writes a concrete, buildable proposal with a staged plan and a short list of decisions for the user. Writes docs and beans only, no implementation code.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-pro-latest",
+    },
+    "fixer": {
+      "description": "Acts on a review findings file for an existing branch: reproduce, fix, add the regression test, report per finding.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-flash-latest",
+    },
+    "implementer": {
+      "description": "Builds one feature or change end to end in its own jj workspace: code, tests, docs, decisions rows, beans, and its own green checks. Use for new capability and for safety-critical building.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-pro-latest",
+    },
+    "integrator": {
+      "description": "Mechanical branch work: rebase a chain onto main, resolve conflicts keeping both sides, renumber colliding hardware-test entries, run the check block, report whether the branch is ready to land. Changes no behaviour.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-flash-latest",
+    },
+    "reviewer": {
+      "description": "Independent, read-only adversarial review of a branch before landing (and delta reviews of safety-critical fix rounds). Tries to break the builder's claims with reading and experiments, writes numbered findings to a file. Does not fix anything.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-pro-latest",
+    },
+    "scout": {
+      "description": "Read-only discovery and measurement: state of a branch or workspace, whether it builds and which checks pass, what an interrupted agent left behind, where something is implemented, simulator measurements and their analysis. Reports facts; changes nothing in the repo.",
+      "mode": "subagent",
+      "model": "openrouter/~deepseek/deepseek-flash-latest",
+    },
+  },
+}
