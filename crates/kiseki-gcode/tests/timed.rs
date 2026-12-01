@@ -71,10 +71,6 @@ fn scenario_with(output: SimStepOutput, chord: f64) -> Outcome {
             record_segments: true,
             motion_tick_ticks: Some(MT),
             step_output: output,
-            // Timed and burst compared at the same tick and limit (the
-            // SKR's burst firmware limit, 1 step per tick, would refuse
-            // this move at 5 kHz).
-            max_steps_per_tick: Some(kiseki_sim::SIM_MAX_STEPS_PER_TICK),
             ..SimOptions::default()
         },
     )

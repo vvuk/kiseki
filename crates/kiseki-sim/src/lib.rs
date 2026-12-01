@@ -42,9 +42,12 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 
 /// The burst step limit the STM32 firmware advertises for `device` with
 /// the motors in `unavailable` (bit i = motor i) not driven
-/// (`kiseki_fw_support::step::max_steps_per_tick`, as the firmware's
-/// build script computes it): G0 from the burst tick cost model, H7 from
-/// the slot estimate. `None`: a chip the firmware does not build (the
+/// (`kiseki_fw_support::step::max_steps_per_tick`, as the firmware's build
+/// script computes it from the STEP ports of the driven motors): G0 25 (the
+/// one-port cap, KNOWN TOO HIGH for several motors stepping together,
+/// hardware test #73), H7 from the slot estimate. The simulator follows the
+/// firmware's value, so a limit set from the bench later reaches it with
+/// no further change. `None`: a chip the firmware does not build (the
 /// simulator then keeps [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -> Option<u8> {
     let chip = device.mcu.chip.to_ascii_uppercase();
@@ -56,19 +59,17 @@ pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -
         return None;
     };
     let mut ports: Vec<char> = Vec::new();
-    let mut driven = 0u32;
     for (i, (_, s)) in device.board.steppers().enumerate() {
         if i < 8 && unavailable & (1 << i) != 0 {
             continue;
         }
-        driven += 1;
         if let Some(p) = s.step.pin.as_str().chars().nth(1)
             && !ports.contains(&p)
         {
             ports.push(p);
         }
     }
-    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32, driven)
+    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32)
         .and_then(|n| u8::try_from(n).ok())
 }
 
@@ -2241,11 +2242,12 @@ mod tests {
     }
 
     /// The simulated device takes the firmware's burst step limit of its
-    /// board: SKR 1 (four motors, the floor; one unused: still the floor),
-    /// EBB36 6 and the Zero tool stand-in (G0, one motor) 6, Octopus H723
-    /// 16 (four STEP ports, estimate), the Zero main stand-in H723 20 (one
-    /// port, estimate); the simulator-only seven-motor G0 board is one the
-    /// firmware would refuse (the simulator keeps its default of 25).
+    /// board: the G0 boards 25 (SKR, EBB36, the Zero tool stand-in: the
+    /// one-port cap, known too high for several motors, hardware test
+    /// #73), Octopus H723 16 (four STEP ports, estimate), the Zero main
+    /// stand-in H723 20 (one port, estimate); the simulator-only
+    /// seven-motor G0 board is one the firmware would not build for burst
+    /// output (several STEP ports: the simulator keeps its default).
     #[test]
     fn firmware_step_limit_per_board() {
         let lim = |file: &str, unused: u8| {
@@ -2254,15 +2256,15 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused)
         };
-        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(1));
+        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(25));
         assert_eq!(
             lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
-            Some(1)
+            Some(25)
         );
-        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(6));
+        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(25));
         assert_eq!(
             lim("printers/boards/sovol-zero-sim-tool.board.kdl", 0),
-            Some(6)
+            Some(25)
         );
         assert_eq!(lim("boards/btt-octopus-v1.1-h723.board.kdl", 0), Some(16));
         assert_eq!(

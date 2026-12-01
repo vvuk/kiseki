@@ -428,10 +428,13 @@ impl SimPrinter {
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
             };
-            // The burst firmware's own limit for this board (G0 burst cost
-            // model, H7 estimate), unless the options set one. Timed step
-            // output keeps the simulator's default: the timed firmware's
-            // limit (`step_interval::g0_timed`) is not modelled here.
+            // The burst firmware's own limit for this board (G0 25, H7 slot
+            // estimate), unless the options set one: a limit set from the
+            // bench later reaches the simulator through
+            // `kiseki_sim::firmware_step_limit`. Timed step output keeps the
+            // simulator's default of 25: the timed firmware's limit
+            // (`step_interval::g0_timed`, 2 steps per tick on the SKR at
+            // 5 kHz) is not modelled here (bean ksk-sj09).
             let max_steps_per_tick = opts.max_steps_per_tick.unwrap_or_else(|| {
                 if opts.step_output != kiseki_sim::SimStepOutput::Burst {
                     return kiseki_sim::SIM_MAX_STEPS_PER_TICK;

@@ -83,9 +83,10 @@ SystemInfo {
 ```
 
 This is the built-in simulated device without a board file: its
-`max_steps_per_tick` is the simulator's default, 25. A real board reports
-its firmware's own limit (SKR Mini E3 V3.0: 1; EBB36: 6), and a simulated
-printer from a config takes the same per board.
+`max_steps_per_tick` is the simulator's default, 25. A real G0 board
+reports 25 too (known too high for several motors stepping together, see
+below), and a simulated printer from a config takes its firmware's limit
+per board.
 
 How to read it:
 
@@ -285,26 +286,28 @@ How to read a report from a real board:
 | `fault` and `final positions` | any fault, and the bit-exact position check | `none`, `bit-exact` |
 
 Known result on the SKR Mini E3 V3.0: profiles `a`, `b` and `d` run
-bit-exact; profile `c` failed at once with `System/Late` at the old limit
-of 25 steps per tick. The limit is now 1 on the SKR (20 000 steps/s per
-motor; from a cost model, not yet confirmed on the board: the model says
-even one step per tick on four motors at once may not fit, and the bench
-sweep decides).
+bit-exact; profile `c` fails at once with `System/Late` at the
+advertised 25 steps per tick (four motors at 25 cost more than the tick
+period; the device stops motion with a defined fault). The advertised limit
+is unchanged and known too high for several motors stepping together; the
+real limit is to be set from hardware test #73's sweep.
 
 `--steps N` runs profile `c` at N steps per tick (at most the device's
-limit). Profile `s` sweeps four series, each from `--from` (default 1)
+limit). Profile `s` sweeps five series, each from `--from` (default 1)
 up to the device's limit, `--seconds` per run: steady stepping (exactly N
-steps every tick, one direction) on 1, 2 and 4 motors, then profile `c`.
+steps every tick, one direction) on 1, 2, 3 and 4 motors, then profile `c`.
 Each run prints a `PASS`/`FAIL` line. Pass means no fault, bit-exact, no
 lost tick, the guard not tripped and the typical tick within 7/8 of the
 period. Single ticks over the period are counted and shown, not failed:
-the firmware tolerates them. A failed count is run once more, and a
-second failure ends that series. The output ends with a table of every
-run (typical, longest tick, ticks over the period) and the highest
-passing count per series. To find the real limit, build the bench image
-with `KISEKI_BURST_LIMIT=25` (bench images only), which advertises 25
-instead of the modelled limit. Its build hash differs, so a printer
-config will not bring it up.
+the firmware tolerates them. A failed count is run once more; a second
+failure ends that series once two step counts have run (a slope needs
+two). The output ends with a table of every run (typical, longest tick,
+ticks over the period) and, per series, the highest clean pass and the
+counts that passed only on retry (failed first: intermittent, never
+reported as a clean pass). To measure the real limit, build the bench
+image with `KISEKI_BURST_LIMIT=25` (bench images only; the image's build
+hash differs from a normal one, so a printer config will not bring it
+up). A bench image built without it has the normal hash.
 
 ## Reboot into the bootloader
 

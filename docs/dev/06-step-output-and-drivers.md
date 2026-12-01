@@ -54,38 +54,34 @@ analyser (hardware tests 13 and 69).
 ### The step limit
 
 A motor may take at most `board::MAX_STEPS_PER_TICK` steps in one tick. The
-build derives it from the chip, the number of GPIO ports that carry STEP
-pins and, on the G0, the number of driven motors (`step::max_steps_per_tick`):
+build derives it from the chip and the number of GPIO ports that carry STEP
+pins (`step::max_steps_per_tick`):
 
 | build | STEP ports | steps per tick | steps per second per motor |
 |---|---|---|---|
-| STM32G0B1, SKR Mini E3 V3.0 (4 motors) | 1 | 1 (floor) | 20 000 |
-| STM32G0B1, EBB36 (1 motor) | 1 | 6 | 120 000 |
+| STM32G0B1 (SKR Mini E3 V3.0, EBB36) | 1 | 25 | 500 000 |
 | STM32H723 (Octopus V1.1) | 4 | 16 | 320 000 |
 
 A G0 board with STEP pins on more than one port is refused at build time.
-The G0 figures come from the burst cost model `step::G0_BURST_COST`
-(`docs/motion.md` "Burst cost model"): per-tick and per-motor terms fitted
-to two measured bench points, the `emit`, slot, DIR and run terms counted
-from the release build's instructions (with a 25 % margin), every driven
-motor at the limit; a single tick must fit 7/8 of the period and a
-catch-up tick (two samples per motor) 3/2 of it. One motor fits 6; with
-two or more motors stepping in the same tick no step fits, so the limit
-is the floor 1. PROPOSED until hardware test #73's sweep measures them. The H7 figure is an unmeasured upper-end estimate. The device reports the limit in
+Both figures are upper-end estimates. The device reports the limit in
 `Capabilities::max_steps_per_tick` and the host plans just below it. A sample
 above the limit is still emitted in full, so the pins carry the evaluator's
 count, and then the motor raises `Late` (`StopMotion`,
 `detail` = the step count).
 
-**History.** The G0 limit was 25 (an estimate); four motors at 25 steps
-per tick cost more than the tick period and the overrun monitor stopped
-motion at once (bench profile `c`; bean ksk-afus), so it now comes from the
-cost model. A first model (two fitted terms, slot and DIR estimated, no
-`emit` term, catch-up not modelled) gave 5 for the SKR and 20 for the
-EBB36; the review showed it left out the fixed cost of `emit` and that a
-catch-up tick emitted once per motor and sample. Since then the burst
-`step` merges a motor's second sample of a catch-up tick into the same
-burst when the direction is the same (`step::merges`).
+**Known problem (ksk-afus).** On the SKR Mini, four motors at 25 steps per
+tick cost more than the tick period, and the overrun monitor stops motion
+(a defined `StopMotion` fault) at once (bench profile `c`). The advertised
+25 is known too high for several motors stepping together and is left
+unchanged until hardware test #73's sweep measures the real limit. An
+UNVALIDATED cost model of the burst tick (`step::G0_BURST_COST`,
+`docs/motion.md` "Burst cost model": terms marked fitted or estimated)
+predicts one motor fits 6, two motors 1 and three or four none, which no
+bench run has tested. Candidate remedies, none chosen: measure and lower
+the limit, a lower burst tick rate on the G0, a cheaper `emit` (ksk-l9ro),
+a total per-tick step budget (a wire change, ksk-ga4u). The burst `step`
+merges a motor's second sample of a catch-up tick into the same burst when
+the direction is the same (`step::StepBuffer`).
 
 ### Where the code is
 

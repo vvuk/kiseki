@@ -150,13 +150,14 @@ in `docs/hardware-test-queue.md`.
   250 ns setup) and all motors pulse **in parallel** step slots: STEP of
   every motor with steps left goes active in one BSRR write per GPIO port,
   >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
-  the write; a slot is about 1.2 us by cycle count). **Step limit from the
-  burst cost model (`kiseki_fw_support::step::G0_BURST_COST`, PROPOSED
-  2026-11-30, ksk-afus, pending hardware test #73; `docs/motion.md` "Burst
-  cost model"): SKR (4 motors) 1 step per motor per tick = 20 000 steps/s
-  per motor (the floor `G0_FLOOR_LIMIT`: the model fits no step with two
-  or more motors stepping in the same tick); EBB36 (1 motor) 6 = 120 000
-  steps/s**; a larger sample is emitted in full (position stays right) and then
+  the write; a slot is about 1.2 us by cycle count). **At most 25 steps per
+  motor per tick = 500 000 steps/s per motor** (the one-port cap; KNOWN TOO
+  HIGH for several motors stepping together: four motors at 25 latch
+  `Late` on the SKR, #164; the advertised limit stays 25 until hardware
+  test #73 measures the real one; `kiseki_fw_support::step::G0_BURST_COST`
+  and `docs/motion.md` "Burst cost model" are an UNVALIDATED estimate of
+  the tick that the sweep will fit, not the source of the number); a
+  larger sample is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
 * Tick overrun: a motion interrupt body longer than its period (400
   device ticks) on 3 consecutive ticks while a motor is busy raises
@@ -164,7 +165,8 @@ in `docs/hardware-test-queue.md`.
   single long tick is only counted. A catch-up tick (fw-core runs two
   samples per motor after an entry a whole period late) merges a motor's
   second sample into its buffered count when the direction is the same
-  (`step::merges`): one `emit` per tick, not one per motor and sample.
+  (`step::StepBuffer`): one `emit` per tick, not one per motor and sample
+  (`impl`; hardware test #73 "catch-up burst" checks it on the analyser).
 * **Overrun guard** (ksk-2823; user requirement: USB must always come
   up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
   from handler entry to its end (late entry because thread mode held the
@@ -222,9 +224,8 @@ in `docs/hardware-test-queue.md`.
   write one BSRR per port that has a pulse; the build derives the step
   limit from the chip and the number of STEP ports
   (`board::MAX_STEPS_PER_TICK`, logged at boot and reported in identify):
-  G0B1 one port only, from the burst cost model and the driven motor
-  count (SKR 5, EBB36 20; more than four driven motors fit no step and
-  are refused; a multi-port G0 board is refused);
+  G0B1 one port only, 25 per tick (a multi-port G0 board is refused;
+  25 is known too high for several motors together, hardware test #73);
   H723 20 / 19 / 17 / 16 for 1 / 2 / 3 / 4 ports (Octopus: 16 = 320 000
   steps/s per motor; upper-end estimates until hardware test 118).
   `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes named steppers inert slots:
@@ -1261,14 +1262,18 @@ KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
 
 **Burst limit by hand** (bench images only, burst output):
 `KISEKI_BURST_LIMIT=N` (1..=25) advertises N steps per motor per tick
-instead of the modelled limit (`step::G0_BURST_COST`; SKR 1), with a build
+instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream` and with
 `KISEKI_STEP_OUTPUT=timed`. The image's build hash includes N
-(`tables::burst_limit_hash`), so a printer config's bring-up refuses it
+(`step::burst_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
-`kiseki-cli bench stream --profile s` sweeps steady stepping on 1, 2 and 4
-motors and then profile c, each from 1 step per tick upward, and prints a
-table for the refit of the cost model (hardware test #73):
+`kiseki-cli bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
+4 motors and then profile c, each from 1 step per tick upward, and prints a
+table for the refit of the (unvalidated) cost model (hardware test #73).
+A plain bench image (`--features bench-stream`, no `KISEKI_BURST_LIMIT`)
+has the normal build hash and a printer config can bring it up; it holds
+drivers, heaters and fans off, so the host moves nothing and heat-ups time
+out (low hazard). The sweep image:
 
 ```sh
 CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream

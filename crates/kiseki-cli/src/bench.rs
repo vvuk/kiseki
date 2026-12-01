@@ -27,18 +27,22 @@
 //! * `c`: up to four motors at the step-rate limit (the device's
 //!   `max_steps_per_tick` every tick, or `--steps N` below it), direction
 //!   reversed every 20 ms;
-//! * `s`: sweep ([`sweep`]): four series at 1 (or `--from N`), 2, ...
+//! * `s`: sweep ([`sweep`]): five series at 1 (or `--from N`), 2, ...
 //!   steps per tick up to the device's limit, `--seconds` each: steady
 //!   stepping (every tick exactly N steps, no reversal, a segment start
-//!   every second) on 1, 2 and 4 motors, then profile c (4 motors
+//!   every second) on 1, 2, 3 and 4 motors, then profile c (4 motors
 //!   reversing together every 20 ms). A verdict per run ([`verdict`]: no
 //!   fault, bit-exact, no lost tick, guard not tripped, typical tick within
 //!   7/8 of the period; the longest tick and the count of ticks over the
-//!   period are reported, not judged); a failed count is run once more and
-//!   a second failure ends its series. The last lines are a table with
-//!   every run's numbers (the refit of the burst cost model, hardware test
-//!   #73) and the highest passing count per series. With a bench image
-//!   built with `KISEKI_BURST_LIMIT=25` it finds the real burst limit;
+//!   period are reported, not judged); a failed count is run once more, a
+//!   second failure ends its series once two step counts have been run (a
+//!   slope needs two). The last lines are a table with every run's numbers
+//!   (the refit of the UNVALIDATED burst cost model, hardware test #73) and,
+//!   per series, the highest CLEAN pass (every run at that count and below
+//!   passed first time) and, separately, the counts that passed only on
+//!   retry (they failed first: intermittent, never reported as a clean
+//!   pass). With a bench image built with `KISEKI_BURST_LIMIT=25` it
+//!   measures the real burst limit;
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
@@ -1283,12 +1287,12 @@ impl Series {
     }
 }
 
-/// The sweep's series on a device with `usable` motors: steady on 1, 2
-/// and 4 (each at most `usable`, no repeats), then reversing on 4 (or
-/// all).
+/// The sweep's series on a device with `usable` motors: steady on 1, 2, 3
+/// and 4 (each at most `usable`, no repeats; 3 is the Ender's X, Y and E),
+/// then reversing on 4 (or all).
 pub fn series(usable: usize) -> Vec<Series> {
     let mut out: Vec<Series> = Vec::new();
-    for m in [1, 2, 4] {
+    for m in [1, 2, 3, 4] {
         let m = m.min(usable);
         if m > 0 && !out.iter().any(|s| s.motors == m) {
             out.push(Series {
@@ -1315,6 +1319,8 @@ pub struct SweepRow {
     pub steps: u8,
     /// Verdict ([`verdict`]).
     pub pass: Result<(), String>,
+    /// This is the repeat of a count that failed just before.
+    pub retry: bool,
     /// Typical tick (running mean): highest and median over the samples.
     pub typ_max: u32,
     /// See `typ_max`.
@@ -1333,6 +1339,7 @@ impl SweepRow {
     fn of(
         series: Series,
         steps: u8,
+        retry: bool,
         period: u32,
         t0: &TickTiming,
         t1: &TickTiming,
@@ -1343,6 +1350,7 @@ impl SweepRow {
             series,
             steps,
             pass: verdict(period, t0, t1, v).map(|_| ()),
+            retry,
             typ_max: mx,
             typ_med: med,
             fast_typ: v.samples.iter().map(|t| t.fast_typical).max().unwrap_or(0),
@@ -1355,11 +1363,16 @@ impl SweepRow {
     /// The table line.
     pub fn line(&self) -> String {
         format!(
-            "{:<9} {:>6} {:>5} {:<5} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8}",
+            "{:<9} {:>6} {:>5} {:<10} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8}",
             self.series.kind(),
             self.series.motors,
             self.steps,
-            if self.pass.is_ok() { "PASS" } else { "FAIL" },
+            match (&self.pass, self.retry) {
+                (Ok(()), false) => "PASS",
+                (Ok(()), true) => "PASS-RETRY",
+                (Err(_), false) => "FAIL",
+                (Err(_), true) => "FAIL-RETRY",
+            },
             self.typ_max,
             self.typ_med,
             self.fast_typ,
@@ -1371,13 +1384,62 @@ impl SweepRow {
 }
 
 /// Header of the sweep table.
-pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; late = longest entry lateness)\nkind      motors steps result typ-max typ-med fast-typ tick-max   over late-max";
+pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; late = longest entry lateness)\nkind      motors steps result     typ-max typ-med fast-typ tick-max   over late-max";
+
+/// What follows a run of the sweep within its series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// Run the same count again (it failed for the first time).
+    Repeat,
+    /// The next higher count.
+    Step,
+    /// The series ends.
+    End,
+}
+
+/// The sweep's rule after a run: a pass goes up one; a first failure is
+/// repeated; a second failure ends the series, except while fewer than two
+/// distinct step counts have been run (`distinct`, this one included): the
+/// refit needs a slope, so the next count runs too (a failed run still
+/// reports its tick figures).
+pub fn next_step(failed: bool, failures_at_n: u32, distinct: u32) -> Next {
+    if !failed {
+        Next::Step
+    } else if failures_at_n < 2 {
+        Next::Repeat
+    } else if distinct < 2 {
+        Next::Step
+    } else {
+        Next::End
+    }
+}
+
+/// A series' outcome from its rows: the highest CLEAN pass (a count whose
+/// every run passed, with no failure at that count or any lower one run in
+/// the series), and the counts that passed only on retry (they failed
+/// first: intermittent, not a clean pass).
+pub fn series_result(rows: &[SweepRow], s: &Series) -> (Option<u8>, Vec<u8>) {
+    let mine = || rows.iter().filter(|r| r.series == *s);
+    let first_bad = mine().filter(|r| r.pass.is_err()).map(|r| r.steps).min();
+    let clean = mine()
+        .filter(|r| r.pass.is_ok() && !r.retry && first_bad.is_none_or(|b| r.steps < b))
+        .map(|r| r.steps)
+        .max();
+    let mut retried: Vec<u8> = mine()
+        .filter(|r| r.pass.is_ok() && r.retry)
+        .map(|r| r.steps)
+        .collect();
+    retried.dedup();
+    (clean, retried)
+}
 
 /// Profile `s`: every [`series`] at `--from`, `--from + 1`, ... steps per
-/// tick up to the device's limit; a report and a verdict line per run. A
-/// failed count is run once more; a second failure ends the series (its
-/// fault cleared); a tripped guard ends the sweep (the device needs a
-/// reset). Then the table and the highest passing count per series.
+/// tick up to the device's limit; a report and a verdict line per run.
+/// [`next_step`] decides after each run (a failed count is run once more;
+/// a second failure ends the series once two step counts have run; its
+/// fault is cleared); a tripped guard ends the sweep (the device needs a
+/// reset). Then the table and, per series, the highest clean pass and the
+/// counts that passed only on retry ([`series_result`]).
 fn sweep<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
@@ -1405,7 +1467,8 @@ where
     let mut rows: Vec<SweepRow> = Vec::new();
     let mut tripped = false;
     'series: for s in &all {
-        let mut tries = 0;
+        let mut failures = 0u32;
+        let mut distinct = 0u32;
         let mut n = o.from;
         while n <= caps.max_steps_per_tick {
             let prof = constant_profile(caps, o.seconds, s.motors, n, s.reverse);
@@ -1416,10 +1479,14 @@ where
             let r = report(&prof, caps, &t0, &t1, &view);
             println!("{r}");
             out.push(r);
-            let row = SweepRow::of(*s, n, caps.motion_tick_ticks, &t0, &t1, &view);
+            if failures == 0 {
+                distinct += 1;
+            }
+            let row = SweepRow::of(*s, n, failures > 0, caps.motion_tick_ticks, &t0, &t1, &view);
+            let retry = if row.retry { ", retry" } else { "" };
             let line = match &row.pass {
                 Ok(()) => format!(
-                    "sweep {} {} motors {n} steps/tick ({:.0} steps/s per motor): PASS (typical tick {} of {}; longest {}, {} over the period)",
+                    "sweep {} {} motors {n} steps/tick ({:.0} steps/s per motor): PASS{retry} (typical tick {} of {}; longest {}, {} over the period)",
                     s.kind(),
                     s.motors,
                     f64::from(n) * h,
@@ -1429,7 +1496,7 @@ where
                     row.over
                 ),
                 Err(e) => format!(
-                    "sweep {} {} motors {n} steps/tick: FAIL ({e})",
+                    "sweep {} {} motors {n} steps/tick: FAIL{retry} ({e})",
                     s.kind(),
                     s.motors
                 ),
@@ -1447,14 +1514,16 @@ where
                 break 'series;
             }
             if failed {
-                tries += 1;
-                if tries >= 2 {
-                    break;
-                }
-                continue;
+                failures += 1;
             }
-            tries = 0;
-            n += 1;
+            match next_step(failed, failures, distinct) {
+                Next::Repeat => {}
+                Next::Step => {
+                    failures = 0;
+                    n += 1;
+                }
+                Next::End => break,
+            }
         }
     }
     for l in std::iter::once(SWEEP_HEADER.to_string()).chain(rows.iter().map(SweepRow::line)) {
@@ -1467,25 +1536,28 @@ where
         out.push(l);
     }
     for s in &all {
-        let best = rows
-            .iter()
-            .filter(|r| r.series == *s && r.pass.is_ok())
-            .map(|r| r.steps)
-            .max();
-        let l = match best {
+        let (clean, retried) = series_result(&rows, s);
+        let mut l = match clean {
             Some(n) => format!(
-                "sweep result: {} {} motors: highest passing {n} steps/tick ({:.0} steps/s per motor); device limit {}",
+                "sweep result: {} {} motors: highest clean pass {n} steps/tick ({:.0} steps/s per motor)",
                 s.kind(),
                 s.motors,
                 f64::from(n) * h,
-                caps.max_steps_per_tick
             ),
             None => format!(
-                "sweep result: {} {} motors: no step count passed",
+                "sweep result: {} {} motors: no step count passed cleanly",
                 s.kind(),
                 s.motors
             ),
         };
+        if !retried.is_empty() {
+            let list: Vec<String> = retried.iter().map(u8::to_string).collect();
+            l.push_str(&format!(
+                "; passed on retry only (failed first, intermittent): {}",
+                list.join(", ")
+            ));
+        }
+        l.push_str(&format!("; device limit {}", caps.max_steps_per_tick));
         println!("{l}");
         out.push(l);
     }
@@ -1993,7 +2065,7 @@ mod tests {
         o.from = lim - 1;
         let r = main(&mut c, &caps, &o).unwrap();
         let all = series(usable(&caps).len());
-        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all.len(), 5, "{all:?}");
         let passes = r.iter().filter(|l| l.contains(": PASS")).count();
         assert_eq!(passes, 2 * all.len(), "{r:?}");
         // Steady runs are named so and do not reverse.
@@ -2011,10 +2083,12 @@ mod tests {
         for (s, kind) in [
             (1, "steady"),
             (2, "steady"),
+            (3, "steady"),
             (4, "steady"),
             (4, "reversing"),
         ] {
-            let want = format!("sweep result: {kind} {s} motors: highest passing {lim} steps/tick");
+            let want =
+                format!("sweep result: {kind} {s} motors: highest clean pass {lim} steps/tick");
             assert!(r.iter().any(|l| l.starts_with(&want)), "{want}: {r:?}");
         }
         // Nothing to sweep above the limit (finding 4).
@@ -2035,11 +2109,64 @@ mod tests {
                 .map(|s| (s.motors, s.reverse))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(f(4), [(1, false), (2, false), (4, false), (4, true)]);
-        assert_eq!(f(8), [(1, false), (2, false), (4, false), (4, true)]);
+        let five = [(1, false), (2, false), (3, false), (4, false), (4, true)];
+        assert_eq!(f(4), five);
+        assert_eq!(f(8), five);
         assert_eq!(f(1), [(1, false), (1, true)]);
         assert_eq!(f(3), [(1, false), (2, false), (3, false), (3, true)]);
         assert!(f(0).is_empty());
+    }
+
+    /// The sweep's rules (review 2, finding 4; round 2 item 3): a first
+    /// failure is repeated, a second ends the series only after two step
+    /// counts, and a count that failed once and passed on retry is never
+    /// the highest clean pass.
+    #[test]
+    fn sweep_retry_and_slope_rules() {
+        assert_eq!(next_step(false, 0, 1), Next::Step);
+        assert_eq!(next_step(true, 1, 1), Next::Repeat);
+        // Second failure at the first count: go on (a slope needs two).
+        assert_eq!(next_step(true, 2, 1), Next::Step);
+        assert_eq!(next_step(true, 2, 2), Next::End);
+        let s = Series {
+            motors: 2,
+            reverse: false,
+        };
+        let row = |steps: u8, ok: bool, retry: bool| SweepRow {
+            series: s,
+            steps,
+            pass: if ok { Ok(()) } else { Err("x".into()) },
+            retry,
+            typ_max: 0,
+            typ_med: 0,
+            fast_typ: 0,
+            tick_max: 0,
+            over: 0,
+            late_max: 0,
+        };
+        // 1 and 2 clean, 3 failed then passed on retry, 4 clean again, 5
+        // fails twice: the clean pass is 2; 3 passed on retry only.
+        let rows = [
+            row(1, true, false),
+            row(2, true, false),
+            row(3, false, false),
+            row(3, true, true),
+            row(4, true, false),
+            row(5, false, false),
+            row(5, false, true),
+        ];
+        assert_eq!(series_result(&rows, &s), (Some(2), vec![3]));
+        assert!(rows[3].line().contains("PASS-RETRY"), "{}", rows[3].line());
+        assert!(rows[2].line().contains("FAIL "), "{}", rows[2].line());
+        // Nothing clean at all.
+        let rows = [row(1, false, false), row(1, true, true)];
+        assert_eq!(series_result(&rows, &s), (None, vec![1]));
+        // A different series' rows do not count.
+        let other = Series {
+            motors: 3,
+            reverse: false,
+        };
+        assert_eq!(series_result(&rows, &other), (None, vec![]));
     }
 
     /// Review finding 3: the verdict fails on what the firmware treats as
@@ -2071,6 +2198,7 @@ mod tests {
                 reverse: false,
             },
             3,
+            false,
             400,
             &t,
             &over,

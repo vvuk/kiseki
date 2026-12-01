@@ -265,12 +265,14 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
 and raises a `Late` `StopMotion` fault. STM32 firmware reports its
-build's limit (`board::MAX_STEPS_PER_TICK`: on the G0B1 from the burst
-cost model, SKR 1 (the floor) and EBB36 6, PROPOSED; 20/19/17/16 for 1..4 STEP ports on the
-H723; cap 25 (`kiseki_fw_support::step::MAX_STEPS_PER_TICK`; parallel
-step slots: `docs/motion.md`)), the simulator the firmware's limit for
-the device's board (`kiseki_sim::firmware_step_limit`; 25 =
-`SIM_MAX_STEPS_PER_TICK` for other chips; enforced the same way). The STM32 firmware
+build's limit (`board::MAX_STEPS_PER_TICK`: 25 on the G0B1, known too
+high for several motors stepping together, hardware test #73; 20/19/17/16
+for 1..4 STEP ports on the H723; cap 25
+(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 500 k steps/s at 20 kHz,
+parallel step slots: `docs/motion.md`)), the simulator the firmware's
+limit for the device's board (`kiseki_sim::firmware_step_limit`; 25 =
+`SIM_MAX_STEPS_PER_TICK` for other chips and the simulator-only boards;
+enforced the same way). The STM32 firmware
 also raises `Late` `StopMotion` from `System` when a motion tick's body
 overruns its period on 3 consecutive ticks while a motor is busy (detail = cost in device
 ticks). The

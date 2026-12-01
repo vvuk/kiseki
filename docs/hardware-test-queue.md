@@ -80,9 +80,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
-  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 20000 steps/s per motor`
-  (the build's limit times 20 kHz: 1 step per tick on the SKR since
-  ksk-afus; 500000 on images before it)
+  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 500000 steps/s per motor`
   (`pins ["IO.1"] (["PD5"])` in an image built with `KISEKI_SPARE_PINS=IO.1`),
   and `reset cause ResetCause { power: true, ... }, watchdog IWDG 500 ms`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
@@ -281,9 +279,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 14. Step-burst limit faults cleanly
 
-- [ ] **Closes:** an over-limit sample faults cleanly (the build's limit,
-  `board::MAX_STEPS_PER_TICK`: SKR 1 since ksk-afus, so 26 steps is far
-  over it; parallel step slots, docs/decisions.md), blt-dram, ksk-puy1.
+- [ ] **Closes:** PROPOSED decision "at most 25 steps per motor per motion
+  tick" (parallel step slots, docs/decisions.md), blt-dram, ksk-puy1.
 - **Equipment:** logic analyser on E STEP PB3 (optional). No motor on E.
 - **Do:** start a stream on motor 3 (E) whose first sample takes 26 steps
   (`d1 = 26 << 19` at duration 100, where the wire carries 19 fractional
@@ -1461,9 +1458,9 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   drivers held off: the analyser sees the STEP and DIR pins all the same),
   `$CLI --serial $DEV bench stream --profile c --steps 25 --seconds 2`
   (motors 0-3 at 25 steps per tick, reversing every 400 ticks; it may end
-  in `Late`, which does not matter here), capturing X STEP and DIR. On a
-  normal image the limit is the build's (SKR 1): a 25-step sample faults
-  `Late` `Motor(0)` at once (as #14), so this test needs the bench image.
+  in `Late`, which does not matter here), capturing X STEP and DIR (a
+  plain bench image, limit 25, streams the same; the sweep image just
+  carries its own build hash).
 - **Expected:** 25 pulses per burst (one burst per 50 us tick until a
   fault); STEP high >= 250 ns (analyser on 2026-11-30: 417-542 ns), low
   >= 250 ns, slot about 1.1 us (record it: it is `G0_BURST_COST.slot`, 8
@@ -1516,12 +1513,16 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 
 ## 73. Burst step limit on the SKR: sweep, refit, CPU headroom
 
-- [ ] **Closes:** the PROPOSED burst G0 limit (decisions "Burst G0 limit
-  from the cost model", ksk-afus): SKR (4 motors) 1 step/tick = 20 000
-  steps/s per motor (the floor: the model fits no step with two or more
-  motors stepping in the same tick), EBB36 (1 motor) 6 = 120 000 steps/s;
-  the terms of `step::G0_BURST_COST` (model, labels and sources in
-  `docs/motion.md` "Burst cost model").
+- [ ] **Closes:** the OPEN burst G0 limit (decisions "Burst G0 limit: OPEN
+  pending hardware test #73", ksk-afus). The advertised limit is 25 on
+  every G0 board, KNOWN TOO HIGH for several motors stepping together (four
+  at 25 latch `System/Late`, #164); the real limit is to be set from this
+  test. `step::G0_BURST_COST` (labels and sources in `docs/motion.md`
+  "Burst cost model") is an UNVALIDATED model whose terms are FITTED or
+  ESTIMATED; this sweep measures them. **No bench run has ever stepped two
+  or more motors in every tick** (profiles a, b, d step on a minority of
+  ticks; profile c at 4 x 25 faulted at once), so every multi-motor
+  prediction below is untested.
 - **Equipment:** SKR Mini E3 V3.0 on USB, drivers held off by the bench
   image (no motor driven, no VM needed). Bench images only.
 - **Pass (each sweep run, `bench stream` prints the verdict):** what the
@@ -1538,44 +1539,61 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   profiles b and d read `printers/...`):
 
   ```sh
-  # (1) bench image at the build's own limit (SKR: 1)
+  # (1) plain bench image (the build's own limit 25; normal build hash)
   CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
   # (2) sweep bench image advertising 25 (own build hash: no printer config brings it up)
   CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
-  # flash (1):
-  $CLI --serial $DEV identify                           # max_steps_per_tick 1, bench true
-  $CLI --serial $DEV bench stream --profile c --seconds 30
-  $CLI --serial $DEV bench stream --profile all --seconds 20
-  # flash (2):
-  $CLI --serial $DEV identify                           # max_steps_per_tick 25
+  # flash (2) first; this is the sweep:
+  $CLI --serial $DEV identify                           # max_steps_per_tick 25, bench true
   $CLI --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
-  # while (2) streams profile c at the PASS limit found, in a second shell for 30 s:
+  # while the sweep streams its last passing series (or profile c --steps <PASS>), in a second shell for 30 s:
   #   for i in $(seq 300); do $CLI --serial $DEV identify >/dev/null || echo FAIL; done
   #   (thread-mode headroom: every request answered, no FAIL; then the stream's verdict as above)
+  # flash (1), the regression runs (profile c at 25 is expected to end in Late until the limit is set):
+  $CLI --serial $DEV bench stream --profile all --seconds 20
   ```
 
-  The sweep runs four series, each from 1 (or `--from N`) up to 25: steady
+  The sweep runs five series, each from 1 (or `--from N`) up to 25: steady
   stepping (exactly N steps every tick, one direction, a segment start
-  every second) on 1, 2 and 4 motors, then profile c (4 motors reversing
+  every second) on 1, 2, 3 and 4 motors, then profile c (4 motors reversing
   together every 400 ticks). A failed count is run again once; a second
-  failure ends its series (the fault is cleared). A tripped guard
-  (`TickOverrun`, Shutdown) ends the sweep: power-cycle the board (or
-  reset it with the probe) and rerun with `--from` past the failed count
-  only if a later series still matters. The end of the
-  output: a table (`sweep table ...`, one row per run: kind, motors, N,
-  PASS/FAIL, typical highest and median, fast-path typical, longest tick,
-  ticks over the period, longest entry lateness) and one `sweep result:
-  <kind> <m> motors: highest passing N` line per series. Expected by the
-  model: steady 1 motor passes up to about 6 to 8 (single tick modelled
-  243 + 10 N without the margin), 2 and 4 motors fail at 1 or pass only
-  narrowly (modelled 4 motors at 1 step: 424 with equal counts). A pass at
-  N with 4 motors means the model is pessimistic there.
+  failure ends its series only once two step counts have run (a slope
+  needs two), the fault is cleared. A tripped guard (`TickOverrun`,
+  Shutdown) ends the sweep: power-cycle the board (or reset it with the
+  probe) and rerun with `--from` past the failed count only if a later
+  series still matters. The end of the output: a table (`sweep table ...`,
+  one row per run: kind, motors, N, PASS / FAIL / PASS-RETRY / FAIL-RETRY,
+  typical highest and median, fast-path typical, longest tick, ticks over
+  the period, longest entry lateness) and one `sweep result:` line per
+  series: `highest clean pass N` (every run at N and below passed first
+  time) and, separately, `passed on retry only (failed first,
+  intermittent): ...`. A count that failed once and passed on retry is NOT
+  a clean pass: report both numbers.
+- **Predictions of the model** (an unvalidated estimate; wording is a
+  prediction, not an acceptance figure; device ticks, single tick, budget
+  350): steady 1 motor passes up to 6 (344), fails at 7 (357); steady 2
+  motors passes at 1 (341) and fails at 2 (387); steady 3 motors at 1: 400,
+  fail; steady 4 motors at 1: 459, fail (over the 400-tick period); the
+  reversing 4-motor series like steady 4. The model leans pessimistic (the
+  fitted `motor` already holds part of `emit`, margin on top: four motors at
+  one step without both about 424), so a pass where it predicts a fail
+  means it is too high, not that the board is safe at 25.
+- **What the sweep must show to settle the model:** (a) **steady 4 motors
+  at N = 1** (and steady 3 at N = 1, 2): a PASS means the model is
+  pessimistic and a limit above 1 may exist (the series gives it); a FAIL
+  means the SKR cannot step four motors in every tick at any per-motor
+  limit, and the limit is no protection (remedies below). (b) At least two
+  step counts per series, so each slope can be refit: `slot` from the N
+  slope, `motor + plan` from the k slope over 1, 2, 3, 4, `other + emit`
+  from the intercept. (c) The steady 1-motor series' first failing N,
+  against the predicted 7. (d) Whether the typical tick of the steady
+  series rises linearly in N (the model is linear in `n * slot`).
 - **Refit** (device ticks; `T(k, N)` = `typ-max` of the steady row with k
-  motors at N; use the highest N that passed on each line, several N per
-  line where available):
-  1. `slot` = slope of `T(k, N)` over N (least squares over the passing N
-     of each k; they should agree across k).
-  2. `motor + plan` = slope of `T(k, N) - N * slot` over k (k = 1, 2, 4).
+  motors at N; every N run, passing or failing: a failed run still reports
+  its tick figures):
+  1. `slot` = slope of `T(k, N)` over N (least squares over the N of each
+     k; they should agree across k).
+  2. `motor + plan` = slope of `T(k, N) - N * slot` over k (k = 1, 2, 3, 4).
   3. `other + emit` = intercept of the same (k -> 0). Split with profile a
      of image (1) (one motor, an `emit` on 5 % of ticks): `other + motor`
      = profile a's highest typical (140 on 2026-11-30); keep `plan` 9
@@ -1586,20 +1604,51 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
      reversal's segment starts).
   5. `run` stays ESTIMATE (all motors of a sweep run have the same
      count); catch-up stays modelled (the bench image cannot force a
-     catch-up tick, bean ksk-e9cn).
-  6. Enter the values in `G0_BURST_COST` with labels MEASURED (slot,
+     catch-up tick, bean ksk-e9cn; see "Catch-up burst" below).
+  6. Enter the values in `G0_BURST_COST` with labels FITTED (slot,
      motor + plan, other + emit, dir), set `margin_pct` for what is still
-     estimated, and check: `g0_burst_limit(4)` must not exceed the highest
-     reversing 4-motor PASS, `g0_burst_limit(1)` not the highest steady
-     1-motor PASS. Then move the decisions row to DECIDED with the
-     numbers, update `docs/motion.md`, `fw/README.md`, `docs/user/08`.
-  If steady 4 motors fails at N = 1, the SKR cannot stream four motors
-  that step every tick: keep the floor 1, record it, and raise bean
-  ksk-l9ro (cheaper `emit`).
+     estimated, and compare `G0_BURST_COST.limit(4)` and `.limit(1)` with
+     the highest clean pass of the reversing 4-motor and steady 1-motor
+     series. The advertised limit is then a user-visible choice (PROPOSED,
+     decisions row): the highest clean pass per motor count, or a remedy
+     below.
+- **If steady 4 motors fails at N = 1** the SKR cannot stream four motors
+  that step every tick, whatever the per-motor limit; candidate remedies,
+  none chosen: a lower burst tick rate on the G0; a cheaper `emit` (bean
+  ksk-l9ro); a total per-tick step budget over the motors (needs a wire
+  change, bean ksk-ga4u); keep a per-motor limit and accept the `Late`
+  fault for sustained four-motor stepping.
+- **Output to keep:** the whole of `sweep.txt` (every run's report, the
+  verdict lines, the table, the result lines), the two `identify`
+  outputs, any `fault:` line, and the exact image paths and
+  `KISEKI_BURST_LIMIT` used.
 - **Earlier text of this test** (before ksk-afus): pass was "worst-case
   motion-interrupt time at 4 motors x 25 <= 40 us", which the bench of
   2026-11-30 showed cannot hold (#164); the headroom part is the second
   shell above.
+
+### 73, catch-up burst (merged samples of a late tick; `step::StepBuffer`)
+
+- [ ] **Closes:** the `impl` row "Burst `step` merges ..." (decisions): in
+  a catch-up tick (an entry a whole period late or more) a motor's two
+  samples in the same direction leave as ONE burst; not on hardware.
+- **Equipment:** logic analyser on X STEP PB13, X DIR PB12 (and another
+  motor's STEP/DIR), >= 24 MS/s. The sweep bench image (2) of #73.
+- **Do:** a catch-up tick cannot be provoked deterministically on a bench
+  image (no stall hook; bean ksk-e9cn). It occurs when one tick runs a
+  whole period over: with the analyser armed on the first STEP edge, run
+  `$CLI --serial $DEV bench stream --profile c --steps 25 --seconds 2`
+  on image (2) (four motors at 25: the stream ends in `Late` after three
+  overrunning ticks; a fault `detail` above 800 device ticks means a tick
+  ran a whole period over, so the next one was a catch-up tick). Repeat
+  until a capture holds one (it is chance); a run without one shows
+  nothing and is not a result.
+- **Expected:** in the late tick's burst each motor's pulse count equals
+  the sum of its two samples (up to 50 at 25 per sample), in one run of
+  slots after one DIR setup, not two bursts separated by a DIR/`emit`
+  setup; every motor's total over the capture equals the stream's step
+  count; STEP high and low times as in #69. A reversal between a motor's
+  two samples shows two bursts (DIR change between them) as before.
 
 ## 74. Octopus V1.1: board facts before first power-up
 
@@ -3434,12 +3483,10 @@ fit. Results: (pending hardware run).
   fault. The bench profile and host stream start are exercised bit-exact
   at 25 steps/tick on the simulator. Decision owed (user-visible): lower
   the burst `MAX_STEPS_PER_TICK` of the SKR until #73 passes.
-  User decision 2026-11-30: set from the cost model now (after the
-  review's fix round: SKR 1 step per tick, the floor, PROPOSED); the
-  profile c rerun and the sweep are in #73: profile c at the build's limit
-  is expected to end bit-exact with 0 lost ticks and no `Late` if the
-  model is pessimistic; if it is right, even 1 step per tick on four
-  motors overruns (see #73's refit).
+  User decision 2026-11-30: set from the cost model now; after the delta
+  review the limit was held at 25 (the model is unvalidated: decisions
+  "Burst G0 limit: OPEN pending #73"). The profile c rerun at a lower count
+  and the sweep are in #73 (`profile c --steps N`).
 
 
 ## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)

@@ -626,7 +626,7 @@ pub struct BoardHal {
     overrun: Option<(u8, i32)>,
     /// Steps handed by fw-core this poll and not yet emitted, per motor
     /// (sign = direction); emitted by `flush_steps`.
-    pending: [i32; board::MOTOR_COUNT],
+    pending: step::StepBuffer<{ board::MOTOR_COUNT }>,
     /// Input levels (`Pins::read_input`): IDR reads of the link half's
     /// input slots.
     inputs: [Option<RawPin>; board::INPUT_COUNT],
@@ -929,7 +929,7 @@ impl BoardHal {
             motors,
             pins,
             overrun: None,
-            pending: [0; board::MOTOR_COUNT],
+            pending: step::StepBuffer::new(),
             tick_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             #[cfg(feature = "tick-profile")]
             profile: Profile::new(),
@@ -1025,7 +1025,7 @@ impl BoardHal {
     /// each motor whose direction changes, one setup time, then parallel
     /// step slots over the board's STEP ports). A motor whose buffer is
     /// empty is untouched.
-    fn emit_pending(&mut self) {
+    fn emit_pending(&mut self, mut pending: [i32; board::MOTOR_COUNT]) {
         let mut pins = [StepPin {
             port: 0,
             pin: 0,
@@ -1041,7 +1041,6 @@ impl BoardHal {
             *p = m.step_pin;
             *f = m.forward;
         }
-        let mut pending = core::mem::replace(&mut self.pending, [0; board::MOTOR_COUNT]);
         // An inert slot's `step_pin` is a placeholder (port 0, pin 0):
         // never let a count reach `emit` for it, whatever happens above.
         for (m, p) in self.motors.iter().zip(pending.iter_mut()) {
@@ -1505,8 +1504,9 @@ impl StepOutput for BoardHal {
     /// limit is still emitted in full and recorded as an overrun. A second
     /// sample for a motor before the flush (fw-core catching up after a
     /// late tick) joins the buffered count when its direction is the same
-    /// (`step::merges`: one `emit` per catch-up tick instead of one per
-    /// motor and sample, review of ksk-afus finding 2); in the other
+    /// (`step::StepBuffer::push`, the logic its tests run: one `emit` per
+    /// catch-up tick instead of one per motor and sample, review of
+    /// ksk-afus finding 2); in the other
     /// direction what is buffered is emitted first, so samples stay in
     /// order.
     fn step(&mut self, motor: u8, steps: i32) {
@@ -1518,25 +1518,16 @@ impl StepOutput for BoardHal {
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
-        if self
-            .pending
-            .get(usize::from(motor))
-            .is_some_and(|p| !step::merges(*p, steps))
-        {
-            self.emit_pending();
-        }
-        if let Some(p) = self.pending.get_mut(usize::from(motor)) {
-            // |sum| <= 2 x 128 (the evaluator's bound per sample, CATCH_UP
-            // samples); `emit` caps a burst at 256 slots.
-            *p = p.saturating_add(steps);
+        if let Some(old) = self.pending.push(usize::from(motor), steps) {
+            self.emit_pending(old);
         }
     }
 
     #[cfg(not(step_timed))]
     fn flush_steps(&mut self) {
         // Nothing buffered (every idle tick): no table copies, no `emit`.
-        if self.pending.iter().any(|p| *p != 0) {
-            self.emit_pending();
+        if let Some(p) = self.pending.take() {
+            self.emit_pending(p);
         }
     }
 

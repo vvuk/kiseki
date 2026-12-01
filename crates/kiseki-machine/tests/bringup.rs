@@ -39,7 +39,13 @@ fn burst_limit_bench_image_is_refused() {
     let d = &cfg.devices[0];
     let normal = d.board.resolve(&d.choices).unwrap().build_hash();
     let mut so = sim_opts([100.0, 100.0, 10.0]);
-    so.board_hash = vec![Some(kiseki_fw_support::step::burst_limit_hash(normal, 25))];
+    // The hash `build.rs` reports for `KISEKI_BURST_LIMIT=25` (the same
+    // function): not the normal build's. A plain bench image (no
+    // `KISEKI_BURST_LIMIT`) has the normal hash and brings up like a normal
+    // one (hardware held off: drivers, heaters and fans off).
+    let sweep = kiseki_fw_support::step::burst_limit_hash(normal, 25);
+    assert_ne!(sweep, normal);
+    so.board_hash = vec![Some(sweep)];
     so.max_steps_per_tick = Some(25);
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
     match Machine::connect(cfg.clone(), links, MachineOptions::default()) {

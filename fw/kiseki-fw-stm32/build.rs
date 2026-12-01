@@ -597,15 +597,10 @@ fn main() {
     // Parallel step slots over the board's STEP ports; the limit per motor
     // and tick follows from the chip's slot cost and the port count
     // (kiseki_fw_support::step::max_steps_per_tick, docs/motion.md).
-    // G0 burst: from the tick cost model with every driven motor at the
-    // limit (kiseki_fw_support::step::G0_BURST_COST).
     let step_ports = kiseki_fw_support::tables::step_ports(&res);
-    let driven = res.motors.iter().filter(|m| !m.unused).count() as u32;
-    let Some(max_steps) = kiseki_fw_support::step::max_steps_per_tick(
-        family == Family::H7,
-        step_ports.len() as u32,
-        driven,
-    ) else {
+    let Some(max_steps) =
+        kiseki_fw_support::step::max_steps_per_tick(family == Family::H7, step_ports.len() as u32)
+    else {
         fail(format!(
             "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
             board.id,
@@ -617,13 +612,6 @@ fn main() {
     // its share of the core with every available motor at the limit, and
     // the whole motion tick within its budget
     // (kiseki_fw_support::step_interval::g0_timed).
-    if !timed && max_steps == 0 {
-        fail(format!(
-            "board {}: burst step output: a G0 build drives at most {} motors, this one {driven} (kiseki_fw_support::step::G0_BURST_COST); mark motors unused (KISEKI_UNUSED_MOTORS)",
-            board.id,
-            kiseki_fw_support::step::G0_FLOOR_MOTORS
-        ));
-    }
     let (max_steps, why) = if timed {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
         let l = kiseki_fw_support::step_interval::g0_timed(motors);
@@ -637,15 +625,10 @@ fn main() {
             l.steps_per_tick,
             "timed step output: kiseki_fw_support::step_interval::g0_timed, the handler's share and the tick budget with every motor at the limit",
         )
-    } else if family != Family::H7 && kiseki_fw_support::step::G0_BURST_COST.limit(driven) == 0 {
-        (
-            max_steps,
-            "G0 burst: the cost model fits no step with every driven motor stepping in the same tick, so the floor kiseki_fw_support::step::G0_FLOOR_LIMIT; PROPOSED pending hardware test #73",
-        )
     } else {
         (
             max_steps,
-            "chip, STEP port count and driven motors; kiseki_fw_support::step::max_steps_per_tick",
+            "chip and STEP port count; kiseki_fw_support::step::max_steps_per_tick",
         )
     };
     // Bench images only: a burst limit set by hand (1..=25) to find the
@@ -667,7 +650,7 @@ fn main() {
                 .filter(|n| (1..=kiseki_fw_support::step::MAX_STEPS_PER_TICK).contains(n))
                 .unwrap_or_else(|| fail(format!("KISEKI_BURST_LIMIT={v}: 1..=25")));
             println!(
-                "cargo::warning=KISEKI_BURST_LIMIT={n}: bench image advertises {n} steps/tick instead of the modelled {max_steps}"
+                "cargo::warning=KISEKI_BURST_LIMIT={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
             );
             (n, "KISEKI_BURST_LIMIT (bench image)")
         }

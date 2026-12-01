@@ -37,13 +37,23 @@ pub const STEP_LOW_NS: u32 = 250;
 /// at the start of a burst, at least [`STEP_LOW_NS`] after the last edge.
 pub const DIR_SETUP_NS: u32 = 250;
 
-/// Cap of every build's step limit (whole steps per motor per motion
-/// tick), and the most a bench image may advertise (`KISEKI_BURST_LIMIT`).
-/// It is not a limit any board is known to sustain: a G0 burst build's own
-/// limit is [`g0_burst_limit`] (SKR Mini E3 V3.0: 1; EBB36: 6), an H723
-/// build's [`H7_SLOT_COST`]. The original estimate of 25 on a one-port G0
-/// counted only the slot loop; four motors at 25 latch `Late` on the SKR
-/// (#164, 2026-11-30). A build's own limit is [`max_steps_per_tick`]
+/// Most whole steps one motor may take in one motion tick on a board whose
+/// STEP pins share one GPIO port, and the cap of every build (and of a
+/// bench image's `KISEKI_BURST_LIMIT`). PROPOSED 25: 500 000 steps/s per
+/// motor at 20 kHz. All motors step in parallel, so the burst costs
+/// `max(count)` slots however many motors move. One slot is the two waits
+/// (3 + 3 device ticks at 8 MHz, at least 250 ns each) plus the pin writes,
+/// counter reads and loop: about 73 core cycles at 64 MHz by cycle count of
+/// the single-port loop (`pulse_run_one`, 1.1 us; not measured; 78 before
+/// ksk-kv0j), so the slot loop alone is about 29 us of the 50 us tick.
+///
+/// **KNOWN TOO HIGH for several motors stepping together.** That count is
+/// the slot loop only; the whole interrupt also pays `emit` setup and the
+/// evaluation of every motor, and four motors at 25 latch `Late` on the SKR
+/// (hardware test #164, 2026-11-30: a defined `StopMotion` fault). The
+/// advertised limit is left at 25 until hardware test #73 measures the real
+/// one; [`G0_BURST_COST`] is an UNVALIDATED model of that tick, not the
+/// source of this number. A build's own limit is [`max_steps_per_tick`]
 /// (`board::MAX_STEPS_PER_TICK`).
 pub const MAX_STEPS_PER_TICK: u32 = 25;
 
@@ -161,20 +171,25 @@ impl SlotCost {
     }
 }
 
-/// Cost model of the whole burst motion tick on a chip (device ticks),
-/// for [`BurstCost::limit`], built from the code's structure (docs/motion.md
-/// "Burst cost model"). A tick with `m` motors stepping, at most `n` steps
-/// each, costs
+/// UNVALIDATED cost model of the whole burst motion tick on a chip (device
+/// ticks), for [`BurstCost::limit`], built from the code's structure
+/// (docs/motion.md "Burst cost model"). It does NOT set any advertised
+/// limit (that is [`MAX_STEPS_PER_TICK`] until hardware test #73): it is
+/// the estimate the bench sweep will fit. A tick with `m` motors stepping,
+/// at most `n` steps each, costs
 ///
 /// * one sample per motor: `other + m * motor + est(emit + m * plan +
-///   (m - 1) * run + dir + n * slot)`;
+///   (r - 1) * run + dir + n * slot)`, with `r = min(m, n)` runs of slots
+///   (motors with the same count share a run, and the counts are at most
+///   `n`, so at most `n` differ);
 /// * a catch-up tick (fw-core's `CATCH_UP` = 2 samples per motor, after an
 ///   entry a whole period late or more): `other + 2 m * motor + est(emit +
-///   m * plan + (m - 1) * run + dir + 2 n * slot)`: the burst `step`
-///   merges a motor's second sample into its pending count when the
-///   direction is the same ([`merges`]), so it is one `emit` with up to
-///   `2 n` slots (a motor reversing between its two samples adds one
-///   `emit`; a reversal passes through zero speed, so its counts are small).
+///   m * plan + (r - 1) * run + dir + 2 n * slot)` with `r = min(m, 2 n)`:
+///   the burst `step` merges a motor's second sample into its pending count
+///   when the direction is the same ([`StepBuffer::push`]), so it is one
+///   `emit` with up to `2 n` slots (a motor reversing between its two
+///   samples adds one `emit`; a reversal passes through zero speed, so its
+///   counts are small).
 ///
 /// `est(x)` = `x` plus [`BurstCost::margin_pct`] percent: the margin on the
 /// ESTIMATE terms. The fitted terms (`other`, `motor`) carry none.
@@ -205,36 +220,39 @@ pub struct BurstCost {
 }
 
 /// STM32G0B1 at 64 MHz, burst output at 20 kHz (400 device ticks of
-/// 125 ns, 8 core cycles each). PROPOSED (bean ksk-afus) pending hardware
-/// test #73; sources (docs/motion.md "Burst cost model" has the counting):
+/// 125 ns, 8 core cycles each). UNVALIDATED (bean ksk-afus; the bench has
+/// never run two or more motors stepping in every tick) pending hardware
+/// test #73. Each term is labelled FITTED (to a measurement) or ESTIMATED
+/// (counted from the code); docs/motion.md "Burst cost model" has the
+/// counting:
 ///
-/// * `other` 92 and `motor` 48: FIT to two MEASURED points (SKR burst bench
-///   image, 2026-11-30, main 5f031b8, #164): the highest running-mean tick
-///   140 with one motor moving (profile a; d 138) and 284 with four
+/// * `other` 92 and `motor` 48: FITTED to two MEASURED points (SKR burst
+///   bench image, 2026-11-30, main 5f031b8, #164): the highest running-mean
+///   tick 140 with one motor moving (profile a; d 138) and 284 with four
 ///   (profile b); `other + motor = 140`, `other + 4 * motor = 284`. Two
 ///   points, two unknowns: no check of the fit. Those profiles step at
 ///   most about 0.2 steps per tick, so they contain part of `emit` (on the
-///   ticks that stepped) and of segment starts: counted again below
-///   (conservative). Of `other`, 49 is the chore and statistics (tick less
-///   fast path, profiles a, b and d, MEASURED).
-/// * `emit` 84: ESTIMATE, cycle count of `BoardHal::emit_pending` in the
+///   ticks that stepped) and of segment starts: counted again below, so
+///   the model leans pessimistic. Of `other`, 49 is the chore and
+///   statistics (tick less fast path, profiles a, b and d, MEASURED).
+/// * `emit` 84: ESTIMATED, cycle count of `BoardHal::emit_pending` in the
 ///   release build (code in SRAM): entry and table copies 113 instructions
 ///   (76 loads/stores) about 190 cycles, slot words about 165, run setup
 ///   about 55, one run with the slot-loop call about 215, exit about 25:
 ///   about 670 cycles. Consistent with profile a's highest fast-path tick
 ///   without a segment start (196 against a typical 88: one `emit` of one
 ///   step on one motor, 108 = emit + plan + slot + 5).
-/// * `plan` 9: ESTIMATE, the per-motor loop body on its path with steps
+/// * `plan` 9: ESTIMATED, the per-motor loop body on its path with steps
 ///   (about 50 instructions, 70 cycles).
-/// * `run` 27: ESTIMATE, one more pass of the run loop (about 135
+/// * `run` 27: ESTIMATED, one more pass of the run loop (about 135
 ///   instructions, 45 loads/stores, 215 cycles).
-/// * `dir` 10: ESTIMATE, the 250 ns setup (3 device ticks counted from a
+/// * `dir` 10: ESTIMATED, the 250 ns setup (3 device ticks counted from a
 ///   read after the DIR stores) plus the stores and reads.
-/// * `slot` 10: ESTIMATE, 2 waits of at least 3 device ticks (each ends on
+/// * `slot` 10: ESTIMATED, 2 waits of at least 3 device ticks (each ends on
 ///   the first read past 3: 3-4) plus about 14 cycles of stores and loop
 ///   per edge (`pulse_run_one`, 48 instructions); the analyser saw STEP
 ///   high 417-542 ns (3.3-4.3 device ticks, #164 profile a).
-/// * `margin_pct` 25 on the ESTIMATE terms.
+/// * `margin_pct` 25 on the ESTIMATED terms.
 /// * budget: one sample per motor within the overrun guard's window rule,
 ///   7/8 of the period ([`crate::tick_guard::budget`]: 350, leaving 50
 ///   device ticks, 6.25 us per tick, for USB, the link and thread mode); a
@@ -243,13 +261,16 @@ pub struct BurstCost {
 ///   two catch-up ticks, below the `Late` rule's three overrunning ticks in
 ///   a row ([`OVERRUN_FAULT_TICKS`]).
 ///
-/// Result (device ticks): one motor fits 6 steps per tick (single tick 344
-/// of 350, catch-up 467 of 600); two or more motors stepping in the same
-/// tick fit no step (four motors at one step: single tick 561 with the
-/// margin and four different counts; 424 with equal counts and no margin,
-/// still over the 400-tick period). The firmware's limit for 2..=4
-/// motors is then the floor [`G0_FLOOR_LIMIT`], PROPOSED until the bench
-/// sweep (#73) measures it.
+/// What it predicts (device ticks): one motor fits 6 steps per tick (single
+/// tick 344 of 350, catch-up 467 of 600); two motors fit 1 (341 of 350,
+/// catch-up 483 of 600); three motors at one step cost 400 and four 459,
+/// over the 350 budget (and, for four, over the 400-tick period), so three
+/// or more motors stepping in the same tick fit no step, and neither does
+/// the advertised 25. It leans pessimistic: the fitted `motor` already
+/// contains part of `emit`, and the margin comes on top; without both, four
+/// motors at one step are about 424. Sustained, four motors can then step
+/// on only about a third of the ticks ([`BurstCost::sustained_pct`]): a
+/// print that steps X, Y and E on most ticks is predicted to overrun.
 pub const G0_BURST_COST: BurstCost = BurstCost {
     other: 92,
     motor: 48,
@@ -261,18 +282,6 @@ pub const G0_BURST_COST: BurstCost = BurstCost {
     margin_pct: 25,
     period: 400,
 };
-
-/// Most motors a G0 burst build may drive (the SKR Mini E3 V3.0's four):
-/// up to this many, a model limit of 0 becomes [`G0_FLOOR_LIMIT`]; more
-/// motors are refused by the build.
-pub const G0_FLOOR_MOTORS: u32 = 4;
-
-/// The G0 burst limit where the cost model fits no step (2..=4 motors):
-/// one step per tick (20 000 steps/s per motor), the least a board can
-/// move with. PROPOSED pending hardware test #73: the model says a tick
-/// with four motors stepping is over budget at any count, which no bench
-/// run has tested (profiles a and b step on a minority of ticks).
-pub const G0_FLOOR_LIMIT: u32 = 1;
 
 impl BurstCost {
     /// `x` with the margin on ESTIMATE terms, rounded up.
@@ -287,19 +296,23 @@ impl BurstCost {
     }
 
     /// The `emit` of one sample per motor of `motors` (at most `slots`
-    /// slots), before the margin.
+    /// slots), before the margin. Runs of slots: the distinct counts, at
+    /// most `min(motors, slots)` (counts are between 1 and `slots`).
     const fn emit_raw(&self, motors: u32, slots: u32) -> u32 {
         let m = if motors == 0 { 1 } else { motors };
+        let runs = if m < slots { m } else { slots };
+        let runs = if runs == 0 { 1 } else { runs };
         self.emit
             .saturating_add(m.saturating_mul(self.plan))
-            .saturating_add((m - 1).saturating_mul(self.run))
+            .saturating_add((runs - 1).saturating_mul(self.run))
             .saturating_add(self.dir)
             .saturating_add(slots.saturating_mul(self.slot))
     }
 
     /// Modelled cost (device ticks, margin included) of a tick with
-    /// `motors` stepping, at most `steps` each, with a DIR change and every
-    /// count different (one run per motor).
+    /// `motors` stepping, at most `steps` each, with a DIR change and as
+    /// many different counts as the step limit allows (`min(motors,
+    /// steps)` runs).
     pub const fn tick_cost(&self, motors: u32, steps: u32) -> u32 {
         let m = if motors == 0 { 1 } else { motors };
         self.other
@@ -345,33 +358,26 @@ impl BurstCost {
         }
         n
     }
-}
 
-/// The G0 burst build's limit for `motors` driven: the model's, or
-/// [`G0_FLOOR_LIMIT`] where it fits no step and the board has at most
-/// [`G0_FLOOR_MOTORS`]; 0 (refused by the build) above that.
-pub const fn g0_burst_limit(motors: u32) -> u32 {
-    let l = G0_BURST_COST.limit(motors);
-    if l == 0 && motors <= G0_FLOOR_MOTORS {
-        G0_FLOOR_LIMIT
-    } else {
-        l
+    /// Rough sustained capacity: the percentage of ticks that may carry a
+    /// `motors` x `steps` burst when the other ticks cost only
+    /// `other + motors * motor` and the mean is held to the single-tick
+    /// budget (the guard's window rule). 100 = every tick. An estimate on
+    /// an UNVALIDATED model, for sizing the bench sweep, not a limit.
+    pub const fn sustained_pct(&self, motors: u32, steps: u32) -> u32 {
+        let m = if motors == 0 { 1 } else { motors };
+        let idle = self.other.saturating_add(m.saturating_mul(self.motor));
+        let busy = self.tick_cost(m, steps);
+        let budget = self.budget();
+        if idle >= budget {
+            0
+        } else if busy <= budget {
+            100
+        } else {
+            (budget - idle) * 100 / (busy - idle)
+        }
     }
 }
-
-// A G0 burst build with 1..=4 motors gets at least one step per tick (more
-// motors: the build script refuses a limit of 0); a limit the model gives
-// (not the floor) fits both budgets.
-const _: () = {
-    let mut m = 1;
-    while m <= 8 {
-        let l = g0_burst_limit(m);
-        assert!(l >= 1 || m > G0_FLOOR_MOTORS);
-        let model = G0_BURST_COST.limit(m);
-        assert!(model == 0 || G0_BURST_COST.fits(m, model));
-        m += 1;
-    }
-};
 
 /// The device build hash of a bench image with a hand-set burst step limit
 /// (`KISEKI_BURST_LIMIT=n`): `base` mixed with `n` (FNV-1a 64), as
@@ -395,32 +401,90 @@ pub fn burst_limit_hash(base: u64, n: u32) -> u64 {
 /// Whether a motor's next sample (`steps`) joins its buffered `pending`
 /// steps in the same burst: nothing buffered, or the same direction. A
 /// sample in the other direction needs the buffered burst emitted first
-/// (its DIR change comes between them). Used by the burst `step` when
-/// fw-core catches up (two samples of a motor in one tick): one `emit`
-/// with the sum instead of one per sample.
+/// (its DIR change comes between them). The decision of
+/// [`StepBuffer::push`].
 pub const fn merges(pending: i32, steps: i32) -> bool {
     pending == 0 || steps == 0 || (pending > 0) == (steps > 0)
 }
 
+/// The steps fw-core handed over this poll and the burst has not emitted
+/// yet, per motor (sign = direction). The burst `step` of the firmware
+/// (`BoardHal::step`) and its tests go through [`StepBuffer::push`] and
+/// [`StepBuffer::take`], so the merge rule is the one that runs.
+///
+/// When fw-core catches up after a late tick it hands over two samples per
+/// motor in one poll. A second sample in the same direction joins the
+/// buffered count (one `emit` with up to `2 x 128` = 256 slots, the cap of
+/// [`emit`], instead of one per motor and sample); in the other direction
+/// the buffer is emitted first, so the samples stay in order and every DIR
+/// change comes before its steps. Counts are conserved either way.
+///
+/// `impl` (ksk-afus): it changes only when steps are emitted inside a late
+/// tick, not how many or in which order per motor; the pulse timing is the
+/// `emit` loop's, unchanged. Not run on hardware (hardware test #73, catch-up check).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepBuffer<const N: usize> {
+    counts: [i32; N],
+}
+
+impl<const N: usize> StepBuffer<N> {
+    /// An empty buffer.
+    pub const fn new() -> Self {
+        Self { counts: [0; N] }
+    }
+
+    /// Buffer `steps` for `motor`. When the buffer holds the other
+    /// direction for that motor, the whole buffer is returned (and cleared)
+    /// to be emitted first and the sample starts the next one. A `motor`
+    /// beyond `N` is ignored.
+    pub fn push(&mut self, motor: usize, steps: i32) -> Option<[i32; N]> {
+        let cur = *self.counts.get(motor)?;
+        let flushed = if merges(cur, steps) {
+            None
+        } else {
+            Some(core::mem::replace(&mut self.counts, [0; N]))
+        };
+        if let Some(c) = self.counts.get_mut(motor) {
+            // |sum| <= 2 x 128: the evaluator's bound per sample, `CATCH_UP`
+            // samples; `emit` caps a burst at 256 slots.
+            *c = c.saturating_add(steps);
+        }
+        flushed
+    }
+
+    /// The buffered counts, cleared; `None` when nothing is buffered (every
+    /// idle tick: no table copies, no `emit`).
+    pub fn take(&mut self) -> Option<[i32; N]> {
+        if self.counts.iter().any(|c| *c != 0) {
+            Some(core::mem::replace(&mut self.counts, [0; N]))
+        } else {
+            None
+        }
+    }
+}
+
+impl<const N: usize> Default for StepBuffer<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Step limit (whole steps per motor per motion tick) of a burst build:
 /// `h7` = STM32H723 at 400 MHz, else STM32G0B1 at 64 MHz; `ports` = GPIO
-/// ports carrying a STEP pin; `motors` = motors the build drives (not
-/// unused). `None`: not built. G0: one port only (the counted 73-cycle
-/// loop; no G0 board here spans ports, so a multi-port G0 loop would be
-/// unmeasured and unused: refused), limit [`g0_burst_limit`] from
-/// [`G0_BURST_COST`] with every motor at the limit (the slots run in
-/// parallel, so a per-motor cap derived for all motors at once bounds the
-/// slot part of the tick), or the floor. H7:
-/// [`H7_SLOT_COST`] (ESTIMATE, independent of the motor count, not
+/// ports carrying a STEP pin. `None`: not built. G0: one port only (the
+/// counted 73-cycle loop; no G0 board here spans ports, so a multi-port G0
+/// loop would be unmeasured and unused: refused), [`MAX_STEPS_PER_TICK`],
+/// KNOWN TOO HIGH for several motors stepping together (see there; the
+/// real limit is hardware test #73's). H7: [`H7_SLOT_COST`] (ESTIMATE, not
 /// measured).
-pub const fn max_steps_per_tick(h7: bool, ports: u32, motors: u32) -> Option<u32> {
+pub const fn max_steps_per_tick(h7: bool, ports: u32) -> Option<u32> {
     if ports > PORTS as u32 {
         return None;
     }
     if h7 {
         Some(H7_SLOT_COST.limit(if ports == 0 { 1 } else { ports }))
     } else if ports <= 1 {
-        Some(g0_burst_limit(motors))
+        Some(MAX_STEPS_PER_TICK)
     } else {
         None
     }
@@ -873,42 +937,57 @@ mod tests {
         assert_eq!(max_step_rate(20_000, MAX_STEPS_PER_TICK), 500_000);
     }
 
+    /// The UNVALIDATED model's predictions (corrected: runs of slots are
+    /// at most `min(motors, steps)`), and that they are not the advertised
+    /// limit: the shipped G0 limit is [`MAX_STEPS_PER_TICK`] for any motor
+    /// count, known to be too high for several motors stepping together.
     #[test]
-    fn g0_burst_limit_from_the_cost_model() {
+    fn g0_burst_cost_model_predictions() {
         let c = G0_BURST_COST;
         // The fitted terms reproduce their two measured points.
         assert_eq!(c.other + c.motor, 140);
         assert_eq!(c.other + 4 * c.motor, 284);
-        // EBB36 (one motor): 6 steps/tick, single tick 344 of 350,
-        // catch-up 467 of 600; 7 would be 357.
-        assert_eq!(max_steps_per_tick(false, 1, 1), Some(6));
+        assert_eq!(c.budget(), 350);
+        assert_eq!(c.catch_up_budget(), 600);
+        // One motor: 6 steps per tick (single tick 344 of 350, catch-up
+        // 467 of 600); 7 would be 357.
+        assert_eq!(c.limit(1), 6);
         assert_eq!(c.tick_cost(1, 6), 344);
         assert_eq!(c.catch_up_cost(1, 6), 467);
         assert!(c.tick_cost(1, 7) > c.budget());
-        assert_eq!(c.budget(), 350);
-        assert_eq!(c.catch_up_budget(), 600);
-        // Two to four motors: the model fits no step; the floor 1.
-        for m in 2..=4 {
-            assert_eq!(c.limit(m), 0, "{m} motors");
-            assert_eq!(max_steps_per_tick(false, 1, m), Some(G0_FLOOR_LIMIT));
-        }
-        // SKR (four motors) at one step: over the period by the model,
-        // with the margin and different counts (561) and without (424).
-        assert_eq!(c.tick_cost(4, 1), 561);
+        // Two motors at one step: one run, 341 of 350 (fits), catch-up 483
+        // of 600; at two steps two runs: 387, over.
+        assert_eq!(c.tick_cost(2, 1), 341);
+        assert_eq!(c.catch_up_cost(2, 1), 483);
+        assert!(c.fits(2, 1));
+        assert_eq!(c.tick_cost(2, 2), 387);
+        assert_eq!(c.limit(2), 1);
+        // Three motors 400, four 459 at one step: over the budget (four:
+        // over the 400-tick period). No step fits.
+        assert_eq!(c.tick_cost(3, 1), 400);
+        assert_eq!(c.tick_cost(4, 1), 459);
+        assert_eq!((c.limit(3), c.limit(4)), (0, 0));
+        // Without the margin and the double count of `emit` in `motor`,
+        // four motors at one step are about 424 (single run).
         assert_eq!(
             c.other + 4 * c.motor + c.emit + 4 * c.plan + c.dir + c.slot,
             424
         );
-        // More than four: refused (0).
-        assert_eq!(max_steps_per_tick(false, 1, 5), Some(0));
+        // Sustained: four motors stepping one step on about a third of the
+        // ticks (the rest at 284), one motor 6 steps on every tick.
+        assert_eq!(c.sustained_pct(4, 1), 37);
+        assert_eq!(c.sustained_pct(1, 6), 100);
+        assert_eq!(c.sustained_pct(8, 1), 0);
+        // The advertised limit is NOT the model's: 25 for every G0 motor
+        // count, which the model says does not fit with several motors.
+        for m in 1..=8 {
+            assert_eq!(max_steps_per_tick(false, 1), Some(MAX_STEPS_PER_TICK));
+            assert!(!c.fits(m, MAX_STEPS_PER_TICK), "{m} motors at 25");
+        }
+        assert_eq!(MAX_STEPS_PER_TICK, 25);
+        assert_eq!(max_steps_per_tick(false, 2), None);
         assert_eq!(max_step_rate(20_000, 1), 20_000);
         assert_eq!(max_step_rate(20_000, 6), 120_000);
-        // H7 unchanged by the motor count.
-        assert_eq!(
-            max_steps_per_tick(true, 4, 8),
-            max_steps_per_tick(true, 4, 1)
-        );
-        assert_eq!(max_steps_per_tick(false, 2, 4), None);
     }
 
     /// A bench image with `KISEKI_BURST_LIMIT` reports a build hash of its
@@ -925,48 +1004,119 @@ mod tests {
         assert_ne!(burst_limit_hash(base, 5), burst_limit_hash(base ^ 1, 5));
     }
 
-    /// The catch-up structure the model rests on: without merging, four
-    /// motors' two samples each cost five `emit` calls of `n` slots (m0
-    /// alone, m0+m1, m1+m2, m2+m3, m3 at the flush); with [`merges`] one
-    /// `emit` of `2n` (review finding 2). Replays the burst `step`/`flush`
-    /// logic of the firmware (`hal.rs`) on counters.
-    #[test]
-    fn catch_up_tick_is_one_emit_when_directions_agree() {
-        fn tick(samples: &[(usize, i32)], merge: bool) -> (u32, u32, [i32; 4]) {
-            let (mut pending, mut emits, mut slots, mut pos) = ([0i32; 4], 0u32, 0u32, [0i32; 4]);
-            let mut emit = |p: &mut [i32; 4], pos: &mut [i32; 4]| {
-                if p.iter().all(|v| *v == 0) {
-                    return;
-                }
-                emits += 1;
-                slots += p.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-                for (q, v) in pos.iter_mut().zip(p.iter_mut()) {
-                    *q += core::mem::take(v);
-                }
-            };
-            for &(m, s) in samples {
-                let flush = if merge {
-                    !merges(pending[m], s)
-                } else {
-                    pending[m] != 0
-                };
-                if flush {
-                    emit(&mut pending, &mut pos);
-                }
-                pending[m] += s;
+    /// Run `samples` (motor, steps) through the shipped [`StepBuffer`] and
+    /// the real [`emit`] on a simulated board, as the firmware's burst
+    /// `step` and `flush_steps` do. Returns the number of `emit` bursts
+    /// with steps, the pulses per motor, the DIR stores (motor, forward) in
+    /// order, and the slots (longest count) over the bursts.
+    fn catch_up_run(
+        samples: &[(usize, i32)],
+        forward: [Option<bool>; 4],
+    ) -> (u32, [u32; 4], Vec<(usize, bool)>, u32) {
+        let pins = octopus_pins();
+        let pins: [StepPin; 4] = [pins[0], pins[1], pins[2], pins[3]];
+        let mut io = Timed::<4> {
+            sim: core::cell::RefCell::new(Sim::new()),
+        };
+        let mut f = forward;
+        let mut buf = StepBuffer::<4>::new();
+        let (mut bursts, mut slots) = (0u32, 0u32);
+        let mut burst = |io: &mut Timed<4>, mut p: [i32; 4], f: &mut [Option<bool>; 4]| {
+            bursts += 1;
+            slots += p
+                .iter()
+                .map(|v| v.unsigned_abs().min(256))
+                .max()
+                .unwrap_or(0);
+            emit::<4, 4, _>(io, &pins, &mut p, f, StepTiming::for_tick(8_000_000));
+        };
+        for &(m, s) in samples {
+            if s == 0 {
+                continue; // `BoardHal::step` returns early
             }
-            emit(&mut pending, &mut pos);
-            (emits, slots, pos)
+            if let Some(old) = buf.push(m, s) {
+                burst(&mut io, old, &mut f);
+            }
         }
-        // fw-core's order: both samples of motor 0, then motor 1, ...
+        if let Some(rest) = buf.take() {
+            burst(&mut io, rest, &mut f);
+        }
+        assert_eq!(buf.take(), None);
+        let s = io.sim.into_inner();
+        let mut pulses = [0u32; 4];
+        for (m, p) in pins.iter().enumerate() {
+            pulses[m] = s
+                .edges
+                .iter()
+                .filter(|(_, port, pin, up)| {
+                    *port == usize::from(p.port) && *pin == p.pin && *up != p.active_low
+                })
+                .count() as u32;
+        }
+        let dirs = s.dirs.iter().map(|d| (d.1, d.2)).collect();
+        (bursts, pulses, dirs, slots)
+    }
+
+    /// The catch-up tick on the shipped merge logic (`StepBuffer`, real
+    /// `emit`): fw-core hands over both samples of motor 0, then of motor 1,
+    /// ... Counts are conserved in every case, and the burst count is what
+    /// the model charges: one `emit` for same-direction samples (the old
+    /// code: five).
+    #[test]
+    fn catch_up_tick_merges_on_the_shipped_logic() {
+        let fwd = [Some(true); 4];
+        // Same direction: one burst of 10 slots, every step once, no DIR.
         let both: Vec<(usize, i32)> = (0..4).flat_map(|m| [(m, 5), (m, 5)]).collect();
-        assert_eq!(tick(&both, false), (5, 25, [10; 4]));
-        assert_eq!(tick(&both, true), (1, 10, [10; 4]));
-        // A reversal between a motor's two samples keeps them apart.
+        let (b, pulses, dirs, slots) = catch_up_run(&both, fwd);
+        assert_eq!((b, pulses, slots), (1, [10; 4], 10));
+        assert!(dirs.is_empty());
+        // Direction change between a motor's samples: that motor's first
+        // sample is emitted first with the buffer (motor 0 +2, then -1;
+        // motor 1 +3 twice joins); one DIR store, before the -1 steps.
         let rev = [(0, 2), (0, -1), (1, 3), (1, 3)];
-        let (e, _, pos) = tick(&rev, true);
-        assert_eq!((e, pos), (2, [1, 6, 0, 0]));
+        let (b, pulses, dirs, _) = catch_up_run(&rev, fwd);
+        assert_eq!((b, pulses), (2, [3, 6, 0, 0]));
+        assert_eq!(dirs, vec![(0, false)]);
+        // Both motors reversing in turn: the buffer goes out whole each
+        // time, nothing lost, the order per motor kept.
+        let rev2 = [(0, 2), (0, -1), (1, -3), (1, 2)];
+        let (b, pulses, dirs, _) = catch_up_run(&rev2, fwd);
+        assert_eq!(pulses, [3, 5, 0, 0]);
+        assert_eq!(b, 3);
+        assert_eq!(dirs, vec![(0, false), (1, false), (1, true)]);
+        // A zero sample (skipped by the HAL) between two same-direction
+        // ones changes nothing.
+        let zero = [(2, 4), (2, 0), (2, 4)];
+        let (b, pulses, _, slots) = catch_up_run(&zero, fwd);
+        assert_eq!((b, pulses, slots), (1, [0, 0, 8, 0], 8));
+        // The merge decision itself: zero or same direction joins.
+        let mut buf = StepBuffer::<2>::new();
+        assert_eq!(buf.push(0, 0), None);
+        assert_eq!(buf.push(0, -3), None);
+        assert_eq!(buf.push(0, 0), None);
+        assert_eq!(buf.push(5, 1), None); // beyond the table: ignored
+        assert_eq!(buf.push(0, 4), Some([-3, 0]));
+        assert_eq!(buf.take(), Some([4, 0]));
+        assert_eq!(buf.take(), None);
         assert!(merges(0, -3) && merges(4, 1) && merges(-4, -1) && !merges(4, -1));
+    }
+
+    /// Two samples at the evaluator's bound (128 each) merge to 256 slots,
+    /// the cap of `emit`: no step is lost to the cap, in either direction.
+    #[test]
+    fn merged_count_at_the_emit_cap_is_conserved() {
+        let fwd = [Some(true); 4];
+        let (b, pulses, _, slots) = catch_up_run(&[(1, 128), (1, 128)], fwd);
+        assert_eq!((b, pulses, slots), (1, [0, 256, 0, 0], 256));
+        let (b, pulses, dirs, slots) = catch_up_run(&[(3, -128), (3, -128), (0, 1)], fwd);
+        assert_eq!((b, pulses, slots), (1, [1, 0, 0, 256], 256));
+        assert_eq!(dirs, vec![(3, false)]);
+        // The merged sum cannot exceed the cap by construction (|sum| <=
+        // 256), and a sum is saturating.
+        let mut buf = StepBuffer::<1>::new();
+        assert_eq!(buf.push(0, i32::MAX), None);
+        assert_eq!(buf.push(0, 5), None);
+        assert_eq!(buf.take(), Some([i32::MAX]));
     }
 
     #[test]
@@ -1417,17 +1567,17 @@ mod tests {
 
     #[test]
     fn step_limits_per_chip_and_ports() {
-        // G0: one port only; the limit from the burst cost model.
-        assert_eq!(max_steps_per_tick(false, 1, 4), Some(1));
-        assert_eq!(max_steps_per_tick(false, 0, 1), Some(6));
-        assert_eq!(max_steps_per_tick(false, 2, 1), None);
+        // G0: one port only.
+        assert_eq!(max_steps_per_tick(false, 1), Some(25));
+        assert_eq!(max_steps_per_tick(false, 0), Some(25));
+        assert_eq!(max_steps_per_tick(false, 2), None);
         // H7 estimates: slot = 750 ns waits + 2 edges of overhead.
         assert_eq!(H7_SLOT_COST.edge_overhead_ns(1), 448);
         assert_eq!(H7_SLOT_COST.edge_overhead_ns(4), 673);
         assert_eq!(H7_SLOT_COST.slot_ns(4), 750 + 1346);
         assert_eq!(H7_SLOT_COST.dir_setup_ns(), 375 + 373);
         let l: Vec<_> = (1..=8)
-            .map(|p| max_steps_per_tick(true, p, 8).unwrap())
+            .map(|p| max_steps_per_tick(true, p).unwrap())
             .collect();
         assert_eq!(l, [20, 19, 17, 16, 15, 14, 13, 12]);
         // The Octopus (4 STEP ports): 16 steps/tick = 320 000 steps/s.
@@ -1436,6 +1586,6 @@ mod tests {
         for (p, n) in (1..=8u32).zip(&l) {
             assert!(H7_SLOT_COST.dir_setup_ns() + n * H7_SLOT_COST.slot_ns(p) <= 35_000);
         }
-        assert_eq!(max_steps_per_tick(true, PORTS as u32 + 1, 1), None);
+        assert_eq!(max_steps_per_tick(true, PORTS as u32 + 1), None);
     }
 }
