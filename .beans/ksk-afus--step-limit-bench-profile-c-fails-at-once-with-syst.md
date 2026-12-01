@@ -5,7 +5,7 @@ status: in-progress
 type: bug
 priority: high
 created_at: 2026-11-29T21:51:48Z
-updated_at: 2026-12-01T05:07:33Z
+updated_at: 2026-12-01T06:32:51Z
 ---
 
 Hardware 2026-11-29 (SKR, bench images at e52ca555, RAM and flash): profile c ends immediately with System/Late, detail 4236 / 6172 device ticks (10-15 periods), zero samples. Builder diagnosis: tick cost at the step limit at or above the 400-tick period, but the reported cost is more than the cost model explains. Next: tick-profile bench run on profile c; decide whether the advertised 25 steps/tick limit holds on the G0 at 20 kHz. Related: step-timing proposal (ksk-anuh).
@@ -59,3 +59,9 @@ Open until hardware test #73 (sweep, refit) sets the real limit. Candidate remed
 - [ ] timed simulated printers use the timed firmware's limit: ksk-sj09
 
 Related beans: ksk-l9ro (cheaper `emit`), ksk-e9cn (forcing catch-up ticks on a bench image), ksk-ga4u (total step budget), ksk-sj09 (simulator timed limit), ksk-74xx (flaky real-time pty test seen in the review).
+
+
+
+## Note 2026-11-30 (coordinator)
+
+The hardware session of 2026-11-30 measured the IDLE motion tick on the normal image at max 352 of 400 device ticks, typical 63 (bean ksk-t4b7, unexplained). The cost model's budget is 350, so something already reaches the budget with nothing moving. The #73 sweep must also record and explain the idle maximum (what runs in that tick: housekeeping chore, thermal, USB), because it sets the real headroom for steps.
