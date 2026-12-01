@@ -258,6 +258,9 @@ struct Live {
     /// held at bring-up, a failed daemon thread): the halt reason of the
     /// next machine.
     latch_reason: Option<String>,
+    /// The latch file could not be read, written or removed: shown in the
+    /// state's `last_error` until a later write or remove succeeds.
+    latch_file_error: Option<String>,
 }
 
 /// The last look at the machine.
@@ -305,14 +308,25 @@ struct Shared {
     signal_estop: AtomicBool,
     /// Where the latch is kept across restarts (`None`: not kept).
     latch_file: Option<PathBuf>,
-    /// A daemon thread failed ([`Shared::fatal`] ran).
+    /// A daemon thread failed ([`Shared::fatal`] began).
     failed: AtomicBool,
+    /// [`Shared::fatal`]'s halt has finished (machine halted, queue
+    /// closed, latch written): what an exit waits for.
+    halt_done: Monitor<bool>,
     /// Called once after a failed thread's halt ([`DaemonOptions::on_fatal`]).
     on_fatal: Option<FatalHook>,
     /// Test hook: the thread named here panics at its next look
     /// ([`DaemonHandle::inject_panic`]).
     inject: Mutex<Option<&'static str>>,
 }
+
+/// Prefix of the latch reason when the latch file could not be read.
+const LATCH_UNREADABLE: &str = "the latch file";
+
+/// How long a second [`Shared::fatal`] caller waits for the first one's
+/// halt (on the daemon's clock; `kiseki-daemon` also exits 3 s of real
+/// time after a failure whatever the halt does).
+pub const FATAL_WAIT: Duration = Duration::from_secs(3);
 
 /// What the process does once a daemon thread has failed and the machine
 /// is halted (`kiseki-daemon`: exit non-zero). Gets the thread's name.
@@ -352,8 +366,14 @@ impl Shared {
     /// drops after its own locks; poisoned ones are recovered) and waits
     /// only in `Machine::halt`, which ends what holds the machine lock
     /// through its abort flag.
+    ///
+    /// A later caller (the process's exit path while a guard's halt runs)
+    /// does not return before that halt has finished, bounded by
+    /// [`FATAL_WAIT`]: it must not exit the process (links closed, CAN
+    /// boards left heating until their host-loss timeout) half way.
     fn fatal(&self, thread: &'static str) {
         if self.failed.swap(true, Ordering::SeqCst) {
+            let _ = self.halt_done.wait_timeout(FATAL_WAIT, |d| d.then_some(()));
             return;
         }
         let why = format!("daemon thread `{thread}` failed (a bug)");
@@ -376,7 +396,9 @@ impl Shared {
             }
         }
         self.queue.notify_all();
-        self.persist_latch(&why);
+        let _ = self.persist_latch(&why);
+        *self.halt_done.lock() = true;
+        self.halt_done.notify_all();
         self.event(
             Level::Error,
             format!("{why}: machine halted, heaters off; the daemon stops serving"),
@@ -399,26 +421,52 @@ impl Shared {
 
     /// Keep the latch across a restart (best effort: a write error is an
     /// event, the in-memory latch holds regardless).
-    fn persist_latch(&self, why: &str) {
-        let Some(p) = &self.latch_file else { return };
-        if let Err(e) = std::fs::write(p, format!("{why}\n")) {
-            self.event(
-                Level::Error,
-                format!(
-                    "{}: the latch is not kept across a restart: {e}",
-                    p.display()
-                ),
-            );
+    /// A write error is an event and is added to the latch reason in the
+    /// state (the in-memory latch holds regardless). Returns the error.
+    fn persist_latch(&self, why: &str) -> Option<String> {
+        let p = self.latch_file.as_ref()?;
+        let Err(e) = std::fs::write(p, format!("{why}\n")) else {
+            lock(&self.live).latch_file_error = None;
+            return None;
+        };
+        let msg = format!(
+            "{}: the latch is not kept across a restart: {e}",
+            p.display()
+        );
+        self.event(Level::Error, msg.clone());
+        {
+            let mut l = lock(&self.live);
+            if l.latched {
+                let r = l.latch_reason.take().unwrap_or_else(|| why.to_string());
+                l.latch_reason = Some(format!("{r} ({msg})"));
+            }
+            l.latch_file_error = Some(msg.clone());
         }
+        self.kick();
+        Some(msg)
     }
 
-    fn clear_persisted_latch(&self) {
-        let Some(p) = &self.latch_file else { return };
+    /// Remove the latch file. Called with `live` locked (`l`). An error is
+    /// returned (and kept in the state): every later start would come up
+    /// latched again.
+    fn clear_persisted_latch(&self, l: &mut Live) -> Result<(), String> {
+        let Some(p) = &self.latch_file else {
+            return Ok(());
+        };
         match std::fs::remove_file(p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => self.event(Level::Error, format!("{}: {e}", p.display())),
+            Err(e) => {
+                let msg = format!(
+                    "{}: could not be removed ({e}): the next start of the daemon comes up latched again",
+                    p.display()
+                );
+                l.latch_file_error = Some(msg.clone());
+                return Err(msg);
+            }
         }
+        l.latch_file_error = None;
+        Ok(())
     }
 
     fn t_s(&self) -> f64 {
@@ -545,7 +593,10 @@ impl Shared {
                 self.summary_of(&l, snap.map(|s| &s.status.state)),
                 l.job.as_ref().map(JobHandle::status),
                 l.last_job.clone(),
-                l.last_error.clone(),
+                match (&l.last_error, &l.latch_file_error) {
+                    (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                    (a, b) => a.clone().or_else(|| b.clone()),
+                },
             )
         };
         let queue = {
@@ -734,16 +785,25 @@ impl Daemon {
             on_fatal,
         } = opts;
         // A latch kept by an earlier run of the daemon.
+        // Not found: no latch. Any other error (no permission, an I/O
+        // error, a directory at the path) fails safe: latched, with the
+        // error as the reason.
         let restored = latch_file
             .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| {
-                let t = t.trim();
-                if t.is_empty() {
-                    "emergency stop".to_string()
-                } else {
-                    t.to_string()
+            .and_then(|p| match std::fs::read_to_string(p) {
+                Ok(t) => {
+                    let t = t.trim();
+                    Some(if t.is_empty() {
+                        "emergency stop".to_string()
+                    } else {
+                        t.to_string()
+                    })
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => Some(format!(
+                    "{LATCH_UNREADABLE} {} could not be read ({e}); assumed latched",
+                    p.display()
+                )),
             });
         let (cfg, config) = match config {
             Ok(c) => {
@@ -831,6 +891,10 @@ impl Daemon {
                 latch_reason: restored
                     .as_ref()
                     .map(|r| format!("{r} (latched before the daemon restarted)")),
+                latch_file_error: restored
+                    .as_ref()
+                    .filter(|r| r.starts_with(LATCH_UNREADABLE))
+                    .cloned(),
             }),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
@@ -847,6 +911,7 @@ impl Daemon {
             signal_estop: AtomicBool::new(false),
             latch_file,
             failed: AtomicBool::new(false),
+            halt_done: Monitor::new(clock, false),
             on_fatal,
             inject: Mutex::new(None),
         });
@@ -1020,14 +1085,20 @@ impl DaemonHandle {
 
     /// A thread outside the daemon failed (`kiseki-daemon`'s panic hook):
     /// as [`FatalGuard`]'s path, from a thread that holds none of the
-    /// daemon's locks. Once per daemon; later calls return at once.
+    /// daemon's locks. Once per daemon; a later call returns when the
+    /// first one's halt has finished (at most [`FATAL_WAIT`]).
     pub fn fatal(&self, thread: &'static str) {
         self.shared.fatal(thread);
     }
 
-    /// Whether a daemon thread failed.
+    /// Whether a daemon thread failed (its halt has begun).
     pub fn failed(&self) -> bool {
         self.shared.failed.load(Ordering::SeqCst)
+    }
+
+    /// Whether the halt after a failed thread has finished.
+    pub fn halt_done(&self) -> bool {
+        *self.shared.halt_done.lock()
     }
 
     /// Test hook: the daemon thread `thread` (`daemon-intake`,
@@ -1447,7 +1518,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
             }
         }
     };
-    s.persist_latch(reason);
+    let _ = s.persist_latch(reason);
     if r.halted {
         // The answer follows the published state.
         s.refresh(true);
@@ -1741,33 +1812,20 @@ impl CommandThread {
         for n in &links.notes {
             s.event(Level::Info, n.clone());
         }
-        let m = match Machine::start(cfg, links.links, self.mopts) {
-            Ok(m) => Arc::new(m),
-            Err(e) => {
-                if let Some(f) = self.on_close.take() {
-                    f();
-                }
-                return fail(e.to_string());
-            }
-        };
         // Faults the boards held from before this session: a `HostLost`
         // alone is what every daemon exit leaves behind (a warning); any
-        // other (a halt, a heater or sensor fault, a stall) latches the
-        // daemon as an emergency stop would, until a `machine.recover`
-        // (docs/daemon-proposal.md, section 13).
+        // other (a halt, a heater or sensor fault, a stall), latched or
+        // only reported, latches the daemon as an emergency stop would,
+        // until a `machine.recover` (docs/daemon-proposal.md, section
+        // 13). Latched and kept in the latch file as each is cleared on
+        // its board, before the rest of the bring-up, so that a crash
+        // during the bring-up does not lose it.
         let mut held = Vec::new();
-        for f in m.cleared_faults() {
+        let mut on_fault = |f: &kiseki_machine::ClearedFault| {
             if bring_up_fault_is_benign(&f.fault) {
-                s.event(Level::Warn, f.to_string());
-            } else {
-                s.event(
-                    Level::Error,
-                    format!("{f}: held by the board at bring-up; latched until machine.recover"),
-                );
-                held.push(f.to_string());
+                return;
             }
-        }
-        if !held.is_empty() {
+            held.push(f.to_string());
             let why = format!("fault held at bring-up: {}", held.join("; "));
             {
                 let mut l = lock(&s.live);
@@ -1776,7 +1834,27 @@ impl CommandThread {
                 l.recover_permit = false;
                 l.latch_reason = Some(why.clone());
             }
-            s.persist_latch(&why);
+            let _ = s.persist_latch(&why);
+        };
+        let started = Machine::start_with(cfg, links.links, self.mopts, &mut on_fault);
+        let m = match started {
+            Ok(m) => Arc::new(m),
+            Err(e) => {
+                if let Some(f) = self.on_close.take() {
+                    f();
+                }
+                return fail(e.to_string());
+            }
+        };
+        for f in m.cleared_faults() {
+            if bring_up_fault_is_benign(&f.fault) {
+                s.event(Level::Warn, f.to_string());
+            } else {
+                s.event(
+                    Level::Error,
+                    format!("{f}: held by the board at bring-up; latched until machine.recover"),
+                );
+            }
         }
         for w in m.warnings().iter().chain(&m.thermal_notices()) {
             s.event(Level::Warn, w.clone());
@@ -1997,6 +2075,7 @@ impl CommandThread {
                     l.recover_permit = l.estop_seq == estop_seq;
                 }
                 let mut r = self.typed(&m, Command::Recover);
+                let mut remove_failed = None;
                 {
                     let mut l = lock(&s.live);
                     l.recover_permit = false;
@@ -2010,7 +2089,20 @@ impl CommandThread {
                     } else if r.is_ok() && l.latched {
                         l.latched = false;
                         l.latch_reason = None;
-                        s.clear_persisted_latch();
+                        remove_failed = s.clear_persisted_latch(&mut l).err();
+                    }
+                }
+                // The machine is recovered and the latch cleared in this
+                // process; the answer's output says that the file stays
+                // (a recover is not refused for it: the machine would stay
+                // halted for a storage error, and every later recover would
+                // meet the same one).
+                if let Some(e) = remove_failed {
+                    s.event(Level::Error, e.clone());
+                    if let Ok(v) = &mut r
+                        && let Some(o) = v.get_mut("output").and_then(Value::as_array_mut)
+                    {
+                        o.push(Value::String(e));
                     }
                 }
                 s.refresh(true);

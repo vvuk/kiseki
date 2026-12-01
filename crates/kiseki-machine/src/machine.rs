@@ -675,18 +675,29 @@ pub type RecoverGate = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct ClearedFault {
     /// Device name.
     pub device: String,
-    /// The fault as the device latched it.
+    /// The fault as the device latched it, or as it reported it.
     pub fault: kiseki_proto::Fault,
+    /// `true`: the device's latched fault (cleared); `false`: a further
+    /// fault record the device reported at bring-up.
+    pub latched: bool,
 }
 
 impl std::fmt::Display for ClearedFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let x = &self.fault;
-        write!(
-            f,
-            "device `{}` held fault {:?} ({:?}, {:?}, detail {}) from a previous session; cleared",
-            self.device, x.code, x.source, x.severity, x.detail
-        )
+        if self.latched {
+            write!(
+                f,
+                "device `{}` held fault {:?} ({:?}, {:?}, detail {}) from a previous session; cleared",
+                self.device, x.code, x.source, x.severity, x.detail
+            )
+        } else {
+            write!(
+                f,
+                "device `{}` reported fault {:?} ({:?}, {:?}, detail {}) at bring-up",
+                self.device, x.code, x.source, x.severity, x.detail
+            )
+        }
     }
 }
 
@@ -728,6 +739,21 @@ impl Machine {
         cfg: PrinterConfig,
         links: Vec<MachineLink>,
         opts: MachineOptions,
+    ) -> Result<Machine, MachineError> {
+        Self::connect_with(cfg, links, opts, &mut |_| {})
+    }
+
+    /// [`Machine::connect`], calling `on_fault` for each fault a device
+    /// held or reported ([`Machine::cleared_faults`]) right after it is
+    /// cleared on that device, before anything else of the bring-up runs
+    /// (a caller that keeps a record of it, as the daemon's latch file,
+    /// writes it while the window in which only the device knew of the
+    /// fault is shortest).
+    pub fn connect_with(
+        cfg: PrinterConfig,
+        links: Vec<MachineLink>,
+        opts: MachineOptions,
+        on_fault: &mut dyn FnMut(&ClearedFault),
     ) -> Result<Machine, MachineError> {
         if links.len() != cfg.devices.len() {
             return Err(MachineError::Refused(format!(
@@ -829,15 +855,11 @@ impl Machine {
             // A locked-out device answers `None` and sends the fault it
             // holds again, last (after any raised earlier at boot): name
             // that one, as the device does.
-            let held = dev
-                .client
-                .drain_events()
-                .into_iter()
-                .rev()
-                .find_map(|e| match e {
-                    Event::Fault(f) => lock_out_cause(&f).map(|why| (f, why)),
-                    _ => None,
-                });
+            let drained = dev.client.drain_events();
+            let held = drained.iter().rev().find_map(|e| match e {
+                Event::Fault(f) => lock_out_cause(f).map(|why| (*f, why)),
+                _ => None,
+            });
             if let Some((fault, why)) = held {
                 return Err(MachineError::LockedOut {
                     device: d.name.clone(),
@@ -845,11 +867,34 @@ impl Machine {
                     why,
                 });
             }
+            let before = cleared_faults.len();
             if let Some(f) = cleared {
                 cleared_faults.push(ClearedFault {
                     device: d.name.clone(),
                     fault: f,
+                    latched: true,
                 });
+            }
+            // Faults the device reported besides its latch (it keeps only
+            // its first `StopMotion` or worse; later ones are records,
+            // published as they are raised): those that reached this
+            // session (raised after the identify drain, or still queued
+            // on the device), so that a serious one behind a `HostLost`
+            // latch is not lost. Records published before this host
+            // connected are gone (docs/daemon-proposal.md, section 13).
+            for e in &drained {
+                if let Event::Fault(f) = e
+                    && cleared != Some(*f)
+                {
+                    cleared_faults.push(ClearedFault {
+                        device: d.name.clone(),
+                        fault: *f,
+                        latched: false,
+                    });
+                }
+            }
+            for c in &cleared_faults[before..] {
+                on_fault(c);
             }
             apply_host_timeout(&mut dev, d)?;
             devs.push(dev);
@@ -1152,6 +1197,18 @@ impl Machine {
         opts: MachineOptions,
     ) -> Result<Machine, MachineError> {
         let m = Self::connect(cfg, links, opts)?;
+        m.configure()?;
+        Ok(m)
+    }
+
+    /// [`Machine::start`] with [`Machine::connect_with`]'s `on_fault`.
+    pub fn start_with(
+        cfg: PrinterConfig,
+        links: Vec<MachineLink>,
+        opts: MachineOptions,
+        on_fault: &mut dyn FnMut(&ClearedFault),
+    ) -> Result<Machine, MachineError> {
+        let m = Self::connect_with(cfg, links, opts, on_fault)?;
         m.configure()?;
         Ok(m)
     }

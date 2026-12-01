@@ -82,3 +82,27 @@ pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
     });
     (source, slot)
 }
+
+/// A failed thread, as `kiseki-daemon`'s panic hook records it: lock-free,
+/// so that the hook (which runs on the panicking thread before it unwinds,
+/// while it may hold any lock) can neither block nor lose the record.
+#[derive(Debug, Default)]
+pub struct FailedThread {
+    failed: std::sync::atomic::AtomicBool,
+    name: std::sync::OnceLock<String>,
+}
+
+impl FailedThread {
+    /// Record a failure of `thread` (the first name is kept).
+    pub fn record(&self, thread: &str) {
+        let _ = self.name.set(thread.to_string());
+        self.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a failure was recorded, with the first thread's name.
+    pub fn get(&self) -> Option<&str> {
+        self.failed
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .then(|| self.name.get().map_or("unnamed", String::as_str))
+    }
+}

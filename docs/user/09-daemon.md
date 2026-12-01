@@ -207,7 +207,11 @@ error: state: gcode.run: not while faulted
   before (a heater or sensor fault, a halt): it is shown in the state and
   the event log and needs `recover`. Only `HostLost` (what the board
   reports after any previous daemon went away) is a warning, and the
-  daemon comes up `idle`.
+  daemon comes up `idle`. If the latch file cannot be read the daemon
+  comes up latched; if it cannot be written or removed (a read-only data
+  directory) the state's error line says so, and a recover then clears
+  the stop only until the next start. The simulator (`--sim`) keeps its
+  own latch file, `estop-latched-sim`.
 * **A daemon bug stops the printer.** If any thread of the daemon fails,
   it halts the machine (heaters off), keeps the stop latched and exits
   with code 70; systemd restarts it, latched.

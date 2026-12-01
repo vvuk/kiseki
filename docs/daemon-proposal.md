@@ -760,7 +760,7 @@ Simulator and pty only; nothing has run against the SKR (hardware tests
 | telemetry tap across sessions | `Tap::detach` in `kiseki-machine/src/telemetry.rs` | the tap's listening sockets survive a session change; its clients are closed and a new connection gets the new machine's `hello` |
 | longest machine-lock hold | `kiseki_time::Lock::longest_hold`, `Machine::longest_lock_hold` | per lock the longest hold and the source location that took it; published as `machine.lock_hold_max_s` |
 | real-time priority | `main.rs`, bring-up | as `kiseki-cli`: requested for the link threads unless the config says `realtime-priority #false` or `--no-rt`; a refusal is one warning event per thread |
-| a failed daemon thread | `FatalGuard` (core.rs), the panic hook in `main.rs` | every thread of the core (command, intake, publisher) and of the server (Unix acceptor, connection reader and writer, HTTP/WebSocket connection) holds a guard as its first local: if it unwinds, `Shared::fatal` latches the stop (and keeps it in the latch file), halts the machine (heaters off, every device halted), closes the queue and calls `DaemonOptions::on_fatal`. In `kiseki-daemon` that hook, and a process-wide panic hook for every other thread (link threads, the signal thread, `kiseki-httpd`'s acceptor; it only records the thread's name, since the panicking thread may hold any lock), are seen by the main loop within 100 ms; it runs the same halt (once) and exits with code 70, at the latest 3 s after (a timer exits regardless of the halt). A supervisor then restarts the daemon, which comes up latched; failing that, the links are closed with the process and the boards' host-loss timeout is the backstop. No `panic = "abort"` profile: tests would lose their unwinding |
+| a failed daemon thread | `FatalGuard` (core.rs), the panic hook in `main.rs` | every thread of the core (command, intake, publisher) and of the server (Unix acceptor, connection reader and writer, HTTP/WebSocket connection) holds a guard as its first local: if it unwinds, `Shared::fatal` latches the stop (and keeps it in the latch file), halts the machine (heaters off, every device halted), closes the queue and calls `DaemonOptions::on_fatal`. In `kiseki-daemon` that hook, and a process-wide panic hook for every other thread (link threads, the signal thread, `kiseki-httpd`'s acceptor; it only records the thread's name, since the panicking thread may hold any lock), are seen by the main loop within 100 ms; it runs the same halt (once: when a guard's halt has already begun, `DaemonHandle::fatal` returns only once that halt has finished, `halt_done`) and exits with code 70 (PROPOSED), at the latest 3 s after the panic (the hook starts a timer that exits regardless of the halt; this also bounds a panic during a shutdown, after which the process exits 70 as well). The hook records lock-free (`FailedThread`: an atomic flag and the first name), so it can neither block nor lose a panic. A second panic inside the guard's halt while the thread unwinds aborts the process: the links close with it (a USB board turns its heaters off at once, a CAN board at its host-loss timeout). In the library with no `on_fatal`, a failed intake thread leaves later requests unanswered (only tests run so). A supervisor then restarts the daemon, which comes up latched; failing that, the links are closed with the process and the boards' host-loss timeout is the backstop. No `panic = "abort"` profile: tests would lose their unwinding |
 | latch across restarts | `DaemonOptions::latch_file` (`estop-latched` in the data directory) | written by every `estop`, a failed thread and a fault held at bring-up; removed by the `machine.recover` that clears the latch; present at start: the daemon comes up latched (the new machine halted, `faulted` with the reason, an error event) |
 | faults the boards held at bring-up | `CommandThread::bring_up`, `bring_up_fault_is_benign` | `Machine::start` still clears them on the device (the CLI's rule, unchanged); the daemon reports a `HostLost` alone as a warning and latches on any other kind (a halt, a heater or sensor fault, a stall, a keepalive loss) as an emergency stop: the machine is halted with the fault as its reason and only `machine.recover` clears it (PROPOSED, question for the user) |
 | clients | `kiseki-cli --daemon reconnect`, web `#/control` "Reconnect" | |
@@ -788,7 +788,35 @@ comes up latched, its machine halted, `faulted` with the reason, and only
 from before the session are read the same way: `HostLost` alone (what
 every end of a previous host leaves behind: its link closed or its
 timeout ran out) is a warning and the daemon comes up `idle`; every other
-kind latches (PROPOSED, decisions.md; question for the user).
+kind latches (DECIDED 2026-12-01, user). The daemon looks at the board's
+latched fault and at every further fault record that reaches it during
+the bring-up (`ClearedFault::latched` false), and latches and writes the
+file as each is cleared on its board (`Machine::start_with`), before the
+rest of the bring-up. Residual: the board keeps only its first fault; a
+record it published while no host was connected (or before the host's
+identify drain) is lost, so a serious fault raised after a `HostLost`
+latch in that time is not seen (bean ksk-fnt6: a device-side report of
+every serious fault since boot). The board itself turned its heaters off
+for both faults.
+
+The latch file's failure paths: a file that exists but cannot be read
+(no permission, an I/O error, a directory at the path) starts the daemon
+latched, the error in the reason and in `last_error`; a write that fails
+(at an `estop`, a failed thread, a bring-up fault) is an error event and
+stays in `last_error`, the in-memory latch and the halt are unaffected;
+a remove that fails at `machine.recover` is reported in the recover's
+output and in `last_error` (the recover itself succeeds; the next start
+comes up latched again until the file can be removed). `--sim` keeps its
+own file (`estop-latched-sim`), so a simulated stop or recover never
+touches the real printer's.
+
+Crash windows (milliseconds): an `estop` halts first and writes the file
+after (a write can stall on slow storage; the halt must not wait for it),
+so a crash between the two leaves neither the file nor a board fault (a
+host halt latches none on the device) and the next start is idle. At
+bring-up the file is written right after each fault is cleared on its
+board; a crash between the clear and the write loses that fault (closing
+it needs a fault report readable without clearing, bean ksk-fnt6).
 
 **Safety argument for the new paths** (hazard -> mechanism -> bound):
 
@@ -797,7 +825,7 @@ kind latches (PROPOSED, decisions.md; question for the user).
 | a device lost mid-print keeps heating or moving | device side, unchanged: the host-loss timeout (default 5 s) releases the drivers and device-side thermal safety turns heaters off; USB disconnect stops the link. Host side: the machine's service pass sees the failed link and faults (heaters off on every reachable device, the job ends `failed`) | host fault 20 ms of virtual time after the far end closed (simulator); device side as the device's timeout |
 | the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
 | a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
-| the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL): the devices' host-loss timeout and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
+| the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL, an abort on a second panic during the guard's halt): the devices' host-loss timeout (USB: heaters off at the link close; CAN: at the timeout) and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
 | a restart clears a stop or a board fault | the latch file; faults held at bring-up other than `HostLost` latch | none: the latch holds until `machine.recover` |
 | an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
 | the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
@@ -867,4 +895,10 @@ comes up `faulted` and latched until `machine.recover`, then `idle`; a
 board holding `OverTemp` at bring-up latches (shown in the reason and an
 error event) and stays latched across a further restart; a board holding
 `HostLost` comes up `idle` with a warning; an `estop` while a reconnect
-has no machine is logged and answered `pending`.
+has no machine is logged and answered `pending`. Delta review fixes: the
+exit path called while a guard's halt runs returns only after it
+(`the_exit_path_waits_for_a_guarded_threads_halt`), the same for a panic
+in an unguarded thread recorded by the hook (`tests/panic_hook.rs`), an
+`OverTemp` record behind a `HostLost` latch latches, an unreadable latch
+file starts latched, a failed write at an `estop` still halts and is
+reported, a failed remove is reported by the recover.

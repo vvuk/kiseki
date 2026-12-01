@@ -271,30 +271,27 @@ fn run(o: Opts) -> Result<(), String> {
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
     // The emergency-stop latch outlives the process.
-    dopts.latch_file = Some(data.join("estop-latched"));
+    dopts.latch_file = Some(latch_file(&data, o.sim));
     // A failed thread anywhere in the process (the daemon's own through
     // their guards, any other through the panic hook): the main loop
     // below halts the machine and exits non-zero, so a supervisor restarts
     // the daemon (which comes up latched) and the links close (the
     // boards' host-loss timeout is the last backstop).
-    let failed: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let failed: Arc<kiseki_daemon::FailedThread> = Arc::default();
     {
         let f = failed.clone();
-        dopts.on_fatal = Some(Arc::new(move |t: &str| {
-            if let Ok(mut g) = f.lock() {
-                g.get_or_insert_with(|| t.to_string());
-            }
-        }));
+        dopts.on_fatal = Some(Arc::new(move |t: &str| f.record(t)));
         let f = failed.clone();
         let default_hook = std::panic::take_hook();
         // Runs on the panicking thread before it unwinds (it may hold any
-        // lock): it only records the thread, nothing else.
+        // lock): it records the thread without taking a lock and starts
+        // the exit timer, nothing else. A guarded thread's halt runs as it
+        // unwinds; the main loop waits for it before exiting.
         std::panic::set_hook(Box::new(move |info| {
             default_hook(info);
-            if let Ok(mut g) = f.try_lock() {
-                let t = std::thread::current();
-                g.get_or_insert_with(|| t.name().unwrap_or("unnamed").to_string());
-            }
+            let t = std::thread::current();
+            f.record(t.name().unwrap_or("unnamed"));
+            start_exit_timer();
         }));
     }
 
@@ -409,12 +406,18 @@ fn run(o: Opts) -> Result<(), String> {
     }
     while !stop.load(Ordering::SeqCst) {
         clock.sleep(Duration::from_millis(100));
-        let thread = failed.lock().ok().and_then(|g| g.clone());
-        if let Some(t) = thread {
-            fail_exit(&daemon.handle(), &t);
+        if let Some(t) = failed.get() {
+            fail_exit(&daemon.handle(), t);
         }
     }
+    let handle = daemon.handle();
     daemon.shutdown();
+    // A thread that failed during the shutdown: its guard halted the
+    // machine; the exit code says so (the exit timer bounds a shutdown
+    // that hangs on it).
+    if let Some(t) = failed.get() {
+        fail_exit(&handle, t);
+    }
     drop(srv);
     pace_stop.store(true, Ordering::SeqCst);
     if let Some(p) = pacer {
@@ -429,20 +432,39 @@ const EXIT_THREAD_FAILED: i32 = 70;
 /// exits regardless (real time).
 const FATAL_HALT_LIMIT: Duration = Duration::from_secs(3);
 
-/// A thread failed: halt the machine (once; the daemon's own guards may
-/// have done it already) and exit non-zero, within [`FATAL_HALT_LIMIT`]
-/// whatever the halt does.
+/// Exit with [`EXIT_THREAD_FAILED`] [`FATAL_HALT_LIMIT`] from now, whatever
+/// the halt does (once per process; started by the panic hook).
+fn start_exit_timer() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        #[allow(clippy::disallowed_methods)] // a plain OS timer outside every clock
+        let _ = std::thread::Builder::new()
+            .name("fatal-exit".into())
+            .spawn(|| {
+                std::thread::sleep(FATAL_HALT_LIMIT);
+                std::process::exit(EXIT_THREAD_FAILED);
+            });
+    });
+}
+
+/// A thread failed: halt the machine and exit non-zero, within
+/// [`FATAL_HALT_LIMIT`] whatever the halt does. When a guard's halt has
+/// already begun, `fatal` returns only once it has finished.
 fn fail_exit(h: &kiseki_daemon::DaemonHandle, thread: &str) -> ! {
     eprintln!("kiseki-daemon: thread `{thread}` failed; halting the machine and exiting");
-    #[allow(clippy::disallowed_methods)] // a plain OS timer outside every clock
-    let _ = std::thread::Builder::new()
-        .name("fatal-exit".into())
-        .spawn(|| {
-            std::thread::sleep(FATAL_HALT_LIMIT);
-            std::process::exit(EXIT_THREAD_FAILED);
-        });
+    start_exit_timer();
     h.fatal("kiseki-daemon process");
     std::process::exit(EXIT_THREAD_FAILED);
+}
+
+/// The latch file in the data directory: the simulator keeps its own, so
+/// that a simulated estop or recover never touches the real printer's.
+fn latch_file(data: &std::path::Path, sim: bool) -> PathBuf {
+    data.join(if sim {
+        "estop-latched-sim"
+    } else {
+        "estop-latched"
+    })
 }
 
 fn main() -> std::process::ExitCode {
@@ -453,5 +475,17 @@ fn main() -> std::process::ExitCode {
             eprintln!("kiseki-daemon: {e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_simulator_has_its_own_latch_file() {
+        let d = std::path::Path::new("/data");
+        assert_ne!(latch_file(d, true), latch_file(d, false));
+        assert_eq!(latch_file(d, false), d.join("estop-latched"));
     }
 }

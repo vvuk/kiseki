@@ -62,13 +62,13 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(seed: u64, dir: &Path, boot_fault: Option<Fault>) -> Rig {
+    fn new(seed: u64, dir: &Path, boot_fault: &[Fault]) -> Rig {
         let clock = kiseki_time::World::new(seed);
         let (source, sim) = kiseki_daemon::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
-            boot_fault: boot_fault.map(|f| vec![vec![f]]).unwrap_or_default(),
+            boot_fault: vec![boot_fault.to_vec()],
             ..SimOptions::default()
         });
         let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, dir);
@@ -156,7 +156,7 @@ fn subscribe_events(c: &LocalClient) {
 /// for that thread, and the latch is kept in the file.
 fn a_failed_thread_halts(seed: u64, thread: &'static str) -> Duration {
     let dir = temp_dir();
-    let r = Rig::new(seed, &dir, None);
+    let r = Rig::new(seed, &dir, &[]);
     let c = r.client();
     wait(&c, 30, |d| d.summary == Summary::Idle);
     c.call(Call::MachineEnable).unwrap();
@@ -238,7 +238,7 @@ fn a_panic_in_the_publisher_thread_halts_the_machine_and_calls_the_exit_hook() {
 fn a_restart_after_an_estop_comes_up_latched_until_recover() {
     let dir = temp_dir();
     {
-        let r = Rig::new(64, &dir, None);
+        let r = Rig::new(64, &dir, &[]);
         let c = r.client();
         wait(&c, 30, |d| d.summary == Summary::Idle);
         let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
@@ -247,7 +247,7 @@ fn a_restart_after_an_estop_comes_up_latched_until_recover() {
         r.end();
     }
     assert!(dir.join("estop-latched").exists());
-    let r = Rig::new(65, &dir, None);
+    let r = Rig::new(65, &dir, &[]);
     let c = r.client();
     subscribe_events(&c);
     let d = wait(&c, 30, |d| d.summary == Summary::Faulted);
@@ -271,7 +271,7 @@ fn a_restart_after_an_estop_comes_up_latched_until_recover() {
     drop(c);
     r.end();
     // And the next start is idle.
-    let r = Rig::new(66, &dir, None);
+    let r = Rig::new(66, &dir, &[]);
     let c = r.client();
     wait(&c, 30, |d| d.summary == Summary::Idle);
     drop(c);
@@ -295,7 +295,7 @@ fn a_thermal_fault_held_by_the_board_at_bring_up_latches_and_is_shown() {
     let r = Rig::new(
         67,
         &dir,
-        Some(fault(FaultCode::OverTemp, Severity::StopMotion, 4000)),
+        &[fault(FaultCode::OverTemp, Severity::StopMotion, 4000)],
     );
     let c = r.client();
     subscribe_events(&c);
@@ -313,7 +313,7 @@ fn a_thermal_fault_held_by_the_board_at_bring_up_latches_and_is_shown() {
     r.end();
     // Still latched after a further restart (the board no longer holds
     // it: the first bring-up cleared it there).
-    let r = Rig::new(68, &dir, None);
+    let r = Rig::new(68, &dir, &[]);
     let c = r.client();
     wait(&c, 30, |d| d.summary == Summary::Faulted);
     c.call(Call::MachineRecover).unwrap();
@@ -328,7 +328,7 @@ fn a_restart_after_a_clean_exit_comes_up_idle_with_host_lost_as_a_warning() {
     let dir = temp_dir();
     let mut lost = fault(FaultCode::HostLost, Severity::Shutdown, 2000);
     lost.source = FaultSource::System;
-    let r = Rig::new(69, &dir, Some(lost));
+    let r = Rig::new(69, &dir, &[lost]);
     let c = r.client();
     subscribe_events(&c);
     wait(&c, 30, |d| d.summary == Summary::Idle);
@@ -347,7 +347,7 @@ fn a_restart_after_a_clean_exit_comes_up_idle_with_host_lost_as_a_warning() {
 #[test]
 fn an_estop_during_a_reconnect_is_logged_and_answered_pending() {
     let dir = temp_dir();
-    let r = Rig::new(70, &dir, None);
+    let r = Rig::new(70, &dir, &[]);
     let c = r.client();
     let other = r.client();
     subscribe_events(&other);
@@ -380,6 +380,136 @@ fn an_estop_during_a_reconnect_is_logged_and_answered_pending() {
         "{evs:?}"
     );
     drop((c, other));
+    r.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_thermal_fault_behind_a_host_lost_latch_at_bring_up_latches() {
+    // The board lost its host first (HostLost latched), then raised an
+    // OverTemp: only a record, not the latch.
+    let dir = temp_dir();
+    let mut lost = fault(FaultCode::HostLost, Severity::Shutdown, 2000);
+    lost.source = FaultSource::System;
+    let r = Rig::new(
+        71,
+        &dir,
+        &[lost, fault(FaultCode::OverTemp, Severity::StopMotion, 4000)],
+    );
+    let c = r.client();
+    let d = wait(&c, 30, |d| {
+        matches!(d.summary, Summary::Faulted | Summary::Idle)
+    });
+    assert_eq!(d.summary, Summary::Faulted, "{:#?}", d.machine);
+    let m = format!("{:?}", d.machine.as_ref().unwrap());
+    assert!(m.contains("OverTemp"), "{m}");
+    drop(c);
+    r.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The process's exit path (`kiseki-daemon`'s main loop: `fatal` once the
+/// panic hook has recorded a failure) while a guarded thread's halt runs:
+/// it returns only after that halt has finished, so the process never
+/// exits half way through it.
+#[test]
+fn the_exit_path_waits_for_a_guarded_threads_halt() {
+    let dir = temp_dir();
+    let r = Rig::new(72, &dir, &[]);
+    let c = r.client();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    gcode(&c, "M104 S200");
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.inject_panic("daemon-intake");
+    let mut in_halt = false;
+    for _ in 0..2000 {
+        if h.failed() {
+            in_halt = !h.halt_done();
+            break;
+        }
+        r.clock.sleep(Duration::from_micros(50));
+    }
+    assert!(h.failed(), "the intake never failed");
+    assert!(in_halt, "the halt had finished before the exit path looked");
+    h.fatal("kiseki-daemon process");
+    // What the process would do next is exit: the halt is complete.
+    assert!(h.halt_done(), "the exit path returned during the halt");
+    assert!(!r.heater_on());
+    assert!(dir.join("estop-latched").exists());
+    drop(c);
+    r.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_latch_file_starts_latched() {
+    let dir = temp_dir();
+    // A directory where the file should be: reading it fails (not
+    // "not found").
+    std::fs::create_dir_all(dir.join("estop-latched")).unwrap();
+    let r = Rig::new(73, &dir, &[]);
+    let c = r.client();
+    let d = wait(&c, 30, |d| {
+        matches!(d.summary, Summary::Faulted | Summary::Idle)
+    });
+    assert_eq!(d.summary, Summary::Faulted);
+    let e = d.last_error.clone().unwrap_or_default();
+    assert!(e.contains("could not be read"), "{e}");
+    assert!(c.call(Call::MachineEnable).is_err());
+    drop(c);
+    r.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_estop_whose_latch_file_cannot_be_written_still_halts_and_says_so() {
+    let dir = temp_dir();
+    let r = Rig::new(74, &dir, &[]);
+    let c = r.client();
+    subscribe_events(&c);
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    gcode(&c, "M104 S200");
+    // The file's place is taken by a directory: the write fails.
+    std::fs::create_dir_all(dir.join("estop-latched")).unwrap();
+    let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
+    assert!(e.halted);
+    r.sleep(200);
+    assert!(!r.heater_on());
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted);
+    let le = d.last_error.clone().unwrap_or_default();
+    assert!(le.contains("not kept across a restart"), "{le}");
+    let evs = events(&c);
+    assert!(
+        evs.iter()
+            .any(|e| e.level == Level::Error && e.message.contains("not kept across a restart")),
+        "{evs:?}"
+    );
+    drop(c);
+    r.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_latch_file_that_cannot_be_removed_is_reported_by_the_recover() {
+    let dir = temp_dir();
+    let r = Rig::new(75, &dir, &[]);
+    let c = r.client();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    c.call(Call::Estop).unwrap();
+    // A non-empty directory in the file's place: neither written nor
+    // removed.
+    let _ = std::fs::remove_file(dir.join("estop-latched"));
+    std::fs::create_dir_all(dir.join("estop-latched/x")).unwrap();
+    let v = c.call(Call::MachineRecover).unwrap();
+    assert!(v.to_string().contains("could not be removed"), "{v}");
+    let d = wait(&c, 5, |d| d.summary == Summary::Idle);
+    assert!(
+        d.last_error
+            .unwrap_or_default()
+            .contains("could not be removed")
+    );
+    drop(c);
     r.end();
     let _ = std::fs::remove_dir_all(&dir);
 }
