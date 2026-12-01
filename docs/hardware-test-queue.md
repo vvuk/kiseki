@@ -4471,6 +4471,18 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   no longer decides it).
 - **Output to keep:** `rev-limit.txt`, `rev-limit.log`, the identify output.
 
+  - Result 2026-12-01 (bench, `main` b882eb77, drivers off): PASSED. Profile c at
+    12 (10 x 20 s) and at 14 (5 x 20 s, `KISEKI_BURST_LIMIT=14` image): no fault, bit-exact,
+    0 motion ticks lost, guard not tripped, 0 ticks over two periods; longest tick 774-849
+    at 12 and 790-841 at 14 (0-2 ticks over one period; #186 at 14: 18 lost, longest 1738,
+    2101 over); typical 489-495 at 12, 506-515 at 14 (#186: 466); entry lateness from own
+    overrun max 127. The firmware log (24 and 11 windows): most emits in one tick 1, ticks
+    with a motor stepping twice 0. So the two-burst catch-up path was never exercised: the
+    1192/1224 model ticks are untested. Typical tick is about 40 higher than #186 (not
+    explained). Idle (tick-profile): steady max 265 (was 255), boot window 408, second
+    window 265 (spike gone). Not done: analyser. Details:
+    `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
+
 ## 189. Reversing four-motor series on the two-burst firmware, repeated (ksk-dphk)
 
 - [ ] **Closes:** where four motors reversing together now lose ticks
@@ -4500,3 +4512,13 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   model's two-burst tick, over four motors) and set the SKR limit from
   it (decisions row).
 - **Output to keep:** `rev4.txt`, `rev4.log`.
+
+  - Result 2026-12-01 (bench, `main` b882eb77, sweep image advertising 25, drivers off):
+    PASSED for the entry's criterion, `segment` NOT refitted. Three series of rev4: every N
+    from 1 to 25 a clean pass in all three (highest clean pass 25); no lost tick; longest
+    tick 685-929 (N=12: 825/787/775; N=25: 929/878/875); log: most emits per tick 1, ticks
+    with a motor stepping twice 0 throughout. Because no two-sample tick occurred, the
+    reversal-tick term of the model was not measured and the limit 12 cannot be refit from
+    this data. Steady 4 (regression): typical 491 at 12, 507 at 14 (#186 464), 594 at 25
+    (#186 552), longest 684/716/789, all clean. Details:
+    `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
