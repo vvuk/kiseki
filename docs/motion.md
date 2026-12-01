@@ -354,10 +354,11 @@ poll) first emits what is buffered, so samples keep their order.
   `step::max_steps_per_tick(chip, STEP ports, driven motors)`, generated
   as `board::MAX_STEPS_PER_TICK` and reported as
   `Capabilities::max_steps_per_tick`: on the G0 the burst cost model's
-  `BurstCost::advertised` (below; PROPOSED pending hardware test #186):
-  **SKR (four motors) 14 steps per tick = 140 000 steps/s per motor**
-  (1750 mm/s at 80 steps/mm, far above any axis limit; the example
-  Ender's E at 93 steps/mm: 1505 mm/s of filament), **EBB36 (one motor)
+  `BurstCost::advertised` (below; PROPOSED, hardware tests #188, #189):
+  **SKR (four motors) 12 steps per tick = 120 000 steps/s per motor**
+  (1500 mm/s at 80 steps/mm, far above any axis limit; the example
+  Ender's E at 93 steps/mm: about 1290 mm/s of filament; 14 before
+  ksk-dphk, lowered by the reversal catch-up tick), **EBB36 (one motor)
   25 = 250 000 steps/s**; a build that would advertise 0 is refused. H7
   from the slot estimate. The simulator takes the firmware's value for
   the device's board (`kiseki_sim::firmware_step_limit`; other chips and
@@ -380,17 +381,42 @@ poll) first emits what is buffered, so samples keep their order.
   all motors), then the tick's chore and the statistics. Per slot the
   loop is shared by every motor (`max(count)`, not the sum).
 
-  A **catch-up tick** (entry a whole period late or more: fw-core runs
-  `CATCH_UP` = 2 samples per motor) merges a motor's second sample in the
-  same direction into its buffered count (`step::StepBuffer::push`): one
-  `emit` of up to `2n` slots; a motor reversing between its samples emits
-  first (one more `emit`). Tests `catch_up_tick_merges_on_the_shipped_logic`
-  and `merged_count_at_the_emit_cap_is_conserved`.
+  A **catch-up tick** (two samples due per motor: an entry a whole period
+  late, or a sample deferred by the due rule; fw-core runs at most
+  `CATCH_UP` = 2) merges a motor's second sample in the same direction
+  into its buffered count (`step::StepBuffer::push`): one `emit` of up to
+  `2n` slots. Second samples that reverse go to a second bank, emitted
+  after the first: **at most two `emit` calls per tick** however many
+  motors reverse (ksk-dphk; the single buffer before it emitted the whole
+  buffer at each reversing motor, so four motors reversing at +14/-14
+  were five serial bursts of 14 slots, the 1738-tick overruns of #186).
+  Per motor the order is kept and each DIR change precedes its steps.
+  Tests `catch_up_tick_merges_on_the_shipped_logic`,
+  `four_motor_reversal_catch_up_is_two_bursts`,
+  `mixed_catch_up_ticks_stay_at_two_bursts` and
+  `merged_count_at_the_emit_cap_is_conserved`.
+
+  **Due rule (ksk-dphk).** fw-core decides which samples are due against
+  the tick's scheduled time (`Clock::tick_time`), not against `now` read
+  after the intake: the firmware reports the tick's place on the SysTick
+  grid (`BoardHal::note_tick_entry`; the entry time on a `bench-lean`
+  image), the simulator's clock stands still during a tick so its `now`
+  is that time. Before, a stream whose start phase fell inside the
+  intake's jitter (up to about 250 device ticks) had some samples
+  deferred a tick and played two in the next: the two-sample ticks behind
+  #186, which varied with each run's start tick. Each sample now plays at
+  the first tick at or after its time (test
+  `due_samples_follow_the_scheduled_tick_time`). Two-sample ticks remain
+  after a late entry (an overrun, a masked section of a period).
 
   Typical tick (the model is fitted to the sweep's highest running mean, so its output is a running-mean tick, not the worst single tick): `other + m*motor + emit + n*slot + est(m*plan + (r-1)*run
   + dir)` with `r = min(m, n)` runs of slots. Catch-up tick: `other +
   2m*motor + emit + 2n*slot + est(m*plan + (r-1)*run + dir)` with `r =
-  min(m, 2n)`. `est` adds 25 % to the ESTIMATED terms only.
+  min(m, 2n)`. Reversal catch-up tick (every motor reversing between its
+  two samples at a segment boundary): `other + 2m*motor + m*segment +
+  2 (emit + n*slot + est(m*plan + (r-1)*run + dir))` with `r = min(m,
+  n)`. `est` adds 25 % to the ESTIMATED terms only. Reversals do not pass
+  through small counts: #186's profile c reverses +N to -N at full speed.
 
   | term | device ticks | label | source |
   |---|---|---|---|
@@ -401,6 +427,7 @@ poll) first emits what is buffered, so samples keep their order.
   | `plan` (per motor with steps in an `emit`) | 9 | ESTIMATE (inside the measured `motor + plan` = 42) | the per-motor loop body, about 50 instructions |
   | `run` (per run of slots beyond the first) | 27 | ESTIMATE (not separable in #73: every motor had the same count) | one more pass of the run loop, about 135 instructions |
   | `dir` (DIR stores, 250 ns setup) | 10 | ESTIMATE (not measured: reversing four motors tripped the guard at one step) | 3 device ticks of wait plus the stores |
+  | `segment` (per motor in a reversal catch-up tick: segment end and start, out of line) | 37 | DERIVED | #186 (10 kHz): profile c at 14, longest tick 1738, less the model of that tick as then run (five `emit` calls of 14 slots: 1589), over four motors; no margin |
 
   Check against #73 (no margin, 400-tick period): four motors at one step
   376 = the fit's 366 + `dir` (observed: a guard trip, last tick 367);
@@ -412,20 +439,38 @@ poll) first emits what is buffered, so samples keep their order.
   is left for USB, the link and thread mode); a catch-up tick within 3/2
   of the period (1200), so that an entry up to one whole period late is
   worked off in at most two catch-up ticks, below the `Late` rule's three
-  overrunning ticks in a row. The **advertised** limit keeps the modelled
-  typical tick at or below 3/4 of the period (600: a further 100 device
-  ticks, 12.5 us, of margin below the guard's budget for the #73
-  outliers and the unmeasured terms; PROPOSED).
+  overrunning ticks in a row; both kinds of catch-up tick, merging and
+  reversing, must fit it (a tick over two periods loses a SysTick
+  trigger; 1200 leaves the next tick, entered at most half a period
+  late, its whole typical cost). The **advertised** limit keeps the
+  modelled typical tick at or below 3/4 of the period (600: a further
+  100 device ticks, 12.5 us, of margin below the guard's budget for the
+  #73 outliers and the unmeasured terms) and the catch-up ticks within
+  1200 (PROPOSED).
 
   | motors | modelled tick (margin included) | fits the guard's 700 | advertised (<= 600) | steps/s per motor |
   |---|---|---|---|---|
   | 1 | 247 + 8 N (25: 447) | 25 | 25 | 250 000 |
   | 2 | 325 + 8 N (25: 525) | 25 | 25 | 250 000 |
   | 3 | 403 + 8 N (24: 595) | 25 (603) | 24 | 240 000 |
-  | 4 | 481 + 8 N (14: 593; 25: 681) | 25 | 14 | 140 000 |
+  | 4 | 481 + 8 N (12: 577; 14: 593; 25: 681) | 25 | 12 (reversal tick) | 120 000 |
 
-  Catch-up at the advertised limit: four motors at 14, 837 of 1200. These
-  are predictions; hardware test #186 runs the sweep at 10 kHz.
+  Reversal catch-up tick (two bursts): four motors 1000 + 16 N from N = 4
+  (12: 1192; 14: 1224, over 1200), three 1207 at 25 (so three motors stay
+  at 24), one motor 421 + 16 N. Merging catch-up tick of four motors at
+  12: 805. Worst tick of four motors reversing at 14: 1589 modelled as
+  the firmware ran it before ksk-dphk (1738 measured, #186), 1224 after.
+  These are predictions; hardware tests #188 and #189 re-run profile c and
+  the `rev4` series on the two-burst firmware.
+
+  **H723 (not measured, not modelled).** The H723 burst tick (20 kHz, 400
+  device ticks) runs the same fw-core and `StepBuffer`, so it gets both
+  fixes; its limit (`H7_SLOT_COST`, 16 at four STEP ports) budgets one
+  burst of 35 us in the 50 us tick. A two-sample reversal tick is now two
+  such bursts plus two evaluations of every motor, roughly 80-90 us by
+  that estimate: over one period, under two (before ksk-dphk up to nine
+  bursts with eight motors reversing, several periods). Its catch-up tick
+  is not in the H7 model at all; bean ksk-d6vv.
 
   **History.** Before #73 the model was an UNVALIDATED estimate (`other`
   92 and `motor` 48 fitted to two points, `emit` 84 and `slot` 10

@@ -4405,6 +4405,12 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   - Not done: the 300 concurrent `identify` requests (the CLI opens the port exclusively,
     "Device or resource busy"; 0 of 300 reached the device). Normal image restored,
     identifies (800, 14, bench false).
+  - Diagnosis and fix (ksk-dphk, 2026-12-01, simulator and host only): the long ticks are
+    ticks with two samples per motor across the reversal; the single burst buffer emitted
+    the whole buffer at each reversing motor (five bursts of 14 for four motors), and the
+    due rule read `now` after the intake, so the start phase decided whether samples doubled
+    up. Now at most two bursts per tick and samples due on the tick's scheduled time; SKR
+    limit 12. Re-run as #188 and #189.
 
 ## 187. X/Y motion and homing on the Ender 3 at 10 kHz (needs the user)
 
@@ -4416,7 +4422,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Do:** normal image (`cd fw && cargo build --release`, flash), then the
   same steps as the hardware session: `kiseki-cli --config
   printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
-  800`, `max_steps_per_tick 14`), home X and Y, then
+  800`, `max_steps_per_tick 12` since ksk-dphk), home X and Y, then
   `kiseki-cli --config printers/ender3-hwtest.kdl gcode printers/hwtest-xy-square.gcode`.
 - **Expected:** homing X/Y as at 20 kHz; the trigger is sampled every
   100 us (was 50 us), so the reported trigger position is quantised to
@@ -4425,3 +4431,66 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   microstep (12.5 um); repeated homing agrees within a microstep. The
   square closes on the start position; no fault; motor sound may differ
   (steps clumped per 100 us instead of 50 us). Record anything audible.
+
+## 188. Profile c at the limit on the two-burst firmware, repeated (ksk-dphk)
+
+- [ ] **Closes:** that a tick with two samples per motor across a reversal
+  is at most two bursts on hardware and loses no motion tick at the SKR's
+  advertised limit (decisions rows "G0 burst limit at 10 kHz", "Due
+  samples against the tick's scheduled time"; `StepBuffer` two banks).
+  #186 lost 18 ticks here at 14 with the old buffer.
+- **Equipment:** SKR Mini E3 V3.0 on USB, J-Link for resets, drivers held
+  off by the bench image (no motor, heater or fan driven). Optional: the
+  logic analyser on the step mirror pins.
+- **Do** (in `fw/` of the commit under test; `$CLI` as in #186):
+
+  ```sh
+  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  # flash it:
+  $CLI --serial $DEV identify      # motion_tick_ticks 800, max_steps_per_tick 12, bench true
+  $CLI --serial $DEV bench stream --profile c --seconds 20 --repeat 10 | tee rev-limit.txt
+  # in parallel, the firmware log (10 s lines, includes the burst counters):
+  probe-rs attach --chip STM32G0B1RE target-burst/thumbv6m-none-eabi/release/kiseki-fw-stm32 | tee rev-limit.log
+  #   write 0 to DEMCR and reset after the attach (fw/README.md)
+  # optional analyser image: KISEKI_STEP_MIRROR=PB5,PB8,PB9 ... --features bench-stream,
+  #   at a reversal tick at most two step bursts with the DIR edges between them
+  ```
+
+- **Pass:** each of the ten runs (each a new start phase): no fault,
+  bit-exact, `motion ticks lost` 0, guard not tripped, longest tick under
+  1600 (two periods; model of the reversal tick 1192 at 12 without the
+  chore), and every 10 s log line `burst ticks: most emits in one tick`
+  at most 2. Record per run the longest tick, `over`, the entry lateness
+  from own overrun, and the log's count of ticks with a motor stepping
+  twice (expected small and the same order across runs: the start phase
+  no longer decides it).
+- **Output to keep:** `rev-limit.txt`, `rev-limit.log`, the identify output.
+
+## 189. Reversing four-motor series on the two-burst firmware, repeated (ksk-dphk)
+
+- [ ] **Closes:** where four motors reversing together now lose ticks
+  (the `segment` term of `G0_BURST_COST` and the SKR limit 12, PROPOSED);
+  #186's `rev4` series failed intermittently from 8 and at 15 with the old
+  buffer.
+- **Equipment:** as #188, the sweep image advertising 25.
+- **Do:**
+
+  ```sh
+  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  # flash it:
+  $CLI --serial $DEV identify      # max_steps_per_tick 25
+  $CLI --serial $DEV bench stream --profile s --seconds 10 --series rev4 --repeat 3 | tee rev4.txt
+  # firmware log alongside as in #188 (rev4.log)
+  ```
+
+- **Pass:** in each of the three series, every N up to 12 a clean pass
+  (no lost tick, longest tick under 1600) and the log's most emits per
+  tick at most 2 throughout. Record the highest clean pass per repeat and
+  the longest tick per N; the model predicts the reversal tick 1000 +
+  16 N plus the chore (13: 1208, over the 1200 budget; a lost tick is
+  expected only past two periods, about N = 37 by the model, so passes
+  above 12 are likely and do not raise the limit by themselves).
+- **Then:** refit `segment` (longest tick of the reversal rows minus the
+  model's two-burst tick, over four motors) and set the SKR limit from
+  it (decisions row).
+- **Output to keep:** `rev4.txt`, `rev4.log`.

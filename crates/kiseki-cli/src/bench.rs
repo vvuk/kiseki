@@ -1227,7 +1227,7 @@ where
         if o.repeat > 1 {
             println!("repeat {round} of {}", o.repeat);
         }
-        if stop() {
+        if round > 1 && stop() {
             break;
         }
         out.extend(run_round(c, caps, o, stop, rec.as_ref())?);
@@ -2207,7 +2207,10 @@ mod tests {
         o2.repeat = 2;
         let r2 = main(&mut c, &caps, &o2).unwrap();
         assert_eq!(r2.len(), 2, "{r2:?}");
-        assert!(r2.iter().all(|r| r.contains("fault: none; final positions bit-exact")));
+        assert!(
+            r2.iter()
+                .all(|r| r.contains("fault: none; final positions bit-exact"))
+        );
         let mut args: Vec<String> = ["stream", "--repeat", "3"].map(String::from).to_vec();
         assert_eq!(Opts::parse(&args).unwrap().repeat, 3);
         args[2] = "0".into();

@@ -266,8 +266,8 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 one motor may emit in one motion tick; above it the device emits the steps
 and raises a `Late` `StopMotion` fault. STM32 firmware reports its
 build's limit (`board::MAX_STEPS_PER_TICK`: on the G0B1 from the burst
-cost model for the driven motors, SKR 14, EBB36 25, PROPOSED pending
-hardware test #186; 20/19/17/16 for 1..4 STEP ports on the H723; cap 25
+cost model for the driven motors, SKR 12, EBB36 25, PROPOSED pending
+hardware tests #188 and #189; 20/19/17/16 for 1..4 STEP ports on the H723; cap 25
 (`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 250 k steps/s at the G0
 burst build's 10 kHz, 500 k at the H723's 20 kHz,
 parallel step slots: `docs/motion.md`)), the simulator the firmware's

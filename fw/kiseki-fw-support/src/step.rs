@@ -188,9 +188,15 @@ impl SlotCost {
 ///   slot + est(m * plan + (r - 1) * run + dir)` with `r = min(m, 2 n)`:
 ///   the burst `step` merges a motor's second sample into its pending count
 ///   when the direction is the same ([`StepBuffer::push`]), so it is one
-///   `emit` with up to `2 n` slots (a motor reversing between its two
-///   samples adds one `emit`; a reversal passes through zero speed, so its
-///   counts are small).
+///   `emit` with up to `2 n` slots;
+/// * a reversal catch-up tick (two samples per motor, every motor reversing
+///   between them, ksk-dphk): `other + 2 m * motor + m * segment + 2 (emit
+///   + n * slot + est(m * plan + (r - 1) * run + dir))` with `r = min(m,
+///   n)`: the second samples that reverse go out as a second burst
+///   ([`StepBuffer`], at most two per tick). Its counts need not be small: a
+///   reversal at a segment boundary (hardware test #186's profile c, +N to
+///   -N) is full speed on both sides, and there every motor also starts a
+///   segment (`segment`).
 ///
 /// `est(x)` = `x` plus [`BurstCost::margin_pct`] percent: the margin on the
 /// ESTIMATED terms (`plan`, `run`, `dir`). The MEASURED terms (`other`,
@@ -214,6 +220,9 @@ pub struct BurstCost {
     pub dir: u32,
     /// One parallel step slot (high and low waits, pin writes, loop).
     pub slot: u32,
+    /// Per motor in a reversal catch-up tick: its segment end and start
+    /// (`segment_done`, `start_segment`, out of line in flash).
+    pub segment: u32,
     /// Margin (percent) on the ESTIMATED terms (`plan`, `run`, `dir`).
     pub margin_pct: u32,
     /// Motion tick period (device ticks).
@@ -257,10 +266,20 @@ pub const H7_BURST_PERIOD: u32 = 400;
 ///   same count).
 /// * `dir` 10: ESTIMATED, the 250 ns setup plus the stores and reads; not
 ///   measured (reversing four motors tripped the guard at one step).
+/// * `segment` 37: DERIVED from hardware test #186 (SKR, 2026-12-01, 10
+///   kHz, drivers off): the longest tick of profile c at 14 steps, 1738,
+///   less this model's cost of that tick as the firmware then ran it (five
+///   `emit` calls of 14 slots, the single buffer before ksk-dphk: 1589),
+///   over the four motors; it holds the four segment ends and starts and
+///   whatever else that tick carried. No margin (it is a residual of a
+///   measurement, not counted code).
 /// * `margin_pct` 25 on the ESTIMATED terms.
 /// * budget: one sample per motor within the overrun guard's window rule,
 ///   7/8 of the period ([`crate::tick_guard::budget`]: 700); a catch-up
-///   tick within 3/2 of the period (1200).
+///   tick, merging or reversing, within 3/2 of the period (1200): the tick
+///   after it is entered at most half a period late and plays one sample
+///   per motor, so no SysTick trigger is lost (a tick over two periods
+///   loses one).
 ///
 /// Check against #73 at 400 (no margin): k = 4, N = 1 is 376 (the fit's
 /// 366 plus the unmeasured `dir` 10; observed: a guard trip, last tick
@@ -269,11 +288,15 @@ pub const H7_BURST_PERIOD: u32 = 400;
 ///
 /// At 800 device ticks it predicts (margin included): one motor 247 + 8 N
 /// (25 steps: 447), two 325 + 8 N (25: 525), three 403 + 8 N (24: 595),
-/// four 481 + 8 N (14: 593; 25: 681 of the 700 budget). The advertised
-/// limit ([`BurstCost::advertised`]) keeps the modelled tick at or below
-/// 3/4 of the period (600): SKR (four motors) 14 steps per tick, EBB36
-/// (one) 25. PROPOSED pending the 10 kHz bench confirmation (hardware test
-/// #186).
+/// four 481 + 8 N (14: 593; 25: 681 of the 700 budget). The reversal
+/// catch-up tick of four motors costs 1000 + 16 N from N = 4 (14: 1224,
+/// over 1200; 12: 1192); one motor 421 + 16 N. The advertised limit
+/// ([`BurstCost::advertised`]) keeps the modelled tick at or below 3/4 of
+/// the period (600) and both catch-up ticks within 1200: SKR (four motors)
+/// 12 steps per tick (the reversal tick decides; 14 before ksk-dphk),
+/// EBB36 (one) 25. PROPOSED; #186 measured the old single buffer (five
+/// bursts, longest tick 1738 at 14, motion ticks lost); hardware tests
+/// #188 and #189 check the two-burst tick.
 pub const G0_BURST_COST: BurstCost = BurstCost {
     other: 110,
     motor: 33,
@@ -282,6 +305,7 @@ pub const G0_BURST_COST: BurstCost = BurstCost {
     run: 27,
     dir: 10,
     slot: 8,
+    segment: 37,
     margin_pct: 25,
     period: G0_BURST_PERIOD,
 };
@@ -336,6 +360,27 @@ impl BurstCost {
             .saturating_add(self.emit_cost(m, steps.saturating_mul(2)))
     }
 
+    /// Modelled cost (device ticks, margin included) of a reversal
+    /// catch-up tick: two samples per motor, every motor reversing between
+    /// them at a segment boundary, so two bursts of at most `steps` each
+    /// ([`StepBuffer`]) and a segment end and start per motor.
+    pub const fn reversal_cost(&self, motors: u32, steps: u32) -> u32 {
+        let m = if motors == 0 { 1 } else { motors };
+        self.other
+            .saturating_add(m.saturating_mul(self.motor).saturating_mul(2))
+            .saturating_add(m.saturating_mul(self.segment))
+            .saturating_add(self.emit_cost(m, steps).saturating_mul(2))
+    }
+
+    /// The costlier catch-up tick at `motors` x `steps`: merging
+    /// ([`BurstCost::catch_up_cost`]) or reversing
+    /// ([`BurstCost::reversal_cost`]).
+    pub const fn worst_catch_up_cost(&self, motors: u32, steps: u32) -> u32 {
+        let a = self.catch_up_cost(motors, steps);
+        let b = self.reversal_cost(motors, steps);
+        if a > b { a } else { b }
+    }
+
     /// Budget of a typical (running-mean) tick: the overrun guard's window rule, 7/8 of
     /// the period.
     pub const fn budget(&self) -> u32 {
@@ -351,7 +396,7 @@ impl BurstCost {
     /// Both ticks within their budgets at `motors` x `steps`.
     pub const fn fits(&self, motors: u32, steps: u32) -> bool {
         self.tick_cost(motors, steps) <= self.budget()
-            && self.catch_up_cost(motors, steps) <= self.catch_up_budget()
+            && self.worst_catch_up_cost(motors, steps) <= self.catch_up_budget()
     }
 
     /// Most steps per motor per tick that [`BurstCost::fits`] with every
@@ -370,12 +415,13 @@ impl BurstCost {
     /// costs at most [`BurstCost::advertised_budget`] (3/4 of the period:
     /// a margin of 1/8 of the period below the guard's window budget, on
     /// top of the margin on the ESTIMATED terms) and whose catch-up tick
-    /// fits [`BurstCost::catch_up_budget`]. PROPOSED (bean ksk-afus).
+    /// fits [`BurstCost::catch_up_budget`], merging or reversing.
+    /// PROPOSED (beans ksk-afus, ksk-dphk).
     pub const fn advertised(&self, motors: u32) -> u32 {
         let mut n = 0;
         while n < MAX_STEPS_PER_TICK
             && self.tick_cost(motors, n.saturating_add(1)) <= self.advertised_budget()
-            && self.catch_up_cost(motors, n.saturating_add(1)) <= self.catch_up_budget()
+            && self.worst_catch_up_cost(motors, n.saturating_add(1)) <= self.catch_up_budget()
         {
             n = n.saturating_add(1);
         }
@@ -1030,19 +1076,39 @@ mod tests {
         assert_eq!(c.tick_cost(3, 24), 403 + 192);
         assert_eq!(c.tick_cost(4, 14), 481 + 112);
         assert_eq!(c.tick_cost(4, 25), 681);
-        // Every motor count up to four fits the guard's budget at 25.
-        assert_eq!([c.limit(1), c.limit(2), c.limit(3), c.limit(4)], [25; 4]);
-        // Advertised (3/4 of the period): SKR (4 motors) 14, EBB36 (1) 25.
+        // The guard's budget and the catch-up budgets: 25 for one and two
+        // motors, three 24, four 12 (the reversal tick decides both).
+        assert_eq!(
+            [c.limit(1), c.limit(2), c.limit(3), c.limit(4)],
+            [25, 25, 24, 12]
+        );
+        // The reversal catch-up tick (ksk-dphk): four motors 1000 + 16 N,
+        // one 421 + 16 N.
+        assert_eq!(c.reversal_cost(4, 14), 1224);
+        assert_eq!(c.reversal_cost(4, 12), 1192);
+        assert_eq!(c.reversal_cost(4, 13), 1208);
+        assert_eq!(c.reversal_cost(1, 25), 421 + 400);
+        assert!(c.reversal_cost(4, 14) > c.catch_up_cost(4, 14));
+        // #186 basis of `segment`: the old single buffer ran that tick as
+        // five bursts of 14 (motors 1, 2, 2, 2, 1): 1589 modelled, 1738
+        // measured, (1738 - 1589) / 4 = 37.
+        let old = c.other + 8 * c.motor + 2 * c.emit_cost(1, 14) + 3 * c.emit_cost(2, 14);
+        assert_eq!(old, 1589);
+        assert_eq!((1738 - old) / 4, c.segment);
+        // Advertised (3/4 of the period, catch-up ticks within 1200): SKR
+        // (4 motors) 12 (the reversal tick decides), EBB36 (1) 25.
         let a: Vec<u32> = (1..=4).map(|m| c.advertised(m)).collect();
-        assert_eq!(a, [25, 25, 24, 14]);
+        assert_eq!(a, [25, 25, 24, 12]);
         assert!(c.tick_cost(4, 15) > 600);
         assert!(c.catch_up_cost(4, 14) <= c.catch_up_budget());
         assert_eq!(c.catch_up_cost(4, 14), 110 + 8 * 33 + 80 + 28 * 8 + 159);
-        assert_eq!(max_steps_per_tick(false, 1, 4), Some(14));
+        assert!(c.worst_catch_up_cost(4, 12) <= c.catch_up_budget());
+        assert!(c.worst_catch_up_cost(3, 24) <= c.catch_up_budget());
+        assert_eq!(max_steps_per_tick(false, 1, 4), Some(12));
         assert_eq!(max_steps_per_tick(false, 1, 1), Some(25));
         assert_eq!(max_steps_per_tick(false, 2, 4), None);
-        // SKR: 140 000 steps/s per motor = 1750 mm/s at 80 steps/mm.
-        assert_eq!(max_step_rate(10_000, 14), 140_000);
+        // SKR: 120 000 steps/s per motor = 1500 mm/s at 80 steps/mm.
+        assert_eq!(max_step_rate(10_000, 12), 120_000);
         assert_eq!(c.sustained_pct(4, 14), 100);
     }
 

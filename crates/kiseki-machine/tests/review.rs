@@ -310,9 +310,9 @@ fn simulator_enforces_its_step_limit() {
         let d = &mut devs[0];
         // The SKR's firmware limit (the G0 burst cost model with four
         // motors at 10 kHz).
-        assert_eq!(d.info.caps.max_steps_per_tick, 14);
+        assert_eq!(d.info.caps.max_steps_per_tick, 12);
         let start = d.clock.tick_in(Duration::from_millis(50));
-        // 40 microsteps per motion tick, the limit is 14.
+        // 40 microsteps per motion tick, the limit is 12.
         let seg = kiseki_host::motion::decel_to_rest(40.0, 50);
         d.client
             .request::<kiseki_proto::StartStream>(&kiseki_proto::StreamStart {

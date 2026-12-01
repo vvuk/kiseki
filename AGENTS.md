@@ -42,8 +42,12 @@ drivers off (#171, #172; no motor driven); burst output is the default.
 The G0 burst motion tick is 10 kHz (800 device ticks; user decision
 2026-11-30 after hardware test #73 showed four motors cannot step on
 every tick at 20 kHz), with the step limit from the cost model fitted to
-#73 (SKR 14 steps/tick, EBB36 25); not yet run on hardware at 10 kHz
-(#186, #187); the H723 stays at 20 kHz. CAN firmware for
+#73 (SKR 12 steps/tick, EBB36 25); at 10 kHz the bench (#186, drivers
+off) lost motion ticks with four motors reversing at 14, traced to the
+burst buffer serialising a two-sample reversal tick into five bursts and
+to the due rule (ksk-dphk: now at most two bursts per tick, samples due
+on the tick's scheduled time, SKR limit 12; not yet re-run on hardware,
+#188, #189); the H723 stays at 20 kHz. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and

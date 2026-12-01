@@ -170,8 +170,13 @@ in `docs/hardware-test-queue.md`.
   single long tick is only counted. A catch-up tick (fw-core runs two
   samples per motor after an entry a whole period late) merges a motor's
   second sample into its buffered count when the direction is the same
-  (`step::StepBuffer`): one `emit` per tick, not one per motor and sample
-  (`impl`; hardware test #73 "catch-up burst" checks it on the analyser).
+  (`step::StepBuffer`); second samples that reverse go to a second burst,
+  so a catch-up tick is at most two `emit` calls (ksk-dphk; `impl`;
+  hardware tests #188, #189). Due samples are decided on the tick's
+  scheduled SysTick time (`BoardHal::tick_at`, `Clock::tick_time`), not on
+  `now` after the intake. A `bench-stream` image logs the most `emit`
+  calls in one tick and the ticks with a motor stepping twice every 10 s
+  (`burst ticks: ...`).
 * **Overrun guard** (ksk-2823; user requirement: USB must always come
   up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
   from handler entry to its end (late entry because thread mode held the

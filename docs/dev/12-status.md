@@ -55,7 +55,7 @@ Everything else. In particular:
 | area | state | queue entries |
 |---|---|---|
 | STEP, DIR and ENABLE signals on an analyser; a motor moving | not run | 13 to 15, 31, 38, 62 |
-| step rate at the limit | swept at 20 kHz (#73: one motor 14, two 7, three 2, four none); G0 burst tick lowered to 10 kHz, limit there predicted (SKR 14), not yet run (ksk-afus) | 69 to 73, 186 |
+| step rate at the limit | swept at 20 kHz (#73: one motor 14, two 7, three 2, four none); G0 burst tick lowered to 10 kHz; #186 lost ticks with four motors reversing at 14 (ksk-dphk: two-burst catch-up tick, scheduled due rule, SKR limit 12), re-run owed | 69 to 73, 186, 188, 189 |
 | TMC2209 over UART | not run | 27 to 30, 35, 37 |
 | inputs, endstops, homing, relayed stops | not run | 23 to 25, 32 to 34, 39 |
 | host-loss release, signals, watchdog | not run | 40 to 46 |

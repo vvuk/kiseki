@@ -79,7 +79,11 @@ sample above the limit is still emitted in full, so the pins carry the
 evaluator's count, and then the motor raises `Late` (`StopMotion`,
 `detail` = the step count). The burst `step` merges a motor's second
 sample of a catch-up tick into the same burst when the direction is the
-same (`step::StepBuffer`).
+same (`step::StepBuffer`); a second sample in the other direction goes
+to a second burst, so a catch-up tick is at most two bursts however many
+motors reverse (ksk-dphk). fw-core decides which samples are due against
+the tick's scheduled time (`Clock::tick_time`), so intake work never
+doubles a sample up.
 
 ### Where the code is
 

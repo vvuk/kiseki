@@ -2274,7 +2274,7 @@ mod tests {
     }
 
     /// The simulated device takes the firmware's burst step limit of its
-    /// board: SKR 14 with its four motors (24 with three), EBB36 and the
+    /// board: SKR 12 with its four motors (24 with three), EBB36 and the
     /// Zero tool stand-in 25 (one motor), Octopus H723 16 (four STEP ports,
     /// estimate), the Zero main stand-in H723 20 (one port, estimate); the
     /// simulator-only seven-motor G0 board is one the firmware would not
@@ -2288,7 +2288,7 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused)
         };
-        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(14));
+        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(12));
         assert_eq!(
             lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
             Some(24)
