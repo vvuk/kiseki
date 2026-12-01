@@ -4924,3 +4924,65 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Pass:** `idle` after start; stop takes under 15 s, drivers released,
   socket removed; `journalctl --user -u kiseki-daemon` shows the daemon's
   stderr.
+
+## 220. Config reload with the SKR attached (ksk-2j7t) (needs the user)
+
+- **Energised:** X and Y drivers enabled and homed before the reload
+  (the reload releases them). No heater, no Z, no E.
+
+- [ ] **Closes:** `config.reload` and SIGHUP against a real device: an
+  unchanged file does nothing, a broken file leaves the running session
+  untouched, a changed file ends the session (every device halted,
+  motors released) and brings the board up again with the new config;
+  a reload after an `estop` comes up halted and latched.
+- **Equipment:** as #197 (`$C` is `kiseki-cli --daemon`); a copy of
+  `printers/ender3-hwtest.kdl` the daemon was started with, to edit.
+- **Do:**
+
+  ```sh
+  $C enable; $C home x y
+  $C reload                    # (a) unchanged
+  # (b) break the copy (a misspelt node name), then:
+  $C reload; echo $?           # errors printed, exit 1; status still idle, homed
+  # (c) restore it and change faulted-release-timeout, then:
+  kill -HUP $(pidof kiseki-daemon); sleep 3; $C log | tail
+  $C status                    # idle, nothing homed
+  # (d) $C enable; $C estop; $C reload  (after one more edit)
+  $C status                    # faulted, latched; $C recover -> idle
+  ```
+
+- **Pass:** (a) answered "unchanged", motors stay energised, still
+  homed; (b) the diagnostics printed, `status` unchanged (homed,
+  enabled); (c) the event log shows the SIGHUP, the session end and a new
+  bring-up; drivers released (shafts turn by hand) and the board back
+  `idle` within a few seconds; (d) the new machine comes up `faulted`
+  with the stop's reason, everything but `recover`/`reconnect`/`reload`
+  refused until `recover`.
+- **Output to keep:** daemon stderr, `$C log` after each step.
+
+## 221. machine.abort with a real move (ksk-2j7t) (needs the user)
+
+- **Energised:** X and Y drivers enabled; X and Y home and a long move is
+  aborted. No heater, no Z, no E.
+
+- [ ] **Closes:** `machine.abort` ends a running console move on the SKR
+  at once (the machine faults, the board halts), latches nothing, and
+  `clear-queue` drops what waits behind it.
+- **Equipment:** as #197.
+- **Do:**
+
+  ```sh
+  $C enable; $C home x y; $C gcode G1 X20 Y20 F6000
+  $C gcode G1 X200 Y200 F1200 &      # a long slow move
+  $C gcode M114 &                    # queued behind it
+  sleep 2; $C clear-queue; time $C abort
+  $C status                          # faulted; homing lost
+  $C recover; $C home x y            # no latch: recover is enough
+  ```
+
+- **Pass:** `clear-queue` reports 1 cancelled and the `M114` client gets
+  `cancelled`; `abort` answers `gcode.run: told to end`; the toolhead
+  stops within one motion tick of the move's answer (no further steps)
+  and stays; `status` is `faulted` with the abort's reason; `recover`
+  succeeds without anything else.
+- **Output to keep:** the `time` value, `status` after the abort.

@@ -294,11 +294,21 @@ flowchart LR
   one. The stop latch spans sessions: a machine that appears while it is
   set is halted at once. The telemetry tap's sockets outlive a session
   (`Tap::detach`).
+* **Reload, abort, clear, log (slice 2b).** `config.reload` (and
+  SIGHUP) runs on the command thread: an unchanged file does nothing, a
+  broken one changes nothing, a changed one ends the session through the
+  reconnect path and brings it up with the new config (the latch is
+  untouched). `machine.abort` calls `Machine::abort` for the running
+  console command (no latch, the queue is kept; refused during a job);
+  `queue.clear` drops what waits; `log.get` pages the kept event log
+  (`docs/daemon-proposal.md` section 14).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
   ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs);
   device absence, loss and return in
-  [`tests/devices.rs`](../../crates/kiseki-daemon/tests/devices.rs)); one
+  [`tests/devices.rs`](../../crates/kiseki-daemon/tests/devices.rs);
+  reload, abort, clear and log in
+  [`tests/control.rs`](../../crates/kiseki-daemon/tests/control.rs)); one
   real-time test runs the binary without `--sim` against the simulated
   printer on a pty
   ([`tests/real_device.rs`](../../crates/kiseki-daemon/tests/real_device.rs)).

@@ -4,7 +4,7 @@
 > the daemon opens the devices of the config (USB, serial, CAN) exactly as
 > `kiseki-cli --config` does, but that path has been tested only against
 > the simulated printer behind a pty, not on the SKR; the hardware tests
-> are #196 to #201 in `docs/hardware-test-queue.md`. Everything else on
+> are #196 to #201, #220 and #221 in `docs/hardware-test-queue.md`. Everything else on
 > this page was run on the simulator (`--sim`).
 
 `kiseki-daemon` is one long-running process per printer. It owns the
@@ -113,6 +113,54 @@ Afterwards everything is refused until you `recover`, as after any
 emergency stop; each further stop needs its own `recover` afterwards.
 Simulator only, like the rest of the daemon.
 
+## Reloading the config
+
+After editing the printer config, `kiseki-cli --daemon reload` (or
+`kill -HUP <pid of kiseki-daemon>`) loads the file again:
+
+* **unchanged**: nothing happens;
+* **does not load**: the errors are printed (exit code 1) and the running
+  printer is not touched; with SIGHUP they are in the event log
+  (`kiseki-cli --daemon log`);
+* **changed**: the session ends exactly as for `reconnect` (heaters off,
+  every device halted, **motors released, homing lost**) and the printer
+  is brought up with the new config.
+
+It is refused while a print runs or is paused and during start-up. It is
+allowed after an emergency stop: the printer then comes up halted and
+still needs `recover`. A daemon that started with a broken config
+(`config-error`) comes up once a reload finds the file fixed. Restart the
+daemon instead to change its command-line options or the real-time
+priority setting.
+
+## Ending a long command
+
+`kiseki-cli --daemon abort` ends the console or typed command that is
+running now (a slow move, a homing, a probing run, a heat wait):
+
+* a move, homing or probing stops, and the machine is `faulted` (every
+  device halted, heaters off, homing lost) until `recover`; a heat wait
+  (M109, M190) ends with every heater target set to 0 and the machine
+  stays ready;
+* unlike the emergency stop it latches nothing and cancels nothing that
+  waits behind: those commands run next (and are refused while the
+  machine is faulted). `clear-queue` drops them first if they should not
+  run;
+* it does **not** end a dwell (`G4`): that runs to its end; use the
+  emergency stop;
+* it is refused during a print (use `cancel`, or the emergency stop);
+* with nothing running it does nothing.
+
+The emergency stop remains the one command that always stops the
+printer, whatever runs and whatever waits.
+
+`kiseki-cli --daemon clear-queue` drops every command still waiting
+(each is answered `cancelled`); the running one goes on.
+
+`kiseki-cli --daemon log [--after SEQ] [--limit N]` prints the kept event
+log (the last 500 events), oldest first, 100 per page by default; when
+more follow it prints the `--after` value for the next page.
+
 ## Files
 
 A print starts from a file in the daemon's G-code directory. There is no
@@ -165,6 +213,10 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | `print FILE [--no-wait]` | start a job and follow it; exit code 0 done, 1 failed, 2 cancelled. Interrupting the client leaves the job running |
 | `pause`, `resume`, `cancel` | job control (from another terminal) |
 | `estop` | emergency stop |
+| `reload` | load the config file again (above); exit code 1 when it does not load |
+| `abort` | end the running console or typed command (above) |
+| `clear-queue` | drop every waiting command |
+| `log [--after SEQ] [--limit N]` | the event log |
 
 A refused command prints the error code and the reason and exits with 1:
 
@@ -215,17 +267,14 @@ error: state: gcode.run: not while faulted
 * **A daemon bug stops the printer.** If any thread of the daemon fails,
   it halts the machine (heaters off), keeps the stop latched and exits
   with code 70; systemd restarts it, latched.
-* A long console command (a slow move, a heat wait) can only be ended by
-  the emergency stop for now.
-* **Not built yet** (deferred to a later step, although the design lists
-  them for this slice): reloading the config (`config.reload`, SIGHUP),
-  `machine.abort`, `queue.clear` and `log.get`. Restart the daemon to
-  load a changed config.
+* A long console command is ended by `abort` (not a dwell) or the
+  emergency stop.
 
 ## The web page
 
 With `web/dist` built, open `http://127.0.0.1:8780/#/control`: state and
-position, heaters and fans, enable / home / release / recover, the shared
+position, heaters and fans, enable / home / release / recover /
+reconnect, abort (of the running command) and reload config, the shared
 console, a file list with start, pause, resume and cancel, the event log,
 and the emergency stop button. The page reconnects by itself when the
 daemon restarts.

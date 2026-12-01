@@ -423,6 +423,7 @@ fn abort_mid_move_ends_it_without_a_latch() {
     let (r, c) = Rig::up(30, &[]);
     let other = r.client();
     home(&c);
+    gcode(&c, "M104 S50").unwrap();
     gcode(&c, "G1 X20 Y20 F6000").unwrap();
     let mv = send_gcode(&c, "G1 X200 Y200 F1200");
     // Behind it, from another client: stays queued (abort keeps the queue).
@@ -446,6 +447,7 @@ fn abort_mid_move_ends_it_without_a_latch() {
     let d = c.state().unwrap();
     assert_eq!(d.summary, Summary::Faulted);
     assert_eq!(d.machine.as_ref().unwrap().homed, [false; 3]);
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
     let at = r.toolhead();
     r.sleep(500);
     assert_eq!(r.toolhead(), at, "moved after the abort");

@@ -614,7 +614,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | `estop` while faulted or shut down: no-op | always `Machine::halt` when a machine exists (idempotent; a shut-down machine ignores it); never decided from the published state |
 | `estop` and the queue: not specified (`queue.clear` separate) | an `estop` cancels every queued command and latches: only a `machine.recover` requested afterwards clears it |
 | the publisher takes one short look at the machine | only if the machine lock is free; otherwise the document carries the previous look and its age (`machine_age_s`) |
-| `machine.abort`, `queue.clear`, `log.get`, `config.reload` | not built (deferred to bean ksk-2j7t; section 13). A long console command can be ended only by `estop` |
+| `machine.abort`, `queue.clear`, `log.get`, `config.reload` | not built in slice 1 or 2 (bean ksk-2j7t); built since: section 14 |
 | `no-device`: bring-up retried every 2 s | one bring-up at start, not retried (slice 2) |
 | `config-error` | built: a config that does not load leaves the API up with the diagnostics |
 | the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `kiseki-cli print` does |
@@ -852,7 +852,7 @@ Hardware numbers are owed (#198).
 
 | proposal | built |
 |---|---|
-| slice 2 includes `config.reload` and `SIGHUP`, and section 3 lists `machine.abort`, `queue.clear`, `log.get` | none of the four is built: deferred to bean ksk-2j7t (the brief for this slice excluded them although this proposal lists them for slice 2); `estop` ends a long console command |
+| slice 2 includes `config.reload` and `SIGHUP`, and section 3 lists `machine.abort`, `queue.clear`, `log.get` | none of the four is built in slice 2: deferred to bean ksk-2j7t (the brief for this slice excluded them although this proposal lists them for slice 2); built since as a separate small slice (section 14) |
 | SIGINT/SIGTERM follow the CLI rule (halt, motors kept enabled) | the daemon shuts the machine down (heaters off, every device halted, **motors released**), after cancelling a running job; the CLI's rule keeps them enabled only because the CLI exits without dropping its machine (whose drop releases them). Question for the user |
 | `session.reconnect` while an estop is latched: not specified | taken; the new machine is halted as it comes up; the latch stays until a recover requested after the stop |
 | bring-up retry: every 2 s | as proposed; the summary stays `no-device` during a retry (not `connecting`), and a repeated failure with the same reason is not logged again |
@@ -902,3 +902,86 @@ in an unguarded thread recorded by the hook (`tests/panic_hook.rs`), an
 `OverTemp` record behind a `HostLost` latch latches, an unreadable latch
 file starts latched, a failed write at an `estop` still halts and is
 reported, a failed remove is reported by the recover.
+
+## 14. Slice 2b as built (2026-12-01, ksk-2j7t)
+
+The four methods slice 2 left out, on the simulator only; nothing has run
+against the SKR (hardware tests #220 and #221). User guide:
+[user/09-daemon.md](user/09-daemon.md), "Reloading the config" and
+"Ending a long command". No wire or `kiseki-machine` change; `kiseki-api`
+gains the four methods and their results (fixture and `web/` types
+updated).
+
+| method | class | answer | what it does |
+|---|---|---|---|
+| `config.reload` | queued (also `SIGHUP`) | `{outcome, errors, output, machine}`, `outcome` one of `unchanged`, `invalid`, `reloaded` | section 6: the file is loaded again (`DaemonOptions::reload`, a `ConfigLoader`; `kiseki-daemon` uses the start-up loader: same file, board directories and `--sim` adjustments). Invalid: `errors` holds the diagnostics, nothing changes (with no config loaded yet the state's diagnostics are replaced). Equal to the running config (`same_config`: `Debug` without warnings and without the board files' `origins` positions): nothing happens. Changed: the session ends as for `session.reconnect` (`Machine::shutdown`: heaters off, every device halted, motors released; the telemetry tap keeps its sockets), the new config is taken (state `config` updated, `config-error` left), a fresh console interpreter, and a bring-up; a failed bring-up is `reloaded` with `machine: null` and the 2 s retry continues with the new config. Allowed in `config-error`, `no-device`, `idle`, `faulted`, `shutdown` (section 3's table), and while an estop is latched |
+| `machine.abort` | immediate | `{running}`: the method told to end, `null` when nothing ran | `Machine::abort` on the running console or typed command (see below). Refused while `printing` or `paused` |
+| `queue.clear` | immediate | `{dropped}` | every queued command not yet started, of every client, is answered `cancelled` ("cancelled by queue.clear") and dropped; the running one goes on; a dropped `job.start` unblocks the queue. Every state |
+| `log.get` | read | `{events, more, first_seq}` | a page of the kept event log (500, the `event` topic's), oldest first: `after` (a `seq`), `limit` (default 100, at most 500). Copied under the publisher's short lock; no machine lock, no file access. It shows nothing a subscriber to `event` does not already get; the console log is not served |
+
+**Abort, cancel and the emergency stop.** Three different things:
+
+| | `estop` | `machine.abort` | `job.cancel` |
+|---|---|---|---|
+| acts on | the machine, whatever runs | the running console or typed command only | the running job only |
+| refused | never | while printing or paused (PROPOSED) | without a job |
+| motion | halted on every device | a move, homing or probing ends on the abort flag and **faults** the machine (every device halted, homing lost) | stopped cleanly at the job's end of motion |
+| heaters | off | off when the operation faults; a heat wait (M109/M190) ends with every target 0 and no fault; otherwise unchanged | off (the job's end) |
+| a dwell (`G4`) | ended (the halt) | **not ended**: runs to its end | the job's |
+| reload, reconnect running | the new machine halted as it comes up | not ended (both are bounded; nothing moves) | n/a |
+| queued commands | all cancelled | **kept**: they run next (refused while faulted); `queue.clear` drops them | n/a (nothing queues during a job) |
+| latch | set; only a later `machine.recover` clears it | none: `machine.recover` (or nothing, after a heat wait) | none |
+
+A command the command thread has taken but whose operation had not
+started when the abort arrived is answered `cancelled` (the queue's
+`aborted` mark, read just before the machine is called). The mark is
+read before the operation's start, which clears the machine's abort flag:
+an abort in the microseconds between that read and the start is lost (the
+answer names the command as told to end; bean ksk-3qge). `estop` has no
+such window (the halt-pending marker), and stays the only path that
+always works, also when the command thread is stuck.
+
+**Reload and the emergency stop** (hazard -> mechanism -> bound):
+
+| hazard | mechanism | bound |
+|---|---|---|
+| a reload leaves the old machine running or heating | the session is ended through `Machine::shutdown` (heaters off, every device halted, motors released) before the new config is taken, as `session.reconnect` | the shutdown's request timeouts per device |
+| an `estop` during a reload applies to no machine | the reload reuses the reconnect path: the stop finds the old machine (halted), or there is none (`pending: true`, latched) and the bring-up halts the new one under the lock that publishes it | estop answered within 0.0 ms of virtual time at 7 instants from 0 to 80 ms into a 130 ms reload (`estop_racing_a_reload_always_ends_halted`); afterwards faulted, heaters 0, no motion, latched |
+| a reload clears a stop | the latch is not touched by a reload; a latched daemon halts the new machine | none: only `machine.recover` clears it |
+| a broken file stops the printer | the file is parsed before anything is ended; invalid: nothing changes | none |
+| a reload during a print | refused while `printing`/`paused`/`connecting` (also from SIGHUP: an event) | none |
+| the signal does work in the signal context | SIGHUP only writes to signal-hook's pipe; the signal thread queues the reload through the intake (`DaemonHandle::reload_from_signal`, never blocks) | |
+
+No new thread: the reload runs on the command thread, abort, clear and
+log on the intake thread (both already guarded by `FatalGuard`); every
+wait is the existing one.
+
+**Measured** (virtual time, simulator, in-process clients):
+
+| case | result |
+|---|---|
+| `config.reload` with a changed config, idle | 130 ms request to answer (session end and bring-up) |
+| `estop` at 7 instants across that reload | 0.0 ms worst, request to answer |
+| `machine.abort` during a long `G1` | 0.4 ms from the request to the move's answer (`fault`) |
+
+**Tests.** `crates/kiseki-daemon/tests/control.rs`: reload unchanged
+(homing and heater target kept), invalid (diagnostics answered, session
+untouched, an event), changed (session ended, homing lost, heaters off,
+the new config's release timeout in effect); refused while printing (also
+from the signal, as an event); from `config-error` (new diagnostics, then
+up); while latched (new machine halted, still latched until recover); an
+`estop` racing a reload at 7 instants; the SIGHUP path's events. Abort
+mid-move (fault, heaters 0, no motion afterwards, the command behind it
+still runs, recover without a latch); abort with nothing running; abort
+of a heat wait (no fault, targets 0, still homed); abort refused during a
+job. `queue.clear` with four waiters of two clients incl. a `job.start`
+(each `cancelled`, the running move finishes, the queue free again).
+`log.get` paging. `tests/signal.rs` (the real binary): SIGHUP logs
+"config reload: unchanged". `kiseki-api`: the round trip of every method,
+the fixture.
+
+**Known and left**: the abort window above (ksk-3qge); `machine.abort`
+does not end a dwell (ksk-3qge); `files.list` on the intake thread,
+server threads not joined and no CAN test (ksk-2j7t's other items, now
+bean ksk-e8bj).
+

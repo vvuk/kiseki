@@ -80,8 +80,12 @@ daemon opens the config's devices, retries every 2 s while none answers
 `session.reconnect`; the estop latch survives a restart and a fault the
 board held (other than `HostLost`) latches at bring-up; a panic in any
 daemon thread halts the machine and exits 70; tested on the simulator and with the real binary over
-a pty, NOT run on hardware (hardware tests #196 to #201). Config reload,
-upload, tokens and extensions are not built (ksk-2j7t, slices 3 to 5).
+a pty, NOT run on hardware (hardware tests #196 to #201). Slice 2b
+(ksk-2j7t, simulator only, hardware tests #220, #221): `config.reload`
+and SIGHUP (a changed config ends the session as a reconnect and brings
+it up again; the latch survives), `machine.abort` (ends the running
+console command, no latch), `queue.clear`, `log.get`. Upload, tokens and
+extensions are not built (slices 3 to 5).
 Extensions and the object
 model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
@@ -175,7 +179,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); older daemon design text (DESIGN; `docs/daemon-proposal.md` wins where they differ) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED; the first API is `docs/daemon-proposal.md`) |
-| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware) |
+| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware); in section 14, slice 2b (reload, abort, queue clear, log; abort vs cancel vs estop) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
