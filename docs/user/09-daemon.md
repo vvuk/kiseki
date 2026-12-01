@@ -1,9 +1,11 @@
-# 9. The daemon on the simulator
+# 9. The daemon
 
-> **Hardware status:** simulator only. `kiseki-daemon` refuses to start
-> without `--sim`; it has never opened a real device. Every command on this
-> page was run while writing it. Real devices are a later slice
-> (`docs/daemon-proposal.md`, section 9).
+> **Hardware status:** **never run against a real board.** Without `--sim`
+> the daemon opens the devices of the config (USB, serial, CAN) exactly as
+> `kiseki-cli --config` does, but that path has been tested only against
+> the simulated printer behind a pty, not on the SKR; the hardware tests
+> are #190 to #195 in `docs/hardware-test-queue.md`. Everything else on
+> this page was run on the simulator (`--sim`).
 
 `kiseki-daemon` is one long-running process per printer. It owns the
 (simulated) machine, takes commands from several clients at once, runs one
@@ -29,8 +31,9 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 | option | meaning | default |
 |---|---|---|
 | `--config FILE`, `--boards DIR` | the printer config and board files, as `kiseki-cli` | `boards/` in the working directory |
-| `--sim` | required | |
-| `--pace N` | hold the simulated printer to N times real time | 1 |
+| `--sim` | a simulated printer instead of the config's devices | off: real devices |
+| `--no-rt` | do not ask for real-time priority for the link threads (real devices) | asked, unless the config says `realtime-priority #false` |
+| `--pace N` (with `--sim`) | hold the simulated printer to N times real time | 1 |
 | `--realtime` | simulate on the real clock instead of paced virtual time | off |
 | `--seed N` | the simulation's seed | 1 |
 | `--socket PATH` | the Unix socket | `$XDG_RUNTIME_DIR/kiseki.sock`; required when `XDG_RUNTIME_DIR` is not set |
@@ -42,8 +45,37 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 
 A config that does not load does not stop the daemon: it stays up in the
 state `config-error` with the diagnostics in its state, and takes no
-commands. Ctrl-C cancels a running job, shuts the simulated machine down
-and removes the socket; a second Ctrl-C exits at once.
+commands. Ctrl-C (or SIGTERM) cancels a running job, shuts the machine
+down (heaters off, every device halted, **motors released**) and removes
+the socket; a second Ctrl-C exits at once (the board's host-loss timeout,
+5 s by default, then releases the drivers).
+
+## Real devices
+
+```sh
+target/release/kiseki-daemon --config printers/ender3-hwtest.kdl
+```
+
+* **Device not there at start** (USB unplugged, printer off, wrong id):
+  the daemon stays up in `no-device`; `status` shows the reason, and the
+  daemon tries again every 2 s. Plug the board in and it comes up `idle`
+  with the motors released.
+* **Device lost later** (cable pulled, board reset): the machine faults,
+  a running print ends `failed`, `status` shows the device's link as
+  lost. The board itself stops: its host-loss timeout releases the
+  drivers and its thermal safety turns the heaters off. **Nothing
+  reconnects by itself.** `recover` cannot reattach a lost link; once the
+  board is back, `kiseki-cli --daemon reconnect`.
+* **`reconnect`** ends the session (heaters off, every device halted,
+  **every motor released: Z may drop**) and brings the devices up again.
+  Homing, heater targets and the console's G90/G91 and feed are lost. It
+  is also the way back after an emergency stop on a lost link: the new
+  machine comes up halted and needs a `recover`.
+* **Real-time priority**: the link threads ask for it as `kiseki-cli`
+  does; without the right limits you get one warning per thread and the
+  daemon runs at normal priority.
+* **As a service**: `docs/user/examples/kiseki-daemon.service` is a
+  systemd user unit to adapt (not tested).
 
 **Access.** The Unix socket is readable and writable by its owner only.
 The TCP port listens on loopback, and **any process of any user on the
@@ -125,9 +157,10 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 
 | command | does |
 |---|---|
-| `status` | summary, machine state, position, heaters, fans, job, last job |
+| `status` | summary, machine state, position, each device (connected or link lost), heaters, fans, job, last job |
 | `gcode LINE` | one console line; returns when its motion has ended |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
+| `reconnect` | end the session (motors released, heaters off) and bring the devices up again |
 | `files` | the G-code directory |
 | `print FILE [--no-wait]` | start a job and follow it; exit code 0 done, 1 failed, 2 cancelled. Interrupting the client leaves the job running |
 | `pause`, `resume`, `cancel` | job control (from another terminal) |
@@ -160,8 +193,8 @@ error: state: gcode.run: not while faulted
   running when the stop arrived does not, nor does `M999` on the console
   or in a G-code file.
 * **Nothing recovers by itself.** After a fault (an emergency stop, a
-  device fault) the daemon stays `faulted` and refuses everything except
-  `recover`. Homing is lost.
+  device fault, a lost link) the daemon stays `faulted` and refuses
+  everything except `recover` and `reconnect`. Homing is lost.
 * **The state is always current, the machine values may lag.** While one
   operation keeps the machine busy (homing, above all) the position and
   temperatures shown are from before it; the state says how old they are

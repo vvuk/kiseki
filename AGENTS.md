@@ -74,8 +74,13 @@ pause/resume/cancel, emergency stop outside the queue (a latch: cancels
 what is queued, cleared only by a recover requested after it), typed JSON API
 (`kiseki-api`) on a Unix socket and a loopback WebSocket with an Origin
 check, no authentication; clients `kiseki-cli --daemon` and the web
-`#/control` page); real devices, reconnect, config reload, upload, tokens
-and extensions are slices 2 to 5, not built. Extensions and the object
+`#/control` page). Slice 2 (real devices, ksk-dbvq): without `--sim` the
+daemon opens the config's devices, retries every 2 s while none answers
+(`no-device`), faults on a lost link and comes back only by an explicit
+`session.reconnect`; tested on the simulator and with the real binary over
+a pty, NOT run on hardware (hardware tests #190 to #195). Config reload,
+upload, tokens and extensions are not built (ksk-2j7t, slices 3 to 5).
+Extensions and the object
 model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
@@ -139,7 +144,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
-| `crates/kiseki-daemon` | host daemon, slice 1 (simulator only): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin |
+| `crates/kiseki-daemon` | host daemon, slices 1 and 2 (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler); `fw/README.md` |
@@ -159,7 +164,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); older daemon design text (DESIGN; `docs/daemon-proposal.md` wins where they differ) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED; the first API is `docs/daemon-proposal.md`) |
-| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time |
+| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
@@ -174,7 +179,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 | `docs/dev/README.md` | developer guide to the internals, 12 chapters with diagrams: overview, repo map, protocol, motion, firmware architecture, step output and drivers, thermal, triggered stops, host, simulator and tests, build system, where things stand |
-| `docs/user/README.md` | user guide, 9 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits, the daemon with its CLI client and web control page on the simulator; each page states its hardware status |
+| `docs/user/README.md` | user guide, 9 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits, the daemon (simulator and real devices) with its CLI client and web control page; each page states its hardware status |
 | `docs/tools/README.md` | static HTML site of the Markdown guides: `docs/build-html.sh` writes `docs/_site/` (Node 22; offline once built) |
 
 ## Working rules

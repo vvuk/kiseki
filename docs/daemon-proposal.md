@@ -1,13 +1,16 @@
 # Host daemon proposal
 
-Status: **ACCEPTED; slice 1 built on the simulator** (2026-11-30, bean
-ksk-a7ay epic; slice 1 ksk-7chf). The user confirmed the eight decisions of
-section 10 as recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host
-daemon" in [decisions.md](decisions.md)); everything else here is PROPOSED
-or OPEN as its row there says. Section 12 says what slice 1 built and where
-it differs from sections 1 to 9; slices 2 to 5 are not built (beans
-ksk-dbvq, ksk-12l3, ksk-htax, ksk-u9b3). Nothing here has run against a
-real device. The daemon wraps code that exists (`kiseki-machine`,
+Status: **ACCEPTED; slice 1 built on the simulator, slice 2 (real
+devices) built and tested on the simulator and over a pty only**
+(2026-11-30, bean ksk-a7ay epic; slice 1 ksk-7chf; slice 2 ksk-dbvq,
+2026-12-01). The user confirmed the eight decisions of section 10 as
+recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host daemon" in
+[decisions.md](decisions.md)); everything else here is PROPOSED or OPEN as
+its row there says. Section 12 says what slice 1 built, section 13 what
+slice 2 built, each with its differences from sections 1 to 9; slices 3 to
+5 are not built (beans ksk-12l3, ksk-htax, ksk-u9b3). Nothing here has run
+against a real device: hardware tests #190 to #195 in
+[hardware-test-queue.md](hardware-test-queue.md). The daemon wraps code that exists (`kiseki-machine`,
 `kiseki-gcode::job`, the telemetry tap) and adds no motion, thermal or
 protocol behaviour.
 
@@ -739,3 +742,103 @@ assumption above. `kiseki-api`: parsing, round trips, the fixture
 `npm run check`, enum values by `npm test`, `schema.test.ts`, against the
 fixture's `enums` lists, which a Rust `match` without a wildcard keeps
 complete).
+
+## 13. Slice 2 as built (2026-12-01, ksk-dbvq)
+
+Simulator and pty only; nothing has run against the SKR (hardware tests
+#190 to #195). User guide: [user/09-daemon.md](user/09-daemon.md).
+
+**What it adds.**
+
+| piece | where | what |
+|---|---|---|
+| real link source | `kiseki_daemon::real_source` | every bring-up calls `kiseki_machine::open_links_with` (serial path, USB id under `/dev/serial/by-id`, CAN discovery in a `socketcan` build); dropping the links closes them |
+| the binary without `--sim` | `src/main.rs` | the config's devices on the real clock; `--no-rt`; `--pace`/`--realtime` only with `--sim`; the simulator's probe-calibration override only with `--sim` |
+| bring-up retry | `CommandThread::run` | while there is no session (`no-device`) and the config loaded, a bring-up every 2 s (`BRING_UP_RETRY`, decision 6), and at once on a queued `session.reconnect`; the summary stays `no-device` during a retry and a failure is logged only when its reason changed |
+| `session.reconnect` | `kiseki-api` (queued), `CommandThread::reconnect` | ends the session (`Machine::shutdown`: heaters off, every device halted, motors released), starts a fresh console interpreter, brings up again; answer `{output, machine}`, or `io` with the bring-up error (the daemon is then in `no-device` and retries by itself). Allowed in `no-device`, `idle`, `faulted`, `shutdown` (section 3's table); refused while `connecting`, printing or paused |
+| device presence | state document | `machine.devices[].link_failed` (slice 1's field) now matters: a lost link faults the machine ("device `main`: link: Disconnected") and names the device; `kiseki-cli --daemon status` prints one line per device |
+| telemetry tap across sessions | `Tap::detach` in `kiseki-machine/src/telemetry.rs` | the tap's listening sockets survive a session change; its clients are closed and a new connection gets the new machine's `hello` |
+| longest machine-lock hold | `kiseki_time::Lock::longest_hold`, `Machine::longest_lock_hold` | per lock the longest hold and the source location that took it; published as `machine.lock_hold_max_s` |
+| real-time priority | `main.rs`, bring-up | as `kiseki-cli`: requested for the link threads unless the config says `realtime-priority #false` or `--no-rt`; a refusal is one warning event per thread |
+| command-thread failure | `HaltOnUnwind` | if the command thread panics, the machine is halted (heaters off, every device halted) before the thread is gone, and the queue is closed |
+| clients | `kiseki-cli --daemon reconnect`, web `#/control` "Reconnect" | |
+| systemd | [user/examples/kiseki-daemon.service](user/examples/kiseki-daemon.service) | a user unit example; not run |
+
+**The emergency stop with devices that come and go.** The latch of
+section 12 is unchanged and also spans sessions: a `session.reconnect` is
+taken while the latch is set (it is the only way back after a stop on a
+lost link, which no recover can clear), the new machine is halted as it
+comes up (bring-up checks the latch under the lock that publishes the
+machine), and only a `machine.recover` requested after the stop clears
+it. A retry in `no-device` does the same. An `estop` in `no-device` only
+latches (no machine).
+
+**Safety argument for the new paths** (hazard -> mechanism -> bound):
+
+| hazard | mechanism | bound |
+|---|---|---|
+| a device lost mid-print keeps heating or moving | device side, unchanged: the host-loss timeout (default 5 s) releases the drivers and device-side thermal safety turns heaters off; USB disconnect stops the link. Host side: the machine's service pass sees the failed link and faults (heaters off on every reachable device, the job ends `failed`) | host fault 20 ms of virtual time after the far end closed (simulator); device side as the device's timeout |
+| the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
+| a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
+| the daemon's own failure leaves heaters on | command thread panic: `HaltOnUnwind` halts the machine; process death (crash, SIGKILL): the devices' host-loss timeout and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
+| an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
+| the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
+| shutdown hangs on a gone device | `Machine::shutdown` tries every device with its request timeout | 11 ms of virtual time with the link lost (simulator) |
+
+**Measured** (virtual time unless said; simulator links behind the same
+daemon code as real devices; `tests/devices.rs`, `tests/real_device.rs`):
+
+| case | result |
+|---|---|
+| `estop` mid-move after a reconnect, 3 instants | worst 0.4 ms (request to every device's halt acknowledged) |
+| `estop` with the only link lost | 0.0 ms |
+| far end closed to machine faulted | 20 ms |
+| absent device plugged in to `idle` | under 2.5 s (the 2 s retry) |
+| shutdown with no device / with the link lost | under 100 ms / 11 ms |
+| `estop` through the real binary, `SerialLink` over a pty (real time, the test machine) | about 1 ms |
+| longest lock hold in a session with homing | 11.0 s (homing approach; see above) |
+
+Hardware numbers are owed (#192).
+
+**Differences from sections 1 to 9** (PROPOSED rows in
+[decisions.md](decisions.md) unless `impl`):
+
+| proposal | built |
+|---|---|
+| slice 2 includes `config.reload` and `SIGHUP` | not built (taken as the smaller scope; bean ksk-2j7t) |
+| section 3 lists `machine.abort`, `queue.clear`, `log.get` | not built (bean ksk-2j7t); `estop` ends a long console command |
+| SIGINT/SIGTERM follow the CLI rule (halt, motors kept enabled) | the daemon shuts the machine down (heaters off, every device halted, **motors released**), after cancelling a running job; the CLI's rule keeps them enabled only because the CLI exits without dropping its machine (whose drop releases them). Question for the user |
+| `session.reconnect` while an estop is latched: not specified | taken; the new machine is halted as it comes up; the latch stays until a recover requested after the stop |
+| bring-up retry: every 2 s | as proposed; the summary stays `no-device` during a retry (not `connecting`), and a repeated failure with the same reason is not logged again |
+| a reconnect keeps the console's state | the console starts with a fresh `Interpreter` (G90, feed and E belong to the old machine) |
+| real-time priority | as the CLI; the systemd example raises `LimitRTPRIO` |
+
+**Known and left** (bean ksk-2j7t): `files.list` still reads the
+directory on the intake thread; `Machine::start` still reports and clears
+faults latched on the devices at bring-up (with real devices: a `HostLost`
+after a daemon restart is shown as a warning event, as `kiseki-cli` does;
+no other fault kind is expected there, a rule under decision 6 is a
+question for the user); server threads are not joined; CAN devices go
+through the same source but no test covers them (no SocketCAN in the
+tests); the pty test shares the load sensitivity of ksk-74xx.
+
+**Tests.** `crates/kiseki-daemon/tests/devices.rs` (virtual time; a link
+source that behaves as an absent, present or unplugged device over the
+simulated printer): absent at start, one error event over ten retries,
+`idle` within 2.5 s of the device appearing; a device lost mid-job
+(faulted, link named, job failed, heaters off, a prompt `estop`, no
+automatic recovery, recover refused, reconnect with the device absent
+answered `io` then `no-device`, the retry bringing it back halted under
+the latch, recover, a move); reconnect from idle (motors released, homing
+lost, fresh console, the tap's socket serving the new machine, the lock
+hold reported); reconnect refused while printing; `estop` mid-move on a
+reconnected session at three instants; shutdown with no device and with a
+lost link. `crates/kiseki-daemon/tests/real_device.rs` (real time, a real
+`kiseki-daemon` process without `--sim`, the device on a pty through a
+symbolic link): `no-device` while the link is missing, bring-up by the
+retry, enable, home, a move checked on the simulated toolhead, an `estop`
+during a long move with a heater on (halted, targets 0, no motion
+afterwards), recover, the pty closed (faulted, `link_failed` set, still
+faulted 3 s later), a new device on the same path and `session.reconnect`,
+SIGTERM (exit 0, socket removed, heaters off on the device).
+`kiseki-time`: `a_lock_records_its_longest_hold_and_where`.

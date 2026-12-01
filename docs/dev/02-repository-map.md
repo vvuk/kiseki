@@ -126,7 +126,7 @@ The firmware source files, one line each, are listed in chapter 5.
 | [`kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs) | the separate live-statistics tool: terminal UI, record and replay, WebSocket feed and static files for the web UI | `main.rs` |
 | [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | small synchronous HTTP front shared by the monitor and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` hook | `lib.rs` |
 | [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | wire types of the daemon API: envelope, methods and their classes, results, errors, topics, the state document; fixture for the web types | `lib.rs`, `tests/fixture.rs` |
-| [`kiseki-daemon`](../../crates/kiseki-daemon/src/lib.rs) | the host daemon, slice 1 (simulator only): command, intake and publisher threads on `kiseki-time`, Unix socket and WebSocket server, the `kiseki-daemon` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
+| [`kiseki-daemon`](../../crates/kiseki-daemon/src/lib.rs) | the host daemon, slices 1 and 2 (simulator, or real devices not yet run on hardware): command, intake and publisher threads on `kiseki-time`, Unix socket and WebSocket server, the `kiseki-daemon` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
 
 ### Simulator
 

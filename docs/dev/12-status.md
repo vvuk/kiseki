@@ -98,13 +98,14 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
-| host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication; refuses to run without `--sim`) | 9 | `docs/daemon-proposal.md` section 12 |
+| host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
+| host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 190 to 195) | 9 | `docs/daemon-proposal.md` section 13 |
 
 ## Design only
 
 | subject | document |
 |---|---|
-| host daemon on real devices (slices 2 to 5: lifecycle, reconnect, config reload, upload, console during a print, tokens), object model, extensions | `docs/daemon-proposal.md`, `docs/host-architecture.md`, `docs/extensions-and-api.md` |
+| host daemon slices 3 to 5 and the rest of slice 2 (config reload, upload, console during a print, tokens), object model, extensions | `docs/daemon-proposal.md`, `docs/host-architecture.md`, `docs/extensions-and-api.md` |
 | Python extensions | `docs/extensions-and-api.md` |
 | CAN stop broadcast | `docs/triggered-stops.md` |
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |

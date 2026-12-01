@@ -236,14 +236,15 @@ streams, and serves a WebSocket feed plus the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
 
-## The daemon (slice 1, simulator only)
+## The daemon (slices 1 and 2)
 
 Code: [`crates/kiseki-daemon`](../../crates/kiseki-daemon/src/core.rs),
 [`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
 [`crates/kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs).
 
 `kiseki-daemon` wraps the layers above in a long-running process: it owns
-one `Machine` (on a simulated printer only so far), the console's
+one `Machine` (on a simulated printer with `--sim`, else on the config's
+devices; the real path is not yet run on hardware), the console's
 `Interpreter` and the running `Job`, and serves a JSON API to several
 clients. It adds no motion, thermal or protocol behaviour.
 
@@ -285,17 +286,30 @@ flowchart LR
   never waits for the machine lock (`Machine::try_status`): during a
   homing approach the document still advances and shows the running
   command, with the machine part marked by its age (`machine_age_s`).
+* **Sessions (slice 2).** The command thread brings the machine up
+  through a *link source* (`sim_source` or `real_source`, which calls
+  `open_links_with`). With no session it tries again every 2 s; after a
+  fault or a lost link it waits for an explicit `session.reconnect`,
+  which shuts the machine down (motors released) and brings up a new
+  one. The stop latch spans sessions: a machine that appears while it is
+  set is halted at once. The telemetry tap's sockets outlive a session
+  (`Tap::detach`).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
-  ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs)).
+  ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs);
+  device absence, loss and return in
+  [`tests/devices.rs`](../../crates/kiseki-daemon/tests/devices.rs)); one
+  real-time test runs the binary without `--sim` against the simulated
+  printer on a pty
+  ([`tests/real_device.rs`](../../crates/kiseki-daemon/tests/real_device.rs)).
 
 The web types are checked against the Rust types through a fixture, as the
 telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
 `web/src/lib/api/schema-check.ts` for field names and types,
 `web/src/lib/api/schema.test.ts` for enum values).
 
-Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), section 12
-for what is built; [user guide page 9](../user/09-daemon.md).
+Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), sections 12
+and 13 for what is built; [user guide page 9](../user/09-daemon.md).
 
 ## Virtual time
 

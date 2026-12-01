@@ -4522,3 +4522,146 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
     this data. Steady 4 (regression): typical 491 at 12, 507 at 14 (#186 464), 594 at 25
     (#186 552), longest 684/716/789, all clean. Details:
     `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
+
+## 190. Daemon on the SKR: bring-up, status, absent device (ksk-dbvq)
+
+- [ ] **Closes:** `kiseki-daemon` without `--sim` owns the real device
+  (slice 2, `docs/daemon-proposal.md` section 13): bring-up over USB,
+  status with device presence, `no-device` and the 2 s retry.
+- **Equipment:** the Ender 3 with the SKR on USB, normal image; printer
+  config `printers/ender3-hwtest.kdl` (its USB id).
+- **Do:**
+
+  ```sh
+  cargo build --release -p kiseki-daemon -p kiseki-cli
+  D=target/release/kiseki-daemon; C="target/release/kiseki-cli --daemon $XDG_RUNTIME_DIR/kiseki.sock"
+  # (a) board unplugged (USB out, printer off):
+  $D --config printers/ender3-hwtest.kdl &      # stderr: "bring-up failed: ... not found"
+  $C status                                     # no-device, last error names the USB id
+  # (b) plug the USB cable in, printer on; within about 2 s:
+  $C status                                     # idle; machine configured; device main: connected
+  ```
+
+- **Pass:** (a) `no-device` with the reason; the daemon log shows one
+  bring-up error, not one every 2 s; (b) `idle` within 3 s of the board
+  enumerating, `machine configured (motors released)`, both thermistors
+  at room temperature in `status`, no driver energised (shafts turn by
+  hand), no heater on. If the link threads' real-time priority is refused
+  (no RLIMIT_RTPRIO), one warning per thread in the log and nothing else.
+- **Output to keep:** daemon stderr, both `status` outputs.
+
+## 191. A move and a console line through the daemon (ksk-dbvq)
+
+- [ ] **Closes:** queued commands reach the real device through the
+  daemon: enable, home, a move, `M114`.
+- **Equipment:** as #190, the printer's bed clear, a hand on the power
+  switch.
+- **Do:** with the daemon of #190 up:
+
+  ```sh
+  $C enable
+  $C home x y
+  $C gcode G1 X50 Y50 F3000
+  $C gcode M114
+  $C status
+  ```
+
+- **Pass:** X and Y home as with `kiseki-cli --config ... machine home`;
+  the toolhead moves to X50 Y50 and stops; `M114` and `status` say
+  X 50.000 Y 50.000; nothing else moves; no fault.
+
+## 192. Emergency stop latency on real USB (ksk-dbvq)
+
+- [ ] **Closes:** the PROPOSED 100 ms target of the daemon's `estop`
+  (frame to every device's halt acknowledged) on the SKR over USB, and
+  the longest machine-lock hold seen in a session (the OPEN worst case).
+- **Equipment:** as #191; optional: the logic analyser on a STEP pin
+  (EXP1 header not needed; the X STEP test point) for the wire-to-stop
+  time.
+- **Do:**
+
+  ```sh
+  $C gcode G1 X20 Y20 F6000
+  $C gcode G1 X200 Y200 F1200 &      # a long slow move, not waited for
+  sleep 2; time $C estop              # wall time of the whole client call
+  $C status                           # faulted: emergency stop (api); motors released in ...
+  $C recover; $C home x y
+  # Repeat three times, then once with SIGUSR1 instead of the CLI:
+  kill -USR1 $(pidof kiseki-daemon)
+  # State document: the session's longest machine-lock hold
+  echo '{"id":1,"method":"state.get"}' | nc -U $XDG_RUNTIME_DIR/kiseki.sock | grep -o '"lock_hold_max_s":[0-9.e-]*'
+  ```
+
+- **Pass:** each `estop` answered `halted: true` within 100 ms of `time`'s
+  real (the client's connect and hello included; record each value); the
+  toolhead stops at once and stays; motors stay energised until the
+  release timeout; `lock_hold_max_s` recorded (a homing holds the lock for
+  its approach: up to the homing time; the stop does not wait for it, the
+  abort flag ends it). With the analyser: last STEP edge within one motion
+  tick of the halt frame on USB (record).
+- **Output to keep:** the `time` values, `status` after each stop, the
+  `lock_hold_max_s` value.
+
+## 193. Unplug and replug USB under the daemon (ksk-dbvq)
+
+- [ ] **Closes:** a lost link while idle and mid-move: the machine faults
+  with the device's link failed, nothing reconnects by itself,
+  `reconnect` brings the board back; the device side stops on its own.
+- **Equipment:** as #191, heaters off (no heater is switched in this
+  test).
+- **Do:**
+
+  ```sh
+  $C enable; $C home x y
+  # (a) idle: pull the USB cable
+  $C status          # faulted (link lost); device main: link lost
+  # wait 10 s: status still faulted; motors released by the board's
+  # host-loss timeout (5 s): shafts turn by hand
+  # (b) plug the cable back in:
+  $C status          # still faulted (no automatic reconnect)
+  $C recover         # refused: link lost
+  $C reconnect       # bring-up: machine configured (motors released)
+  # (c) mid-move: $C gcode G1 X200 Y200 F1200 &  then pull the cable
+  ```
+
+- **Pass:** (a) `faulted` within 1 s of the pull, the reason names the
+  link; drivers released by the board within about 5 s (host-loss
+  timeout); (b) no bring-up until `reconnect`; `reconnect` answers within
+  a few seconds and `status` is `idle` with the device connected;
+  (c) motion stops at the pull or once the segments already queued on
+  the board have run (record which and how far it went past the pull),
+  then the same as (a) follows.
+- **Output to keep:** daemon stderr, `status` at each step.
+
+## 194. Daemon shutdown and kill on hardware (ksk-dbvq)
+
+- [ ] **Closes:** SIGTERM leaves heaters off and drivers released; a
+  SIGKILL is covered by the device (host-loss timeout).
+- **Equipment:** as #191; for the heater part a hotend target of 50 °C
+  only once #45 (IWDG) has passed, otherwise without a heater.
+- **Do:**
+
+  ```sh
+  $C enable; $C home x y
+  kill -TERM $(pidof kiseki-daemon)     # (a) idle
+  # restart the daemon, enable and home again, then:
+  kill -KILL $(pidof kiseki-daemon)     # (b)
+  ```
+
+- **Pass:** (a) the daemon exits within 2 s, drivers released at once
+  (shafts turn), the socket file is gone; (b) drivers released by the
+  board within about 5 s of the kill (host-loss timeout), board LED as for
+  a lost host; a new `kiseki-daemon` comes up `idle` with the
+  `HostLost` fault reported and cleared as a warning in its event log.
+- **Output to keep:** daemon stderr of both runs, the restart's events.
+
+## 195. systemd user unit (ksk-dbvq)
+
+- [ ] **Closes:** `docs/user/examples/kiseki-daemon.service` starts the
+  daemon at login and stops it cleanly.
+- **Equipment:** the host machine of the printer.
+- **Do:** install the unit as its header says; `systemctl --user start
+  kiseki-daemon`; `$C status`; `systemctl --user stop kiseki-daemon`.
+- **Pass:** `idle` after start; stop takes under 15 s, drivers released,
+  socket removed; `journalctl --user -u kiseki-daemon` shows the daemon's
+  stderr.
