@@ -2406,6 +2406,20 @@ instead.)
 
 ## 195. I2C bus with the internal pull-ups at 100 kHz, drivers off (needs the user)
 
+> **User decision 2026-12-01: the analyser leads are not moved for this
+> test.** The first run judges the bus by its behaviour alone: the boot log
+> line, the chip ids read (test 90), the count of `Bus` errors and probe
+> faults in the log over 10 minutes of sampling, and the sample rate the
+> host sees (test 93: about 250 samples/s; a rate that sags means polls
+> are running long). **Pass without an analyser:** ids correct, no `Bus`
+> error and no probe fault in 10 minutes, sample rate as in test 93. The
+> analyser items below (decoded frames, SCL period, poll cadence) and the
+> oscilloscope rise time are optional follow-ups, to be done only if the
+> bus shows errors. Not measured in that case: the real SCL period and
+> therefore the real stop latency (assume the slow-rise figures, about 12
+> ms, until the firmware reports its transfer time, bean ksk-yr89).
+
+
 - [ ] **Closes:** the user decision of 2026-12-01 (100 kHz on the STM32's
   internal pull-ups, the coil board has none): the bus works at all, at
   what real SCL period, and with how many errors. **The first probe
