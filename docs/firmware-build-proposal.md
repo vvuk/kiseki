@@ -1,7 +1,9 @@
 # Firmware build tool (PROPOSAL)
 
-Status: design only (epic ksk-2fxf, first slice ksk-r7vy). Nothing here is built. User decisions of 2026-12-01 are marked
-DECIDED in `docs/decisions.md`; everything else is PROPOSED or OPEN.
+Status: accepted 2026-12-01 (epic ksk-2fxf, first slice ksk-r7vy). The user accepted all eight recommendations of the
+question list at the end and decided the device id rule (section 4.3); they are DECIDED in `docs/decisions.md`. Only the
+detail of how the config's explicit id relates to `link id=` is PROPOSED (4.3). Nothing is built until a slice in section
+8 says so.
 
 ## 1. What it is and is not
 
@@ -36,7 +38,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_LINK` | stm32 | which board `link` is built | first link in the board file | (b) `device { link "<name>" }` (exists); (c) `--link` |
 | `KISEKI_BOOTLOADER` | stm32 | `none` or `<kind>@<offset>` | board file's | (a) default; (b) `device { bootloader }` (exists); (c) `--bootloader` |
 | `KISEKI_FLASH_KIB` | stm32 | flash size override | board file's | (a) default; (b) `device { flash-kib }` (exists); (c) `--flash-kib` |
-| `KISEKI_DEVICE_ID` | stm32, rp | fixed device id | from MCU UID | (b) `link ... id=` (exists; but see 4.3: not used by default) ; (c) `--device-id` |
+| `KISEKI_DEVICE_ID` | stm32, rp | fixed device id | from MCU UID | (b) `link ... id=` (exists; baked into the image when set, 4.3; unset: derived from the chip UID); (c) `--device-id` |
 | `KISEKI_CAN_BITRATE` | stm32 | CAN bit rate | 1000000 | (b) `link "can" bitrate=` (exists); (c) `--can-bitrate` |
 | `KISEKI_EDDY_PROBE` | stm32 | eddy probe I2C pins: `off`, bus name, `<scl>,<sda>` | board's first `i2c-bus` (G0) | (b) top-level `eddy-probe scl="dev:PIN" sda="dev:PIN"` (exists): the device gets the bus iff a probe names it; (c) `--eddy-probe` |
 | `KISEKI_EDDY_PROBE_KHZ` | stm32, rp | probe bus clock 100/400 | stm32 400, rp 100 | (b) `eddy-probe { i2c-khz }` (exists); (c) `--eddy-probe-khz` |
@@ -83,7 +85,7 @@ carries the rest. Every property is optional; strict KDL through
 
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
-    link "usb" id="jv4d97r6md1r"          // exists: link choice, device id
+    link "usb" id="jv4d97r6md1r"          // exists: link choice; the id is baked into the image (4.3), no id: from the chip UID
     bootloader "katapult" offset=0x2000   // exists (as today's syntax)
     flash-kib 256                         // exists
     heat-without-watchdog #false          // exists
@@ -177,12 +179,35 @@ mode (names it; avoids a silent second source), see Decision 4.
 
 ### 4.3 Device id
 
-Today the default image derives its id from the MCU UID, and the config's
-`link id=` holds that UID-derived id. Baking `id=` into the image is
-possible but changes the USB serial of a board already in use. Proposal:
-the tool does **not** set the device id from `id=` unless the `firmware`
-node says `device-id-from-config #true` (or `--device-id` in generic mode).
-OPEN in decisions; not in the user list because it is a default only.
+User decision (2026-12-01): "the config should be able to set an explicit
+link ID, or it should auto-generate one from the chip ID (default)".
+
+What an image does today: with `KISEKI_DEVICE_ID` unset it derives its id
+from the chip's unique ID (`kiseki_proto::identity::derive_device_id`: a
+hash of the MCU UID as 12 base-32 characters; the USB serial number and
+the `identify` id), and logs "device id ... (from the UID)". With it set
+(1 to 20 characters of a-z, 0-9 and `-`) the image reports that id.
+On the host side the config's `link ... id="..."` is how a device is
+found (USB serial, CAN discovery) and, for a link given by path, what the
+identified device must report (`IdMismatch`); the docs write the
+UID-derived id of the board in use there.
+
+Rule:
+
+* **Default**: the config sets no id: the tool bakes nothing, the image
+  derives its id from the chip UID. The tool cannot know that id before
+  the device is read (`kiseki-cli` shows it), as today.
+* **Explicit** (PROPOSED detail): the config's existing `link id="..."` of
+  the device's link is the explicit id. The tool bakes it into the image
+  (options file `device-id`, today `KISEKI_DEVICE_ID`). One key means "the
+  id this device has" for both the image and the host. No new key. Not
+  baked for a `sim` link; an id outside the allowed form is a tool error.
+  In generic mode `--device-id`.
+
+Consequence to state: rebuilding and flashing a board whose config `id=`
+differs from its current id renames it (USB serial and CAN identity
+change); an `id=` that equals the board's current id changes nothing. The
+earlier idea of a `device-id-from-config` switch is dropped.
 
 ### 4.4 `mcu` table
 
@@ -315,10 +340,13 @@ Unmeasured: none relevant.
   "neopixel on by default": in config mode both follow the config
   (Decision 5). Pointers added in those docs at slice 3, not now.
 
-## Decisions needed from the user
+## Decisions (the user's answers, 2026-12-01)
+
+All eight recommendations were accepted: each "Recommend" below is the
+decision, and they are DECIDED in `docs/decisions.md`.
 
 1. **Command name.** (a) `cargo build-fw`; (b) `cargo build-firmware`;
-   (c) both, one an alias. Recommend (a) plus `build-firmware` as a second
+   (c) both, one an alias. DECIDED (a) plus `build-firmware` as a second
    alias line: short to type, the long one costs one line and matches the
    other spelling.
 2. **How cargo finds it.** (a) root `.cargo/config.toml` alias to
