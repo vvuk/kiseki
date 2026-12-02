@@ -115,6 +115,11 @@ pub struct Board {
     pub jumpers: Vec<Join>,
     /// Fixed shared wiring joining two references (`shared` nodes).
     pub shared: Vec<Join>,
+    /// Eddy-current probes fitted to the board (`eddy-probe`; at most one).
+    /// Left out of the serialization when empty, so boards without one keep
+    /// their hash.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eddy_probes: Vec<BoardEddyProbe>,
     #[serde(skip)]
     origins: HashMap<(&'static str, String), Origin>,
 }
@@ -477,6 +482,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
         resources: Vec::new(),
         jumpers: Vec::new(),
         shared: Vec::new(),
+        eddy_probes: Vec::new(),
         origins: HashMap::new(),
     };
     let mut errs = Vec::new();
@@ -506,6 +512,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
             Top::Resource(r) => b.resources.push(r),
             Top::Jumper(j) => b.jumpers.push(j),
             Top::Shared(j) => b.shared.push(j),
+            Top::EddyProbe(p) => b.eddy_probes.push(*p),
         }
     }
     let file_origin = first_origin.unwrap_or(Origin {
@@ -602,6 +609,60 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                         r.name, u.address, u.bus
                     ),
                     None,
+                );
+            }
+        }
+    }
+
+    // Eddy probes: at most one, on an i2c-bus of this board.
+    for (i, p) in b.eddy_probes.iter().enumerate() {
+        if i > 0 {
+            err(
+                o("eddy-probe", &p.name),
+                format!(
+                    "eddy-probe `{}`: a board has at most one eddy-probe",
+                    p.name
+                ),
+                None,
+            );
+        }
+        match b.buses.iter().find(|x| x.name == p.bus) {
+            Some(Bus {
+                kind: BusKind::I2c { .. },
+                ..
+            }) => {}
+            Some(x) => err(
+                o("eddy-probe", &p.name),
+                format!(
+                    "eddy-probe `{}`: bus `{}` is a {}, not an i2c-bus",
+                    p.name,
+                    p.bus,
+                    x.kind.node_type()
+                ),
+                None,
+            ),
+            None => {
+                let i2c: Vec<&str> = b
+                    .buses
+                    .iter()
+                    .filter(|x| matches!(x.kind, BusKind::I2c { .. }))
+                    .map(|x| x.name.as_str())
+                    .collect();
+                err(
+                    o("eddy-probe", &p.name),
+                    format!(
+                        "eddy-probe `{}`: no i2c-bus `{}` on this board",
+                        p.name, p.bus
+                    ),
+                    Some(&format!(
+                        "{}i2c buses: {}",
+                        kiseki_kdl::did_you_mean(&p.bus, i2c.iter().copied()),
+                        if i2c.is_empty() {
+                            "none".into()
+                        } else {
+                            i2c.join(", ")
+                        }
+                    )),
                 );
             }
         }

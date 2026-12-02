@@ -1257,3 +1257,112 @@ fn rp2040_board_pins_and_placeholder() {
     ));
     assert!(has(&e, "internal-pull-up"), "{e:?}");
 }
+
+// ------------------------------------------------------------------ eddy-probe
+
+const PROBE_BOARD: &str = r#"
+format-version 1
+board { name "P"; vendor "T"; revision "1"; }
+mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048; }
+link "usb" { usb dp="USB_DP" dm="USB_DM"; }
+i2c-bus "LDC" { i2c "I2C0" scl="GPIO21" sda="GPIO20"; }
+spi-bus "S" { spi "SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"; }
+"#;
+
+#[test]
+fn board_eddy_probe_parses_names_only() {
+    let b = load_text(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{\n    chip \"ldc1612\" address=0x2a\n    i2c-khz 400 // a comment\n    i2c-internal-pull-ups #false\n    reference-clock \"external\" hz=12_000_000\n}}\n"
+    ))
+    .unwrap();
+    let p = &b.eddy_probes[0];
+    assert_eq!((p.name.as_str(), p.bus.as_str()), ("LDC", "LDC"));
+    assert_eq!(
+        p.children,
+        [
+            "chip ldc1612 address=42",
+            "i2c-khz 400",
+            "i2c-internal-pull-ups #false",
+            "reference-clock external hz=12000000"
+        ]
+    );
+    // values are not read here: a bad one loads (kiseki-config reads it)
+    load_text(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 300; }}\n"
+    ))
+    .unwrap();
+    // formatting does not change the hash; a fact does
+    let h = |t: &str| load_text(&format!("{PROBE_BOARD}{t}")).unwrap().hash();
+    assert_eq!(
+        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 400; }"),
+        h("eddy-probe \"LDC\" bus=\"LDC\" {\n  i2c-khz 0x190 // x\n}")
+    );
+    assert_ne!(
+        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 400; }"),
+        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 100; }")
+    );
+    // a board without one keeps its hash (no field in the serialization)
+    let plain = load_text(PROBE_BOARD).unwrap();
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("eddy_probes")
+    );
+}
+
+#[test]
+fn board_eddy_probe_refusals() {
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ offset x=1; drive-current 15; }}\n"
+    ));
+    assert!(has(&e, "`offset` is a printer setting"));
+    assert!(has(&e, "`drive-current` is a printer setting"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khtz 400; }}\n"
+    ));
+    assert!(has(&e, "i2c-khtz"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 400; i2c-khz 100; }}\n"
+    ));
+    assert!(has(&e, "duplicate `i2c-khz`"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" scl=\"GPIO21\" {{ }}\n"
+    ));
+    assert!(has(&e, "scl"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LCD\" {{ }}\n"
+    ));
+    assert!(has(&e, "no i2c-bus `LCD`"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"S\" {{ }}\n"
+    ));
+    assert!(has(&e, "is a spi-bus, not an i2c-bus"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"A\" bus=\"LDC\" {{ }}\neddy-probe \"B\" bus=\"LDC\" {{ }}\n"
+    ));
+    assert!(has(&e, "at most one eddy-probe"));
+    let e = errors(&format!("{PROBE_BOARD}eddy-probe \"LDC\" {{ }}\n"));
+    assert!(has(&e, "bus"));
+}
+
+#[test]
+fn board_eddy_probe_based_on_replace_and_remove() {
+    let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 400; }}\n");
+    let d = dir_with(&[
+        ("base.board.kdl", &base),
+        (
+            "repl.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 100; }\n",
+        ),
+        (
+            "rm.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nremove \"eddy-probe\" \"LDC\"\n",
+        ),
+    ]);
+    let r = Board::load(d.join("repl.board.kdl")).unwrap();
+    assert_eq!(r.eddy_probes.len(), 1);
+    assert_eq!(r.eddy_probes[0].children, ["i2c-khz 100"]);
+    assert!(r.eddy_probes[0].source.file.ends_with("repl.board.kdl"));
+    let m = Board::load(d.join("rm.board.kdl")).unwrap();
+    assert!(m.eddy_probes.is_empty());
+}

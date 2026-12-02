@@ -9,11 +9,9 @@
 // (2026-12-01), from the RP2040 datasheet, or marked ASSUMED/UNVERIFIED.
 // (docs/rp2040.md, "Board facts".)
 // Still needed:
-//   1. I2C0 external pull-ups fitted or not: hardware test #217 decides.
-//      The bus clock and the internal pull-ups are not board facts here:
-//      build options KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS (this
-//      image defaults to 100 kHz with internal pull-ups) that the printer
-//      config's `i2c-khz` / `i2c-internal-pull-ups` must match.
+//   1. (settled) I2C0 has external pull-ups (hardware test #217,
+//      2026-12-02); the board's `eddy-probe` node below says so. The SDA/
+//      SCL idle level and the pull-up value were not measured.
 //   2. Status LED: GPIO and polarity, if there is one (none declared).
 //   3. LDC1612 ADDR level (0x2A assumed) and whether SD or INTB reach
 //      RP2040 GPIOs.
@@ -72,5 +70,24 @@ i2c-bus "LDC" {
 // (the usual value; not read off the PCB): hardware test #218 checks it
 // by a room-temperature reading.
 thermistor "TH0" pin="GPIO26" pullup-ohm=4700
+
+// ---------------------------------------------------------------- Eddy probe
+
+// The board's LDC1612 as a board object: a printer config names it with
+// `eddy-probe "<name>" from="<device>:LDC" { offset ...; ... }` and may
+// replace any of these children; a board-mode build (`cargo build-fw
+// btt-eddy-usb --board`) compiles it in. Coil settings (drive current,
+// dividers, sample rate) belong in the printer config.
+eddy-probe "LDC" bus="LDC" {
+    // Answers at 0x2A (hardware test #213, 2026-12-02); ADDR level not read
+    // off the PCB.
+    chip "ldc1612" address=0x2a channel=0
+    reference-clock "external" hz=12_000_000  // user-stated 2026-12-01: own 12 MHz oscillator
+    // External pull-ups are fitted (hardware test #217, 2026-12-02): ids
+    // read with the RP2040's internal pull-ups off, at 100 kHz and at
+    // 400 kHz (15036 polls in 60 s at 400 kHz without a bus error).
+    i2c-khz 400
+    i2c-internal-pull-ups #false
+}
 
 // No `led`: whether the board has a status LED on a GPIO is not known.

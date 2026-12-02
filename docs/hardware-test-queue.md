@@ -5329,6 +5329,10 @@ Before any I2C traffic at the default settings: decides the bus clock.
 Image built and flashed with `cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
 --config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash` (internal pull-ups off, 100 kHz;
 the re-flash of #234 through the running image).
+Since ksk-m73k the board file records the result (`eddy-probe "LDC"`:
+`i2c-khz 400`, `i2c-internal-pull-ups #false`), and a plain
+`cargo build-fw btt-eddy-usb --board` builds that bus mode; the commands
+here still name their own probe node, which stands instead of the board's.
 
 - [ ] The image logs the idle levels at start, before any traffic
   (`ldc1612 bus idle levels: SCL high .., SDA high ..`; SWD probe for the
@@ -6039,6 +6043,12 @@ the re-flash of #234 through the running image).
 
 ## 233. First flash of a blank Eddy USB from BOOTSEL through the tool (ksk-gfgx) (needs the user)
 
+Note (ksk-m73k): a plain `cargo build-fw btt-eddy-usb --board` image now
+carries the board file's probe at 400 kHz with the internal pull-ups off
+(before: 100 kHz / internal, the RP2040 default). Its build hash equals the
+no-option image's (ksk-ekpa), so the come-back hash check of 233 to 235
+does not show which of the two runs.
+
 - **Energised:** nothing: the Eddy USB has no motors or heaters; only its
   USB cable to the host.
 - [ ] **Closes:** on hardware, flash slice 3's first flash from BOOTSEL
@@ -6365,3 +6375,30 @@ the re-flash of #234 through the running image).
   after the connection comes back nothing moves until a button is
   pressed; after `disable` both pages return to step 1 with the reason
   (`machine.disable: ...`).
+
+## 245. BTT Eddy USB: board-mode image with the board's probe at 400 kHz / external (ksk-m73k) (needs the user)
+
+- **Energised:** nothing moves; the Eddy USB on its own USB cable, not
+  mounted (as 213/217).
+- [ ] **Closes:** the board file's probe facts reach a working image:
+  `cargo build-fw btt-eddy-usb --board` builds the probe from
+  `eddy-probe "LDC"` of `configs/boards/btt-eddy-usb.board.kdl` (400 kHz,
+  the RP2040's internal pull-ups off), and a printer config with
+  `eddy-probe ... from="eddy:LDC"` and no bus override reads it.
+- **Prerequisites:** 217 passed (it did, 2026-12-02). Note ksk-ekpa: this
+  image reports the same build hash as a no-option image (100 kHz /
+  internal), so the host's hash check cannot tell them apart here; only
+  the device's `Bus` refusal can. Run after ksk-ekpa if the hash must
+  prove which image runs.
+- **Do:** check the plan first: `cargo build-fw btt-eddy-usb --board
+  --config-node 'link "usb" id="eddy"' --flash --print` (config shows
+  `eddy-probe "LDC" from="main:LDC" { }`, options `eddy-probe-khz "400"`,
+  `eddy-probe-pullups "external"`); then the same without `--print`. Make a
+  copy of `configs/printers/ender3-eddy-usb-hwtest.kdl` without the two
+  bus lines (`i2c-khz 100`, `i2c-internal-pull-ups #true`) and read the
+  probe through it as in 213 (chip ids, 60 s of readings).
+- **Expected:** the flash comes back as `eddy`; chip ids 0x5449 0x3055;
+  readings as in 213/217 at 400 kHz (typical poll about 0.7 ms), no bus
+  error in 60 s. Afterwards re-flash the bench image
+  (`cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device
+  eddy --flash`).

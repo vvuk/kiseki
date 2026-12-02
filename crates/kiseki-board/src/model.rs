@@ -637,3 +637,46 @@ pub struct Join {
     /// The other end (a resource reference).
     pub to: String,
 }
+
+/// `eddy-probe "<name>" bus="<i2c-bus>" { ... }`: an eddy-current probe
+/// fitted to the board (docs/board-mode-config-proposal.md section 3).
+///
+/// A board object, not a printer object: a printer config names it with
+/// `eddy-probe "<n>" from="<device>:<name>"`. This crate checks the node
+/// line, the bus and the child NAMES (each once, only
+/// [`BOARD_EDDY_PROBE_CHILDREN`]); the values are read by the printer
+/// config's one eddy-probe parser (`kiseki-config`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BoardEddyProbe {
+    /// Probe name.
+    pub name: String,
+    /// The `i2c-bus` the chip is on.
+    pub bus: String,
+    /// The children in a canonical text form (name, then each entry's
+    /// value as KDL prints it), for the board hash.
+    pub children: Vec<String>,
+    /// The node as written, with the file it came from, for the parser.
+    #[serde(skip)]
+    pub source: BoardNodeSource,
+}
+
+/// A board node as written: its file, the file's text and the node (spans
+/// are offsets into `src`).
+#[derive(Clone, Debug)]
+pub struct BoardNodeSource {
+    /// The board file the node is in.
+    pub file: std::path::PathBuf,
+    /// That file's text.
+    pub src: std::sync::Arc<str>,
+    /// The node.
+    pub node: kdl::KdlNode,
+}
+
+/// The children a board `eddy-probe` node may have (user decision
+/// 2026-12-02): facts of the board. Every other child is a printer setting.
+pub const BOARD_EDDY_PROBE_CHILDREN: &[&str] = &[
+    "chip",
+    "reference-clock",
+    "i2c-khz",
+    "i2c-internal-pull-ups",
+];

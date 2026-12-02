@@ -818,6 +818,22 @@ fn board_check(file: &str) -> Res {
                 println!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
             }
             println!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
+            for p in &b.eddy_probes {
+                println!(
+                    "  eddy-probe    {} on {}: {}",
+                    p.name,
+                    p.bus,
+                    p.children.join("; ")
+                );
+            }
+            // The board's eddy-probe values, read by the printer config's
+            // parser (kiseki-board checks only their names).
+            let probe_errs = kiseki_config::eddy_probe::check_board_probes(&b);
+            if !probe_errs.is_empty() {
+                let n = probe_errs.len();
+                eprintln!("{}", kiseki_board::Error(probe_errs));
+                return Err(format!("{n} error(s) in {file}").into());
+            }
             for l in &b.links {
                 let choices = kiseki_board::DeviceChoices {
                     link: Some(l.name.clone()),

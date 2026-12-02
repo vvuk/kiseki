@@ -273,7 +273,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             ("extruder", None, Top::Extruder(extruder(ctx, node)?))
         }
         "eddy-probe" => {
-            shape(ctx, node, 1, &["sensor", "scl", "sda"], true);
+            shape(ctx, node, 1, &["sensor", "from", "scl", "sda"], true);
             let name = name_arg(ctx, node)?;
             let p = if mode == Mode::Firmware {
                 crate::eddy_probe::eddy_probe_bus_only(ctx, node, name.clone())?

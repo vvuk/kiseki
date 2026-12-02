@@ -58,6 +58,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
+| `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | only `chip`, `reference-clock`, `i2c-khz`, `i2c-internal-pull-ups` (each once; the printer config's grammar, `docs/config.md` "Eddy-current probe") | an eddy-current probe fitted to the board (ksk-m73k). At most one. Board facts only: every other child (`offset`, coil settings, calibration) is refused as a printer setting. `kiseki-board` checks the names; the values are read by the printer config's parser (at printer load, in board mode and by `kiseki-cli board check`). Not a printer object until a printer config names it with `eddy-probe "<n>" from="<device>:<name>"`; a board-mode build (`cargo build-fw <board> --board`) compiles it in. In the hash as its children in a canonical text (formatting and comments do not count); absent from the hash when the board has none. Replaceable and removable in a `based-on` file |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
 
 Names may not contain `.`, `:` or `@`. Resource nodes (`stepper` through `header`)

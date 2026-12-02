@@ -8,11 +8,13 @@
 //
 // The Eddy USB image must be this config's (`cargo build-fw
 // configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`): 100 kHz with
-// the internal pull-ups on. The board HAS external pull-ups and also runs
-// at 400 kHz with the internal ones off (test 217, 2026-12-02); this file
-// stays at 100 kHz / internal until ksk-ekpa is fixed, because the image
-// for 400 kHz / external reports the same build hash as an image built
-// with no options, which the host could not tell apart.
+// the internal pull-ups on. The probe comes from the board file
+// (`from="eddy:LDC"`: chip, reference clock and bus), whose bus mode is
+// 400 kHz with the external pull-ups (test 217, 2026-12-02); this file
+// replaces those two children with 100 kHz / internal until ksk-ekpa is
+// fixed, because the image for 400 kHz / external reports the same build
+// hash as an image built with no options, which the host could not tell
+// apart.
 include "ender3-hwtest.kdl"
 format-version 1
 
@@ -24,11 +26,9 @@ temperature-sensor "coil" sensor="eddy:TH0" {
     sensor-type "ntc-100k-3950"
 }
 
-eddy-probe "eddy" sensor="eddy:LDC" {
-    chip "ldc1612" address=0x2a channel=0  // answers at 0x2A (test 213)
-    i2c-khz 100               // 400 also works (test 217); see the header
-    i2c-internal-pull-ups #true
-    reference-clock "external" hz=12_000_000  // user-stated: the board's 12 MHz oscillator
+eddy-probe "eddy" from="eddy:LDC" {
+    i2c-khz 100               // replaces the board's 400 (test 217); see the header
+    i2c-internal-pull-ups #true  // replaces the board's #false
     fin-divider 2
     fref-divider 1
     drive-current 15        // as ender3-eddy-hwtest.kdl; VERIFY (test 94)

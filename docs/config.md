@@ -846,6 +846,26 @@ axis "z" {
 }
 ```
 
+**A probe the board declares** (board file `eddy-probe "<name>" bus=...`,
+`docs/board-definition.md`; ksk-m73k): `eddy-probe "eddy"
+from="<device>:<board probe>" { ... }` takes the board probe's bus and its
+children (`chip`, `reference-clock`, `i2c-khz`, `i2c-internal-pull-ups`).
+`from=` is exclusive with `sensor=`, `scl=` and `sda=` (the wiring is not
+overridable). Each child the printer node writes replaces the board's child
+of that name whole (`reference-clock "external" hz=20_000_000` replaces the
+board's `reference-clock`, no property merge); the other children are
+added. A board child's error names the board file's line. A board probe no
+printer config names is not compiled into a printer-config image and is
+invisible to the machine.
+
+```kdl
+eddy-probe "eddy" from="eddy:LDC" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl)
+    i2c-khz 100                       // replaces the board's 400
+    drive-current 15
+    offset x=0 y=20
+}
+```
+
 Rules: one `eddy-probe`; `sensor=` names a board `i2c-bus` (its number among
 the board's `i2c-bus` nodes goes to the device), or `scl=` and `sda=` name
 two pins on one device (any single-pin reference, like other raw-pin

@@ -736,6 +736,11 @@ fn parse_cal(ctx: &mut Ctx<'_>) -> Option<(String, FreqMap)> {
 pub(crate) struct RawEddyProbe {
     name: String,
     sensor: Option<Ref>,
+    /// `from="<device>:<board probe>"`: the board's eddy-probe node gives the
+    /// bus and its children (merged at resolve, [`merge_board_probe`]).
+    from: Option<Ref>,
+    /// Children the printer node wrote (they replace the board's).
+    given: Vec<String>,
     scl: Option<Ref>,
     sda: Option<Ref>,
     chip: Option<(u8, u8)>,
@@ -788,6 +793,37 @@ fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128>
 
 /// `i2c-khz`: 100 or 400.
 impl RawEddyProbe {
+    /// A probe with nothing set but its name: the defaults of every child.
+    fn empty(name: String, origin: Origin) -> RawEddyProbe {
+        RawEddyProbe {
+            name,
+            sensor: None,
+            from: None,
+            given: Vec::new(),
+            scl: None,
+            sda: None,
+            chip: None,
+            clock: None,
+            far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
+            fin_divider: 2,
+            fref_divider: 1,
+            drive_current: 15,
+            sample_rate: 250.0,
+            settle_us: 1000.0,
+            deglitch: 5,
+            trigger_samples: 1,
+            offset: (0.0, 0.0),
+            trigger_height: 2.0,
+            safe_start: 1.0,
+            max_approach: EDDY_PROBE_DEFAULT_MAX_APPROACH,
+            i2c_khz: kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
+            i2c_internal_pull_ups: false,
+            calibration_xy: None,
+            calibration: None,
+            calibrate: CalibrateConfig::default(),
+            origin,
+        }
+    }
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -854,231 +890,54 @@ fn eddy_probe_node(
     bus_only: bool,
 ) -> Option<RawEddyProbe> {
     let sensor = prop(node, "sensor").and_then(|e| parse::reference(ctx, e));
+    let from = prop(node, "from").and_then(|e| parse::reference(ctx, e));
     let scl = prop(node, "scl").and_then(|e| parse::reference(ctx, e));
     let sda = prop(node, "sda").and_then(|e| parse::reference(ctx, e));
     let off = node.span().offset();
     let mut ok = true;
-    match (&sensor, &scl, &sda) {
-        (Some(_), None, None) | (None, Some(_), Some(_)) => {}
-        _ => {
+    if prop(node, "from").is_some() {
+        let others: Vec<&str> = ["sensor", "scl", "sda"]
+            .into_iter()
+            .filter(|k| prop(node, k).is_some())
+            .collect();
+        if !others.is_empty() {
             ctx.err_help(
                 off,
-                format!("eddy probe `{name}` needs its I2C bus: `sensor=\"<device>:<i2c-bus>\"`, or both `scl=` and `sda=` pins"),
-                Some("e.g. `sensor=\"main:I2C1\"` (a board `i2c-bus`) or `scl=\"main:EXP1.5\" sda=\"main:EXP1.4\"`"),
+                format!(
+                    "eddy probe `{name}`: `from=` gives the wiring (the board's eddy-probe node and its bus); drop {}",
+                    others.iter().map(|k| format!("`{k}=`")).collect::<Vec<_>>().join(" and ")
+                ),
+                Some("the wiring of a board probe is not overridable; to wire a probe yourself, write `sensor=` or `scl=`/`sda=` without `from=`"),
             );
             ok = false;
         }
+    } else {
+        match (&sensor, &scl, &sda) {
+            (Some(_), None, None) | (None, Some(_), Some(_)) => {}
+            _ => {
+                ctx.err_help(
+                    off,
+                    format!("eddy probe `{name}` needs its I2C bus: `sensor=\"<device>:<i2c-bus>\"`, or both `scl=` and `sda=` pins, or a board's probe by `from=\"<device>:<board eddy-probe>\"`"),
+                    Some("e.g. `sensor=\"main:I2C1\"` (a board `i2c-bus`) or `scl=\"main:EXP1.5\" sda=\"main:EXP1.4\"`"),
+                );
+                ok = false;
+            }
+        }
     }
-    let mut p = RawEddyProbe {
-        name,
-        sensor,
-        scl,
-        sda,
-        chip: None,
-        clock: None,
-        far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
-        fin_divider: 2,
-        fref_divider: 1,
-        drive_current: 15,
-        sample_rate: 250.0,
-        settle_us: 1000.0,
-        deglitch: 5,
-        trigger_samples: 1,
-        offset: (0.0, 0.0),
-        trigger_height: 2.0,
-        safe_start: 1.0,
-        max_approach: EDDY_PROBE_DEFAULT_MAX_APPROACH,
-        i2c_khz: kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
-        i2c_internal_pull_ups: false,
-        calibration_xy: None,
-        calibration: None,
-        calibrate: CalibrateConfig::default(),
-        origin: ctx.origin(off),
-    };
+    let mut p = RawEddyProbe::empty(name, ctx.origin(off));
+    p.sensor = sensor;
+    p.from = from;
+    p.scl = scl;
+    p.sda = sda;
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
             continue;
         }
-        if bus_only && !matches!(c.name().value(), "i2c-khz" | "i2c-internal-pull-ups") {
-            // Values stay unread (they may be PLACEHOLDERs), but the NAME is
-            // checked against the node's full set, so `i2c-khtz` is refused.
-            if !EDDY_PROBE_CHILDREN
-                .split(", ")
-                .any(|k| k == c.name().value())
-            {
-                unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
-                ok = false;
-            }
-            continue;
-        }
-        let r: Option<()> = (|| {
-            match c.name().value() {
-                "chip" => {
-                    shape(ctx, c, 1, &["address", "channel"], false);
-                    let kind = str_arg(ctx, c, 0, "the chip (\"ldc1612\")")?;
-                    if kind != "ldc1612" {
-                        ctx.err(
-                            c.span().offset(),
-                            format!("chip `{kind}`: only \"ldc1612\" is supported"),
-                        );
-                        return None;
-                    }
-                    let address = match prop(c, "address") {
-                        None => 0x2A,
-                        Some(e) => v_int::<u8>(ctx, e)?,
-                    };
-                    if address != 0x2A && address != 0x2B {
-                        ctx.err(c.span().offset(), format!("address 0x{address:02x}: the LDC1612 answers at 0x2a (ADDR low) or 0x2b (ADDR high)"));
-                        return None;
-                    }
-                    let channel = match prop(c, "channel") {
-                        None => 0,
-                        Some(e) => v_int::<u8>(ctx, e)?,
-                    };
-                    if channel > 1 {
-                        ctx.err(c.span().offset(), "channel 0 or 1");
-                        return None;
-                    }
-                    p.chip = Some((address, channel));
-                }
-                "reference-clock" => {
-                    shape(ctx, c, 1, &["hz"], false);
-                    let e = arg(ctx, c, 0, "\"external\" or \"internal\"")?;
-                    let src = v_enum(
-                        ctx,
-                        e,
-                        &[
-                            ("external", ClockSource::External),
-                            ("internal", ClockSource::Internal),
-                        ],
-                    )?;
-                    let hz = match prop(c, "hz") {
-                        None => None,
-                        Some(e) => Some(v_finite(ctx, e)?),
-                    };
-                    p.clock = Some((src, hz));
-                }
-                "far-flags" => {
-                    shape(ctx, c, usize::MAX, &[], false);
-                    let mut m = 0u16;
-                    for (i, _) in c.entries().iter().enumerate() {
-                        let name = str_arg(ctx, c, i, "a chip flag name")?;
-                        match name.as_str() {
-                            "amplitude-high" => m |= kiseki_proto::EDDY_PROBE_STATUS_AHE,
-                            "under-range" | "over-range" | "watchdog" | "amplitude-low"
-                            | "zero-count" => {
-                                ctx.err_help(
-                                    c.span().offset(),
-                                    format!("far-flags `{name}`: this flag stays fatal (it invalidates the conversion or means the coil is damped, not far)"),
-                                    Some("only \"amplitude-high\" may be tolerated as far (docs/eddy-probe.md, \"Chip error flags\")"),
-                                );
-                                return None;
-                            }
-                            _ => {
-                                ctx.err(
-                                    c.span().offset(),
-                                    format!("far-flags `{name}`: unknown flag (only \"amplitude-high\" may be tolerated)"),
-                                );
-                                return None;
-                            }
-                        }
-                    }
-                    p.far_status = m;
-                }
-                "fin-divider" => p.fin_divider = int_child(ctx, c, 1, 15)? as u16,
-                "fref-divider" => p.fref_divider = int_child(ctx, c, 1, 1023)? as u16,
-                "drive-current" => p.drive_current = int_child(ctx, c, 0, 31)? as u8,
-                "sample-rate" => p.sample_rate = ranged(ctx, c, 10.0, 2000.0)?,
-                "settle-us" => p.settle_us = ranged(ctx, c, 1.0, 100_000.0)?,
-                "deglitch" => {
-                    shape(ctx, c, 1, &[], false);
-                    let e = arg(ctx, c, 0, "the deglitch filter")?;
-                    p.deglitch = v_enum(
-                        ctx,
-                        e,
-                        &[("1mhz", 1u8), ("3.3mhz", 4), ("10mhz", 5), ("33mhz", 7)],
-                    )?;
-                }
-                "trigger-samples" => {
-                    p.trigger_samples =
-                        int_child(ctx, c, 1, i128::from(kiseki_proto::EDDY_PROBE_MAX_COUNT))? as u8;
-                }
-                "offset" => {
-                    shape(ctx, c, 0, &["x", "y"], false);
-                    let x = prop(c, "x").map_or(Some(0.0), |e| v_finite(ctx, e))?;
-                    let y = prop(c, "y").map_or(Some(0.0), |e| v_finite(ctx, e))?;
-                    p.offset = (x, y);
-                }
-                "home-trigger-height" => {
-                    p.trigger_height = ranged(ctx, c, EDDY_PROBE_LOWEST_TRIGGER_HEIGHT, 10.0)?;
-                }
-                "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
-                "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
-                "i2c-khz" => p.i2c_khz = parse_khz(ctx, c)?,
-                "i2c-internal-pull-ups" => p.i2c_internal_pull_ups = parse_pull_ups(ctx, c)?,
-                "calibration-xy" => {
-                    shape(ctx, c, 2, &[], false);
-                    let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
-                    let y = arg(ctx, c, 1, "Y").and_then(|e| v_finite(ctx, e))?;
-                    p.calibration_xy = Some((x, y));
-                }
-                "calibration" => {
-                    let s = child_str(ctx, c)?;
-                    if s.is_empty() || s.contains('\0') {
-                        ctx.err(c.span().offset(), "empty calibration file name");
-                        return None;
-                    }
-                    p.calibration = Some(s);
-                }
-                "calibrate" => {
-                    shape(ctx, c, 0, &[], true);
-                    let mut seen2 = Vec::new();
-                    let mut good = true;
-                    for k in children(c) {
-                        if !once(ctx, &mut seen2, k) {
-                            continue;
-                        }
-                        let v = match k.name().value() {
-                            "height" => ranged(ctx, k, FIT_MIN_HIGH, 20.0),
-                            "step" => ranged(ctx, k, 0.01, 1.0),
-                            "settle-ms" => ranged(ctx, k, 0.0, 5000.0),
-                            "dwell-ms" => ranged(ctx, k, 20.0, 5000.0),
-                            "speed" => ranged(ctx, k, 0.1, 5.0),
-                            "max-descent" => ranged(ctx, k, 1.0, 100.0),
-                            _ => {
-                                unknown_child(ctx, "calibrate", k, CALIBRATE_CHILDREN);
-                                None
-                            }
-                        };
-                        let Some(v) = v else {
-                            good = false;
-                            continue;
-                        };
-                        let cc = &mut p.calibrate;
-                        match k.name().value() {
-                            "height" => cc.height = v,
-                            "step" => cc.step = v,
-                            "settle-ms" => cc.settle_ms = v,
-                            "dwell-ms" => cc.dwell_ms = v,
-                            "speed" => cc.speed = v,
-                            _ => cc.max_descent = v,
-                        }
-                    }
-                    if !good {
-                        return None;
-                    }
-                }
-                _ => {
-                    unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
-                    return None;
-                }
-            }
-            Some(())
-        })();
-        ok &= r.is_some();
+        p.given.push(c.name().value().to_string());
+        ok &= apply_child(ctx, c, &mut p, bus_only);
     }
-    if p.chip.is_none() && !bus_only {
+    if p.chip.is_none() && !bus_only && p.from.is_none() {
         ctx.err_help(
             off,
             format!("eddy probe `{}` needs `chip`", p.name),
@@ -1087,6 +946,281 @@ fn eddy_probe_node(
         ok = false;
     }
     ok.then_some(p)
+}
+
+/// One child of an eddy-probe node into `p`. With `bus_only`, only the bus
+/// mode children are read; the others are checked by name only. False on a
+/// problem (reported in `ctx`).
+fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: bool) -> bool {
+    if bus_only && !matches!(c.name().value(), "i2c-khz" | "i2c-internal-pull-ups") {
+        // Values stay unread (they may be PLACEHOLDERs), but the NAME is
+        // checked against the node's full set, so `i2c-khtz` is refused.
+        if !EDDY_PROBE_CHILDREN
+            .split(", ")
+            .any(|k| k == c.name().value())
+        {
+            unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
+            return false;
+        }
+        return true;
+    }
+    let r: Option<()> = (|| {
+        match c.name().value() {
+            "chip" => {
+                shape(ctx, c, 1, &["address", "channel"], false);
+                let kind = str_arg(ctx, c, 0, "the chip (\"ldc1612\")")?;
+                if kind != "ldc1612" {
+                    ctx.err(
+                        c.span().offset(),
+                        format!("chip `{kind}`: only \"ldc1612\" is supported"),
+                    );
+                    return None;
+                }
+                let address = match prop(c, "address") {
+                    None => 0x2A,
+                    Some(e) => v_int::<u8>(ctx, e)?,
+                };
+                if address != 0x2A && address != 0x2B {
+                    ctx.err(c.span().offset(), format!("address 0x{address:02x}: the LDC1612 answers at 0x2a (ADDR low) or 0x2b (ADDR high)"));
+                    return None;
+                }
+                let channel = match prop(c, "channel") {
+                    None => 0,
+                    Some(e) => v_int::<u8>(ctx, e)?,
+                };
+                if channel > 1 {
+                    ctx.err(c.span().offset(), "channel 0 or 1");
+                    return None;
+                }
+                p.chip = Some((address, channel));
+            }
+            "reference-clock" => {
+                shape(ctx, c, 1, &["hz"], false);
+                let e = arg(ctx, c, 0, "\"external\" or \"internal\"")?;
+                let src = v_enum(
+                    ctx,
+                    e,
+                    &[
+                        ("external", ClockSource::External),
+                        ("internal", ClockSource::Internal),
+                    ],
+                )?;
+                let hz = match prop(c, "hz") {
+                    None => None,
+                    Some(e) => Some(v_finite(ctx, e)?),
+                };
+                p.clock = Some((src, hz));
+            }
+            "far-flags" => {
+                shape(ctx, c, usize::MAX, &[], false);
+                let mut m = 0u16;
+                for (i, _) in c.entries().iter().enumerate() {
+                    let name = str_arg(ctx, c, i, "a chip flag name")?;
+                    match name.as_str() {
+                        "amplitude-high" => m |= kiseki_proto::EDDY_PROBE_STATUS_AHE,
+                        "under-range" | "over-range" | "watchdog" | "amplitude-low"
+                        | "zero-count" => {
+                            ctx.err_help(
+                                c.span().offset(),
+                                format!("far-flags `{name}`: this flag stays fatal (it invalidates the conversion or means the coil is damped, not far)"),
+                                Some("only \"amplitude-high\" may be tolerated as far (docs/eddy-probe.md, \"Chip error flags\")"),
+                            );
+                            return None;
+                        }
+                        _ => {
+                            ctx.err(
+                                c.span().offset(),
+                                format!("far-flags `{name}`: unknown flag (only \"amplitude-high\" may be tolerated)"),
+                            );
+                            return None;
+                        }
+                    }
+                }
+                p.far_status = m;
+            }
+            "fin-divider" => p.fin_divider = int_child(ctx, c, 1, 15)? as u16,
+            "fref-divider" => p.fref_divider = int_child(ctx, c, 1, 1023)? as u16,
+            "drive-current" => p.drive_current = int_child(ctx, c, 0, 31)? as u8,
+            "sample-rate" => p.sample_rate = ranged(ctx, c, 10.0, 2000.0)?,
+            "settle-us" => p.settle_us = ranged(ctx, c, 1.0, 100_000.0)?,
+            "deglitch" => {
+                shape(ctx, c, 1, &[], false);
+                let e = arg(ctx, c, 0, "the deglitch filter")?;
+                p.deglitch = v_enum(
+                    ctx,
+                    e,
+                    &[("1mhz", 1u8), ("3.3mhz", 4), ("10mhz", 5), ("33mhz", 7)],
+                )?;
+            }
+            "trigger-samples" => {
+                p.trigger_samples =
+                    int_child(ctx, c, 1, i128::from(kiseki_proto::EDDY_PROBE_MAX_COUNT))? as u8;
+            }
+            "offset" => {
+                shape(ctx, c, 0, &["x", "y"], false);
+                let x = prop(c, "x").map_or(Some(0.0), |e| v_finite(ctx, e))?;
+                let y = prop(c, "y").map_or(Some(0.0), |e| v_finite(ctx, e))?;
+                p.offset = (x, y);
+            }
+            "home-trigger-height" => {
+                p.trigger_height = ranged(ctx, c, EDDY_PROBE_LOWEST_TRIGGER_HEIGHT, 10.0)?;
+            }
+            "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
+            "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
+            "i2c-khz" => p.i2c_khz = parse_khz(ctx, c)?,
+            "i2c-internal-pull-ups" => p.i2c_internal_pull_ups = parse_pull_ups(ctx, c)?,
+            "calibration-xy" => {
+                shape(ctx, c, 2, &[], false);
+                let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
+                let y = arg(ctx, c, 1, "Y").and_then(|e| v_finite(ctx, e))?;
+                p.calibration_xy = Some((x, y));
+            }
+            "calibration" => {
+                let s = child_str(ctx, c)?;
+                if s.is_empty() || s.contains('\0') {
+                    ctx.err(c.span().offset(), "empty calibration file name");
+                    return None;
+                }
+                p.calibration = Some(s);
+            }
+            "calibrate" => {
+                shape(ctx, c, 0, &[], true);
+                let mut seen2 = Vec::new();
+                let mut good = true;
+                for k in children(c) {
+                    if !once(ctx, &mut seen2, k) {
+                        continue;
+                    }
+                    let v = match k.name().value() {
+                        "height" => ranged(ctx, k, FIT_MIN_HIGH, 20.0),
+                        "step" => ranged(ctx, k, 0.01, 1.0),
+                        "settle-ms" => ranged(ctx, k, 0.0, 5000.0),
+                        "dwell-ms" => ranged(ctx, k, 20.0, 5000.0),
+                        "speed" => ranged(ctx, k, 0.1, 5.0),
+                        "max-descent" => ranged(ctx, k, 1.0, 100.0),
+                        _ => {
+                            unknown_child(ctx, "calibrate", k, CALIBRATE_CHILDREN);
+                            None
+                        }
+                    };
+                    let Some(v) = v else {
+                        good = false;
+                        continue;
+                    };
+                    let cc = &mut p.calibrate;
+                    match k.name().value() {
+                        "height" => cc.height = v,
+                        "step" => cc.step = v,
+                        "settle-ms" => cc.settle_ms = v,
+                        "dwell-ms" => cc.dwell_ms = v,
+                        "speed" => cc.speed = v,
+                        _ => cc.max_descent = v,
+                    }
+                }
+                if !good {
+                    return None;
+                }
+            }
+            _ => {
+                unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
+                return None;
+            }
+        }
+        Some(())
+    })();
+    r.is_some()
+}
+
+/// `from="<device>:<board probe>"`: the board's eddy-probe node merged into
+/// the printer's (decided 2026-12-02): the bus becomes the board probe's
+/// `i2c-bus` (as `sensor="<device>:<bus>"`), and every board child the
+/// printer node did not write is read by the same parser, its diagnostics
+/// at the board file's line. A printer child replaces the board child of
+/// the same name whole. With `bus_only`, only the bus mode children are
+/// read. Without `from=`, nothing happens. False on a problem (in `e`).
+pub(crate) fn merge_board_probe(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    r: &mut RawEddyProbe,
+    bus_only: bool,
+    e: &mut Errs,
+) -> bool {
+    let Some(from) = r.from.clone() else {
+        return true;
+    };
+    let Some(d) = find_dev(e, &from) else {
+        return false;
+    };
+    let b = &devices[d].board;
+    let Some(bp) = b.eddy_probes.iter().find(|p| p.name == from.resource) else {
+        let names: Vec<&str> = b.eddy_probes.iter().map(|p| p.name.as_str()).collect();
+        e.at(
+            &from.origin,
+            format!(
+                "eddy probe `{}`: board `{}` has no eddy-probe `{}`",
+                r.name, b.id, from.resource
+            ),
+            Some(if names.is_empty() {
+                format!(
+                    "board `{}` declares no eddy probe; wire one with `sensor=\"{}:<i2c-bus>\"` or `scl=`/`sda=`",
+                    b.id, from.device
+                )
+            } else {
+                format!(
+                    "{}board eddy probes: {}",
+                    did_you_mean(&from.resource, names.iter().copied()),
+                    names.join(", ")
+                )
+            }),
+        );
+        return false;
+    };
+    r.sensor = Some(Ref {
+        device: from.device.clone(),
+        resource: bp.bus.clone(),
+        origin: from.origin.clone(),
+    });
+    let src = bp.source.src.clone();
+    let mut ctx = Ctx::new(&bp.source.file, &src);
+    let mut ok = true;
+    for c in children(&bp.source.node) {
+        if r.given.iter().any(|g| g == c.name().value()) {
+            continue;
+        }
+        ok &= apply_child(&mut ctx, c, r, bus_only);
+    }
+    e.0.append(&mut ctx.errors);
+    if ok && !bus_only && r.chip.is_none() {
+        e.at(
+            &r.origin,
+            format!(
+                "eddy probe `{}` needs `chip` (neither the printer node nor board `{}`'s eddy-probe `{}` gives it)",
+                r.name, b.id, bp.name
+            ),
+            Some("add `chip \"ldc1612\" address=0x2a`".into()),
+        );
+        ok = false;
+    }
+    ok
+}
+
+/// Reads a board's eddy-probe nodes with the printer config's parser,
+/// merged with nothing (`kiseki-cli board check`): a bad value in a board
+/// file is found without a printer config. Problems as diagnostics at the
+/// board file's lines; empty when every probe reads.
+pub fn check_board_probes(board: &kiseki_board::Board) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for bp in &board.eddy_probes {
+        let src = bp.source.src.clone();
+        let mut ctx = Ctx::new(&bp.source.file, &src);
+        let mut p =
+            RawEddyProbe::empty(bp.name.clone(), ctx.origin(bp.source.node.span().offset()));
+        for c in children(&bp.source.node) {
+            apply_child(&mut ctx, c, &mut p, false);
+        }
+        out.append(&mut ctx.errors);
+    }
+    out
 }
 
 // ------------------------------------------------------------------ resolve
@@ -1219,9 +1353,12 @@ pub(crate) fn resolve(
     warnings: &mut Vec<Diagnostic>,
 ) -> Option<EddyProbeConfig> {
     let mut out = None;
-    for (i, r) in raw.into_iter().enumerate() {
+    for (i, mut r) in raw.into_iter().enumerate() {
         if i > 0 {
             e.at(&r.origin, "only one `eddy probe` is supported", None);
+            continue;
+        }
+        if !merge_board_probe(devices, find_dev, &mut r, false, e) {
             continue;
         }
         let Some((device, bus)) = resolve_bus(devices, find_dev, claim, &r, e) else {

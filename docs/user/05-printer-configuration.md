@@ -274,6 +274,12 @@ fan "hotend-fan" output="main:FAN1" {
 }
 ```
 
+* A board that carries its own probe (the BTT Eddy USB) declares it in its
+  board file; name it with `from=` instead of the pins:
+  `eddy-probe "eddy" from="eddy:LDC" { offset x=0 y=20; ... }`. The board
+  gives `chip`, `reference-clock`, `i2c-khz` and `i2c-internal-pull-ups`;
+  any of them you write replaces the board's. `from=` cannot be combined
+  with `sensor=`, `scl=` or `sda=`. Simulator only so far.
 * The probe's I2C pins must be the ones the firmware was built for
   (`KISEKI_EDDY_PROBE`, [Building firmware](02-building-firmware.md)); the device
   refuses another bus.

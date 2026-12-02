@@ -109,6 +109,7 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
         from: "the board's first link".into(),
     }];
     let mut layers = Vec::new();
+    let mut own_probe = false;
     for (i, v) in values.iter().enumerate() {
         let (name, src) = read_value(i + 1, v, cwd)?;
         let mut ctx = Ctx::new(&name, &src);
@@ -125,6 +126,9 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
                     "{origin}: `{n}` is not taken by --config-node: board mode makes the device; \
                      for more, write a printer config and use `<printer.kdl> --device <name>`"
                 ));
+            }
+            if n == "eddy-probe" {
+                own_probe = true;
             }
             if !DEVICE_CHILD_NAMES.contains(&n) {
                 if !matches!(n, "eddy-probe" | "neopixel" | "remove") {
@@ -197,6 +201,16 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
         base.push_str(&format!("    {} // {}\n", c.text, c.from));
     }
     base.push_str("}\n");
+    // A probe the board declares is compiled in (user decision 2026-12-02),
+    // unless a --config-node gives the eddy-probe node itself.
+    if !own_probe {
+        for p in &board.eddy_probes {
+            base.push_str(&format!(
+                "eddy-probe \"{0}\" from=\"{DEVICE}:{0}\" {{ }} // the board's eddy-probe\n",
+                p.name
+            ));
+        }
+    }
     let mut all = vec![(PathBuf::from(BASE_NAME), base)];
     all.extend(layers);
     Ok(BoardConfig { layers: all })

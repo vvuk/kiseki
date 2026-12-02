@@ -149,7 +149,12 @@ firmware for the BTT Eddy USB as a probe-only second device (fw-core with
 no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
 with internal pull-ups by default, the coil thermistor on ADC0, reboot into
 the ROM's USB bootloader by `kiseki-cli bootloader`; UF2 by the in-repo
-`kiseki-uf2`) builds, not run on hardware; on the simulator Z homes through the host relay by a
+`kiseki-uf2`) builds, not run on hardware; the board file declares the
+probe as a board object (`eddy-probe "LDC" bus="LDC"`, 400 kHz with the
+external pull-ups from test 217; a printer config names it with
+`eddy-probe ... from="eddy:LDC"`, child by child overridable, and
+`cargo build-fw btt-eddy-usb --board` compiles it in; ksk-m73k, host and
+simulator only, hardware test 245); on the simulator Z homes through the host relay by a
 probe on a motorless RP2040 device (`docs/rp2040.md`). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
 "Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe

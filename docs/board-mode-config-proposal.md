@@ -1,6 +1,6 @@
 # Board mode as a printer config; board-level eddy probe (PROPOSAL, ksk-g6xe)
 
-Status: PROPOSAL; stage 1 (slice 1, ksk-zb42) BUILT, see "Slice 1 as built" at the end; stage 2 not built. The user decisions of 2026-12-02
+Status: PROPOSAL; stage 1 (slice 1, ksk-zb42) BUILT, see "Slice 1 as built" at the end; stage 2 (slice 2, ksk-m73k) BUILT, see "Slice 2 as built". The user decisions of 2026-12-02
 recorded in bean ksk-g6xe are settled and not reopened here; the choices
 below that go beyond them are PROPOSED rows in `docs/decisions.md`, the
 open points are the list at the end. Follows `docs/firmware-build-proposal.md`
@@ -296,3 +296,48 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   options file, hash and image (test `board_mode_hash_is_the_equivalent_configs_expected_hash`
   for the Ender 3 and both Trident devices against `PrinterConfig::expected_build`;
   one image pair compared byte for byte, `docs/handoffs/ksk-zb42.md`).
+
+## Slice 2 as built (ksk-m73k)
+
+* `kiseki-board`: `model::BoardEddyProbe { name, bus, children, source }`
+  (`Board::eddy_probes`); the node is parsed in `parse.rs` (node line `bus=`
+  only; child names against `BOARD_EDDY_PROBE_CHILDREN`, each once; a
+  printer-only child is refused "is a printer setting, not a board fact");
+  `validate` checks at most one, the bus exists and is an `i2c-bus`.
+  `eddy-probe` is a named type, so `based-on` replace and remove work. In
+  the board hash the children are a canonical text (name, `key=value` as KDL
+  prints the value); the field is left out of the serialization when empty,
+  so every board without a probe keeps its hash. `source` (file, text,
+  node; not serialized) feeds the one parser.
+* `kiseki-config` (`eddy_probe.rs`): `from=` parsed with the `<device>:<x>`
+  reference helper, exclusive with `sensor=`/`scl=`/`sda=`. The per-child
+  match became `apply_child`; `merge_board_probe` runs at resolve (full load
+  and firmware view): finds the device's board probe, sets the bus as
+  `sensor="<device>:<bus>"`, then applies every board child whose name the
+  printer node did not write, with a `Ctx` over the board file (diagnostics
+  at the board's lines). Order does not matter: each child sets its own
+  fields, so "board first, then printer replaces" is the same as "printer,
+  then the board's missing ones". `chip` missing is checked after the merge.
+  `eddy_probe::check_board_probes(&Board)` reads the board's children alone
+  for `kiseki-cli board check`.
+* `kiseki-fwbuild` (`board.rs`): the base layer gains
+  `eddy-probe "<N>" from="main:<N>" { }` per board probe, unless a
+  `--config-node` value has an `eddy-probe` node of its own (it replaces or
+  supplies the probe; `remove "eddy-probe" "<N>"` still removes the
+  generated one). PROPOSED row in `docs/decisions.md`.
+* `kiseki-cli board check` prints the probe and fails on a bad value.
+* `btt-eddy-usb.board.kdl`: `eddy-probe "LDC" bus="LDC"` with `chip`
+  (0x2A, #213), `reference-clock` (user-stated), `i2c-khz 400` and
+  `i2c-internal-pull-ups #false` (external pull-ups fitted, #217). So
+  `cargo build-fw btt-eddy-usb --board` now builds 400 kHz / external (it
+  built the RP2040 image's default 100 kHz / internal before).
+  `ender3-eddy-usb-hwtest.kdl` uses `from="eddy:LDC"` and overrides the bus
+  mode to 100 kHz / internal (unchanged image) until ksk-ekpa is fixed.
+* Not fixed here: ksk-ekpa. The hash still folds 400 / external as
+  defaults, so the board-mode Eddy USB image (400 / external) reports the
+  same hash as a direct `fw/` build with no options (100 / internal) and as
+  a board-mode build with the probe removed. The tool and the host agree on
+  the hash; only the device's `Bus` refusal at probe configuration tells
+  the images apart. ksk-i5di (bus mode at run time) removes the two options
+  and with them the collision; fixing ksk-ekpa earlier is a separate change
+  to `canonical_value`.

@@ -1501,13 +1501,16 @@ fn build_firmware(
     })
     .collect();
     let mut eddy = None;
-    for (i, r) in raw_probes.iter().enumerate() {
+    for (i, mut r) in raw_probes.into_iter().enumerate() {
         if i > 0 {
             e.at(&r.origin, "only one `eddy probe` is supported", None);
             continue;
         }
+        if !eddy_probe::merge_board_probe(&devices, &mut find, &mut r, true, &mut e) {
+            continue;
+        }
         if let Some((device, bus)) =
-            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, r, &mut e)
+            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, &r, &mut e)
         {
             eddy = Some(FirmwareProbe {
                 device,

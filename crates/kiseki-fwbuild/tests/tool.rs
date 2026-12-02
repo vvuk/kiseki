@@ -850,3 +850,96 @@ fn config_node_interface_stray_nodes_and_empty_file() {
     let e = plan_nodes("btt-skr-mini-e3-v3.0", &["@"], &[]).unwrap_err();
     assert!(e.contains("a file name is needed"), "{e}");
 }
+
+/// Slice 2 (ksk-m73k): a board's eddy-probe is compiled into a board-mode
+/// image, its bus mode from the board node, and the hash equals that of a
+/// printer config naming the probe with `from=`.
+#[test]
+fn board_mode_compiles_the_boards_probe_in() {
+    let p = plan_of("btt-eddy-usb --board").unwrap();
+    let c = p.config.as_deref().unwrap();
+    assert!(c.contains(r#"eddy-probe "LDC" from="main:LDC" { }"#), "{c}");
+    assert!(
+        p.options_text.contains("eddy-probe-khz \"400\"")
+            && p.options_text.contains("eddy-probe-pullups \"external\""),
+        "{}",
+        p.options_text
+    );
+    // the same probe written out by hand: the same image
+    let hand = plan_nodes(
+        "btt-eddy-usb",
+        &[r#"eddy-probe "x" sensor="main:LDC" { i2c-khz 400; i2c-internal-pull-ups #false }"#],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(hand.options_text, p.options_text);
+    assert_eq!(hand.build_hash, p.build_hash);
+    // a --config-node probe of the same name overrides children
+    let o = plan_nodes(
+        "btt-eddy-usb",
+        &[r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100 }"#],
+        &[],
+    )
+    .unwrap();
+    assert!(o.options_text.contains("eddy-probe-khz \"100\""));
+    assert!(o.options_text.contains("eddy-probe-pullups \"external\""));
+    // and `remove` leaves the image without one
+    // (the hash stays equal: 400 kHz / external are folded as defaults, but
+    // the RP2040 image's own defaults are 100 kHz / internal: ksk-ekpa)
+    let r = plan_nodes("btt-eddy-usb", &[r#"remove "eddy-probe" "LDC""#], &[]).unwrap();
+    assert!(
+        !r.options_text.contains("eddy-probe-khz"),
+        "{}",
+        r.options_text
+    );
+    // a board without a probe gets none
+    let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
+    assert!(!skr.config.unwrap().contains("from="));
+}
+
+#[test]
+fn board_mode_probe_hash_is_the_printer_configs() {
+    // the bench config overrides the board's bus mode to 100 kHz / internal
+    let file = "configs/printers/ender3-eddy-usb-hwtest.kdl";
+    let cfg = kiseki_config::PrinterConfig::load(
+        repo().join(file),
+        &kiseki_config::LoadOptions::default(),
+    )
+    .unwrap();
+    let index = cfg.devices.iter().position(|d| d.name == "eddy").unwrap();
+    let expected = cfg.expected_build(index);
+    let b = plan_nodes(
+        "btt-eddy-usb",
+        &[
+            r#"link "usb" id="eddy""#,
+            r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100; i2c-internal-pull-ups #true }"#,
+        ],
+        &[],
+    )
+    .unwrap();
+    let p = plan_of(&format!("{file} --device eddy")).unwrap();
+    assert_eq!(b.options_text, p.options_text);
+    assert_eq!(b.build_hash, p.build_hash);
+    assert_eq!(b.build_hash, expected.hash);
+    // a printer config taking the board's values unchanged equals plain
+    // board mode with the same id
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("m73k-from");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // `include "ender3-hwtest.kdl"` is found through the include dir
+    let printers = repo().join("configs/printers");
+    let text = std::fs::read_to_string(repo().join(file))
+        .unwrap()
+        .replace("    i2c-khz 100", "")
+        .replace("    i2c-internal-pull-ups #true", "");
+    let f = dir.join("p.kdl");
+    std::fs::write(&f, text).unwrap();
+    let opts = kiseki_config::LoadOptions {
+        board_dirs: vec![repo().join("configs/boards")],
+        include_dirs: vec![printers],
+    };
+    let cfg = kiseki_config::PrinterConfig::load(&f, &opts).unwrap();
+    let expected = cfg.expected_build(index);
+    let b = plan_nodes("btt-eddy-usb", &[r#"link "usb" id="eddy""#], &[]).unwrap();
+    assert_eq!(b.build_hash, expected.hash);
+}

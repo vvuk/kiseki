@@ -20,6 +20,7 @@ pub(crate) enum Top {
     Resource(Resource),
     Jumper(Join),
     Shared(Join),
+    EddyProbe(Box<BoardEddyProbe>),
 }
 
 /// A top-level node with its identity and origin.
@@ -61,11 +62,12 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "header",
     "jumper",
     "shared",
+    "eddy-probe",
 ];
 
 const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uart-bus, spi-bus, \
      i2c-bus, stepper, heater, fan, thermistor, input, output, led, neopixel, eeprom, sd-card, \
-     accelerometer, rtd, header, jumper, shared";
+     accelerometer, rtd, header, jumper, shared, eddy-probe";
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
@@ -205,6 +207,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                     shape(ctx, node, 1, &[], true);
                     Top::Bus(bus(ctx, node, ty, &name)?)
                 }
+                "eddy-probe" => Top::EddyProbe(Box::new(eddy_probe(ctx, node, &name)?)),
                 "jumper" | "shared" => {
                     shape(ctx, node, 1, &["connects", "to"], false);
                     let j = Join {
@@ -239,6 +242,82 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
         top,
         offset: off,
     })
+}
+
+/// A board `eddy-probe`: the node line (name, `bus=`) and the child names.
+/// Values are not read here (one parser for them, in `kiseki-config`).
+fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<BoardEddyProbe> {
+    shape(ctx, node, 1, &["bus"], true);
+    let bus = req_str(ctx, node, "bus")?;
+    let mut ok = true;
+    let mut seen = Vec::new();
+    let mut canon = Vec::new();
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            ok = false;
+            continue;
+        }
+        let cn = c.name().value();
+        if !BOARD_EDDY_PROBE_CHILDREN.contains(&cn) {
+            ok = false;
+            if PRINTER_EDDY_PROBE_CHILDREN.contains(&cn) {
+                ctx.err_help(
+                    c.name().span().offset(),
+                    format!("`{cn}` is a printer setting, not a board fact"),
+                    Some("put it in the printer config's eddy-probe node (`eddy-probe \"<name>\" from=\"<device>:<board probe>\" { ... }`)"),
+                );
+            } else {
+                unknown_child(ctx, "eddy-probe", c, &BOARD_EDDY_PROBE_CHILDREN.join(", "));
+            }
+            continue;
+        }
+        canon.push(canonical_node(c));
+    }
+    ok.then(|| BoardEddyProbe {
+        name: name.to_string(),
+        bus,
+        children: canon,
+        source: BoardNodeSource {
+            file: ctx.file.to_path_buf(),
+            src: std::sync::Arc::from(ctx.src),
+            node: node.clone(),
+        },
+    })
+}
+
+/// The printer config's eddy-probe children that are not board facts, for a
+/// pointed message (the full set lives in `kiseki-config`).
+const PRINTER_EDDY_PROBE_CHILDREN: &[&str] = &[
+    "fin-divider",
+    "fref-divider",
+    "drive-current",
+    "sample-rate",
+    "settle-us",
+    "deglitch",
+    "trigger-samples",
+    "far-flags",
+    "offset",
+    "home-trigger-height",
+    "safe-start-offset",
+    "home-max-approach",
+    "calibration-xy",
+    "calibration",
+    "calibrate",
+];
+
+/// A child in a form independent of formatting and comments: its name, then
+/// each entry (`key=value` or `value`) as KDL prints the value.
+fn canonical_node(c: &KdlNode) -> String {
+    let mut s = c.name().value().to_string();
+    for e in c.entries() {
+        s.push(' ');
+        if let Some(n) = e.name() {
+            s.push_str(n.value());
+            s.push('=');
+        }
+        s.push_str(&e.value().to_string());
+    }
+    s
 }
 
 // ------------------------------------------------------------------ shape
