@@ -1,10 +1,11 @@
 ---
 # ksk-g6xe
 title: 'Build tool: board mode as an in-memory printer config (--config-node), board-level eddy-probe with from='
-status: todo
+status: completed
 type: feature
+priority: normal
 created_at: 2026-12-02T22:12:40Z
-updated_at: 2026-12-02T22:12:40Z
+updated_at: 2026-12-02T23:10:59Z
 ---
 
 Two stages, one design pass (designer, addition to docs/firmware-build-proposal.md).
@@ -18,5 +19,9 @@ Stage 2 (board-level eddy-probe): board files may declare an on-board probe with
 User decisions 2026-12-02 (this conversation): one way per option, --config-node first, from= name, i2c-khz/pull-ups default in board, overridable by printer, thermistor out, unnamed board objects not exposed, pin choice stays compile time, ignore EBB36 size for now.
 
 - [x] design proposal + decisions rows (docs/board-mode-config-proposal.md; user decisions 1-6 there pending)
-- [ ] stage 1 (ksk-zb42)
-- [ ] stage 2 (ksk-m73k)
+- [x] stage 1 (ksk-zb42)
+- [x] stage 2 (ksk-m73k)
+
+## Summary of Changes
+
+Design in docs/board-mode-config-proposal.md; slice 1 ksk-zb42 (--config-node) and slice 2 ksk-m73k (board eddy-probe, from=) landed 2026-12-02. Follow-up: ksk-i5di (run-time bus mode), ksk-ekpa (hash folds 400/external).
