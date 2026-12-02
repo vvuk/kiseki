@@ -72,7 +72,10 @@ fn the_interactive_prompt_holds_the_drivers_while_it_waits() {
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = dir.join("printer.kdl");
     std::fs::write(&cfg, bare_ender3()).unwrap();
+    // `--sim` takes no device lock; the private directory is passed anyway.
+    let locks = kiseki_link::owner::private_lock_dir_for_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kiseki-cli"))
+        .env(kiseki_link::owner::LOCK_DIR_ENV, &locks)
         .arg("--config")
         .arg(&cfg)
         .arg("--board-dir")
@@ -84,18 +87,85 @@ fn the_interactive_prompt_holds_the_drivers_while_it_waits() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"enable\n").unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    // Read stdout on a thread so every wait below can have a cap.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        use std::io::BufRead;
+        for l in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut s);
+        s
+    });
+    let mut so = String::new();
+    let wait_for = |what: &str, needle: &str, so: &mut String, child: &mut std::process::Child| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !so.contains(needle) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left.max(Duration::from_millis(1))) {
+                Ok(l) => {
+                    so.push_str(&l);
+                    so.push('\n');
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    panic!("stuck waiting for {what} ({needle:?}); stdout so far:\n{so}");
+                }
+            }
+        }
+    };
+    // `enable` prints nothing, so its effect is seen through `status`: the
+    // idle window is counted from the reply that shows the motors enabled.
+    stdin.write_all(b"enable\nstatus\n").unwrap();
     stdin.flush().unwrap();
+    wait_for(
+        "the status reply after `enable` (motors enabled)",
+        "state: ready (motors enabled)",
+        &mut so,
+        &mut child,
+    );
+    so.clear();
     // The prompt waits, sending nothing, for 3.5 timeouts.
     std::thread::sleep(Duration::from_millis(3_500));
     stdin.write_all(b"status\nquit\nquit\n").unwrap();
     stdin.flush().unwrap();
     drop(stdin);
-    let out = child.wait_with_output().unwrap();
-    let so = String::from_utf8_lossy(&out.stdout);
-    let se = String::from_utf8_lossy(&out.stderr);
+    wait_for(
+        "the status reply after the idle window",
+        "state: ",
+        &mut so,
+        &mut child,
+    );
+    // The binary's exit, capped.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("stuck waiting for kiseki-cli to exit after `quit`; stdout:\n{so}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    while let Ok(l) = rx.recv_timeout(Duration::from_secs(5)) {
+        so.push_str(&l);
+        so.push('\n');
+    }
+    reader.join().unwrap();
+    let se = err_reader.join().unwrap();
     println!("stdout:\n{so}\nstderr:\n{se}");
-    assert!(out.status.success(), "{:?}", out.status);
+    assert!(status.success(), "{status:?}");
     assert!(
         so.contains("state: ready (motors enabled)"),
         "not Ready after the wait:\n{so}\n{se}"

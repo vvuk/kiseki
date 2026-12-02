@@ -213,8 +213,13 @@ pub const HOST_ALIVE_INTERVAL: Duration = Duration::from_millis(250);
 /// The lifeline rule (ksk-ah7s, protocol.md "Host liveness"): every
 /// period at which a session sends `kiseki/host/alive` is at most a
 /// quarter of the shortest host-loss timeout a config or device accepts
-/// (`HOST_TIMEOUT_MIN_MS`, 1 s), so three lifelines in a row can be lost
-/// or late before a healthy host trips it.
+/// (`HOST_TIMEOUT_MIN_MS`, 1 s). This bounds the SEND interval only: at
+/// that interval three lifelines in a row could be lost or late before a
+/// healthy host trips a 1 s timeout. The gap the device sees can be
+/// longer where the host blocks (measured up to 260 ms while Faulted and
+/// 296 ms on a device outside a homing move, at the trigger wait's setup
+/// and read-back), and there two lost lifelines would already trip a 1 s
+/// timeout.
 pub const LIFELINE_MAX_PERIOD: Duration =
     Duration::from_millis(kiseki_proto::HOST_TIMEOUT_MIN_MS as u64 / 4);
 const _: () = assert!(

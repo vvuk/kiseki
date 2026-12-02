@@ -594,7 +594,10 @@ it gates enable and heater commands. Tests:
   (`HOST_TIMEOUT_MIN_MS`, 1 s): `kiseki_host::LIFELINE_MAX_PERIOD`
   (250 ms), a compile-time check on `HOST_ALIVE_INTERVAL`, and the
   machine uses at most that period for its clock samples whatever
-  `clock_interval` is set to. No config can break it (`host-loss-timeout`
+  `clock_interval` is set to. This bounds the send interval only; the
+  gap a device sees measured up to 260 ms (Faulted) and 296 ms (a device
+  outside a homing move, at the trigger wait's setup and read-back), where
+  two lost lifelines would trip a 1 s timeout. No config can break it (`host-loss-timeout`
   below 1 s is refused).
 - **Cost**: none on the wire (the clock samples change key, nothing is
   added); on CAN a session's idle traffic stays one single-frame request

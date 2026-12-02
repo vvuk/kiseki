@@ -5730,7 +5730,10 @@ pull-ups off, 100 kHz).
   `a_debug_tool_polling_every_read_does_not_keep_outputs_on`: released at
   5.0 s; `crates/kiseki-machine/tests/liveness.rs`: 10 minutes held at 1 s
   on bare configs, with the longest gap between counting messages measured
-  on the device, 250 ms at most).
+  on the device: the send interval is at most 250 ms; the device-side gap
+  measured on the simulator was up to 260 ms while Faulted and 296 ms on a
+  device outside a homing move, so a 1 s timeout there tolerates one lost
+  lifeline, not two).
 - **Equipment:** the SKR on USB with the image of this change
   (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`; the
   schema hash changed, an older image is refused),
