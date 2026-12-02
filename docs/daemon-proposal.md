@@ -1048,7 +1048,7 @@ in memory (the estop set it) and on disk. A crash between the in-memory
 clear and the removal leaves the file: the next start comes up latched
 (fail safe).
 
-**The journal at shutdown** (PROPOSED): when the disk does not take the
+**The journal at shutdown** (DECIDED 2026-12-01): when the disk does not take the
 last record within `JOURNAL_FLUSH_MAX` (5 s, counted after the machine is
 closed), an `error` event says so and the daemon exits regardless; the
 file may then hold an older record (`running`, `paused`), and the next
@@ -1185,11 +1185,11 @@ as before, is replaced by the job's when the job ends.
 | a later file `M104`/`M106` queued before the console line overrides it | not prevented: a target the file queued before the console line still applies when print time reaches it (the file is the print's plan) | the queue's ~2 s |
 | the console cools the hotend mid-print and the job extrudes cold | below the extrusion minimum: refused while printing; while paused allowed, then on resume the extruding move is refused at queue time (the job ends `failed`, motion stopped, heaters off) or, if the target reaches commit, the unchanged cold-extrusion check faults the machine (docs/thermal.md "Cold extrusion at commit time") | unchanged |
 | the console turns off the heater a job's M109 waits for | refused for the hotend while printing (below the extrusion minimum, the wait included); the bed, or the hotend while paused in the wait: the runner's wait ends the job `failed` ("turned off while waiting"), as before | 100 ms |
-| the console changes the target a job's M109/M190 waits for | the wait follows the live target (PROPOSED, "Console targets during a file's wait" below); a hotend target below the extrusion minimum is refused unless paused; set while paused, the first extruding move after resume is refused at queue time (job `failed`, nothing extruded, machine not faulted) | the wait's own timeout |
+| the console changes the target a job's M109/M190 waits for | the wait follows the live target (DECIDED 2026-12-01, "Console targets during a file's wait" below); a hotend target below the extrusion minimum is refused unless paused; set while paused, the first extruding move after resume is refused at queue time (job `failed`, nothing extruded, machine not faulted) | the wait's own timeout |
 | runaway, sensor faults, device-side limits | unchanged: the console line goes through the same `Machine` calls as an idle console; nothing bypasses the thermal monitor or the device limits | unchanged |
 | a line runs after an emergency stop | the stop halts first, then drops the waiting lines (each `cancelled`); a line the runner takes in between meets a faulted machine (`fault`); refused `state` while latched | none |
 
-**Console targets during a file's wait** (PROPOSED). The file's
+**Console targets during a file's wait** (DECIDED 2026-12-01). The file's
 `M109`/`M190` waits for the heater's live target, not the number in the
 file. A console `M104`/`M140` during the wait therefore changes what it
 waits for: a higher target makes the wait longer, a lower one ends it at
