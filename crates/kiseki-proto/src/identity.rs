@@ -216,6 +216,22 @@ pub const fn hash64(bytes: &[u8]) -> u64 {
     h ^ (h >> 31)
 }
 
+/// Shared test vector tying the UID hash's byte and word order between the
+/// firmware (`DeviceInfo::uid_hash` = [`hash64`] over the UID bytes in
+/// memory order from the UID base, as `embassy_stm32::uid::uid()` gives
+/// them) and the flash step (`probe-rs read b32 <base> 3`: three 32-bit
+/// words, each little-endian in memory). Used by this crate's tests and by
+/// `kiseki-flash`'s (the probe-read path and a simulated board's report).
+pub mod uid_vector {
+    /// The UID as three 32-bit words read over SWD at the UID base (word 0
+    /// at the base).
+    pub const WORDS: [u32; 3] = [0x0031_0045, 0x3532_5104, 0x2036_3746];
+    /// The same UID as the firmware's bytes (memory order).
+    pub const BYTES: [u8; 12] = [69, 0, 49, 0, 4, 81, 50, 53, 70, 55, 54, 32];
+    /// [`super::hash64`] of [`BYTES`]: the `uid_hash` both sides must get.
+    pub const HASH: u64 = 0x6c2a_c3ee_7265_621b;
+}
+
 /// The default device id of a chip with unique id `uid`: the top 60 bits of
 /// [`hash64`] as [`DERIVED_ID_LEN`] base-32 characters.
 pub fn derive_device_id(uid: &[u8]) -> DeviceId {
@@ -331,6 +347,17 @@ pub const IDENTITY_CORE_MAX: usize = 3 + 10 + 10 + 1 + DEVICE_ID_MAX + 1 + FIRMW
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uid_vector_words_bytes_and_hash_agree() {
+        use super::uid_vector::{BYTES, HASH, WORDS};
+        let mut b = [0u8; 12];
+        for (c, w) in b.chunks_mut(4).zip(WORDS) {
+            c.copy_from_slice(&w.to_le_bytes());
+        }
+        assert_eq!(b, BYTES);
+        assert_eq!(super::hash64(&BYTES), HASH);
+    }
+
     extern crate std;
     use super::*;
     use std::collections::HashSet;

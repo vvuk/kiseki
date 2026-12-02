@@ -265,7 +265,8 @@ image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 "rebuild ... and flash"); `kiseki-cli identify` prints them.
 `DeviceInfo::uid_hash` is `identity::hash64` of the chip's unique id (the
-STM32's 96-bit UID in memory byte order; 0 for a chip without one): the
+STM32's 96-bit UID in memory byte order; the RP2040's 8-byte flash-chip
+unique id; 0 only when the HAL has none, the simulator by default): the
 flash step compares it with the UID it reads through the debug probe, so
 it writes only the board whose state it checked
 (`docs/firmware-flash-proposal.md` section 11). A read like the rest of

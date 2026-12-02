@@ -61,6 +61,9 @@ impl ChipFamily {
         match self {
             ChipFamily::G0 => Some(0x1FFF_7590),
             ChipFamily::H7 => Some(0x1FF1_E800),
+            // The RP2040 has no unique id in its memory map (its firmware
+            // reports the flash chip's, read by a flash command): no probe
+            // read, so the flash step cannot check the identity.
             ChipFamily::Rp2040 => None,
         }
     }

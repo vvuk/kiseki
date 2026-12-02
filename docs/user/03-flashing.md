@@ -120,6 +120,22 @@ partly written image the probe can always rewrite, run it again); 2
 refused before anything was touched. One device per run; CAN boards are
 not found yet (slice 4).
 
+**Ctrl-C during a flash** (also SIGTERM or SIGHUP, e.g. a closed
+terminal). Before probe-rs starts and after it ends, Ctrl-C stops the tool
+at once; nothing is being written. While `probe-rs download` writes, the
+first Ctrl-C is held: the tool says so, lets the write finish (a write
+cut off half way leaves a partial image that may not start; a finished
+one does not) and then stops BEFORE the reset, exit 1, `flash interrupted
+... NOT reset`. Press Ctrl-C again to stop the write at once: the tool
+stops probe-rs (SIGTERM, SIGKILL after 2 s), waits for it to end, and
+exits 1 saying the board's state is unknown, possibly a partial image.
+During any other probe-rs call (list, the UID read, the reset) the first
+Ctrl-C stops it at once. Either way the board stays locked against other
+Kiseki programs until probe-rs is gone, this method never writes the
+bootloader region, and the way back is the same: run the flash again
+(the probe can always rewrite the board; a halted board may also need a
+power cycle). Not run on hardware.
+
 ## With a debug probe (probe-rs)
 
 Wire the probe to the board's SWD header (SWDIO PA13, SWCLK PA14, GND, and

@@ -563,6 +563,343 @@ fn a_timeout_kills_the_whole_process_group() {
     }
 }
 
+/// Delta review finding 4, the firmware side: a board (fw-core in the
+/// simulator) whose UID bytes are the shared vector's reports its hash as
+/// `uid_hash`, read here through the flash step's own session.
+#[test]
+fn uid_vector_through_the_firmware_report() {
+    use kiseki_flash::Env as _;
+    use kiseki_proto::identity::uid_vector::{BYTES, HASH};
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let b = Bench::new("uidvec");
+    let sim = spawn_pty(SimConfig {
+        device_id: kiseki_proto::DeviceId::new("skr").unwrap(),
+        unique_id: BYTES.to_vec(),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut s = b.env().open(&sim.path).unwrap();
+    s.identify().unwrap();
+    assert_eq!(s.read_state().unwrap().uid_hash, Some(HASH));
+}
+
+// ---- Interrupts (delta review finding 1) ----
+//
+// The flash runs in a separate process (this test binary, `helper_flash`)
+// started by `setsid -c` on a pty: it leads its own session with the pty
+// as its controlling terminal and is the foreground process group, as
+// `cargo build-fw` is in a terminal (`cargo run` execs the tool on Unix).
+// Ctrl-C is the byte 0x03 written to the pty master: the line discipline
+// sends SIGINT to the foreground group, exactly as a terminal does. The
+// fake `probe-rs` runs in its own group (`process_group(0)`), so only the
+// tool's handler can stop it.
+
+struct Interrupted {
+    b: Bench,
+    _old: PtySim,
+    _new: PtySim,
+    node: String,
+    fake_pid_file: PathBuf,
+    started: PathBuf,
+    done: PathBuf,
+    tool: std::process::Child,
+    master: serialport::TTYPort,
+    out: std::sync::Arc<Mutex<String>>,
+    reader: Option<std::thread::JoinHandle<serialport::TTYPort>>,
+}
+
+fn alive(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
+        .unwrap_or(false)
+}
+
+impl Interrupted {
+    /// A flash in its own session on a pty; returns once the fake
+    /// `download` runs (it waits, bounded at 20 s, for `done`).
+    fn start(name: &str) -> Self {
+        let b = Bench::new(name);
+        let old = board_sim("skr", OLD);
+        let new = board_sim("skr", NEW);
+        b.plug("skr", &old.path);
+        let started = b.dir.join("download-started");
+        let done = b.dir.join("download-may-end");
+        let fake_pid_file = b.dir.join("download.pid");
+        b.tool_with(
+            ONE_PROBE,
+            &uid_words(&UID),
+            &format!(
+                "echo $$ > '{}'; touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+                fake_pid_file.display(),
+                started.display(),
+                done.display()
+            ),
+            &b.reboot_into("skr", "skr", &new.path),
+        );
+        use serialport::SerialPort as _;
+        let (master, slave) = serialport::TTYPort::pair().unwrap();
+        let slave_path = slave.name().unwrap();
+        // serialport leaves the pty raw; a terminal has ISIG on.
+        let st = std::process::Command::new("stty")
+            .args(["-F", &slave_path, "sane"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let tty = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&slave_path)
+                .unwrap()
+        };
+        let tool = std::process::Command::new("setsid")
+            .arg("-c")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "helper_flash", "--ignored", "--nocapture"])
+            .env("KISEKI_FLASH_TEST_FLASH_PATH", b.env().path.unwrap())
+            .env(owner::LOCK_DIR_ENV, owner::lock_dir())
+            .env(owner::TEST_BY_ID_ENV, &b.by_id)
+            .env(owner::TEST_SYS_ENV, b.dir.join("sys"))
+            .stdin(tty())
+            .stdout(tty())
+            .stderr(tty())
+            .spawn()
+            .unwrap();
+        drop(slave);
+        let out = std::sync::Arc::new(Mutex::new(String::new()));
+        let mut rd = master.try_clone_native().unwrap();
+        rd.set_timeout(Duration::from_millis(50)).unwrap();
+        let o = out.clone();
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 512];
+            // Bounded: 600 x 50 ms; ends early when the pty closes.
+            for _ in 0..600 {
+                match rd.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => o
+                        .lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
+                }
+            }
+            rd
+        });
+        let node = old.path.clone();
+        let mut t = Interrupted {
+            b,
+            _old: old,
+            _new: new,
+            node,
+            fake_pid_file,
+            started,
+            done,
+            tool,
+            master,
+            out,
+            reader: Some(reader),
+        };
+        let mut n = 0;
+        while !t.started.exists() {
+            n += 1;
+            if n >= 400 {
+                let _ = t.tool.kill();
+                panic!("download never started: {}", t.output());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        t
+    }
+
+    fn output(&self) -> String {
+        self.out.lock().unwrap().clone()
+    }
+
+    fn fake_pid(&self) -> i32 {
+        std::fs::read_to_string(&self.fake_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn ctrl_c(&mut self) {
+        use std::io::Write;
+        self.master.write_all(&[0x03]).unwrap();
+        self.master.flush().unwrap();
+    }
+
+    fn sigterm(&self) {
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(self.tool.id()).unwrap()),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .unwrap();
+    }
+
+    /// What another Kiseki process gets opening the board's node now.
+    fn other_open(&self) -> String {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "helper_open_board", "--ignored", "--nocapture"])
+            .env("KISEKI_FLASH_TEST_OPEN", &self.node)
+            .env(owner::LOCK_DIR_ENV, owner::lock_dir())
+            .env(owner::TEST_BY_ID_ENV, &self.b.by_id)
+            .env(owner::TEST_SYS_ENV, self.b.dir.join("sys"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    /// The board stays locked and the fake keeps writing for `ms`.
+    fn held_for(&self, ms: u64) {
+        let pid = self.fake_pid();
+        for _ in 0..(ms / 250) {
+            assert!(alive(pid), "the write was cut: {}", self.output());
+            let o = self.other_open();
+            assert!(o.contains("HELPER REFUSED"), "lock not held: {o}");
+            assert!(
+                self.tool.id() > 0 && alive(i32::try_from(self.tool.id()).unwrap()),
+                "the tool ended while the write ran: {}",
+                self.output()
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Wait (bounded) for the tool to end; its exit code. While the fake
+    /// lives, the board stays locked against another process.
+    fn finish(mut self, within: Duration) -> (i32, String, String, Bench) {
+        let pid = self.fake_pid();
+        let t0 = std::time::Instant::now();
+        let code = loop {
+            if let Some(st) = self.tool.try_wait().unwrap() {
+                break st.code().unwrap_or(-1);
+            }
+            if alive(pid) {
+                let o = self.other_open();
+                assert!(
+                    o.contains("HELPER REFUSED") || !alive(pid),
+                    "the board was free while probe-rs ran: {o}"
+                );
+            }
+            if t0.elapsed() > within {
+                let _ = self.tool.kill();
+                let _ = self.tool.wait();
+                panic!("the tool did not end within {within:?}: {}", self.output());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // The fake tool and its children are gone: the tool reaped its
+        // child before exiting (an orphan would be running, or a zombie
+        // until init reaps it: bounded wait).
+        let mut n = 0;
+        while alive(pid) {
+            n += 1;
+            assert!(n < 50, "probe-rs ({pid}) left running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.reader.take().unwrap().join();
+        // The locks went with the tool: another process gets the board.
+        let after = self.other_open();
+        assert!(after.contains("HELPER OPENED"), "{after}");
+        let out = self.output();
+        (code, out, self.b.tool_log(), self.b)
+    }
+}
+
+/// One Ctrl-C during `download`: the write is let finish, the lock held
+/// throughout, then the tool stops before the reset, exit 1.
+#[test]
+fn ctrl_c_during_the_write_lets_it_finish_and_skips_the_reset() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut t = Interrupted::start("ctrlc1");
+    t.ctrl_c();
+    t.held_for(1000);
+    assert!(
+        t.output().contains("interrupt held until"),
+        "{}",
+        t.output()
+    );
+    std::fs::write(&t.done, "").unwrap();
+    let (code, out, log, _b) = t.finish(Duration::from_secs(10));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("flash interrupted"), "{out}");
+    assert!(
+        out.contains("NOT reset") && out.contains("run the flash again"),
+        "{out}"
+    );
+    assert!(log.contains("download") && !log.contains("reset"), "{log}");
+}
+
+/// A second Ctrl-C stops the write at once: the fake's group is killed
+/// and reaped, the lock held until then, exit 1 with "interrupted".
+#[test]
+fn a_second_ctrl_c_stops_the_write_promptly() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut t = Interrupted::start("ctrlc2");
+    t.ctrl_c();
+    t.held_for(500);
+    t.ctrl_c();
+    // SIGTERM ends the fake shell at once; the bound covers the grace.
+    let (code, out, log, _b) = t.finish(Duration::from_secs(5));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("interrupted: `probe-rs download"), "{out}");
+    assert!(
+        out.contains("flash interrupted") && out.contains("partly written"),
+        "{out}"
+    );
+    assert!(!log.contains("reset"), "{log}");
+}
+
+/// The same for SIGTERM sent to the tool's pid (a service stop, `kill`):
+/// the first is held during the write, the second stops it.
+#[test]
+fn sigterm_during_the_write_is_held_then_a_second_stops_it() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Interrupted::start("term");
+    t.sigterm();
+    t.held_for(500);
+    assert!(
+        t.output().contains("SIGTERM: interrupt held"),
+        "{}",
+        t.output()
+    );
+    t.sigterm();
+    let (code, out, log, _b) = t.finish(Duration::from_secs(5));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("interrupted: `probe-rs download"), "{out}");
+    assert!(!log.contains("reset"), "{log}");
+}
+
+/// Run by the interrupt tests in their own session; does nothing on its own.
+#[test]
+#[ignore]
+fn helper_flash() {
+    let Some(path) = std::env::var_os("KISEKI_FLASH_TEST_FLASH_PATH") else {
+        return;
+    };
+    let mut p = plan(target("skr"), req()).unwrap();
+    p.timeouts.come_back = Duration::from_secs(2);
+    p.timeouts.download = Duration::from_secs(30);
+    p.timeouts.short_tool = Duration::from_secs(10);
+    let mut env = SystemEnv::new(kiseki_time::Clock::real());
+    env.path = Some(path);
+    env.interactive = Some(false);
+    match flash(&p, &mut env) {
+        Ok(l) => {
+            println!("HELPER FLASHED: {l}");
+            std::process::exit(0)
+        }
+        Err(f) => {
+            println!("HELPER FAILED: {}", f.message);
+            std::process::exit(f.kind as i32)
+        }
+    }
+}
+
 /// Run by `another_kiseki_process_cannot_open_the_board_while_the_probe_writes`
 /// in a child process; does nothing on its own.
 #[test]

@@ -29,3 +29,4 @@ docs/firmware-flash-proposal.md section 8. Design accepted by the user 2026-12-0
 - Findings 4/5: full probe selector and `--non-interactive` on every call after `list`; timeout kills the process group.
 - Hardware tests 229/230 rewritten (start with `--print`, identity check, dead-host release, Z support). TOCTOU window: identity lock shown to refuse another process (pty test).
 - Residual bean: ksk-10qt (heater state after a host-loss timeout).
+- Delta review fix round: Ctrl-C/SIGTERM/SIGHUP while probe-rs runs are handled (first signal during `download` held until the write ends, then stop before the reset; second signal or any other call: group SIGTERM, SIGKILL after 2 s, reaped, locks held until then; PROPOSED); real-process pty tests; RP2040 `uid_hash` docs corrected; proposal's `--force-release` text corrected to `--accept-unknown-state`; shared UID test vector (`kiseki_proto::identity::uid_vector`).

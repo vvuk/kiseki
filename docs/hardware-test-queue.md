@@ -5837,6 +5837,14 @@ pull-ups off, 100 kHz).
   `probe-rs list` format, `read` of the UID and whether it halts the core,
   `--verify` against the G0B1, how long re-enumeration takes after
   `probe-rs reset`.
+  Optional, and only if the user wants it (risky: it may leave the board
+  with a partial image until it is flashed again; never a routine test):
+  press Ctrl-C once during `probe-rs download`. Expected: `SIGINT:
+  interrupt held until probe-rs download ends`, the write finishes, then
+  `flash interrupted ... NOT reset`, exit 1; then run the flash again and
+  expect a normal success. Pressing Ctrl-C twice cuts the write (partial
+  image); recovery is the same rerun. The interrupt handling itself is
+  tested on ptys with a fake probe-rs (`crates/kiseki-flash/tests/pty.rs`).
 
 ## 230. Flash refused while a driver holds; a dead host's driver releases (ksk-nku4) (needs the user)
 

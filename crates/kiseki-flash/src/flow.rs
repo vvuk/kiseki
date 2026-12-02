@@ -453,6 +453,13 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     let dl = p.download_command(&sel);
     env.say(&format!("running: {}", dl.render()));
     match env.run(&dl, p.timeouts.download) {
+        Ok(Some(0)) if env.interrupted() => {
+            return Err(Failure::failed(format!(
+                "flash interrupted: `probe-rs download` was let finish (a cut-off write leaves a partial image) and {name} was NOT reset. \
+                 Its state is unknown: probably halted with the new image written, not checked. This method never writes the bootloader region. \
+                 To recover, run the flash again (or power-cycle the board and check it with `kiseki-cli --port <tty> identify`)"
+            )));
+        }
         Ok(Some(0)) => {}
         r => {
             let what = match r {
@@ -463,8 +470,13 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                 Err(e) => e,
             };
             return Err(Failure::failed(format!(
-                "{what}. {name} is likely halted with a partly written image (or its old one if the write never started); it may not start. \
-                 The probe can always rewrite it: fix the cause shown above and run this again"
+                "{}{what}. {name} is likely halted with a partly written image (or its old one if the write never started); it may not start. \
+                 The probe can always rewrite it (this method never writes the bootloader region): fix the cause shown above and run this again",
+                if env.interrupted() {
+                    "flash interrupted (the board's state is unknown, possibly a partial image): "
+                } else {
+                    ""
+                }
             )));
         }
     }

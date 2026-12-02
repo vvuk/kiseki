@@ -147,8 +147,11 @@ pub struct DeviceInfo {
     pub link: LinkKind,
     /// Capabilities.
     pub caps: Capabilities,
-    /// [`identity::hash64`] of the chip's unique id (STM32: the 96-bit UID
-    /// in memory byte order), 0 if the chip has none. Read-only: the flash
+    /// [`identity::hash64`] of the MCU's unique id as the firmware knows it
+    /// (STM32: the 96-bit UID in memory byte order; RP2040: the 8-byte
+    /// unique id of its flash chip, which the debug port's memory map does
+    /// not show, so the flash step cannot check it); 0 only when the HAL
+    /// has none (the simulator by default). Read-only: the flash
     /// step compares it with the UID it reads through the debug probe, so
     /// the probe is known to be wired to the board whose state it checked
     /// (ksk-nku4 review finding 1). A hash, not the id itself: fixed size

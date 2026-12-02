@@ -702,6 +702,7 @@ dependencies = [
  "kiseki-time",
  "nix 0.26.4",
  "serialport",
+ "signal-hook",
 ]
 
 [[package]]

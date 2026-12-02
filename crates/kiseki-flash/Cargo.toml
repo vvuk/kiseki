@@ -14,8 +14,12 @@ kiseki-host.workspace = true
 kiseki-time.workspace = true
 kiseki-board.workspace = true
 nix = { workspace = true, features = ["signal"] }
+# SIGINT/SIGTERM/SIGHUP while probe-rs runs (env.rs `interrupt`), the
+# daemon's mechanism; no `unsafe` here.
+signal-hook = "0.3.18"
 
 [dev-dependencies]
+nix = { workspace = true, features = ["signal"] }
 kiseki-sim = { workspace = true, features = ["serial"] }
 serialport = { workspace = true }
 kiseki-thermal.workspace = true

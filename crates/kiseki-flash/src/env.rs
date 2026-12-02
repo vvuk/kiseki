@@ -131,6 +131,12 @@ pub trait Env {
     fn ask(&mut self, prompt: &str) -> bool;
     /// Tell the user something.
     fn say(&mut self, line: &str);
+    /// Whether the user interrupted the run (SIGINT, SIGTERM or SIGHUP)
+    /// while an external tool ran. A signal during `probe-rs download` is
+    /// held until the write ends; the flow then stops before the reset.
+    fn interrupted(&self) -> bool {
+        false
+    }
 }
 
 /// Environment variables a tool keeps; everything else is removed (a
@@ -182,18 +188,59 @@ impl SystemEnv {
         c
     }
 
+    /// Start `c` with the interrupt handling of [`interrupt`] armed: from
+    /// here until [`SystemEnv::wait`] has reaped it, a signal is counted
+    /// instead of ending this process.
+    fn spawn(&self, mut c: Command, cmd: &ExtCommand) -> Result<std::process::Child, String> {
+        let irq = interrupt::install();
+        if let Some(i) = irq {
+            i.arm(cmd.args.first().is_some_and(|a| a == "download"));
+        }
+        c.spawn().map_err(|e| {
+            if let Some(i) = irq {
+                i.disarm();
+            }
+            format!("cannot run `{}`: {e}", cmd.program)
+        })
+    }
+
     fn wait(
         &self,
         child: &mut std::process::Child,
         cmd: &ExtCommand,
         timeout: Duration,
     ) -> Result<Option<i32>, String> {
+        let irq = interrupt::install();
+        let r = self.wait_armed(child, cmd, timeout, irq);
+        if let Some(i) = irq {
+            i.disarm();
+        }
+        r
+    }
+
+    fn wait_armed(
+        &self,
+        child: &mut std::process::Child,
+        cmd: &ExtCommand,
+        timeout: Duration,
+        irq: Option<&interrupt::Interrupts>,
+    ) -> Result<Option<i32>, String> {
         let end = self.clock.now() + timeout;
+        let deferrable = cmd.args.first().is_some_and(|a| a == "download");
         loop {
             match child.try_wait() {
                 Ok(Some(st)) => return Ok(st.code()),
                 Ok(None) => {}
                 Err(e) => return Err(format!("{}: {e}", cmd.program)),
+            }
+            let n = irq.map_or(0, interrupt::Interrupts::count);
+            if n >= 2 || (n >= 1 && !deferrable) {
+                self.stop_group(child);
+                return Err(format!(
+                    "interrupted: `{}` was stopped (SIGTERM to its process group, SIGKILL after {} s) and reaped",
+                    cmd.render(),
+                    STOP_GRACE.as_secs()
+                ));
             }
             if self.clock.now() >= end {
                 // The whole group (the child leads it: `process_group(0)`),
@@ -215,6 +262,142 @@ impl SystemEnv {
             }
             self.clock.sleep(self.tool_poll);
         }
+    }
+
+    /// SIGTERM to the child's process group, SIGKILL to it after
+    /// [`STOP_GRACE`] if the child has not ended, then reap the child.
+    fn stop_group(&self, child: &mut std::process::Child) {
+        use nix::sys::signal::{Signal, killpg};
+        let pg = i32::try_from(child.id())
+            .ok()
+            .map(nix::unistd::Pid::from_raw);
+        if let Some(pg) = pg {
+            let _ = killpg(pg, Signal::SIGTERM);
+        }
+        let end = self.clock.now() + STOP_GRACE;
+        while self.clock.now() < end {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            self.clock.sleep(self.tool_poll);
+        }
+        // The group may hold more than the child (a wrapper's children).
+        if let Some(pg) = pg {
+            let _ = killpg(pg, Signal::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// How long an interrupted tool's process group gets between SIGTERM and
+/// SIGKILL.
+pub const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// SIGINT, SIGTERM and SIGHUP while the flash step runs an external tool.
+///
+/// The tool runs in its own process group (so a timeout can stop all of
+/// it), so a terminal's Ctrl-C reaches only this process. Without a
+/// handler this process would die and leave `probe-rs` writing, with the
+/// identity lock released. So, installed at the first external command
+/// (the daemon's mechanism, `signal-hook`, no `unsafe`):
+///
+/// - no tool running: the signal ends this process at once (exit
+///   128 + signal number, like the default action; nothing is being
+///   written, the locks go with the process);
+/// - a tool running: the signal is counted; [`SystemEnv::wait`] stops the
+///   tool's group, reaps it and returns an error, holding the locks until
+///   then. One signal during `probe-rs download` is held until the write
+///   ends (a cut-off write leaves a partial image; letting a write of a
+///   few seconds finish leaves a whole one) and the flow then stops
+///   before the reset; a second one stops the write at once.
+pub mod interrupt {
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The process-wide state.
+    pub struct Interrupts {
+        /// No tool runs: a signal ends the process.
+        idle: Arc<AtomicBool>,
+        /// The running tool is `probe-rs download`.
+        download: AtomicBool,
+        /// Signals counted while the current tool ran.
+        count: AtomicUsize,
+        /// A signal was counted at some point.
+        ever: AtomicBool,
+    }
+
+    impl Interrupts {
+        /// Signals counted while the current (or last) tool ran.
+        pub fn count(&self) -> usize {
+            self.count.load(Ordering::SeqCst)
+        }
+        /// Whether any signal was counted in this process.
+        pub fn ever(&self) -> bool {
+            self.ever.load(Ordering::SeqCst)
+        }
+        pub(crate) fn arm(&self, download: bool) {
+            self.count.store(0, Ordering::SeqCst);
+            self.download.store(download, Ordering::SeqCst);
+            self.idle.store(false, Ordering::SeqCst);
+        }
+        pub(crate) fn disarm(&self) {
+            self.idle.store(true, Ordering::SeqCst);
+        }
+    }
+
+    static STATE: OnceLock<Option<Interrupts>> = OnceLock::new();
+
+    /// Install the handlers (once per process); `None` if they could not
+    /// be installed (then the default actions stay).
+    pub fn install() -> Option<&'static Interrupts> {
+        STATE.get_or_init(init).as_ref()
+    }
+
+    fn init() -> Option<Interrupts> {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let idle = Arc::new(AtomicBool::new(true));
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal_hook::flag::register_conditional_shutdown(sig, 128 + sig, Arc::clone(&idle))
+                .ok()?;
+        }
+        let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]).ok()?;
+        // A plain OS thread blocking on signal-hook's pipe, outside any
+        // virtual world (as the daemon's): it only counts and prints.
+        #[allow(clippy::disallowed_methods)]
+        std::thread::Builder::new()
+            .name("flash-signals".into())
+            .spawn(move || {
+                for sig in signals.forever() {
+                    let Some(Some(s)) = STATE.get() else { continue };
+                    if s.idle.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    s.ever.store(true, Ordering::SeqCst);
+                    let n = s.count.fetch_add(1, Ordering::SeqCst) + 1;
+                    let name = match sig {
+                        SIGINT => "SIGINT",
+                        SIGTERM => "SIGTERM",
+                        _ => "SIGHUP",
+                    };
+                    if n == 1 && s.download.load(Ordering::SeqCst) {
+                        eprintln!(
+                            "\n{name}: interrupt held until `probe-rs download` ends (a cut-off write leaves a partial image); \
+                             the board will NOT be reset afterwards. Interrupt again to stop the write now."
+                        );
+                    } else {
+                        eprintln!("\n{name}: stopping the running probe-rs");
+                    }
+                }
+            })
+            .ok()?;
+        Some(Interrupts {
+            idle,
+            download: AtomicBool::new(false),
+            count: AtomicUsize::new(0),
+            ever: AtomicBool::new(false),
+        })
     }
 }
 
@@ -239,12 +422,9 @@ impl Env for SystemEnv {
     }
 
     fn run(&mut self, cmd: &ExtCommand, timeout: Duration) -> Result<Option<i32>, String> {
-        let mut child = self
-            .command(cmd)
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("cannot run `{}`: {e}", cmd.program))?;
+        let mut c = self.command(cmd);
+        c.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        let mut child = self.spawn(c, cmd)?;
         self.wait(&mut child, cmd, timeout)
     }
 
@@ -253,12 +433,9 @@ impl Env for SystemEnv {
         cmd: &ExtCommand,
         timeout: Duration,
     ) -> Result<(Option<i32>, String), String> {
-        let mut child = self
-            .command(cmd)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("cannot run `{}`: {e}", cmd.program))?;
+        let mut c = self.command(cmd);
+        c.stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let mut child = self.spawn(c, cmd)?;
         // `probe-rs list` prints a few lines: far below a pipe's buffer, so
         // reading after the exit cannot block the child.
         let code = self.wait(&mut child, cmd, timeout)?;
@@ -289,6 +466,10 @@ impl Env for SystemEnv {
 
     fn say(&mut self, line: &str) {
         println!("{line}");
+    }
+
+    fn interrupted(&self) -> bool {
+        interrupt::install().is_some_and(interrupt::Interrupts::ever)
     }
 }
 

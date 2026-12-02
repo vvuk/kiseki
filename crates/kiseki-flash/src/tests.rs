@@ -982,3 +982,15 @@ fn the_notice_before_the_write_names_probe_chip_and_board() {
             < i("run probe-rs download")
     );
 }
+
+/// Delta review finding 4: the probe-read path turns the UID words of the
+/// shared vector (as `probe-rs read b32 <base> 3` prints them) into the
+/// `uid_hash` the firmware reports for the same UID.
+#[test]
+fn uid_vector_through_the_probe_read_path() {
+    use kiseki_proto::identity::uid_vector::{BYTES, HASH, WORDS};
+    let out = format!("{:08x} {:08x} {:08x}\n", WORDS[0], WORDS[1], WORDS[2]);
+    let uid = crate::probe::parse_uid_words(&out).unwrap();
+    assert_eq!(uid, BYTES);
+    assert_eq!(kiseki_proto::identity::hash64(&uid), HASH);
+}
