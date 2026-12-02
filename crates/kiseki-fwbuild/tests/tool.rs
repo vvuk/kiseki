@@ -807,3 +807,46 @@ fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
     let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
     assert_ne!(skr.build_hash, 0);
 }
+
+/// Review of zb42, finding 1: a multi-byte character in a comment of an early
+/// device child must not shift the blanking of later spans (it panicked or
+/// ate the wrong bytes).
+#[test]
+fn config_node_with_non_ascii_text_blanks_byte_for_byte() {
+    let b = "btt-skr-mini-e3-v3.0";
+    let e = plan_nodes(
+        b,
+        &[r#"flash-kib 512 /* 日本 */; link "usb" id="abc""#],
+        &[],
+    );
+    assert!(e.is_ok(), "{e:?}");
+    let v = "firmware { /* é */ watchdog #false }\nlink \"usb\" id=\"ok\"\n\
+             jumper \"X-DIAG\" off // ü\nneopixel \"n\" output=\"main:Neopixel1\" { count 3 }";
+    let p = plan_nodes(b, &[v], &[]).unwrap();
+    assert_eq!(p.flash.id.as_deref(), Some("ok"));
+    // the same without the multi-byte characters gives the same image
+    let q = plan_nodes(b, &[&v.replace('é', "e").replace('ü', "u")], &[]).unwrap();
+    assert_eq!(p.build_hash, q.build_hash);
+}
+
+/// Findings 3, 5, 7: the node's `interface=` is kept for the flash step, a
+/// stray top-level node and an empty `@` are refused.
+#[test]
+fn config_node_interface_stray_nodes_and_empty_file() {
+    let p = plan_nodes(
+        "btt-ebb36-v1.2",
+        &[r#"link "can" interface="can1" id="tool""#],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(p.flash.can_interface.as_deref(), Some("can1"));
+    let p = plan_nodes("btt-ebb36-v1.2", &[r#"link "can" id="tool""#], &[]).unwrap();
+    assert_eq!(p.flash.can_interface, None);
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"stepper "x" { bogus 1 }"#], &[]).unwrap_err();
+    assert!(
+        e.contains("`stepper` is not a node of a firmware build"),
+        "{e}"
+    );
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &["@"], &[]).unwrap_err();
+    assert!(e.contains("a file name is needed"), "{e}");
+}

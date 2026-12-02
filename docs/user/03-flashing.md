@@ -24,7 +24,7 @@ Katapult facts Kiseki relies on, with their sources).
 | Octopus V1.1 H723 | `0x0802_0000` | 128 KiB |
 
 Build Katapult with the same application offset. If your bootloader differs,
-build Kiseki with `--bootloader <kind>@<offset>` (the `bootloader` child of the device in a printer config), or `none` for an image
+build Kiseki with `--config-node 'bootloader "<kind>" offset=<offset>'` (the `bootloader` child of the device in a printer config), or `bootloader "none"` for an image
 at `0x0800_0000`.
 
 A Katapult build of Kiseki reserves the last 8 bytes of RAM. To enter the
@@ -299,7 +299,7 @@ probe-rs attach --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-s
 
 **Boards whose status LED is on a debug pin.** On the EBB36 and the Octopus
 H723 the LED is on PA13, which is SWDIO. Once the firmware runs, the probe
-cannot attach. Build with `--status-pin <a free pin>` (the `status-pin` of the device's `firmware` node) to keep the debug
+cannot attach. Build with `--config-node 'firmware { status-pin "<a free pin>" }'` (the `status-pin` of the device's `firmware` node) to keep the debug
 port, or flash under reset:
 
 ```sh
@@ -394,7 +394,7 @@ digits>` (the UUID as Katapult's tools print it; an interrupted run prints
 it in its recovery text). Its identity cannot be checked: with `--yes`
 too it is not asked; on a terminal it asks; without a terminal and
 without `--yes` it is refused. A board without a printer config needs
-`--can-interface IF` as well (and `--device-id ID`).
+the CAN interface and the device id, best in one node: `--config-node 'link "can" interface="can0" id="ID"'` (`--can-interface IF` says the interface too; if both are given they must agree, else the flash is refused).
 
 Exit status and Ctrl-C as for Katapult over USB: 3 when the board is left
 waiting in Katapult (the message names `--katapult-uuid <uuid>` to run it
@@ -442,7 +442,7 @@ dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D katapult.bin
 
 Writing at `0x0800_0000` replaces whatever bootloader was there. To put
 Kiseki itself there, without any bootloader, build it with
-`--bootloader none` (`cargo build-fw`).
+`--config-node 'bootloader "none"'` (`cargo build-fw`).
 
 ## What a healthy boot looks like
 
@@ -519,4 +519,4 @@ Then `kiseki-cli --serial "$DEV" identify` should answer
 * Kiseki cannot enter the STM32 ROM bootloader from the application (the
   RP2040's it can).
 * Flashing from an SD card works only with the vendor's SD-card bootloader
-  (`--bootloader sd-card@0x2000`), which Katapult replaces.
+  (`--config-node 'bootloader "sd-card" offset=0x2000'`), which Katapult replaces.

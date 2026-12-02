@@ -67,13 +67,13 @@ pub(crate) fn plan(
     let interface = match (&request.can_interface, &target.can_interface) {
         (Some(a), Some(b)) if a != b => {
             return Err(Failure::refused(format!(
-                "--can-interface {a}: the config puts {who} on {b}; leave the flag out (or fix the config)"
+                "--can-interface {a}: the config puts {who} on {b} (`interface=` of the link, or of `--config-node`); leave the flag out (or fix the config)"
             )));
         }
         (Some(i), _) | (None, Some(i)) => i.clone(),
         (None, None) => {
             return Err(Failure::refused(format!(
-                "{who}: no CAN interface: a board without a printer config needs --can-interface IF"
+                "{who}: no CAN interface: a board without a printer config needs `--config-node 'link \"can\" interface=\"can0\" id=...'` (or --can-interface IF)"
             )));
         }
     };
@@ -91,14 +91,14 @@ pub(crate) fn plan(
             return Err(Failure::refused(format!(
                 "{who}: the image has no device id (a board-mode build or a config without `link id=`), \
                  so it cannot be found on the bus by discovery nor checked afterwards. Give the device an id \
-                 (`link \"can\" id=...` in the config, or --device-id ID) and, for a board already waiting in Katapult, \
+                 (`link \"can\" id=...` in the config, or `--config-node 'link \"can\" id=...'`) and, for a board already waiting in Katapult, \
                  --katapult-uuid"
             )));
         }
     };
     if target.id.is_none() {
         return Err(Failure::refused(format!(
-            "{who}: --katapult-uuid needs an image with a device id (--device-id ID, or `link id=` in the config): \
+            "{who}: --katapult-uuid needs an image with a device id (`--config-node 'link \"can\" id=...'`, or `link id=` in the config): \
              without one nothing could be checked after the flash. Nothing was touched"
         )));
     }

@@ -70,9 +70,11 @@ fn link_node(board: &Board) -> Result<String, String> {
 /// Blank `range` of `src` (spaces, newlines kept) so offsets and lines of the
 /// rest stay where they were.
 fn blank(src: &mut String, start: usize, end: usize) {
+    // byte for byte: a multi-byte char becomes as many spaces as it has
+    // bytes, so every later offset of the same text still holds
     let tail: String = src[start..end]
-        .chars()
-        .map(|c| if c == '\n' { '\n' } else { ' ' })
+        .bytes()
+        .map(|b| if b == b'\n' { '\n' } else { ' ' })
         .collect();
     src.replace_range(start..end, &tail);
 }
@@ -80,6 +82,7 @@ fn blank(src: &mut String, start: usize, end: usize) {
 /// Read one `--config-node` value: its diagnostic name and its text.
 fn read_value(i: usize, v: &str, cwd: &Path) -> Result<(PathBuf, String), String> {
     match v.strip_prefix('@') {
+        Some("") => Err("--config-node @: a file name is needed after the @".to_string()),
         Some(f) => {
             let p = cwd.join(f);
             let text = std::fs::read_to_string(&p).map_err(|e| {
@@ -124,6 +127,13 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
                 ));
             }
             if !DEVICE_CHILD_NAMES.contains(&n) {
+                if !matches!(n, "eddy-probe" | "neopixel" | "remove") {
+                    return Err(format!(
+                        "{origin}: `{n}` is not a node of a firmware build: board mode takes the device's \
+                         children (link, jumper, bootloader, flash-kib, host-loss-timeout, \
+                         heat-without-watchdog, merge-tolerance, firmware) and `eddy-probe` and `neopixel`"
+                    ));
+                }
                 continue;
             }
             let end = (span.offset() + span.len()).min(src.len());
@@ -143,10 +153,28 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
             let c = Child {
                 key: (n.to_string(), sub),
                 text,
-                from: format!("{}:{}", origin.file.display(), origin.line),
+                from: format!(
+                    "{}:{}",
+                    origin
+                        .file
+                        .display()
+                        .to_string()
+                        .replace(char::is_control, "?"),
+                    origin.line
+                ),
             };
             match children.iter().position(|o| o.key == c.key) {
-                Some(p) => children[p] = c,
+                Some(p) => {
+                    // the generated base link is meant to be replaced
+                    if p > 0 {
+                        eprintln!(
+                            "warning: `{n}` at {} replaces the one from {} (the whole node, not merged: \
+                         put everything in one `{n}` node)",
+                            c.from, children[p].from
+                        );
+                    }
+                    children[p] = c;
+                }
                 None => children.push(c),
             }
             // and the node's `;` terminator, if the span stops before it
@@ -202,7 +230,12 @@ pub fn plan_board_config(
     // No printer config names the device: the flash step finds it by its
     // id (or the flags), not by a config's path or interface.
     plan.flash.device = None;
-    plan.flash.can_interface = None;
+    // the node's `interface=` is the user's statement and stays (the flash
+    // step refuses a `--can-interface` that disagrees with it); none written
+    // leaves `--can-interface` to say
+    if plan.flash.can_interface.as_deref() == Some("") {
+        plan.flash.can_interface = None;
+    }
     plan.flash.config_path = None;
     plan.config = Some(cfg.describe());
     Ok(plan)
