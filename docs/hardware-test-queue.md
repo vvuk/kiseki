@@ -5998,7 +5998,10 @@ pull-ups off, 100 kHz).
   touched`, exit 2, X still holds. Unverified: once no host talks to the
   board its host-loss timer may release the drivers before the flash runs
   (then the flash is not refused for X: check that X still holds right
-  before the flash command, and report what happened either way). With Katapult waiting and no `--port`:
+  before the flash command, and report what happened either way; if X has
+  been released and the tool then asks whether to flash, answer "n": the
+  refusal is what this step tests, and the step is repeated with X
+  enabled right before the command). With Katapult waiting and no `--port`:
   `no Kiseki USB device with id ...`, exit 2, nothing sent. With `--port`
   naming it: `... is a Katapult bootloader on USB 1-... It is written
   because --port names it: which board this is can NOT be checked, only

@@ -240,7 +240,7 @@ is a small change there and in the simulated bootloader's defaults
 The order of the session is built so that each assumption is exercised as
 early and as harmlessly as it can be: CONNECT and its checks, then a
 read-back check of the first block and of the last block the image will
-occupy (REQUEST_BLOCK, which changes nothing) before the first SEND_BLOCK.
+occupy (REQUEST_BLOCK, which by our reading changes nothing: see the table below) before the first SEND_BLOCK.
 Anything unexpected up to that point sends COMPLETE and writes nothing.
 SEND_BLOCK's reply can only be seen by sending one; it is checked on the
 first block. Every message after Katapult is reached names both
@@ -255,13 +255,14 @@ hardware test 229), which does not depend on any of these assumptions.
 | 3 | REQUEST_BLOCK's reply is [echo][address][exactly one block]; SEND_BLOCK's is [echo][address]; EOF's is [echo] with or without a page count | `assumed::BLOCK_ADDR_WORD`, `REQUEST_DATA_AT`, `EOF_PAGES_WORD`; `client::match_ack`, `request_block`, `eof` | REQUEST_BLOCK: found by the read-back check before any write, COMPLETE, nothing written: **safe**. EOF: any layout is accepted. SEND_BLOCK: found at the first block, at once (an acknowledgement carrying an address never sent): the first page is already erased, so the board has **no runnable application** and waits in Katapult, bootloader intact, COMPLETE not sent; `--port` fails the same way; recover with the debug probe | 231 (by its first lines) |
 | 4 | REQUEST_BLOCK reads the flash, not a buffer, and is answered before EOF as well as after it | `assumed::READ_BACK_AFTER_EOF`; the read-back check before writing; the read-back after EOF | a buffer: the read-back after the write proves nothing (the come-back check, which requires the new image to boot and report the build hash just built, is what proves the write and still catches a write that did not take); REQUEST_BLOCK refused before EOF: the read-back check fails, nothing written, **safe** | 231 step "first block" (the read-back check describes the first block: the old image's vector table means it reads flash) |
 | 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
-| 6 | Katapult rejects an address past its flash; it reports no flash size | `katflow::katapult_end` (the board file's flash end, or less where Katapult's default `FLASH_SIZE` is smaller: STM32H723, 256 KiB from `0x0800_0000`) | the client never sends such an address: an image past the end is refused before anything is touched | — |
+| 6 | Katapult rejects an address past its flash; it reports no flash size | `katflow::katapult_end` (the board file's flash end, or less where Katapult's default `FLASH_SIZE` is smaller: STM32H723, 256 KiB from `0x0800_0000`); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written) | — |
 
 Two more readings the client depends on, not among the six questions:
 
 | reading | where | if wrong |
 |---|---|---|
 | after a bad frame the bootloader rescans the swallowed bytes, or discards them (either works) | the filler of 128 bytes without `0x01` sent before a resend after a timeout (`assumed::FILLER`) | — both are handled; tested with a simulated bootloader of each kind |
+| REQUEST_BLOCK has no side effect (erases nothing, starts no write state of the session, leaves no page buffer) and is accepted before the first SEND_BLOCK (`assumed::REQUEST_BLOCK_BEFORE_SEND`) | the read-back check before writing (`client::preflight`) | refused: the check fails, COMPLETE, nothing written (**safe**); a read that altered the session's state (for example what the first block is checked against): shown by hardware test 231's first lines |
 | COMPLETE with nothing written starts the old application | the refusals after CONNECT | the board waits in Katapult: power-cycle (messages say "should start") |
 
 ## Flash protocol (facts used by flash slice 2)

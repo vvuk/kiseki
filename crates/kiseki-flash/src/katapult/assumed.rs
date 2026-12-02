@@ -115,6 +115,15 @@ pub const EOF_PAGES_WORD: usize = 0;
 /// check (the new image boots and reports the build hash just built).
 pub const READ_BACK_AFTER_EOF: bool = true;
 
+/// Reading (not one of the six questions; delta review finding 2):
+/// REQUEST_BLOCK has no side effect (it erases nothing, starts no write
+/// state of the session, leaves no page buffer) and is accepted before the
+/// first SEND_BLOCK. The read-back check before writing relies on it. If
+/// the command is refused there, the check fails and nothing is written
+/// (safe); if a read altered the session's state, hardware test 231's first
+/// lines (the read-back check line, then the first block) show it.
+pub const REQUEST_BLOCK_BEFORE_SEND: bool = true;
+
 /// Bytes of filler sent before a resend after a timeout (finding 4 of the
 /// flash2 review): no `0x01` in it, at least one longest frame long. A
 /// frame whose corrupted length made the bootloader wait for more bytes

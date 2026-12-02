@@ -113,6 +113,29 @@ pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the image, sent in blocks of the size CONNECT reported, stays
+/// below `end`: the last block is padded to a whole block, so a block size
+/// that does not divide the application area can address past the flash
+/// end even when the image itself fits (delta review finding 1). `Err`
+/// names the overrun.
+pub fn check_extent(
+    app_start: u32,
+    block_size: u32,
+    img_len: usize,
+    end: u32,
+) -> Result<(), String> {
+    let bs = u64::from(block_size.max(1));
+    let total = (img_len as u64).div_ceil(bs).max(1);
+    let last_end = u64::from(app_start) + total * bs;
+    if last_end > u64::from(end) {
+        return Err(format!(
+            "with Katapult's block size of {block_size} bytes the last block would end at {last_end:#010x}, \
+             past the end of the flash Katapult may write ({end:#010x})"
+        ));
+    }
+    Ok(())
+}
+
 /// The confirmation before the reset (slice 1's rule).
 fn confirm(
     p: &FlashPlan,
@@ -439,7 +462,10 @@ fn write(
             "COMPLETE failed ({e}): it waits in Katapult; power-cycle to start the old image"
         ),
     };
-    if let Err(why) = check_connect(p, &info) {
+    let end = katapult_end(&p.target.chip, p.target.flash_end);
+    if let Err(why) = check_connect(p, &info)
+        .and_then(|()| check_extent(info.app_start, info.block_size, img.len(), end))
+    {
         let r = abort(&mut c);
         return Err(Failure::failed(format!(
             "refused before writing: {why}. Nothing was written; {r}"

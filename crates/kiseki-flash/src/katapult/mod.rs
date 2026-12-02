@@ -364,6 +364,78 @@ mod tests {
         }
     }
 
+    /// Property, odd block sizes (delta review finding 1): with block sizes
+    /// that do not divide the page or the application area and images that
+    /// reach up to the flash end, either the extent check refuses or every
+    /// address sent, block-padded tail included, lies below the flash end.
+    #[test]
+    fn odd_block_sizes_never_address_past_the_flash_end() {
+        let flash_end: u32 = START + 504 * 1024;
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let (mut refused, mut sent) = (0, 0);
+        for case in 0..12 {
+            let bs = [12u32, 60, 112, 20, 44][case as usize % 5];
+            // every other image ends exactly at the flash end
+            let tail = if case % 2 == 0 { 0 } else { rnd(200) as u32 };
+            let segs: Vec<(u32, Vec<u8>)> = vec![
+                (START, vec![rnd(256) as u8; 1 + rnd(300) as usize]),
+                (flash_end - 64 - tail, vec![rnd(256) as u8; 64]),
+            ];
+            let refs: Vec<(u32, &[u8])> = segs.iter().map(|(a, d)| (*a, d.as_slice())).collect();
+            let elf = crate::image::tests::elf(&refs);
+            let img = crate::image::flat_binary(&elf, START, flash_end).unwrap();
+            let fits = crate::katflow::check_extent(START, bs, img.len(), flash_end);
+            let padded =
+                u64::from(START) + (img.len() as u64).div_ceil(u64::from(bs)) * u64::from(bs);
+            assert_eq!(fits.is_ok(), padded <= u64::from(flash_end), "case {case}");
+            if fits.is_err() {
+                refused += 1;
+                continue;
+            }
+            sent += 1;
+            let clock = World::new(case);
+            let mut dev = SimKatapult::skr(&[]);
+            dev.info.block_size = bs;
+            // pages of one block: the simulation buffers whole pages
+            dev.page = bs as usize;
+            let mut c = Client::new(SimPort::new(dev, clock.clone()), clock);
+            let info = c.connect().unwrap();
+            transfer(
+                &mut c,
+                info.app_start,
+                bs as usize,
+                &img,
+                &mut || false,
+                &mut |_, _| {},
+            )
+            .unwrap_or_else(|e| panic!("case {case} bs {bs}: {e:?}"));
+            let dev = c.into_port().dev;
+            for a in &dev.block_addrs {
+                assert!(a + bs <= flash_end, "case {case}: {a:#x}");
+            }
+            assert_eq!(dev.image(img.len()), img.as_slice(), "case {case}");
+        }
+        assert!(refused > 0 && sent > 0, "refused {refused} sent {sent}");
+    }
+
+    /// The simulated bootloader answers an address past its flash with the
+    /// error reply instead of panicking.
+    #[test]
+    fn the_simulation_refuses_a_block_past_its_flash() {
+        let clock = World::new(3);
+        let mut dev = SimKatapult::skr(&[]);
+        dev.info.block_size = 60;
+        let mut c = Client::new(SimPort::new(dev, clock.clone()), clock);
+        c.connect().unwrap();
+        assert!(c.preflight(START, 0x0807_ffdc, 60).is_err());
+    }
+
     /// The largest block accepted can be read back: its REQUEST_BLOCK reply
     /// (echo, address, block) fits a frame; one word more would not.
     #[test]

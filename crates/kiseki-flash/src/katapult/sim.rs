@@ -153,7 +153,11 @@ impl SimKatapult {
         let bs = self.info.block_size as usize;
         let offset = |a: u32| -> Option<usize> {
             let o = a.checked_sub(start)? as usize;
-            (o.is_multiple_of(bs) && o + bs <= self.flash.len()).then_some(o)
+            // A block past the flash, or one that crosses a page (this
+            // simulation buffers one page at a time), gets the error reply.
+            let page = self.page;
+            (o.is_multiple_of(bs) && o + bs <= self.flash.len() && o % page + bs <= page)
+                .then_some(o)
         };
         match f.kind {
             proto::CONNECT => Self::ack(proto::CONNECT, &self.info.encode()),

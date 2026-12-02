@@ -478,6 +478,24 @@ fn connect_facts_mismatch_refuses_before_writing() {
     }
 }
 
+/// Delta review finding 1: a block size that does not divide the
+/// application area pads the last block past the flash end; refused after
+/// CONNECT, before the read-back check, with COMPLETE and nothing written.
+#[test]
+fn a_last_block_past_the_flash_end_is_refused_after_connect() {
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::elf(&[(START, &[1; 64]), (0x0807_fff0, &[2; 16])]);
+    f.s.borrow_mut().port.as_mut().unwrap().dev.info.block_size = 60;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.contains("refused before writing"), "{e}");
+    assert!(e.message.contains("0x08080018"), "{e}");
+    let dev = f.dev();
+    assert!(!dev.commands.contains(&0x12), "a block was sent");
+    assert!(!dev.commands.contains(&0x14), "a block was read");
+    assert!(dev.completed, "COMPLETE starts the old image");
+}
+
 #[test]
 fn image_below_the_app_offset_is_refused_before_anything() {
     let mut f = KFake::new();
