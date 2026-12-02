@@ -53,8 +53,31 @@ pub fn try_list_usb_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(v)
 }
 
+/// What the host says when a configured device is missing but a device with
+/// its `previous-id` is present (user decision 2026-12-01: the host never
+/// connects to a device found under a previous id, it only warns). One text
+/// for every link kind and for the bring-up check.
+pub fn previous_id_warning(device: &str, id: &str, previous: &str) -> String {
+    format!(
+        "WARNING: a device with the previous id `{previous}` is present, and device `{device}` is `{id}` now: \
+         the board still runs the image with its old id. The host does not use a device under a previous id: \
+         build the image for the new id (`cargo build-fw <printer config> --device {device}`) and flash the board with it"
+    )
+}
+
 /// The path of the Kiseki USB device with id `id` in `dir`.
 pub fn find_usb_in(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    find_usb_for(dir, id, None)
+}
+
+/// [`find_usb_in`] for a configured device: `previous` is (device name,
+/// `previous-id`); when `id` is absent and the previous id is present, the
+/// error carries [`previous_id_warning`].
+pub fn find_usb_for(
+    dir: &Path,
+    id: &str,
+    previous: Option<(&str, &str)>,
+) -> Result<PathBuf, String> {
     let all = try_list_usb_in(dir)?;
     let hits: Vec<&PathBuf> = all
         .iter()
@@ -65,8 +88,12 @@ pub fn find_usb_in(dir: &Path, id: &str) -> Result<PathBuf, String> {
         [p] => Ok((*p).clone()),
         [] => {
             let found: Vec<&str> = all.iter().map(|(i, _)| i.as_str()).collect();
+            let warn = previous
+                .filter(|(_, p)| all.iter().any(|(i, _)| i == p))
+                .map(|(d, p)| format!("; {}", previous_id_warning(d, id, p)))
+                .unwrap_or_default();
             Err(format!(
-                "no Kiseki USB device with id `{id}` in {} (found: {}); is it plugged in and flashed?",
+                "no Kiseki USB device with id `{id}` in {} (found: {}); is it plugged in and flashed?{warn}",
                 dir.display(),
                 if found.is_empty() {
                     "none".into()
@@ -87,6 +114,21 @@ pub type Resolved = (Vec<(usize, u8)>, Vec<String>);
 
 /// Per configured device (index) its node link, and notes.
 pub type OpenedBus<L> = (Vec<(usize, L)>, Vec<String>);
+
+/// `(device index, previous-id)` of the configured devices on CAN interface
+/// `interface` that have one.
+pub fn can_previous<'a>(cfg: &'a PrinterConfig, interface: &str) -> Vec<(usize, &'a str)> {
+    cfg.devices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| match (&d.link.transport, &d.link.previous_id) {
+            (Transport::Can { interface: f, .. }, Some(p)) if f == interface => {
+                Some((i, p.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 /// The configured devices on CAN interface `interface`.
 pub fn can_wanted<'a>(cfg: &'a PrinterConfig, interface: &str) -> Vec<Wanted<'a>> {
@@ -136,6 +178,7 @@ pub fn discovery_options(cfg: &PrinterConfig, interface: &str) -> DiscoveryOptio
 /// (devices not in the config, scan warnings).
 pub fn resolve_can(
     want: &[Wanted<'_>],
+    previous: &[(usize, &str)],
     interface: &str,
     s: &BusScan,
 ) -> Result<Resolved, MachineError> {
@@ -177,11 +220,16 @@ pub fn resolve_can(
                 }
             },
             [] => {
+                let warn = previous
+                    .iter()
+                    .find(|(pi, p)| *pi == i && !s.with_id(p).is_empty())
+                    .map(|(_, p)| format!("; {}", previous_id_warning(name, id, p)))
+                    .unwrap_or_default();
                 return Err(MachineError::Open {
                     device: name.into(),
                     link: format!("CAN {interface}"),
                     msg: format!(
-                        "no device with id `{id}` on the bus (found: {}); is it powered, flashed and wired?",
+                        "no device with id `{id}` on the bus (found: {}); is it powered, flashed and wired?{warn}",
                         s.id_list()
                     ),
                 });
@@ -217,11 +265,13 @@ pub fn resolve_can(
 
 /// Discover CAN interface `interface` through the host's endpoint `io`,
 /// then open a node link for every wanted device on it with `open`
-/// (the host's link on node `n`'s ids). Returns (device index, link) in
+/// (the host's link on node `n`'s ids); `previous` holds the configured
+/// devices' `previous-id`s ([`can_previous`]). Returns (device index, link) in
 /// config order and notes.
 #[allow(clippy::too_many_arguments)]
 pub fn open_can_bus<IO, L, F>(
     want: &[Wanted<'_>],
+    previous: &[(usize, &str)],
     interface: &str,
     io: &mut IO,
     clock: &Clock,
@@ -247,7 +297,7 @@ where
                 e => format!("discovery failed: {e}"),
             },
         })?;
-    let (nodes, notes) = resolve_can(want, interface, &s)?;
+    let (nodes, notes) = resolve_can(want, previous, interface, &s)?;
     let mut links = Vec::new();
     for (i, node) in nodes {
         let name = want.iter().find(|w| w.0 == i).map_or("", |w| w.1);
@@ -310,6 +360,18 @@ mod tests {
             find_usb_in(&dir, "tool-2").unwrap(),
             dir.join("usb-Kiseki_Kiseki_device_tool-2-if00")
         );
+        // A configured device that is absent while one under its previous id is
+        // present: the warning (and no connection).
+        let e = find_usb_for(&dir, "tool-3", Some(("tool", "tool-2"))).unwrap_err();
+        assert!(
+            e.contains("no Kiseki USB device with id `tool-3`")
+                && e.contains("previous id `tool-2` is present")
+                && e.contains("cargo build-fw <printer config> --device tool"),
+            "{e}"
+        );
+        // Previous id absent too: the plain message.
+        let e = find_usb_for(&dir, "tool-3", Some(("tool", "tool-1"))).unwrap_err();
+        assert!(!e.contains("WARNING"), "{e}");
         let e = find_usb_in(&dir, "nope").unwrap_err();
         assert!(
             e.contains("no Kiseki USB device with id `nope`") && e.contains("found: main, tool-2"),

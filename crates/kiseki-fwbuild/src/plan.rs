@@ -42,6 +42,8 @@ pub struct Plan {
     pub uf2: Option<PathBuf>,
     /// Name of a copy made by `--out`, without extension.
     pub copy_name: String,
+    /// Printer-config mode: where each derived option came from (`--print`).
+    pub sources: Vec<String>,
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the
@@ -182,6 +184,46 @@ fn fnv64(text: &str) -> u64 {
 
 /// Resolve the arguments.
 pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
+    if args.board_mode {
+        plan_board(args, at)
+    } else {
+        crate::printer::plan_printer(args, at)
+    }
+}
+
+/// The value of the `board` option for a board file: its id when it is a
+/// file of `configs/boards` (the same text in every checkout), else the
+/// absolute path.
+pub fn board_option_value(board: &Board, board_file: &Path, repo: &Path) -> String {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let standard = repo
+        .join("configs/boards")
+        .join(format!("{}{FILE_SUFFIX}", board.id));
+    if canon(board_file) == canon(&standard) {
+        board.id.clone()
+    } else {
+        canon(board_file).display().to_string()
+    }
+}
+
+/// The chip table row of a board, or why there is none.
+pub fn target_of(board: &Board) -> Result<BuildTarget, String> {
+    build_target(&board.mcu.chip).copied().ok_or_else(|| {
+        format!(
+            "board {}: mcu \"{}\" has no firmware crate (supported: {})",
+            board.id,
+            board.mcu.chip,
+            kiseki_board::build_target::BUILD_TARGETS
+                .iter()
+                .map(|t| t.chip)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// Generic mode: a board and its flags.
+fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
     // The board file: a path (has a separator or the suffix) or an id.
     let is_path = args.input.contains('/') || args.input.ends_with(".kdl");
     let board_file = if is_path {
@@ -215,32 +257,10 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
             board.id
         ));
     }
-    let Some(target) = build_target(&board.mcu.chip).copied() else {
-        return Err(format!(
-            "board {}: mcu \"{}\" has no firmware crate (supported: {})",
-            board.id,
-            board.mcu.chip,
-            kiseki_board::build_target::BUILD_TARGETS
-                .iter()
-                .map(|t| t.chip)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    };
+    target_of(&board)?;
 
     let mut options = BuildOptions::empty();
-    // The board: its id when it is a file of configs/boards (the same text
-    // in every checkout), else the absolute path.
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let standard = at
-        .repo
-        .join("configs/boards")
-        .join(format!("{}{FILE_SUFFIX}", board.id));
-    let board_value = if canon(&board_file) == canon(&standard) {
-        board.id.clone()
-    } else {
-        canon(&board_file).display().to_string()
-    };
+    let board_value = board_option_value(&board, &board_file, &at.repo);
     options.set(OptionKey::Board, board_value);
     let mut choices = DeviceChoices::default();
     for (k, v) in &args.options {
@@ -267,8 +287,34 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
         }
         options.set(*k, v);
     }
+    assemble(
+        args,
+        at,
+        board_file,
+        &board,
+        options,
+        &choices,
+        None,
+        Vec::new(),
+    )
+}
+
+/// The rest of a plan once the board, the device choices and the options are
+/// settled: chip row, profile, options file, cargo command, paths.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble(
+    args: &Args,
+    at: &Where,
+    board_file: PathBuf,
+    board: &Board,
+    options: BuildOptions,
+    choices: &DeviceChoices,
+    copy_name: Option<String>,
+    sources: Vec<String>,
+) -> Result<Plan, String> {
+    let target = target_of(board)?;
     let device = board
-        .resolve(&choices)
+        .resolve(choices)
         .map_err(|e| format!("board {}: {e}", board.id))?;
     let profile = target.profile.profile(device.mcu.flash_kib);
     let link = device.link.name.clone();
@@ -327,7 +373,8 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
     let uf2 = (target.family == kiseki_board::build_target::ChipFamily::Rp2040 && !args.clippy)
         .then(|| elf.with_extension("uf2"));
     Ok(Plan {
-        copy_name: format!("{}-{link}", board.id),
+        copy_name: copy_name.unwrap_or_else(|| format!("{}-{link}", board.id)),
+        sources,
         board_id: board.id.clone(),
         board_file,
         link,
@@ -368,6 +415,12 @@ impl Plan {
         ));
         for l in self.options_text.lines() {
             s.push_str(&format!("    {l}\n"));
+        }
+        if !self.sources.is_empty() {
+            s.push_str("derived from the config:\n");
+            for l in &self.sources {
+                s.push_str(&format!("    {l}\n"));
+            }
         }
         s.push_str(&format!("command:  {}\n", self.command_line()));
         s.push_str(&format!("elf:      {}\n", self.elf.display()));

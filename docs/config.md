@@ -42,6 +42,15 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     flash-kib 512
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
     heat-without-watchdog #false       // accept an image built with KISEKI_HEAT_WITHOUT_WATCHDOG=1
+    firmware {                         // optional: the image `cargo build-fw` builds for this device
+        watchdog #true                 // the independent watchdog (default: on, off with Katapult)
+        tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
+        step-output "burst"            // "burst" | "timed" (EXPERIMENTAL, STM32G0 only)
+        status-pin "PB9"               // status LED pin (board without `led`, or to free SWD)
+        spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
+        unused-motors "MOTOR7"         // steppers kept inert
+        fan-pwm "board"                // "board" | "software"
+    }
 }
 kinematics "corexy" {
     max-velocity 300
@@ -395,6 +404,33 @@ Rules (all PROPOSED unless noted):
   `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
   `macro`.
+
+### Device ids, `previous-id` and the `firmware` node (ksk-i0s8)
+
+The `id=` of a device's `link` is the id the device has. The host finds and checks
+the device by it, and `cargo build-fw <config> --device <name>` bakes it into
+the image as the device id (not for a `sim=#true` link; without `id=`
+the image derives its id from the chip's unique ID). Renaming a board is
+therefore changing `id=` and flashing the new image.
+
+`previous-id="..."` (same form as `id=`, needs `id=`, not the same, not another
+device's id) names the id the board had before a rename. It is never part of the
+image and the host never connects to a device found under it; when the device is
+not found under `id=` but one under `previous-id=` is present (USB by id, CAN
+discovery) or answers a connect with it, the error carries a warning that the board
+still runs the old image and needs flashing with the one built for the new id
+(text in `docs/firmware-build-proposal.md`, "Slice 3 as built").
+
+`firmware { ... }` holds the properties of the device's image that nothing else in
+the config says (every key optional, each once; strict like the rest: an unknown key
+is an error with a suggestion; the host ignores the node at run time). Syntax
+(words, `#true`/`#false`, non-empty name lists) is checked on load; what depends on the
+board (a pin free on the board, a stepper that exists, G0-only options) is checked
+by `cargo build-fw` with the firmware build script's own functions, with the line of
+the key. The other build options come from facts the config already has: the link,
+`bootloader`, `flash-kib`, `heat-without-watchdog`, the CAN `bitrate=`, the
+`eddy-probe` bus, `i2c-khz` and `i2c-internal-pull-ups`, and a `neopixel` on the
+device (see `docs/user/02-building-firmware.md`).
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 

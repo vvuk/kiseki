@@ -67,6 +67,7 @@ pub(crate) struct RawLink {
     pub id: Option<String>,
     pub bitrate: Option<u32>,
     pub sim: bool,
+    pub previous_id: Option<String>,
     pub origin: Origin,
 }
 
@@ -81,6 +82,7 @@ pub(crate) struct RawDevice {
     pub host_loss_timeout: Option<HostLossTimeout>,
     pub heat_without_watchdog: bool,
     pub merge_tolerance: Option<f64>,
+    pub firmware: FirmwareConfig,
 }
 
 /// `machine { ... }`: machine-level settings.
@@ -416,6 +418,61 @@ pub struct LinkConfig {
     /// Device id the device must report (`id=`): always set for CAN and
     /// USB-by-id, optional with `path=` and for simulated devices.
     pub device_id: Option<String>,
+    /// `previous-id=`: the id the board had before it was renamed. Never part
+    /// of an image and never connected to: the host only warns when a device
+    /// is found under it and not under `device_id` (user decision
+    /// 2026-12-01).
+    pub previous_id: Option<String>,
+    /// The `link` node.
+    pub origin: Origin,
+}
+
+/// A firmware build option written in the config, with where it was written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting<T> {
+    /// The value.
+    pub value: T,
+    /// The node it came from.
+    pub origin: Origin,
+}
+
+/// `device { firmware { ... } }`: properties of the firmware image built for
+/// this device (`docs/firmware-build-proposal.md` section 3). Every key is
+/// optional; the host ignores them at run time (`cargo build-fw` reads them).
+/// Syntax is checked here; what depends on the board (pins, motor names, the
+/// chip family) is checked by `cargo build-fw` with the firmware build
+/// script's own functions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FirmwareConfig {
+    /// `watchdog #true|#false`: the independent watchdog.
+    pub watchdog: Option<Setting<bool>>,
+    /// `tick-in-ram #true|#false`: the motion tick code in RAM.
+    pub tick_in_ram: Option<Setting<bool>>,
+    /// `step-output "burst"|"timed"` (timed is EXPERIMENTAL, STM32G0 only).
+    pub step_output: Option<Setting<String>>,
+    /// `status-pin "<pin>"`: the status LED pin.
+    pub status_pin: Option<Setting<String>>,
+    /// `spare-pins "<pin>" ...`: header pins as host toggle pins.
+    pub spare_pins: Option<Setting<Vec<String>>>,
+    /// `unused-motors "<stepper>" ...`: steppers kept inert.
+    pub unused_motors: Option<Setting<Vec<String>>>,
+    /// `fan-pwm "board"|"software"`.
+    pub fan_pwm: Option<Setting<String>>,
+    /// Where the `firmware` node is (`None`: the device has none).
+    pub origin: Option<Origin>,
+}
+
+impl FirmwareConfig {
+    /// No key is set.
+    pub fn is_empty(&self) -> bool {
+        self.watchdog.is_none()
+            && self.tick_in_ram.is_none()
+            && self.step_output.is_none()
+            && self.status_pin.is_none()
+            && self.spare_pins.is_none()
+            && self.unused_motors.is_none()
+            && self.fan_pwm.is_none()
+    }
 }
 
 /// Physical layer class of a link (what the device reports at identify).
@@ -458,6 +515,8 @@ pub struct DeviceConfig {
     /// CAN bit rate of its link (CAN devices, simulated ones included:
     /// `bitrate=`, default [`DEFAULT_CAN_BITRATE`]); `None` for other links.
     pub can_bitrate: Option<u32>,
+    /// The `firmware` node (build options of this device's image).
+    pub firmware: FirmwareConfig,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -925,8 +984,25 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         let mut stack = Vec::new();
-        let items = resolve(path, &mut stack)?;
+        let items = resolve(path, &mut stack, parse::Mode::Full)?;
         build(path, items, opts)
+    }
+
+    /// Load only what a firmware build needs (`cargo build-fw`): the devices
+    /// with their `firmware` nodes, the eddy probe's bus, clock and pull-ups,
+    /// and the `neopixel` nodes. Every other top-level node is skipped
+    /// unread, so a config whose measured values are still PLACEHOLDERs (the
+    /// firmware is needed to measure them) loads; this is not a validation of
+    /// the config, [`PrinterConfig::load`] is. What it does read is parsed and
+    /// resolved by the same code as the full load.
+    pub fn load_firmware(
+        path: impl AsRef<Path>,
+        opts: &LoadOptions,
+    ) -> Result<FirmwareView, Error> {
+        let path = path.as_ref();
+        let mut stack = Vec::new();
+        let items = resolve(path, &mut stack, parse::Mode::Firmware)?;
+        build_firmware(path, items, opts)
     }
 
     /// The axis config.
@@ -1135,7 +1211,7 @@ impl PrinterConfig {
 
 // ------------------------------------------------------------------ includes
 
-fn resolve(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<Item>, Error> {
+fn resolve(path: &Path, stack: &mut Vec<PathBuf>, mode: parse::Mode) -> Result<Vec<Item>, Error> {
     let src = std::fs::read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
@@ -1145,7 +1221,7 @@ fn resolve(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<Item>, Error> {
     })?;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut ctx = Ctx::new(path, &src);
-    let doc: FileDoc = parse::parse_file(&mut ctx);
+    let doc: FileDoc = parse::parse_file(&mut ctx, mode);
     kiseki_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
     if doc.includes.is_empty()
         && let Some(r) = doc.removes.first()
@@ -1187,7 +1263,7 @@ fn resolve(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<Item>, Error> {
             return Err(Error(ctx.errors));
         }
         stack.push(canon.clone());
-        let below = resolve(&p, stack);
+        let below = resolve(&p, stack, mode);
         stack.pop();
         let below = below?;
         // Each include is a layer on the earlier ones.
@@ -1215,6 +1291,140 @@ fn resolve(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<Item>, Error> {
     }
 }
 
+// ------------------------------------------------------------------ firmware view
+
+/// The eddy probe as a firmware image sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmwareProbe {
+    /// Index of the device it is on.
+    pub device: usize,
+    /// Probe name.
+    pub name: String,
+    /// The bus.
+    pub bus: eddy_probe::EddyProbeBusConfig,
+    /// `scl=` and `sda=` as written (resource part, `EXP1.4` or `@PB8`),
+    /// when the bus is given by pins; the image records them.
+    pub pin_refs: Option<(String, String)>,
+    /// `i2c-khz` (100 or 400).
+    pub i2c_khz: u16,
+    /// `i2c-internal-pull-ups`.
+    pub i2c_internal_pull_ups: bool,
+    /// Where the `eddy-probe` node is.
+    pub origin: Origin,
+}
+
+/// A `neopixel` node as a firmware image sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmwareNeopixel {
+    /// Index of the device it is on.
+    pub device: usize,
+    /// Chain name.
+    pub name: String,
+    /// Where the node is.
+    pub origin: Origin,
+}
+
+/// What [`PrinterConfig::load_firmware`] returns.
+#[derive(Clone, Debug)]
+pub struct FirmwareView {
+    /// The file named on load.
+    pub file: PathBuf,
+    /// Devices.
+    pub devices: Vec<DeviceConfig>,
+    /// The eddy probe, if the config has one.
+    pub eddy_probe: Option<FirmwareProbe>,
+    /// Addressable LED chains.
+    pub neopixels: Vec<FirmwareNeopixel>,
+}
+
+fn build_firmware(
+    path: &Path,
+    items: Vec<Item>,
+    opts: &LoadOptions,
+) -> Result<FirmwareView, Error> {
+    let mut e = Errs(Vec::new());
+    let config_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let file_origin = Origin {
+        file: path.to_path_buf(),
+        line: 1,
+        column: 1,
+    };
+    let (mut raw_devices, mut raw_neopixels, mut raw_probes) = (Vec::new(), Vec::new(), Vec::new());
+    for it in items {
+        match it.top {
+            Top::Device(d) => raw_devices.push((d, it.origin)),
+            Top::Neopixel(n) => raw_neopixels.push(n),
+            Top::EddyProbe(p) => raw_probes.push(p),
+            _ => {}
+        }
+    }
+    let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
+    let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, &mut e);
+    let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
+    let mut find = |e: &mut Errs, r: &Ref| -> Option<usize> {
+        let i = devices.iter().position(|d| d.name == r.device);
+        if i.is_none() && !failed_devices.contains(&r.device) {
+            e.at(
+                &r.origin,
+                format!("no device named `{}`", r.device),
+                Some(format!(
+                    "{}devices: {}",
+                    kiseki_kdl::did_you_mean(&r.device, dev_names.iter().map(String::as_str)),
+                    dev_names.join(", ")
+                )),
+            );
+        }
+        i
+    };
+    // Pin claims (two users of one pin) are the full load's check.
+    let mut no_claim = |_: &mut Errs, _: &Origin, _: usize, _: &str, _: String| {};
+    let neopixels = neopixel::resolve(
+        &devices,
+        &mut find,
+        &mut no_claim,
+        &[],
+        raw_neopixels,
+        &mut e,
+    )
+    .into_iter()
+    .map(|n| FirmwareNeopixel {
+        device: n.device,
+        name: n.name,
+        origin: n.origin,
+    })
+    .collect();
+    let mut eddy = None;
+    for (i, r) in raw_probes.iter().enumerate() {
+        if i > 0 {
+            e.at(&r.origin, "only one `eddy probe` is supported", None);
+            continue;
+        }
+        if let Some((device, bus)) =
+            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, r, &mut e)
+        {
+            eddy = Some(FirmwareProbe {
+                device,
+                name: r.name().to_string(),
+                bus,
+                pin_refs: r.pin_refs(),
+                i2c_khz: r.i2c_khz(),
+                i2c_internal_pull_ups: r.i2c_internal_pull_ups(),
+                origin: r.origin.clone(),
+            });
+        }
+    }
+    if e.0.is_empty() {
+        Ok(FirmwareView {
+            file: path.to_path_buf(),
+            devices,
+            eddy_probe: eddy,
+            neopixels,
+        })
+    } else {
+        Err(Error(e.0))
+    }
+}
+
 // ------------------------------------------------------------------ build + validate
 
 struct Errs(Vec<Diagnostic>);
@@ -1235,62 +1445,16 @@ fn find_board(id: &str, config_dir: &Path, opts: &LoadOptions) -> Result<PathBuf
         .ok_or(dirs)
 }
 
-fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
-    let mut e = Errs(Vec::new());
-    let mut warnings = Vec::new();
-    let config_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let file_origin = Origin {
-        file: path.to_path_buf(),
-        line: 1,
-        column: 1,
-    };
-
-    let mut raw_devices = Vec::new();
-    let mut raw_steppers = Vec::new();
-    let mut raw_axes = Vec::new();
-    let mut raw_kin = None;
-    let mut raw_extruder: Option<RawExtruder> = None;
-    let mut machine = MachineConfig::default();
-    let mut raw_heaters = Vec::new();
-    let mut raw_fans = Vec::new();
-    let mut raw_sensors = Vec::new();
-    let mut raw_leds = Vec::new();
-    let mut raw_neopixels = Vec::new();
-    let mut raw_eddy_probes = Vec::new();
-    let mut raw_ztilt = None;
-    let mut raw_probing = None;
-    let mut raw_mesh = None;
-    for it in items {
-        match it.top {
-            Top::Machine(m) => {
-                if let Some(f) = m.faulted_release {
-                    machine.faulted_release = f;
-                }
-                if let Some(r) = m.realtime {
-                    machine.realtime_priority = r;
-                }
-            }
-            Top::Heater(h) => raw_heaters.push(h),
-            Top::Fan(f) => raw_fans.push(f),
-            Top::Sensor(s) => raw_sensors.push(s),
-            Top::Led(l) => raw_leds.push(l),
-            Top::Neopixel(n) => raw_neopixels.push(n),
-            Top::Device(d) => raw_devices.push((d, it.origin)),
-            Top::Stepper(s) => raw_steppers.push(s),
-            Top::Kinematics(k) => raw_kin = Some(k),
-            Top::Axis(a) => raw_axes.push(a),
-            Top::Extruder(x) => raw_extruder = Some(x),
-            Top::EddyProbe(p) => raw_eddy_probes.push(p),
-            Top::ZTilt(z) => raw_ztilt = Some(z),
-            Top::Probing(p) => raw_probing = Some(p),
-            Top::BedMesh(m) => raw_mesh = Some(m),
-        }
-    }
-
-    // Devices. Names of devices that failed to resolve are remembered so
-    // their references do not cascade into "no device named" errors.
+/// The `device` nodes against the board files: one [`DeviceConfig`] each, or
+/// the problems found in `e`.
+fn build_devices(
+    raw_devices: Vec<(RawDevice, Origin)>,
+    config_dir: &Path,
+    opts: &LoadOptions,
+    file_origin: &Origin,
+    e: &mut Errs,
+) -> Vec<DeviceConfig> {
     let mut devices: Vec<DeviceConfig> = Vec::new();
-    let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
     // One device id names one physical device.
     {
         let mut seen: Vec<(&str, &str)> = Vec::new();
@@ -1312,10 +1476,28 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
             }
         }
+        // A previous id names a board that is no longer a device of this
+        // config under that id: another device's current id would make the
+        // host-side warning ambiguous.
+        for (d, _) in &raw_devices {
+            if let Some(l) = &d.link
+                && let Some(prev) = &l.previous_id
+                && let Some((_, other)) = seen.iter().find(|(i, n)| i == prev && *n != d.name)
+            {
+                e.at(
+                    &l.origin,
+                    format!(
+                        "device `{}` has `previous-id=\"{prev}\"`, the current id of device `{other}`",
+                        d.name
+                    ),
+                    None,
+                );
+            }
+        }
     }
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
-        let file = match find_board(bid, &config_dir, opts) {
+        let file = match find_board(bid, config_dir, opts) {
             Ok(f) => f,
             Err(dirs) => {
                 let shown: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
@@ -1417,6 +1599,30 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `kiseki-cli devices` lists them".into()),
             );
         }
+        if let Some(l) = &d.link
+            && let Some(prev) = &l.previous_id
+        {
+            if let Err(err) = kiseki_proto::identity::parse_device_id(prev) {
+                e.at(
+                    &lo,
+                    format!("`previous-id=\"{prev}\"`: {err}"),
+                    Some("device ids are 1 to 20 characters of a-z, 0-9 and -".into()),
+                );
+            }
+            match &l.id {
+                None => e.at(
+                    &lo,
+                    "`previous-id=` without `id=`",
+                    Some("`previous-id` is the id the board had before it was renamed to `id=`".into()),
+                ),
+                Some(id) if id == prev => e.at(
+                    &lo,
+                    format!("`previous-id=\"{prev}\"` is the same as `id=`"),
+                    Some("`previous-id` is the id before the rename; remove it when the board has the new id".into()),
+                ),
+                Some(_) => {}
+            }
+        }
         let transport = match &d.link {
             Some(l) if l.sim => {
                 if l.path.is_some() || l.interface.is_some() {
@@ -1504,6 +1710,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             kind: class,
             transport,
             device_id: d.link.as_ref().and_then(|l| l.id.clone()),
+            previous_id: d.link.as_ref().and_then(|l| l.previous_id.clone()),
+            origin: lo.clone(),
         };
         devices.push(DeviceConfig {
             name: d.name.clone(),
@@ -1524,16 +1732,76 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     .and_then(|l| l.bitrate)
                     .unwrap_or(DEFAULT_CAN_BITRATE)
             }),
+            firmware: d.firmware.clone(),
             origin,
         });
     }
     if devices.is_empty() && e.0.is_empty() {
         e.at(
-            &file_origin,
+            file_origin,
             "no `device`",
             Some("add `device \"main\" board=\"<board id>\" { link ... }`".into()),
         );
     }
+    devices
+}
+
+fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
+    let mut e = Errs(Vec::new());
+    let mut warnings = Vec::new();
+    let config_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let file_origin = Origin {
+        file: path.to_path_buf(),
+        line: 1,
+        column: 1,
+    };
+
+    let mut raw_devices = Vec::new();
+    let mut raw_steppers = Vec::new();
+    let mut raw_axes = Vec::new();
+    let mut raw_kin = None;
+    let mut raw_extruder: Option<RawExtruder> = None;
+    let mut machine = MachineConfig::default();
+    let mut raw_heaters = Vec::new();
+    let mut raw_fans = Vec::new();
+    let mut raw_sensors = Vec::new();
+    let mut raw_leds = Vec::new();
+    let mut raw_neopixels = Vec::new();
+    let mut raw_eddy_probes = Vec::new();
+    let mut raw_ztilt = None;
+    let mut raw_probing = None;
+    let mut raw_mesh = None;
+    for it in items {
+        match it.top {
+            Top::Machine(m) => {
+                if let Some(f) = m.faulted_release {
+                    machine.faulted_release = f;
+                }
+                if let Some(r) = m.realtime {
+                    machine.realtime_priority = r;
+                }
+            }
+            Top::Heater(h) => raw_heaters.push(h),
+            Top::Fan(f) => raw_fans.push(f),
+            Top::Sensor(s) => raw_sensors.push(s),
+            Top::Led(l) => raw_leds.push(l),
+            Top::Neopixel(n) => raw_neopixels.push(n),
+            Top::Device(d) => raw_devices.push((d, it.origin)),
+            Top::Stepper(s) => raw_steppers.push(s),
+            Top::Kinematics(k) => raw_kin = Some(k),
+            Top::Axis(a) => raw_axes.push(a),
+            Top::Extruder(x) => raw_extruder = Some(x),
+            Top::EddyProbe(p) => raw_eddy_probes.push(p),
+            Top::ZTilt(z) => raw_ztilt = Some(z),
+            Top::Probing(p) => raw_probing = Some(p),
+            Top::BedMesh(m) => raw_mesh = Some(m),
+        }
+    }
+
+    // Devices. Names of devices that failed to resolve are remembered so
+    // their references do not cascade into "no device named" errors.
+    let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
+    let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, &mut e);
     let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
     let find_dev = |e: &mut Errs, r: &Ref| -> Option<usize> {
         let i = devices.iter().position(|d| d.name == r.device);

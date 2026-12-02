@@ -164,8 +164,10 @@ pub fn open_links_with(
                 .discovery
                 .unwrap_or_else(|| crate::devices::discovery_options(cfg, iface));
             let want = crate::devices::can_wanted(cfg, iface);
+            let previous = crate::devices::can_previous(cfg, iface);
             let (links, n) = crate::devices::open_can_bus(
                 &want,
+                &previous,
                 iface,
                 &mut io,
                 &Clock::real(),
@@ -196,19 +198,21 @@ pub fn open_links_with(
                     link: path.clone(),
                     msg: e.to_string(),
                 }),
-            Transport::UsbId { id } => {
-                crate::devices::find_usb_in(Path::new(crate::devices::USB_BY_ID_DIR), id)
-                    .and_then(|p| {
-                        kiseki_link::serial::SerialLink::open(&p.to_string_lossy())
-                            .map_err(|e| format!("{}: {e}", p.display()))
-                    })
-                    .map(MachineLink::Serial)
-                    .map_err(|msg| MachineError::Open {
-                        device: d.name.clone(),
-                        link: format!("USB device `{id}`"),
-                        msg,
-                    })
-            }
+            Transport::UsbId { id } => crate::devices::find_usb_for(
+                Path::new(crate::devices::USB_BY_ID_DIR),
+                id,
+                d.link.previous_id.as_deref().map(|p| (d.name.as_str(), p)),
+            )
+            .and_then(|p| {
+                kiseki_link::serial::SerialLink::open(&p.to_string_lossy())
+                    .map_err(|e| format!("{}: {e}", p.display()))
+            })
+            .map(MachineLink::Serial)
+            .map_err(|msg| MachineError::Open {
+                device: d.name.clone(),
+                link: format!("USB device `{id}`"),
+                msg,
+            }),
             #[cfg(feature = "socketcan")]
             Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
                 device: d.name.clone(),
@@ -810,6 +814,14 @@ impl Machine {
                 && let Some(got) = dev.client.identity()
                 && got.device_id.as_str() != want
             {
+                if d.link.previous_id.as_deref() == Some(got.device_id.as_str()) {
+                    return Err(MachineError::PreviousId {
+                        device: d.name.clone(),
+                        link: desc.clone(),
+                        expected: want.clone(),
+                        got: got.device_id.to_string(),
+                    });
+                }
                 return Err(MachineError::IdMismatch {
                     device: d.name.clone(),
                     link: desc.clone(),

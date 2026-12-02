@@ -5,11 +5,9 @@
 //! The command line.
 //!
 //! ```text
+//! cargo build-fw <printer.kdl> [--device <name>] [common]
 //! cargo build-fw <board.board.kdl | board-id> --board [options] [common]
 //! ```
-//!
-//! Printer-config mode (`<printer.kdl> --device <name>`) is parsed far enough
-//! to say it is not built yet.
 
 use kiseki_board::build_options::OptionKey;
 
@@ -83,7 +81,7 @@ pub struct Args {
     pub input: String,
     /// `--board`: generic mode.
     pub board_mode: bool,
-    /// `--device NAME` (printer-config mode, not built).
+    /// `--device NAME` (printer-config mode).
     pub device: Option<String>,
     /// Options set by generic flags and `--set`, in the order given.
     pub options: Vec<(OptionKey, String)>,
@@ -99,13 +97,21 @@ pub struct Args {
 
 /// The usage text.
 pub const USAGE: &str = "\
-usage: cargo build-fw <board.board.kdl | board-id> --board [options]
+usage: cargo build-fw <printer.kdl> --device NAME [common]
+       cargo build-fw <board.board.kdl | board-id> --board [options] [common]
 
+printer-config mode (the usual way): the options come from the config
+  <printer.kdl> a printer config (configs/printers/...); its `device` NAME is built:
+                board, link, bootloader, flash size, device id (`link id=`), CAN bit rate,
+                the eddy probe bus, the LED driver and the device's `firmware { }` node.
+                No generic option below is accepted here; edit the config.
+  --device NAME the device (may be left out when the config has exactly one)
+
+generic mode: a board with no printer config
   <board>       a board file, or the id of configs/boards/<id>.board.kdl
-  --board       generic mode: build the board with no printer config
-                (printer-config mode, `<printer.kdl> --device <name>`, is not built yet)
+  --board       build the board itself
 
-options (each sets the build option of the same name; docs/user/02-building-firmware.md):
+generic options (each sets the build option of the same name; docs/user/02-building-firmware.md):
   --link NAME  --bootloader none|KIND@OFFSET  --flash-kib N  --device-id ID
   --can-bitrate N  --eddy-probe off|BUS|SCL,SDA  --eddy-probe-khz 100|400
   --eddy-probe-pullups internal|external  --watchdog on|off
@@ -254,26 +260,24 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
         }
     }
-    a.input =
-        input.ok_or("no board given (a board file or the id of configs/boards/<id>.board.kdl)")?;
-    if a.device.is_some() && !a.board_mode {
-        return Err(
-            "printer-config mode (`<printer.kdl> --device <name>`) is not built yet \
-             (firmware build slice 3, bean ksk-2fxf); build a board with --board"
-                .into(),
-        );
-    }
-    if !a.board_mode {
-        return Err(
-            "say what is being built: `--board` for a board file (printer-config mode, \
-             `<printer.kdl> --device <name>`, is not built yet)"
-                .into(),
-        );
-    }
-    if a.device.is_some() {
+    a.input = input.ok_or(
+        "nothing to build: give a printer config (`cargo build-fw configs/printers/<x>.kdl \
+         --device <name>`) or a board (`cargo build-fw <board> --board`)",
+    )?;
+    if a.board_mode && a.device.is_some() {
         return Err(
             "--device belongs to printer-config mode; with --board there is no device".into(),
         );
+    }
+    if !a.board_mode {
+        let is_board_file = a.input.ends_with(kiseki_board::FILE_SUFFIX);
+        if is_board_file || !a.input.ends_with(".kdl") {
+            return Err(format!(
+                "`{}` is a board, not a printer config: add `--board` to build the board itself, \
+                 or give a printer config (`<printer>.kdl --device <name>`)",
+                a.input
+            ));
+        }
     }
     Ok(a)
 }

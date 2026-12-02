@@ -578,9 +578,14 @@ impl SimPrinter {
                 .iter()
                 .map(|(i, n, id)| (*i, *n, id.as_str()))
                 .collect();
+            let previous: Vec<(usize, &str)> = on_bus
+                .iter()
+                .filter_map(|(i, ..)| Some((*i, cfg.devices[*i].link.previous_id.as_deref()?)))
+                .collect();
             let mut host = bus.endpoint();
             let (found, n) = crate::devices::open_can_bus(
                 &want,
+                &previous,
                 "sim-can",
                 &mut host,
                 &clock,

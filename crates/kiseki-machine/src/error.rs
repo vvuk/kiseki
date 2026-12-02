@@ -63,6 +63,24 @@ pub enum MachineError {
         /// Reported id.
         got: String,
     },
+    /// The device on a link reports the config's `previous-id=`: the board was
+    /// renamed in the config but still runs an image with its old id. The host
+    /// never connects to it (user decision 2026-12-01); the text is
+    /// [`crate::devices::previous_id_warning`].
+    #[error(
+        "device `{device}`: the device on {link} reports id `{got}`, the config says `{expected}`; {}",
+        crate::devices::previous_id_warning(.device, .expected, .got)
+    )]
+    PreviousId {
+        /// Device name.
+        device: String,
+        /// Link description.
+        link: String,
+        /// Configured id.
+        expected: String,
+        /// Reported id (the configured `previous-id`).
+        got: String,
+    },
     /// The firmware was built from another board definition.
     #[error(
         "device `{device}` runs firmware built for another board definition: device board hash {got:#018x}, \

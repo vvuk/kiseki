@@ -9,6 +9,12 @@ license.workspace = true
 
 [dependencies]
 kiseki-board.workspace = true
+kiseki-config.workspace = true
+kiseki-kdl.workspace = true
+kiseki-proto.workspace = true
+# the firmware build script's own board-to-resource functions (the checks of
+# a printer config's `firmware` node are theirs, not copies)
+kiseki-fw-support = { path = "../../fw/kiseki-fw-support", features = ["build"] }
 kiseki-uf2 = { path = "../kiseki-uf2" }
 
 [lints]

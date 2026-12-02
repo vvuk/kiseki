@@ -2,7 +2,7 @@
 
 Status: accepted 2026-12-01 (epic ksk-2fxf, first slice ksk-r7vy). The user accepted all eight recommendations of the
 question list at the end and decided the device id rule (section 4.3); they are DECIDED in `docs/decisions.md`. The
-explicit id being the config's existing `link id=` was decided too (4.3, DECIDED 2026-12-01). Slices 1 and 2 of section 8 are built (slice 2: "Slice 2 as built").
+explicit id being the config's existing `link id=` was decided too (4.3, DECIDED 2026-12-01), and `previous-id=` (4.3). Slices 1 to 3 of section 8 are built ("Slice 2 as built", "Slice 3 as built").
 
 ## 1. What it is and is not
 
@@ -203,6 +203,14 @@ Rule:
   baked for a `sim` link; an id outside the allowed form is a tool error.
   In generic mode `--device-id`.
 
+* **`previous-id`** (DECIDED 2026-12-01): an optional `previous-id="..."` on
+  the link: the id the board had before a rename. Never part of an image; the
+  host never connects to or uses a device found under it ("if you changed the id,
+  you've technically changed the firmware"). The host only warns when the device
+  is not found under `id` but one under `previous-id` is present, that the board
+  needs flashing with the image built for the new id. A later flash step (bean
+  ksk-qec4, not built) finds the board by id and then by `previous-id`.
+
 Consequence to state: rebuilding and flashing a board whose config `id=`
 differs from its current id renames it (USB serial and CAN identity
 change); an `id=` that equals the board's current id changes nothing. The
@@ -309,7 +317,7 @@ in the AGENTS.md block produces a byte-identical ELF to the env-var build
 |---|---|---|---|---|
 | 1 | **BUILT** (ksk-r7vy, 2026-12-01): `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
 | 2 | **BUILT** (ksk-tzuv, 2026-12-01): `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
-| 3 | printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags | kiseki-config, kiseki-fwbuild | config tests, golden `--print` for every printer | ~500 |
+| 3 | **BUILT** (ksk-i0s8, 2026-12-01): printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags, `previous-id` | kiseki-config, kiseki-fwbuild, kiseki-machine | config tests, `--print` for every printer device, images byte-identical to the direct builds | ~500 |
 | 4 | consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
 | 5 | docs and check block switch to `cargo build-fw`; env vars kept as dev overrides (Decision 4) | AGENTS.md, fw/README.md, docs/user/02, docs/hardware-test-queue.md, docs/dev, `.claude/agents/*.md` | docs build | docs |
 
@@ -414,6 +422,80 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   lock file). `--print` says the options file is not written by it.
 * Measured: nine images byte-identical to the direct commands (table in
   `fw/README.md`); an unchanged repeat is not rebuilt.
+
+### Slice 3 as built
+
+* Grammar: `cargo build-fw <printer.kdl> [--device <name>] [--set k=v] [--features f,..]
+  [--out DIR] [--clippy] [--print]`; the generic flags are refused here with the config
+  node that carries the option; `<board> --board ...` unchanged. A board id or board file
+  without `--board` says to add it. `--device` may be left out when the config has exactly
+  one device (PROPOSED).
+* `kiseki-config`: `device { firmware { watchdog tick-in-ram step-output status-pin
+  spare-pins unused-motors fan-pwm } }` (`FirmwareConfig`, each value with the origin of its
+  node; strict, each once, did-you-mean; words, booleans and non-empty name lists checked on
+  load); `link previous-id=`; `LinkConfig::{previous_id, origin}`; `PrinterConfig::load_firmware`
+  returning a `FirmwareView` (devices, the eddy probe's bus with its `i2c-khz` and pull-ups,
+  the `neopixel` nodes). The view skips every other top-level node unread: the first-run
+  config `ender3-eddy-hwtest.kdl` (PLACEHOLDERs outside the devices; its `eddy-probe` node is read
+  for the bus, clock and pull-ups only) builds, and its full load still refuses (PROPOSED:
+  the tool needs the firmware part, the daemon and CLI the whole config). The view shares the
+  device, eddy bus and neopixel resolution with the full load (`build_devices`,
+  `eddy_probe::resolve_bus`, `neopixel::resolve`); it skips pin claims (two users of one
+  pin) and every check of nodes it does not read.
+* `kiseki-fwbuild`: `printer.rs`: `derive` (a pure function from the loaded view and a
+  device index to `(option, value, source)` rows), `check_stm32` (the board-dependent checks of the
+  `firmware` node, by calling `kiseki-fw-support::tables` functions: `status_pin`,
+  `resources`, `park_motors`, `eddy_probe_bus`, `eddy_probe_bus_mode`; plus the G0-only rules for
+  tick-in-ram and timed output), `plan_printer`. `plan.rs` split into `plan_board`,
+  `assemble` (shared tail) and `target_of`. The derivation, per option:
+
+  | option | from |
+  |---|---|
+  | board | `device board=` (id when it is a file of `configs/boards`) |
+  | link | the device's `link` name, always |
+  | bootloader, flash-kib | the device's children, when written |
+  | device-id | `link id=`, unless the link is `sim` (none: nothing) |
+  | can-bitrate | the CAN link's `bitrate=` (default 1000000), always for CAN |
+  | eddy-probe | STM32G0: the probe's bus (board bus name, or `scl,sda` as written) when the probe is on this device, else `off`; H7: refused when a probe is on it, else unset; RP2040: the board's first `i2c-bus` only |
+  | eddy-probe-khz, -pullups | the probe's `i2c-khz` and `i2c-internal-pull-ups`, explicit whenever a probe is on the device |
+  | neopixel (STM32) | `board` when a `neopixel` is on this device, else `off` |
+  | heat-without-watchdog (STM32) | `1` when the device says `#true` |
+  | watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, fan-pwm | the `firmware` node (RP2040: `watchdog` only) |
+
+  `previous-id` is not an option. Refusals: a device on a `simulated` board, a `sim` link, an
+  unknown device (did-you-mean), no `--device` with several devices, a config that does not load
+  (file:line). A malformed `id=` is an error of the config load (file:line).
+* The previous-id warning (the host side; `kiseki-machine`): `devices::previous_id_warning`,
+  `find_usb_for` (USB by id), `resolve_can`/`open_can_bus` take the previous ids
+  (`can_previous`), and bring-up refuses a device that answers with its `previous-id` as
+  `MachineError::PreviousId`. Text: `WARNING: a device with the previous id `P` is present, and
+  device `D` is `ID` now: the board still runs the image with its old id. The host does not use
+  a device under a previous id: build the image for the new id (`cargo build-fw <printer config>
+  --device D`) and flash the board with it`. It reaches `kiseki-cli --config` as the error and
+  the daemon as `last_error` / the log in `no-device`; no API shape changed. A device found by
+  `path=` has no id lookup: only the check at connect applies.
+* Measured: images built by the tool and by the direct commands with the equivalent variables
+  are byte-identical (same checkout path and target directory):
+
+  | image | tool | direct (`fw/`, variables) | result |
+  |---|---|---|---|
+  | ender3-skr-mini, main | `configs/printers/ender3-skr-mini.kdl --device main` | `KISEKI_BOARD=btt-skr-mini-e3-v3.0 KISEKI_LINK=usb KISEKI_DEVICE_ID=replace-with-your-id KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external KISEKI_NEOPIXEL=board cargo build --release` | identical |
+  | ender3-hwtest, main | `ender3-hwtest.kdl --device main` | `... KISEKI_DEVICE_ID=jv4d97r6md1r KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off` | identical |
+  | ender3-eddy-hwtest, main | `ender3-eddy-hwtest.kdl --device main` | `... KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal KISEKI_NEOPIXEL=off` | identical |
+  | trident, main (H723) | `trident-octopus-ebb36.kdl --device main` | `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_LINK=usb KISEKI_DEVICE_ID=trident-octopus KISEKI_NEOPIXEL=off cargo build-h7` | identical |
+  | trident, tool (EBB36 CAN) | `... --device tool --set size-budget-pct=90` | `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_DEVICE_ID=trident-ebb36 KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off KISEKI_SIZE_BUDGET_PCT=90 cargo build-small` | identical |
+  | Eddy USB (a scratch config; no example config has one) | `eddy-usb.kdl` (`device "eddy" board="btt-eddy-usb"`, `link "usb" id="eddy-usb-1"`, `eddy-probe sensor="eddy:LDC"`) | `KISEKI_BOARD=btt-eddy-usb KISEKI_DEVICE_ID=eddy-usb-1 KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` | identical |
+
+  The EBB36 image with the baked id does not link inside the 85 % budget (20 bytes over; bean
+  ksk-sjg2): the build above needs the bench option `size-budget-pct`.
+* Tests: 12 in `crates/kiseki-fwbuild/tests/printer.rs` (derivation with probe used and not
+  used, neopixel, firmware keys, id baked or not, CAN, refusals, the PLACEHOLDER config, bench
+  options, every device of every example printer), 9 in `crates/kiseki-config/tests/firmware.rs`
+  (node, property, errors, the view and its skipping, includes), 2 in
+  `crates/kiseki-machine/tests/identity.rs` (a simulated device answering under its previous id,
+  in virtual time; CAN discovery) and the USB directory case in `devices.rs`.
+* Not built: `build_hash` folding (slice 4), switching the hardware-test queue and agent
+  definitions (slice 5), flashing (bean ksk-qec4).
 
 ## 9. Costs
 

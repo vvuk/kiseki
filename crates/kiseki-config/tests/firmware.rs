@@ -1,0 +1,291 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `device { firmware { } }` node, the link's `previous-id=`, and the
+//! firmware view (`PrinterConfig::load_firmware`).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::*;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn opts() -> LoadOptions {
+    LoadOptions {
+        board_dirs: vec![root().join("configs/boards")],
+    }
+}
+
+fn write(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fwcfg-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (n, t) in files {
+        std::fs::write(dir.join(n), t).unwrap();
+    }
+    dir.join(files[0].0)
+}
+
+/// A one-device config (device children are `body`), nothing else: only the
+/// firmware view can load it.
+fn view(test: &str, body: &str) -> Result<FirmwareView, Error> {
+    let text = format!(
+        "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {{\n{body}\n}}\n"
+    );
+    PrinterConfig::load_firmware(write(test, &[("p.kdl", &text)]), &opts())
+}
+
+fn view_err(test: &str, body: &str) -> String {
+    let e = view(test, body).expect_err("expected an error");
+    println!("{e}");
+    e.to_string()
+}
+
+#[test]
+fn firmware_node_keys() {
+    let v = view(
+        "keys",
+        r#"    link "usb" id="abc-1" previous-id="old-1"
+    firmware {
+        watchdog #false
+        tick-in-ram #true
+        step-output "timed"
+        status-pin "PB9"
+        spare-pins "IO.1" "EXP1.3"
+        unused-motors "MOTOR7"
+        fan-pwm "software"
+    }"#,
+    )
+    .unwrap();
+    let d = &v.devices[0];
+    let f = &d.firmware;
+    assert!(!f.watchdog.as_ref().unwrap().value);
+    assert!(f.tick_in_ram.as_ref().unwrap().value);
+    assert_eq!(f.step_output.as_ref().unwrap().value, "timed");
+    assert_eq!(f.status_pin.as_ref().unwrap().value, "PB9");
+    assert_eq!(f.spare_pins.as_ref().unwrap().value, ["IO.1", "EXP1.3"]);
+    assert_eq!(f.unused_motors.as_ref().unwrap().value, ["MOTOR7"]);
+    assert_eq!(f.fan_pwm.as_ref().unwrap().value, "software");
+    assert_eq!(f.watchdog.as_ref().unwrap().origin.line, 5);
+    assert_eq!(d.link.device_id.as_deref(), Some("abc-1"));
+    assert_eq!(d.link.previous_id.as_deref(), Some("old-1"));
+}
+
+#[test]
+fn a_device_without_a_firmware_node_has_defaults() {
+    let v = view("none", r#"    link "usb" id="abc-1""#).unwrap();
+    assert!(v.devices[0].firmware.is_empty());
+    assert!(v.devices[0].firmware.origin.is_none());
+    assert!(v.devices[0].link.previous_id.is_none());
+    assert!(v.eddy_probe.is_none() && v.neopixels.is_empty());
+}
+
+#[test]
+fn firmware_node_errors_have_hints() {
+    let e = view_err(
+        "unknown",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        watchdg #true\n    }",
+    );
+    assert!(
+        e.contains("unknown node `watchdg`") && e.contains("did you mean `watchdog`"),
+        "{e}"
+    );
+    assert!(e.contains(":5:"), "line of the child: {e}");
+    let e = view_err(
+        "twice",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        watchdog #true\n        watchdog #false\n    }",
+    );
+    assert!(e.contains("duplicate `watchdog`"), "{e}");
+    let e = view_err(
+        "word",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        step-output \"fast\"\n    }",
+    );
+    assert!(e.contains("expected burst or timed"), "{e}");
+    let e = view_err(
+        "word2",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        fan-pwm \"hardware\"\n    }",
+    );
+    assert!(e.contains("expected board or software"), "{e}");
+    let e = view_err(
+        "bool",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        watchdog \"yes\"\n    }",
+    );
+    assert!(e.contains("#true or #false"), "{e}");
+    let e = view_err(
+        "empty",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        spare-pins\n    }",
+    );
+    assert!(e.contains("needs at least one name"), "{e}");
+    let e = view_err(
+        "dup",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        unused-motors \"M\" \"M\"\n    }",
+    );
+    assert!(e.contains("listed twice"), "{e}");
+    let e = view_err(
+        "twonodes",
+        "    link \"usb\" id=\"a\"\n    firmware {\n    }\n    firmware {\n    }",
+    );
+    assert!(e.contains("duplicate `firmware`"), "{e}");
+    let e = view_err(
+        "prop",
+        "    link \"usb\" id=\"a\"\n    firmware foo=1 {\n    }",
+    );
+    assert!(e.contains("foo"), "{e}");
+}
+
+#[test]
+fn previous_id_rules() {
+    let e = view_err(
+        "noid",
+        "    link \"usb\" path=\"/dev/ttyACM0\" previous-id=\"old\"",
+    );
+    assert!(e.contains("`previous-id=` without `id=`"), "{e}");
+    let e = view_err("same", "    link \"usb\" id=\"a\" previous-id=\"a\"");
+    assert!(e.contains("is the same as `id=`"), "{e}");
+    let e = view_err("bad", "    link \"usb\" id=\"a\" previous-id=\"Not Valid\"");
+    assert!(e.contains("previous-id"), "{e}");
+    // a simulated link may have one (the simulator tests use it)
+    view(
+        "sim",
+        "    link \"usb\" sim=#true id=\"a\" previous-id=\"old\"",
+    )
+    .unwrap();
+    // another device's current id
+    let text = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="a" previous-id="b"
+}
+device "tool" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" id="b"
+}
+"#;
+    let e = PrinterConfig::load_firmware(write("other", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("the current id of device `tool`"), "{e}");
+}
+
+#[test]
+fn the_firmware_view_ignores_what_a_build_does_not_read() {
+    // The eddy-hwtest printer still has PLACEHOLDERs: the full load refuses it,
+    // the firmware view does not.
+    let p = root().join("configs/printers/ender3-eddy-hwtest.kdl");
+    let full = PrinterConfig::load(&p, &opts()).unwrap_err().to_string();
+    assert!(full.contains("PLACEHOLDER"), "{full}");
+    let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    assert_eq!(v.devices.len(), 1);
+    let probe = v.eddy_probe.unwrap();
+    assert_eq!(
+        (probe.device, probe.i2c_khz, probe.i2c_internal_pull_ups),
+        (0, 100, true)
+    );
+    assert_eq!(probe.pin_refs, Some(("EXP1.8".into(), "EXP1.6".into())));
+    assert!(matches!(
+        probe.bus,
+        kiseki_config::eddy_probe::EddyProbeBusConfig::Pins { .. }
+    ));
+    assert!(v.neopixels.is_empty());
+}
+
+#[test]
+fn the_example_printers_load_as_firmware_views() {
+    let ender =
+        PrinterConfig::load_firmware(root().join("configs/printers/ender3-skr-mini.kdl"), &opts())
+            .unwrap();
+    let p = ender.eddy_probe.unwrap();
+    assert_eq!(
+        (p.device, p.i2c_khz, p.i2c_internal_pull_ups),
+        (0, 400, false)
+    );
+    assert_eq!(ender.neopixels.len(), 1);
+    assert_eq!(ender.neopixels[0].device, 0);
+    let trident = PrinterConfig::load_firmware(
+        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(trident.devices.len(), 2);
+    assert!(trident.eddy_probe.is_none());
+}
+
+#[test]
+fn the_view_shares_the_full_loads_errors() {
+    // a device on an unknown board, an eddy probe naming no device
+    let text = r#"format-version 1
+device "main" board="no-such-board" {
+    link "usb" id="a"
+}
+"#;
+    let e = PrinterConfig::load_firmware(write("noboard", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("board `no-such-board` not found"), "{e}");
+    let text = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="a"
+}
+eddy-probe "e" scl="mian:EXP1.4" sda="main:EXP1.5"
+"#;
+    let e = PrinterConfig::load_firmware(write("nodev", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("no device named `mian`") && e.contains("did you mean `main`"),
+        "{e}"
+    );
+    // a typo in a skipped node is not this view's business; the full load finds it
+    let text = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="a"
+}
+stepper "x" motor="main:X" rotation-distance="PLACEHOLDER"
+"#;
+    PrinterConfig::load_firmware(write("skipped", &[("p.kdl", text)]), &opts()).unwrap();
+}
+
+#[test]
+fn includes_layer_in_the_view() {
+    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"base-id\"\n}\n";
+    let top = "format-version 1\ninclude \"base.kdl\"\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"top-id\"\n    firmware {\n        watchdog #false\n    }\n}\nremove \"stepper\" \"nothing-here\"\n";
+    // `remove` of a type the view skips is dropped with the node
+    let v = PrinterConfig::load_firmware(
+        write("inc", &[("top.kdl", top), ("base.kdl", base)]),
+        &opts(),
+    );
+    // (removing a stepper that no included file has is an error in the full load only)
+    let v = v.unwrap();
+    assert_eq!(v.devices[0].link.device_id.as_deref(), Some("top-id"));
+    assert!(v.devices[0].firmware.watchdog.is_some());
+}
+
+#[test]
+fn the_full_load_reads_the_node_and_the_property_too() {
+    let text = std::fs::read_to_string(root().join("configs/printers/ender3-hwtest.kdl"))
+        .unwrap()
+        .replace(
+            "link \"usb\" id=\"jv4d97r6md1r\"",
+            "link \"usb\" id=\"jv4d97r6md1r\" previous-id=\"older-id\"\n    firmware {\n        watchdog #true\n        spare-pins \"EXP1.3\"\n    }",
+        );
+    let cfg = PrinterConfig::load(write("full", &[("p.kdl", &text)]), &opts()).unwrap();
+    let d = &cfg.devices[0];
+    assert_eq!(d.link.previous_id.as_deref(), Some("older-id"));
+    assert_eq!(d.firmware.spare_pins.as_ref().unwrap().value, ["EXP1.3"]);
+    assert!(d.firmware.watchdog.as_ref().unwrap().value);
+    // the same nodes through the firmware view
+    let v = PrinterConfig::load_firmware(write("full2", &[("p.kdl", &text)]), &opts()).unwrap();
+    let f = &v.devices[0].firmware;
+    assert_eq!(f.watchdog.as_ref().map(|s| s.value), Some(true));
+    assert_eq!(
+        f.spare_pins.as_ref().map(|s| s.value.clone()),
+        d.firmware.spare_pins.as_ref().map(|s| s.value.clone())
+    );
+    // a typo in the full load is caught there
+    let bad = text.replace("spare-pins", "spare-pin");
+    let e = PrinterConfig::load(write("full3", &[("p.kdl", &bad)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("did you mean `spare-pins`"), "{e}");
+}

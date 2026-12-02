@@ -5250,3 +5250,34 @@ pull-ups off, 100 kHz).
   and stays; `status` is `faulted` with the abort's reason; `recover`
   succeeds without anything else.
 - **Output to keep:** the `time` value, `status` after the abort.
+
+## 222. A board renamed through the config: baked id, previous-id warning (ksk-i0s8)
+
+- **Energised:** nothing (no motor supply, no heater); the board is flashed.
+
+- [ ] **Closes:** an image built with `cargo build-fw configs/printers/<x>.kdl
+  --device <name>` reports the config's `link id=` as its device id (USB
+  serial number, `identify`), and the host says, for a board that was not
+  re-flashed after the config's `id=` changed, that it is still on its old id
+  (`previous-id=`) instead of only "not found". Run on the simulator only so
+  far.
+- **Equipment:** the SKR on USB, the printer config of the first hardware
+  session (`configs/printers/ender3-hwtest.kdl`), a copy of it with a new `id=`
+  and `previous-id="jv4d97r6md1r"`, a debug probe or Katapult to flash.
+- **Do:**
+
+  ```sh
+  cp configs/printers/ender3-hwtest.kdl /tmp/ender3-renamed.kdl
+  # edit /tmp/ender3-renamed.kdl: link "usb" id="renamed-skr" previous-id="jv4d97r6md1r"
+  cargo build-fw /tmp/ender3-renamed.kdl --device main --print    # id and its source line
+  kiseki-cli --config /tmp/ender3-renamed.kdl machine status      # board still has the old image
+  cargo build-fw /tmp/ender3-renamed.kdl --device main            # build, flash it (README.md)
+  ls /dev/serial/by-id/ ; kiseki-cli devices                      # the new id
+  kiseki-cli --config /tmp/ender3-renamed.kdl machine status      # connects
+  ```
+
+- **Pass:** before flashing, the error ends with `WARNING: a device with the
+  previous id `jv4d97r6md1r` is present, and device `main` is `renamed-skr`
+  now ...` and nothing connects; after flashing, `devices` lists
+  `renamed-skr` and the connect succeeds.
+- **Output to keep:** the error text, `ls /dev/serial/by-id/` before and after.

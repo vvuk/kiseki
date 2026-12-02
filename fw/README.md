@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below) and slice 2 (the tool `cargo build-fw` for a board, "The build tool" below); building from a printer config is not built.
+> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
@@ -453,6 +453,22 @@ A new `KISEKI_*` name in a build script or firmware source must be a row of
 in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines.
 
 ### The build tool (`cargo build-fw`)
+
+**From a printer config** (slice 3): `cargo build-fw configs/printers/<x>.kdl --device <name>`
+derives every option from the config's device (board, link, bootloader, flash-kib, the
+`link id=` as the baked device id, CAN bit rate, the eddy probe bus, clock and pull-ups
+only when the probe is on this device, the LED driver only when a `neopixel` is on it,
+`heat-without-watchdog` and the `firmware { }` node: `docs/config.md`,
+`docs/user/02-building-firmware.md`). The generic flags are refused there; `--set`,
+`--features`, `--out`, `--clippy`, `--print` work, `--print` names the config line of each
+option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
+config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent checks of the
+`firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
+byte-identical to the direct builds with the equivalent variables (same checkout path and
+target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"). The
+EBB36 CAN image with a baked id is about 20 bytes over its 85 % budget (bean ksk-sjg2).
+
+**For a board** (generic mode):
 
 From the repository root (the root `.cargo/config.toml` aliases
 `build-fw` and `build-firmware` to `run -q -p kiseki-fwbuild --`; the alias

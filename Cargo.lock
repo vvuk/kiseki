@@ -702,6 +702,7 @@ dependencies = [
 name = "kiseki-fw-support"
 version = "0.1.0"
 dependencies = [
+ "kiseki-board",
  "kiseki-proto",
 ]
 
@@ -710,6 +711,10 @@ name = "kiseki-fwbuild"
 version = "0.1.0"
 dependencies = [
  "kiseki-board",
+ "kiseki-config",
+ "kiseki-fw-support",
+ "kiseki-kdl",
+ "kiseki-proto",
  "kiseki-uf2",
 ]
 

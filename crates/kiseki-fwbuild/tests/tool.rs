@@ -65,7 +65,7 @@ fn grammar_of_the_proposal() {
 #[test]
 fn argument_errors_say_what_is_wrong() {
     let e = |l: &str| parse(l).unwrap_err();
-    assert!(e("--board").contains("no board given"));
+    assert!(e("--board").contains("nothing to build"));
     assert!(e("a b --board").contains("more than one board"));
     assert!(e("a --board --nope").contains("unknown option --nope"));
     assert!(e("a --board --wathdog off").contains("did you mean --watchdog"));
@@ -80,10 +80,12 @@ fn argument_errors_say_what_is_wrong() {
     assert!(e("a --board --set bogus=1").contains("not an option"));
     assert!(e("a --board --set test-fans").contains("KEY=VALUE"));
     assert!(e("a --board --features a,b/c").contains("not a feature name"));
-    // printer-config mode is slice 3
-    assert!(e("p.kdl --device main").contains("not built yet"));
-    assert!(e("p.kdl").contains("--board"));
+    // printer-config mode: a board id or board file needs --board
+    assert!(e("btt-skr-mini-e3-v3.0").contains("add `--board`"));
+    assert!(e("x.board.kdl --device main").contains("add `--board`"));
     assert!(e("a --board --device main").contains("printer-config mode"));
+    assert!(parse("p.kdl --device main").is_ok());
+    assert!(parse("p.kdl").is_ok());
 }
 
 /// The images of the AGENTS.md check block, as the tool resolves them.

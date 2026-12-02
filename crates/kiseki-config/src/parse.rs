@@ -6,11 +6,11 @@
 //! and local value ranges of each node are checked here; references to
 //! devices and board resources are checked after all includes are resolved.
 
-use crate::HostLossTimeout;
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
     RawExtruder, RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, Ref,
 };
+use crate::{FirmwareConfig, HostLossTimeout, Setting};
 use kiseki_board::model::Pull;
 use kiseki_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
 use kiseki_kdl::*;
@@ -84,7 +84,9 @@ pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, de
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &["macro"];
 
-const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
+const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, firmware";
+const FIRMWARE_CHILDREN: &str =
+    "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, fan-pwm";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
@@ -96,7 +98,19 @@ const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
-pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
+/// What a parse keeps: the whole config, or only what a firmware build needs
+/// (`device`, `eddy-probe` bus facts, `neopixel`; every other top-level node
+/// is skipped unread, so a placeholder elsewhere does not stop a build).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Full,
+    Firmware,
+}
+
+/// Top-level node types a firmware build reads.
+const FIRMWARE_TYPES: &[&str] = &["device", "eddy-probe", "neopixel"];
+
+pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
         return FileDoc::default();
     };
@@ -147,12 +161,15 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                 }
             }
             "remove" => {
-                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
+                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES)
+                    && (mode == Mode::Full || FIRMWARE_TYPES.contains(&r.ty.as_str()))
+                {
                     out.removes.push(r);
                 }
             }
+            _ if mode == Mode::Firmware && !FIRMWARE_TYPES.contains(&ty) => {}
             _ => {
-                if let Some(item) = parse_top(ctx, node) {
+                if let Some(item) = parse_top(ctx, node, mode) {
                     out.items.push(item);
                 }
             }
@@ -168,7 +185,7 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
     out
 }
 
-fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
+fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
     let off = node.span().offset();
     let raw_ty = node.name().value();
     let origin = ctx.origin(off);
@@ -236,7 +253,11 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
         "eddy-probe" => {
             shape(ctx, node, 1, &["sensor", "scl", "sda"], true);
             let name = name_arg(ctx, node)?;
-            let p = crate::eddy_probe::eddy_probe(ctx, node, name.clone())?;
+            let p = if mode == Mode::Firmware {
+                crate::eddy_probe::eddy_probe_bus_only(ctx, node, name.clone())?
+            } else {
+                crate::eddy_probe::eddy_probe(ctx, node, name.clone())?
+            };
             ("eddy-probe", Some(name), Top::EddyProbe(p))
         }
         "z-tilt" => {
@@ -423,6 +444,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         host_loss_timeout: None,
         heat_without_watchdog: false,
         merge_tolerance: None,
+        firmware: FirmwareConfig::default(),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -437,13 +459,22 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     ctx,
                     c,
                     1,
-                    &["path", "interface", "id", "bitrate", "node-id", "sim"],
+                    &[
+                        "path",
+                        "interface",
+                        "id",
+                        "previous-id",
+                        "bitrate",
+                        "node-id",
+                        "sim",
+                    ],
                     false,
                 );
                 let lname = str_arg(ctx, c, 0, "the board link name (\"usb\", \"can\", ...)");
                 let path = opt_str(ctx, c, "path");
                 let iface = opt_str(ctx, c, "interface");
                 let id = opt_str(ctx, c, "id");
+                let previous_id = opt_str(ctx, c, "previous-id");
                 let bitrate = match prop(c, "bitrate") {
                     None => Some(None),
                     Some(e) => v_int::<u32>(ctx, e).map(Some),
@@ -455,7 +486,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     );
                 }
                 let sim = opt_bool(ctx, c, "sim");
-                match (lname, path, iface, id, bitrate, sim) {
+                match (lname, path, iface, id, bitrate, sim, previous_id) {
                     (
                         Some(lname),
                         Some(path),
@@ -463,6 +494,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                         Some(id),
                         Some(bitrate),
                         Some(sim),
+                        Some(previous_id),
                     ) => {
                         d.link = Some(RawLink {
                             name: lname,
@@ -471,6 +503,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                             id,
                             bitrate,
                             sim,
+                            previous_id,
                             origin: ctx.origin(c.span().offset()),
                         });
                     }
@@ -533,6 +566,10 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                 Some(b) => d.heat_without_watchdog = b,
                 None => ok = false,
             },
+            "firmware" => match firmware(ctx, c) {
+                Some(f) => d.firmware = f,
+                None => ok = false,
+            },
             "merge-tolerance" => match number(ctx, c) {
                 Some(v) if (0.0..=1.0).contains(&v) => d.merge_tolerance = Some(v),
                 Some(v) => {
@@ -561,6 +598,101 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
     }
     d.board = board?;
     ok.then_some(d)
+}
+
+/// `firmware { ... }` of a device: the build options of its image.
+fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
+    shape(ctx, node, 0, &[], true);
+    let mut f = FirmwareConfig {
+        origin: Some(ctx.origin(node.span().offset())),
+        ..FirmwareConfig::default()
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            ok = false;
+            continue;
+        }
+        let origin = ctx.origin(c.span().offset());
+        let one_of = |ctx: &mut Ctx<'_>, c: &KdlNode, words: &[&str]| -> Option<Setting<String>> {
+            shape(ctx, c, 1, &[], false);
+            let e = arg(ctx, c, 0, &format!("one of {}", words.join(", ")))?;
+            let v = v_str(ctx, e)?;
+            if !words.contains(&v.as_str()) {
+                ctx.err_help(
+                    e.span().offset(),
+                    format!(
+                        "`{}` \"{v}\": expected {}",
+                        c.name().value(),
+                        words.join(" or ")
+                    ),
+                    Some(did_you_mean(&v, words.iter().copied()).trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
+                return None;
+            }
+            Some(Setting {
+                value: v,
+                origin: ctx.origin(c.span().offset()),
+            })
+        };
+        let list = |ctx: &mut Ctx<'_>, c: &KdlNode| -> Option<Setting<Vec<String>>> {
+            shape(ctx, c, usize::MAX, &[], false);
+            let mut v = Vec::new();
+            let mut good = true;
+            for e in c.entries().iter().filter(|e| e.name().is_none()) {
+                match v_str(ctx, e) {
+                    Some(s) if s.is_empty() || s.contains(',') => {
+                        ctx.err(
+                            e.span().offset(),
+                            "a pin or stepper name has no `,` and is not empty",
+                        );
+                        good = false;
+                    }
+                    Some(s) if v.contains(&s) => {
+                        ctx.err(e.span().offset(), format!("`{s}` is listed twice"));
+                        good = false;
+                    }
+                    Some(s) => v.push(s),
+                    None => good = false,
+                }
+            }
+            if v.is_empty() && good {
+                ctx.err_help(
+                    c.span().offset(),
+                    format!("`{}` needs at least one name", c.name().value()),
+                    Some("leave the node out to use the default"),
+                );
+                return None;
+            }
+            good.then(|| Setting {
+                value: v,
+                origin: ctx.origin(c.span().offset()),
+            })
+        };
+        let good = match c.name().value() {
+            "watchdog" => {
+                child_bool(ctx, c).map(|b| f.watchdog = Some(Setting { value: b, origin }))
+            }
+            "tick-in-ram" => {
+                child_bool(ctx, c).map(|b| f.tick_in_ram = Some(Setting { value: b, origin }))
+            }
+            "step-output" => one_of(ctx, c, &["burst", "timed"]).map(|s| f.step_output = Some(s)),
+            "fan-pwm" => one_of(ctx, c, &["board", "software"]).map(|s| f.fan_pwm = Some(s)),
+            "status-pin" => child_str(ctx, c).map(|p| {
+                f.status_pin = Some(Setting { value: p, origin });
+            }),
+            "spare-pins" => list(ctx, c).map(|s| f.spare_pins = Some(s)),
+            "unused-motors" => list(ctx, c).map(|s| f.unused_motors = Some(s)),
+            _ => {
+                unknown_child(ctx, "firmware", c, FIRMWARE_CHILDREN);
+                None
+            }
+        };
+        ok &= good.is_some();
+    }
+    ok.then_some(f)
 }
 
 /// `host-loss-timeout`: seconds (1 to 86400) or `"off"`.

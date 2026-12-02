@@ -66,6 +66,102 @@ fn configured_id_must_match_the_reported_id() {
     sim.stop();
 }
 
+/// A board renamed in the config (`id=` new, `previous-id=` old) that still
+/// answers under the old id: bring-up refuses it (the host never connects to a
+/// device under a previous id) and says why, with the rebuild command. The
+/// simulator is the device, in virtual time.
+#[test]
+fn a_device_under_its_previous_id_is_refused_with_a_warning() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    // The config renames the USB device; the simulated board still says `corexy-main`.
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "id=\"corexy-main\"",
+            "id=\"renamed-main\" previous-id=\"corexy-main\"",
+        );
+    let host_cfg = config_text("previous-id", &text);
+    match Machine::connect(host_cfg, links, MachineOptions::default()) {
+        Err(e @ MachineError::PreviousId { .. }) => {
+            let msg = e.to_string();
+            println!("{msg}");
+            assert!(msg.contains("device `main`"), "{msg}");
+            assert!(msg.contains("reports id `corexy-main`"), "{msg}");
+            assert!(msg.contains("config says `renamed-main`"), "{msg}");
+            assert!(
+                msg.contains(
+                    "WARNING: a device with the previous id `corexy-main` is present, and device `main` is `renamed-main` now"
+                ),
+                "{msg}"
+            );
+            assert!(
+                msg.contains("cargo build-fw <printer config> --device main"),
+                "{msg}"
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+    // An unrelated wrong id stays the plain mismatch.
+    sim.stop();
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "id=\"corexy-main\"",
+            "id=\"renamed-main\" previous-id=\"some-older-id\"",
+        );
+    match Machine::connect(
+        config_text("previous-id-2", &text),
+        links,
+        MachineOptions::default(),
+    ) {
+        Err(MachineError::IdMismatch { .. }) => {}
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+/// On a CAN bus: the configured id is absent, a device under the previous id
+/// is on the bus: the error names the previous id.
+#[test]
+fn absent_can_device_with_its_previous_id_on_the_bus_warns() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &bus_opts()).unwrap();
+    drop(links);
+    let bus = sim.can_bus().unwrap().clone();
+    let clock = sim.clock().clone();
+    let open = |n| {
+        let (tx, rx) = can_ids(n);
+        Ok(kiseki_link::canlink::CanLink::with_clock(
+            bus.endpoint(),
+            tx,
+            rx,
+            clock.clone(),
+        ))
+    };
+    let e = devices::open_can_bus(
+        &[(1, "tool", "renamed-tool")],
+        &[(1, "corexy-tool")],
+        "can0",
+        &mut bus.endpoint(),
+        &clock,
+        &bus_opts().discovery,
+        false,
+        open,
+    )
+    .err()
+    .unwrap();
+    let msg = e.to_string();
+    println!("{msg}");
+    assert!(msg.contains("no device with id `renamed-tool`"), "{msg}");
+    assert!(
+        msg.contains("a device with the previous id `corexy-tool` is present"),
+        "{msg}"
+    );
+    sim.stop();
+}
+
 #[test]
 fn absent_and_extra_can_devices() {
     let cfg = config("corexy-4z-ebb36.kdl");
@@ -97,6 +193,7 @@ fn absent_and_extra_can_devices() {
     // Configured and present, plus the stranger: listed, ignored.
     let (found, notes) = devices::open_can_bus(
         &[(1, "tool", "corexy-tool")],
+        &[],
         "can0",
         &mut bus.endpoint(),
         &clock,
@@ -115,6 +212,7 @@ fn absent_and_extra_can_devices() {
     // Configured but absent: a clear error naming the id and what is there.
     let e = devices::open_can_bus(
         &[(1, "tool", "corexy-tool"), (2, "ghost", "no-such-id")],
+        &[],
         "can0",
         &mut bus.endpoint(),
         &clock,

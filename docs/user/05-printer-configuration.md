@@ -87,6 +87,17 @@ Optional device settings: `host-loss-timeout` (seconds, or `"off"`; default
 5), `heat-without-watchdog #true`, `merge-tolerance`, and overrides of the
 board file's `bootloader` and `flash-kib`.
 
+The `id=` is also the id `cargo build-fw` bakes into the firmware image built for
+this device (see [Building firmware](02-building-firmware.md)); change it and flash
+the new image to rename a board. After a rename add `previous-id="<the old id>"`:
+the host never uses a device under the old id, but when the board is not found
+under the new one and one answering to the old one is plugged in, it says so (and
+that the board needs flashing) instead of only "not found". A device node may also
+have a `firmware { }` child with the options of its image (`watchdog`,
+`tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
+`fan-pwm`; all optional): see [Building firmware](02-building-firmware.md). Not run
+on hardware.
+
 ### Kinematics and steppers
 
 ```kdl

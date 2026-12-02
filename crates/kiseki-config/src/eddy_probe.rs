@@ -783,7 +783,73 @@ fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128>
     Some(v)
 }
 
+/// `i2c-khz`: 100 or 400.
+impl RawEddyProbe {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+    /// `scl=` and `sda=` as written, when the bus is given by pins.
+    pub(crate) fn pin_refs(&self) -> Option<(String, String)> {
+        match (&self.scl, &self.sda) {
+            (Some(a), Some(b)) => Some((a.resource.clone(), b.resource.clone())),
+            _ => None,
+        }
+    }
+    pub(crate) fn i2c_khz(&self) -> u16 {
+        self.i2c_khz
+    }
+    pub(crate) fn i2c_internal_pull_ups(&self) -> bool {
+        self.i2c_internal_pull_ups
+    }
+}
+
+fn parse_khz(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<u16> {
+    shape(ctx, c, 1, &[], false);
+    let e = arg(ctx, c, 0, "the I2C clock in kHz (100 or 400)")?;
+    let v = v_int::<i128>(ctx, e)?;
+    match v {
+        100 => Some(kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD),
+        400 => Some(kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST),
+        _ => {
+            ctx.err(
+                c.span().offset(),
+                format!("`i2c-khz` {v}: 100 (standard mode) or 400 (fast mode)"),
+            );
+            None
+        }
+    }
+}
+
+/// `i2c-internal-pull-ups`: `#true` or `#false`.
+fn parse_pull_ups(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<bool> {
+    shape(ctx, c, 1, &[], false);
+    let e = arg(ctx, c, 0, "#true or #false")?;
+    v_bool(ctx, e)
+}
+
+/// The node as a firmware build reads it: the I2C bus (`sensor=` or
+/// `scl=`/`sda=`) and its clock and pull-ups, nothing else. Every other child
+/// is skipped unread (the whole config is not needed to build the image, and
+/// the measured values may still be PLACEHOLDERs), so this is not a check of
+/// the node: the full load is.
+pub(crate) fn eddy_probe_bus_only(
+    ctx: &mut Ctx<'_>,
+    node: &KdlNode,
+    name: String,
+) -> Option<RawEddyProbe> {
+    eddy_probe_node(ctx, node, name, true)
+}
+
 pub(crate) fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawEddyProbe> {
+    eddy_probe_node(ctx, node, name, false)
+}
+
+fn eddy_probe_node(
+    ctx: &mut Ctx<'_>,
+    node: &KdlNode,
+    name: String,
+    bus_only: bool,
+) -> Option<RawEddyProbe> {
     let sensor = prop(node, "sensor").and_then(|e| parse::reference(ctx, e));
     let scl = prop(node, "scl").and_then(|e| parse::reference(ctx, e));
     let sda = prop(node, "sda").and_then(|e| parse::reference(ctx, e));
@@ -829,6 +895,9 @@ pub(crate) fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        if bus_only && !matches!(c.name().value(), "i2c-khz" | "i2c-internal-pull-ups") {
             continue;
         }
         let r: Option<()> = (|| {
@@ -934,27 +1003,8 @@ pub(crate) fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
                 }
                 "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
                 "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
-                "i2c-khz" => {
-                    shape(ctx, c, 1, &[], false);
-                    let e = arg(ctx, c, 0, "the I2C clock in kHz (100 or 400)")?;
-                    let v = v_int::<i128>(ctx, e)?;
-                    p.i2c_khz = match v {
-                        100 => kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD,
-                        400 => kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
-                        _ => {
-                            ctx.err(
-                                c.span().offset(),
-                                format!("`i2c-khz` {v}: 100 (standard mode) or 400 (fast mode)"),
-                            );
-                            return None;
-                        }
-                    };
-                }
-                "i2c-internal-pull-ups" => {
-                    shape(ctx, c, 1, &[], false);
-                    let e = arg(ctx, c, 0, "#true or #false")?;
-                    p.i2c_internal_pull_ups = v_bool(ctx, e)?;
-                }
+                "i2c-khz" => p.i2c_khz = parse_khz(ctx, c)?,
+                "i2c-internal-pull-ups" => p.i2c_internal_pull_ups = parse_pull_ups(ctx, c)?,
                 "calibration-xy" => {
                     shape(ctx, c, 2, &[], false);
                     let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
@@ -1016,7 +1066,7 @@ pub(crate) fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
         })();
         ok &= r.is_some();
     }
-    if p.chip.is_none() {
+    if p.chip.is_none() && !bus_only {
         ctx.err_help(
             off,
             format!("eddy probe `{}` needs `chip`", p.name),
@@ -1028,6 +1078,122 @@ pub(crate) fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
 }
 
 // ------------------------------------------------------------------ resolve
+
+/// The I2C bus an eddy probe names, against the devices: its device index and
+/// the bus. Shared by the full resolve and by a firmware build, which needs
+/// nothing else of the node.
+pub(crate) fn resolve_bus(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
+    r: &RawEddyProbe,
+    e: &mut Errs,
+) -> Option<(usize, EddyProbeBusConfig)> {
+    let user = format!("eddy probe `{}`", r.name);
+    Some(if let Some(s) = &r.sensor {
+        let d = find_dev(e, s)?;
+        let b = &devices[d].board;
+        let i2c: Vec<&kiseki_board::model::Bus> = b
+            .buses
+            .iter()
+            .filter(|x| matches!(x.kind, kiseki_board::model::BusKind::I2c { .. }))
+            .collect();
+        let Some(pos) = i2c.iter().position(|x| x.name == s.resource) else {
+            e.at(
+                &s.origin,
+                format!(
+                    "eddy probe `{}`: board `{}` has no i2c-bus `{}`",
+                    r.name, b.id, s.resource
+                ),
+                Some(format!(
+                    "{}i2c buses: {}; or give the pins: `scl=\"{}:<pin>\" sda=\"{}:<pin>\"`",
+                    did_you_mean(&s.resource, i2c.iter().map(|x| x.name.as_str())),
+                    if i2c.is_empty() {
+                        "none".to_string()
+                    } else {
+                        i2c.iter()
+                            .map(|x| x.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    s.device,
+                    s.device
+                )),
+            );
+            return None;
+        };
+        let kiseki_board::model::BusKind::I2c { scl, sda, .. } = &i2c[pos].kind else {
+            return None;
+        };
+        for p in [scl, sda] {
+            claim(e, &s.origin, d, p.as_str(), user.clone());
+        }
+        (
+            d,
+            EddyProbeBusConfig::Board {
+                name: s.resource.clone(),
+                index: pos as u8,
+                scl: scl.as_str().to_string(),
+                sda: sda.as_str().to_string(),
+            },
+        )
+    } else if let (Some(scl), Some(sda)) = (&r.scl, &r.sda) {
+        let (Some(d), Some(d2)) = (find_dev(e, scl), find_dev(e, sda)) else {
+            return None;
+        };
+        if d != d2 {
+            e.at(
+                &sda.origin,
+                format!("eddy probe `{}`: SCL and SDA on different devices", r.name),
+                None,
+            );
+            return None;
+        }
+        let b = &devices[d].board;
+        let mut pins = Vec::new();
+        for (rf, what) in [(scl, "scl"), (sda, "sda")] {
+            match b.lookup(&rf.resource) {
+                Ok(t) => match t.pin() {
+                    Some(p) => {
+                        claim(e, &rf.origin, d, p.as_str(), format!("{user} {what}"));
+                        pins.push(p.as_str().to_string());
+                    }
+                    None => e.at(
+                        &rf.origin,
+                        format!(
+                            "eddy probe `{}` {what}: `{}` is not a single MCU pin",
+                            r.name, rf.resource
+                        ),
+                        Some("name a header signal pin (`EXP1.5`) or an MCU pin (`@PB8`)".into()),
+                    ),
+                },
+                Err(m) => e.at(
+                    &rf.origin,
+                    format!("eddy probe `{}` {what}: {m}", r.name),
+                    None,
+                ),
+            }
+        }
+        let [s1, s2] = &pins[..] else { return None };
+        if s1 == s2 {
+            e.at(
+                &sda.origin,
+                format!("eddy probe `{}`: SCL and SDA are the same pin", r.name),
+                None,
+            );
+            return None;
+        }
+        (
+            d,
+            EddyProbeBusConfig::Pins {
+                scl: s1.clone(),
+                sda: s2.clone(),
+            },
+        )
+    } else {
+        return None;
+    })
+}
 
 /// Resolve the eddy probe (at most one) against the devices; checks the
 /// derived register values; loads the calibration file.
@@ -1046,110 +1212,7 @@ pub(crate) fn resolve(
             e.at(&r.origin, "only one `eddy probe` is supported", None);
             continue;
         }
-        let user = format!("eddy probe `{}`", r.name);
-        let (device, bus) = if let Some(s) = &r.sensor {
-            let Some(d) = find_dev(e, s) else { continue };
-            let b = &devices[d].board;
-            let i2c: Vec<&kiseki_board::model::Bus> = b
-                .buses
-                .iter()
-                .filter(|x| matches!(x.kind, kiseki_board::model::BusKind::I2c { .. }))
-                .collect();
-            let Some(pos) = i2c.iter().position(|x| x.name == s.resource) else {
-                e.at(
-                    &s.origin,
-                    format!(
-                        "eddy probe `{}`: board `{}` has no i2c-bus `{}`",
-                        r.name, b.id, s.resource
-                    ),
-                    Some(format!(
-                        "{}i2c buses: {}; or give the pins: `scl=\"{}:<pin>\" sda=\"{}:<pin>\"`",
-                        did_you_mean(&s.resource, i2c.iter().map(|x| x.name.as_str())),
-                        if i2c.is_empty() {
-                            "none".to_string()
-                        } else {
-                            i2c.iter()
-                                .map(|x| x.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        },
-                        s.device,
-                        s.device
-                    )),
-                );
-                continue;
-            };
-            let kiseki_board::model::BusKind::I2c { scl, sda, .. } = &i2c[pos].kind else {
-                continue;
-            };
-            for p in [scl, sda] {
-                claim(e, &s.origin, d, p.as_str(), user.clone());
-            }
-            (
-                d,
-                EddyProbeBusConfig::Board {
-                    name: s.resource.clone(),
-                    index: pos as u8,
-                    scl: scl.as_str().to_string(),
-                    sda: sda.as_str().to_string(),
-                },
-            )
-        } else if let (Some(scl), Some(sda)) = (&r.scl, &r.sda) {
-            let (Some(d), Some(d2)) = (find_dev(e, scl), find_dev(e, sda)) else {
-                continue;
-            };
-            if d != d2 {
-                e.at(
-                    &sda.origin,
-                    format!("eddy probe `{}`: SCL and SDA on different devices", r.name),
-                    None,
-                );
-                continue;
-            }
-            let b = &devices[d].board;
-            let mut pins = Vec::new();
-            for (rf, what) in [(scl, "scl"), (sda, "sda")] {
-                match b.lookup(&rf.resource) {
-                    Ok(t) => match t.pin() {
-                        Some(p) => {
-                            claim(e, &rf.origin, d, p.as_str(), format!("{user} {what}"));
-                            pins.push(p.as_str().to_string());
-                        }
-                        None => e.at(
-                            &rf.origin,
-                            format!(
-                                "eddy probe `{}` {what}: `{}` is not a single MCU pin",
-                                r.name, rf.resource
-                            ),
-                            Some(
-                                "name a header signal pin (`EXP1.5`) or an MCU pin (`@PB8`)".into(),
-                            ),
-                        ),
-                    },
-                    Err(m) => e.at(
-                        &rf.origin,
-                        format!("eddy probe `{}` {what}: {m}", r.name),
-                        None,
-                    ),
-                }
-            }
-            let [s1, s2] = &pins[..] else { continue };
-            if s1 == s2 {
-                e.at(
-                    &sda.origin,
-                    format!("eddy probe `{}`: SCL and SDA are the same pin", r.name),
-                    None,
-                );
-                continue;
-            }
-            (
-                d,
-                EddyProbeBusConfig::Pins {
-                    scl: s1.clone(),
-                    sda: s2.clone(),
-                },
-            )
-        } else {
+        let Some((device, bus)) = resolve_bus(devices, find_dev, claim, &r, e) else {
             continue;
         };
         let (address, channel) = r.chip.unwrap_or((0x2A, 0));

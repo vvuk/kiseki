@@ -1,0 +1,307 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Printer-config mode: the derivation of build options from a printer
+//! config's device. No cargo is run.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use kiseki_board::build_options::OptionKey;
+use kiseki_fwbuild::args;
+use kiseki_fwbuild::plan::{self, Plan, Where};
+use std::path::{Path, PathBuf};
+
+fn repo() -> PathBuf {
+    std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+fn at() -> Where {
+    Where {
+        repo: repo(),
+        cwd: repo(),
+        target_dir: None,
+    }
+}
+
+fn plan_of(line: &str) -> Result<Plan, String> {
+    let v: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    plan::plan(&args::parse(&v)?, &at())
+}
+
+fn write(test: &str, text: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fwbuild-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.kdl");
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
+/// A printer file with one SKR device whose children are `device`, plus `rest`.
+fn skr(test: &str, device: &str, rest: &str) -> PathBuf {
+    write(
+        test,
+        &format!(
+            "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {{\n{device}\n}}\n{rest}\n"
+        ),
+    )
+}
+
+fn plan_file(p: &Path, extra: &str) -> Result<Plan, String> {
+    plan_of(&format!("{} {extra}", p.display()))
+}
+
+fn opt(p: &Plan, k: OptionKey) -> Option<&str> {
+    p.options.get(k)
+}
+
+fn text(p: &Plan) -> &str {
+    &p.options_text
+}
+
+#[test]
+fn a_device_with_nothing_special() {
+    let f = skr("plain", "    link \"usb\" id=\"my-skr\"", "");
+    // one device: --device may be left out
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(
+        text(&p),
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+    );
+    assert_eq!(p.copy_name, "p-main");
+    assert_eq!(p.profile, "release");
+    // each option names the node it came from
+    assert!(
+        p.sources.iter().any(|s| s.starts_with("device-id")
+            && s.contains("id= of link \"usb\"")
+            && s.contains("p.kdl:3")),
+        "{:?}",
+        p.sources
+    );
+    assert!(p.describe().contains("derived from the config:"));
+}
+
+#[test]
+fn no_id_bakes_no_id() {
+    let f = skr("noid", "    link \"usb\" path=\"/dev/ttyACM0\"", "");
+    let p = plan_file(&f, "--device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::DeviceId), None);
+}
+
+#[test]
+fn the_probe_and_the_led_driver_are_built_only_when_used() {
+    let probe = "eddy-probe \"e\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true\n}\n";
+    let neo = "neopixel \"s\" output=\"main:Neopixel1\" {\n    count 8\n}\n";
+    let f = skr(
+        "both",
+        "    link \"usb\" id=\"a\"",
+        &format!("{probe}{neo}"),
+    );
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.4,EXP1.5"));
+    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("100"));
+    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("internal"));
+    assert_eq!(opt(&p, OptionKey::Neopixel), Some("board"));
+    // defaults of the probe node: 400 kHz, external pull-ups
+    let probe = "eddy-probe \"e\" sensor=\"main:I2C1\" {\n}\n";
+    let f = skr("bus", "    link \"usb\" id=\"a\"", probe);
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("I2C1"));
+    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("400"));
+    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("external"));
+    assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
+}
+
+#[test]
+fn the_firmware_node_keys_become_options() {
+    let f = skr(
+        "keys",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        fan-pwm \"software\"\n    }",
+        "",
+    );
+    let e = plan_file(&f, "").unwrap_err();
+    // PB9 is used on this board: the build script's own check, run by the tool
+    assert!(e.contains("`status-pin`") && e.contains("p.kdl:9"), "{e}");
+    let f = skr(
+        "keys2",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        fan-pwm \"software\"\n    }",
+        "",
+    );
+    let p = plan_file(&f, "").unwrap();
+    let t = text(&p);
+    for line in [
+        "heat-without-watchdog \"1\"",
+        "watchdog \"off\"",
+        "tick-in-ram \"off\"",
+        "step-output \"timed\"",
+        "spare-pins \"IO.1,EXP1.3\"",
+        "fan-pwm \"software\"",
+    ] {
+        assert!(t.contains(line), "{line} in\n{t}");
+    }
+}
+
+#[test]
+fn board_checks_use_the_build_scripts_functions() {
+    let bad = |fw: &str| {
+        plan_file(
+            &skr(
+                "bad",
+                &format!("    link \"usb\" id=\"a\"\n    firmware {{\n        {fw}\n    }}"),
+                "",
+            ),
+            "",
+        )
+        .unwrap_err()
+    };
+    let e = bad("unused-motors \"NOPE\"");
+    assert!(
+        e.contains("no stepper `NOPE`") && e.contains("p.kdl:5"),
+        "{e}"
+    );
+    let e = bad("spare-pins \"EXP1.99\"");
+    assert!(e.contains("p.kdl:5"), "{e}");
+}
+
+#[test]
+fn the_id_is_baked_unless_the_link_is_simulated() {
+    let f = skr("simlink", "    link \"usb\" sim=#true id=\"x\"", "");
+    let e = plan_file(&f, "").unwrap_err();
+    assert!(
+        e.contains("`sim=#true` link") && e.contains("p.kdl:3"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_malformed_id_is_an_error_with_the_config_line() {
+    let f = skr("badid", "    link \"usb\" id=\"Not Valid!\"", "");
+    let e = plan_file(&f, "").unwrap_err();
+    assert!(e.contains("p.kdl:3") && e.contains("device ids are"), "{e}");
+}
+
+#[test]
+fn can_devices_get_the_bit_rate_and_previous_id_is_never_in_the_image() {
+    let f = write(
+        "can",
+        "format-version 1\ndevice \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"new-tool\" previous-id=\"old-tool\" bitrate=500000\n}\n",
+    );
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::CanBitrate), Some("500000"));
+    assert_eq!(opt(&p, OptionKey::DeviceId), Some("new-tool"));
+    assert!(!text(&p).contains("old-tool") && !p.options_text.contains("previous"));
+    assert_eq!(p.profile, "release-small");
+}
+
+#[test]
+fn refusals() {
+    // an unknown device, with a suggestion
+    let f = repo().join("configs/printers/trident-octopus-ebb36.kdl");
+    let e = plan_file(&f, "--device tol").unwrap_err();
+    assert!(
+        e.contains("no device `tol`")
+            && e.contains("did you mean `tool`")
+            && e.contains("devices: main, tool"),
+        "{e}"
+    );
+    // two devices: --device is required
+    let e = plan_file(&f, "").unwrap_err();
+    assert!(e.contains("2 devices") && e.contains("--device"), "{e}");
+    // a device on a simulator-only board
+    let sim = repo().join("configs/sim/corexy-4z-ebb36.kdl");
+    let e = plan_file(&sim, "--device main").unwrap_err();
+    assert!(
+        e.contains("simulated #true") && e.contains("simulator only"),
+        "{e}"
+    );
+    // a sim link on a real board is also refused (the EBB36 of that config is real)
+    let e = plan_file(&sim, "--device tool").map(|_| ()).err();
+    assert!(
+        e.is_none(),
+        "the EBB36 of the simulator config is a real board with a CAN link"
+    );
+    // generic flags name where the option lives in the config
+    let e = plan_file(&f, "--device main --link usb").unwrap_err();
+    assert!(
+        e.contains("generic-board option") && e.contains("`link \"<name>\"` child"),
+        "{e}"
+    );
+    let e = plan_file(&f, "--device main --eddy-probe-khz 100").unwrap_err();
+    assert!(e.contains("`i2c-khz` in the `eddy-probe` node"), "{e}");
+    let e = plan_file(&f, "--device main --neopixel off").unwrap_err();
+    assert!(e.contains("on iff there is one"), "{e}");
+    // a missing file and a config that does not load
+    assert!(
+        plan_of("/no/such/p.kdl --device main")
+            .unwrap_err()
+            .contains("no printer config")
+    );
+    let bad = skr(
+        "badcfg",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        watchdg #true\n    }",
+        "",
+    );
+    let e = plan_file(&bad, "").unwrap_err();
+    assert!(
+        e.contains("does not load")
+            && e.contains("did you mean `watchdog`")
+            && e.contains("p.kdl:5"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_tool_needs_only_the_firmware_part_of_the_config() {
+    // The Ender 3 eddy first-run config has PLACEHOLDERs until the probe is
+    // measured; the firmware that measures it builds from the same file.
+    let f = repo().join("configs/printers/ender3-eddy-hwtest.kdl");
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.8,EXP1.6"));
+    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("100"));
+    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("internal"));
+    assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
+    assert_eq!(opt(&p, OptionKey::DeviceId), Some("jv4d97r6md1r"));
+}
+
+#[test]
+fn bench_options_work_in_printer_mode() {
+    let f = repo().join("configs/printers/ender3-hwtest.kdl");
+    let p = plan_file(&f, "--set step-mirror=PB5,PB8,PB9 --features bench-stream").unwrap();
+    assert!(text(&p).contains("step-mirror \"PB5,PB8,PB9\""));
+    assert!(p.cargo_args.join(" ").ends_with("--features bench-stream"));
+    assert!(
+        p.sources
+            .iter()
+            .any(|s| s.starts_with("step-mirror") && s.contains("--set"))
+    );
+}
+
+#[test]
+fn every_device_of_every_example_printer_resolves() {
+    let dir = repo().join("configs/printers");
+    let mut n = 0;
+    for f in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = f.path();
+        if path.extension().is_none_or(|e| e != "kdl") {
+            continue;
+        }
+        let view = kiseki_config::PrinterConfig::load_firmware(
+            &path,
+            &kiseki_config::LoadOptions {
+                board_dirs: vec![repo().join("configs/boards")],
+            },
+        )
+        .unwrap();
+        for d in &view.devices {
+            let p = plan_file(&path, &format!("--device {}", d.name))
+                .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), d.name));
+            n += 1;
+            assert!(
+                p.cargo_args.join(" ").contains("-p kiseki-fw-stm32"),
+                "{}",
+                p.command_line()
+            );
+        }
+    }
+    assert!(n >= 5, "ender3 x3 and the Trident's two devices: {n}");
+}

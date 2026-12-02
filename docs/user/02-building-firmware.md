@@ -1,6 +1,6 @@
 # 2. Building firmware
 
-> The build tool `cargo build-fw` (below) is built for a board with no printer config; building from a printer config is proposed (`docs/firmware-build-proposal.md`, not built). The `KISEKI_*` commands on this page remain the development path.
+> The build tool `cargo build-fw` (below) builds one device of a printer config or, with `--board`, a board with no config (`docs/firmware-build-proposal.md`; images measured byte-identical to the `KISEKI_*` commands, not run on hardware). The `KISEKI_*` commands on this page remain the development path.
 
 > **Hardware status:** every build command on this page was run while writing
 > it and produces an image. Of those images only the SKR Mini E3 V3.0 ones
@@ -16,6 +16,42 @@ the development path and build the same images.
 Full reference: [`fw/README.md`](../../fw/README.md).
 
 ## The build tool
+
+### From a printer config (the usual way)
+
+```sh
+cargo build-fw configs/printers/ender3-skr-mini.kdl --device main
+cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print   # show, build nothing
+```
+
+The tool reads the config's device and derives every option of the image from
+it: the board (`board=`), the link, `bootloader`, `flash-kib`, the device id (the
+`id=` of the `link`, baked into the image; no `id=`: the image derives its own from the
+chip's unique ID; not for a `sim=#true` link), the CAN `bitrate=`, the eddy probe bus
+(its `scl`/`sda` or `sensor`, `i2c-khz`, `i2c-internal-pull-ups`) **only when the
+`eddy-probe` is on this device**, the addressable-LED driver **only when a
+`neopixel` is on it** (a change from `--board` builds, which keep the board's defaults:
+the probe bus on the board's first `i2c-bus`, the LED driver above 128 KiB of flash),
+`heat-without-watchdog`, and the device's `firmware { }` node (`watchdog`,
+`tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
+`fan-pwm`). `--print` lists each option with the config node and line it came from.
+`--device` may be left out when the config has exactly one device. The generic flags
+below are refused here (edit the config); `--set`, `--features`, `--out`, `--clippy`
+and `--print` work. A device on a simulator-only board, a `sim=#true` link, an
+unknown device name (with a suggestion) and a config that does not load are errors
+naming the file and line.
+
+Only the parts of the config a firmware build needs are read, so a config that still
+has PLACEHOLDERs (`ender3-eddy-hwtest.kdl`, whose measured values need this very
+firmware) builds; the daemon and `kiseki-cli` still load the whole config.
+
+An image whose id you changed is a renamed board: put the old id in `previous-id=` of
+the link so the host can tell you to flash it ([printer configuration](05-printer-configuration.md)).
+
+Known: the Trident's EBB36 image with its config id baked is about 20 bytes over
+the 85 % flash budget (bean ksk-sjg2); `--set size-budget-pct=90` builds it.
+
+### A board with no printer config
 
 From the repository root:
 
@@ -38,7 +74,7 @@ option below has a flag of the same name (`KISEKI_EDDY_PROBE_KHZ` is
 It refuses a simulator-only board. Run it from the top directory or any
 directory below it; from inside `fw/` cargo cannot find the tool (go up one directory). The caller's `RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_BUILD_*` and the like are removed from the build (the tool says so), so the images do not depend on them. Do not run two `cargo build-fw` of the same board family at the same time. The images are byte-identical to those of
 the commands below (measured at one checkout path: `fw/README.md`, "The build
-tool"). Building from a printer config (`--device`) is not built yet.
+tool").
 
 ## One command per board (development path)
 

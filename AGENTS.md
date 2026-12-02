@@ -161,7 +161,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`configs/boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; `build_options` (the `KISEKI_*` firmware build options as one value, or an options file named by `KISEKI_BUILD_OPTIONS`) and `build_target` (chip -> crate/target/feature/profile table); used by host and firmware build |
 | `crates/kiseki-uf2` | `kiseki-uf2 IN.elf OUT.uf2`: UF2 file of a firmware ELF for the RP2040 ROM bootloader (no dependencies), with a structure check; also a library (`rp2040_uf2`) |
-| `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; generic board mode only (slice 2), images byte-identical to the direct `fw/` commands (measured); `fw/README.md` "The build tool" |
+| `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; generic board mode (slice 2) and printer-config mode (slice 3: `<printer.kdl> --device <name>`, options derived from the config's device incl. the `firmware { }` node and the `link id=` baked as the device id, reading only the firmware-relevant part of the config; the host warns about a `previous-id=` device), images byte-identical to the direct `fw/` commands (measured); `fw/README.md` "The build tool" |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-daemon` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
@@ -200,7 +200,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
-| `docs/firmware-build-proposal.md` | firmware build tool (accepted 2026-12-01; slices 1 and 2 built: options file and chip table behind `build.rs`, and `cargo build-fw <board> --board` for a board with no printer config; printer-config mode is not built): build options from the printer config or a board via `cargo build-fw`, inventory of every `KISEKI_*` option, seam to `build.rs`, migration slices, user decisions |
+| `docs/firmware-build-proposal.md` | firmware build tool (accepted 2026-12-01; slices 1 to 3 built: options file and chip table behind `build.rs`, `cargo build-fw <board> --board` for a board with no printer config, and `cargo build-fw <printer.kdl> --device <name>`): build options from the printer config or a board via `cargo build-fw`, inventory of every `KISEKI_*` option, seam to `build.rs`, migration slices, user decisions |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
@@ -332,6 +332,12 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-ebb36-v1.2 --board --print >/dev/null \
   && cargo build-fw btt-octopus-v1.1-h723 --board --print >/dev/null \
   && cargo build-fw btt-eddy-usb --board --print >/dev/null
+# the same for every device of every config in configs/printers/ (add a line
+# when a config or device is added)
+for c in ender3-skr-mini ender3-hwtest ender3-eddy-hwtest; do \
+  cargo build-fw configs/printers/$c.kdl --device main --print >/dev/null || break; done \
+  && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
 # every firmware image (each link fails above its flash size budget,
 # fw/README.md "Size"; check-tick-code.sh: no wide arithmetic in the
 # SKR motion tick, fw/README.md "Tick code guard"; again on the timed
