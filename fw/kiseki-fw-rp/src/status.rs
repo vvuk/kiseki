@@ -38,17 +38,40 @@ pub const PERIOD_MS: u64 = 50;
 /// Watchdog timeout (the STM32 IWDG's). PROPOSED.
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
 
-/// The reset cause of this boot. The watchdog's REASON register says
-/// whether the watchdog reset the chip (timer: `independent_watchdog`;
-/// forced: `software`, nothing in this firmware forces one). Otherwise
-/// the chip-level CHIP_RESET register (datasheet 2.10.7, VREG_AND_CHIP_
-/// RESET): HAD_POR -> `power` (power-on or brown-out), HAD_RUN (the RUN
-/// pin) and HAD_PSM_RESTART (the debug port) -> `pin`. None of them set
-/// reports nothing.
+/// Written to watchdog scratch register [`ARMED_SCRATCH`] while this
+/// firmware's own watchdog is armed, and cleared before a reboot it asks
+/// for: the mark that tells a watchdog timeout of this firmware from a
+/// reboot the ROM made through the watchdog timer.
+const ARMED_MAGIC: u32 = 0x4b53_4b57; // "KSKW"
+/// Scratch 0: the ROM uses 4..7 for its watchdog boot (datasheet 2.8.1.1),
+/// nothing here uses 0..3. Scratch registers keep their value through a
+/// watchdog reset (datasheet 4.7.4).
+const ARMED_SCRATCH: usize = 0;
+
+/// The reset cause of this boot. Call before [`run`] arms the watchdog.
+///
+/// The watchdog's REASON register says whether the watchdog reset the
+/// chip. Its timer bit alone does not mean this firmware hung: the ROM
+/// reboots through the same timer, both for `reset_to_usb_boot` and for
+/// PICOBOOT's REBOOT that starts the image after a flash (seen on the
+/// Eddy USB: every flash was reported as a watchdog timeout, ksk-a3rq).
+/// So: timer with [`ARMED_MAGIC`] still in scratch -> `independent_watchdog`
+/// (our watchdog was armed and nobody cleared the mark: a timeout); timer
+/// without it -> `software` (a reboot somebody asked for); forced ->
+/// `software`. Otherwise the chip-level CHIP_RESET register (datasheet
+/// 2.10.7, VREG_AND_CHIP_RESET): HAD_POR -> `power` (power-on or
+/// brown-out), HAD_RUN (the RUN pin) and HAD_PSM_RESTART (the debug port)
+/// -> `pin`. None of them set reports nothing.
 pub fn reset_cause(wd: &Watchdog) -> ResetCause {
     let mut c = ResetCause::default();
     match wd.reset_reason() {
-        Some(ResetReason::TimedOut) => c.independent_watchdog = true,
+        Some(ResetReason::TimedOut) => {
+            if embassy_rp::pac::WATCHDOG.scratch0().read() == ARMED_MAGIC {
+                c.independent_watchdog = true;
+            } else {
+                c.software = true;
+            }
+        }
         Some(ResetReason::Forced) => c.software = true,
         None => {
             let r = embassy_rp::pac::VREG_AND_CHIP_RESET.chip_reset().read();
@@ -64,6 +87,7 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
     let timeout = Duration::from_millis(u64::from(WATCHDOG_TIMEOUT_MS));
     if watchdog {
         wd.pause_on_debug(true);
+        wd.set_scratch(ARMED_SCRATCH, ARMED_MAGIC);
         wd.start(timeout);
     }
     let mut last = MOTION_TICKS.load(Ordering::Relaxed);
@@ -87,6 +111,8 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             if watchdog {
                 wd.feed(timeout);
             }
+            // A reboot that was asked for, not a timeout (`reset_cause`).
+            wd.set_scratch(ARMED_SCRATCH, 0);
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
         }
         if let Some(led) = led.as_mut() {
