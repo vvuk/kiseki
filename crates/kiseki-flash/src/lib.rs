@@ -29,6 +29,8 @@
 
 pub mod env;
 mod flow;
+pub mod image;
+pub mod katapult;
 pub mod probe;
 pub mod usb;
 

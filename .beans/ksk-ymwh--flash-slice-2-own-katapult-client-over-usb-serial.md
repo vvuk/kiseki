@@ -1,10 +1,11 @@
 ---
 # ksk-ymwh
 title: 'flash slice 2: own Katapult client over USB serial, USB path matching, read-back'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-02T05:27:17Z
-updated_at: 2026-12-02T05:27:17Z
+updated_at: 2026-12-02T07:39:10Z
 parent: ksk-qec4
 ---
 

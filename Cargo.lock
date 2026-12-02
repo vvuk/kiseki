@@ -700,6 +700,7 @@ dependencies = [
  "kiseki-sim",
  "kiseki-thermal",
  "kiseki-time",
+ "kiseki-uf2",
  "nix 0.26.4",
  "serialport",
  "signal-hook",
