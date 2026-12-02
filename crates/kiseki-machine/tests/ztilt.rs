@@ -618,3 +618,38 @@ fn swapped_pivots_with_a_big_tilt_undo_when_the_probe_does_not_trigger() {
     m.shutdown().unwrap();
     sim.stop();
 }
+
+/// Virtual time after the start at which the first descent is running.
+const HALT_AT_MS: u64 = 9500;
+
+/// A device halted from outside in the middle of the probe descent: the
+/// outcome and wording match homing (machine Faulted, "halted"), not
+/// "the probe did not trigger".
+#[test]
+fn a_device_halted_mid_descent_faults_and_says_so() {
+    let cfg = trident("halted", |t| t);
+    // No trigger within the bound (as in no_trigger_within_the_travel_bound)
+    // so the descent runs long enough to be halted in the middle.
+    let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.025], 0.0));
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "zt", || m.z_tilt_adjust(&mut |_| {}))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(HALT_AT_MS));
+        sim.device(0).halt_device();
+        h.join().unwrap()
+    });
+    let e = r.unwrap_err();
+    let s = e.to_string();
+    println!("{s}");
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(
+        s.contains("probing: device(s) main stopped the motors"),
+        "{s}"
+    );
+    assert!(!s.contains("did not trigger"), "{s}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
+    drop(m);
+    sim.stop();
+}

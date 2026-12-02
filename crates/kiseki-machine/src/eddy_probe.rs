@@ -1098,6 +1098,9 @@ impl Inner {
                         "the eddy probe reads past the trigger height even after lifting: check the eddy probe and its calibration".into(),
                     ));
                 }
+                Outcome::NotTriggered if Self::ended_early(&rep) => {
+                    return Err(self.halted_approach("homing Z", &rep));
+                }
                 Outcome::NotTriggered => {
                     // The step ended without a trigger: the reading must
                     // show the bed approaching.

@@ -2935,7 +2935,11 @@ pub(crate) fn driver_settings(
         // TPWMTHRS (docs/tmc2209.md "Sensorless homing"): 0 whenever a stall
         // stepper runs StealthChop (bring-up of a StealthChop stepper, the
         // homing switch of a SpreadCycle one); the OTP default back on the
-        // restore to SpreadCycle; untouched otherwise.
+        // restore to SpreadCycle; untouched otherwise. A host crash during
+        // a homing switch leaves TPWMTHRS = 0 on a SpreadCycle stepper:
+        // harmless, the register only matters with StealthChop and
+        // `en_spreadcycle` (GCONF) is written again at the next bring-up;
+        // the next homing switch writes it afresh.
         tpwmthrs: match (&stall, chopper.unwrap_or(d.chopper), chopper) {
             (None, ..) => None,
             (Some(_), kiseki_config::Chopper::StealthChop, _) => Some(tmc2209::Tpwmthrs::Zero),

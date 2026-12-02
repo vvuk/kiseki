@@ -574,7 +574,28 @@ then refused (not a fault).
 Outcomes: `NotTriggered` -> `Homing` error ("did not trigger within N
 mm"), already triggered after backing off -> `Homing` error ("stays
 triggered"), `Fault`, `StopUnconfirmed`, `StoppedAtDeadline` and any
-triggered-move error -> machine fault. Measured (simulator): local
+triggered-move error -> machine fault. A `NotTriggered` where some motor
+stopped short of its planned end (the read-back differs from the planned
+end: a device that drives a motor of the approach was halted from
+outside, by another client's `kiseki/halt`, or stopped by itself with no
+fault event) is not "did not trigger": it
+faults the machine like a device fault (halt all, homing lost,
+`Faulted("homing X: device(s) ... stopped the motors before the end of
+the approach with no trigger (halted from outside, ...)")`); switch,
+sensorless and eddy-probe homing share this (`Inner::ended_early`,
+`halted_approach`; test `tests/homing_halted.rs`, eddy
+`a_device_halted_from_outside_mid_approach_...`); probe-at-point
+descents (Z tilt, switch-probe bed mesh) do the same, worded "probing:
+device(s) ... stopped the motors ..." (`tests/ztilt.rs`
+`a_device_halted_mid_descent_...`). Each device is named once. Known
+limit: only a halt of a device that drives a motor of the approach is
+detected. A device that holds only the sensor (relayed trigger: the
+Trident toolhead probe, the Eddy USB) halted mid-approach is not: the
+motor device runs to its planned end, and the old "did not trigger" with
+the machine Ready comes back (a wrong message; no wrong result is
+accepted, the axis stays unhomed; ksk-2qdz). A healthy missed
+trigger (every motor ran to the planned end) stays a `Homing` error and
+the machine Ready. Measured (simulator): local
 endstops reference error 0 µsteps; relayed toolhead Z probe with 1.0 /
 1.5 ms links: stop latency 2.7 to 2.8 ms, stated uncertainty 0.10 to 0.13
 µm, error vs simulated truth 0.0 µstep with all four Z motors on the same

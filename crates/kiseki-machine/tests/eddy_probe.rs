@@ -271,6 +271,43 @@ fn fault_mid_approach(fault: SimEddyProbeFault) {
     sim.stop();
 }
 
+/// A device halted from outside while an approach step moves: the step
+/// ends short with no trigger, which is reported as the halt it is (the
+/// machine Faulted), not as a probe that did not find the bed.
+#[test]
+fn a_device_halted_from_outside_mid_approach_faults_and_says_so() {
+    let cfg = ender();
+    let (m, sim) = bring_up(&cfg, &opts(60.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        m.clock().sleep(Duration::from_secs(3));
+        let mut last = sim.motor_steps();
+        for _ in 0..1000 {
+            m.clock().sleep(Duration::from_millis(1));
+            let now = sim.motor_steps();
+            if now != last {
+                break;
+            }
+            last = now;
+        }
+        assert_ne!(last, sim.motor_steps(), "Z never moving");
+        sim.device(0).halt_device();
+        h.join().unwrap()
+    });
+    let e = r.unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(e.to_string().contains("halted"), "{e}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
 #[test]
 fn bus_error_mid_approach_stops_and_faults() {
     fault_mid_approach(SimEddyProbeFault::Bus);

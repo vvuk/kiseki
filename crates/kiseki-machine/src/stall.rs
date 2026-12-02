@@ -177,6 +177,9 @@ impl Inner {
                         ),
                     ));
                 }
+                Outcome::NotTriggered if Self::ended_early(&rep) => {
+                    return Err(self.halted_approach(&format!("homing {axis}"), &rep));
+                }
                 Outcome::NotTriggered => {
                     return Err(self.stall_err(
                         axis,

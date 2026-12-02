@@ -287,6 +287,9 @@ impl Inner {
                     "the probe was already triggered when the descent was armed: check the probe (stuck, wiring, `trigger=`)",
                 ));
             }
+            Outcome::NotTriggered if Self::ended_early(&rep) => {
+                return Err(self.halted_approach("probing", &rep));
+            }
             Outcome::NotTriggered => {
                 return Err(Self::zt_err(format!(
                     "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than the probing depth (z-tilt max-correction, bed-mesh max-range) from the homing point (level it by hand first)",

@@ -89,6 +89,46 @@ pub struct HomingReport {
 }
 
 impl Inner {
+    /// Whether a triggered move that ended without a trigger or a fault
+    /// stopped short of its planned end: the device stopped the motors
+    /// itself (halted from outside, for example another client's
+    /// `kiseki/halt`), so "did not trigger" would be wrong. A healthy
+    /// missed trigger runs every motor to its planned end (the read-back
+    /// is checked bit-exactly against the mirror).
+    pub(crate) fn ended_early(rep: &kiseki_host::trigger::TriggeredReport) -> bool {
+        rep.motors.iter().any(|m| m.final_position != m.planned_end)
+    }
+
+    /// The machine's answer to an approach that a device ended early with
+    /// no trigger: the existing fault policy for a device found halted
+    /// (`docs/host-architecture.md`, "Fault policy"): fault the machine
+    /// (every device halted, homing lost) and report what happened.
+    pub(crate) fn halted_approach(
+        &mut self,
+        what: &str,
+        rep: &kiseki_host::trigger::TriggeredReport,
+    ) -> MachineError {
+        // Each device once (CoreXY, several Z motors: many motors, one device).
+        let mut devs: Vec<usize> = rep
+            .motors
+            .iter()
+            .filter(|m| m.final_position != m.planned_end)
+            .map(|m| m.device)
+            .collect();
+        devs.sort_unstable();
+        devs.dedup();
+        let names: Vec<String> = devs
+            .into_iter()
+            .map(|d| self.cfg.devices[d].name.clone())
+            .collect();
+        let msg = format!(
+            "{what}: device(s) {} stopped the motors before the end of the approach with no trigger (halted from outside, or stopped by the device)",
+            names.join(", ")
+        );
+        self.fault(msg.clone());
+        MachineError::Faulted(msg)
+    }
+
     fn homing_err(&self, axis: Axis, msg: impl Into<String>) -> MachineError {
         MachineError::Homing {
             axis,
@@ -484,6 +524,9 @@ impl Inner {
                             retract * 2.0
                         ),
                     ));
+                }
+                Outcome::NotTriggered if Self::ended_early(&rep) => {
+                    return Err(self.halted_approach(&format!("homing {axis}"), &rep));
                 }
                 Outcome::NotTriggered => {
                     return Err(self.homing_err(
