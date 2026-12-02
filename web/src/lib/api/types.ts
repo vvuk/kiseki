@@ -373,7 +373,11 @@ export interface Methods {
   /** Never retried automatically (stale-jog rule). */
   'eddy.accept': { params: { session: number; jogs: number }; result: EddyAcceptResult };
   'eddy.abort': { params: Empty; result: EddyAbortResult };
-  'eddy.reset-jog': { params: { confirm: string }; result: EddyResetJogResult };
+  /** Never retried automatically (stale-jog rule): names the view it was built from. */
+  'eddy.reset-jog': {
+    params: { confirm: string; session: N; jogs: N; down: number; up: number };
+    result: EddyResetJogResult;
+  };
 }
 export type Method = keyof Methods;
 

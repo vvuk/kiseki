@@ -173,6 +173,23 @@ fn jog(c: &LocalClient, mm: f64) -> Result<EddyJogResult, ApiError> {
         .map(|v| serde_json::from_value(v).unwrap())
 }
 
+/// An `eddy.reset-jog` built from the state as it is now.
+fn reset_call(c: &LocalClient, confirm: &str) -> Call {
+    let e = c.state().unwrap().eddy.unwrap();
+    Call::EddyResetJog(EddyResetJogParams {
+        confirm: confirm.into(),
+        session: e.session.as_ref().map(|s| s.id),
+        jogs: e.session.as_ref().map(|s| s.jogs),
+        down: e.budget.down,
+        up: e.budget.up,
+    })
+}
+
+fn budget(c: &LocalClient) -> (f64, f64) {
+    let b = c.state().unwrap().eddy.unwrap().budget;
+    (b.down, b.up)
+}
+
 fn start(c: &LocalClient) -> EddyStartResult {
     serde_json::from_value(c.call(Call::EddyStart).unwrap()).unwrap()
 }
@@ -576,22 +593,231 @@ fn reset_jog_needs_the_confirmation_and_start_refuses_an_open_session() {
     let (_r, c) = Rig::up(11);
     open(&c);
     jog(&c, -1.0).unwrap();
-    let e = c
-        .call(Call::EddyResetJog(EddyResetJogParams {
-            confirm: String::new(),
-        }))
-        .unwrap_err();
+    let e = c.call(reset_call(&c, "")).unwrap_err();
     assert_eq!(e.code, ErrorCode::BadRequest);
     assert_eq!(
         c.call(Call::EddyStart).unwrap_err().code,
         ErrorCode::Refused
     );
-    let v = c
-        .call(Call::EddyResetJog(EddyResetJogParams {
-            confirm: "nozzle-clear".into(),
-        }))
-        .unwrap();
+    let v = c.call(reset_call(&c, "nozzle-clear")).unwrap();
     assert_eq!(v["down"], 1.0);
     let b = c.state().unwrap().eddy.unwrap().budget;
     assert_eq!((b.down, b.up), (0.0, 0.0));
+}
+
+/// Review finding 1: a reset queued behind a jog its sender never saw is
+/// refused `busy` at intake (the budget stays), and the same reset sent
+/// again after a further descent is `stale` (session count and budget).
+#[test]
+fn a_reset_behind_a_jog_is_busy_and_a_resent_one_is_stale() {
+    let (r, c) = Rig::up(12);
+    open(&c);
+    let other = r.client();
+    jog(&c, -1.0).unwrap();
+    let h = r.handle();
+    h.hold_take(true);
+    let reset = reset_call(&other, "nozzle-clear");
+    let j = c.send(jog_call(&c, -1.0));
+    let rs = other.send(reset.clone());
+    r.sleep(10);
+    h.hold_take(false);
+    c.wait(Some(j), Duration::from_secs(10))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    let e = other
+        .wait(Some(rs), Duration::from_secs(10))
+        .unwrap()
+        .into_result()
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{e}");
+    assert_eq!(budget(&c), (2.0, 0.0), "the budget stays");
+    // The same reset again, now on an empty queue after a further jog.
+    jog(&c, -1.0).unwrap();
+    let e = other.call(reset).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Stale, "{e}");
+    assert_eq!(budget(&c), (3.0, 0.0), "the budget stays");
+    // Built from the view now, it runs, and counts: a jog built before it
+    // is stale.
+    let old_jog = jog_call(&c, -0.5);
+    let v = c.call(reset_call(&c, "nozzle-clear")).unwrap();
+    assert_eq!(v["down"], 3.0);
+    assert_eq!(budget(&c), (0.0, 0.0));
+    let steps = r.motor_steps();
+    assert_eq!(c.call(old_jog).unwrap_err().code, ErrorCode::Stale);
+    assert_eq!(r.motor_steps(), steps, "nothing moved");
+}
+
+/// The reset's budget guard alone (a reset whose session view is current
+/// but whose budget is not), the 1 s pickup bound, and a reset with no
+/// session open: guarded by the budget, and by the session (a reset built
+/// with no session is stale once one is open).
+#[test]
+fn reset_jog_is_guarded_by_budget_pickup_and_session() {
+    let (r, c) = Rig::up(13);
+    open(&c);
+    jog(&c, -1.0).unwrap();
+    let Call::EddyResetJog(mut p) = reset_call(&c, "nozzle-clear") else {
+        unreachable!()
+    };
+    p.down = 0.5;
+    let e = c.call(Call::EddyResetJog(p)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Stale, "{e}");
+    assert!(e.message.contains("budget"), "{e}");
+    // Picked up after more than 1 s.
+    let h = r.handle();
+    h.hold_take(true);
+    let id = c.send(reset_call(&c, "nozzle-clear"));
+    r.sleep(1100);
+    h.hold_take(false);
+    let e = c
+        .wait(Some(id), Duration::from_secs(10))
+        .unwrap()
+        .into_result()
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Stale, "{e}");
+    assert!(e.message.contains("waited"), "{e}");
+    assert_eq!(budget(&c), (1.0, 0.0));
+    // No session: the machine layer keeps the budget past the session
+    // (Z unhomed); a reset built with no session runs once.
+    c.call(Call::EddyAbort).unwrap();
+    let none = reset_call(&c, "nozzle-clear");
+    let Call::EddyResetJog(np) = &none else {
+        unreachable!()
+    };
+    assert_eq!(np.session, None);
+    c.call(none.clone()).unwrap();
+    assert_eq!(budget(&c), (0.0, 0.0));
+    // A view with a session while none is open is stale.
+    let Call::EddyResetJog(mut q) = reset_call(&c, "nozzle-clear") else {
+        unreachable!()
+    };
+    q.session = Some(1);
+    q.jogs = Some(0);
+    assert_eq!(
+        c.call(Call::EddyResetJog(q)).unwrap_err().code,
+        ErrorCode::Stale
+    );
+    // One built with no session is stale once a session is open.
+    let none = reset_call(&c, "nozzle-clear");
+    start(&c);
+    let e = c.call(none).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Stale, "{e}");
+}
+
+/// Review finding 3: a real machine fault while the command thread is
+/// idle (a lost link) closes the daemon's session through the idle
+/// reconcile, naming the fault; a jog built before it is stale.
+#[test]
+fn a_lost_link_while_idle_closes_the_session_and_old_jogs_are_stale() {
+    let (r, c) = Rig::up(14);
+    open(&c);
+    let old = jog_call(&c, -0.5);
+    let sim = r.sim.lock().unwrap().take().unwrap();
+    sim.stop();
+    wait(&c, 10, |d| d.summary == Summary::Faulted);
+    let d = wait(&c, 10, |d| {
+        d.eddy.as_ref().is_some_and(|e| e.session.is_none())
+    });
+    let why = d.eddy.unwrap().closed.unwrap();
+    assert!(
+        why.contains("the machine faulted") && why.contains("link"),
+        "{why}"
+    );
+    let e = c.call(old).unwrap_err();
+    assert!(matches!(e.code, ErrorCode::Stale | ErrorCode::State), "{e}");
+}
+
+/// PROPOSED (review of slice 1, 4(a)): `job.start` is refused `state`
+/// while a calibration session is open; nothing is switched on.
+#[test]
+fn job_start_is_refused_during_a_session() {
+    let (r, c) = Rig::up(15);
+    open(&c);
+    std::fs::write(r.dir.join("j.gcode"), "M104 S200\nG28\nG1 X10 F3000\n").unwrap();
+    let e = c
+        .call(Call::JobStart(kiseki_api::JobStartParams {
+            file: "j.gcode".into(),
+        }))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e}");
+    assert!(e.message.contains("calibration session"), "{e}");
+    let d = c.state().unwrap();
+    assert!(d.job.is_none() && d.eddy.unwrap().session.is_some());
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+}
+
+/// Unchecked in the review (6a): a calibration whose file cannot be
+/// written leaves the machine, the file and the held config on the old
+/// state (an unchanged reload afterwards); and when the file is written
+/// but the config no longer loads, the accept says so and the next
+/// reload that loads brings the new calibration up from the file.
+#[test]
+fn accept_keeps_file_machine_and_held_config_in_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let (r, c) = Rig::up(16);
+    open(&c);
+    paper(&r, &c);
+    let perm = |m| std::fs::set_permissions(&r.dir, std::fs::Permissions::from_mode(m)).unwrap();
+    perm(0o555);
+    let writable = std::fs::File::create(r.dir.join("probe.tmp")).is_ok();
+    if writable {
+        perm(0o755);
+        eprintln!("skipped the write failure: the directory stays writable (root?)");
+    } else {
+        let (session, jogs) = session(&c);
+        let e = c
+            .call_within(
+                Call::EddyAccept(EddyAcceptParams { session, jogs }),
+                Duration::from_secs(120),
+            )
+            .unwrap_err();
+        perm(0o755);
+        assert!(e.message.contains("writing"), "{e}");
+        assert!(!r.cal_file().exists());
+        let ed = c.state().unwrap().eddy.unwrap();
+        assert!(ed.calibrated.is_none() && ed.session.is_none(), "{ed:?}");
+        assert!(!ed.last_result.unwrap().ok);
+        let x: ReloadResult = serde_json::from_value(
+            c.call_within(Call::ConfigReload, Duration::from_secs(60))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(x.outcome, ReloadOutcome::Unchanged, "{x:?}");
+        wait(&c, 30, |d| d.summary == Summary::Idle);
+        open(&c);
+        paper(&r, &c);
+    }
+    // The file is written but the config does not load any more.
+    let good = std::fs::read_to_string(r.dir.join("printer.kdl")).unwrap();
+    std::fs::write(
+        r.dir.join("printer.kdl"),
+        format!("{good}\nnot-a-node-kiseki-knows\n"),
+    )
+    .unwrap();
+    let (session, jogs) = session(&c);
+    let a: EddyAcceptResult = serde_json::from_value(
+        c.call_within(
+            Call::EddyAccept(EddyAcceptParams { session, jogs }),
+            Duration::from_secs(120),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(r.cal_file().is_file());
+    assert!(
+        a.output.iter().any(|l| l.contains("does not load now")),
+        "{:?}",
+        a.output
+    );
+    std::fs::write(r.dir.join("printer.kdl"), good).unwrap();
+    let x: ReloadResult = serde_json::from_value(
+        c.call_within(Call::ConfigReload, Duration::from_secs(60))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    let d = wait(&c, 30, |d| d.summary == Summary::Idle && d.eddy.is_some());
+    let cal = d.eddy.unwrap().calibrated.unwrap();
+    assert_eq!(cal.points, a.calibration.points);
 }

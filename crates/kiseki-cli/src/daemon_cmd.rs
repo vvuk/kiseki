@@ -30,8 +30,9 @@
 //!                                              (docs/eddy-probe.md "User procedure")
 //! ```
 //!
-//! `eddy jog` and `eddy accept` read the state for the open session's id
-//! and jog count and send them with the request (the stale-jog rule,
+//! `eddy jog`, `eddy accept` and `eddy reset-jog` read the state for the
+//! open session's id and jog count (and for a reset the budget it resets)
+//! and send them with the request (the stale-jog rule,
 //! `docs/eddy-calibration-daemon-proposal.md` section 4); they are never
 //! retried: a `stale` or `busy` answer is printed and the user runs the
 //! command again after looking at the reading.
@@ -791,8 +792,32 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
         }
         ["reset-jog", confirm @ ..] => {
             let confirm = confirm.first().copied().unwrap_or("").to_string();
-            let r: EddyResetJogResult =
-                c.call(&Call::EddyResetJog(EddyResetJogParams { confirm }), ignore)?;
+            // The view the reset is a statement about: the session (if
+            // any) and the budget as the state shows them now.
+            let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
+            let e = d
+                .eddy
+                .ok_or("no eddy probe (or no machine): see `status`")?;
+            writeln!(
+                out,
+                "resetting the jog budget as read now: down {:.2} mm, up {:.2} mm{}",
+                e.budget.down,
+                e.budget.up,
+                e.session.as_ref().map_or(String::new(), |s| format!(
+                    " (session {}, {} jogs)",
+                    s.id, s.jogs
+                ))
+            )?;
+            let r: EddyResetJogResult = c.call(
+                &Call::EddyResetJog(EddyResetJogParams {
+                    confirm,
+                    session: e.session.as_ref().map(|s| s.id),
+                    jogs: e.session.as_ref().map(|s| s.jogs),
+                    down: e.budget.down,
+                    up: e.budget.up,
+                }),
+                ignore,
+            )?;
             writeln!(
                 out,
                 "WARNING: manual jog budget reset (it had gone down {:.2} mm, up {:.2} mm). The jog moves blind: only with the nozzle visibly clear of the bed and of the top of the Z axis.",

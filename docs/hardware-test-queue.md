@@ -6257,11 +6257,18 @@ the re-flash of #234 through the running image).
 - [ ] **Closes:** slice 1 of `docs/eddy-calibration-daemon-proposal.md` on
   hardware: the daemon holds the session; a new calibration is in force
   without a restart.
+- **Prerequisites:** `configs/printers/ender3-eddy-hwtest.kdl` does not
+  load until its PLACEHOLDERs are measured and filled in: run tests 195
+  and 190 to 194 first (in their order), which fill in the Z facts (Z
+  rotation distance, direction, travel, the probe's offsets and its
+  calibration position).
 - **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
   then `kiseki-cli --daemon enable`, `home x y`, `eddy start`, `eddy jog 1`
   (watch: the nozzle must go UP; if not, `estop`), lower with `eddy jog
   -1`, `-0.1`, `-0.02` onto paper, `eddy accept`, then `kiseki-cli --daemon
-  home z` and `reload`.
+  home z` and `reload`. Once, before accept: `eddy reset-jog nozzle-clear`
+  only with the nozzle visibly clear (it prints the budget it read and
+  resets exactly that).
 - **Expected:** every jog moves once; accept writes the file and reports
   RMS; `home z` succeeds at once; `reload` answers unchanged and keeps
   homing.

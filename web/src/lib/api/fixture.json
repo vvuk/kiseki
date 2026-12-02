@@ -328,7 +328,11 @@
       "id": 26,
       "method": "eddy.reset-jog",
       "params": {
-        "confirm": "nozzle-clear"
+        "confirm": "nozzle-clear",
+        "down": 2.5,
+        "jogs": 9,
+        "session": 4503599627370495,
+        "up": 0.5
       }
     },
     "eddy.start": {

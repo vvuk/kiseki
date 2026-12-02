@@ -366,9 +366,11 @@ kiseki-cli --daemon home z            # works at once with the new calibration
 
 `eddy status` shows the chip, the calibration, a reading, the jog budget
 and the session; `eddy abort` ends a session; `eddy reset-jog
-nozzle-clear` resets the jog budget (only with the nozzle visibly clear).
-A jog or accept is refused `stale` when another jog ran since you looked
-(or the session ended), and `busy` when anything else is running or
+nozzle-clear` resets the jog budget (only with the nozzle visibly clear;
+it reads the budget first and resets exactly that, so it is refused like a
+jog when the nozzle moved since). A print (`job.start`) is refused while
+a session is open. A jog, accept or reset is refused `stale` when another
+jog ran since you looked (or the session ended), and `busy` when anything else is running or
 waiting; nothing moves then: look at the reading and run it again. During
 a session X/Y moves and homing are refused; `disable`/M84, `reload` and
 `reconnect` run and end the session (`eddy status` says why). Details:

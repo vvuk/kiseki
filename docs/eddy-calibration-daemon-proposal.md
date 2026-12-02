@@ -92,7 +92,7 @@ stays 0, unknown codes are already allowed for in clients):
 
 ### 3.4 No G-code
 
-Not exposed as G-code (PROPOSED). A console line cannot carry the
+Not exposed as G-code (DECIDED 2026-12-02, decision 1). A console line cannot carry the
 `session`/`jogs` pair, so the stale-jog rule (section 4) would not hold;
 a G-code file or macro could jog blind with nobody watching; and the job
 runner would refuse it anyway. The CLI's interactive `machine` commands
@@ -100,7 +100,7 @@ stay as they are (direct, no daemon).
 
 ## 4. Stale and duplicated jogs
 
-Rule (PROPOSED): **a jog runs at most once, and only if it is the next
+Rule (DECIDED 2026-12-02, decision 2): **a jog runs at most once, and only if it is the next
 action the user saw.**
 
 | check | where | catches |
@@ -108,7 +108,8 @@ action the user saw.**
 | `session` equals the open session and `jogs` equals the session's jog count | intake (early answer) **and** again on the command thread just before `eddy_probe_jog` | double click (second carries the same `jogs`), retry after a WebSocket reconnect (the first ran: count moved; it did not: runs once), a second tab or client acting on an old view, a jog after `abort`/fault/new session |
 | nothing running and nothing queued at intake | intake | a jog that would sit behind a homing or a status call and run seconds later |
 | at most 1 s between intake and the call on the command thread, else `stale` | command thread | the remaining case: the queue was empty but the thread was slow to take it |
-| clients never retry `eddy.jog` or `eddy.accept` automatically; after a lost connection the page re-reads the state document and the user presses again | `kiseki-cli`, web | |
+| `eddy.reset-jog` carries the same view (`session`/`jogs`, both absent with no session open) and the budget `down`/`up` it resets, under all of the above; the budget is compared with the machine's on the command thread (and at intake when the machine lock is free); a reset counts in the jog count (PROPOSED, review of slice 1) | intake and command thread | a reset queued behind a jog its sender never saw, a duplicated or delayed reset after further descent |
+| clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-reads the state document and the user presses again | `kiseki-cli`, web | |
 
 Why it is sufficient: the command thread is the only caller of the
 machine and runs one command at a time, so the count check and the jog are
@@ -141,7 +142,7 @@ publisher's state, not from a machine read (the lock is held).
 
 ### 5.2 Several clients
 
-Any client may act on the session (PROPOSED, decision 3): the stale rule
+Any client may act on the session (DECIDED 2026-12-02, decision 3): the stale rule
 makes concurrent views safe, and on a local tool a second page is usually
 the same user. `started_by` (connection label) is shown so a page knows the
 session is not its own. Every eddy result is also echoed on the `event`
@@ -166,7 +167,7 @@ like `ready`; PROPOSED). Extension of section 3's table:
 | `estop` | yes: halt, session closed (F3), latched | yes: the sweep ends at its next move or abort point (one point, under 0.5 s estimated), no file written, Z unhomed, motors held until `faulted-release-timeout` |
 | `machine.abort` | ends a running start/jog (fault) | yes: the sweep faults (as estop without the latch) |
 | `queue.clear` | yes | yes (drops waiters; the sweep goes on) |
-| `job.start` | queued; the job's first X/Y or Z motion is refused by the machine (PROPOSED: no daemon refusal) | queued |
+| `job.start` | `state` (DECIDED 2026-12-02, review of slice 1: a job would switch heaters on and then fail at its first move) | queued; refused `state` on the command thread if a session is open by then |
 | `gcode.run` | queued; X/Y motion and `G28` refused by the machine, Z moves refused (unhomed); `M84` ends the session | queued behind the sweep (normal) |
 | `machine.home` | `refused` by the machine (`home z`: session open; X/Y: decision 4) | queued |
 | `machine.enable` | yes (no motion) | queued |
@@ -321,15 +322,15 @@ delta review on the jog rules (safety-critical: blind Z).
 | `eddy.jog` | queued | `{mm, session, jogs}` | `{jogs, reading, budget}` | stale-jog rule |
 | `eddy.accept` | queued | `{session, jogs}` | `{calibration, warnings, file, output}` | stale-jog rule; sweep progress in the state |
 | `eddy.abort` | queued | none | `{was_open}` | budget kept |
-| `eddy.reset-jog` | queued | `{confirm: "nozzle-clear"}` | `{down, up}` | `bad-request` without it |
+| `eddy.reset-jog` | queued | `{confirm: "nozzle-clear", session?, jogs?, down, up}` (the view and budget it was built from) | `{down, up}` | `bad-request` without the confirmation; the stale-jog rule (view, budget, busy, 1 s); counts in `jogs` |
 
 State document: `eddy` (null without an eddy probe or a machine): name,
 problem, calibrated/uncalibrated, session `{id, jogs, started_by, step}`,
 budget, last reading and its time, sweep `{index, total, z}`, last
 result, `closed` (why the last session ended without an accept).
 `kiseki-cli --daemon eddy status|start|jog MM|accept|abort|reset-jog
-nozzle-clear` reads `session`/`jogs` from the state for jog and accept and
-never retries.
+nozzle-clear` reads `session`/`jogs` from the state for jog, accept and
+reset-jog (and the budget for reset-jog) and never retries.
 
 Differences from the design (impl unless marked):
 
@@ -338,7 +339,7 @@ Differences from the design (impl unless marked):
 - Session ids are below 2^53 (exact in JavaScript).
 - No daemon-side refusals during a session (5.4): the machine layer
   refuses X/Y motion (moves, X/Y homing, probing, mesh, Z tilt) and Z
-  homing; `config.reload` of any outcome ends the session (PROPOSED).
+  homing; `config.reload` of any outcome ends the session (DECIDED 2026-12-02).
 - The held config takes the calibration through the config loader after a
   successful accept (under `--sim` the loader always gives the model
   calibration, so the comparison stays equal).
@@ -347,10 +348,25 @@ Differences from the design (impl unless marked):
   command thread is idle; after a command the command thread does it with
   the command as the reason; an estop closes it at once.
 - `machine.abort` covers `eddy.status|start|jog|accept`.
+- Fix round after review (DECIDED 2026-12-02: the reset guard and the `job.start` refusal): `eddy.reset-jog` is
+  under the stale-jog rule (above); `job.start` is refused `state` during
+  a session; the jog count never wraps (`stale` at its end); the idle
+  reconcile judges a session only by a machine look that began after the
+  session opened (the look's time is taken before the look, and a look
+  that could not take the machine lock keeps the previous eddy data with
+  that data's own time); after an accept whose file cannot be written,
+  file, machine and held config all stay on the old calibration; when
+  the file is written but the config no longer loads, the accept says so
+  and the next reload that loads brings the new calibration up from the
+  file. Under `--sim` the calibration file is
+  `$TMPDIR/kiseki-sim-<name>` (the CLI's rule), never the real config's.
 - A test hook `DaemonHandle::hold_take` holds the command thread's pickup
   (the 1 s bound test).
 
-Tests: `crates/kiseki-daemon/tests/eddy.rs` (11, virtual time),
+Tests: `crates/kiseki-daemon/tests/eddy.rs` (16, virtual time),
+`crates/kiseki-daemon/tests/server.rs`
+`a_duplicated_eddy_jog_on_the_socket_moves_once` (a real Unix socket),
+`kiseki-daemon` bin `the_simulator_writes_its_eddy_calibration_to_the_temp_dir`,
 `crates/kiseki-machine/tests/eddy_probe.rs`
 `session_refuses_xy_motion_and_disable_closes_it`,
 `crates/kiseki-cli/tests/eddy_session.rs` (the CLI `machine` path).

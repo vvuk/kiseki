@@ -325,6 +325,10 @@ fn fixture() -> Value {
         Call::EddyAbort,
         Call::EddyResetJog(EddyResetJogParams {
             confirm: EDDY_RESET_CONFIRM.into(),
+            session: Some(4_503_599_627_370_495),
+            jogs: Some(9),
+            down: 2.5,
+            up: 0.5,
         }),
     ];
     let output = OutputResult {

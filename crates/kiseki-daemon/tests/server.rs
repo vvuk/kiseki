@@ -617,3 +617,101 @@ fn an_oversized_request_beyond_the_bound_is_refused() {
     drop(srv);
     drop(daemon);
 }
+
+/// Review of eddy slice 1, 6(c): the same `eddy.jog` sent twice in one
+/// write on a real socket (a client that resends a frame) moves once: one
+/// answer ok, the other `busy` or `stale`. The WebSocket transport is the
+/// same intake; a duplicate over a real browser stays a hardware-queue
+/// check (test 239).
+#[test]
+fn a_duplicated_eddy_jog_on_the_socket_moves_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root.join("configs/printers/ender3-skr-mini.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    );
+    let clock = kiseki_time::World::new(32);
+    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        clock: Some(clock.clone()),
+        start: Some([30.0, 25.0, 12.0]),
+        ..SimOptions::default()
+    });
+    let daemon = Daemon::spawn(
+        &clock,
+        DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, std::env::temp_dir()),
+    )
+    .unwrap();
+    let local = daemon.handle().client();
+    local
+        .wait_state(Duration::from_secs(30), |d| d.summary == Summary::Idle)
+        .expect("idle");
+    local.call(kiseki_api::Call::MachineEnable).unwrap();
+    local
+        .call_within(
+            kiseki_api::Call::MachineHome(kiseki_api::HomeParams {
+                axes: vec!["x".into(), "y".into()],
+            }),
+            Duration::from_secs(120),
+        )
+        .unwrap();
+    local.call(kiseki_api::Call::EddyStart).unwrap();
+    let ses = local.state().unwrap().eddy.unwrap().session.unwrap();
+    let z0 = sim.lock().unwrap().as_ref().unwrap().toolhead()[2];
+    let path = sock("eddy-dup");
+    let srv = server::start(
+        &daemon.handle(),
+        ServerOptions {
+            unix: Some(path.clone()),
+            ..ServerOptions::default()
+        },
+    )
+    .unwrap();
+    let mut s = UnixStream::connect(&path).unwrap();
+    s.set_nonblocking(true).unwrap();
+    let mut buf = Vec::new();
+    let mut line = |s: &mut UnixStream, what: &str| -> Value {
+        for _ in 0..5_000_000u32 {
+            if let Some(i) = buf.iter().position(|b| *b == b'\n') {
+                let l: Vec<u8> = buf.drain(..=i).collect();
+                return serde_json::from_slice(&l).unwrap();
+            }
+            let mut chunk = [0u8; 4096];
+            match s.read(&mut chunk) {
+                Ok(0) => panic!("{what}: connection closed"),
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    clock.sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("{what}: {e}"),
+            }
+        }
+        panic!("{what}: no line from the daemon");
+    };
+    assert_eq!(line(&mut s, "hello")["type"], "hello");
+    let jog = |id: u32| {
+        json!({"id": id, "method": "eddy.jog",
+               "params": {"mm": 0.5, "session": ses.id, "jogs": ses.jogs}})
+        .to_string()
+    };
+    s.write_all(format!("{}\n{}\n", jog(1), jog(2)).as_bytes())
+        .unwrap();
+    let (a, b) = (line(&mut s, "jog 1"), line(&mut s, "jog 2"));
+    let oks = [&a, &b]
+        .iter()
+        .filter(|r| r.get("result").is_some())
+        .count();
+    assert_eq!(oks, 1, "{a}\n{b}");
+    let refused = if a.get("error").is_some() { &a } else { &b };
+    let code = refused["error"]["code"].as_str().unwrap();
+    assert!(code == "busy" || code == "stale", "{refused}");
+    let z = sim.lock().unwrap().as_ref().unwrap().toolhead()[2];
+    assert!((z - z0 - 0.5).abs() < 0.01, "moved once: {z0} -> {z}");
+    drop(s);
+    drop(srv);
+    local.call(kiseki_api::Call::EddyAbort).unwrap();
+    drop(local);
+    daemon.shutdown();
+}

@@ -24,7 +24,8 @@ pub(crate) const SESSION_ID_MASK: u64 = (1 << 53) - 1;
 #[derive(Debug, Clone)]
 pub(crate) struct EddyOpen {
     pub id: u64,
-    /// Jogs sent to the machine (refused, failed and successful alike).
+    /// Jogs and budget resets sent to the machine (refused, failed and
+    /// successful alike).
     pub jogs: u32,
     pub started_by: u64,
     /// An `eddy.accept` is running.
@@ -64,6 +65,39 @@ impl EddyLive {
         self.session
             .as_ref()
             .is_some_and(|s| s.id == id && s.jogs == jogs && !s.sweeping)
+    }
+
+    /// Whether `view` (an `eddy.reset-jog`'s `session`/`jogs`; `None`: no
+    /// session was open) is the daemon's view now: the same open session
+    /// with the same count and no sweep, or no session on both sides.
+    pub fn view_current(&self, view: Option<(u64, u32)>) -> bool {
+        match (view, &self.session) {
+            (None, None) => true,
+            (Some((id, jogs)), Some(_)) => self.current(id, jogs),
+            _ => false,
+        }
+    }
+
+    /// Why `view` is stale (for the `stale` answer).
+    pub fn view_stale_reason(&self, method: &str, view: Option<(u64, u32)>) -> String {
+        match (view, &self.session) {
+            (None, Some(s)) => format!(
+                "{method}: calibration session {} is open now (this request was built with none); read the state again, nothing changed",
+                s.id
+            ),
+            (Some((id, jogs)), _) => self.stale_reason(method, id, jogs),
+            (None, None) => format!("{method}: read the state again"),
+        }
+    }
+
+    /// Count a jog or reset in the open session (before the machine call:
+    /// whatever the machine does with it, a view from before is stale).
+    /// `None` when no session is open or the count is at its end (never
+    /// wraps, so a stale count can never come round again).
+    pub fn count(&mut self) -> Option<u32> {
+        let o = self.session.as_mut()?;
+        o.jogs = o.jogs.checked_add(1)?;
+        Some(o.jogs)
     }
 
     /// Why `(id, jogs)` is stale (for the `stale` answer).

@@ -101,8 +101,9 @@ pub enum ErrorCode {
     Io,
     /// An upload larger than [`MAX_UPLOAD`].
     TooLarge,
-    /// An `eddy.jog` or `eddy.accept` built from an old view: its
-    /// `session`/`jogs` are not the open session's, or it waited more than
+    /// An `eddy.jog`, `eddy.accept` or `eddy.reset-jog` built from an old
+    /// view: its `session`/`jogs` are not the open session's (for a reset
+    /// also: its `down`/`up` are not the budget now), or it waited more than
     /// [`EDDY_PICKUP_MAX_MS`] for the command thread. Nothing moved; read
     /// the state document again (never retried automatically).
     Stale,
@@ -278,19 +279,35 @@ pub struct EddyAcceptParams {
     pub jogs: u32,
 }
 
-/// `eddy.reset-jog` parameters.
+/// `eddy.reset-jog` parameters. A reset is a statement about the nozzle
+/// as the client saw it, so it names that view as a jog does: the open
+/// session and its jog count (both absent when no session was open) and
+/// the budget being reset. A reset built from an older view (another jog
+/// or reset ran since) is answered `stale`; one with anything running or
+/// queued `busy`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EddyResetJogParams {
     /// Must be [`EDDY_RESET_CONFIRM`]: the user states the nozzle is
     /// visibly clear of the bed and of the top of the Z axis.
     #[serde(default)]
     pub confirm: String,
+    /// The open session's id as the client saw it; absent: no session was
+    /// open.
+    #[serde(default)]
+    pub session: Option<u64>,
+    /// The session's jog count as the client saw it (with `session`).
+    #[serde(default)]
+    pub jogs: Option<u32>,
+    /// The budget's `down` as the client saw it ([`EddyBudget::down`]).
+    pub down: f64,
+    /// The budget's `up` as the client saw it ([`EddyBudget::up`]).
+    pub up: f64,
 }
 
 /// The confirmation `eddy.reset-jog` needs.
 pub const EDDY_RESET_CONFIRM: &str = "nozzle-clear";
 
-/// Longest time an `eddy.jog` or `eddy.accept` may wait between the
+/// Longest time an `eddy.jog`, `eddy.accept` or `eddy.reset-jog` may wait between the
 /// intake and the command thread before it is refused `stale`.
 pub const EDDY_PICKUP_MAX_MS: u64 = 1000;
 
@@ -1053,8 +1070,9 @@ pub struct EddySessionState {
     /// Made by the daemon at `eddy.start` (below 2^53: exact in a
     /// JavaScript number).
     pub id: u64,
-    /// Jogs sent to the machine in this session (refused, failed and
-    /// successful ones alike): echoed by `eddy.jog` and `eddy.accept`.
+    /// Jogs and budget resets sent to the machine in this session
+    /// (refused, failed and successful ones alike): echoed by `eddy.jog`,
+    /// `eddy.accept` and `eddy.reset-jog`.
     pub jogs: u32,
     /// The connection that started it.
     pub started_by: u64,
@@ -1308,6 +1326,10 @@ mod tests {
             Call::EddyAbort,
             Call::EddyResetJog(EddyResetJogParams {
                 confirm: EDDY_RESET_CONFIRM.into(),
+                session: None,
+                jogs: None,
+                down: 1.5,
+                up: 0.25,
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

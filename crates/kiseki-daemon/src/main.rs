@@ -542,6 +542,35 @@ mod tests {
         assert_eq!(journal_file(d, false), d.join("job.json"));
     }
 
+    /// Under `--sim` an eddy calibration never writes next to the real
+    /// config: the file is `$TMPDIR/kiseki-sim-<name>` (the CLI's rule);
+    /// without `--sim` it is the config's own.
+    #[test]
+    fn the_simulator_writes_its_eddy_calibration_to_the_temp_dir() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cfg = root.join("configs/printers/ender3-skr-mini.kdl");
+        let file = |sim| {
+            load_config(&cfg, &[], &[], sim)
+                .ok()
+                .and_then(|c| c.eddy_probe)
+                .map(|p| p.calibration_file)
+                .unwrap_or_default()
+        };
+        let (real, sim) = (file(false), file(true));
+        assert!(real.starts_with(root.join("configs/printers")), "{real:?}");
+        assert_eq!(
+            sim.parent(),
+            Some(std::env::temp_dir().as_path()),
+            "{sim:?}"
+        );
+        assert!(
+            sim.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("kiseki-sim-")),
+            "{sim:?}"
+        );
+    }
+
     /// A `--board-dir` that is not a directory fails the load (start and
     /// reload share this function): the daemon stays in `config-error`.
     #[test]
