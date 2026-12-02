@@ -363,17 +363,35 @@ fn a_stuck_journal_write_never_stalls_the_job() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
-/// Review 3a finding 2 (safety): a files thread hung inside its I/O (a
-/// hung mount) does not keep the session, and so a heater target, alive
-/// at shutdown: the machine is closed within the shutdown bound.
-#[test]
-fn shutdown_closes_the_machine_while_file_io_hangs() {
-    let data = data_dir();
-    std::fs::write(data.join("gcode/a.gcode"), "G28\n").unwrap();
-    let clock = kiseki_time::World::new(45);
-    let (d, sim) = spawn_sim(&clock, 45, &data);
-    let c = d.handle().client();
-    up(&c);
+/// The simulated printer's heater outputs (they outlive the session).
+fn heater_probe(
+    sim: &kiseki_daemon::SimSlot,
+) -> std::sync::Arc<std::sync::Mutex<kiseki_sim::SimThermal>> {
+    sim.lock().unwrap().as_ref().unwrap().device(0).thermal()
+}
+
+/// A thread on `clock` that watches the heater outputs every 20 ms and
+/// returns when it first saw every one off (bounded: `None` after 10 s).
+fn watch_heaters_off(
+    clock: &Clock,
+    th: std::sync::Arc<std::sync::Mutex<kiseki_sim::SimThermal>>,
+) -> kiseki_time::Joiner<Option<std::time::Instant>> {
+    let ck = clock.clone();
+    clock
+        .spawn("heater-probe", move || {
+            for _ in 0..500 {
+                if th.lock().unwrap().heater_on.iter().all(|on| !on) {
+                    return Some(ck.now());
+                }
+                ck.sleep(Duration::from_millis(20));
+            }
+            None
+        })
+        .unwrap()
+}
+
+/// Hotend at 200 C and its heater driven.
+fn heat(c: &LocalClient, clock: &Clock, th: &std::sync::Mutex<kiseki_sim::SimThermal>) {
     c.call(Call::GcodeRun(GcodeRunParams {
         line: "M104 S200".into(),
     }))
@@ -385,23 +403,194 @@ fn shutdown_closes_the_machine_while_file_io_hangs() {
             .iter()
             .any(|h| h.name == "hotend" && h.target == 200.0)
     );
+    for _ in 0..50 {
+        if th.lock().unwrap().heater_on.iter().any(|on| *on) {
+            return;
+        }
+        clock.sleep(Duration::from_millis(20));
+    }
+    panic!("heater never switched on");
+}
+
+/// Review 3a finding 2 (safety), strengthened by the delta review's
+/// finding 3: a files thread hung inside its I/O (a hung mount) does not
+/// keep the session, and so a heater, alive at shutdown: the heater is
+/// off (watched on the simulated board) BEFORE the files thread's wait
+/// could have ended, not only once `shutdown` has returned.
+#[test]
+fn shutdown_closes_the_machine_while_file_io_hangs() {
+    let data = data_dir();
+    std::fs::write(data.join("gcode/a.gcode"), "G28\n").unwrap();
+    let clock = kiseki_time::World::new(45);
+    let (d, sim) = spawn_sim(&clock, 45, &data);
+    let c = d.handle().client();
+    up(&c);
+    let th = heater_probe(&sim);
+    heat(&c, &clock, &th);
     let h = d.handle();
     h.stall_files_io(true);
     let listing = c.send(Call::FilesList);
     clock.sleep(Duration::from_millis(50));
     assert!(!c.answered(listing));
-    let t0 = clock.now();
     drop(c);
+    let probe = watch_heaters_off(&clock, th.clone());
+    let t0 = clock.now();
     d.shutdown();
     let took = clock.elapsed(t0);
-    // Session closed (the simulated printer gone: every device halted,
-    // heaters off) within the files thread's bound plus the close.
+    let off = probe.join().unwrap().expect("heater never went off");
+    // Off within the cancel phase plus the close, well before the files
+    // thread's SHUTDOWN_JOIN_MAX could have run out.
+    let off_after = off.saturating_duration_since(t0);
+    assert!(off_after < Duration::from_millis(500), "{off_after:?}");
+    // Session closed (the simulated printer gone: every device halted).
     assert!(sim.lock().unwrap().is_none());
+    // The files wait did run (the thread was stuck), and was bounded.
     assert!(
-        took < kiseki_daemon::core::SHUTDOWN_JOIN_MAX + Duration::from_secs(1),
+        took >= kiseki_daemon::core::SHUTDOWN_JOIN_MAX
+            && took < kiseki_daemon::core::SHUTDOWN_JOIN_MAX + Duration::from_secs(1),
         "{took:?}"
     );
     h.stall_files_io(false);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Delta review 3a finding 1 (safety): an intake that does not end within
+/// SHUTDOWN_JOIN_MAX gets the machine halted (heaters off) by
+/// `Daemon::stop`, said in an error event naming it, and the rest of the
+/// shutdown still ends within its bounds.
+#[test]
+fn shutdown_halts_the_machine_when_the_intake_misses_its_bound() {
+    let data = data_dir();
+    let clock = kiseki_time::World::new(46);
+    let (d, sim) = spawn_sim(&clock, 46, &data);
+    let c = d.handle().client();
+    up(&c);
+    c.call(Call::Subscribe(kiseki_api::TopicsParams {
+        topics: vec![kiseki_api::Topic::Event],
+    }))
+    .unwrap();
+    let th = heater_probe(&sim);
+    heat(&c, &clock, &th);
+    let h = d.handle();
+    // The intake takes a batch and stays in it.
+    h.hold_intake(true);
+    h.note(Level::Info, "stuck intake".into());
+    clock.sleep(Duration::from_millis(50));
+    assert!(th.lock().unwrap().heater_on.iter().any(|on| *on));
+    // The session close is held until 1 s after the heater went off (or
+    // 4 s at most): an off seen before that is the halt branch's.
+    h.hold_close(true);
+    let probe = {
+        let (ck, th, h) = (clock.clone(), th.clone(), h.clone());
+        clock
+            .spawn("heater-probe", move || {
+                let mut off = None;
+                for _ in 0..200 {
+                    if off.is_none() && th.lock().unwrap().heater_on.iter().all(|on| !on) {
+                        off = Some(ck.now());
+                        ck.sleep(Duration::from_secs(1));
+                        break;
+                    }
+                    ck.sleep(Duration::from_millis(20));
+                }
+                h.hold_close(false);
+                off
+            })
+            .unwrap()
+    };
+    let t0 = clock.now();
+    d.shutdown();
+    let took = clock.elapsed(t0);
+    let off = probe.join().unwrap().expect("heater never went off");
+    let off_after = off.saturating_duration_since(t0);
+    let max = kiseki_daemon::core::SHUTDOWN_JOIN_MAX;
+    // The intake's bound runs out (nothing else waits that long before
+    // it), then the halt: within the bound plus a few polls.
+    assert!(
+        off_after >= max - Duration::from_millis(100)
+            && off_after < max + Duration::from_millis(300),
+        "{off_after:?}"
+    );
+    // The halt branch ran (not only the close that follows it).
+    let ev: Vec<String> = c
+        .take_notifications()
+        .into_iter()
+        .filter_map(|n| match n {
+            kiseki_api::Notification::Event(e) => Some(e.message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        ev.iter()
+            .any(|e| e.contains("daemon-intake did not end; machine halted")),
+        "{ev:?}"
+    );
+    // The rest of the shutdown: the publisher's own bound is not used
+    // (it ended), the session is closed (after the 1 s hold) and the
+    // files thread joined.
+    assert!(sim.lock().unwrap().is_none());
+    assert!(took < max + Duration::from_secs(2), "{took:?}");
+    h.hold_intake(false);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Delta review 3a finding 2 (safety): a `machine.recover` stuck in the
+/// removal of the latch file (a hung mount) holds no lock an estop needs:
+/// the estop halts and is answered within its usual bound. The race is
+/// decided as section 15 says: the estop came after the recover cleared
+/// the latch in memory and before its removal returned, and the daemon
+/// ends latched in memory and on disk; the recover is answered as
+/// overtaken.
+#[test]
+fn estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file() {
+    let data = data_dir();
+    let clock = kiseki_time::World::new(47);
+    let (source, _sim) = kiseki_daemon::sim_source(SimOptions {
+        clock: Some(clock.clone()),
+        seed: 47,
+        start: Some([100.0, 100.0, 10.0]),
+        ..SimOptions::default()
+    });
+    let latch = data.join("estop-latched");
+    let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, data.join("gcode"));
+    opts.latch_file = Some(latch.clone());
+    let d = Daemon::spawn(&clock, opts).unwrap();
+    let c = d.handle().client();
+    up(&c);
+    let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
+    assert!(e.halted);
+    assert!(latch.exists());
+    let h = d.handle();
+    h.stall_latch_remove(true);
+    let rec = c.send(Call::MachineRecover);
+    clock.sleep(Duration::from_millis(300));
+    assert!(!c.answered(rec), "the recover is in its removal");
+    let t0 = clock.now();
+    let e: EstopResult =
+        serde_json::from_value(c.call_within(Call::Estop, Duration::from_secs(1)).unwrap())
+            .unwrap();
+    assert!(e.halted, "{e:?}");
+    assert!(clock.elapsed(t0) < Duration::from_millis(100));
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+    // The disk answers: the removal returns, the recover sees the newer
+    // stop and writes the file again.
+    h.stall_latch_remove(false);
+    let r = c
+        .wait(Some(rec), Duration::from_secs(5))
+        .expect("recover answered");
+    let err = r.error.expect("the recover was overtaken");
+    assert_eq!(err.code, ErrorCode::Fault, "{err:?}");
+    assert!(latch.exists(), "latch file kept");
+    // Latched in memory: nothing but a recover is taken.
+    let e = c
+        .call(Call::GcodeRun(GcodeRunParams { line: "G28".into() }))
+        .unwrap_err();
+    assert!(e.message.contains("emergency stop is latched"), "{e:?}");
+    // A recover requested after that stop clears both.
+    c.call(Call::MachineRecover).unwrap();
+    assert!(!latch.exists());
+    drop(c);
+    d.shutdown();
     let _ = std::fs::remove_dir_all(&data);
 }
 

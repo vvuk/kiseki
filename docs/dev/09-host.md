@@ -259,12 +259,19 @@ flowchart LR
     intake -- "halt" --> machine
     publisher["publisher<br>state document, events"] --> machine
     publisher -- "topics" --> srv
+    intake -- "files queue (64)" --> files["files thread<br>list, delete"]
+    command -- "newest record" --> journal["journal writer<br>job.json"]
+    intake -- "console line<br>(job running)" --> command
 ```
 
 * **Core and server.** The core (`core.rs`) takes time and blocks only
   through `kiseki-time`: a command thread, an intake thread, a files
   thread (`files.list`, `files.delete`: directory I/O never sits in
-  front of an emergency stop) and a publisher. The server (`server.rs`) is the one module on real sockets;
+  front of an emergency stop), a journal writer (`daemon-journal`) and a
+  publisher. No file I/O happens under the state lock (`Live`): the
+  latch file is written by an estop after its halt and removed by a
+  recover with the lock released (the race is decided by `estop_seq`,
+  `docs/daemon-proposal.md` section 15). The server (`server.rs`) is the one module on real sockets;
   its threads never touch the machine and never wake a virtual world: they
   push into an inbox the intake polls every 10 ms (on a real clock the
   push wakes it at once).
@@ -308,14 +315,26 @@ flowchart LR
   /api/files/NAME` on the TCP port, `files::store`: a temporary name,
   `fsync`, rename) run on the server's connection threads; they and
   `files.delete` are refused for the running job's file
-  (`DaemonHandle::file_in_use`). The command thread writes `job.json`
-  (`journal.rs`, atomically) at the job's start, on state and layer
-  changes and at its end; at start an unfinished journal becomes the
-  `interrupted` `last_job`, never resumed. `Server::shutdown` joins every
-  server thread (`docs/daemon-proposal.md` section 15).
+  (`DaemonHandle::file_in_use`). The command thread records the job at
+  its start, on state and layer changes and at its end into a one-record
+  slot (newest wins) and never waits for the disk; the `daemon-journal`
+  thread writes it to `job.json` (`journal.rs`: temporary, `fsync`,
+  rename). At start an unfinished journal becomes the `interrupted`
+  `last_job`, never resumed. `Server::shutdown` joins every server thread
+  (`docs/daemon-proposal.md` section 15).
+* **Shutdown order** (`Daemon::stop`). Cancel the job or abort the
+  console command, polling, with a halt after 1 s and giving up after
+  5 s; stop the intake and publisher and wait at most 2 s each (one left
+  running gets the machine halted, heaters off, and an `error` event);
+  then the command thread closes the session (`Machine::shutdown`:
+  heaters off, devices halted, motors released); only then the journal
+  writer (at most 5 s for the last record) and the files thread (at most
+  2 s), which never touch the machine. A hung disk therefore never keeps
+  a heater on. The command thread's own join is not bounded.
 * **Console lines during a job (slice 3b).** A `gcode.run` while
-  printing or paused bypasses the command queue: the intake hands it to
-  `JobHandle::inject` with an answer callback; the runner runs waiting
+  printing or paused bypasses the command queue (the command thread is
+  inside `Job::run`): the intake hands it to the job's console inbox,
+  `JobHandle::inject`, with an answer callback; the runner runs waiting
   lines at each look at its flags (`Runner::serve_console`: before every
   file line, while pausing, paused and in a heat wait) under an allow-list
   (heater and fan changes at once through `set_temperature`/`set_fan`,

@@ -213,6 +213,15 @@ the machine comes up as after every start, motors released and heaters
 off. A journal that cannot be read is a warning; the daemon starts
 anyway.
 
+A clean shutdown waits at most 5 s for the journal's last record (after
+the machine is already shut down). If the disk does not answer in that
+time (a hung network mount, a stalled SD card), the event log says so,
+the daemon exits anyway, and the next start may show a job that had
+finished as `interrupted`. A job that did not finish is never shown as
+`done`. The exit code is 0 even when a daemon thread had to be left
+behind at shutdown (only the event log says so); 70 means a daemon
+thread failed.
+
 ## The command-line client
 
 `kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's

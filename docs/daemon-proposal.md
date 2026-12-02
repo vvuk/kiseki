@@ -1032,7 +1032,31 @@ updated).
 | an upload or delete changes what the running job prints | the in-use check before the body; for the rename a reservation under the state lock (no I/O under it) that refuses the job's file and makes a `job.start` of the name wait-refused until the rename is done; `files.delete` asks the in-use check right before the removal; an open file is never changed by a rename or unlink anyway | the name of a queued or running job is never replaced (a delete racing a `job.start` gives at worst `not-found` when the job opens it) |
 | a journal write fails or is slow during a print (an SD card behind a large upload's writeback) | the `daemon-journal` thread writes; the command thread, which feeds the planner, only stores the newest record; a failure is an event, the job goes on | the job never waits for the journal (`a_stuck_journal_write_never_stalls_the_job`: a writer stuck for the whole print, the job runs to `done`) |
 | a hung file system (files thread, journal) holds the session, and a heater target, open at shutdown | the machine is closed before the files thread and the journal writer are waited for; both waits bounded | session closed (devices halted, heaters off) within `SHUTDOWN_JOIN_MAX` (2 s) plus the close after the cancel phase, virtual time, with the files thread stuck inside its I/O (`shutdown_closes_the_machine_while_file_io_hangs`); a hung intake or publisher: machine halted after at most 2 s each |
+| a `machine.recover` stuck removing the latch file (hung mount) blocks an `estop` or the shutdown | the file is removed with no lock held (the latch is cleared in memory under the state lock first); no file I/O happens under the state lock anywhere (the estop writes the file after its halt and after the lock is released) | `estop` halted and answered within 100 ms of virtual time while the removal hangs (`estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file`) |
 | a corrupt journal keeps the daemon down | read errors and parse errors are events | none |
+
+**Recover against estop, decided by `estop_seq`.** The recover clears
+the latch in memory under the state lock only if no stop came after it
+was requested, then removes the file without the lock, then looks again.
+An estop raises `estop_seq` under the lock before it writes the file. If
+the second look sees `estop_seq` unchanged, every later estop raised it
+after the removal returned, so its write follows the removal and the
+file stays. If it sees a newer one, that estop's write may have come
+before the removal: the recover writes the file again and is answered
+`fault` ("overtaken by an emergency stop"). Either order ends latched
+in memory (the estop set it) and on disk. A crash between the in-memory
+clear and the removal leaves the file: the next start comes up latched
+(fail safe).
+
+**The journal at shutdown** (PROPOSED): when the disk does not take the
+last record within `JOURNAL_FLUSH_MAX` (5 s, counted after the machine is
+closed), an `error` event says so and the daemon exits regardless; the
+file may then hold an older record (`running`, `paused`), and the next
+start reports a job that ended cleanly as `interrupted`. Never the
+reverse: records are written in order, newest wins, so `done` is never
+reported for a job that did not end. The window is not shrunk further:
+the writer already starts on the terminal record as soon as the job
+sets it, so the disk has the cancel phase, the close and the 5 s.
 
 In a virtual-time world (`--sim` paced) a real file system call on a
 participant stops the world for its length; on the real clock (real
@@ -1062,8 +1086,9 @@ deadline (finding 4); the upload/`job.start` race closed with the
 reservation (finding 5); answer ordering documented (finding 6); journal
 version checked, crash temporaries swept (notes 7, 10). Tests:
 `tests/files.rs` `a_stuck_journal_write_never_stalls_the_job`,
-`shutdown_closes_the_machine_while_file_io_hangs` (fails, deadlocked,
-with the old order), `job_start_is_refused_while_its_file_is_renamed_into_place`;
+`shutdown_closes_the_machine_while_file_io_hangs` (with the old order
+the heater went off only after the files wait, 2.02 s; no deadlock, the
+earlier "deadlocked" note was wrong), `job_start_is_refused_while_its_file_is_renamed_into_place`;
 unit tests `server::tests::a_dripping_upload_ends_at_its_deadline`,
 `files::tests::names`, `files::tests::sweep_removes_only_upload_temporaries`,
 `journal::tests::corrupt_or_unreadable_is_an_error_not_a_panic`;
@@ -1076,7 +1101,34 @@ space check before an upload (the write fails with `io` and leaves
 nothing); the journal carries no printer identity (it lives in the
 printer's own data directory; two printers sharing one `--data` would
 also share their latch file, so that is not a supported setup); a thread
-left behind by a bounded shutdown wait ends with the process.
+left behind by a bounded shutdown wait ends with the process, and the
+process exits 0 (`main` returns after `Daemon::shutdown` and
+`Server::shutdown`; only an `error` event says a thread was left
+behind; exit 70 is for a failed thread only); in-process (tests, a
+second `Daemon` on the same data directory) a journal writer left behind
+can later write the old daemon's record over the new one's journal (the
+binary is not affected: reload and reconnect reuse the same core); the
+command thread's join at shutdown is not bounded (a command thread stuck
+in the disk, e.g. a recover's latch removal on a hung mount, holds the
+shutdown after the machine has been halted by the poll loop; a second
+SIGTERM exits 130 at once); an `estop`'s answer comes after its latch
+write (the halt never waits for the disk; a hung mount delays the answer
+and later intake work, not the halt); names may contain Unicode format
+characters (bidi overrides, zero-width), which can reorder a name in a
+terminal: a choice, only control characters are refused.
+
+**Delta fix round (review 3a-delta).** Finding 1: the late-intake halt
+branch is tested (`shutdown_halts_the_machine_when_the_intake_misses_its_bound`,
+test hooks `hold_intake` and `hold_close`: the heater goes off at 2 s
+while the close is held; fails with the halt removed). Finding 2: the
+latch file is removed outside the state lock with the race above
+(`estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file`, hook
+`stall_latch_remove`; with the removal under the lock the virtual world
+deadlocks). Finding 3: `shutdown_closes_the_machine_while_file_io_hangs`
+watches the simulated heater and asserts it was off within 500 ms of the
+shutdown's start, before the files wait. Finding 4: the journal at
+shutdown above, an `error` event on a missed flush. Notes 5 to 7: a
+comment at the journal notify, the known-and-left items above.
 
 ## 16. Slice 3b as built (2026-12-01, ksk-12l3 second half)
 

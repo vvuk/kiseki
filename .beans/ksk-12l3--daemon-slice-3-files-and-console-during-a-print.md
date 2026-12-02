@@ -29,5 +29,6 @@ Second half (3b, a later branch):
 - [x] Immediate heater and fan changes during a print
 - [x] Web: console during a print
 - [ ] Hardware test #226 (needs the user)
+- [x] Delta review 3a fix round: late-intake halt tested, latch file removed outside the state lock (race decided by estop_seq), shutdown heater-off timing tested, journal flush miss an error event (PROPOSED), dev guide updated
 
 3b built (branch daemon3b, docs/daemon-proposal.md section 16, simulator only): JobHandle::inject/drop_injected in the job runner (lines run at each look at the flags, at the planning point; allow-list M104/M140/M106/M107 at once, M105, M114, M220/M221, SET_LED; everything else refused), daemon intake hands gcode.run to the job while printing/paused, answers to the sender and the console topic, estop/queue.clear/cancel answer waiting lines cancelled, bound 16 (busy). Deferred: ksk-a82d (queued file targets still override a console change; M900 and paused parking refused).

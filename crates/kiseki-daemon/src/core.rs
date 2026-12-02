@@ -93,6 +93,9 @@ pub const SHUTDOWN_JOIN_MAX: Duration = Duration::from_secs(2);
 /// How long [`Daemon::shutdown`] waits, after the machine is closed, for
 /// the journal writer to put the last record on disk.
 pub const JOURNAL_FLUSH_MAX: Duration = Duration::from_secs(5);
+/// The latch file's text when an estop overtook a recover's removal of it
+/// and its own reason is not at hand.
+const ESTOP_DURING_RECOVER: &str = "emergency stop (during a machine.recover)";
 /// How often a bring-up is tried again while there is no session
 /// (`no-device`; decision 6). Only then: after a fault or a lost link the
 /// daemon waits for a `session.reconnect`.
@@ -297,6 +300,9 @@ struct CmdQueue {
     /// A `machine.abort` arrived while the running command was taken:
     /// it does not start a machine operation (reset at every take).
     aborted: bool,
+    /// Test hook ([`DaemonHandle::hold_close`]): the command thread does
+    /// not close the session at shutdown while set.
+    hold_close: bool,
 }
 
 #[derive(Default)]
@@ -305,6 +311,10 @@ struct Inbox {
     /// Items waiting, per client ([`INBOX_BOUND`]).
     waiting: BTreeMap<ClientId, usize>,
     stop: bool,
+    /// Test hook ([`DaemonHandle::hold_intake`]): the intake, having
+    /// taken a batch, does not go on while set, whatever `stop` says (a
+    /// stuck intake at shutdown).
+    hold: bool,
 }
 
 #[derive(Default)]
@@ -420,6 +430,9 @@ struct Shared {
     /// [`Shared::fatal`]'s halt has finished (machine halted, queue
     /// closed, latch written): what an exit waits for.
     halt_done: Monitor<bool>,
+    /// Test hook ([`DaemonHandle::stall_latch_remove`]): the removal of
+    /// the latch file does not return while set (a hung mount).
+    latch_stall: Monitor<bool>,
     /// Called once after a failed thread's halt ([`DaemonOptions::on_fatal`]).
     on_fatal: Option<FatalHook>,
     /// Test hook: the thread named here panics at its next look
@@ -553,27 +566,25 @@ impl Shared {
         Some(msg)
     }
 
-    /// Remove the latch file. Called with `live` locked (`l`). An error is
-    /// returned (and kept in the state): every later start would come up
-    /// latched again.
-    fn clear_persisted_latch(&self, l: &mut Live) -> Result<(), String> {
+    /// Remove the latch file. Called WITHOUT `live` locked: a hung file
+    /// system must never hold the lock an estop and the shutdown take
+    /// (review 3a-delta finding 2). An error is returned: every later
+    /// start would come up latched again. The caller decides the race
+    /// with an estop ([`CommandThread`]'s `machine.recover`).
+    fn remove_latch_file(&self) -> Result<(), String> {
         let Some(p) = &self.latch_file else {
             return Ok(());
         };
+        // Test hook: the removal does not return (a hung mount).
+        self.latch_stall.wait_until(None, |st| (!*st).then_some(()));
         match std::fs::remove_file(p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                let msg = format!(
-                    "{}: could not be removed ({e}): the next start of the daemon comes up latched again",
-                    p.display()
-                );
-                l.latch_file_error = Some(msg.clone());
-                return Err(msg);
-            }
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "{}: could not be removed ({e}): the next start of the daemon comes up latched again",
+                p.display()
+            )),
         }
-        l.latch_file_error = None;
-        Ok(())
     }
 
     /// The refusal for `name` when it is the file of the job that is
@@ -1040,6 +1051,7 @@ impl Daemon {
             signal_refusal_ms: AtomicU64::new(0),
             latch_file,
             failed: AtomicBool::new(false),
+            latch_stall: Monitor::new(clock, false),
             halt_done: Monitor::new(clock, false),
             on_fatal,
             inject: Mutex::new(None),
@@ -1263,9 +1275,17 @@ impl Daemon {
         // goes to disk if the disk answers within JOURNAL_FLUSH_MAX.
         s.journal.lock().stop = true;
         s.journal.notify_all();
-        let _ = s.journal.wait_timeout(JOURNAL_FLUSH_MAX, |j| {
+        let flushed = s.journal.wait_timeout(JOURNAL_FLUSH_MAX, |j| {
             (j.pending.is_none() && !j.busy).then_some(())
         });
+        if flushed.is_none() {
+            // The last job record may not be on disk: the next start can
+            // report a job that ended as `interrupted` (never the reverse).
+            s.event(
+                Level::Error,
+                "shutdown: the job journal was not written within 5 s; the next start may report the last job as interrupted",
+            );
+        }
         if let Some(j) = self.journal.take() {
             let _ = join_within(&s.clock, j, SHUTDOWN_POLL);
         }
@@ -1462,6 +1482,33 @@ impl DaemonHandle {
     pub fn stall_files_io(&self, on: bool) {
         self.shared.files.lock().stall = on;
         self.shared.files.notify_all();
+    }
+
+    /// Test hook: while `on`, the intake does not go on with the batch it
+    /// has taken, even when told to stop (a stuck intake). Shows that
+    /// shutdown halts the machine when the intake misses its bound.
+    #[doc(hidden)]
+    pub fn hold_intake(&self, on: bool) {
+        self.shared.inbox.lock().hold = on;
+        self.shared.inbox.notify_all();
+    }
+
+    /// Test hook: while `on`, the command thread does not close the
+    /// session at shutdown. Shows that what `Daemon::stop` halts before
+    /// the close is halted by `stop` itself.
+    #[doc(hidden)]
+    pub fn hold_close(&self, on: bool) {
+        self.shared.queue.lock().hold_close = on;
+        self.shared.queue.notify_all();
+    }
+
+    /// Test hook: while `on`, removing the latch file (a
+    /// `machine.recover`) does not return (a hung mount). Shows that an
+    /// estop is never blocked by it.
+    #[doc(hidden)]
+    pub fn stall_latch_remove(&self, on: bool) {
+        *self.shared.latch_stall.lock() = on;
+        self.shared.latch_stall.notify_all();
     }
 
     /// Test hook: while `on`, the journal writer does not finish the write
@@ -1853,6 +1900,8 @@ fn intake_loop(s: &Arc<Shared>) {
         if stop {
             return;
         }
+        // Test hook: the intake does not go on (a stuck intake).
+        s.inbox.wait_until(None, |i| (!i.hold).then_some(()));
         for inc in batch {
             match inc {
                 Incoming::Text(c, text) => match kiseki_api::parse_request(&text) {
@@ -2744,6 +2793,8 @@ impl CommandThread {
 
     fn close(&mut self) {
         let s = &self.s;
+        // Test hook: the close waits (shows what halts before it).
+        s.queue.wait_until(None, |q| (!q.hold_close).then_some(()));
         let m = {
             let mut l = lock(&s.live);
             l.job = None;
@@ -2882,6 +2933,7 @@ impl CommandThread {
                 }
                 let mut r = self.typed(&m, Command::Recover);
                 let mut remove_failed = None;
+                let mut clear = false;
                 {
                     let mut l = lock(&s.live);
                     l.recover_permit = false;
@@ -2895,7 +2947,48 @@ impl CommandThread {
                     } else if r.is_ok() && l.latched {
                         l.latched = false;
                         l.latch_reason = None;
-                        remove_failed = s.clear_persisted_latch(&mut l).err();
+                        clear = true;
+                    }
+                }
+                if clear {
+                    // The file is removed without `live` held (a hung
+                    // mount never blocks an estop or the shutdown), and
+                    // the race with an estop is decided by `estop_seq`
+                    // after the removal: an estop raises it under `live`
+                    // BEFORE it writes the file. If the look below still
+                    // sees `estop_seq` unchanged, any later estop raised
+                    // it after this removal returned, so its write comes
+                    // after the removal and the file stays. If it sees a
+                    // newer one, the estop's write may have come before
+                    // the removal; the file is written again here. Either
+                    // order ends latched, in memory (the estop set it) and
+                    // on disk (docs/daemon-proposal.md, section 15).
+                    let res = s.remove_latch_file();
+                    let rewrite = {
+                        let mut l = lock(&s.live);
+                        if l.estop_seq != estop_seq {
+                            Some(
+                                l.latch_reason
+                                    .clone()
+                                    .unwrap_or_else(|| ESTOP_DURING_RECOVER.to_string()),
+                            )
+                        } else {
+                            match &res {
+                                Ok(()) => l.latch_file_error = None,
+                                Err(e) => l.latch_file_error = Some(e.clone()),
+                            }
+                            None
+                        }
+                    };
+                    match rewrite {
+                        Some(why) => {
+                            let _ = s.persist_latch(&why);
+                            r = Err(ApiError::new(
+                                ErrorCode::Fault,
+                                "machine.recover: overtaken by an emergency stop; the machine is halted",
+                            ));
+                        }
+                        None => remove_failed = res.err(),
                     }
                 }
                 // The machine is recovered and the latch cleared in this
@@ -3179,6 +3272,10 @@ impl CommandThread {
                 status: st,
                 output,
             });
+            // Always true here: this closure runs on the command thread,
+            // a participant of a virtual world (and every thread may block
+            // in real time). A non-participant would leave the record to
+            // the next notify (the writer waits without a timeout).
             if s.clock.can_block() {
                 s.journal.notify_all();
             }
