@@ -67,7 +67,9 @@ set of methods differ. After a Rust change:
 `npm test` also runs the API client, the control page's state and the
 eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
 one request per click, `stale` re-reads, nothing re-sent after a
-reconnect) against a fake socket.
+reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the
+page (jsdom, a dev dependency) to pin which buttons exist and are
+disabled on each step.
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

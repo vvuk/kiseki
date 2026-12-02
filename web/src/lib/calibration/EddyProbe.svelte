@@ -9,7 +9,7 @@
   // section 9). Every step is taken from the daemon's state document.
   import { onDestroy, onMount } from 'svelte';
   import { clock, dash, fmt } from '../monitor/format';
-  import { EddyCalView, JOGS, UP_FIRST, jogLabel, type EddyStep } from './eddy.svelte';
+  import { EddyCalView, JOG_COARSE, JOG_FINE, JOG_UP, UP_FIRST, WRONG_NOTE, jogLabel, type EddyStep } from './eddy.svelte';
 
   let { view = new EddyCalView(), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
   onMount(() => {
@@ -23,12 +23,18 @@
   const e = $derived(view.eddy);
   const step = $derived<EddyStep>(view.step);
   const ok = $derived(view.ready);
+  /** Safety controls ("No", Abort): only the link matters. */
+  const linked = $derived(view.linked);
+  /** Jog buttons also need the daemon to be idle (a session closes on a fault). */
+  const jogOk = $derived(ok && d?.summary === 'idle');
   const idle = $derived(d?.summary === 'idle');
   const m = $derived(d?.machine ?? null);
   const xyHomed = $derived(!!m && m.homed[0] && m.homed[1]);
   const ready = $derived(m?.state === 'ready');
   const b = $derived(e?.budget ?? null);
   const left = $derived(b ? Math.max(0, b.max_descent - b.down) : null);
+  /** Up jogs left: total up <= 2 x max, net up <= max (JogBudget). */
+  const upLeft = $derived(b ? Math.max(0, Math.min(2 * b.max_descent - b.up, b.max_descent - (b.up - b.down))) : null);
   const readingAge = $derived(d && e?.last_reading_t_s != null ? d.t_s - e.last_reading_t_s : null);
   const result = $derived(e?.last_result ?? null);
   const cal = $derived(view.accepted?.calibration ?? result?.calibration ?? null);
@@ -36,7 +42,7 @@
 
   const order: { id: EddyStep[]; label: string }[] = [
     { id: ['check'], label: 'Check and start' },
-    { id: ['direction', 'confirm'], label: 'Direction' },
+    { id: ['direction', 'confirm', 'wrong'], label: 'Direction' },
     { id: ['lower'], label: 'Lower to the paper' },
     { id: ['sweeping'], label: 'Sweep' },
     { id: ['result'], label: 'Result' },
@@ -59,7 +65,7 @@
     {#if m}<span class="chip">{m.state}</span>{/if}
     {#if e?.session}<span class="chip" title="The connection that started the session">session started by client {e.session.started_by}</span>{/if}
   </div>
-  <button class="stop" disabled={view.link !== 'open'} onclick={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
+  <button class="stop" disabled={view.link !== 'open'} data-testid="estop" onclick={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
     Emergency stop
   </button>
 </div>
@@ -87,6 +93,7 @@
   {#if e.problem}<p class="banner warn" role="status">Probe: {e.problem}</p>{/if}
 
   {#if step === 'check'}
+    {#if view.local.wrong !== null}<p class="banner" role="alert" data-testid="wrong-note">{WRONG_NOTE}</p>{/if}
     {#if e.closed}<p class="banner warn" role="status" data-testid="closed">The last session ended without an accept: {e.closed}</p>{/if}
     <section class="card" aria-labelledby="h-check">
       <h3 id="h-check">Check the probe, then start</h3>
@@ -125,38 +132,59 @@
         </div>
       {/if}
     </section>
-  {:else if step === 'direction' || step === 'confirm' || step === 'lower'}
+  {:else if step === 'direction' || step === 'confirm' || step === 'wrong' || step === 'lower'}
     <section class="card" aria-labelledby="h-jog">
       {#if step === 'direction'}
         <h3 id="h-jog">First jog: up, to check the direction</h3>
         <p>Watch the nozzle. This jog must move it <b>up</b>.</p>
         <div class="jogs">
-          <button class="jog up" disabled={!ok} onclick={() => view.jog(UP_FIRST)}>{jogLabel(UP_FIRST)}</button>
+          <button class="jog up" data-testid="jog-up-first" disabled={!jogOk} onclick={() => view.jog(UP_FIRST)}>{jogLabel(UP_FIRST)}</button>
         </div>
       {:else if step === 'confirm'}
-        <h3 id="h-jog">Did it go up?</h3>
+        <h3 id="h-jog">Did Z go up on the Up jog?</h3>
+        <p>
+          Down jogs stay locked until this page has your answer for this session. If you did not see the Up jog (the page was reloaded or lost its
+          connection, or someone else sent it), send another Up 1 mm and watch the nozzle.
+        </p>
         <div class="row">
-          <button class="primary big" disabled={!ok} onclick={() => view.wentUp()}>Yes, it went up</button>
-          <button class="danger big" disabled={!ok} onclick={() => view.wentDown()}>No: emergency stop</button>
+          <button class="primary big" data-testid="yes" disabled={!ok} onclick={() => view.wentUp()}>Yes, it went up</button>
+          <button class="danger big" data-testid="no" disabled={!linked} onclick={() => view.wentDown()}>No, it went down</button>
+          <button class="jog up" data-testid="jog-up-again" disabled={!jogOk} onclick={() => view.jog(UP_FIRST)}>Send another {jogLabel(UP_FIRST)}</button>
         </div>
-        <p class="muted">If it went down, <code>invert-direction</code> is wrong: support the carriage; the emergency stop ends the session.</p>
+        <p class="muted">"No" ends the session (no emergency stop: the jog has finished). Support the carriage if the motors may release.</p>
+      {:else if step === 'wrong'}
+        <h3 id="h-jog">The Z direction is wrong</h3>
+        <p class="banner" role="alert" data-testid="wrong-note">{WRONG_NOTE}</p>
+        <p>The session is being ended. Down jogs stay locked. If ending it fails, press Abort session again.</p>
       {:else}
         <h3 id="h-jog">Lower the nozzle onto the paper</h3>
         <p class="warn-text" role="note">
           Each jog goes down by what you click; nothing stops it at the bed. Use large steps only while the gap is clearly larger, then 0.1 and 0.02 mm with
           a sheet of paper until it just drags.
         </p>
-        <div class="jogs">
-          {#each JOGS as mm (mm)}
-            <button class="jog" class:up={mm > 0} class:down={mm < 0} disabled={!ok} onclick={() => view.jog(mm)}>{jogLabel(mm)}</button>
-          {/each}
+        <div class="jogs-wrap" data-testid="jogs">
+          <div class="jogs" data-testid="jogs-up">
+            {#each JOG_UP as mm (mm)}
+              <button class="jog up" disabled={!jogOk} onclick={() => view.jog(mm)}>{jogLabel(mm)}</button>
+            {/each}
+          </div>
+          <div class="jogs coarse" data-testid="jogs-coarse" role="group" aria-label="Coarse steps down">
+            {#each JOG_COARSE as mm (mm)}
+              <button class="jog down" disabled={!jogOk} onclick={() => view.jog(mm)}>{jogLabel(mm)}</button>
+            {/each}
+          </div>
+          <div class="jogs fine" data-testid="jogs-fine" role="group" aria-label="Fine steps down">
+            {#each JOG_FINE as mm (mm)}
+              <button class="jog down" disabled={!jogOk} onclick={() => view.jog(mm)}>{jogLabel(mm)}</button>
+            {/each}
+          </div>
         </div>
       {/if}
 
       {#if b}
         <div class="budget" data-testid="budget">
           <div class="bar"><meter min="0" max={b.max_descent} value={b.down} aria-label="Descent used"></meter></div>
-          <p class="num">Down {fmt(b.down, 2)} of {fmt(b.max_descent, 2, 'mm')} used, <b>{fmt(left, 2, 'mm')} left</b>; up {fmt(b.up, 2, 'mm')} so far.</p>
+          <p class="num">Down {fmt(b.down, 2)} of {fmt(b.max_descent, 2, 'mm')} used, <b>{fmt(left, 2, 'mm')} left</b>; up {fmt(b.up, 2, 'mm')} so far, <b>{fmt(upLeft, 2, 'mm')} up left</b>.</p>
         </div>
       {/if}
       <dl class="facts">
@@ -173,11 +201,11 @@
       </dl>
       {#if step === 'lower'}
         <div class="row">
-          <button class="primary big" disabled={!ok} onclick={() => view.accept()}>The paper just drags: accept</button>
+          <button class="primary big" disabled={!jogOk} onclick={() => view.accept()}>The paper just drags: accept</button>
         </div>
       {/if}
       <div class="row secondary">
-        <button disabled={!ok} onclick={() => view.abort()}>Abort session</button>
+        <button data-testid="abort" disabled={!linked} onclick={() => view.abort()}>Abort session</button>
         <button disabled={!ok} onclick={resetBudget}>Reset jog budget…</button>
       </div>
     </section>
@@ -213,6 +241,9 @@
         <p>Written to <code>{view.accepted.file}</code>.</p>
         {#each view.accepted.output as o, i (i)}<p class="muted"><code>{o}</code></p>{/each}
       {/if}
+      <p class="muted" data-testid="result-age">
+        {#if view.resultAt !== null && d}Produced {clock(d.t_s - view.resultAt)} ago (seen by this page when it appeared).{:else}Produced earlier: the daemon's state carries no time for it, and this page opened after it. It may be old.{/if}
+      </p>
       {#if e.closed && result?.ok !== false}<p class="banner warn" role="status">{e.closed}</p>{/if}
       <div class="row">
         {#if cal}<button class="primary big" disabled={!ok || !idle} onclick={() => view.home(['z'])}>Home Z</button>{/if}
@@ -393,6 +424,14 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
     gap: var(--s2);
+  }
+  .jogs-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s5);
+  }
+  .jogs.coarse {
+    gap: var(--s5);
   }
   .jog {
     min-height: 64px;

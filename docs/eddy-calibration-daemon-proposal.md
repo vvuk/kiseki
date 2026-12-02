@@ -247,7 +247,7 @@ and `machine.home`.
 |---|---|---|
 | 1 check | chip ids, calibration in force, a reading; "Read again" | `eddy.status` |
 | 2 start | needs X/Y homed (button "Home X Y"); banner on Z drop (section 8) | `machine.home {axes: xy}`, `eddy.start` |
-| 3 direction | only "Up 1 mm" enabled; "Did it go up?" yes / no (no: estop and end) | `eddy.jog {mm: 1}` |
+| 3 direction | only "Up 1 mm" enabled; "Did Z go up?" yes / no (no: `eddy.abort`, since the fix round of section 15; the page asks again on a reload) | `eddy.jog {mm: 1}` |
 | 4 lower | fixed buttons -5, -2, -1, -0.1, -0.02, +0.1 mm; each disabled until the previous answer and the new reading are shown; budget bar; reading (frequency, std, errors) after every jog; no press-and-hold, no typed distance | `eddy.jog` |
 | 5 accept | "The paper just drags: accept"; progress bar from `eddy.sweep`; Stop (`machine.abort`) and the global estop | `eddy.accept` |
 | 6 result | points, range, RMS, largest residual, warnings, file; "Home Z" | `machine.home {axes: z}` |
@@ -390,10 +390,11 @@ tabs appear once there are two. The eddy section is
 | `none` | no `eddy` object | no probe / no machine |
 | `check` | no session, no `last_result` (or dismissed) | probe facts, "Check the probe"/"Read again" (`eddy.status`: chip ids, reading error), "Enable motors", "Home X Y", "Start calibration"; the budget used and "Reset jog budget..."; `closed` shown as the reason when the last session ended without an accept |
 | `direction` | session `open`, `jogs` 0 | only "Up 1 mm" |
-| `confirm` | this page's up jog ran and the state still shows its count | "Did it go up?": yes, or "No: emergency stop" |
-| `lower` | session `open`, `jogs` > 0 | Down 5, 2, 1, 0.1, 0.02 mm, Up 0.1 mm; the blind-jog warning; budget meter (used, left, up); the reading after the last jog; accept; Abort session; Reset jog budget... |
+| `confirm` | session `open`, `jogs` > 0, and this page holds no confirmation that Z went up for this session (whoever sent the jog) | "Did Z go up on the Up jog?": yes; "No, it went down"; "Send another Up 1 mm"; no Down button; Abort session |
+| `wrong` | the user answered "No" on this page and the session is still open | the message (the Z direction is wrong: fix `invert-direction`, reload the config, start again); no jog button; Abort session (retry when the abort failed) |
+| `lower` | session `open`, `jogs` > 0, and the confirmation is held | Up 0.1, 1, 5 mm; Down 1, 2, 5 mm (coarse group) apart from Down 0.1, 0.02 mm (fine group, nearest the accept button); the blind-jog warning; budget meter (down used and left, up so far and up left); the reading after the last jog; accept; Abort session; Reset jog budget... |
 | `sweeping` | session `sweeping` | progress bar from `sweep` (point, total, Z); "Stop the sweep" (`machine.abort`); the emergency stop |
-| `result` | no session, `last_result` set, until "Done" or the next session | points, range, RMS, largest residual; from this page's own accept also warnings, file and output; a failed accept's message; "Home Z" |
+| `result` | no session, `last_result` set, until "Done" or the next session | points, range, RMS, largest residual; from this page's own accept also warnings, file and output; a failed accept's message; when it was produced (the state carries no time for it: taken from the state topic when this page saw it appear, otherwise "produced earlier ... may be old"); "Home Z" |
 
 Request rules (section 4, decisions of 2026-12-02): one request per click;
 all session buttons disabled from the click until the answer and a fresh
@@ -408,16 +409,35 @@ hello reads the state. Estop and "Stop the sweep" are outside that gate
 
 Differences from section 9 (impl unless marked):
 
-- The step bar names five steps; "Did it go up?" is local to the page
-  that sent the up jog (a reloaded or second page goes on to `lower`).
+- The step bar names five steps. The direction confirmation (fix round,
+  PROPOSED, `docs/decisions.md`): Down jogs are locked on a page until it
+  holds a confirmation that Z went up for the open session id. The
+  confirmation is stored per daemon instance and session id in the tab's
+  `sessionStorage` (a reload keeps it; a second tab, browser or machine
+  asks again) and is never assumed from a lost reply, a reconnect or
+  another page. "No" sends `eddy.abort` (the jog has finished; the
+  emergency stop would latch the machine and switch heaters off for
+  nothing), names `invert-direction`, and keeps the page out of the jog
+  step until the state shows the session closed; if the abort fails Down
+  stays locked and Abort stays on offer. "No", Abort and "Stop the
+  sweep" are gated on the link only, not on the pending flag of the jog
+  buttons. After a connect the buttons wait for the first state read.
+  Jog buttons are never disabled from the probe reading (uncalibrated).
 - "Reset jog budget..." also on the check step (the budget counts across
   sessions since Z was homed); behind a `confirm()` dialog.
 - No Z-drop banner (decision 6: Z drop not significant on this printer).
+- A refused start leaves the previous result showing; the jog and accept
+  buttons also need the daemon summary `idle`.
 - "Start calibration" needs X/Y homed (the page reads `machine.homed`) and
   the daemon idle; "Enable motors" shows while the machine is not ready.
 
-Tests: `web/src/lib/calibration/eddy.test.ts` (vitest, fake socket, the
-fixture): the step for each `step` value and a closed session, a jog
+Tests: `web/src/lib/calibration/eddy.test.ts` (view model) and
+`EddyProbe.test.ts` (the mounted page, jsdom; helpers in `testkit.ts`;
+`jsdom` is a dev dependency for this): the direction confirmation on a
+fresh, reloaded and second page and after a lost reply, "No" sends
+`eddy.abort` only, a failed abort, disabled groups between click and
+reply, Abort on every session step, the confirm dialog of Reset, the
+result's age. Earlier (vitest, fake socket, the fixture): the step for each `step` value and a closed session, a jog
 carrying the state's session and count, buttons disabled between click
 and reply (a second click sends nothing), `stale` re-reads and does not
 re-send, `busy`, no re-send after a reconnect, the direction question and

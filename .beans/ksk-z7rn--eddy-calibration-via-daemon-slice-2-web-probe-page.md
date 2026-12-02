@@ -19,3 +19,9 @@ docs/eddy-calibration-daemon-proposal.md section 9: step-by-step page, fixed jog
 - `eddy.test.ts` (11 tests). App bar: "Theme:" prefix hidden on phones (three sections).
 - Docs: proposal section 15, decisions rows (one PROPOSED), web/README, user guide page 09, AGENTS.md, hardware tests 243 and 244.
 - Walked in headless Chromium against `kiseki-daemon --sim` (full procedure, reload, second page, closed reason).
+
+## Fix round (review eddycal-web)
+
+Direction confirmation per page and session (sessionStorage), "No" sends
+`eddy.abort`, jog button groups, result age, component tests (jsdom dev
+dependency); see `docs/eddy-calibration-daemon-proposal.md` section 15.

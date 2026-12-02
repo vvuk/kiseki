@@ -380,9 +380,14 @@ a session X/Y moves and homing are refused; `disable`/M84, `reload` and
 `http://127.0.0.1:8780/#/calibration` (the "Calibration" section; the eddy
 probe is its first procedure). The page walks the same steps: "Check the
 probe" (chip ids, calibration, a reading), "Enable motors", "Home X Y",
-"Start calibration", then only "Up 1 mm" and the question "Did it go up?"
-("No" is an emergency stop), then the jog buttons (Down 5, 2, 1, 0.1,
-0.02 mm, Up 0.1 mm) with the reading after each jog and the jog budget
+"Start calibration", then only "Up 1 mm" and the question "Did Z go up on
+the Up jog?". Down jogs stay locked until the page you are on has your
+"Yes" for that session (a reloaded page keeps it; a second browser, or a
+page that was not there for the Up jog, asks again and offers another Up
+1 mm). "No, it went down" ends the session (no emergency stop) and tells
+you to fix `invert-direction` for Z in the printer config, reload the
+config and start again. Then the jog buttons (Up 0.1, 1, 5 mm; Down 1, 2,
+5 mm; further apart, Down 0.1 and 0.02 mm) with the reading after each jog and the jog budget
 used and left, "The paper just drags: accept" with the sweep's progress
 ("Stop the sweep" ends it), and the result (points, range, RMS, largest
 residual, warnings, the file) with "Home Z". Each click sends one request;
@@ -391,7 +396,8 @@ jog goes down by what you click: nothing stops it at the bed. A click on
 an out-of-date page moves nothing ("The page was out of date"): look
 again and press again; the page never repeats a request by itself, also
 not after the connection comes back. The step comes from the daemon, so a
-reloaded page or a second browser shows the same step and may continue;
+reloaded page or a second browser shows the same step and may continue
+(after answering the direction question itself);
 when the session ends any other way (disable, reload, reconnect, a fault,
 an emergency stop, Abort on another page) the page goes back to the first
 step and says why. "Reset jog budget..." asks for a confirmation first.
