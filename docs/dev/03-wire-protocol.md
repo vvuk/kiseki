@@ -103,8 +103,12 @@ Connecting to a device takes two requests:
 2. If the hash and version match, `kiseki/describe` returns `DeviceInfo`:
    the device build hash (field `board_hash`), link kind and `Capabilities` (tick rate, motion tick, motor
    count, queue depth, inputs, stop-group slots, message limit, step limit)
-   and a hash of the chip's unique id (`uid_hash`, checked by the flash step
-   against the UID read through the debug probe).
+   and a hash of the chip's unique id (`uid_hash`: fasthash64 with seed
+   `0xA16231A7`, Katapult's own hash, so its low 6 bytes are the chip's
+   Katapult CAN UUID; checked by the flash step against the UID read
+   through the debug probe, and used to address the Katapult node of a
+   CAN board). The meaning is folded into the schema hash by
+   `SEMANTIC_REVISION`.
 
 A mismatch is `HostError::SchemaMismatch`, with a message naming the device
 and its firmware version and saying to reflash. In practice a schema-hash

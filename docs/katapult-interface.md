@@ -257,6 +257,16 @@ hardware test 229), which does not depend on any of these assumptions.
 | 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
 | 6 | Katapult rejects an address past its flash; it reports no flash size | `katflow::katapult_end` (the board file's flash end, or less where Katapult's default `FLASH_SIZE` is smaller: STM32H723, 256 KiB from `0x0800_0000`); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written) | — |
 
+Four more for Katapult on CAN (flash slice 4, ksk-z91r; questions 7 to
+10, `assumed.rs` the same way):
+
+| # | assumption | where the client relies on it | if it is wrong | revealed by |
+|---|---|---|---|---|
+| 7 | Katapult on CAN takes the CAN frames of one command frame sent `CAN_FRAME_GAP` (200 us) apart; its receive buffering is not stated | `assumed::CAN_FRAME_GAP`, `can::NodePort::send` | frames lost: the command gets no reply and is resent (slice 2's rule); every command lost the same way: the session fails before the first SEND_BLOCK (CONNECT or GET_CANBUS_ID), nothing written | 236 (resend counts) |
+| 8 | GET_CANBUS_ID's results are the 6 UUID bytes in the query reply's order, then two zero bytes | `assumed::CANBUS_ID_AT`, `client::get_canbus_id` | a layout error naming question 8 before CONNECT: nothing written, the board waits in Katapult with its old image (power-cycle) | 236 |
+| 9 | a board that just reset into Katapult has no node id and answers the query within 50 ms (`CAN_QUERY_WAIT`), within 10 s of the request | `canflow::wait_for_node` | no node appears under the computed UUID: failure, nothing written, the UUIDs seen are listed; `--katapult-uuid` with the right one is the way | 236 |
+| 10 | set node id has no reply and takes effect at once | `can::set_node`, then GET_CANBUS_ID | GET_CANBUS_ID unanswered: refused before CONNECT, nothing written | 236 |
+
 Two more readings the client depends on, not among the six questions:
 
 | reading | where | if wrong |
@@ -385,14 +395,13 @@ understands: `0x11` identifies a node in Katapult (a node of the other
 firmware answers with a different value there), so the host keeps only
 replies whose last byte is `0x11`.
 
-UUID: 6 bytes, the first 6 bytes of fasthash64 (seed `0xA16231A7`) of the
-chip's unique serial number, sent in the order shown. Kiseki does not need to
-compute it if it reads it from the query reply; matching the node to the
-board being flashed is then by "the one node that newly appeared as a
-bootloader" (flash proposal) or by a UUID the user gives; computing it from
-the chip UID Kiseki's own firmware knows would allow an exact match and needs
-the hash specified from a public description of fasthash64, not from
-Katapult's source (decide in slice 4).
+UUID: 6 bytes from fasthash64 (seed `0xA16231A7`) of the chip's unique id,
+the hash's LOW 6 bytes, least significant first, in the order they travel
+(corrected 2026-12-02 by the user: the earlier text here said "the first 6
+bytes"); see "fasthash64 and the CAN UUID" below. Kiseki computes it from
+the `uid_hash` its own firmware reports (user decision 2026-12-02), so the
+node is matched exactly; a board already waiting in Katapult is named by
+the user with `--katapult-uuid`.
 
 Per-node identifiers once assigned: CAN id = `0x100 + 2 * nodeid`.
 
@@ -425,9 +434,50 @@ bootloader through Kiseki's own bootloader request):
 4. On `0x3F0`: `[0x11, uuid..., 128]`; the node now listens on `0x200` and replies on `0x201`.
 5. The framed protocol over `0x200`/`0x201`: connect, write blocks, EOF, complete. `CMD_GET_CANBUS_ID` (`0x16`) confirms the UUID of the node being talked to.
 
-Points for slice 4 that this raises: step 2 clears the ids of EVERY Katapult
+What slice 4 does with this (ksk-z91r, `docs/firmware-flash-proposal.md`
+section 14): step 2 (`[0x12]`) is NOT sent: a board that just reset into
+Katapult has no node id (question 9), and the set-id rule frees id 128
+from a stale holder; step 3 is the wait (query until the computed UUID
+answers); step 4 as described; step 5 starts with GET_CANBUS_ID.
+
+Points for slice 4 that this raised: step 2 clears the ids of EVERY Katapult
 node on the bus (harmless to nodes not in Katapult; say so in the plan
 output); a bus shared with devices of another firmware must not be disturbed
 (Kiseki sends only `0x00`, `0x11`, `0x12` on `0x3F0`); the one-interface
 ownership lock (`can-<if>.lock`) already keeps a second Kiseki host off the
 bus during the flash.
+
+### fasthash64 and the CAN UUID: user-provided description (2026-12-02)
+
+Source: the user's description of fasthash64 (Zilong Tan's fast-hash) and
+of how Katapult derives its CAN UUID, with test vectors the user checked
+against a C implementation and an independent Python version. Written down
+here in our own words; no Katapult code read. Implemented once, no_std, in
+`kiseki_proto::identity::fasthash64` and shared by the firmware and the
+host.
+
+| item | fact |
+|---|---|
+| arithmetic | unsigned 64-bit, wrapping modulo 2^64 |
+| constants | `M = 0x880355F21E6D1965`, mix multiplier `0x2127599BF4325C37` |
+| mix(h) | `h ^= h >> 23; h *= 0x2127599BF4325C37; h ^= h >> 47` |
+| start | `h = seed ^ (len * M)`, `len` the byte count |
+| body | each complete 8-byte chunk read LITTLE-endian as `v`: `h ^= mix(v); h *= M` |
+| tail | only when `len mod 8 != 0`: the 1..7 remaining bytes little-endian, upper bytes zero, as `v`: `h ^= mix(v); h *= M` |
+| result | `mix(h)` |
+| chip id | STM32: the 12 UID bytes in memory order; RP2040/RP2350: the 8-byte unique id of the flash chip, in the order the chip returns it |
+| UUID | `h = fasthash64(uid, 0xA16231A7)`; `uuid[i] = (h >> 8i) & 0xFF` for `i = 0..5` (low byte first); Katapult's tools print it as the wire bytes in hex, in order |
+
+Test vectors (input `00 01 02 ...`, seed `0xA16231A7`; pinned in
+`kiseki-proto`'s tests):
+
+| input length | fasthash64 | UUID (wire order) |
+|---|---|---|
+| 12 bytes | `0x3682FC2D02AEA490` | `90a4ae022dfc` |
+| 8 bytes | `0x7B6C5DF64CAAEF65` | `65efaa4cf65d` |
+| 0 bytes | `0x6B478D90C6641BBC` | `bc1b64c6908d` |
+
+Kiseki's `kiseki/describe` `uid_hash` is this hash of the chip id (user
+decision 2026-12-02; `0` still means "no chip id"), so the Katapult UUID of
+a running board is `uid_hash`'s low 6 bytes. Not yet compared with a real
+Katapult's query reply: hardware test 238.

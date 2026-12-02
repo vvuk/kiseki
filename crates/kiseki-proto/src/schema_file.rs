@@ -36,6 +36,9 @@ pub struct SchemaFile {
     pub schema_hash: u64,
     /// [`PROTOCOL_VERSION`].
     pub protocol_version: u16,
+    /// [`crate::SEMANTIC_REVISION`] (0 in files written before it existed).
+    #[serde(default)]
+    pub semantic_revision: u16,
     /// Endpoints.
     pub endpoints: Vec<EndpointEntry>,
     /// Device -> host topics.
@@ -71,6 +74,7 @@ impl SchemaFile {
         let s = Self {
             schema_hash: SCHEMA_HASH,
             protocol_version: PROTOCOL_VERSION,
+            semantic_revision: crate::SEMANTIC_REVISION,
             endpoints: vec![
                 ep::<Identify>(),
                 ep::<GetClock>(),
@@ -150,6 +154,10 @@ impl SchemaFile {
             }
         };
         upd(&self.protocol_version.to_le_bytes());
+        if self.semantic_revision != 0 {
+            upd(b"semantic-revision");
+            upd(&self.semantic_revision.to_le_bytes());
+        }
         for e in &self.endpoints {
             for m in [&e.request, &e.response] {
                 upd(m.path.as_bytes());

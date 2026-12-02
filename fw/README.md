@@ -1645,6 +1645,11 @@ python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
 ```
 
 Katapult's README says to query only with a single Katapult node waiting.
+The build tool does all of this itself (`cargo build-fw <printer.kdl>
+--device tool --flash`, flash slice 4, `docs/user/03-flashing.md`;
+simulator only, not run on hardware): it addresses the node by the UUID
+computed from the board's `uid_hash` (`kiseki-cli ... identify` prints it
+as `Katapult CAN UUID`), so other waiting nodes do not matter.
 A board with no valid application (first install, or a failed flash)
 stays in Katapult by itself. Over USB-C (bench image, `KISEKI_LINK=usb`)
 the USB flow of the SKR applies ("Flash with Katapult").

@@ -289,13 +289,20 @@ method:
      over `nusb` (`picoboot/`), erase and write per sector with every page
      read back, REBOOT; a board already in BOOTSEL by `--usb-path`; a drive
      the user mounted by `--uf2-dir`.
+   * `katapult` on CAN (`canflow.rs`, `katapult/can.rs`): Kiseki discovery,
+     the state reads with `uid_hash`, whose low 6 bytes are the chip's
+     Katapult CAN UUID (fasthash64, user decision 2026-12-02), the
+     bootloader request, Katapult's query until that UUID answers, set node
+     id 128, GET_CANBUS_ID, the USB method's session over the node's byte
+     stream on `0x200`/`0x201`, come-back by passive discovery; a board
+     already in Katapult only by `--katapult-uuid`.
 4. **Come-back check**: success only when the board answers under its new id
    with this run's build hash.
 
-A board whose identity cannot be checked (`--usb-path`, `--uf2-dir`, a probe
-that cannot read the UID) needs the unchecked-identity confirmation. All of
-it runs on the simulator and fakes only; real runs are hardware tests 229 to
-235.
+A board whose identity cannot be checked (`--usb-path`, `--uf2-dir`,
+`--katapult-uuid`, a probe that cannot read the UID) needs the
+unchecked-identity confirmation. All of it runs on the simulator and fakes
+only (CAN: an in-memory bus); real runs are hardware tests 229 to 238.
 
 ## Invariants
 

@@ -5808,7 +5808,9 @@ the re-flash of #234 through the running image).
   the image of this change on the board already (the schema changed: an
   older image is "another schema", whose identity cannot be checked; flash
   it once by hand per `fw/README.md`, or accept the IDENTITY NOT CHECKED
-  question in step 2 and repeat step 2).
+  question in step 2 and repeat step 2). Since ksk-z91r (2026-12-02)
+  `uid_hash` is fasthash64 of the UID (schema semantic revision 1): an
+  image from before that is "another schema" in the same way.
 - **Do:**
 
   ```sh
@@ -6150,3 +6152,95 @@ the re-flash of #234 through the running image).
   `eddy`. Note whether that message appeared. The drive's port is known,
   but the identity is not checked: without `--yes` the question is asked,
   with `--uf2-dir` and `--yes` it is not (the notice still says so).
+
+## 236. First flash of the EBB36 through Katapult over CAN, drivers off (ksk-z91r) (needs the user)
+
+- **Energised:** the EBB36's logic (CAN cable with 24 V, as in normal use);
+  no driver enabled, no heater on (the board freshly powered, no daemon or
+  `kiseki-cli` session since). The user is present; the board resets (the
+  extruder driver releases: nothing falls).
+- [ ] **Closes:** flash slice 4 on hardware (simulator and in-memory CAN
+  only so far, `crates/kiseki-flash/src/tests_can.rs`): Kiseki discovery
+  finds `trident-ebb36`, `uid_hash` read, the bootloader request over the
+  node link resets the board into Katapult, the query `[0x00]` on `0x3F0`
+  is answered on `0x3F1` by the UUID computed from `uid_hash` (low 6
+  bytes, wire order), set node id 128, GET_CANBUS_ID gives that UUID,
+  CONNECT (MCU string, application start `0x0800_2000`, block size), the
+  blocks over `0x200`/`0x201` with the 200 us gap, read-back, COMPLETE,
+  and the come-back by discovery with the build hash just built. Also
+  shows Katapult's FDCAN on the G0B1 (test 88) and questions 7 to 10 of
+  `docs/katapult-interface.md` "Assumptions not yet confirmed".
+- **Equipment:** the Trident's EBB36 CAN V1.2 with Katapult built for CAN
+  at 1 Mbit/s (application at `0x0800_2000`), the USB-CAN adapter as `can0`
+  up at 1 Mbit/s (`ip link set can0 up type can bitrate 1000000`), an image
+  of this change already on the EBB36 (an older image is "another schema"
+  and is refused: flash it once by test 237's way), `candump can0` in a
+  second terminal (reading only), `configs/printers/trident-octopus-ebb36.kdl`.
+- **Do:**
+
+  ```sh
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print   # the plan; touches nothing
+  candump -t A can0 > /tmp/can-flash.log &                                                  # record the bus
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash          # answer y
+  kill %1
+  ```
+
+- **Expected:** `--print` names `katapult over CAN`, `interface can0`, the
+  bus-wide commands (query and set-id, never clear) and exits without any
+  frame on the bus (candump idle). The flash prints `tool: \`trident-ebb36\`
+  on can0, build hash 0x...`, `about to reset tool (... Katapult UUID
+  <12 hex>)`, `entering Katapult`, `Katapult appeared on can0: UUID
+  <same>`, `GET_CANBUS_ID confirms the UUID`, the CONNECT line, the
+  read-back check line, `written and read back N blocks`, then `flashed
+  tool: ... came back as trident-ebb36 on can0`, exit 0. Record: the
+  UUID, the CONNECT line, the run's duration, the resend/NACK counts, the
+  candump log (frames on `0x3F0`/`0x3F1`/`0x200`/`0x201`; that no `0x3F0`
+  frame starts with `0x12`). If no Katapult answers under the computed
+  UUID: the message lists the UUIDs seen; record them (test 238 explains
+  it) and power-cycle.
+
+## 237. EBB36 already in Katapult, flashed by `--katapult-uuid` (ksk-z91r) (needs the user)
+
+- **Energised:** as 236.
+- [ ] **Closes:** on hardware, the explicit path for a board waiting in
+  Katapult on CAN and the shared rule for an unchecked identity: without
+  `--yes` and without a terminal it is refused with nothing sent; with a
+  terminal it asks; with `--katapult-uuid` and `--yes` it does not ask.
+- **Do:** power-cycle the EBB36 and double-press its reset within 0.5 s
+  (Katapult waits); then
+
+  ```sh
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash          # expect: not found, the waiting UUID listed
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash \
+      --katapult-uuid <the UUID listed> < /dev/null                                         # expect: refused, no terminal
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash \
+      --katapult-uuid <the UUID listed>                                                     # answer y
+  ```
+
+- **Expected:** step 1 `no Kiseki device with id \`trident-ebb36\` on can0
+  ... Katapult nodes waiting without a node id: <uuid>`, exit 2. Step 2
+  `the identity is not checked and there is no terminal to ask ... with
+  --katapult-uuid <uuid> --yes`, exit 2, no frame on `0x200`. Step 3 the
+  IDENTITY NOT CHECKED notice, the question, then as 236, exit 0.
+
+## 238. `uid_hash` and the Katapult CAN UUID agree on real chips (ksk-z91r)
+
+- **Energised:** logic only (EBB36 as 236; the SKR on USB as 229).
+- [ ] **Closes:** user decision 2026-12-02 on real chips: the firmware's
+  `kiseki/describe` `uid_hash` is fasthash64 (seed `0xA16231A7`) of the 12
+  UID bytes in memory order, and its low 6 bytes, low byte first, are the
+  UUID Katapult answers the query with (simulator and the user's test
+  vectors only so far); on the SKR, the hash of the UID read through the
+  probe equals the board's `uid_hash` (the probe-rs identity check, test
+  229, uses the same function).
+- **Do:** with the EBB36 running this change's image: `kiseki-cli --can
+  can0 --id trident-ebb36 identify` (note `uid_hash` and the printed
+  `Katapult CAN UUID`); reach Katapult
+  (double reset) and run step 1 of test 237 (the listed UUID); power-cycle.
+  On the SKR: run test 229 (its identity line).
+- **Expected:** the listed UUID equals the printed `Katapult CAN UUID`,
+  the low 6 bytes of `uid_hash`, low byte
+  first (`uid_hash` `0x....FCDDEEFF0011` gives `1100ffeeddfc`; write both
+  down). If they differ, the UID byte order or the hash
+  differs from the user's description: report both values, and use
+  `--katapult-uuid` until it is resolved.

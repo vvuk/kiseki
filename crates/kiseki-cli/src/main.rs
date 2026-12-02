@@ -155,6 +155,15 @@ where
                 caps.max_message,
                 c.max_message()
             );
+            if info.uid_hash != 0 {
+                // The chip's Katapult CAN UUID (user decision 2026-12-02):
+                // what `cargo build-fw ... --flash --katapult-uuid` takes.
+                let u = kiseki_proto::identity::katapult_can_uuid(info.uid_hash);
+                println!(
+                    "Katapult CAN UUID {}",
+                    u.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                );
+            }
             match c.request::<SystemInfoEp>(&()) {
                 Ok(s) => {
                     println!("{s:#?}");

@@ -54,6 +54,14 @@ Source of truth is the code; this doc explains it and records why.
   host -> device topics), its path, assigned 1-byte key and postcard-rpc
   schema key (path + type schema). Any type, path or key change changes the
   hash.
+- `SEMANTIC_REVISION = 1` (`kiseki-proto`): meanings the types cannot
+  show, folded into `SCHEMA_HASH` (as `"semantic-revision"` and the value,
+  after the protocol version; revision 0 adds nothing) while
+  `PROTOCOL_VERSION` stays frozen (user decision: no bump before a test
+  version is tagged). 1: `DeviceInfo::uid_hash` is fasthash64 of the chip
+  id (ksk-z91r, user decision 2026-12-02). A firmware from before a
+  revision has another schema hash, so the host treats it as another
+  schema.
 - `PROTOCOL_VERSION = 12`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
@@ -264,13 +272,19 @@ name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 "rebuild ... and flash"); `kiseki-cli identify` prints them.
-`DeviceInfo::uid_hash` is `identity::hash64` of the chip's unique id (the
-STM32's 96-bit UID in memory byte order; the RP2040's 8-byte flash-chip
-unique id; 0 only when the HAL has none, the simulator by default): the
-flash step compares it with the UID it reads through the debug probe, so
-it writes only the board whose state it checked
-(`docs/firmware-flash-proposal.md` section 11). A read like the rest of
-Describe: it never restarts the host-loss timer.
+`DeviceInfo::uid_hash` is `identity::uid_hash`: fasthash64 with seed
+`0xA16231A7` of the chip's unique id (the STM32's 12 UID bytes in memory
+order; the RP2040's 8-byte flash-chip unique id; 0 only when the HAL has
+none, the simulator by default). User decision 2026-12-02 (before it was
+`hash64`, FNV-1a-64 with the SplitMix64 finaliser); the hash is Katapult's,
+so its low 6 bytes, low byte first, are the chip's Katapult CAN UUID
+(`docs/katapult-interface.md` "fasthash64 and the CAN UUID"). The flash
+step compares it with the UID it reads through the debug probe, so it
+writes only the board whose state it checked
+(`docs/firmware-flash-proposal.md` section 11), and addresses the Katapult
+node a CAN board resets into by it (section 14). A read like the rest of
+Describe: it never restarts the host-loss timer. The meaning change is
+folded into `SCHEMA_HASH` by `SEMANTIC_REVISION` (below).
 
 The hash is `BuildOptions::build_hash(base)` (`kiseki-board`): SHA-256 of a
 tag, the base hash (`Device::build_hash`: board file hash and link name)
@@ -952,7 +966,7 @@ different command's answer.
 | `0x001..=0x0FF` | reserved: future time-critical broadcasts | high |
 | `0x100 + 2N` | host -> node `N`, `N` in `0..=63` | normal |
 | `0x101 + 2N` | node `N` -> host | normal |
-| `0x180..=0x6FF` | unassigned (reserved) | |
+| `0x180..=0x6FF` | unassigned (reserved); Katapult's ids lie here (below) | |
 | `0x700 + N` | probe reply: the device holds node `N` | low |
 | `0x740` | probe reply: the device holds no node id | low |
 | `0x741..=0x7AF` | unassigned (reserved) | |
@@ -966,6 +980,15 @@ different command's answer.
 | `0x7E3` | reset refused: busy (device) | low |
 | `0x7E4..=0x7EF` | reserved for discovery | low |
 | `0x7F0..=0x7FF` | invalid in CAN 2.0A, never used | |
+
+Katapult's identifiers on the same bus (user-stated, not Kiseki's;
+`docs/katapult-interface.md` "CAN identifiers and node id assignment"):
+admin `0x3F0` (host) and `0x3F1` (nodes), and node `n` (128..=255) on
+`0x100 + 2n` / `0x101 + 2n`, i.e. `0x200..=0x2FF`. All lie in Kiseki's
+unassigned `0x180..=0x6FF`, clear of Kiseki's node pairs (node ids
+`0..=63`, `0x100..=0x17F`) and its discovery ids; checked at compile time
+and by a test (`kiseki-flash` `katapult/can.rs`). The flash step (slice 4)
+gives the node it flashes id 128 (`0x200`/`0x201`).
 
 **Bit rate** (PROPOSED): 1 Mbit/s by default. A printer's CAN bus is short
 (a few metres: 1 Mbit/s allows about 25 m), every common USB-CAN adapter

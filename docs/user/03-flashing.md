@@ -6,7 +6,7 @@
 > Mini E3 V3.0 was flashed through Katapult with its flashtool, a debug
 > probe was attached to read its log, and the image booted, enumerated on
 > USB and answered `identify`. Everything about the EBB36 and the Octopus H723, Katapult over
-> CAN, and the reboot-into-Katapult request is **untested on hardware**.
+> CAN (by hand and through `cargo build-fw --flash`), and the reboot-into-Katapult request is **untested on hardware**.
 
 There are two ways to put Kiseki on a board: a debug probe, or the Katapult
 bootloader. Every board file assumes Katapult is installed, so every default
@@ -179,14 +179,15 @@ not known, and that one that is stays on, frozen, while the probe writes.
 | `--probe VID:PID[:SN]` | the probe, when several are attached; with `--yes` it also answers the identity confirmation |
 | `--force-release` | reset although a driver is enabled (never covers an unknown state) |
 | `--accept-unknown-state` | flash although the board's state could not be read |
-| `--yes` | answer the confirmation (when the identity is not checked, only together with the flag that named the board: `--probe`, `--usb-path`, `--uf2-dir` or `--port`); never accepts an unknown state |
+| `--yes` | answer the confirmation (when the identity is not checked, only together with the flag that named the board: `--probe`, `--usb-path`, `--uf2-dir`, `--port` or `--katapult-uuid`); never accepts an unknown state |
 | `--dead-board` | the board need not answer (blank or crashed image); its state and identity are then unknown |
 
 Exit status: 0 flashed and checked; 1 failed after the board was touched
 (the message says what state it is likely in: a failed download leaves a
 partly written image the probe can always rewrite, run it again); 2
-refused before anything was touched. One device per run; CAN boards are
-not found yet (slice 4).
+refused before anything was touched. One device per run; the probe-rs
+method finds USB boards only (CAN boards flash through Katapult over CAN,
+below).
 
 **Ctrl-C during a flash** (also SIGTERM or SIGHUP, e.g. a closed
 terminal). Before probe-rs starts and after it ends, Ctrl-C stops the tool
@@ -356,7 +357,50 @@ Katapult's flashtool reboots a board into Katapult on its own only when it
 recognises the board as running the firmware it was written for; it does not
 recognise Kiseki, which is why Kiseki has its own request.
 
-## With Katapult over CAN (EBB36)
+## With the build tool: `cargo build-fw --flash` (Katapult over CAN, EBB36)
+
+> **Hardware status:** simulator and in-memory CAN bus only; **never run
+> on a real bus** (hardware tests 236 to 238).
+
+A board whose board file says `katapult` on a CAN link flashes through
+Katapult over CAN by default:
+
+```sh
+sudo ip link set can0 up type can bitrate 1000000     # as for normal use
+cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print   # the plan; touches nothing
+cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash
+```
+
+What it does: locks the interface and the device id for the whole run (a
+running daemon refuses it: stop it first); finds the board by Kiseki
+discovery under its id (then `previous-id`), which, like any host start,
+resets the node ids of the Kiseki devices on that interface; reads its
+state (refusals as for the other methods) and its chip id's hash
+`uid_hash`, whose low 6 bytes are the UUID the board's Katapult will
+answer with; asks the board to reset into Katapult; waits up to 10 s for
+that UUID to answer Katapult's query; gives it node id 128, checks its
+UUID with GET_CANBUS_ID, writes and reads back every block, COMPLETE;
+then waits for the board to answer discovery under its id with the build
+hash just built. Other Katapult nodes and other firmwares' nodes on the
+bus are never addressed. Sent to the whole bus: Katapult's query and one
+"set node id" for this board's UUID; never Katapult's "clear every node
+id". `kiseki-cli --can can0 --id <id> identify` prints the board's
+`Katapult CAN UUID`.
+
+A board already waiting in Katapult (blank, stuck after an interrupted
+flash, or running an older Kiseki image whose chip-id hash meant
+something else) is written only when named: `--katapult-uuid <12 hex
+digits>` (the UUID as Katapult's tools print it; an interrupted run prints
+it in its recovery text). Its identity cannot be checked: with `--yes`
+too it is not asked; on a terminal it asks; without a terminal and
+without `--yes` it is refused. A board without a printer config needs
+`--can-interface IF` as well (and `--device-id ID`).
+
+Exit status and Ctrl-C as for Katapult over USB: 3 when the board is left
+waiting in Katapult (the message names `--katapult-uuid <uuid>` to run it
+again).
+
+## With Katapult over CAN by hand (EBB36)
 
 Prerequisites: Katapult built for the STM32G0B1 with CAN on PB0/PB1, the
 8 KiB offset and **the same bit rate as Kiseki** (1 Mbit/s by default;
@@ -471,7 +515,7 @@ Then `kiseki-cli --serial "$DEV" identify` should answer
 
 ## Not yet
 
-* Katapult over CAN and the STM32 ROM DFU are not wrapped by the build tool.
+* The STM32 ROM DFU is not wrapped by the build tool.
 * Kiseki cannot enter the STM32 ROM bootloader from the application (the
   RP2040's it can).
 * Flashing from an SD card works only with the vendor's SD-card bootloader

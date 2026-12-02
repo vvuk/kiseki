@@ -176,7 +176,7 @@ Matching the bootloader device to the board just rebooted (cases 1, 2):
 | link | rule |
 |---|---|
 | USB | record the device's USB physical path (sysfs bus-port chain, e.g. `1-1.3`) before the reboot; afterwards exactly one bootloader device of the expected kind (`1d50:6177` or `2e8a:0003`) must appear on **that path**. Bootloader devices on other paths are ignored. None within the timeout, or anything else on that path: refuse, list what was seen |
-| CAN | before the reboot, ask the bus for waiting Katapult nodes: any present -> refuse (Katapult's query is reliable only with a single node waiting; flash or reset that one first, or `--uuid`). After the reboot exactly one new node must answer; its UUID is used for the session |
+| CAN | (superseded by section 14: the node is addressed by the UUID computed from the board's `uid_hash`; other waiting nodes are ignored) before the reboot, ask the bus for waiting Katapult nodes: any present -> refuse (Katapult's query is reliable only with a single node waiting; flash or reset that one first, or `--uuid`). After the reboot exactly one new node must answer; its UUID is used for the session |
 | probe | section 2.1 |
 | every method | the bootloader's MCU (Katapult CONNECT string; RP2040 for PICOBOOT) must belong to the board file's chip family, else refuse before writing |
 
@@ -618,3 +618,111 @@ INTERFACE_RESET recovery, nusb's claim of the interface while the
 mass-storage side is mounted); erase/write/read timing (estimate under 5 s
 for 100 KiB); REBOOT starting the new image; the udev rule; the contents of
 `INFO_UF2.TXT`; a mount's sysfs block device leading to the USB port.
+
+## 14. Slice 4 as built (ksk-z91r, simulator and in-memory CAN only, NOT on hardware)
+
+User decisions of 2026-12-02 (DECIDED, `docs/decisions.md`): the Katapult
+CAN UUID is computed, not discovered: `kiseki/describe` `uid_hash` is
+REDEFINED as fasthash64 (seed `0xA16231A7`) of the raw chip id (STM32: 12
+UID bytes in memory order; RP2040: the 8-byte flash-chip id) and the UUID
+is its low 6 bytes, low byte first (`docs/katapult-interface.md`
+"fasthash64 and the CAN UUID"); no new wire field, `SCHEMA_HASH` changes
+through `SEMANTIC_REVISION` 1 (`docs/protocol.md`); a normal CAN flash
+needs no extra flag; a board already in Katapult only by
+`--katapult-uuid` with the shared rule for an unchecked identity; "the
+next Katapult that appears" is not built.
+
+Code in `crates/kiseki-flash`: `katapult/can.rs` (the admin ids and
+commands, query and set-id, `CanPort` (raw frames of an interface),
+`NodePort` (slice 2's byte `Port` over a node's id pair: pieces of up to 8
+bytes, 200 us apart, frames on other ids ignored), UUID parsing and
+printing, compile-time checks that Kiseki's ids stay clear of Katapult's),
+`katapult/cansim.rs` (`CanKatapult`: the admin rules around slice 2's
+`SimKatapult`, the duplicate-id drop, stream frame faults; `attach` to an
+in-memory virtual-time bus), `canflow.rs` (plan, `--print`, the flow),
+`client::get_canbus_id`; `env.rs` gained `Env::can_port` (SocketCAN in
+`SystemEnv`, the interface lock shared with the run's), `DynCan` (a
+`CanPort` as kiseki-link frame I/O, for discovery and node links) and a
+generic `LinkSession`; `flow.rs` gained `check_known` (the state
+refusals, shared by every method). `kiseki-proto`: `fasthash64`,
+`uid_hash`, `katapult_can_uuid`, `SEMANTIC_REVISION`; fw-core's describe
+uses `uid_hash`. `cargo build-fw` gained `--katapult-uuid` and
+`--can-interface`; `Target` the config's CAN interface and bit rate.
+`kiseki-cli identify` prints the Katapult CAN UUID.
+
+The flow, in order: image read and checked; the interface lock
+(`can-<if>`) and the device-id locks (id and previous id) for the whole
+run; `--katapult-uuid` goes to case 3 below; Kiseki discovery: a bring-up
+on the interface (reset of node ids, refused while a device's host is
+alive, as at a host start), the device under `id`, then `previous-id`;
+its identity (another schema: refused, see below); the state reads over
+its node link (`Never`-class: Describe with `uid_hash`, Position per
+motor, ThermalInfo and a report); `uid_hash` 0: refused; slice 1's
+refusals (moving always; a driver enabled or a heater on unless
+`--force-release`); a query: a Katapult node already answering with this
+board's UUID refuses (two chips, one UUID), other waiting nodes are named
+and ignored; the notice and confirmation; signals held; the bootloader
+request over the node link (a lost reply is not a failure by itself);
+query every 100 ms for 10 s until the computed UUID answers; set node id
+128 for that UUID; GET_CANBUS_ID on `0x200`/`0x201` must give it (else
+nothing is written); slice 2's session (CONNECT checks, read-back check
+before writing, blocks, EOF, read-back of every block, COMPLETE); the
+come-back check: passive discovery scans (they change nothing) until the
+device answers under its new id, with this host's schema and this run's
+build hash, 10 s.
+
+Case 3, `--katapult-uuid UUID`: nothing Kiseki is sent; the notice says
+IDENTITY NOT CHECKED; the shared rule (`--katapult-uuid` with `--yes`, a
+terminal question, or refused without a terminal; `confirm.rs`); a query
+(informational: a node still holding an id from an interrupted run does
+not answer it); set-id, GET_CANBUS_ID (no answer: refused, nothing
+written), the session and the come-back check. The image must carry a
+device id (else nothing could be checked afterwards).
+
+| item | as built | status |
+|---|---|---|
+| method | `katapult` on a CAN link is the default for a Katapult board (the EBB36 needs no `--flash-method`); `--port`, `--dead-board`, `--probe`, `--usb-path`, `--uf2-dir` refused with it | PROPOSED |
+| interface | the config's `link "can" interface=`; `--can-interface` for a board without a config (with one it must agree); its bit rate for the discovery timeouts | PROPOSED |
+| finding | a Kiseki bring-up (resets every Kiseki device's node id on the interface, as a host start; the interface lock keeps other Kiseki hosts off) rather than a passive scan, because the state reads need a node link | PROPOSED |
+| clear `[0x12]` | NEVER sent: it drops the id of every Katapult node on the bus; a board that just reset into Katapult has none (question 9), and set-id for our UUID makes a stale node holding 128 drop it (user-stated rule); a stale node holding another id is untouched | PROPOSED |
+| node id | 128 (`0x200`/`0x201`), the first id Katapult's own tool uses | PROPOSED |
+| pacing | 200 us between the CAN frames of one command (question 7); stop-and-wait per command as on USB | PROPOSED |
+| other nodes | query replies with a last byte other than `0x11` and frames on other ids are ignored, never answered; other Katapult nodes are named in a note and never addressed | PROPOSED |
+| `uid_hash` 0 or another schema | refused before anything is reset, naming `--katapult-uuid` and listing the Katapult nodes waiting without an id. An image from before decision 1 reports `uid_hash` with the old meaning; it cannot be told by the value, but its schema hash differs (`SEMANTIC_REVISION`), so it is refused as "another schema": no state, no UUID. Such a board is reached by its double reset or button (or the old `kiseki-cli bootloader`) and flashed once with `--katapult-uuid` | PROPOSED |
+| unknown state | not accepted on CAN (`--accept-unknown-state` has nothing to act on: without the state reads there is no UUID) | PROPOSED |
+| recovery | every failure with the board left in Katapult names `--katapult-uuid <uuid>` (the computed one) and the debug probe by hand (`fw/README.md`); exit codes as slice 2 (3 left in Katapult) | PROPOSED |
+| come back | passive discovery scans for 10 s, schema and build hash compared | PROPOSED |
+| `kiseki-cli identify` | prints `Katapult CAN UUID <12 hex>` when `uid_hash` is known (what `--katapult-uuid` takes) | PROPOSED |
+
+Differences from section 8 and 4.1: the CAN row of 4.1 ("before the
+reboot any waiting Katapult refuses; after it exactly one new node must
+answer") is replaced by addressing the computed UUID (user decision 2):
+other waiting nodes no longer refuse; `--uuid` is called
+`--katapult-uuid`; section 4.3's "CAN has no fallback" for another schema
+holds (refused). Bus-wide sends are stated in `--print`.
+
+Tests: the user's three fasthash64 vectors, the UID vector and the
+schema-hash change (`kiseki-proto`); UUID parsing, the query-reply filter,
+Kiseki's ids clear of Katapult's (`katapult/can.rs`); the admin rules, two
+Katapult nodes and another firmware's node on one bus, the stream reaching
+only the node given the id (`katapult/cansim.rs`); the whole flow on an
+in-memory virtual-time CAN bus with a real simulated Kiseki CAN device
+(fw-core discovery, describe, bootloader request) that turns into the
+simulated Katapult node and comes back as a new simulated device with the
+written build hash (`tests_can.rs`): success, the simulator's describe and
+the host's hash agree, a crowded bus (another waiting Katapult, a stale node
+holding 128, another firmware's node), stream frame faults, the node never
+appearing under the computed UUID, no chip id, not found (waiting nodes
+listed), a signal mid-transfer then the rerun by `--katapult-uuid`, the
+three confirmation cases, `--katapult-uuid` without a node, a wrong build
+hash and no come-back. `cargo build-fw` plan and flag tests
+(`kiseki-fwbuild` `tests/printer.rs`). Not tested: a real SocketCAN
+interface (no `vcan` test was added; `SystemEnv::can_port` is the existing
+`SocketCanIo` behind the trait); another schema on CAN (the simulator has
+no knob for its schema hash; the check is the same comparison as slice 2's).
+
+Not shown without hardware (tests 236 to 238): every CAN fact in
+`docs/katapult-interface.md` (ids, query reply, set-id, the byte stream,
+GET_CANBUS_ID, questions 7 to 10), that the EBB36's Katapult runs FDCAN at
+1 Mbit/s (test 88), that `uid_hash`'s low 6 bytes are the UUID a real
+Katapult reports, timing of a flash over CAN.
