@@ -7,9 +7,12 @@
 // the probe is only configured and read.
 //
 // The Eddy USB image must be this config's (`cargo build-fw
-// configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`): 400 kHz on
-// the board's own pull-ups (test 217, 2026-12-02: the chip answers with
-// the RP2040's internal pull-ups off, at 100 and at 400 kHz).
+// configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`): 100 kHz with
+// the internal pull-ups on. The board HAS external pull-ups and also runs
+// at 400 kHz with the internal ones off (test 217, 2026-12-02); this file
+// stays at 100 kHz / internal until ksk-ekpa is fixed, because the image
+// for 400 kHz / external reports the same build hash as an image built
+// with no options, which the host could not tell apart.
 include "ender3-hwtest.kdl"
 format-version 1
 
@@ -23,7 +26,8 @@ temperature-sensor "coil" sensor="eddy:TH0" {
 
 eddy-probe "eddy" sensor="eddy:LDC" {
     chip "ldc1612" address=0x2a channel=0  // answers at 0x2A (test 213)
-    i2c-khz 400               // external pull-ups on the board (test 217)
+    i2c-khz 100               // 400 also works (test 217); see the header
+    i2c-internal-pull-ups #true
     reference-clock "external" hz=12_000_000  // user-stated: the board's 12 MHz oscillator
     fin-divider 2
     fref-divider 1

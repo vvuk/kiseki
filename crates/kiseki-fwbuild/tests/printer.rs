@@ -365,8 +365,15 @@ fn every_device_of_every_example_printer_resolves() {
             let p = plan_file(&path, &format!("--device {}", d.name))
                 .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), d.name));
             n += 1;
+            // The Eddy USB of `ender3-eddy-usb-hwtest.kdl` is the one
+            // RP2040 device; every other example device is an STM32.
+            let krate = if p.board_file.to_string_lossy().contains("btt-eddy-usb") {
+                "-p kiseki-fw-rp"
+            } else {
+                "-p kiseki-fw-stm32"
+            };
             assert!(
-                p.cargo_args.join(" ").contains("-p kiseki-fw-stm32"),
+                p.cargo_args.join(" ").contains(krate),
                 "{}",
                 p.command_line()
             );
