@@ -142,7 +142,7 @@ Three classes. The class is a property of the method, fixed in
 would be meaningless. Readers never queue. This matches the existing
 "command time" notion: the command thread *is* command time.
 
-**Allowed by state** (anything else is refused with `state`, nothing sent
+**Allowed by state** (an eddy calibration session adds rows: [eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md) 5.4, proposal) (anything else is refused with `state`, nothing sent
 to a device):
 
 | | config-error | no-device | connecting | idle | printing | paused | faulted | shutdown |

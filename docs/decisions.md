@@ -1041,3 +1041,17 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | Recovery text for a CAN board left in Katapult names `--katapult-uuid <computed uuid>` and the debug probe by hand (`fw/README.md`; the tool's probe-rs method does not find CAN boards) | the rerun path the user can copy | PROPOSED | [firmware-flash-proposal](firmware-flash-proposal.md) 14 |
 | `kiseki-cli identify` prints `Katapult CAN UUID <12 hex>` when `uid_hash` is known | the value `--katapult-uuid` takes | PROPOSED | [firmware-flash-proposal](firmware-flash-proposal.md) 14 |
 | Unknown board state with an unchecked probe identity and no terminal: the one refusal names every flag needed (`--accept-unknown-state` and `--probe VID:PID:SERIAL --yes`) | following the message must not meet a second refusal (review of ksk-31m9) | impl | [firmware-flash-proposal](firmware-flash-proposal.md) 11 |
+
+## Eddy calibration through the daemon (2026-12-02, ksk-ih46, proposal)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Calibration exposed as typed `eddy.*` methods (status, start, jog, accept, abort, reset-jog), all queued; no G-code | a console line cannot carry the stale-jog guard; a file could jog blind | PROPOSED | [eddy-calibration-daemon-proposal](eddy-calibration-daemon-proposal.md) 3 |
+| A jog (and accept) carries the session id and jog count, is refused `busy` unless the queue is empty, `stale` if picked up more than 1 s after intake; clients never retry | a jog runs at most once and only promptly | PROPOSED | same, 4 |
+| Any client may act on a session; no idle timeout; the session survives the client going away | the count makes concurrent views safe; a timeout changes nothing physical | PROPOSED | same, 5 |
+| X/Y motion refused while a calibration session is open, in the machine layer | accept sweeps at the current X/Y | PROPOSED | same, 2 F5 |
+| `machine.disable`/M84, `config.reload`, `session.reconnect`, `job.start`, `machine.home` refused while a session is open; console lines limited to the slice-3b allow-list | prevent the drops the daemon can prevent; keep the coil in place | PROPOSED | same, 5.4 |
+| After a successful accept the daemon updates the calibration in its held config | otherwise the next `config.reload` sees a changed config and releases the motors | PROPOSED | same, 6 |
+| New API error code `stale` (API_VERSION stays 0) | the page re-reads instead of showing an error | PROPOSED | same, 3.2 |
+| Web calibration on its own page `#/probe` | modal procedure | PROPOSED | same, 9 |
+| Jog budget across a new `Machine` (reconnect, reload, daemon restart): reset today | left to ksk-p09v | OPEN | same, 2 F4 |

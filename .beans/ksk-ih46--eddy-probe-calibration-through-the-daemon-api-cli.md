@@ -1,0 +1,18 @@
+---
+# ksk-ih46
+title: Eddy probe calibration through the daemon (API, CLI client, web page)
+status: in-progress
+type: feature
+created_at: 2026-12-02T20:39:34Z
+updated_at: 2026-12-02T20:39:34Z
+parent: ksk-a7ay
+---
+
+User request 2026-12-02: eddy calibration must be drivable through kiseki-daemon; in production it will be driven by a web page. Today `eddy-probe`, `eddy-probe-calibrate start|accept|abort|reset-jog` and `zjog` exist only in `kiseki-cli machine` (crates/kiseki-cli/src/machine_cmd.rs) over `Machine::eddy_probe_*` (crates/kiseki-machine).
+
+- [x] design proposal with staged plan and user decisions (designer): docs/eddy-calibration-daemon-proposal.md; slices ksk-ffhm, ksk-z7rn
+- [ ] user decisions recorded in docs/decisions.md
+- [ ] slice 1: kiseki-api methods and state, daemon, `kiseki-cli --daemon` client, virtual-time tests
+- [ ] slice 2: web calibration page
+- [ ] review and fix round (safety-critical: blind Z jog)
+- [ ] hardware-test-queue entries

@@ -755,6 +755,8 @@ dwell window are averaged.
 
 ## User procedure (PROPOSED; nothing run on hardware)
 
+Through the daemon (proposal, not built): [eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md); it differs on the one-session rule and on the jog budget across sessions (its section 12).
+
 **One interactive session** (review finding 1; the user's Z is belted
 through a geared motor and **drops** when the drivers release). The
 drivers release at the end of every `kiseki-cli machine` run (also the
