@@ -17,6 +17,6 @@ Stage 2 (board-level eddy-probe): board files may declare an on-board probe with
 
 User decisions 2026-12-02 (this conversation): one way per option, --config-node first, from= name, i2c-khz/pull-ups default in board, overridable by printer, thermistor out, unnamed board objects not exposed, pin choice stays compile time, ignore EBB36 size for now.
 
-- [ ] design proposal + decisions rows
-- [ ] stage 1
-- [ ] stage 2
+- [x] design proposal + decisions rows (docs/board-mode-config-proposal.md; user decisions 1-6 there pending)
+- [ ] stage 1 (ksk-zb42)
+- [ ] stage 2 (ksk-m73k)

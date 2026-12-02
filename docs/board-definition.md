@@ -521,3 +521,6 @@ for `fitted=#true` and `fitted=#false`. Giving both forms on one node is an erro
 * Non-STM32 capability tables (RP2040).
 * LED/status-pin policy (heartbeat, fault indication).
 * Machine-checkable source citations per fact (currently comments).
+
+
+On-board eddy probe (`eddy-probe "NAME" bus=...`): PROPOSAL in `docs/board-mode-config-proposal.md` section 3 (ksk-g6xe), not built.

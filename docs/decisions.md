@@ -1061,3 +1061,14 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | New API error code `stale` (API_VERSION stays 0) | the page re-reads instead of showing an error | DECIDED 2026-12-02, impl | same, 3.2 |
 | Web calibration on its own page, route `#/calibration`: one calibration page whose first section is the eddy probe (heater, input-shaper, pressure-advance calibration expected to join later) | modal procedure | DECIDED 2026-12-02 (slice 2) | same, 9 |
 | Jog budget across a new `Machine` (reconnect, reload, daemon restart): reset today | left to ksk-p09v | OPEN | same, 2 F4 |
+
+## Board mode as config, board eddy probe (2026-12-02, ksk-g6xe)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Board mode as an in-memory printer config (one device on the board) with repeatable `--config-node`; the generic firmware-option flags removed; one derivation (`kiseki_config::firmware_options`); board-level `eddy-probe` with printer `from=`, child-by-child override, printer-only children refused in the board, wiring not overridable, board objects not printer objects until named, board mode compiles a board probe in; thermistor out of the probe node; pins stay compile time | one way per option (user, 2026-12-02) | DECIDED (user, 2026-12-02), design | [board-mode-config](board-mode-config-proposal.md) |
+| `--config-node` value: KDL nodes, `@file` relative to the caller; each value a layer with include rules (replace, remove); device children placed by name into `device "main"`; `device`/`format-version`/`include` refused; removed flags refused naming their node | shortest commands, include semantics reused | PROPOSED | same, 2.1-2.5 |
+| A board-mode image is a config build: hash = `expected_build` of the generated config; the empty-options image is only a direct `fw/` build; `--print` shows the generated config | a printer config with the same options accepts the image | PROPOSED | same, 2.6 |
+| Board `eddy-probe` node: `bus=` a board `i2c-bus` only; children `chip`, `reference-clock`, `i2c-khz`, `i2c-internal-pull-ups`; at most one per board; `kiseki-board` checks names, the config parser checks values (printer load, board mode, `kiseki-cli board check`) | one parser | PROPOSED | same, 3 |
+| Plain board-mode G0 images lose the generic defaults (I2C1 probe bus, LED chain) | follows from one derivation | DECIDED 2026-12-02 (user): accepted | same, decision 1 |
+| Board-mode device name fixed `main`; removed flags gone at once (no aliases); widening the board probe child set | — | DECIDED 2026-12-02 (user): all six as recommended (device children into `device "main"` by name; flags gone in slice 1; board probe children chip, reference-clock, i2c-khz, i2c-internal-pull-ups only; names checked in kiseki-board, values by the config parser; device always `main`) | same, decisions 2-6 |

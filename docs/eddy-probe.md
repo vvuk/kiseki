@@ -224,6 +224,8 @@ biased, only noisier).
 
 ## Firmware (STM32, implemented, not run on hardware)
 
+> Board-declared probes, `from=` and board mode as a config: `docs/board-mode-config-proposal.md` (PROPOSAL, ksk-g6xe).
+
 The LDC1612 driver is one task for both firmware crates (user decision
 2026-12-01): `fw/kiseki-fw-support/src/ldc1612_task.rs` (feature
 `ldc1612-task`: configure, poll, the session and the outer loop with

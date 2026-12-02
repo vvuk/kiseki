@@ -147,6 +147,8 @@ or a rustc wrapper (it would affect the host workspace); only `[alias]`.
 
 ### 4.2 Grammar
 
+> Superseded for board mode by `docs/board-mode-config-proposal.md` (ksk-g6xe, PROPOSAL): `--board` builds an in-memory printer config with `--config-node`; the generic flags below go.
+
 ```text
 cargo build-fw <printer.kdl> --device <name> [common]
 cargo build-fw <board.board.kdl | board-id> --board [generic] [common]
@@ -358,6 +360,8 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   also at one checkout path and an in-tree target directory.
 
 ### Slice 2 as built
+
+> The generic flags described here are to be replaced by `--config-node` (`docs/board-mode-config-proposal.md`).
 
 * `crates/kiseki-fwbuild` (root workspace; `args.rs` parse, `plan.rs` a pure
   resolution to the options text, cargo command, environment and paths,
