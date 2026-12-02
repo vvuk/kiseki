@@ -161,7 +161,8 @@ pub fn claim_devices(
         let (device, link) = match &e {
             kiseki_link::owner::OwnershipError::InUse { device, .. }
             | kiseki_link::owner::OwnershipError::NotFound { device, .. }
-            | kiseki_link::owner::OwnershipError::LockDir { device, .. } => {
+            | kiseki_link::owner::OwnershipError::LockDir { device, .. }
+            | kiseki_link::owner::OwnershipError::Changed { device } => {
                 (owner_device_name(cfg, device), device.clone())
             }
         };

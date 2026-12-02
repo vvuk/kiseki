@@ -49,7 +49,7 @@
 //! else `$KISEKI_LOCK_DIR` if set, else [`DEFAULT_LOCK_DIR`]. Threat model
 //! (PROPOSED): local users of a shared machine. Kiseki never damages a file
 //! through the lock directory: the directory must be a real directory
-//! (not a symbolic link) owned by root or the current user, sticky if it is
+//! (not a symbolic link) owned by root or the current user, sticky if it is group- or
 //! world-writable; a lock file is opened without following a symbolic
 //! link (`O_NOFOLLOW`), must be a regular file with one link, is written
 //! only after its lock is held and only while the path still names the
@@ -116,9 +116,19 @@ pub enum OwnershipError {
         /// What `stat` said.
         err: std::io::Error,
     },
+    /// The node at the path changed (a board unplugged and another one, or
+    /// the same one re-enumerated, took the name) between the claim and the
+    /// open, every time it was tried; nothing was written to it.
+    #[error(
+        "{device} changed while it was being opened (the board was re-plugged or reset?); nothing was sent to it; try again"
+    )]
+    Changed {
+        /// The device path.
+        device: String,
+    },
     /// The lock directory or file cannot be used.
     #[error(
-        "cannot lock {device}: lock file {}: {err} (the lock directory must be a directory owned by root or this user, sticky if world-writable, and writable by every Kiseki process; set {LOCK_DIR_ENV} to another directory for all of them)",
+        "cannot lock {device}: lock file {}: {err} (the lock directory must be a directory owned by root or this user, sticky if group- or world-writable, and writable by every Kiseki process; set {LOCK_DIR_ENV} to another directory for all of them)",
         lock.display()
     )]
     LockDir {
@@ -187,6 +197,8 @@ pub fn private_lock_dir_for_tests() -> PathBuf {
         .get_or_init(|| {
             let d = std::env::temp_dir().join(format!("kiseki-test-locks-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&d);
+            // Not group-writable whatever the umask (the lock directory rule).
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755));
             d
         })
         .clone();
@@ -223,13 +235,54 @@ pub fn serial_lock_name(path: &str) -> Result<String, OwnershipError> {
         device: path.to_string(),
         err,
     })?;
-    Ok(if m.file_type().is_char_device() {
-        let (major, minor) = major_minor(m.rdev());
-        format!("dev-{major}-{minor}.lock")
-    } else {
-        // Not a device node (tests): the file's identity.
-        format!("file-{}-{}.lock", m.dev(), m.ino())
-    })
+    Ok(NodeKey::of(&m).lock_name())
+}
+
+/// What names a node: a character device by its device number, anything
+/// else (a plain file in tests) by (filesystem, inode).
+#[derive(Debug, Clone, Copy)]
+pub struct NodeKey {
+    char_rdev: Option<u64>,
+    dev: u64,
+    ino: u64,
+}
+
+impl NodeKey {
+    /// The key of a `stat` result (of a path, or of an open file).
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        NodeKey {
+            char_rdev: m.file_type().is_char_device().then(|| m.rdev()),
+            dev: m.dev(),
+            ino: m.ino(),
+        }
+    }
+
+    /// The key of the file open as `fd` in this process (`stat` of
+    /// `/proc/self/fd/N`, which resolves to the open file itself, not to
+    /// whatever its path names now).
+    pub fn of_fd(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
+        std::fs::metadata(format!("/proc/self/fd/{fd}")).map(|m| Self::of(&m))
+    }
+
+    /// Whether two keys name the same node.
+    pub fn same(&self, o: &NodeKey) -> bool {
+        match (self.char_rdev, o.char_rdev) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.dev == o.dev && self.ino == o.ino,
+            _ => false,
+        }
+    }
+
+    fn lock_name(&self) -> String {
+        match self.char_rdev {
+            Some(r) => {
+                let (major, minor) = major_minor(r);
+                format!("dev-{major}-{minor}.lock")
+            }
+            // Not a device node (tests): the file's identity.
+            None => format!("file-{}-{}.lock", self.dev, self.ino),
+        }
+    }
 }
 
 /// Where [`usb_ids_of_node`] looks: the sysfs root and the by-id
@@ -260,23 +313,38 @@ pub fn set_identity_roots(roots: Option<IdentityRoots>) {
     *ROOTS_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = roots;
 }
 
-/// The identity roots in effect.
+/// Test-only environment variables naming a fake by-id directory and a
+/// fake sysfs root, so a test can give a pty a USB identity in a child
+/// process (the real `kiseki-cli`). Read only by debug builds
+/// (`debug_assertions`): a release build ignores them, so they cannot
+/// change which locks an installed binary takes.
+pub const TEST_BY_ID_ENV: &str = "KISEKI_TEST_BY_ID_DIR";
+/// See [`TEST_BY_ID_ENV`].
+pub const TEST_SYS_ENV: &str = "KISEKI_TEST_SYS_DIR";
+
+/// The identity roots in effect: [`set_identity_roots`], else (debug
+/// builds only) [`TEST_BY_ID_ENV`] / [`TEST_SYS_ENV`], else the system's.
 pub fn identity_roots() -> IdentityRoots {
-    ROOTS_OVERRIDE
+    if let Some(r) = ROOTS_OVERRIDE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
-        .unwrap_or_default()
-}
-
-/// Whether two `stat` results name the same node: a character device by
-/// its device number, anything else by (filesystem, inode).
-fn same_node(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    if a.file_type().is_char_device() || b.file_type().is_char_device() {
-        a.file_type().is_char_device() && b.file_type().is_char_device() && a.rdev() == b.rdev()
-    } else {
-        a.dev() == b.dev() && a.ino() == b.ino()
+    {
+        return r;
     }
+    #[allow(unused_mut)]
+    let mut r = IdentityRoots::default();
+    #[cfg(debug_assertions)]
+    {
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        if let Some(d) = env(TEST_BY_ID_ENV) {
+            r.by_id = PathBuf::from(d);
+        }
+        if let Some(d) = env(TEST_SYS_ENV) {
+            r.sys = PathBuf::from(d);
+        }
+    }
+    r
 }
 
 /// A sysfs attribute, trimmed.
@@ -313,7 +381,10 @@ fn udev_name_part(s: &str) -> String {
 /// The by-id style name of the USB interface behind the character device
 /// `rdev`, read from sysfs (`<sys>/dev/char/<major>:<minor>` up to the
 /// interface's `bInterfaceNumber` and the device's `manufacturer`,
-/// `product` and `serial`). Nothing is opened but sysfs attribute files.
+/// `product` and `serial`). The device is the first ancestor of the
+/// interface that is a USB device (has `idVendor`); one without a `serial`
+/// has no name (never its hub's). Nothing is opened but sysfs attribute
+/// files.
 fn sysfs_usb_name(sys: &Path, rdev: u64) -> Option<String> {
     let (major, minor) = major_minor(rdev);
     let node = std::fs::canonicalize(sys.join("dev/char").join(format!("{major}:{minor}"))).ok()?;
@@ -327,9 +398,8 @@ fn sysfs_usb_name(sys: &Path, rdev: u64) -> Option<String> {
             iface = attr(dir, "bInterfaceNumber");
             continue;
         }
-        if let Some(serial) = attr(dir, "serial")
-            && dir.join("idVendor").exists()
-        {
+        if dir.join("idVendor").exists() {
+            let serial = attr(dir, "serial")?;
             let iface = iface?;
             return Some(format!(
                 "usb-{}_{}_{}-if{}",
@@ -351,12 +421,18 @@ fn sysfs_usb_name(sys: &Path, rdev: u64) -> Option<String> {
 /// Empty for a pty, a non-USB tty, a board that is not a Kiseki device
 /// (a bootloader) and a path that does not resolve.
 pub fn usb_ids_of_node(roots: &IdentityRoots, path: &str) -> Vec<String> {
-    let Ok(node) = std::fs::metadata(path) else {
-        return Vec::new();
-    };
+    match std::fs::metadata(path) {
+        Ok(m) => usb_ids_of_key(roots, &NodeKey::of(&m)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// [`usb_ids_of_node`] of the node `node` (from its device number, so it
+/// can be asked of an open file: [`NodeKey::of_fd`]).
+pub fn usb_ids_of_key(roots: &IdentityRoots, node: &NodeKey) -> Vec<String> {
     let mut ids = Vec::new();
-    if node.file_type().is_char_device()
-        && let Some(name) = sysfs_usb_name(&roots.sys, node.rdev())
+    if let Some(rdev) = node.char_rdev
+        && let Some(name) = sysfs_usb_name(&roots.sys, rdev)
         && let Some(id) = usb_id_of(&name)
     {
         ids.push(id.to_string());
@@ -365,7 +441,7 @@ pub fn usb_ids_of_node(roots: &IdentityRoots, path: &str) -> Vec<String> {
         for e in rd.flatten() {
             if let Ok(name) = e.file_name().into_string()
                 && let Some(id) = usb_id_of(&name)
-                && std::fs::metadata(e.path()).is_ok_and(|m| same_node(&m, &node))
+                && std::fs::metadata(e.path()).is_ok_and(|m| NodeKey::of(&m).same(node))
             {
                 ids.push(id.to_string());
             }
@@ -533,7 +609,8 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The lock directory rule: a real directory (not a symbolic link), owned
-/// by root or `me`, sticky if world-writable.
+/// by root or `me`, sticky if group- or world-writable (any other writer
+/// could remove a held lock file and split ownership).
 fn check_dir(dir: &Path, me: u32) -> std::io::Result<()> {
     let m = std::fs::symlink_metadata(dir)?;
     if m.file_type().is_symlink() {
@@ -552,9 +629,9 @@ fn check_dir(dir: &Path, me: u32) -> std::io::Result<()> {
             m.uid()
         )));
     }
-    if m.mode() & 0o002 != 0 && m.mode() & 0o1000 == 0 {
+    if m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0 {
         return Err(refused(format!(
-            "{} is world-writable without the sticky bit",
+            "{} is group- or world-writable without the sticky bit",
             dir.display()
         )));
     }
@@ -642,7 +719,8 @@ fn read_owner(mut f: &File) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Claim every device in `claims` in a fixed order (sorted by lock file),
+/// Claim every device in `claims` in a fixed order (identity locks first,
+/// then by lock file),
 /// all or nothing: on a refusal the locks taken by this call are released
 /// again (locks the process already held stay held). Claims never block,
 /// so two processes claiming overlapping sets cannot deadlock. A serial
@@ -676,16 +754,13 @@ pub fn claim_all_with(
     for c in claims {
         match c {
             Claim::Serial(p) => {
-                let node = serial_lock_name(p)?;
-                let ids = usb_ids_of_node(roots, p);
-                add(dir.join(node), p.clone(), ids.is_empty());
-                for id in ids {
-                    add(
-                        dir.join(usb_id_lock_name(&id)),
-                        format!("USB device `{id}` (at {p})"),
-                        true,
-                    );
-                }
+                let m = std::fs::metadata(p).map_err(|err| OwnershipError::NotFound {
+                    device: p.clone(),
+                    err,
+                })?;
+                let node = NodeKey::of(&m);
+                let ids = usb_ids_of_key(roots, &node);
+                add_serial(dir, p, &node, &ids, &mut add);
             }
             Claim::Can(i) => add(
                 dir.join(can_lock_name(i)),
@@ -704,13 +779,93 @@ pub fn claim_all_with(
             ),
         }
     }
-    keyed.sort();
+    claim_keyed(keyed)
+}
+
+/// The locks of serial node `node` at `path` with the USB ids `ids`
+/// behind it.
+fn add_serial(
+    dir: &Path,
+    path: &str,
+    node: &NodeKey,
+    ids: &[String],
+    add: &mut impl FnMut(PathBuf, String, bool),
+) {
+    add(dir.join(node.lock_name()), path.to_string(), ids.is_empty());
+    for id in ids {
+        add(
+            dir.join(usb_id_lock_name(id)),
+            format!("USB device `{id}` (at {path})"),
+            true,
+        );
+    }
+}
+
+/// Take `(lock, device, persistent)` all or nothing, in the fixed order:
+/// identity locks (`usb-*`) first, then the rest, each group by name. A
+/// process refused on a board's identity therefore never holds that
+/// board's node lock, even briefly, against its owner's retry.
+fn claim_keyed(mut keyed: Vec<(PathBuf, String, bool)>) -> Result<Vec<Ownership>, OwnershipError> {
+    keyed.sort_by(|a, b| {
+        let ident = |l: &Path| {
+            !l.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("usb-"))
+        };
+        (ident(&a.0), &a.0).cmp(&(ident(&b.0), &b.0))
+    });
     // Taken in order; on an error the vector drops, releasing what this
     // call took (handles shared with earlier holders keep those).
     keyed
         .iter()
         .map(|(lock, device, persistent)| claim_kind(device, lock, *persistent))
         .collect()
+}
+
+/// How often [`claim_and_open`] retries when the opened node is not the
+/// one it claimed.
+pub const CHANGED_RETRIES: usize = 3;
+
+/// Claim the serial node at `path` and the USB identity behind it, then
+/// open it with `open`, which returns the opened handle and the key of the
+/// node it actually opened ([`NodeKey::of_fd`]); `open` must not write to
+/// the device. The open is accepted only if it is the node that was locked
+/// and the USB ids recomputed from it are among those claimed: a board
+/// unplugged and another one (or the same one re-enumerated) on that name
+/// between the claim and the open is not taken as ours. Otherwise the
+/// handle is closed, the locks released and the whole claim and open tried
+/// again, up to [`CHANGED_RETRIES`] times, then refused
+/// ([`OwnershipError::Changed`]).
+pub fn claim_and_open<T, E: From<OwnershipError>>(
+    path: &str,
+    dir: &Path,
+    roots: &IdentityRoots,
+    mut open: impl FnMut(&str) -> Result<(T, NodeKey), E>,
+) -> Result<(Vec<Ownership>, T), E> {
+    for _ in 0..CHANGED_RETRIES {
+        let m = std::fs::metadata(path).map_err(|err| OwnershipError::NotFound {
+            device: path.to_string(),
+            err,
+        })?;
+        let node = NodeKey::of(&m);
+        let ids = usb_ids_of_key(roots, &node);
+        let mut keyed: Vec<(PathBuf, String, bool)> = Vec::new();
+        add_serial(dir, path, &node, &ids, &mut |l, d, p| keyed.push((l, d, p)));
+        let owned = claim_keyed(keyed)?;
+        let (handle, opened) = open(path)?;
+        if opened.same(&node)
+            && usb_ids_of_key(roots, &opened)
+                .iter()
+                .all(|i| ids.contains(i))
+        {
+            return Ok((owned, handle));
+        }
+        drop(handle);
+        drop(owned);
+    }
+    Err(OwnershipError::Changed {
+        device: path.to_string(),
+    }
+    .into())
 }
 
 /// One device to claim with [`claim_all`].
@@ -762,6 +917,9 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
+        // Directories the tests make must pass the lock directory rule
+        // (not group-writable) whatever the user's umask.
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
         let d = std::env::temp_dir().join(format!("kiseki-owner-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1017,7 +1175,7 @@ mod tests {
     }
 
     /// The lock directory must be a real directory owned by root or us,
-    /// sticky if world-writable; a symlinked directory is refused.
+    /// sticky if group- or world-writable; a symlinked directory is refused.
     #[test]
     fn an_unsafe_lock_dir_is_refused() {
         let _g = no_fork();
@@ -1034,6 +1192,14 @@ mod tests {
         let e = claim("x", &real.join("x.lock")).unwrap_err();
         assert!(e.to_string().contains("without the sticky bit"), "{e}");
         assert!(!real.join("x.lock").exists());
+        // Delta review 4: group-writable (a shared `dialout` directory)
+        // needs the sticky bit too.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let e = claim("x", &real.join("x.lock")).unwrap_err();
+        assert!(e.to_string().contains("without the sticky bit"), "{e}");
+        assert!(!real.join("x.lock").exists());
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o1775)).unwrap();
+        drop(claim("x", &real.join("x.lock")).unwrap());
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o1777)).unwrap();
         drop(claim("x", &real.join("x.lock")).unwrap());
 
@@ -1174,6 +1340,158 @@ mod tests {
             assert!(usb_ids_of_node(&IdentityRoots::default(), &s).is_empty());
         }
         assert!(usb_ids_of_node(&roots, "/nonexistent/tty").is_empty());
+    }
+
+    /// Delta review 2: the device level is the first ancestor that is a
+    /// USB device; one without a `serial` has no identity, even when the
+    /// hub above it has a `serial` (root hubs do: the PCI address).
+    #[test]
+    fn a_device_without_a_serial_has_no_identity_not_its_hubs() {
+        let d = tmp("ident-hub");
+        let sys = d.join("sys");
+        let hub = sys.join("devices/pci0000:00/usb1/1-1");
+        let dev = hub.join("1-1.2");
+        let tty = dev.join("1-1.2:1.0/tty/ttyACM9");
+        std::fs::create_dir_all(&tty).unwrap();
+        for (dir, serial) in [(&hub, Some("hubserial")), (&dev, None)] {
+            std::fs::write(dir.join("idVendor"), "1d50\n").unwrap();
+            std::fs::write(dir.join("manufacturer"), "Kiseki\n").unwrap();
+            std::fs::write(dir.join("product"), "Kiseki device\n").unwrap();
+            if let Some(s) = serial {
+                std::fs::write(dir.join("serial"), format!("{s}\n")).unwrap();
+            }
+        }
+        std::fs::write(dev.join("1-1.2:1.0/bInterfaceNumber"), "00\n").unwrap();
+        std::fs::create_dir_all(sys.join("dev/char")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../devices/pci0000:00/usb1/1-1/1-1.2/1-1.2:1.0/tty/ttyACM9",
+            sys.join("dev/char/1:3"),
+        )
+        .unwrap();
+        let empty = d.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let roots = IdentityRoots {
+            sys: sys.clone(),
+            by_id: empty,
+        };
+        assert!(sysfs_usb_name(&sys, std::fs::metadata("/dev/null").unwrap().rdev()).is_none());
+        assert!(usb_ids_of_node(&roots, "/dev/null").is_empty());
+        // With its own serial the device is named, not the hub.
+        std::fs::write(dev.join("serial"), "own\n").unwrap();
+        assert_eq!(usb_ids_of_node(&roots, "/dev/null"), ["own"]);
+    }
+
+    /// Delta review 1: a board re-plugged between the claim and the open
+    /// (the opened node is another one, or the same node now has another
+    /// USB identity) is closed again, the locks released and the claim
+    /// retried; a node that keeps changing is refused.
+    #[test]
+    fn a_node_that_changed_between_claim_and_open_is_not_taken() {
+        let _g = no_fork();
+        let d = tmp("ident-replug");
+        let empty = d.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let roots = IdentityRoots {
+            sys: fake_sys(&d, "Kiseki", "abc"),
+            by_id: empty,
+        };
+        let locks = d.join("locks");
+        std::fs::create_dir(&locks).unwrap();
+        let key = |p: &str| NodeKey::of(&std::fs::metadata(p).unwrap());
+        let free = |name: &str| {
+            open_lock_file(&locks.join(name))
+                .unwrap()
+                .try_lock()
+                .is_ok()
+        };
+        // Opened node: another device number first, then the claimed one.
+        let mut opens = 0;
+        let (owned, got) = claim_and_open("/dev/null", &locks, &roots, |p| {
+            opens += 1;
+            let k = if opens == 1 { key("/dev/zero") } else { key(p) };
+            // The locks are held while opening.
+            assert!(!free("dev-1-3.lock") && !free(&usb_id_lock_name("abc")));
+            Ok::<_, OwnershipError>((opens, k))
+        })
+        .unwrap();
+        assert_eq!((opens, got), (2, 2));
+        assert_eq!(owned.len(), 2);
+        drop(owned);
+        // Same node, but the board behind it changed: retried, and the
+        // retry claims the new identity.
+        let serial = roots.sys.join("devices/pci0000:00/usb1/1-1/serial");
+        let mut opens = 0;
+        let (owned, _) = claim_and_open("/dev/null", &locks, &roots, |p| {
+            opens += 1;
+            if opens == 1 {
+                std::fs::write(&serial, "xyz\n").unwrap();
+            }
+            Ok::<_, OwnershipError>(((), key(p)))
+        })
+        .unwrap();
+        assert_eq!(opens, 2);
+        let mut names: Vec<_> = owned.iter().map(|o| o.lock_path().to_path_buf()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                locks.join("dev-1-3.lock"),
+                locks.join(usb_id_lock_name("xyz"))
+            ]
+        );
+        drop(owned);
+        assert!(free(&usb_id_lock_name("abc")) && free(&usb_id_lock_name("xyz")));
+        // Always another node: refused after the bounded retries, nothing
+        // held, every handle closed.
+        let mut opens = 0;
+        let e = claim_and_open("/dev/null", &locks, &roots, |_| {
+            opens += 1;
+            Ok::<_, OwnershipError>(((), key("/dev/zero")))
+        })
+        .unwrap_err();
+        assert!(matches!(e, OwnershipError::Changed { .. }), "{e}");
+        assert_eq!(opens, CHANGED_RETRIES);
+        assert!(free("dev-1-3.lock") && free(&usb_id_lock_name("xyz")));
+        // An owned identity refuses before anything is opened.
+        let owner = foreign(&locks.join(usb_id_lock_name("xyz")));
+        let e = claim_and_open(
+            "/dev/null",
+            &locks,
+            &roots,
+            |_| -> Result<((), NodeKey), OwnershipError> {
+                panic!("opened a node whose identity is owned")
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(e, OwnershipError::InUse { .. }), "{e}");
+        // Identity first: the refused claim never took the node lock.
+        assert!(free("dev-1-3.lock"));
+        drop(owner);
+    }
+
+    /// Delta review note 8: identity locks are taken before node locks.
+    #[test]
+    fn identity_locks_are_taken_first() {
+        let _g = no_fork();
+        let d = tmp("ident-order");
+        let empty = d.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let roots = IdentityRoots {
+            sys: fake_sys(&d, "Kiseki", "abc"),
+            by_id: empty,
+        };
+        let locks = d.join("locks");
+        std::fs::create_dir(&locks).unwrap();
+        let got = claim_all_with(&locks, &roots, &[Claim::Serial("/dev/null".into())]).unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|o| o.lock_path().to_path_buf())
+                .collect::<Vec<_>>(),
+            [
+                locks.join(usb_id_lock_name("abc")),
+                locks.join("dev-1-3.lock")
+            ]
+        );
     }
 
     #[test]

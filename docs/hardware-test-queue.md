@@ -5679,7 +5679,11 @@ pull-ups off, 100 kHz).
   while ! kiseki-cli --serial /dev/ttyACM0 identify; do sleep 0.2; done
   #   plug the board in: every attempt is refused (`USB device `<id>` ...
   #   is in use ... kiseki-daemon`) until you stop the loop; the daemon
-  #   comes up idle and its log shows no session error.
+  #   comes up idle and its log shows no session error (identity locks
+  #   are taken before node locks, so a refused poll never holds the
+  #   node the daemon's retry needs; a poll that lands exactly while the
+  #   board enumerates may instead say "changed while it was being
+  #   opened": also a refusal, nothing sent).
   # A board reset by its button during an interactive session:
   kill -TERM <daemon>; kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
   #   in another shell, after pressing reset: kiseki-cli --serial /dev/ttyACM0 identify -> refused (kiseki-cli)
@@ -5693,7 +5697,9 @@ pull-ups off, 100 kHz).
   firmware's link statistics, if read later, show no stray Identify), and
   `dev-166-*` of a node the board no longer has is not locked (`flock -n
   /run/lock/kiseki/dev-166-0.lock true` succeeds after the board moved to
-  `ttyACM1`). Not testable without hardware: the sysfs record of a real
+  `ttyACM1`). In its bootloader (double reset) the board has no Kiseki
+  identity: there only the port's node lock applies (not a failure).
+  Not testable without hardware: the sysfs record of a real
   CDC-ACM tty at the instant it appears (the unit test reads this
   machine's sysfs for plugged boards; the ownership tests use ptys behind
   a fake by-id directory).

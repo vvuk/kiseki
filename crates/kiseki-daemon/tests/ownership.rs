@@ -721,3 +721,120 @@ fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
     let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(o.status.success(), "{}", stderr(&o));
 }
+
+/// Delta review 3: an interactive `kiseki-cli --config ... machine`
+/// session keeps the USB identity of its board for the whole session, not
+/// only while its link is open: the board (a pty given a USB identity by a
+/// fake by-id directory, honoured only by debug builds) "resets" and comes
+/// back on another node while the session runs; a plain `kiseki-cli`
+/// opening the new node is refused, naming the session.
+#[test]
+fn a_cli_session_keeps_its_boards_identity_across_a_reset() {
+    let mut env = Env::new("clisessionid");
+    let by_id = env.dir.join("by-id");
+    std::fs::create_dir(&by_id).unwrap();
+    let id_link = by_id.join(format!(
+        "{}sess1{}",
+        kiseki_link::owner::USB_NAME_PREFIX,
+        kiseki_link::owner::USB_NAME_SUFFIX
+    ));
+    let link = env.dir.join("ttyKISEKI0");
+    let (cfg_path, cfg) = env.config(&link);
+    let spawn = |cfg: &PrinterConfig| {
+        let (sim, links) = SimPrinter::spawn(
+            cfg,
+            &SimOptions {
+                pty: true,
+                start: Some([100.0, 100.0, 10.0]),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap();
+        drop(links);
+        sim
+    };
+    let sim = spawn(&cfg);
+    let pty0 = sim.pty_path(0).unwrap().to_string();
+    std::os::unix::fs::symlink(&pty0, &link).unwrap();
+    std::os::unix::fs::symlink(&pty0, &id_link).unwrap();
+    env.sim = Some(sim);
+    let board_dir = root().join("configs/boards");
+    let mut session = Command::new(cli_bin())
+        .current_dir(root())
+        .env("KISEKI_LOCK_DIR", &env.locks)
+        .env(kiseki_link::owner::TEST_BY_ID_ENV, &by_id)
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("--board-dir")
+        .arg(&board_dir)
+        .args(["--no-rt", "machine"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = session.id();
+    let stdin = session.stdin.take().unwrap();
+    let mut err = session.stderr.take().unwrap();
+    env.children.push(session);
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let t2 = text.clone();
+    std::thread::spawn(move || {
+        let mut b = [0u8; 4096];
+        while let Ok(n) = std::io::Read::read(&mut err, &mut b) {
+            if n == 0 {
+                break;
+            }
+            t2.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+    });
+    wait_until("session up", Duration::from_secs(60), || {
+        assert!(
+            env.children[0].try_wait().unwrap().is_none(),
+            "session exited: {}",
+            text.lock().unwrap()
+        );
+        text.lock().unwrap().contains("> ")
+    });
+    let plain = |env: &Env, node: &str| {
+        Command::new(cli_bin())
+            .current_dir(root())
+            .env("KISEKI_LOCK_DIR", &env.locks)
+            .env(kiseki_link::owner::TEST_BY_ID_ENV, &by_id)
+            .args(["--serial", node, "identify"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let o = plain(&env, &pty0);
+    assert!(in_use_by(&stderr(&o), pid, "kiseki-cli"), "{}", stderr(&o));
+
+    // The board resets: its old node goes away (the session's link to it
+    // fails and is closed) and it comes back on a new node.
+    if let Some(old) = env.sim.take() {
+        old.stop();
+    }
+    let sim = spawn(&cfg);
+    let pty1 = sim.pty_path(0).unwrap().to_string();
+    assert_ne!(pty0, pty1);
+    std::fs::remove_file(&id_link).unwrap();
+    std::os::unix::fs::symlink(&pty1, &id_link).unwrap();
+    env.sim = Some(sim);
+    let o = plain(&env, &pty1);
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert!(
+        in_use_by(&stderr(&o), pid, "kiseki-cli") && stderr(&o).contains("USB device `sess1`"),
+        "the identity is the session's: {}",
+        stderr(&o)
+    );
+    assert!(
+        env.children[0].try_wait().unwrap().is_none(),
+        "the session still runs"
+    );
+    drop(stdin);
+    wait_until("session exits", Duration::from_secs(60), || {
+        env.children[0].try_wait().unwrap().is_some()
+    });
+}

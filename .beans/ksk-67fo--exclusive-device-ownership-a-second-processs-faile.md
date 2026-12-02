@@ -41,3 +41,5 @@ Referenced from docs/daemon-proposal.md section 13 (safety row, residuals) and d
 - `kiseki-cli --config` keeps its persistent locks for the session (finding 5); USB node locks go with the port (`Ownership::persistent`, finding 6) in the daemon and the CLI.
 - Docs: daemon-proposal section 13 (threat model, identity, residuals, cloexec), host-architecture, user pages 04/08/09, decisions rows, hardware test 227 (unplug/replug, absent-then-plugged polling, reset during an interactive session), development.md.
 
+
+Delta review fix round: re-plug race on open closed (`claim_and_open`: the opened descriptor's node and recomputed USB ids must match the claim, else closed unwritten and retried, then refused), sysfs walk stops at the first USB device (no serial: no identity), identity locks taken before node locks, lock directory sticky if group- or world-writable, debug-only test env for identity roots (`KISEKI_TEST_BY_ID_DIR`, `KISEKI_TEST_SYS_DIR`), CLI-session identity test, docs (bootloader has no identity; flash tool must hold the identity; pre-created lock files; only the last lock-dir component checked; shared serials).

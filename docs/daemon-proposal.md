@@ -945,11 +945,32 @@ What is locked (lock files in `$KISEKI_LOCK_DIR`, default `/run/lock/kiseki`):
   pty, a non-USB tty or a board that is not a Kiseki device (a bootloader)
   has none. So a board another process owns by id is refused under every
   name, also while its owner has no port open: absent, back under another
-  `ttyACM*`, between two `no-device` retries; the owner keeps it across a
-  reset, a bootloader or a reflash that renames it. This is the
-  primitive the future flash tool (`docs/firmware-flash-proposal.md` 4.2)
-  needs: one owner may hold the old and the new id at once, with no port
-  open (`kiseki_link::owner::claim_all`, `Claim::UsbId`, `Claim::CanDevice`).
+  `ttyACM*`, between two `no-device` retries; the owner keeps the
+  identity across a reset or a reflash that renames it, so the board is
+  refused again as soon as it comes back as a Kiseki device. While the
+  board is in its bootloader it has no Kiseki identity: only the node
+  lock applies there (held only while some process has that port open),
+  so any opener reaches it. The future flash tool
+  (`docs/firmware-flash-proposal.md` 4.2) must therefore hold the
+  identity lock itself for the whole flash and match the bootloader by
+  USB port, not by name; the primitive is there: one owner may hold the
+  old and the new id at once, with no port open
+  (`kiseki_link::owner::claim_all`, `Claim::UsbId`, `Claim::CanDevice`).
+  Two boards with the same USB serial (Kiseki ids come from the chip's
+  unique id, so only a misbuilt or cloned image) share one identity lock:
+  the second is refused while the first is owned. The sysfs walk takes
+  the first ancestor of the interface that is a USB device (`idVendor`);
+  one without a `serial` has no identity (never its hub's).
+  Locks are taken identity first, then nodes (each group by name): a
+  process refused on a board's identity never holds that board's node
+  lock, even for a moment, against its owner's retry.
+  The open is checked against the claim: `SerialLink::open`
+  (`kiseki_link::owner::claim_and_open`) stats the open descriptor and
+  requires the node it locked, with USB ids recomputed from that node
+  among those it claimed; a board unplugged and another one on the same
+  name between the claim and the open is closed again without a byte
+  written, the locks released and the whole claim and open retried
+  (three times, then refused: "changed while it was being opened").
 * `can-<iface>.lock` and `can-<iface>-id-<id>.lock`: a CAN interface as a
   whole (discovery resets every node's id, so two hosts on one interface
   cannot coexist; two printers on one bus need one daemon) and each CAN
@@ -974,7 +995,8 @@ Lock directory and files, threat model (PROPOSED): local users of a
 shared machine. Kiseki must never damage a file through the lock
 directory; denial of service stays possible. The directory must be a real
 directory (checked with `lstat` on every claim, never trusted because it
-exists), owned by root or the current user, and sticky if world-writable;
+exists), owned by root or the current user, and sticky if group- or
+world-writable (any other writer could remove a held lock file);
 anything else is refused with the reason. A missing directory is created,
 then checked (so a race with another process creating it is decided by the
 check, not by who was first): mode `1777` when root creates it, `0755`
@@ -993,6 +1015,16 @@ possible for another local user: holding or pre-creating lock files
 and with write access to the directory, removing a lock file while it is
 held (only its owner or root can in a sticky directory: a second process
 then locks a new file of the same name; nothing in Kiseki removes one).
+A user who pre-creates a lock file is its owner: when a victim's process
+later locks that file, the pre-creator can still unlink it (even in a
+sticky directory) and so split ownership at will; preventing it would
+need a file-owner rule that breaks sharing one directory between users,
+so it is a documented residual of the local-user model. Only the last
+component of the lock directory path is checked: every directory above
+`KISEKI_LOCK_DIR` must be writable only by root or the user (the default
+`/run/lock` is root's and sticky); lock files are opened by path, not
+relative to a checked directory descriptor (std has no `openat`; the
+parent's permissions are what stop a swap).
 The owner text (`pid N, program`) is a hint as recorded by the holder.
 
 Inside one process the locks are shared (a counted handle; the lock goes

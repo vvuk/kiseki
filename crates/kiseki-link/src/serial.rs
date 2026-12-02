@@ -142,13 +142,24 @@ impl SerialLink {
     /// Open the serial device at `path` (e.g. `/dev/ttyACM0`). Claims the
     /// device first ([`crate::owner::claim_serial`]: the node and the USB
     /// identity of the board behind it): if another process owns either,
-    /// fails with [`SerialLinkError::Owned`] without opening it. The link
-    /// holds the claim until both halves are dropped.
+    /// fails with [`SerialLinkError::Owned`] without opening it. After the
+    /// open, the opened node must be the one claimed, with the same USB
+    /// identity ([`crate::owner::claim_and_open`]: a board re-plugged in
+    /// between is closed without a byte written and the claim retried).
+    /// The link holds the claim until both halves are dropped.
     pub fn open(path: &str) -> Result<Self, SerialLinkError> {
-        let owner = crate::owner::claim_serial(path)?;
-        let port = serialport::new(path, DEFAULT_BAUD)
-            .timeout(Duration::from_millis(10))
-            .open_native()?;
+        let (owner, port) = crate::owner::claim_and_open(
+            path,
+            &crate::owner::lock_dir(),
+            &crate::owner::identity_roots(),
+            |p| -> Result<_, SerialLinkError> {
+                let port = serialport::new(p, DEFAULT_BAUD)
+                    .timeout(Duration::from_millis(10))
+                    .open_native()?;
+                let key = crate::owner::NodeKey::of_fd(port.as_raw_fd())?;
+                Ok((port, key))
+            },
+        )?;
         let mut l = Self::new(port)?;
         l.tx._owner = owner.clone();
         l.rx._owner = owner;

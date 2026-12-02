@@ -83,15 +83,18 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   (pid N, kiseki-daemon) ...`) and takes the board when the first exits.
   If `/run/lock/kiseki` cannot be used, every start is refused with the
   reason. It must be a real directory owned by root or by you (sticky if
-  everyone may write it). Kiseki creates it if missing; one you create is
+  your group or everyone may write it), and every directory above it
+  writable only by root or you. Kiseki creates it if missing; one you create is
   yours alone, so when Kiseki programs run as several users (the daemon as
   its own user, the CLI as you) have root create it at boot: install
   `docs/user/examples/kiseki-tmpfiles.conf` as
   `/etc/tmpfiles.d/kiseki.conf` (or once: `sudo install -d -m 1777
   /run/lock/kiseki`). Or set `KISEKI_LOCK_DIR` to the same directory for
   every Kiseki program. Another local user can block a board by holding
-  its lock file (denial of service) but cannot make Kiseki damage a file
-  through the lock directory.
+  its lock file (denial of service), or by creating a lock file before
+  you lock it and removing it later, but cannot make Kiseki damage a file
+  through the lock directory. A board in its bootloader has no Kiseki
+  identity: only the lock on its port protects it there.
 * **Real-time priority**: the link threads ask for it as `kiseki-cli`
   does; without the right limits you get one warning per thread and the
   daemon runs at normal priority.
