@@ -5243,6 +5243,8 @@ Nothing else connected to the Eddy USB but the host's USB.
 - [ ] Unplug and replug 5 times, close and reopen the port 5 times: it
   enumerates each time; no watchdog reset (system info reset cause).
 
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** boots after the flash of #233 (embassy-rp's generic 03h stage 2 works with this flash part): CDC-ACM `Kiseki device`, manufacturer `Kiseki`, 1209:0001, serial number `eddy` (the baked `--device-id`, not an id derived from the flash unique id: the entry's expectation is out of date), `/dev/serial/by-id/usb-Kiseki_Kiseki_device_eddy-if00`; the kernel notes `not running at top speed` (full speed, expected). It enumerated after each of three flashes. Not done: the replug and reopen repeats (need the user), the SWD log.
+
 ## 211. BTT Eddy USB: identify and system info
 
 - [ ] `kiseki-cli --serial PATH identify`: schema hash equal to the host's,
@@ -5253,6 +5255,8 @@ Nothing else connected to the Eddy USB but the host's USB.
   `power` after plugging in; after pressing a reset button or a debugger
   reset, `pin` (CHIP_RESET HAD_RUN / HAD_PSM_RESTART).
 
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** `identify`: schema hash 540fa43e8c9936a8 compatible, protocol 12, board hash e87deff6430b32ec, link Usb, `tick_rate_hz` 1000000, `motion_tick_ticks` 100, motors 0, `max_steps_per_tick` 0, `max_message` 512, queue depth 2, groups 2, `uid_hash` 2188297176596290489; `kiseki/thermal/info`: `adc_channels` 1, 12 bits, oversample 16, watchdog true. PASSED. System info (printed by `identify`; there is no `system` command): bootloader `RomUsb`, watchdog true. FAILED: the reset cause after the ROM's REBOOT is `independent_watchdog` with the hung-firmware warning (bean ksk-a3rq); the cause after a power-on or a pin reset was not observed. Cosmetic: `identify` prints a `Katapult CAN UUID` line for this USB RP2040 board.
+
 ## 212. BTT Eddy USB: clock exchange quality
 
 - [ ] Clock exchanges for 10 min (the host's clock model as in the SKR's
@@ -5260,6 +5264,8 @@ Nothing else connected to the Eddy USB but the host's USB.
   model's stated uncertainty; expected comparable to the SKR's (the 1 µs
   tick adds at most 1 µs of quantisation). Pass: uncertainty below 100 µs
   after the model settles; record the value.
+
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** one default `clock` run only (50 exchanges): +2.08 ppm, max residual 456 ticks (456 us). The 10 min run with the host's clock model was not done (it needs a printer config with this device, which also brings up the mainboard).
 
 ## 213. BTT Eddy USB: LDC1612 chip id and raw readings on GPIO20/GPIO21
 
@@ -5363,6 +5369,8 @@ the re-flash of #234 through the running image).
   `system info` then reports a fresh reset (not a watchdog timeout).
 - [ ] With the probe configured and streaming: the same; the host sees the
   session end (no fault on the SKR when no stop group is armed).
+
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** through the flash tool, not `kiseki-cli bootloader`: see #234 (the reboot request reaches the ROM bootloader on the same port without BOOT; the cause after the flash reads as a watchdog timeout, ksk-a3rq). The streaming case was not done.
 
 ## 220. Config reload with the SKR attached (ksk-2j7t) (needs the user)
 
@@ -6095,6 +6103,9 @@ the re-flash of #234 through the running image).
     `c1 42` only if the ROM ever stalls) show the request as sent. If a run
     ever fails with `status unreadable` in a refusal message, this is the
     suspect: report the capture. Until then the request is UNCONFIRMED.
+
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** run by the agent without a terminal, so `--yes` stood in for the answer; the board was already in BOOTSEL with its drive mounted at `/media/sda1`. 1: plan with `method        rp2040-rom`, exit 0. 3: `no Kiseki USB device with id eddy (found: jv4d97r6md1r)`, exit 2. No terminal and no `--yes`: `the identity is not checked and there is no terminal to ask`, exit 2, nothing touched. 4 (no rule, `--usb-path 7-1.2 --yes`): the IDENTITY NOT CHECKED notice, then `cannot be opened by this user` with the rule, exit 3, nothing written. 5: the rule file installed as shipped; `udevadm trigger` gave the access without a replug (the `uaccess` ACL for the user, who has a seat session; the agent's own session is remote). 6: `writing 408 pages (26 sectors ...)`, `written and every page read back equal; rebooting into the application`, `flashed ... came back as eddy`, exit 0; 1.6 s for the whole command with the image already built. PASSED. `dmesg` of step 6: nothing during the write (no write-protect or I/O error, no removal); at the REBOOT `USB disconnect`, `FAT-fs (sda1): unable to read boot sector to mark fs as dirty`, then the new device 1209:0001 `Kiseki device` serial `eddy`, `ttyACM1`; the mount was gone afterwards. usbmon of step 6 (bus 7): only bulk transfers on the PICOBOOT endpoints (OUT 3, IN 4; the empty acknowledgements in the opposite direction as the code expects), no control transfer: neither INTERFACE_RESET nor GET_COMMAND_STATUS was sent, so the `wLength` 16 request stays UNCONFIRMED. Not done: the interactive question at a terminal.
+
 ## 234. Re-flash a running Eddy USB through its reboot request (ksk-gfgx) (needs the user)
 
 - **Energised:** nothing (as 233).
@@ -6122,6 +6133,8 @@ the re-flash of #234 through the running image).
   bootloader on the same USB port path (`docs/rp2040.md`); the time it
   takes (the wait is 10 s); a PARTIAL image leaves the ROM reachable
   without BOOT while powered.
+
+**Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** 1 (`--eddy-probe-pullups external`, through the running default image): `rebooting into the ROM bootloader`, `RP2040 boot device appeared on USB 7-1.2 (serial E0C9125B0D9B)`, write and read-back of 408 pages, `came back as eddy`, exit 0; 5.7 s for the whole command including a 3.4 s build. Then the default image the same way (5.9 s), which is what the board runs now. PASSED for the reboot request, the same port path and the come-back. NOT shown: the new build hash, because this image reports the same hash e87deff6430b32ec as the default one (bean ksk-ekpa: the hash folds `external` and `400` as defaults, the RP2040 image's defaults are `internal` and `100`). Steps 2 and 3 (Ctrl-C during the write, recovery by `--usb-path`) not done.
 
 ## 235. Eddy USB by `--uf2-dir` (the fallback) (ksk-gfgx) (needs the user)
 
