@@ -16,6 +16,8 @@ kiseki-proto.workspace = true
 # a printer config's `firmware` node are theirs, not copies)
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support", features = ["build"] }
 kiseki-uf2 = { path = "../kiseki-uf2" }
+kiseki-flash = { path = "../kiseki-flash" }
+kiseki-time.workspace = true
 
 [lints]
 workspace = true

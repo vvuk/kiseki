@@ -12,9 +12,11 @@
 //! function, tested without running cargo), and [`run`] writes the options file
 //! and runs cargo inside `fw/`. Generic-board mode (`--board`) takes the
 //! options from flags; printer-config mode ([`printer`]) derives them from a
-//! printer config's device.
+//! printer config's device. [`flash`] hands the image to `kiseki-flash`
+//! for `--flash`.
 
 pub mod args;
+pub mod flash;
 pub mod plan;
 pub mod printer;
 pub mod run;

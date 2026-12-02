@@ -48,6 +48,30 @@ pub struct Plan {
     /// link, the options and the cargo features beyond the chip's; what the
     /// host expects of a config's image.
     pub build_hash: u64,
+    /// The flash step's view of the image (`--flash`).
+    pub flash: FlashFacts,
+}
+
+/// What the flash step needs from the build: the chip, the resolved
+/// bootloader and link, and in printer-config mode the device's ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlashFacts {
+    /// The board file's `mcu` (the probe-rs chip name).
+    pub chip: String,
+    /// The chip is an RP2040.
+    pub rp2040: bool,
+    /// The resolved bootloader kind (`none`, `katapult`, `sd-card`, ...).
+    pub bootloader: String,
+    /// The link's physical kind: `usb`, `can` or `uart`.
+    pub link_kind: &'static str,
+    /// Printer-config mode: the device name.
+    pub device: Option<String>,
+    /// The config's `link id=`.
+    pub id: Option<String>,
+    /// The config's `link previous-id=`.
+    pub previous_id: Option<String>,
+    /// A serial path the config names for the device.
+    pub config_path: Option<String>,
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the
@@ -382,6 +406,24 @@ pub fn assemble(
         .map(|f| f.to_ascii_lowercase().replace('_', "-"))
         .collect();
     let build_hash = options.build_hash_with_features(device.build_hash(), &extra);
+    let bootloader = match options.get(OptionKey::Bootloader) {
+        Some(v) => v.split('@').next().unwrap_or(v).trim().to_string(),
+        None => match &device.mcu.bootloader {
+            kiseki_board::model::Bootloader::None => "none".to_string(),
+            kiseki_board::model::Bootloader::Kind { kind, .. } => kind.clone(),
+        },
+    };
+    let flash = FlashFacts {
+        chip: device.mcu.chip.clone(),
+        rp2040: target.family == kiseki_board::build_target::ChipFamily::Rp2040,
+        bootloader,
+        link_kind: match device.link.kind {
+            kiseki_board::model::LinkKind::Usb { .. } => "usb",
+            kiseki_board::model::LinkKind::Can { .. } => "can",
+            kiseki_board::model::LinkKind::Uart(_) => "uart",
+        },
+        ..Default::default()
+    };
     Ok(Plan {
         build_hash,
         copy_name: copy_name.unwrap_or_else(|| format!("{}-{link}", board.id)),
@@ -399,6 +441,7 @@ pub fn assemble(
         target_dir,
         elf,
         uf2,
+        flash,
     })
 }
 

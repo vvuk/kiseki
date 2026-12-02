@@ -1,0 +1,738 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Plan resolution and every refusal of the flow, against a fake machine in
+//! virtual time.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use crate::env::{BoardState, Env, ExtCommand, Session};
+use kiseki_proto::identity::Identity;
+use kiseki_proto::{DeviceId, FirmwareVersion, PROTOCOL_VERSION, SCHEMA_HASH};
+use kiseki_time::{Clock, World};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const HASH: u64 = 0x1234_5678_9abc_def0;
+
+fn target(id: &str) -> Target {
+    Target {
+        device: Some("mcu".into()),
+        id: Some(id.into()),
+        previous_id: None,
+        config_path: None,
+        link: LinkClass::Usb,
+        board: "btt-skr-mini-e3-v3.0".into(),
+        chip: "STM32G0B1RE".into(),
+        rp2040: false,
+        bootloader: "katapult".into(),
+        elf: PathBuf::from("/fw/kiseki-fw-stm32"),
+        build_hash: HASH,
+    }
+}
+
+fn probe_req() -> Request {
+    Request {
+        method: Some(Method::ProbeRs),
+        ..Default::default()
+    }
+}
+
+fn ident(id: &str, hash: u64, schema: u64) -> Identity {
+    Identity {
+        protocol_version: PROTOCOL_VERSION,
+        schema_hash: schema,
+        build_hash: hash,
+        device_id: DeviceId::new(id).unwrap(),
+        firmware: FirmwareVersion::new("0.1.0").unwrap(),
+    }
+}
+
+#[derive(Clone)]
+struct Dev {
+    ident: Option<Identity>,
+    state: Result<BoardState, String>,
+    usb: Option<String>,
+}
+
+fn dev(id: &str, hash: u64) -> Dev {
+    Dev {
+        ident: Some(ident(id, hash, SCHEMA_HASH)),
+        state: Ok(BoardState::default()),
+        usb: Some("1-1.3".into()),
+    }
+}
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+struct Fake {
+    clock: Clock,
+    /// path -> device, before and after the reset
+    now: HashMap<String, (String, Dev)>,
+    after: HashMap<String, (String, Dev)>,
+    probes: String,
+    download: i32,
+    reset: i32,
+    interactive: bool,
+    answer: bool,
+    log: Log,
+}
+
+impl Fake {
+    fn new(id: &str) -> Self {
+        let mut now = HashMap::new();
+        now.insert("/dev/ttyACM0".to_string(), (id.to_string(), dev(id, 0x77)));
+        let mut after = HashMap::new();
+        after.insert("/dev/ttyACM1".to_string(), (id.to_string(), dev(id, HASH)));
+        Fake {
+            clock: World::new(1),
+            now,
+            after,
+            probes: "[0]: J-Link (J-Link) -- 1366:0101:000801 (J-Link)\n".into(),
+            download: 0,
+            reset: 0,
+            interactive: false,
+            answer: false,
+            log: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+    fn log(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+    fn ran_tool(&self) -> bool {
+        self.log()
+            .iter()
+            .any(|l| l.starts_with("run probe-rs download") || l.starts_with("run probe-rs reset"))
+    }
+    fn sent_beyond_reads(&self) -> bool {
+        self.log().iter().any(|l| {
+            !(l.starts_with("open")
+                || l.starts_with("identify")
+                || l.starts_with("state")
+                || l.starts_with("say")
+                || l.starts_with("capture")
+                || l.starts_with("ask"))
+        })
+    }
+}
+
+struct FakeSession {
+    dev: Dev,
+    path: String,
+    log: Log,
+}
+
+impl Session for FakeSession {
+    fn identify(&mut self) -> Result<Identity, String> {
+        self.log
+            .borrow_mut()
+            .push(format!("identify {}", self.path));
+        self.dev.ident.ok_or_else(|| "timeout".into())
+    }
+    fn read_state(&mut self) -> Result<BoardState, String> {
+        self.log.borrow_mut().push(format!("state {}", self.path));
+        self.dev.state.clone()
+    }
+}
+
+impl Env for Fake {
+    fn clock(&self) -> Clock {
+        self.clock.clone()
+    }
+    fn usb_devices(&self) -> Vec<(String, PathBuf)> {
+        let mut v: Vec<_> = self
+            .now
+            .iter()
+            .map(|(p, (i, _))| (i.clone(), PathBuf::from(p)))
+            .collect();
+        v.sort();
+        v
+    }
+    fn usb_path(&self, path: &Path) -> Option<String> {
+        self.now
+            .get(&path.display().to_string())
+            .and_then(|(_, d)| d.usb.clone())
+    }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Session>, String> {
+        self.log.borrow_mut().push(format!("open {path}"));
+        let (_, d) = self
+            .now
+            .get(path)
+            .ok_or_else(|| format!("{path}: no such file"))?;
+        Ok(Box::new(FakeSession {
+            dev: d.clone(),
+            path: path.into(),
+            log: self.log.clone(),
+        }))
+    }
+    fn run(&mut self, cmd: &ExtCommand, _t: std::time::Duration) -> Result<Option<i32>, String> {
+        self.log.borrow_mut().push(format!("run {}", cmd.render()));
+        if cmd.args[0] == "download" {
+            return Ok(Some(self.download));
+        }
+        if self.reset == 0 {
+            self.now = std::mem::take(&mut self.after);
+        }
+        Ok(Some(self.reset))
+    }
+    fn capture(
+        &mut self,
+        cmd: &ExtCommand,
+        _t: std::time::Duration,
+    ) -> Result<(Option<i32>, String), String> {
+        self.log
+            .borrow_mut()
+            .push(format!("capture {}", cmd.render()));
+        Ok((Some(0), self.probes.clone()))
+    }
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn ask(&mut self, prompt: &str) -> bool {
+        self.log.borrow_mut().push(format!("ask {prompt}"));
+        self.answer
+    }
+    fn say(&mut self, line: &str) {
+        self.log.borrow_mut().push(format!("say {line}"));
+    }
+}
+
+fn run(t: Target, r: Request, f: &mut Fake) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(t, r)?;
+    p.timeouts.come_back = std::time::Duration::from_secs(2);
+    flash(&p, f)
+}
+
+// ---- method and plan ----
+
+#[test]
+fn method_table() {
+    let mut t = target("a");
+    let e = plan(t.clone(), Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message.contains("katapult")
+            && e.message.contains("slice 2")
+            && e.message.contains("--flash-method probe-rs"),
+        "{e}"
+    );
+    t.link = LinkClass::Can;
+    assert!(
+        plan(t.clone(), Request::default())
+            .unwrap_err()
+            .message
+            .contains("slice 4")
+    );
+    t.link = LinkClass::Uart;
+    assert!(
+        plan(t.clone(), Request::default())
+            .unwrap_err()
+            .message
+            .contains("UART")
+    );
+    t.link = LinkClass::Usb;
+    t.bootloader = "sd-card".into();
+    assert!(
+        plan(t.clone(), Request::default())
+            .unwrap_err()
+            .message
+            .contains("firmware.bin")
+    );
+    t.bootloader = "none".into();
+    let p = plan(t.clone(), Request::default()).unwrap();
+    assert_eq!(p.method, Method::ProbeRs);
+    let e = plan(
+        t.clone(),
+        Request {
+            method: Some(Method::Katapult),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(e.message.contains("linked at the start of flash"), "{e}");
+    t.rp2040 = true;
+    assert!(
+        plan(t.clone(), Request::default())
+            .unwrap_err()
+            .message
+            .contains("slice 3")
+    );
+    // the override wins over every row
+    assert_eq!(
+        plan(t.clone(), probe_req()).unwrap().method,
+        Method::ProbeRs
+    );
+    t.bootloader = "sd-card".into();
+    assert_eq!(plan(t, probe_req()).unwrap().method, Method::ProbeRs);
+}
+
+#[test]
+fn plan_refusals_and_finding() {
+    let mut t = target("a");
+    t.link = LinkClass::Can;
+    let e = plan(t, probe_req()).unwrap_err();
+    assert!(e.message.contains("CAN link is not built yet"), "{e}");
+    let mut t = target("a");
+    t.id = None;
+    let e = plan(t.clone(), probe_req()).unwrap_err();
+    assert!(e.message.contains("--port"), "{e}");
+    let p = plan(
+        t,
+        Request {
+            port: Some("/dev/ttyACM3".into()),
+            ..probe_req()
+        },
+    )
+    .unwrap();
+    assert_eq!(p.finding, Finding::Port("/dev/ttyACM3".into()));
+    let mut t = target("new");
+    t.previous_id = Some("old".into());
+    let p = plan(t, probe_req()).unwrap();
+    assert_eq!(
+        p.finding,
+        Finding::ById {
+            id: "new".into(),
+            previous: Some("old".into())
+        }
+    );
+    let d = p.describe();
+    for s in [
+        "method        probe-rs (--flash-method)",
+        "under its previous id `old`",
+        "lock          device id `new` and `old` for the whole run",
+        "probe-rs list",
+        "probe-rs download --verify --chip STM32G0B1RE /fw/kiseki-fw-stm32",
+        "probe-rs reset --chip STM32G0B1RE",
+        "nothing is touched",
+    ] {
+        assert!(d.contains(s), "{s} missing:\n{d}");
+    }
+}
+
+// ---- the flow ----
+
+#[test]
+fn success_prints_only_after_the_hash_check() {
+    let mut f = Fake::new("ok-1");
+    let r = run(target("ok-1"), probe_req(), &mut f).unwrap();
+    assert!(
+        r.starts_with(
+            "flashed mcu: /fw/kiseki-fw-stm32 build hash 0x123456789abcdef0, came back as ok-1"
+        ),
+        "{r}"
+    );
+    let log = f.log();
+    let i = |s: &str| {
+        log.iter()
+            .position(|l| l.starts_with(s))
+            .unwrap_or_else(|| panic!("{s} in {log:?}"))
+    };
+    assert!(i("identify /dev/ttyACM0") < i("state") && i("state") < i("capture probe-rs list"));
+    assert!(i("run probe-rs download --verify --chip STM32G0B1RE") < i("run probe-rs reset"));
+    assert!(i("run probe-rs reset") < i("identify /dev/ttyACM1"));
+}
+
+#[test]
+fn not_found_refuses_without_touching() {
+    let mut f = Fake::new("other");
+    let e = run(target("nf-1"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message.contains("no Kiseki USB device with id `nf-1`")
+            && e.message.contains("found: other")
+            && e.message.contains("--dead-board"),
+        "{e}"
+    );
+    assert!(f.log().is_empty(), "{:?}", f.log());
+}
+
+#[test]
+fn previous_id_is_found_and_announced() {
+    let mut f = Fake::new("old-2");
+    f.after.clear();
+    f.after
+        .insert("/dev/ttyACM1".into(), ("new-2".into(), dev("new-2", HASH)));
+    let mut t = target("new-2");
+    t.previous_id = Some("old-2".into());
+    let r = run(t, probe_req(), &mut f).unwrap();
+    assert!(r.ends_with("came back as new-2"), "{r}");
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l == "say found mcu under its previous id old-2; it will come back as new-2")
+    );
+}
+
+#[test]
+fn comes_back_under_the_old_id_fails() {
+    let mut f = Fake::new("old-3");
+    f.after.clear();
+    f.after
+        .insert("/dev/ttyACM1".into(), ("old-3".into(), dev("old-3", 0x77)));
+    let mut t = target("new-3");
+    t.previous_id = Some("old-3".into());
+    let e = run(t, probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message.contains("did not come back under id `new-3`")
+            && e.message.contains("still on USB under its old id `old-3`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn wrong_hash_after_is_a_failure() {
+    let mut f = Fake::new("h-4");
+    f.after
+        .insert("/dev/ttyACM1".into(), ("h-4".into(), dev("h-4", 0x77)));
+    let e = run(target("h-4"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message
+            .contains("came back as `h-4` with build hash 0x0000000000000077"),
+        "{e}"
+    );
+}
+
+#[test]
+fn never_comes_back_is_a_failure_after_the_timeout() {
+    let mut f = Fake::new("nb-5");
+    f.after.clear();
+    let t0 = f.clock.now();
+    let e = run(target("nb-5"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message.contains("did not come back") && e.message.contains("within 2 s"),
+        "{e}"
+    );
+    assert!(f.clock.now() - t0 >= std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn another_usb_path_after_is_a_failure() {
+    let mut f = Fake::new("up-6");
+    let mut d = dev("up-6", HASH);
+    d.usb = Some("1-2".into());
+    f.after.insert("/dev/ttyACM1".into(), ("up-6".into(), d));
+    let e = run(target("up-6"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("appeared on USB path 1-2, not on 1-1.3"),
+        "{e}"
+    );
+}
+
+#[test]
+fn tool_failures_are_failures_with_recovery() {
+    let mut f = Fake::new("tf-7");
+    f.download = 1;
+    let e = run(target("tf-7"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message.contains("download` failed (exit 1)")
+            && e.message.contains("partly written")
+            && e.message.contains("run this again"),
+        "{e}"
+    );
+    assert!(!f.log().iter().any(|l| l.contains("reset")));
+    let mut f = Fake::new("tf-8");
+    f.reset = 2;
+    let e = run(target("tf-8"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("reset` failed (exit 2)") && e.message.contains("power-cycle"),
+        "{e}"
+    );
+}
+
+fn refused_untouched(f: &Fake, e: &Failure) {
+    assert_eq!(e.kind, ExitKind::Refused, "{e}");
+    assert!(!f.ran_tool(), "{:?}", f.log());
+    assert!(!f.sent_beyond_reads(), "{:?}", f.log());
+}
+
+#[test]
+fn moving_is_refused_even_forced() {
+    let mut f = Fake::new("mv-9");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        moving: vec![1],
+        enabled: vec![1],
+        ..Default::default()
+    });
+    let e = run(
+        target("mv-9"),
+        Request {
+            force_release: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("is moving (motor 1") && e.message.contains("never reset"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn heater_on_is_refused() {
+    let mut f = Fake::new("ht-10");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        heaters_on: vec![(0, 32768)],
+        ..Default::default()
+    });
+    let e = run(
+        target("ht-10"),
+        Request {
+            force_release: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("heater 0 is on (duty 50 %)"), "{e}");
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn enabled_driver_refused_then_forced_with_the_warning() {
+    let mut f = Fake::new("en-11");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        enabled: vec![2],
+        ..Default::default()
+    });
+    let e = run(target("en-11"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message
+            .contains("motor 2 is enabled and holding; resetting releases it")
+            && e.message.contains("--force-release"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("en-12");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        enabled: vec![2],
+        ..Default::default()
+    });
+    run(
+        target("en-12"),
+        Request {
+            force_release: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("WARNING: flashing resets mcu") && l.contains("Z axis DROPS"))
+    );
+}
+
+#[test]
+fn unknown_state_non_interactive_refuses_interactive_asks() {
+    let mk = |id: &str| {
+        let mut f = Fake::new(id);
+        f.now.get_mut("/dev/ttyACM0").unwrap().1.ident = Some(ident(id, 0x77, 0xdead));
+        f
+    };
+    let mut f = mk("us-13");
+    let e = run(target("us-13"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("state is unknown")
+            && e.message.contains("another schema")
+            && e.message.contains("--force-release"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    assert!(
+        !f.log().iter().any(|l| l.starts_with("state")),
+        "no state read on another schema"
+    );
+    let mut f = mk("us-14");
+    f.interactive = true;
+    let e = run(target("us-14"), probe_req(), &mut f).unwrap_err();
+    refused_untouched(&f, &e);
+    assert!(f.log().iter().any(|l| l.starts_with("ask Continue")));
+    let mut f = mk("us-15");
+    f.interactive = true;
+    f.answer = true;
+    run(target("us-15"), probe_req(), &mut f).unwrap();
+    // one question only
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    let mut f = mk("us-16");
+    run(
+        target("us-16"),
+        Request {
+            force_release: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+}
+
+#[test]
+fn interactive_confirmation_and_yes() {
+    let mut f = Fake::new("cf-17");
+    f.interactive = true;
+    let e = run(target("cf-17"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.contains("not confirmed"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("cf-18");
+    f.interactive = true;
+    run(
+        target("cf-18"),
+        Request {
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(!f.log().iter().any(|l| l.starts_with("ask")));
+}
+
+#[test]
+fn probes_zero_two_and_selected() {
+    let two = "The following debug probes were found:\n[0]: J-Link (J-Link) -- 1366:0101:000801 (J-Link)\n[1]: STLink V2 -- 0483:3748:55FF (ST-LINK)\n";
+    let mut f = Fake::new("pr-19");
+    f.probes = two.into();
+    let e = run(target("pr-19"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("2 debug probes are attached")
+            && e.message.contains("0483:3748:55FF")
+            && e.message.contains("--probe"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("pr-20");
+    f.probes = "No debug probes were found.\n".into();
+    let e = run(target("pr-20"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.contains("no debug probe found"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("pr-21");
+    f.probes = two.into();
+    run(
+        target("pr-21"),
+        Request {
+            probe: Some("0483:3748".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("download --verify --chip STM32G0B1RE --probe 0483:3748"))
+    );
+    let mut f = Fake::new("pr-22");
+    let e = run(
+        target("pr-22"),
+        Request {
+            probe: Some("0483:3748".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message
+            .contains("no debug probe matches --probe 0483:3748"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn wrong_device_on_the_port_is_refused() {
+    let mut f = Fake::new("someone-else");
+    let e = run(
+        target("wd-23"),
+        Request {
+            port: Some("/dev/ttyACM0".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("is `someone-else`, not mcu (`wd-23`"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
+    let mut f = Fake::new("db-24");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.ident = None;
+    let e = run(target("db-24"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("does not answer Identify") && e.message.contains("--dead-board"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("x");
+    f.now.clear();
+    f.after
+        .insert("/dev/ttyACM1".into(), ("db-25".into(), dev("db-25", HASH)));
+    let e = run(
+        target("db-25"),
+        Request {
+            dead_board: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("state is unknown"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("x");
+    f.now.clear();
+    f.after
+        .insert("/dev/ttyACM1".into(), ("db-26".into(), dev("db-26", HASH)));
+    run(
+        target("db-26"),
+        Request {
+            dead_board: true,
+            force_release: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_held_identity_lock_refuses_naming_the_owner() {
+    use std::io::Write;
+    let dir = kiseki_link::owner::private_lock_dir_for_tests();
+    let lock = dir.join(kiseki_link::owner::usb_id_lock_name("lk-27"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    file.try_lock().unwrap();
+    file.set_len(0).unwrap();
+    writeln!(&file, "pid 4242, kiseki-daemon").unwrap();
+    let mut f = Fake::new("lk-27");
+    let e = run(target("lk-27"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message.starts_with(
+            "device mcu is owned by kiseki-daemon (pid 4242). Stop it (systemctl stop kiseki-daemon"
+        ),
+        "{e}"
+    );
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    drop(file);
+}

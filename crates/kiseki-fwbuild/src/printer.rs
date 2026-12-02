@@ -285,7 +285,7 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         jumpers: Default::default(),
     };
     let board: &Board = &d.board;
-    assemble(
+    let mut plan = assemble(
         args,
         at_,
         d.board_file.clone(),
@@ -294,5 +294,13 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         &choices,
         Some(format!("{stem}-{}", d.name)),
         sources,
-    )
+    )?;
+    plan.flash.device = Some(d.name.clone());
+    plan.flash.id = d.link.device_id.clone();
+    plan.flash.previous_id = d.link.previous_id.clone();
+    plan.flash.config_path = match &d.link.transport {
+        Transport::Serial { path } => Some(path.clone()),
+        _ => None,
+    };
+    Ok(plan)
 }

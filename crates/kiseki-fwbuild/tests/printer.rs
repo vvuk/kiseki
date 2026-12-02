@@ -518,3 +518,83 @@ fn print_notes_a_shadowed_board() {
         "{e}"
     );
 }
+
+/// `--flash`: the device's ids, chip, bootloader and link reach the flash
+/// step; the method follows the board's bootloader unless overridden.
+#[test]
+fn flash_facts_and_plan_from_the_config() {
+    use kiseki_flash::{ExitKind, Finding, Method};
+    let p = skr(
+        "flashfacts",
+        "link \"usb\" id=\"skr-new\" previous-id=\"skr-old\"",
+        "",
+    );
+    let plan = plan_file(&p, "--flash --flash-method probe-rs --probe 1366:0101").unwrap();
+    assert_eq!(plan.flash.device.as_deref(), Some("main"));
+    assert_eq!(plan.flash.id.as_deref(), Some("skr-new"));
+    assert_eq!(plan.flash.previous_id.as_deref(), Some("skr-old"));
+    assert_eq!(plan.flash.chip, "STM32G0B1RE");
+    assert_eq!(plan.flash.bootloader, "katapult");
+    assert_eq!(plan.flash.link_kind, "usb");
+    let a = args::parse(
+        &format!(
+            "{} --flash --flash-method probe-rs --probe 1366:0101 --force-release",
+            p.display()
+        )
+        .split_whitespace()
+        .map(str::to_string)
+        .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
+    assert_eq!(fp.method, Method::ProbeRs);
+    assert!(fp.request.force_release);
+    assert_eq!(
+        fp.finding,
+        Finding::ById {
+            id: "skr-new".into(),
+            previous: Some("skr-old".into())
+        }
+    );
+    assert_eq!(fp.target.build_hash, plan.build_hash);
+    assert_eq!(fp.target.elf, plan.elf);
+    assert!(fp.describe().contains("--probe 1366:0101"));
+    // Without the override: Katapult (slice 2), refused before any build.
+    let a = args::parse(&[p.display().to_string(), "--flash".into()]).unwrap();
+    let e = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("not built yet (slice 2"), "{e}");
+    // `bootloader "none"` on the device: probe-rs by itself.
+    let p = skr(
+        "flashnone",
+        "link \"usb\" id=\"skr\"\nbootloader \"none\"",
+        "",
+    );
+    let plan = plan_file(&p, "--flash").unwrap();
+    assert_eq!(plan.flash.bootloader, "none");
+    let a = args::parse(&[p.display().to_string(), "--flash".into()]).unwrap();
+    assert_eq!(
+        kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap())
+            .unwrap()
+            .method,
+        Method::ProbeRs
+    );
+}
+
+#[test]
+fn flash_flags_are_checked() {
+    let p = skr("flashflags", "link \"usb\" id=\"skr\"", "");
+    let f = p.display().to_string();
+    let e = |rest: &str| {
+        let mut v = vec![f.clone()];
+        v.extend(rest.split_whitespace().map(str::to_string));
+        args::parse(&v).unwrap_err()
+    };
+    assert!(e("--port /dev/ttyACM0").contains("belong to --flash"));
+    assert!(e("--flash --clippy").contains("clippy builds no image"));
+    assert!(e("--flash --flash-method dfu").contains("expected probe-rs, katapult or rp2040-rom"));
+    assert!(e("--flash --uuid 1").contains("slice 4"));
+    assert!(e("--flash --usb-path 1-1").contains("slice 3"));
+    assert!(e("--flash --flash-only x").contains("does not exist"));
+    assert!(e("--flash --yes=1").contains("takes no value"));
+}

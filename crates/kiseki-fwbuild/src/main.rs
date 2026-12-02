@@ -4,7 +4,7 @@
 
 //! `cargo build-fw` (alias of `run -q -p kiseki-fwbuild --`): see the crate docs.
 
-use kiseki_fwbuild::{args, plan, run};
+use kiseki_fwbuild::{args, flash, plan, run};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,14 +20,48 @@ fn main() -> ExitCode {
     }
     match go(&argv) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        Err((code, e)) => {
             eprintln!("error: {e}");
-            ExitCode::FAILURE
+            ExitCode::from(code)
         }
     }
 }
 
-fn go(argv: &[String]) -> Result<(), String> {
+/// Exit 1 for a build error; the flash step's own codes (1 failed after
+/// touching the board, 2 refused before touching it, 3 left in a bootloader).
+fn go(argv: &[String]) -> Result<(), (u8, String)> {
+    build(argv)?.map_or(Ok(()), |fp| {
+        let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
+        match kiseki_flash::flash(&fp, &mut env) {
+            Ok(line) => {
+                println!("{line}");
+                Ok(())
+            }
+            Err(f) => Err((f.kind as u8, f.message)),
+        }
+    })
+}
+
+/// Parse, plan, print or build; the flash plan when `--flash` remains to run.
+fn build(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, (u8, String)> {
+    build_inner(argv).map_err(|e| match e {
+        Stop::Build(m) => (1, m),
+        Stop::Flash(f) => (f.kind as u8, f.message),
+    })
+}
+
+enum Stop {
+    Build(String),
+    Flash(kiseki_flash::Failure),
+}
+
+impl From<String> for Stop {
+    fn from(m: String) -> Self {
+        Stop::Build(m)
+    }
+}
+
+fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let a = args::parse(argv)?;
     plan::check_env(std::env::vars())?;
     // The checkout this tool was built from holds fw/ and configs/.
@@ -47,13 +81,21 @@ fn go(argv: &[String]) -> Result<(), String> {
         target_dir: Some(run::target_dir(&repo)?),
     };
     let p = plan::plan(&a, &at)?;
+    let fp = match &a.flash {
+        Some(f) => Some(flash::plan(&p, f).map_err(Stop::Flash)?),
+        None => None,
+    };
     if a.print {
         print!("{}", p.describe());
-        return Ok(());
+        if let Some(fp) = &fp {
+            print!("{}", fp.describe());
+        }
+        return Ok(None);
     }
     let out = a.out.as_ref().map(|d| {
         let d = PathBuf::from(d);
         if d.is_absolute() { d } else { cwd.join(d) }
     });
-    run::run(&p, &repo, out.as_deref())
+    run::run(&p, &repo, out.as_deref())?;
+    Ok(fp)
 }

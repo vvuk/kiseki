@@ -1,0 +1,21 @@
+[package]
+name = "kiseki-flash"
+description = "Firmware flash step: plan, finding the board, ownership, board-state check, flash methods (slice 1: probe-rs), post-flash build-hash check."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-proto = { workspace = true, features = ["std"] }
+kiseki-link = { workspace = true, features = ["std", "serial"] }
+kiseki-host.workspace = true
+kiseki-time.workspace = true
+
+[dev-dependencies]
+kiseki-sim = { workspace = true, features = ["serial"] }
+serialport = { workspace = true }
+
+[lints]
+workspace = true

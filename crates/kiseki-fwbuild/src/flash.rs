@@ -1,0 +1,49 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `--flash`: the build's image handed to the flash step (`kiseki-flash`).
+
+use crate::args::FlashArgs;
+use crate::plan::Plan;
+use kiseki_flash::{Failure, FlashPlan, LinkClass, Method, Request, Target};
+
+/// The flash step's target: this run's image and the device it is for.
+pub fn target(p: &Plan) -> Target {
+    let f = &p.flash;
+    Target {
+        device: f.device.clone(),
+        id: f.id.clone(),
+        previous_id: f.previous_id.clone(),
+        config_path: f.config_path.clone(),
+        link: match f.link_kind {
+            "can" => LinkClass::Can,
+            "uart" => LinkClass::Uart,
+            _ => LinkClass::Usb,
+        },
+        board: p.board_id.clone(),
+        chip: f.chip.clone(),
+        rp2040: f.rp2040,
+        bootloader: f.bootloader.clone(),
+        elf: p.elf.clone(),
+        build_hash: p.build_hash,
+    }
+}
+
+/// The request from the flags (the values were checked by the parser).
+pub fn request(a: &FlashArgs) -> Request {
+    Request {
+        method: a.method.as_deref().and_then(Method::parse),
+        port: a.port.clone(),
+        probe: a.probe.clone(),
+        force_release: a.force_release,
+        yes: a.yes,
+        dead_board: a.dead_board,
+    }
+}
+
+/// The flash plan of this build (refusals that need no board come here,
+/// before anything is built).
+pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
+    kiseki_flash::plan(target(p), request(a))
+}

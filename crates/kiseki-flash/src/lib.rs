@@ -1,0 +1,455 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The firmware flash step (`docs/firmware-flash-proposal.md`, slice 1).
+//!
+//! One library that `cargo build-fw --flash` calls (and later `kiseki-cli`
+//! and the daemon): no command-line parsing here. The caller describes the
+//! image and the device ([`Target`]) and what the user asked for
+//! ([`Request`]); [`plan`] resolves that to a [`FlashPlan`] (a pure
+//! function: the method, how the board will be found, what is checked, the
+//! exact external commands), which [`FlashPlan::describe`] prints for
+//! `--print`; [`flash`] runs it against an [`Env`] (the system's, or a fake
+//! in tests).
+//!
+//! The sequence of [`flash`]: take the identity locks of the old and the new
+//! id (held to the end), find the board under `id`, then `previous-id` (or
+//! the user's `--port`), Identify it, read its state where the schema allows,
+//! refuse a moving board always and an energised or unknown one unless told
+//! (`--force-release`), check the debug probe, write with `probe-rs download`,
+//! reset with `probe-rs reset`, wait for the device under the new id,
+//! Identify it and compare the build hash with the one this run built.
+//! Success is reported only then.
+//!
+//! Only the `probe-rs` method is built (slice 1); the others resolve to an
+//! error naming their slice, never to a silent fallback.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod env;
+mod flow;
+pub mod probe;
+pub mod usb;
+
+pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
+pub use flow::flash;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Exit status of a flash run (proposal 4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitKind {
+    /// Flash or verify failure (the board was touched).
+    Failed = 1,
+    /// Refused before touching the board (safety, ambiguity, lock).
+    Refused = 2,
+    /// The board was left in its bootloader (not reachable in slice 1).
+    InBootloader = 3,
+}
+
+/// Why a flash run did not succeed: the exit kind and the text for the user
+/// (what happened, the board's likely state, how to recover).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// Exit kind.
+    pub kind: ExitKind,
+    /// The message.
+    pub message: String,
+}
+
+impl Failure {
+    pub(crate) fn refused(m: impl Into<String>) -> Self {
+        Failure {
+            kind: ExitKind::Refused,
+            message: m.into(),
+        }
+    }
+    pub(crate) fn failed(m: impl Into<String>) -> Self {
+        Failure {
+            kind: ExitKind::Failed,
+            message: m.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// A flash method (`--flash-method`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// A debug probe through the `probe-rs` program.
+    ProbeRs,
+    /// Katapult over the USB serial device or CAN (slices 2 and 4).
+    Katapult,
+    /// The RP2040 ROM bootloader (PICOBOOT, slice 3).
+    Rp2040Rom,
+}
+
+impl Method {
+    /// The `--flash-method` spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::ProbeRs => "probe-rs",
+            Method::Katapult => "katapult",
+            Method::Rp2040Rom => "rp2040-rom",
+        }
+    }
+
+    /// Parse a `--flash-method` value.
+    pub fn parse(s: &str) -> Option<Method> {
+        [Method::ProbeRs, Method::Katapult, Method::Rp2040Rom]
+            .into_iter()
+            .find(|m| m.name() == s)
+    }
+}
+
+/// The physical kind of the device's link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkClass {
+    /// USB CDC-ACM.
+    Usb,
+    /// CAN.
+    Can,
+    /// A UART.
+    Uart,
+}
+
+/// The image and the device it is for, as the build resolved them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The config's device name (`None`: a generic board build).
+    pub device: Option<String>,
+    /// The device id the image carries (`link id=`); `None` for a generic
+    /// board or a config without one (chip-derived id).
+    pub id: Option<String>,
+    /// The config's `link previous-id=`.
+    pub previous_id: Option<String>,
+    /// A fixed serial path from the config (`link "usb" path=`), if any.
+    pub config_path: Option<String>,
+    /// The link's kind.
+    pub link: LinkClass,
+    /// The board id (file stem).
+    pub board: String,
+    /// The board file's `mcu` chip (`STM32G0B1RE`): the probe-rs chip.
+    pub chip: String,
+    /// The chip is an RP2040.
+    pub rp2040: bool,
+    /// The resolved bootloader kind: `none`, `katapult`, `sd-card`, ...
+    pub bootloader: String,
+    /// The ELF to write.
+    pub elf: PathBuf,
+    /// The build hash the image reports (this run's).
+    pub build_hash: u64,
+}
+
+/// What the user asked for (the flags of the flash step).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// `--flash-method`.
+    pub method: Option<Method>,
+    /// `--port TTY`: the board's serial device (overrides finding by id).
+    pub port: Option<String>,
+    /// `--probe VID:PID[:SERIAL]`.
+    pub probe: Option<String>,
+    /// `--force-release`: reset even with drivers enabled or the state
+    /// unknown, after the warning.
+    pub force_release: bool,
+    /// `--yes`: answer the "flash D now?" confirmation.
+    pub yes: bool,
+    /// `--dead-board`: the board need not answer on its link (blank,
+    /// crashed, not Kiseki); its state is then unknown.
+    pub dead_board: bool,
+}
+
+/// Timeouts of the run (PROPOSED values; tests shorten them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Longest `probe-rs download`.
+    pub download: Duration,
+    /// Longest `probe-rs reset` and `probe-rs list`.
+    pub short_tool: Duration,
+    /// Wait for the device under its new id after the reset (proposal 4.4:
+    /// 10 s USB).
+    pub come_back: Duration,
+    /// Poll interval of that wait.
+    pub poll: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            download: Duration::from_secs(300),
+            short_tool: Duration::from_secs(30),
+            come_back: Duration::from_secs(10),
+            poll: Duration::from_millis(100),
+        }
+    }
+}
+
+/// How the board will be found before the flash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finding {
+    /// Under `/dev/serial/by-id` by its id, then its previous id.
+    ById {
+        /// The id.
+        id: String,
+        /// The previous id.
+        previous: Option<String>,
+    },
+    /// On the serial device the user (or the config) named; Identify must
+    /// give `id` or `previous-id` when the image has one.
+    Port(String),
+}
+
+/// The resolved flash step: what [`flash`] will do. Printed by `--print`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlashPlan {
+    /// The target.
+    pub target: Target,
+    /// The request.
+    pub request: Request,
+    /// The method.
+    pub method: Method,
+    /// Why this method.
+    pub why: String,
+    /// How the board is found.
+    pub finding: Finding,
+    /// The id the board must come back under (`None`: the id it answered
+    /// with before the flash, for a generic image).
+    pub new_id: Option<String>,
+    /// Timeouts.
+    pub timeouts: Timeouts,
+}
+
+impl FlashPlan {
+    /// The device as the user knows it.
+    pub fn name(&self) -> String {
+        self.target
+            .device
+            .clone()
+            .unwrap_or_else(|| format!("board {}", self.target.board))
+    }
+
+    /// The `probe-rs list` command.
+    pub fn list_command(&self) -> ExtCommand {
+        probe::list_command()
+    }
+
+    /// The `probe-rs download` command.
+    pub fn download_command(&self) -> ExtCommand {
+        probe::download_command(
+            &self.target.chip,
+            self.request.probe.as_deref(),
+            &self.target.elf,
+        )
+    }
+
+    /// The `probe-rs reset` command.
+    pub fn reset_command(&self) -> ExtCommand {
+        probe::reset_command(&self.target.chip, self.request.probe.as_deref())
+    }
+
+    /// The plan as text (`--print`): method, finding, checks, commands.
+    pub fn describe(&self) -> String {
+        let t = &self.target;
+        let mut s = String::new();
+        let mut line = |l: String| {
+            s.push_str(&l);
+            s.push('\n');
+        };
+        line(format!("flash plan for {}:", self.name()));
+        line(format!(
+            "  method        {} ({})",
+            self.method.name(),
+            self.why
+        ));
+        line(format!(
+            "  image         {} (build hash {:#018x})",
+            t.elf.display(),
+            t.build_hash
+        ));
+        match &self.finding {
+            Finding::ById { id, previous } => {
+                line(format!(
+                    "  find          Kiseki USB device `{id}` in /dev/serial/by-id{}",
+                    previous
+                        .as_ref()
+                        .map(|p| format!(", else under its previous id `{p}`"))
+                        .unwrap_or_default()
+                ));
+            }
+            Finding::Port(p) => line(format!("  find          the Kiseki device on {p}")),
+        }
+        if self.request.dead_board {
+            line(
+                "                --dead-board: if it does not answer, flash it anyway (state unknown)"
+                    .into(),
+            );
+        }
+        let locks: Vec<String> = flow::identity_claims(self)
+            .iter()
+            .map(|c| match c {
+                kiseki_link::owner::Claim::UsbId(i) => format!("`{i}`"),
+                c => format!("{c:?}"),
+            })
+            .collect();
+        line(format!(
+            "  lock          {} for the whole run (refused while a daemon or another session owns it)",
+            if locks.is_empty() {
+                "the serial device".to_string()
+            } else {
+                format!("device id {}", locks.join(" and "))
+            }
+        ));
+        line("  check         Identify; on a matching schema every motor's enable and stream state and the heaters' duty/armed state".into());
+        line("                moving: refused; heater on: refused (the probe halts the MCU with its outputs frozen)".into());
+        line(format!(
+            "                driver enabled or state unknown: {}",
+            if self.request.force_release {
+                "proceed after the warning (--force-release)"
+            } else {
+                "refused (interactive: unknown state asks; --force-release proceeds)"
+            }
+        ));
+        line(format!(
+            "  probe         exactly one debug probe{} (`{}`); chip {}",
+            self.request
+                .probe
+                .as_ref()
+                .map(|p| format!(", the one matching {p}"))
+                .unwrap_or_default(),
+            self.list_command().render(),
+            t.chip
+        ));
+        line(format!(
+            "  write         {}",
+            self.download_command().render()
+        ));
+        line(format!("  reset         {}", self.reset_command().render()));
+        line(format!(
+            "  verify        the device answers under id `{}` within {} s (on the same USB path when known), Identify, build hash {:#018x}",
+            self.new_id
+                .clone()
+                .unwrap_or_else(|| "<the id it answered with before>".into()),
+            self.timeouts.come_back.as_secs(),
+            t.build_hash
+        ));
+        line("  nothing is touched by --print".into());
+        s
+    }
+}
+
+/// Resolve what the user asked for: method, finding, refusals that need no
+/// board (proposal sections 3 and 5). Pure.
+pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
+    let (method, why) = choose_method(&target, request.method)?;
+    if method != Method::ProbeRs {
+        return Err(Failure::refused(not_built(method, &target)));
+    }
+    if target.link != LinkClass::Usb {
+        return Err(Failure::refused(format!(
+            "{}: finding a device on a {} link is not built yet (flash slice 1 finds USB devices only; CAN is slice 4). \
+             Flash it by probe with the board on USB, or by hand (fw/README.md)",
+            target.device.as_deref().unwrap_or(&target.board),
+            match target.link {
+                LinkClass::Can => "CAN",
+                _ => "UART",
+            }
+        )));
+    }
+    let finding = match (&request.port, &target.config_path, &target.id) {
+        (Some(p), _, _) => Finding::Port(p.clone()),
+        (None, Some(p), _) => Finding::Port(p.clone()),
+        (None, None, Some(id)) => Finding::ById {
+            id: id.clone(),
+            previous: target.previous_id.clone(),
+        },
+        (None, None, None) => {
+            return Err(Failure::refused(format!(
+                "{}: the image has no device id (a generic board build, or a config without `link id=`): \
+                 name the board's serial device with --port TTY",
+                target.device.as_deref().unwrap_or(&target.board)
+            )));
+        }
+    };
+    let new_id = target.id.clone();
+    Ok(FlashPlan {
+        target,
+        request,
+        method,
+        why,
+        finding,
+        new_id,
+        timeouts: Timeouts::default(),
+    })
+}
+
+/// The method for this board and link (proposal section 3), or the user's.
+pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String), Failure> {
+    let bl = t.bootloader.as_str();
+    if let Some(m) = over {
+        if m == Method::Katapult && bl == "none" {
+            return Err(Failure::refused(format!(
+                "--flash-method katapult: board {} is built with `bootloader \"none\"`: the image is linked at the start of flash, \
+                 where Katapult lives; build it for Katapult (the device's `bootloader` child) or use --flash-method probe-rs",
+                t.board
+            )));
+        }
+        return Ok((m, "--flash-method".into()));
+    }
+    let auto = match (bl, t.link) {
+        ("katapult", LinkClass::Usb) => (Method::Katapult, "bootloader katapult, USB link"),
+        ("katapult", LinkClass::Can) => (Method::Katapult, "bootloader katapult, CAN link"),
+        ("katapult", LinkClass::Uart) => {
+            return Err(Failure::refused(format!(
+                "board {}: Katapult on a UART link is not supported; use --flash-method probe-rs with a debug probe on this board",
+                t.board
+            )));
+        }
+        ("none", LinkClass::Usb) if t.rp2040 => {
+            (Method::Rp2040Rom, "bootloader none, RP2040 on USB")
+        }
+        ("none", _) if !t.rp2040 => (
+            Method::ProbeRs,
+            "bootloader none on an STM32: only a debug probe writes at the start of flash",
+        ),
+        ("sd-card", _) => {
+            return Err(Failure::refused(format!(
+                "board {} is built for its SD-card bootloader: copy the image to the SD card as firmware.bin and power cycle \
+                 (or --flash-method probe-rs with a debug probe on this board)",
+                t.board
+            )));
+        }
+        (other, _) => {
+            return Err(Failure::refused(format!(
+                "board {}: no flash method for bootloader `{other}` on this link; --flash-method probe-rs with a debug probe",
+                t.board
+            )));
+        }
+    };
+    Ok((auto.0, auto.1.to_string()))
+}
+
+fn not_built(m: Method, t: &Target) -> String {
+    let slice = match (m, t.link) {
+        (Method::Katapult, LinkClass::Can) => "slice 4",
+        (Method::Katapult, _) => "slice 2",
+        (Method::Rp2040Rom, _) => "slice 3",
+        (Method::ProbeRs, _) => "slice 1",
+    };
+    format!(
+        "flash method {} for {} is not built yet ({slice} of docs/firmware-flash-proposal.md). \
+         With a debug probe wired to this board: --flash-method probe-rs; otherwise flash by hand (docs/user/03-flashing.md)",
+        m.name(),
+        t.device.as_deref().unwrap_or(&t.board)
+    )
+}
+
+#[cfg(test)]
+mod tests;

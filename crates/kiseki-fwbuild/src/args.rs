@@ -99,6 +99,27 @@ pub struct Args {
     pub clippy: bool,
     /// `--print`.
     pub print: bool,
+    /// The flash step's flags (`--flash` and the ones that need it).
+    pub flash: Option<FlashArgs>,
+    /// `--flash` itself was given.
+    pub flash_on: bool,
+}
+
+/// The flags of the flash step (`docs/firmware-flash-proposal.md` section 5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlashArgs {
+    /// `--flash-method`.
+    pub method: Option<String>,
+    /// `--port TTY`.
+    pub port: Option<String>,
+    /// `--probe VID:PID[:SERIAL]`.
+    pub probe: Option<String>,
+    /// `--force-release`.
+    pub force_release: bool,
+    /// `--yes`.
+    pub yes: bool,
+    /// `--dead-board`.
+    pub dead_board: bool,
 }
 
 /// The usage text.
@@ -137,6 +158,21 @@ common:
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --print             print the resolved options and the cargo command; build nothing
+                      (with --flash also the flash plan; nothing is touched)
+
+flash (docs/user/03-flashing.md; slice 1: the probe-rs method only):
+  --flash             build, then write the image to the device and check that it comes
+                      back under its id with this build's hash. Refused while a daemon owns
+                      the device, while it moves, while a heater is on, and (without
+                      --force-release) while a driver is enabled or its state is unknown
+  --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
+                      and link; only probe-rs is built yet)
+  --port TTY          the board's serial device (instead of finding it by its id)
+  --probe VID:PID[:SN] the debug probe, when more than one is attached
+  --force-release     reset even though a driver is enabled or the state is unknown
+                      (drivers release: an unbraked Z drops; support it first)
+  --yes               answer the confirmation asked before the reset
+  --dead-board        the board need not answer on its link (blank or crashed image)
 
 No KISEKI_* variable may be set in the environment: the options are these
 flags (the variables are for building by hand in fw/).";
@@ -194,6 +230,41 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 a.print = true;
             }
             "device" => a.device = Some(value("a device name")?),
+            "flash" => {
+                no_value(name, &inline)?;
+                a.flash_mut();
+                a.flash_on = true;
+            }
+            "flash-method" => {
+                let v = value("probe-rs|katapult|rp2040-rom")?;
+                if !["probe-rs", "katapult", "rp2040-rom"].contains(&v.as_str()) {
+                    return Err(format!(
+                        "--flash-method {v}: expected probe-rs, katapult or rp2040-rom"
+                    ));
+                }
+                a.flash_mut().method = Some(v);
+            }
+            "port" => a.flash_mut().port = Some(value("a serial device")?),
+            "probe" => a.flash_mut().probe = Some(value("VID:PID[:SERIAL]")?),
+            "force-release" => {
+                no_value(name, &inline)?;
+                a.flash_mut().force_release = true;
+            }
+            "yes" => {
+                no_value(name, &inline)?;
+                a.flash_mut().yes = true;
+            }
+            "dead-board" => {
+                no_value(name, &inline)?;
+                a.flash_mut().dead_board = true;
+            }
+            "uuid" | "usb-path" | "flash-only" => {
+                return Err(match name {
+                    "uuid" => "--uuid (a Katapult CAN node) belongs to flash slice 4, not built yet".into(),
+                    "usb-path" => "--usb-path (an RP2040 in its ROM bootloader) belongs to flash slice 3, not built yet".into(),
+                    _ => "--flash-only does not exist: --flash always builds first, so the hash checked afterwards is this run's (user decision 2026-12-01)".to_string(),
+                });
+            }
             "out" => a.out = Some(value("a directory")?),
             "board-dir" => a.board_dirs.push(value("a directory")?),
             "include-dir" => a.include_dirs.push(value("a directory")?),
@@ -272,6 +343,16 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
         }
     }
+    if a.flash.is_some() {
+        if !a.flash_on {
+            return Err(
+                "--flash-method, --port, --probe, --force-release, --yes and --dead-board belong to --flash".into(),
+            );
+        }
+        if a.clippy {
+            return Err("--flash and --clippy: clippy builds no image to flash".into());
+        }
+    }
     a.input = input.ok_or(
         "nothing to build: give a printer config (`cargo build-fw configs/printers/<x>.kdl \
          --device <name>`) or a board (`cargo build-fw <board> --board`)",
@@ -314,6 +395,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 }
 
 impl Args {
+    fn flash_mut(&mut self) -> &mut FlashArgs {
+        self.flash.get_or_insert_default()
+    }
+
     fn add(&mut self, key: OptionKey, value: String, how: &str) -> Result<(), String> {
         if self.options.iter().any(|(k, _)| *k == key) {
             return Err(format!("{how}: `{}` is given twice", key.file_name()));

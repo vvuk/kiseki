@@ -690,6 +690,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-flash"
+version = "0.1.0"
+dependencies = [
+ "kiseki-host",
+ "kiseki-link",
+ "kiseki-proto",
+ "kiseki-sim",
+ "kiseki-time",
+ "serialport",
+]
+
+[[package]]
 name = "kiseki-fw-core"
 version = "0.1.0"
 dependencies = [
@@ -714,9 +726,11 @@ version = "0.1.0"
 dependencies = [
  "kiseki-board",
  "kiseki-config",
+ "kiseki-flash",
  "kiseki-fw-support",
  "kiseki-kdl",
  "kiseki-proto",
+ "kiseki-time",
  "kiseki-uf2",
 ]
 
