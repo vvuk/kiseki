@@ -1000,20 +1000,14 @@ exists), owned by root or the current user, and sticky if group- or
 world-writable (any other writer could remove a held lock file);
 anything else is refused with the reason. A missing directory is created,
 then checked (so a race with another process creating it is decided by the
-check, not by who was first): mode `1777` when root creates it, `0755`
-when a user does (it then serves only that user, since others refuse a
-directory neither they nor root own). Several users' Kiseki programs need
-a root-made directory: `docs/user/examples/kiseki-tmpfiles.conf`
-(`d /run/lock/kiseki 1777 root root -`). A lock file is opened with
+check, not by who was first), mode `0755`. A lock file is opened with
 `O_NOFOLLOW | O_NOCTTY | O_CLOEXEC` (never through a symbolic link, never
 truncated through one), must be a regular file with one link (`fstat`),
 and the owner text is written only after the lock is held and the path
 was checked to still name the locked inode (a file removed or replaced
 between open and lock is retried, four times, then refused). What stays
 possible for another local user: holding or pre-creating lock files
-(every Kiseki process is then refused for that device), creating
-`/run/lock/kiseki` first (then only that user's processes can use it),
-and with write access to the directory, removing a lock file while it is
+(every Kiseki process is then refused for that device), and with write access to the directory, removing a lock file while it is
 held (only its owner or root can in a sticky directory: a second process
 then locks a new file of the same name; nothing in Kiseki removes one).
 A user who pre-creates a lock file is its owner: when a victim's process
@@ -1030,42 +1024,34 @@ The owner text (`pid N, program`) is a hint as recorded by the holder.
 
 #### Lock directory
 
-Resolution (`kiseki_link::owner::resolve_lock_dir`; user decision
-2026-12-02, ksk-8ezm):
+Resolution by user (`kiseki_link::owner::resolve_lock_dir`; user
+decisions 2026-12-02, ksk-8ezm; the uid and both base paths are
+parameters for the tests):
 
-1. `$KISEKI_LOCK_DIR` if set: used as it is; if it is unusable every
-   claim is refused (an explicit choice is never replaced).
-2. `/run/lock/kiseki` if usable: created if missing, passes the directory
-   rule above, and this user can write and search it.
-3. Otherwise the per-user `$XDG_RUNTIME_DIR/kiseki`: `$XDG_RUNTIME_DIR`
-   must be absolute and a real directory owned by this user; `kiseki` is
-   created `0700` if missing and must pass the same directory rule. The
-   process says so once on stderr (`kiseki: lock directory
-   /run/lock/kiseki unusable (<why>); using the per-user <dir> instead:
-   only this user's Kiseki processes see these locks ...`).
-4. Neither: every claim is refused with a text naming both places and
-   `docs/user/examples/kiseki-tmpfiles.conf`.
+1. `$KISEKI_LOCK_DIR` if set (not empty): used as it is, for every user;
+   if it is unusable every claim is refused (never replaced).
+2. Root (effective uid 0): `/run/lock/kiseki`, created `0755` if missing,
+   the directory rule above; unusable = refusal.
+3. Any other user: `$XDG_RUNTIME_DIR/kiseki`. `$XDG_RUNTIME_DIR` must be
+   absolute and a real directory owned by this user; `kiseki` is created
+   `0700` if missing and must pass the directory rule. Unusable, or
+   `XDG_RUNTIME_DIR` unset, = every claim refused with the reason and
+   `KISEKI_LOCK_DIR` named as the way out. Such a process never looks at
+   or creates `/run/lock/kiseki`.
 
-"Unusable" (PROPOSED): missing and not creatable, not writable by this
-user, or existing but failing the directory rule (another user's,
-group- or world-writable without the sticky bit, a symbolic link, not a
-directory). The last case falls back rather than refusing: nothing is
-written into an unsafe directory either way, and the note names the
-reason.
-
-Read-only cross locks (PROPOSED): in the fallback, each claim first
-takes `flock` on the lock file of the same name in `/run/lock/kiseki`,
-if that path is a real directory and the file already exists, opened
-read-only (`O_NOFOLLOW | O_NONBLOCK`, regular file, one link; never
-created or written). Held there means refused, naming the owner. So a
-user's `kiseki-cli` that falls back is still refused while a daemon of
-another user owns the board through `/run/lock/kiseki`. Not covered:
-the system directory's owner does not see per-user locks (a board first
-claimed per-user, whose lock file does not exist in the system directory
-yet, can then be claimed there as well; tested as such:
-`uncovered_a_system_claimer_does_not_see_per_user_locks`); a file this
-user cannot open for reading is skipped; two users who both fall back
-do not see each other.
+One process always resolves one directory: there is no fallback between
+directories, so one user never has two owners of a board. The per-user
+directory is checked again at each claim (a directory that became unsafe
+after the resolution is refused, not used). Not covered, accepted (user,
+2026-12-02: printers are not shared between users): a root process and a
+non-root process, or two different users, do not see each other's locks.
+A daemon run as a systemd user unit has the user manager's
+`$XDG_RUNTIME_DIR` (`/run/user/<uid>`, also with lingering), the same as
+that user's login shells, so its CLI sees its locks. A daemon run as a
+system service under a non-root `User=` has no `XDG_RUNTIME_DIR` unless
+the unit sets one: give it `RuntimeDirectory=` and
+`Environment=KISEKI_LOCK_DIR=/run/<name>`, and the same
+`KISEKI_LOCK_DIR` to every CLI meant to contend with it.
 
 Inside one process the locks are shared (a counted handle; the lock goes
 with the last one). The lock descriptor is close-on-exec: a child process
@@ -1093,8 +1079,8 @@ binaries it starts.
 Residuals: a host on another machine on the same CAN bus (the lock is
 per machine); a program that ignores the lock (an old binary, another
 firmware's host, `cat /dev/ttyACM0`; root also bypasses `TIOCEXCL`);
-processes that see different `KISEKI_LOCK_DIR` values or fall back to
-per-user directories (above); the local denial
+processes that see different `KISEKI_LOCK_DIR` values or run as
+different users (above); the local denial
 of service above; a board whose identity cannot be read when it is opened
 by path (sysfs not mounted and no by-id link: a container) is locked by
 its node only; a board in its bootloader (not a Kiseki USB name) has no

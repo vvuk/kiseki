@@ -81,21 +81,14 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   before it sends anything; a second daemon stays in `no-device` with
   `last_error` naming the owner (`... is in use by another Kiseki process
   (pid N, kiseki-daemon) ...`) and takes the board when the first exits.
-  Locks live in `/run/lock/kiseki`. If that cannot be used (missing and
-  not creatable, not writable by you, or unsafe), Kiseki uses your own
-  `$XDG_RUNTIME_DIR/kiseki` instead and says so in one line on stderr:
-  those locks are seen only by your own Kiseki programs (locks already
-  in `/run/lock/kiseki` are still honoured, read-only, but a program
-  using `/run/lock/kiseki` does not see yours). If neither works, every
-  start is refused with the reason. `/run/lock/kiseki` must be a real directory owned by root or by you (sticky if
-  your group or everyone may write it), and every directory above it
-  writable only by root or you. Kiseki creates it if missing; one you create is
-  yours alone, so when Kiseki programs run as several users (the daemon as
-  its own user, the CLI as you) have root create it at boot: install
-  `docs/user/examples/kiseki-tmpfiles.conf` as
-  `/etc/tmpfiles.d/kiseki.conf` (or once: `sudo install -d -m 1777
-  /run/lock/kiseki`). Or set `KISEKI_LOCK_DIR` to the same directory for
-  every Kiseki program (an unusable `KISEKI_LOCK_DIR` is refused, never
+  Locks live in your own `$XDG_RUNTIME_DIR/kiseki` (created `0700`); a
+  program run as root uses `/run/lock/kiseki` instead. Programs of
+  different users (root included) do not see each other's locks: run the
+  daemon and the CLI as the same user. Without `XDG_RUNTIME_DIR` (a
+  system service with a non-root `User=`, some `su` shells) every start
+  is refused with the reason: set `KISEKI_LOCK_DIR` to a directory of
+  yours, the same for every Kiseki program that must contend (an unusable
+  `KISEKI_LOCK_DIR` is refused, never
   replaced). Another local user can block a board by holding
   its lock file (denial of service), or by creating a lock file before
   you lock it and removing it later, but cannot make Kiseki damage a file
@@ -105,7 +98,9 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   does; without the right limits you get one warning per thread and the
   daemon runs at normal priority.
 * **As a service**: `docs/user/examples/kiseki-daemon.service` is a
-  systemd user unit to adapt (not tested).
+  systemd user unit to adapt (not tested). As a user unit it gets your
+  `$XDG_RUNTIME_DIR`, so its device locks are the ones your own
+  `kiseki-cli` sees.
 
 **Access.** The Unix socket is readable and writable by its owner only.
 The TCP port listens on loopback, and **any process of any user on the

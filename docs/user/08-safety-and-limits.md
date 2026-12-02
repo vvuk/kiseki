@@ -75,10 +75,10 @@ holding. Stops are immediate, without deceleration.
   daemon, any `kiseki-cli` command) is refused before it sends anything,
   with `... is in use by another Kiseki process (pid N, kiseki-daemon);
   stop that process ...`. Stop the owner first (or send the command to
-  the daemon). The lock lives in `/run/lock/kiseki` (`KISEKI_LOCK_DIR`
-  changes it, for every process alike; when `/run/lock/kiseki` cannot be
-  used, in your own `$XDG_RUNTIME_DIR/kiseki`, seen only by your
-  programs, page 9) and goes away when the owner exits
+  the daemon). The lock lives in your own `$XDG_RUNTIME_DIR/kiseki`
+  (for root `/run/lock/kiseki`; `KISEKI_LOCK_DIR` changes it, for every
+  process alike; programs of different users do not see each other's
+  locks, page 9) and goes away when the owner exits
   or is killed. The owner keeps the board under every name: a program
   that opens `/dev/ttyACM0` is refused if the board behind it is owned by
   its USB id, also while the owner's port is closed (the board unplugged

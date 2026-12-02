@@ -5696,15 +5696,13 @@ the re-flash of #234 through the running image).
 
 - **Expected:** each refusal prints `... is in use by another Kiseki
   process (pid N, kiseki-daemon); stop that process ...` and the first
-  daemon's log shows no session error (neither process prints the
-  per-user fallback line `kiseki: lock directory ... unusable`; if one
-  does, install `docs/user/examples/kiseki-tmpfiles.conf` first);
-  `ls /run/lock/kiseki` lists
+  daemon's log shows no session error (both run as the same non-root
+  user); `ls $XDG_RUNTIME_DIR/kiseki` lists
   `dev-166-*.lock` and `usb-*.lock`. While the board is unplugged or
   between replug and retry no `kiseki-cli` reaches it under any name (the
   firmware's link statistics, if read later, show no stray Identify), and
   `dev-166-*` of a node the board no longer has is not locked (`flock -n
-  /run/lock/kiseki/dev-166-0.lock true` succeeds after the board moved to
+  $XDG_RUNTIME_DIR/kiseki/dev-166-0.lock true` succeeds after the board moved to
   `ttyACM1`). In its bootloader (double reset) the board has no Kiseki
   identity: there only the port's node lock applies (not a failure).
   Not testable without hardware: the sysfs record of a real
