@@ -5281,3 +5281,36 @@ pull-ups off, 100 kHz).
   now: this board has old firmware. Rebuild and flash ...` and nothing connects; after flashing, `devices` lists
   `renamed-skr` and the connect succeeds.
 - **Output to keep:** the error text, `ls /dev/serial/by-id/` before and after.
+
+## 223. Build hash with the firmware options: a config's image connects, another refuses (ksk-9973)
+
+- **Energised:** nothing (no motor supply, no heater); the board is flashed twice.
+
+- [ ] **Closes:** the image's build hash folds in the firmware options
+  (`docs/firmware-build-proposal.md` section 6): an image built by
+  `cargo build-fw` for the config reports the hash the host expects, and an
+  image built with other options (a generic-board build) is refused at
+  connect with a text that says so; the plain debug CLI (no `--config`) still
+  talks to both. Run on the simulator only so far (the two hashes of the
+  build artefacts and of the host agree for the Ender 3 and Trident devices).
+- **Equipment:** the SKR on USB, `configs/printers/ender3-hwtest.kdl`, a way to flash (README.md).
+- **Do:**
+
+  ```sh
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --link usb --device-id jv4d97r6md1r   # generic build: no options
+  # flash it, then:
+  kiseki-cli devices                                              # lists the device; build hash
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main # the config's image
+  # flash it, then:
+  kiseki-cli devices
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  ```
+
+- **Pass:** with the generic image `devices` and `kiseki-cli` without
+  `--config` work, and `machine status` fails with `ERROR: device `main` runs
+  firmware that was not built for this config: its image was built with no
+  firmware options (...) Rebuild and flash the firmware for this device
+  (`cargo build-fw <printer config> --device main`)`; with the config's image
+  `machine status` connects.
+- **Output to keep:** both error/status outputs, the two build hashes from `devices`.

@@ -57,6 +57,21 @@ struct Rig {
 
 impl Rig {
     fn new(seed: u64, present: bool, files: &[(&str, &str)], tap: Option<Listen>) -> Rig {
+        Rig::build(seed, present, files, tap, None)
+    }
+
+    /// A device whose image reports `hash` as its build hash.
+    fn with_hash(seed: u64, hash: u64) -> Rig {
+        Rig::build(seed, true, &[], None, Some(hash))
+    }
+
+    fn build(
+        seed: u64,
+        present: bool,
+        files: &[(&str, &str)],
+        tap: Option<Listen>,
+        hash: Option<u64>,
+    ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-daemon-dev-{}-{}",
             std::process::id(),
@@ -72,6 +87,7 @@ impl Rig {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
+            board_hash: vec![hash],
             ..SimOptions::default()
         });
         let present = Arc::new(AtomicBool::new(present));
@@ -456,4 +472,38 @@ fn shutdown_with_no_device_and_with_a_lost_link_is_prompt() {
         took.as_secs_f64() * 1e3
     );
     assert!(took <= Duration::from_secs(2), "{took:?}");
+}
+
+/// Slice 4 of the firmware build tool: a device whose image was built with
+/// other firmware options than the config asks for is `no-device` with the
+/// refusal text as `last_error` (no API shape change), one error event
+/// (the text is constant across the 2 s retries), and nothing is energised.
+#[test]
+fn an_image_built_for_other_options_is_no_device_with_the_refusal() {
+    let generic = config().expected_build(0).no_options;
+    let r = Rig::with_hash(24, generic);
+    let c = r.client();
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event],
+    }))
+    .unwrap();
+    let d = wait(&c, 5, |d| d.summary == Summary::NoDevice);
+    assert!(d.machine.is_none());
+    let e = d.last_error.as_deref().unwrap();
+    assert!(
+        e.contains("runs firmware that was not built for this config")
+            && e.contains("built with no firmware options")
+            && e.ends_with("(`cargo build-fw <printer config> --device main`)"),
+        "{e}"
+    );
+    for _ in 0..16 {
+        r.sleep(250);
+        assert_eq!(c.state().unwrap().summary, Summary::NoDevice);
+    }
+    let failed = events(&c)
+        .iter()
+        .filter(|e| e.level == Level::Error && e.message.starts_with("bring-up failed"))
+        .count();
+    assert_eq!(failed, 1);
+    assert!(!r.heater_on());
 }

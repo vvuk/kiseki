@@ -220,11 +220,15 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   (stable identify: schema hash, protocol version, device id; then
   `kiseki/describe`: queue depth, capabilities), then checks against the
   config: **device id** (when the config gives `id=`: `IdMismatch`),
-  **board hash** (`DeviceInfo::board_hash` is the device build hash, the board
-  hash plus the link name, and must equal `build_hash()` of the board file the
-  config names resolved for the chosen link; mismatch:
-  `BoardMismatch`, "rebuild the firmware from that board file and flash
-  it"), link kind (`LinkMismatch`), every used motor and input index exists
+  **build hash** (`DeviceInfo::board_hash` is the device build hash: the
+  board hash plus the link name plus the firmware options the config asks
+  for, `PrinterConfig::expected_build`; mismatch: `BoardMismatch`, "ERROR:
+  device `D` runs firmware that was not built for this config: <what
+  differs>. Rebuild and flash the firmware for this device (`cargo build-fw
+  <printer config> --device D`)"; the cause names a generic-board build
+  or an image from before the options were hashed when the hash is that of
+  one, else both hashes; a bench image, which folds its own terms in, is
+  refused the same way), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each
   stepper's driver (TMC2209 at the board file's address, or none:
   `DriverMismatch`). Clocks synced (24 samples). A device that does not

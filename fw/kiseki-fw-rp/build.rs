@@ -184,8 +184,8 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
-        device.build_hash()
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        opts.build_hash(device.build_hash())
     );
     let _ = writeln!(
         rs,

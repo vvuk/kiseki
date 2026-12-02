@@ -825,7 +825,7 @@ fn board_check(file: &str) -> Res {
                     })
                     .collect();
                 println!(
-                    "  link {}: device build hash {:016x}, inputs {}: {}",
+                    "  link {}: device base build hash (board and link) {:016x}, inputs {}: {}",
                     l.name,
                     d.build_hash(),
                     t.len(),

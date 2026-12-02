@@ -78,11 +78,11 @@ pub enum MachineError {
         /// Reported id (the configured `previous-id`).
         got: String,
     },
-    /// The firmware was built from another board definition.
-    #[error(
-        "device `{device}` runs firmware built for another board definition: device board hash {got:#018x}, \
-         `{board}` from {file} with its link hashes to {expected:#018x}; check the link choice (the config's `link`, the firmware's `KISEKI_LINK`), rebuild the firmware from that board file for that link and flash it"
-    )]
+    /// The image does not match what the config asks for: another board
+    /// definition, another link, or other firmware options (the build hash,
+    /// `docs/firmware-build-proposal.md` section 6). The whole text is
+    /// [`crate::devices::board_mismatch_error`].
+    #[error("{}", crate::devices::board_mismatch_error(.device, .why))]
     BoardMismatch {
         /// Device name.
         device: String,
@@ -90,10 +90,12 @@ pub enum MachineError {
         board: String,
         /// Board file.
         file: String,
-        /// Hash of the loaded board file.
+        /// The hash the config implies (board, link, firmware options).
         expected: u64,
         /// Hash the device reports.
         got: u64,
+        /// What differs, as far as it can be known (one sentence).
+        why: String,
     },
     /// The firmware was built for another link.
     #[error(

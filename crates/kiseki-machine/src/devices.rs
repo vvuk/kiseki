@@ -66,6 +66,53 @@ pub fn previous_id_error(device: &str, id: &str, previous: &str) -> String {
     )
 }
 
+/// The error of an image that does not match the config (`MachineError::BoardMismatch`),
+/// styled like [`previous_id_error`]: what differs, then how to fix it.
+pub fn board_mismatch_error(device: &str, why: &str) -> String {
+    format!(
+        "ERROR: device `{device}` runs firmware that was not built for this config: {why}. \
+         Rebuild and flash the firmware for this device \
+         (`cargo build-fw <printer config> --device {device}`)"
+    )
+}
+
+/// What differs between the hash a device reports and the build its config
+/// expects, as far as a hash can tell (it cannot say which option).
+pub fn board_mismatch_why(
+    b: &kiseki_config::firmware_options::ExpectedBuild,
+    got: u64,
+    board: &str,
+    file: &str,
+    link: &str,
+) -> String {
+    let asks = if b.derived {
+        let t: Vec<&str> = b.options.lines().collect();
+        if t.is_empty() {
+            "no firmware options".to_string()
+        } else {
+            format!("the config asks for {}", t.join(", "))
+        }
+    } else {
+        "the config asks for no firmware".to_string()
+    };
+    if got == b.no_options && b.derived {
+        format!(
+            "its image was built with no firmware options (a generic-board build, or a direct \
+             build without the `KISEKI_*` variables), and {asks}"
+        )
+    } else if got == b.base {
+        "its image is from before the firmware options were part of the build hash (old firmware)"
+            .to_string()
+    } else {
+        format!(
+            "its build hash {got:#018x} is not the {:#018x} that board `{board}` ({file}) with link \
+             `{link}` and the config's firmware options gives ({asks}): the image was built from \
+             another board file, for another link, with other options, or is a bench image",
+            b.hash
+        )
+    }
+}
+
 /// The path of the Kiseki USB device with id `id` in `dir`.
 pub fn find_usb_in(dir: &Path, id: &str) -> Result<PathBuf, String> {
     match usb_lookup(dir, id, None) {

@@ -224,8 +224,10 @@ PROPOSED.
   appear once). At most 32 (the width of the `kiseki/input/levels` masks).
   Guard: the device reports a **device build hash** in identify
   (`DeviceInfo::board_hash` = SHA-256 over the board hash and the chosen
-  link's name, `Device::build_hash`; `kiseki-cli board check` prints it per
-  link), and bring-up compares it with the one computed from the config.
+  link's name, `Device::build_hash`, with the image's firmware-shaping build
+  options folded in on top: `docs/firmware-build-proposal.md` section 6;
+  `kiseki-cli board check` prints the base per link), and bring-up compares it
+  with the one computed from the config.
   The exact link name is covered, not only its kind (two links of one kind
   have different tables). **Any board-file change, or another link, means
   reflashing the device.** A raw pin

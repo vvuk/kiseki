@@ -398,7 +398,7 @@ configs/printers/ender3-skr-mini.kdl:195:1: warning: heater `hotend`: a beta-onl
 
 Some things can only be checked against the device, at bring-up: the device
 id, the device build hash (the firmware was built from this board file for
-this link), that every motor and input the config uses exists, and that each
+this link with the firmware options this config asks for), that every motor and input the config uses exists, and that each
 driver answers.
 
 ## Board files in brief

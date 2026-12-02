@@ -53,7 +53,8 @@ headers and jumpers. It is used twice: by the firmware build, which generates
 the pin tables from it, and by the host, which resolves config names against
 it. A hash ties the two together: the device reports the *device build hash*
 it was built with (`kiseki_board::Device::build_hash`: the board file's hash
-plus the chosen link's name) and the host refuses a mismatch.
+plus the chosen link's name, with the image's firmware options folded in:
+`BuildOptions::build_hash`) and the host refuses a mismatch.
 
 Formats: [`docs/config.md`](../config.md),
 [`docs/board-definition.md`](../board-definition.md). The user guide has a

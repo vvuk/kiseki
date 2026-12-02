@@ -107,6 +107,22 @@ impl OptionKey {
     }
 }
 
+impl OptionKey {
+    /// Whether the option enters the image's build hash
+    /// ([`BuildOptions::shaping_text`]): the options that shape the
+    /// firmware and that a printer config determines. Not the bench and
+    /// test options (they have their own hash terms, or none), not `board`
+    /// and `link` (the base hash holds them), not `device-id` (the host
+    /// checks the id on its own).
+    pub fn in_build_hash(self) -> bool {
+        !self.is_bench()
+            && !matches!(
+                self,
+                OptionKey::Board | OptionKey::Link | OptionKey::DeviceId
+            )
+    }
+}
+
 /// Where the options came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionsSource {
@@ -184,6 +200,35 @@ impl BuildOptions {
             }
         }
         s
+    }
+
+    /// The canonical text of the options that enter the build hash
+    /// ([`OptionKey::in_build_hash`]; set ones, declaration order). The
+    /// same text whichever way the options were given (file or variables).
+    pub fn shaping_text(&self) -> String {
+        let mut keep = BuildOptions::empty();
+        for k in OptionKey::ALL.iter().filter(|k| k.in_build_hash()) {
+            if let Some(v) = self.get(*k) {
+                keep.set(*k, v);
+            }
+        }
+        keep.render()
+    }
+
+    /// The build hash of an image built with these options on top of the
+    /// base hash (`Device::build_hash`: board and link): what the firmware
+    /// build script reports and the host expects (slice 4 of
+    /// `docs/firmware-build-proposal.md`).
+    pub fn build_hash(&self, base: u64) -> u64 {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"kiseki-build-options-v1\n");
+        h.update(base.to_be_bytes());
+        h.update(self.shaping_text().as_bytes());
+        let d = h.finalize();
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&d[..8]);
+        u64::from_be_bytes(b)
     }
 
     /// Parse an options file's text (`file` names it in diagnostics).

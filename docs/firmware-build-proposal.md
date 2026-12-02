@@ -318,7 +318,7 @@ in the AGENTS.md block produces a byte-identical ELF to the env-var build
 | 1 | **BUILT** (ksk-r7vy, 2026-12-01): `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
 | 2 | **BUILT** (ksk-tzuv, 2026-12-01): `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
 | 3 | **BUILT** (ksk-i0s8, 2026-12-01): printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags, `previous-id` | kiseki-config, kiseki-fwbuild, kiseki-machine | config tests, `--print` for every printer device, images byte-identical to the direct builds | ~500 |
-| 4 | consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
+| 4 | **BUILT** (ksk-9973, 2026-12-01): consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
 | 5 | docs and check block switch to `cargo build-fw`; env vars kept as dev overrides (Decision 4) | AGENTS.md, fw/README.md, docs/user/02, docs/hardware-test-queue.md, docs/dev, `.claude/agents/*.md` | docs build | docs |
 
 Places that name the variables and change in slice 5: the AGENTS.md check
@@ -507,6 +507,61 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   in virtual time; CAN discovery) and the USB directory case in `devices.rs`.
 * Not built: `build_hash` folding (slice 4), switching the hardware-test queue and agent
   definitions (slice 5), flashing (bean ksk-qec4).
+
+### Slice 4 as built
+
+* One derivation for tool and host: `derive` moved from `kiseki-fwbuild` to
+  `kiseki-config` (`firmware_options.rs`; the tool re-exports it), with
+  `expected_build` (a pure function of the firmware view) and
+  `PrinterConfig::firmware_view()` / `PrinterConfig::expected_build(i)` for a
+  fully loaded config (`EddyProbeConfig::pin_refs` added for it). The
+  hash is `kiseki_board::BuildOptions::build_hash(base)`; the firmware build
+  scripts (STM32 and RP2040) call it on their resolved options, so an options
+  file and the variables give the same value. Measured: the `BOARD_HASH`
+  constants of the tool builds of `ender3-skr-mini` `main`
+  (`0x8233879b6a5c8f46`) and the Trident `tool` (`0x3f34fee8bcd6fc52`) are the
+  values `PrinterConfig::expected_build` gives; tool and direct (variables)
+  builds of both are byte-identical.
+* What enters the hash (every option with `OptionKey::in_build_hash`): the
+  non-bench options except `board`, `link` and `device-id`: `bootloader`,
+  `flash-kib`, `can-bitrate`, `eddy-probe`, `eddy-probe-khz`,
+  `eddy-probe-pullups`, `watchdog`, `heat-without-watchdog`, `tick-in-ram`,
+  `step-output`, `status-pin`, `spare-pins`, `unused-motors`, `fan-pwm`,
+  `neopixel`, as the canonical text of the set ones (empty = unset). `board`
+  and `link` are in the base hash already; `device-id` is checked on its own
+  (`IdMismatch`, `PreviousId`; PROPOSED: keeping it out lets a config without
+  `id=` accept any id, as today). The bench and test options keep their own
+  terms folded on top (`test-fans`, `test-neopixel`, `burst-limit`) or none
+  (`boot-marker`, `step-mirror`, `opt-level`, `size-budget-pct`,
+  `allow-placeholder`: not in the hash, as before).
+* Behaviour for other images (PROPOSED): the check lives in the machine bring-up
+  only, so `kiseki-cli` without `--config` (identify, devices, bench commands) talks to
+  every image. Against a config: a **generic-board image** (no options) reports the
+  hash of the empty option set and is refused naming exactly that; an **old image**
+  (the base hash, from before this slice) is refused naming that; a **direct `fw/`
+  build** is accepted exactly when its set options give the config's text (an
+  unset option is not the same as the config's explicit `eddy-probe off`
+  or `neopixel off`: a default SKR build without the config's variables is refused);
+  a **bench image** with a test-fans, test-neopixel or burst-limit term has another
+  hash and is refused (as it was: its hash differed already); a bench image built
+  with only `boot-marker`, `step-mirror`, `opt-level` or `size-budget-pct` changes
+  no hash term and is accepted if its other options match. Any other difference
+  names both hashes and lists what the config asks for (a hash cannot say which
+  option differs). A device the tool cannot build for (a simulated board, a
+  `sim` link) expects the base hash; the simulator reports the hash the config
+  implies for every device, so `--sim` needs no special case.
+* The text (`MachineError::BoardMismatch`, `devices::board_mismatch_error`):
+  `ERROR: device `D` runs firmware that was not built for this config: <why>.
+  Rebuild and flash the firmware for this device (`cargo build-fw <printer config> --device D`).
+  In the daemon it is `last_error` of `no-device` and one error event
+  (the text is constant); no API shape changed. `kiseki-cli board check`
+  prints the base hash (board and link) only.
+* Tests: `kiseki-board` (variables and options file give one hash; bench,
+  `board`, `link`, `device-id` stay out), `kiseki-fwbuild` (the hash of a tool plan
+  equals the host's expectation for every device of every example printer, from the
+  view and from the full load), `kiseki-machine` `bringup` (generic image, old image,
+  other hash, burst-limit bench image, plain bring-up), `kiseki-daemon` `devices`
+  (`no-device` with the refusal, no heater). Hardware test 223.
 
 ## 9. Costs
 

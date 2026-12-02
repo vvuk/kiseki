@@ -424,6 +424,9 @@ impl SimPrinter {
         for (i, d) in cfg.devices.iter().enumerate() {
             let resolved = d.board.resolve(&d.choices)?;
             let mut res = SimResources::from_device(&resolved)?;
+            // The hash the config implies, as the image `cargo build-fw`
+            // builds for this device reports it.
+            res.board_hash = cfg.expected_build(i).hash;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
             }

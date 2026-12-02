@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod eddy_probe;
+pub mod firmware_options;
 pub mod mesh;
 pub mod neopixel;
 mod parse;

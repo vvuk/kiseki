@@ -305,3 +305,66 @@ fn every_device_of_every_example_printer_resolves() {
     }
     assert!(n >= 5, "ender3 x3 and the Trident's two devices: {n}");
 }
+
+/// Slice 4: the hash the firmware build script reports for a tool build (the
+/// plan's options folded onto the board's base hash, by the one function) is
+/// the hash the host expects from the config, for every device of every
+/// example printer, from the firmware view and, where the config loads in
+/// full, from the full load (the host's path).
+#[test]
+fn tool_build_hash_is_the_hash_the_host_expects() {
+    let dir = repo().join("configs/printers");
+    let opts = kiseki_config::LoadOptions {
+        board_dirs: vec![repo().join("configs/boards")],
+    };
+    let mut n = 0;
+    let mut full = 0;
+    for f in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = f.path();
+        if path.extension().is_none_or(|e| e != "kdl") {
+            continue;
+        }
+        let view = kiseki_config::PrinterConfig::load_firmware(&path, &opts).unwrap();
+        let loaded = kiseki_config::PrinterConfig::load(&path, &opts).ok();
+        for (i, d) in view.devices.iter().enumerate() {
+            let p = plan_file(&path, &format!("--device {}", d.name)).unwrap();
+            let board = kiseki_board::Board::load(&p.board_file).unwrap();
+            let base = board
+                .resolve(&kiseki_board::DeviceChoices {
+                    link: Some(p.link.clone()),
+                    bootloader: d.choices.bootloader.clone(),
+                    flash_kib: d.choices.flash_kib,
+                    jumpers: Default::default(),
+                })
+                .unwrap()
+                .build_hash();
+            let built = p.options.build_hash(base);
+            let want = kiseki_config::firmware_options::expected_build(&view, i);
+            assert!(want.derived);
+            assert_eq!(built, want.hash, "{} {}", path.display(), d.name);
+            assert_ne!(built, want.base);
+            assert_ne!(built, want.no_options);
+            if let Some(cfg) = &loaded {
+                assert_eq!(cfg.expected_build(i), want, "{} {}", path.display(), d.name);
+                full += 1;
+            }
+            n += 1;
+        }
+    }
+    assert!(n >= 5 && full >= 4, "{n} devices, {full} from a full load");
+}
+
+/// Bench options (`--set`) do not enter the hash the options give; the
+/// build script folds its bench terms on top (`test_fans_hash` ...), so a
+/// bench image never matches a config's expectation.
+#[test]
+fn bench_options_stay_out_of_the_option_hash() {
+    let f = skr("benchhash", "    link \"usb\" id=\"my-skr\"", "");
+    let plain = plan_file(&f, "--device main").unwrap();
+    let bench = plan_file(&f, "--device main --set test-fans=PB1 --set burst-limit=12").unwrap();
+    assert_eq!(plain.options.shaping_text(), bench.options.shaping_text());
+    assert_eq!(plain.options.build_hash(1), bench.options.build_hash(1));
+    assert!(!plain.options.shaping_text().contains("board"));
+    assert!(!plain.options.shaping_text().contains("device-id"));
+    assert!(!plain.options.shaping_text().contains("link"));
+}

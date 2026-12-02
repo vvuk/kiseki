@@ -242,9 +242,15 @@ kiseki-cli board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 It prints the board's resources and two hashes: the board file's own hash and,
-per link, the *device build hash* that a firmware image built for that link
-reports. A printer config is accepted against a device only when that hash
-matches, so a changed board file means rebuilding and reflashing.
+per link, the *base build hash* (board file and link) of a firmware image built
+for that link. The hash an image reports also folds in the firmware options it
+was built with, and a printer config is accepted against a device only when
+that whole hash matches what the config implies: a changed board file, another
+link or other options mean rebuilding and reflashing (an image built by
+`cargo build-fw <printer config> --device D` always matches its config; a
+generic-board build or a direct `fw/` build with other variables does not, and
+`kiseki-cli machine` says so and ends with that command). `kiseki-cli` without
+`--config` talks to any image.
 
 ```text
 btt-skr-mini-e3-v3.0: BigTreeTech SKR Mini E3 V3.0 (BigTreeTech 3.0)
@@ -252,5 +258,5 @@ btt-skr-mini-e3-v3.0: BigTreeTech SKR Mini E3 V3.0 (BigTreeTech 3.0)
   mcu       STM32G0B1RE, 512 KiB flash, app at +0x2000, HSE 8000000 Hz
   links     usb, tft-uart (default usb)
   ...
-  link usb: device build hash b969263cc63160f6, inputs 23: 0:X-STOP ext-up, ...
+  link usb: device base build hash (board and link) b969263cc63160f6, inputs 23: 0:X-STOP ext-up, ...
 ```

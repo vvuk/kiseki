@@ -479,3 +479,59 @@ fn table_agrees_with_the_fw_aliases_and_features() {
     assert_eq!(bf("STM32H723ZE"), "stm32h723ze");
     assert_eq!(bf("RP2040"), "rp2040");
 }
+
+// ------------------------------------------------------------------ build hash
+
+/// The development path (variables) and the tool path (an options file)
+/// give the same hash for the same options; the order and the file's
+/// location do not matter.
+#[test]
+fn build_hash_is_the_same_for_variables_and_a_file() {
+    let from_env = BuildOptions::from_env_with(
+        &env_of(&[
+            ("KISEKI_BOARD", "btt-skr-mini-e3-v3.0"),
+            ("KISEKI_LINK", "usb"),
+            ("KISEKI_DEVICE_ID", "abc"),
+            ("KISEKI_EDDY_PROBE", "EXP1.4,EXP1.5"),
+            ("KISEKI_EDDY_PROBE_KHZ", "400"),
+            ("KISEKI_NEOPIXEL", "off"),
+        ]),
+        &no_file,
+    )
+    .unwrap();
+    let src = "neopixel \"off\"\neddy-probe-khz 400\neddy-probe \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
+    let from_file = parse(src).unwrap();
+    assert_eq!(from_env.shaping_text(), from_file.shaping_text());
+    assert_eq!(from_env.build_hash(7), from_file.build_hash(7));
+    // The base and the options both count.
+    assert_ne!(from_env.build_hash(7), from_env.build_hash(8));
+    let mut other = from_env.clone();
+    other.set(OptionKey::EddyProbeKhz, "100");
+    assert_ne!(from_env.build_hash(7), other.build_hash(7));
+    // No option is not the same as an option.
+    assert_ne!(BuildOptions::empty().build_hash(7), from_env.build_hash(7));
+    assert_ne!(BuildOptions::empty().build_hash(7), 7);
+}
+
+/// Empty values are unset; bench keys, `board`, `link` and `device-id` are
+/// outside the hash.
+#[test]
+fn build_hash_leaves_out_bench_board_link_and_id() {
+    let mut a = BuildOptions::empty();
+    a.set(OptionKey::Watchdog, "on");
+    let mut b = a.clone();
+    for (k, v) in [
+        (OptionKey::Board, "x"),
+        (OptionKey::Link, "usb"),
+        (OptionKey::DeviceId, "id1"),
+        (OptionKey::TestFans, "PB1"),
+        (OptionKey::BurstLimit, "12"),
+        (OptionKey::StepMirror, "PB5"),
+        (OptionKey::OptLevel, "3"),
+        (OptionKey::SparePins, ""),
+    ] {
+        b.set(k, v);
+    }
+    assert_eq!(a.build_hash(1), b.build_hash(1));
+    assert_eq!(a.shaping_text(), "watchdog \"on\"\n");
+}

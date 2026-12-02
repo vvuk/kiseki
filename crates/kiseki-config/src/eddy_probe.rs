@@ -187,6 +187,9 @@ pub struct EddyProbeConfig {
     /// `i2c-internal-pull-ups`: the MCU's pull-ups on SCL and SDA (default
     /// off; the image must be built with `KISEKI_EDDY_PROBE_PULLUPS=internal`).
     pub i2c_internal_pull_ups: bool,
+    /// `scl=` and `sda=` as written (resource part), when the bus is given
+    /// by pins (the firmware options record them).
+    pub pin_refs: Option<(String, String)>,
     /// Coil X/Y for calibration (default the Z homing `xy-position`, which
     /// for eddy probe homing is also where the coil goes; the nozzle goes to
     /// this minus `offset`).
@@ -1290,6 +1293,7 @@ pub(crate) fn resolve(
             max_approach: r.max_approach,
             i2c_khz: r.i2c_khz,
             i2c_internal_pull_ups: r.i2c_internal_pull_ups,
+            pin_refs: r.pin_refs(),
             calibration_xy: r.calibration_xy.unwrap_or((f64::NAN, f64::NAN)),
             calibration_file: dir.join(&cal_name),
             calibrate: r.calibrate,

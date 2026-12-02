@@ -23,7 +23,12 @@ fn board_hash_mismatch_says_reflash() {
             assert!(msg.contains("device `tool`"));
             assert!(msg.contains("0x0123456789abcdef"));
             assert!(msg.contains("btt-ebb36-v1.2"));
-            assert!(msg.contains("rebuild the firmware"));
+            assert!(msg.starts_with(
+                "ERROR: device `tool` runs firmware that was not built for this config"
+            ));
+            assert!(msg.ends_with(
+                "Rebuild and flash the firmware for this device (`cargo build-fw <printer config> --device tool`)"
+            ));
         }
         r => panic!("{r:?}"),
     }
@@ -36,8 +41,7 @@ fn board_hash_mismatch_says_reflash() {
 #[test]
 fn burst_limit_bench_image_is_refused() {
     let cfg = config("ender3-skr-mini.kdl");
-    let d = &cfg.devices[0];
-    let normal = d.board.resolve(&d.choices).unwrap().build_hash();
+    let normal = cfg.expected_build(0).hash;
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     // The hash `build.rs` reports for `KISEKI_BURST_LIMIT=25` (the same
     // function): not the normal build's. A plain bench image (no
@@ -50,7 +54,10 @@ fn burst_limit_bench_image_is_refused() {
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
     match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
         Err(e @ MachineError::BoardMismatch { .. }) => {
-            assert!(e.to_string().contains("rebuild the firmware"), "{e}");
+            assert!(
+                e.to_string().contains("Rebuild and flash the firmware"),
+                "{e}"
+            );
         }
         r => panic!("{r:?}"),
     }
@@ -148,6 +155,88 @@ fn background_service_keeps_clocks_fresh() {
         assert!(d.link_failed.is_none());
     }
     println!("{st:#?}");
+    drop(m);
+    sim.stop();
+}
+
+/// Slice 4 (`docs/firmware-build-proposal.md` section 6): an image built with
+/// no firmware options (a generic-board build, a direct build without the
+/// `KISEKI_*` variables) is refused with a text that says so and what the
+/// config asks for; the whole message, in virtual time.
+#[test]
+fn generic_image_is_refused_with_what_differs() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let b = cfg.expected_build(0);
+    assert!(b.derived);
+    assert_ne!(b.hash, b.no_options);
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(b.no_options)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+        Err(e @ MachineError::BoardMismatch { .. }) => {
+            let msg = e.to_string();
+            println!("{msg}");
+            assert!(msg.starts_with(
+                "ERROR: device `main` runs firmware that was not built for this config: its image \
+                 was built with no firmware options (a generic-board build, or a direct build \
+                 without the `KISEKI_*` variables), and the config asks for "
+            ));
+            assert!(msg.contains("eddy-probe"), "{msg}");
+            assert!(msg.ends_with(
+                ". Rebuild and flash the firmware for this device \
+                 (`cargo build-fw <printer config> --device main`)"
+            ));
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+/// An image from before the options were hashed (the base hash) is named so.
+#[test]
+fn image_from_before_the_option_hash_is_named() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(cfg.expected_build(0).base)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+        Err(e @ MachineError::BoardMismatch { .. }) => {
+            assert!(
+                e.to_string().contains("from before the firmware options"),
+                "{e}"
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+/// An image with some other hash: both hashes are named.
+#[test]
+fn other_options_name_both_hashes() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let b = cfg.expected_build(0);
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(0x1111_2222_3333_4444)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+        Err(e @ MachineError::BoardMismatch { .. }) => {
+            let m = e.to_string();
+            assert!(m.contains("0x1111222233334444"), "{m}");
+            assert!(m.contains(&format!("{:#018x}", b.hash)), "{m}");
+            assert!(m.contains("with other options"), "{m}");
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+/// A simulated device reports the hash its config implies, so a plain
+/// bring-up (no override) succeeds for every device of a multi-device config.
+#[test]
+fn simulated_devices_report_the_config_hash() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 10.0]));
     drop(m);
     sim.stop();
 }

@@ -1,0 +1,351 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The firmware options a printer config assigns to one device: the
+//! derivation behind `cargo build-fw <printer.kdl>` and, folded into the
+//! image's build hash ([`expected_build_hash`]), the host's check that a
+//! device runs an image built for this config
+//! (`docs/firmware-build-proposal.md`, sections 2 to 4 and 6). One function
+//! for both, so the two cannot drift.
+
+use crate::eddy_probe::EddyProbeBusConfig;
+use crate::{FirmwareView, Setting};
+use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_target::{ChipFamily, build_target};
+use kiseki_board::model::Bootloader;
+use kiseki_kdl::Origin;
+
+/// An origin as `file:line`.
+pub fn at(o: &Origin) -> String {
+    format!("{}:{}", o.file.display(), o.line)
+}
+
+/// The options derived for one device, with where each came from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Derived {
+    /// `(option, value, where it came from)`, in the order derived.
+    pub options: Vec<(OptionKey, String, String)>,
+}
+
+impl Derived {
+    fn set(&mut self, key: OptionKey, value: impl Into<String>, from: impl Into<String>) {
+        self.options.push((key, value.into(), from.into()));
+    }
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+/// The options the config assigns to device `index`: a pure function of the
+/// loaded view (the proposal's inventory, section 2.1, destination (b)).
+pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
+    let d = &view.devices[index];
+    let family = build_target(&d.board.mcu.chip)
+        .ok_or_else(|| {
+            format!(
+                "board {}: mcu \"{}\" has no firmware crate",
+                d.board.id, d.board.mcu.chip
+            )
+        })?
+        .family;
+    let rp = family == ChipFamily::Rp2040;
+    let fw = &d.firmware;
+    let mut out = Derived::default();
+    let device_node = format!("device \"{}\" ({})", d.name, at(&d.origin));
+    let link_node = format!("link \"{}\" ({})", d.link.name, at(&d.link.origin));
+
+    out.set(OptionKey::Link, d.link.name.clone(), link_node.clone());
+    match &d.choices.bootloader {
+        Some(Bootloader::None) => out.set(
+            OptionKey::Bootloader,
+            "none",
+            format!("bootloader of {device_node}"),
+        ),
+        Some(Bootloader::Kind { kind, offset }) => out.set(
+            OptionKey::Bootloader,
+            format!("{kind}@{offset:#x}"),
+            format!("bootloader of {device_node}"),
+        ),
+        None => {}
+    }
+    if let Some(k) = d.choices.flash_kib {
+        out.set(
+            OptionKey::FlashKib,
+            k.to_string(),
+            format!("flash-kib of {device_node}"),
+        );
+    }
+    // The config's `link id=` is the id the image reports (DECIDED
+    // 2026-12-01); no id: the image derives its own from the chip UID. Its
+    // form was checked by the config loader (with the file and line).
+    if let Some(id) = &d.link.device_id {
+        out.set(
+            OptionKey::DeviceId,
+            id.clone(),
+            format!("id= of {link_node}"),
+        );
+    }
+    if let Some(bitrate) = d.can_bitrate {
+        out.set(
+            OptionKey::CanBitrate,
+            bitrate.to_string(),
+            format!("bitrate= of {link_node} (default 1000000)"),
+        );
+    }
+
+    // Eddy probe: the bus is built only for a device a probe is on.
+    let probe = view.eddy_probe.as_ref().filter(|p| p.device == index);
+    let probe_node =
+        |p: &crate::FirmwareProbe| format!("eddy-probe \"{}\" ({})", p.name, at(&p.origin));
+    match (probe, family) {
+        (Some(p), ChipFamily::G0) => {
+            let spec = match (&p.bus, &p.pin_refs) {
+                (EddyProbeBusConfig::Board { name, .. }, _) => name.clone(),
+                (EddyProbeBusConfig::Pins { .. }, Some((a, b))) => format!("{a},{b}"),
+                (EddyProbeBusConfig::Pins { scl, sda }, None) => format!("{scl},{sda}"),
+            };
+            out.set(
+                OptionKey::EddyProbe,
+                spec,
+                format!("bus of {}", probe_node(p)),
+            );
+        }
+        (Some(p), ChipFamily::H7) => {
+            return Err(format!(
+                "device `{}`: {} is on an STM32H723 device: the eddy probe bus is built for the STM32G0 \
+                 only so far (bean ksk-19g5)",
+                d.name,
+                probe_node(p)
+            ));
+        }
+        (Some(p), ChipFamily::Rp2040) => {
+            // The RP2040 image drives the board's first `i2c-bus`.
+            let first = d
+                .board
+                .buses
+                .iter()
+                .find(|b| matches!(b.kind, kiseki_board::model::BusKind::I2c { .. }))
+                .map(|b| b.name.as_str());
+            match &p.bus {
+                EddyProbeBusConfig::Board { name, .. } if Some(name.as_str()) == first => {}
+                _ => {
+                    return Err(format!(
+                        "device `{}`: {}: an RP2040 image drives the board's first i2c-bus ({}); \
+                         name that bus with `sensor=\"{}:{}\"`",
+                        d.name,
+                        probe_node(p),
+                        first.unwrap_or("none"),
+                        d.name,
+                        first.unwrap_or("<bus>")
+                    ));
+                }
+            }
+        }
+        // G0 without a probe: the bus is off (the generic default would be the
+        // board's first i2c-bus; DECIDED 2026-12-01). Other families have no
+        // probe bus to turn off, and the build refuses the option there.
+        (None, ChipFamily::G0) => out.set(
+            OptionKey::EddyProbe,
+            "off",
+            format!("no eddy-probe on device \"{}\"", d.name),
+        ),
+        (None, _) => {}
+    }
+    if let Some(p) = probe {
+        let from = probe_node(p);
+        out.set(
+            OptionKey::EddyProbeKhz,
+            p.i2c_khz.to_string(),
+            format!("i2c-khz of {from} (default 400)"),
+        );
+        out.set(
+            OptionKey::EddyProbePullups,
+            if p.i2c_internal_pull_ups {
+                "internal"
+            } else {
+                "external"
+            },
+            format!("i2c-internal-pull-ups of {from} (default #false)"),
+        );
+    }
+
+    if !rp {
+        // The LED chain driver is built only when a `neopixel` is on the device.
+        let neo = view.neopixels.iter().find(|n| n.device == index);
+        match neo {
+            Some(n) => out.set(
+                OptionKey::Neopixel,
+                "board",
+                format!("neopixel \"{}\" ({})", n.name, at(&n.origin)),
+            ),
+            None => out.set(
+                OptionKey::Neopixel,
+                "off",
+                format!("no neopixel on device \"{}\"", d.name),
+            ),
+        }
+        if d.heat_without_watchdog {
+            out.set(
+                OptionKey::HeatWithoutWatchdog,
+                "1",
+                format!("heat-without-watchdog of {device_node}"),
+            );
+        }
+    }
+
+    // The `firmware` node.
+    let node = |what: &str, o: &Origin| format!("{what} ({})", at(o));
+    let set_fw = |out: &mut Derived, key: OptionKey, v: String, o: &Origin| {
+        out.set(
+            key,
+            v,
+            node(&format!("{} of the firmware node", key.file_name()), o),
+        );
+    };
+    if let Some(Setting { value, origin }) = &fw.watchdog {
+        set_fw(&mut out, OptionKey::Watchdog, on_off(*value).into(), origin);
+    }
+    let stm32_only = |s: Option<&Origin>, what: &str| -> Result<(), String> {
+        match s {
+            Some(o) if rp => Err(format!(
+                "device `{}`: `{what}` does not apply to an RP2040 image ({}); the firmware node of \
+                 an RP2040 device takes `watchdog` only",
+                d.name,
+                at(o)
+            )),
+            _ => Ok(()),
+        }
+    };
+    stm32_only(fw.tick_in_ram.as_ref().map(|s| &s.origin), "tick-in-ram")?;
+    stm32_only(fw.step_output.as_ref().map(|s| &s.origin), "step-output")?;
+    stm32_only(fw.status_pin.as_ref().map(|s| &s.origin), "status-pin")?;
+    stm32_only(fw.spare_pins.as_ref().map(|s| &s.origin), "spare-pins")?;
+    stm32_only(
+        fw.unused_motors.as_ref().map(|s| &s.origin),
+        "unused-motors",
+    )?;
+    stm32_only(fw.fan_pwm.as_ref().map(|s| &s.origin), "fan-pwm")?;
+    if let Some(s) = &fw.tick_in_ram {
+        set_fw(
+            &mut out,
+            OptionKey::TickInRam,
+            on_off(s.value).into(),
+            &s.origin,
+        );
+    }
+    if let Some(s) = &fw.step_output {
+        set_fw(&mut out, OptionKey::StepOutput, s.value.clone(), &s.origin);
+    }
+    if let Some(s) = &fw.status_pin {
+        set_fw(&mut out, OptionKey::StatusPin, s.value.clone(), &s.origin);
+    }
+    if let Some(s) = &fw.spare_pins {
+        set_fw(&mut out, OptionKey::SparePins, s.value.join(","), &s.origin);
+    }
+    if let Some(s) = &fw.unused_motors {
+        set_fw(
+            &mut out,
+            OptionKey::UnusedMotors,
+            s.value.join(","),
+            &s.origin,
+        );
+    }
+    if let Some(s) = &fw.fan_pwm {
+        set_fw(&mut out, OptionKey::FanPwm, s.value.clone(), &s.origin);
+    }
+    Ok(out)
+}
+
+/// What the host expects a device's image to report as its build hash, and
+/// the facts needed to say why a different value is a different image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedBuild {
+    /// Board and link only (`Device::build_hash`; the board hash if the
+    /// board cannot be resolved): what an image built before the options
+    /// were hashed reports.
+    pub base: u64,
+    /// The base with no firmware option set: what a generic-board build
+    /// (or a direct build with no `KISEKI_*` variables) reports.
+    pub no_options: u64,
+    /// The hash the config implies: the base with the options the config
+    /// derives folded in. Equal to `base` for a device that has nothing to
+    /// build (a simulated board, a `sim` link), which `cargo build-fw`
+    /// refuses.
+    pub hash: u64,
+    /// The firmware-shaping options the config derives, as the canonical
+    /// text hashed (one `name "value"` per line; empty when `derived` is
+    /// `false` or none applies).
+    pub options: String,
+    /// Whether the options could be derived (`false`: nothing to build).
+    pub derived: bool,
+}
+
+/// The expected build of device `index` of a view.
+pub fn expected_build(view: &FirmwareView, index: usize) -> ExpectedBuild {
+    let d = &view.devices[index];
+    let base = d
+        .board
+        .resolve(&d.choices)
+        .map_or_else(|_| d.board.hash(), |r| r.build_hash());
+    let no_options = BuildOptions::empty().build_hash(base);
+    let unbuildable = d.board.info.simulated || matches!(d.link.transport, crate::Transport::Sim);
+    match derive(view, index) {
+        Ok(derived) if !unbuildable => {
+            let mut opts = BuildOptions::empty();
+            for (k, v, _) in &derived.options {
+                opts.set(*k, v.clone());
+            }
+            ExpectedBuild {
+                base,
+                no_options,
+                hash: opts.build_hash(base),
+                options: opts.shaping_text(),
+                derived: true,
+            }
+        }
+        _ => ExpectedBuild {
+            base,
+            no_options,
+            hash: base,
+            options: String::new(),
+            derived: false,
+        },
+    }
+}
+
+impl crate::PrinterConfig {
+    /// The firmware view of a loaded config: what
+    /// [`PrinterConfig::load_firmware`](crate::PrinterConfig::load_firmware)
+    /// reads, taken from the full load.
+    pub fn firmware_view(&self) -> FirmwareView {
+        FirmwareView {
+            file: std::path::PathBuf::new(),
+            devices: self.devices.clone(),
+            eddy_probe: self.eddy_probe.as_ref().map(|p| crate::FirmwareProbe {
+                device: p.device,
+                name: p.name.clone(),
+                bus: p.bus.clone(),
+                pin_refs: p.pin_refs.clone(),
+                i2c_khz: p.i2c_khz,
+                i2c_internal_pull_ups: p.i2c_internal_pull_ups,
+                origin: p.origin.clone(),
+            }),
+            neopixels: self
+                .neopixels
+                .iter()
+                .map(|n| crate::FirmwareNeopixel {
+                    device: n.device,
+                    name: n.name.clone(),
+                    origin: n.origin.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The build device `index` is expected to run ([`expected_build`]).
+    pub fn expected_build(&self, index: usize) -> ExpectedBuild {
+        expected_build(&self.firmware_view(), index)
+    }
+}

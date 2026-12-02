@@ -133,8 +133,11 @@ exactly (`kiseki_proto::identity`; golden bytes pinned in
    `schema_hash: u64` (varint), `build_hash: u64` (varint), `device_id: str`
    (length byte + <= 20 bytes), `firmware: str` (length byte + <= 12 bytes).
    `build_hash` is the device **build hash** (board hash + exact link
-   name, `kiseki_board` `build_hash`): what "needs reflash" depends on, so
-   it is in the frozen core; bring-up compares it with the config's.
+   name, `kiseki_board` `build_hash`, with the image's firmware-shaping
+   build options folded in, below): what "needs reflash" depends on, so
+   it is in the frozen core; bring-up compares it with the config's. The
+   value is opaque on the wire; folding the options in changed its meaning,
+   not the field (no `SCHEMA_HASH` change, no `PROTOCOL_VERSION` bump).
 
 Example (`frozen_identify.rs`): request `00 01 2a`; reply `00 01 2a 0c 88
 8e 98 a8 c0 e0 80 81 01 00 0c "q0eysk1s87ex" 05 "0.1.0"` (33 bytes, five
@@ -261,6 +264,19 @@ name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 "rebuild ... and flash"); `kiseki-cli identify` prints them.
+
+The hash is `BuildOptions::build_hash(base)` (`kiseki-board`): SHA-256 of a
+tag, the base hash (`Device::build_hash`: board file hash and link name)
+and the canonical text of the options that shape the firmware (every build
+option except the bench and test ones, `board`, `link` and `device-id`:
+`OptionKey::in_build_hash`), first eight bytes big-endian; the bench terms
+(`KISEKI_TEST_FANS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BURST_LIMIT`) are
+folded on top as before. The firmware build script computes it from its
+resolved options (an options file or the `KISEKI_*` variables, same text
+either way); the host computes the same value from the printer config with
+`kiseki_config::firmware_options::expected_build`, the function that also
+derives the options `cargo build-fw <config> --device D` builds with
+(`docs/firmware-build-proposal.md` section 6).
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps

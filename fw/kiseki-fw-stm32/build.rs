@@ -364,10 +364,13 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
-            let h = opt(OptionKey::TestFans).map_or(device.build_hash(), |spec| {
-                kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
+            // The base (board and link) with the firmware-shaping options
+            // folded in (`BuildOptions::build_hash`), then the bench terms.
+            let base = opts.build_hash(device.build_hash());
+            let h = opt(OptionKey::TestFans).map_or(base, |spec| {
+                kiseki_fw_support::tables::test_fans_hash(base, &spec)
             });
             let h = opt(OptionKey::TestNeopixel).map_or(h, |spec| {
                 kiseki_fw_support::tables::test_neopixel_hash(h, &spec)

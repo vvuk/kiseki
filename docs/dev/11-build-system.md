@@ -83,7 +83,12 @@ The hash reported at identify (`board::BOARD_HASH`) is the *device build
 hash* of the resolved device instance (`Device::build_hash`): the board
 file's hash combined with the name of the chosen link, because the input
 table and other indices depend on both. `kiseki-cli board check FILE` prints
-the board hash and the device build hash for each link.
+the board hash and that base device build hash for each link. The hash an
+image reports folds the firmware-shaping build options on top
+(`BuildOptions::build_hash`, `docs/protocol.md`): the host computes the same
+value from the printer config with the function the tool derives its options
+with, so an image built with other options than the config asks for is refused
+at connect.
 
 ## Build options
 

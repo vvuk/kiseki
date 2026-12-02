@@ -792,7 +792,7 @@ impl Machine {
         let mut devs = Vec::new();
         let mut cleared_faults = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
-        for (d, link) in cfg.devices.iter().zip(hub_links) {
+        for (idx, (d, link)) in cfg.devices.iter().zip(hub_links).enumerate() {
             let desc = match &d.link.transport {
                 Transport::Serial { path } => path.clone(),
                 Transport::UsbId { id } => format!("USB device `{id}`"),
@@ -835,18 +835,24 @@ impl Machine {
                 });
             }
             let dev = Device::start(client, info, opts.connect_samples).map_err(map_err)?;
-            // Board hash plus the exact link the image was built for.
-            let expected = d
-                .board
-                .resolve(&d.choices)
-                .map_or_else(|_| d.board.hash(), |r| r.build_hash());
-            if dev.info.board_hash != expected {
+            // The build hash: board, the exact link and the firmware
+            // options the config derives (the function `cargo build-fw`
+            // uses; `docs/firmware-build-proposal.md` section 6).
+            let build = cfg.expected_build(idx);
+            if dev.info.board_hash != build.hash {
                 return Err(MachineError::BoardMismatch {
                     device: d.name.clone(),
                     board: d.board.id.clone(),
                     file: d.board_file.display().to_string(),
-                    expected,
+                    expected: build.hash,
                     got: dev.info.board_hash,
+                    why: crate::devices::board_mismatch_why(
+                        &build,
+                        dev.info.board_hash,
+                        &d.board.id,
+                        &d.board_file.display().to_string(),
+                        &d.link.name,
+                    ),
                 });
             }
             let want = match d.link.kind {
