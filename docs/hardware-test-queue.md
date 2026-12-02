@@ -6250,3 +6250,54 @@ the re-flash of #234 through the running image).
   down). If they differ, the UID byte order or the hash
   differs from the user's description: report both values, and use
   `--katapult-uuid` until it is resolved.
+
+## 239. Eddy calibration through the daemon on the Ender 3 (ksk-ffhm) (needs the user)
+
+- **Energised:** X, Y, Z motors (Z jogs blind), no heater.
+- [ ] **Closes:** slice 1 of `docs/eddy-calibration-daemon-proposal.md` on
+  hardware: the daemon holds the session; a new calibration is in force
+  without a restart.
+- **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
+  then `kiseki-cli --daemon enable`, `home x y`, `eddy start`, `eddy jog 1`
+  (watch: the nozzle must go UP; if not, `estop`), lower with `eddy jog
+  -1`, `-0.1`, `-0.02` onto paper, `eddy accept`, then `kiseki-cli --daemon
+  home z` and `reload`.
+- **Expected:** every jog moves once; accept writes the file and reports
+  RMS; `home z` succeeds at once; `reload` answers unchanged and keeps
+  homing.
+
+## 240. A duplicate jog over two real WebSocket clients (ksk-ffhm) (needs the user)
+
+- **Energised:** as 239.
+- [ ] **Closes:** the stale-jog rule over real sockets: two clients sending
+  the same `eddy.jog` (same `session`, `jogs`) move Z once (one answer ok,
+  the other `busy` or `stale`).
+- **Do:** during an open session of 239, send the same `eddy.jog` request
+  (`mm` 0.1) from two WebSocket clients at once (e.g. two `websocat`
+  shells), then `eddy status`.
+- **Expected:** Z moved 0.1 mm (count up by one).
+
+## 241. `estop` and `machine.abort` mid-sweep on hardware (ksk-ffhm) (needs the user)
+
+- **Energised:** as 239.
+- [ ] **Closes:** the sweep ends within one point (under 0.5 s in virtual
+  time on the simulator); no file written; Z unhomed; the session closed
+  with the reason in the state.
+- **Do:** run 239 up to accept; during the sweep `kiseki-cli --daemon
+  abort` (once), repeat the procedure and `estop`; time from the command
+  to motion stopping (by eye or a log).
+- **Expected:** motion stops within about 0.5 s; `eddy status` shows the
+  session closed (`eddy.accept failed` / `emergency stop`); no new
+  calibration file.
+
+## 242. Release paths end a live session (ksk-ffhm) (needs the user)
+
+- **Energised:** as 239; Z may drop when the motors release.
+- [ ] **Closes:** decision 6: `disable` (and `gcode M84`), `reload`,
+  `reconnect` during a session run and close it; X/Y moves (`gcode G1 X10`,
+  `home x`) are refused.
+- **Do:** with a session open, try `gcode G1 X10` and `home x` (refused);
+  then each of `disable`, `reload`, `reconnect` with a new session before
+  each (support the carriage).
+- **Expected:** the refusals move nothing; each release path runs and
+  `eddy status` names it as why the session ended.

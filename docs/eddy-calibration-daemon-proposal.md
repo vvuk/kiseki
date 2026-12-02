@@ -1,8 +1,9 @@
 # Eddy-probe calibration through the daemon (PROPOSAL, ksk-ih46)
 
-Status: design only, nothing built. Every choice here is PROPOSED or OPEN
-in `docs/decisions.md` ("Eddy calibration through the daemon") until the
-user decides. Builds on [daemon-proposal.md](daemon-proposal.md) (sections
+Status: user decisions of 2026-12-02 taken (section 13); slice 1 built on
+the simulator (section 14, ksk-ffhm), NOT run on hardware; slice 2 (web
+page) not built. Rows in `docs/decisions.md` ("Eddy calibration through the
+daemon"). Builds on [daemon-proposal.md](daemon-proposal.md) (sections
 2 to 4, 12, 14, 16) and [eddy-probe.md](eddy-probe.md) ("Calibration",
 "Z homing", "User procedure").
 
@@ -151,7 +152,7 @@ topic.
 The session stays open; nothing moves without a request, the motors keep
 holding (the daemon still owns the devices, so no host-loss release). A
 page that comes back reads the state document and continues. No timeout
-(OPEN, decision 5): closing the session by timer gains nothing (Z stays
+(DECIDED, decision 5): closing the session by timer gains nothing (Z stays
 unhomed and held either way) and would surprise a user who walked away.
 
 ### 5.4 What is allowed while a session is open or a sweep runs
@@ -165,13 +166,13 @@ like `ready`; PROPOSED). Extension of section 3's table:
 | `estop` | yes: halt, session closed (F3), latched | yes: the sweep ends at its next move or abort point (one point, under 0.5 s estimated), no file written, Z unhomed, motors held until `faulted-release-timeout` |
 | `machine.abort` | ends a running start/jog (fault) | yes: the sweep faults (as estop without the latch) |
 | `queue.clear` | yes | yes (drops waiters; the sweep goes on) |
-| `job.start` | `state` | `state` (already: command thread busy) |
-| `gcode.run` | only the slice-3b allow-list (`M104`, `M140`, `M106`, `M107`, `M105`, `M114`, `SET_LED`, comments); the rest `state` | queued behind the sweep (normal) |
-| `machine.home` | `state` (`home z` refused by the machine; `home x y` would move the coil: F5) | queued |
+| `job.start` | queued; the job's first X/Y or Z motion is refused by the machine (PROPOSED: no daemon refusal) | queued |
+| `gcode.run` | queued; X/Y motion and `G28` refused by the machine, Z moves refused (unhomed); `M84` ends the session | queued behind the sweep (normal) |
+| `machine.home` | `refused` by the machine (`home z`: session open; X/Y: decision 4) | queued |
 | `machine.enable` | yes (no motion) | queued |
-| `machine.disable`, `M84`/`M18` | `state`: "abort the calibration session first; the motors release and Z may drop" | queued, then the same |
-| `config.reload`, SIGHUP | `state` (as during a print; SIGHUP logs an event) | `state` |
-| `session.reconnect` | `state` | `state` |
+| `machine.disable`, `M84`/`M18` | runs: the motors release and the session closes (machine layer; `closed` says why) | queued behind the sweep (busy command thread), then the same on a session already ended by the accept |
+| `config.reload`, SIGHUP | runs (any outcome): the session is closed first, as by `eddy.abort` | queued behind the sweep; then as idle (the session is already over) |
+| `session.reconnect` | runs: the session is closed first, then the machine is replaced | queued behind the sweep; then as idle |
 | `machine.recover` | n/a (a fault closes the session) | n/a |
 
 After the sweep: success: session closed, map in force, file written, held
@@ -222,22 +223,20 @@ release paths with a calibration session open or after it:
 
 | path | daemon behaviour |
 |---|---|
-| `machine.disable`, `M84`/`M18` | refused while a session is open (5.4); allowed after abort, with the existing behaviour |
-| `config.reload` (changed), `session.reconnect` | refused while a session is open; F1 keeps a post-calibration reload from becoming one |
+| `machine.disable`, `M84`/`M18` | allowed; the session closes (decision 6: Z drop is no longer significant on this printer, no guard added) |
+| `config.reload`, `session.reconnect` | allowed; the session closes first; F1 keeps a post-calibration reload unchanged |
 | daemon SIGTERM/SIGINT | halt, motors kept, exit, then the devices' 5 s host-loss timeout releases: **drop**; an event and the page's banner say so; not refusable |
 | daemon killed or crashed, host lost, link lost | host-loss release after 5 s: **drop** |
 | fault (estop, abort, bus error) then `faulted-release-timeout` | release after the timeout (600 s default; the first-run config sets `off`) |
 | device-side `Shutdown` faults | immediate release |
 
-The page shows a fixed banner while a session is open: "Z is held only
-while the daemon runs and the machine is not faulted; support the carriage
-before stopping the daemon". Left to ksk-p09v: anything that keeps Z from
+No banner or refusal is added for Z drop (decision 6). Left to ksk-p09v: anything that keeps Z from
 falling (brake, park-before-release, a hold policy), and whether the jog
 budget should outlive a `Machine` (F4).
 
 ## 9. Web page (slice 2)
 
-A page of its own, `#/calibration` ("Probe"), not a panel on `#/control`: the
+A page of its own, `#/calibration` ("Calibration"; DECIDED: one calibration page, the eddy probe its first section; heater, input-shaper and pressure-advance calibration expected to join it later), not a panel on `#/control`: the
 procedure is modal, step by step, and refuses most of what `#/control`
 offers while it runs. It uses only the methods above, the state document
 and `machine.home`.
@@ -286,31 +285,75 @@ delta review on the jog rules (safety-critical: blind Z).
   "across sessions"; in the daemon that holds only within one `Machine`
   (F4).
 
-## 13. Decisions needed from the user
+## 13. User decisions (2026-12-02)
 
-1. **G-code for calibration.** (a) none, typed API only; (b) also
-   `EDDY_PROBE_CALIBRATE`/`ZJOG` lines. Recommend (a): a console line cannot
-   carry the stale-jog guard and a file could jog blind.
-2. **Stale-jog rule.** (a) session id + jog count echoed, empty queue at
-   intake, 1 s pickup bound, no client retry; (b) empty queue only; (c)
-   count only. Recommend (a): each part closes a different path (duplicate,
-   queued, slow pickup).
-3. **Who may jog.** (a) any client, guarded by the count; (b) only the
-   connection that started the session. Recommend (a): a reloaded page is a
-   new connection and must be able to continue.
-4. **X/Y motion during a session.** (a) refused in the machine layer (CLI
-   too); (b) refused by the daemon only; (c) allowed as today. Recommend
-   (a): accept calibrates at the current X/Y, so a moved coil gives a wrong
-   map on every client.
-5. **Idle session timeout.** (a) none; (b) close the session after N
-   minutes without a request. Recommend (a): closing changes nothing
-   physical and would surprise a user returning to the page.
-6. **Release paths during a session.** (a) refuse `machine.disable`/M84,
-   `config.reload`, `session.reconnect` while a session is open; (b) allow
-   with a warning. Recommend (a): those are the drops the daemon can
-   prevent without designing ksk-p09v.
-7. **New error code `stale`.** (a) add it; (b) reuse `refused` with a
-   message. Recommend (a): the page must branch (re-read and re-enable)
-   rather than show an error.
-8. **Page placement.** (a) own page `#/calibration`; (b) a panel on `#/control`.
-   Recommend (a): the procedure is modal and refuses most of `#/control`.
+1. G-code for calibration: none, typed API only. DECIDED.
+2. Stale-jog rule: all four parts (session id and jog count checked at
+   intake and again on the command thread; nothing running or queued at
+   intake; at most 1 s to pickup; no client retry). DECIDED.
+3. Any client may jog, guarded by the count. DECIDED.
+4. X/Y motion refused during a session, in the machine layer. DECIDED.
+   Blind X/Y moves on unhomed axes are a separate general feature, bean
+   ksk-j09n (needs a short bounds design, by analogy with the guarded Z
+   jog); not part of calibration.
+5. Idle session timeout: none of its own. A machine-wide idle timeout,
+   if one is defined later, still applies: it releases the motors as
+   `machine.disable` does, and the machine layer closes the session on
+   every release (`Machine::disable`, `shutdown`), so it ends the session
+   the same way (decision 6, reason shown) with no change here. No such
+   timeout exists today (bean ksk-8kvs, configurable machine idle
+   timeout, default none). DECIDED.
+6. CHANGED from the recommendation: `machine.disable`/M84,
+   `config.reload` and `session.reconnect` are NOT refused; they run and
+   cancel the session (as `abort`; the state's `eddy.closed` says why). Z
+   drop is no longer significant on this printer (belts tightened): no
+   refusals or guards are added to protect Z. DECIDED.
+7. New error code `stale`; `API_VERSION` stays 0. DECIDED.
+8. Own page, route `#/calibration` (one calibration page, eddy probe first;
+   other calibrations later). DECIDED; slice 2.
+
+## 14. Slice 1 as built (ksk-ffhm; simulator only)
+
+| method | class | params | result | notes |
+|---|---|---|---|---|
+| `eddy.status` | queued | none | `EddyStatusResult` (`eddy` object, reading error, CLI text) | 100 ms reading |
+| `eddy.start` | queued | none | `{session, jogs: 0, reading, output}` | `refused` while a session is open |
+| `eddy.jog` | queued | `{mm, session, jogs}` | `{jogs, reading, budget}` | stale-jog rule |
+| `eddy.accept` | queued | `{session, jogs}` | `{calibration, warnings, file, output}` | stale-jog rule; sweep progress in the state |
+| `eddy.abort` | queued | none | `{was_open}` | budget kept |
+| `eddy.reset-jog` | queued | `{confirm: "nozzle-clear"}` | `{down, up}` | `bad-request` without it |
+
+State document: `eddy` (null without an eddy probe or a machine): name,
+problem, calibrated/uncalibrated, session `{id, jogs, started_by, step}`,
+budget, last reading and its time, sweep `{index, total, z}`, last
+result, `closed` (why the last session ended without an accept).
+`kiseki-cli --daemon eddy status|start|jog MM|accept|abort|reset-jog
+nozzle-clear` reads `session`/`jogs` from the state for jog and accept and
+never retries.
+
+Differences from the design (impl unless marked):
+
+- The jog count counts every jog handed to the machine, refused ones too
+  (any jog invalidates older views).
+- Session ids are below 2^53 (exact in JavaScript).
+- No daemon-side refusals during a session (5.4): the machine layer
+  refuses X/Y motion (moves, X/Y homing, probing, mesh, Z tilt) and Z
+  homing; `config.reload` of any outcome ends the session (PROPOSED).
+- The held config takes the calibration through the config loader after a
+  successful accept (under `--sim` the loader always gives the model
+  calibration, so the comparison stays equal).
+- Whether a session is open follows the machine: a session the machine
+  closed (a fault while idle) is closed in the state document when the
+  command thread is idle; after a command the command thread does it with
+  the command as the reason; an estop closes it at once.
+- `machine.abort` covers `eddy.status|start|jog|accept`.
+- A test hook `DaemonHandle::hold_take` holds the command thread's pickup
+  (the 1 s bound test).
+
+Tests: `crates/kiseki-daemon/tests/eddy.rs` (11, virtual time),
+`crates/kiseki-machine/tests/eddy_probe.rs`
+`session_refuses_xy_motion_and_disable_closes_it`,
+`crates/kiseki-cli/tests/eddy_session.rs` (the CLI `machine` path).
+Measured in virtual time: `machine.abort` and `estop` mid-sweep answer the
+accept within 500 ms. Hardware tests: `docs/hardware-test-queue.md` 239 to
+242.

@@ -755,7 +755,22 @@ dwell window are averaged.
 
 ## User procedure (PROPOSED; nothing run on hardware)
 
-Through the daemon (proposal, not built): [eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md); it differs on the one-session rule and on the jog budget across sessions (its section 12).
+**Through the daemon** (slice 1 built on the simulator, not run on
+hardware, hardware tests 239 to 242;
+[eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md)):
+the daemon holds the session, so a client ending releases nothing. The
+same steps as below, as `kiseki-cli --daemon` commands: `enable`, `home x
+y`, `eddy status`, `eddy start`, `eddy jog 1` (must go up), `eddy jog
+-<mm>` down onto the paper, `eddy accept` (or `eddy abort`), then `home
+z` at once (no reload or restart). Each jog carries the session id and
+jog count it was built from and runs only on an empty queue within 1 s;
+a duplicate or an old view is refused `stale` and is never retried.
+During a session X/Y motion is refused (machine layer, CLI too);
+`disable`/M84, `reload` and `reconnect` run and end the session. The jog
+budget lasts only as long as one `Machine` (a reconnect or a changed
+reload starts it again; its section 12).
+
+**Through the CLI alone:**
 
 **One interactive session** (review finding 1; the user's Z is belted
 through a geared motor and **drops** when the drivers release). The

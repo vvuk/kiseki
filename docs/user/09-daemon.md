@@ -349,6 +349,31 @@ Things to know:
 * At most 16 lines wait for the job; `cancel`, the emergency stop and
   `queue-clear` answer the waiting ones `cancelled`.
 
+## Calibrating the eddy probe
+
+Simulator only so far (hardware tests 239 to 242). The daemon holds the
+calibration session, so closing the client releases nothing:
+
+```sh
+kiseki-cli --daemon enable
+kiseki-cli --daemon home x y
+kiseki-cli --daemon eddy start        # to the calibration X/Y; Z is NOT homed now
+kiseki-cli --daemon eddy jog 1        # check it went UP
+kiseki-cli --daemon eddy jog -0.1     # down onto a sheet of paper (at most 5 mm per jog)
+kiseki-cli --daemon eddy accept       # this is Z = 0: sweep, fit, write the file
+kiseki-cli --daemon home z            # works at once with the new calibration
+```
+
+`eddy status` shows the chip, the calibration, a reading, the jog budget
+and the session; `eddy abort` ends a session; `eddy reset-jog
+nozzle-clear` resets the jog budget (only with the nozzle visibly clear).
+A jog or accept is refused `stale` when another jog ran since you looked
+(or the session ended), and `busy` when anything else is running or
+waiting; nothing moves then: look at the reading and run it again. During
+a session X/Y moves and homing are refused; `disable`/M84, `reload` and
+`reconnect` run and end the session (`eddy status` says why). Details:
+`docs/eddy-probe.md` "User procedure".
+
 ## Rules to know
 
 * **One console.** Every client's lines go through one interpreter in one

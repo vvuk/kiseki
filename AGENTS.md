@@ -96,7 +96,14 @@ half, simulator only, hardware test #226): console lines during a print
 and while paused are handed to the job runner and run between job lines
 at the planning point under an allow-list (`M104`/`M140`/`M106`/`M107`
 at once, `M105`, `M114`, `M220`/`M221`, `SET_LED`; moves, homing, modal
-changes and waits refused; proposal section 16). Tokens and extensions
+changes and waits refused; proposal section 16). Eddy-probe calibration through
+the daemon, slice 1 (ksk-ffhm, simulator only, hardware tests 239 to
+242; `docs/eddy-calibration-daemon-proposal.md` section 14): typed
+`eddy.*` methods (no G-code), the stale-jog rule (session id and jog
+count, empty queue, 1 s pickup, new error code `stale`), the `eddy`
+object in the state document, `kiseki-cli --daemon eddy ...`; X/Y motion
+refused during a session in the machine layer; disable, reload and
+reconnect end a session; no web page yet (`#/calibration`, slice 2). Tokens and extensions
 are not built (slices 4 and 5). Host liveness (ksk-ah7s,
 simulator only, hardware test #228): reads never restart a device's
 host-loss timer (a table next to the endpoint keys in `kiseki-proto`);
@@ -182,8 +189,8 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
-| `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
-| `crates/kiseki-daemon` | host daemon, slices 1 to 3b (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
+| `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read; `eddy.*` calibration), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
+| `crates/kiseki-daemon` | host daemon, slices 1 to 3b and eddy calibration slice 1 (`eddy.rs`) (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
 | `configs/printers/` | printer configs for real hardware (they also run under `--sim`; boards named by bare id and found through `../boards`; search order `--board-dir`, the config's directory, `boards/`, `../boards/`) and the test G-code files |
 | `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need one (CoreXY 4Z, Sovol Zero), flat; a printer here finds sim boards beside it and real ones through `../boards` |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
@@ -210,7 +217,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/rp2040.md` | RP2040 port stage 1: crate structure, device tick (1 MHz), the probe-only device (fw-core with no motors), relayed-trigger latency chain, BTT Eddy USB board facts |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
-| `docs/eddy-calibration-daemon-proposal.md` | eddy-probe calibration through the daemon (PROPOSAL, ksk-ih46): `eddy.*` API, stale-jog rule, session and state table, Z-drop paths, web page, slices, user decisions |
+| `docs/eddy-calibration-daemon-proposal.md` | eddy-probe calibration through the daemon (ksk-ih46; user decisions 2026-12-02; slice 1 built on the simulator, section 14): `eddy.*` API, stale-jog rule, session and state table, Z-drop paths, web page, slices, user decisions |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | design history of pressure advance and input shaping (implemented on the simulator; what is built is in `docs/host-architecture.md` "Input shaping and pressure advance"): options, offline numbers, how the build differs |
 | `docs/step-timing-proposal.md` | accepted; G0 built as the EXPERIMENTAL `KISEKI_STEP_OUTPUT=timed` option (per-motor step intervals played by a TIM2 compare interrupt, user decision 2026-11-29, replacing the slot table; bench-measured on the SKR with drivers off; burst is the default): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |

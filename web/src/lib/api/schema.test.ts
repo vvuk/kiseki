@@ -8,9 +8,17 @@
 // variant of every string enum under `enums`; each list must equal the
 // value list the TypeScript union is derived from, and every enum-typed
 // value elsewhere in the fixture must be a member.
-import { describe, expect, it } from 'vitest';
-import fixture from './fixture.json';
-import { ABORT_EFFECTS, ERROR_CODES, LEVELS, RELOAD_OUTCOMES, SESSIONS, SUMMARIES, TOPICS } from './types';
+import { describe, expect, it } from "vitest";
+import fixture from "./fixture.json";
+import {
+  ABORT_EFFECTS,
+  ERROR_CODES,
+  LEVELS,
+  RELOAD_OUTCOMES,
+  SESSIONS,
+  SUMMARIES,
+  TOPICS,
+} from "./types";
 
 const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   summary: SUMMARIES,
@@ -37,10 +45,15 @@ const keys: Record<string, readonly string[]> = {
 function walk(v: unknown, path: string, seen: string[]): void {
   if (Array.isArray(v)) {
     v.forEach((x, i) => walk(x, `${path}[${i}]`, seen));
-  } else if (v !== null && typeof v === 'object') {
+  } else if (v !== null && typeof v === "object") {
     for (const [k, x] of Object.entries(v)) {
       const list = keys[k];
-      if (list !== undefined && path !== '.enums') {
+      // Only string values are enum-typed (`session` is also the eddy
+      // session object and the eddy session id elsewhere).
+      const strings = (Array.isArray(x) ? x : [x]).every(
+        (s) => s === null || typeof s === "string",
+      );
+      if (list !== undefined && path !== ".enums" && strings) {
         for (const s of Array.isArray(x) ? x : [x]) {
           if (s === null) continue;
           expect(list, `${path}.${k} = ${JSON.stringify(s)}`).toContain(s);
@@ -53,21 +66,34 @@ function walk(v: unknown, path: string, seen: string[]): void {
   }
 }
 
-describe('enum values', () => {
-  it('are the same lists on both sides', () => {
-    expect(Object.keys(fixture.enums).sort()).toEqual(Object.keys(lists).sort());
+describe("enum values", () => {
+  it("are the same lists on both sides", () => {
+    expect(Object.keys(fixture.enums).sort()).toEqual(
+      Object.keys(lists).sort(),
+    );
     for (const [name, list] of Object.entries(lists)) {
       const rust = fixture.enums[name as keyof typeof fixture.enums];
       expect([...rust].sort(), name).toEqual([...list].sort());
     }
   });
 
-  it('hold for every enum-typed value in the fixture', () => {
+  it("hold for every enum-typed value in the fixture", () => {
     const seen: string[] = [];
-    walk(fixture, '', seen);
+    walk(fixture, "", seen);
     // The walk found the fields it is meant to check.
-    for (const k of ['summary', 'code', 'session', 'level', 'topic', 'topics', 'outcome']) {
-      expect(seen.some((p) => p.endsWith(`.${k}`)), k).toBe(true);
+    for (const k of [
+      "summary",
+      "code",
+      "session",
+      "level",
+      "topic",
+      "topics",
+      "outcome",
+    ]) {
+      expect(
+        seen.some((p) => p.endsWith(`.${k}`)),
+        k,
+      ).toBe(true);
     }
   });
 });
