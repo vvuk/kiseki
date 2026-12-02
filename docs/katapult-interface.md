@@ -256,6 +256,24 @@ Differences from `protocol.md` (as read 2026-12-01):
 |---|---|---|---|
 | D1 | lists busy `0xF3` | lists only `0xA0`, `0xF1`, `0xF2` | accept `0xF3` as "retry later" anyway; harmless if never sent |
 | D2 | no maximum frame length | 8..128 bytes, N <= 30 | the client never sends N > 30 (a 64-byte block + address is N = 17) and treats a longer frame as bad |
-| D3 | NACK means "did not receive a well-formed command, retry" | a bad frame is never answered; the sender resends on a missing reply | the client resends on NACK **and** on a reply timeout; what exactly provokes a NACK is unsettled (slice 2 hardware test) |
+| D3 | NACK means "did not receive a well-formed command, retry" | see "NACK and resynchronisation" below (user statement 2026-12-01): only the FIRST bad frame is answered, with a NACK | the client resends on NACK **and** on a reply timeout; settled by the user's statement, still to be seen on a real Katapult (slice 2 hardware test) |
 | D4 | no resynchronisation rule | drop to the next `0x01` | our simulated Katapult and our reply parser resynchronise the same way |
 | D5 | CRC named "CRC16-CCITT" without parameters | full MCRF4XX parameters | none: consistent with our inference |
+
+NACK and resynchronisation (user statement 2026-12-01, not verified by us):
+
+| situation | what the bootloader does |
+|---|---|
+| first bad frame | sends one NACK (`0xF1`) and starts looking for the next `0x01` to resynchronise on |
+| further bad frames before any valid frame | no reply; no second NACK until a valid frame has been received |
+| a valid frame arrives | back to normal; the next bad frame is answered with a NACK again |
+| the length byte is corrupted | the bootloader waits for the (wrong) number of bytes, so to the sender it looks like no reply |
+
+Consequences for our client: a NACK and a missing reply both mean "resend";
+after a timeout the frame may still be half-consumed on the bootloader's side
+(a corrupted length), so a resend can itself be swallowed as the tail of the
+bad frame and several resends may go unanswered before one is accepted: the
+retry budget must allow for that (a too-long length waits for at most 128
+bytes in total), and a resend must never be counted as a second write (blocks
+are addressed, so writing a block twice is harmless). The simulated Katapult
+used in the tests behaves exactly as this table says.
