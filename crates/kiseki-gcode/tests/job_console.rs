@@ -354,3 +354,206 @@ fn cancel_bound_and_drop_answer_every_line() {
     assert!(m.fans().iter().all(|f| f.duty == 0.0), "{:?}", m.fans());
     down(m, sim);
 }
+
+fn hotend_target(m: &Machine) -> f64 {
+    m.temperatures()
+        .into_iter()
+        .find(|t| t.name == "hotend")
+        .unwrap()
+        .target
+}
+
+/// A console M104 during the file's M109 changes what the wait waits for
+/// (it follows the live target), and the job then prints at the console's
+/// temperature until the file sets one again (PROPOSED, section 16
+/// "Console targets during a file's wait"). A target below the extrusion
+/// minimum (S0 included) is refused during the wait, as while printing:
+/// the wait neither hangs nor ends cold.
+#[test]
+fn console_target_during_the_files_wait_is_followed() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 11);
+    let j = job(&program());
+    let h = j.handle();
+    let a: Answers = Arc::default();
+    let (mut given, mut after) = (false, None);
+    let r = j.run(&m, |s: &JobStatus| {
+        if !given && s.waiting.as_deref() == Some("hotend") {
+            given = true;
+            give(&h, &a, "M104 S0");
+            give(&h, &a, "M104 S150");
+            give(&h, &a, "M104 S195");
+        }
+        if given && after.is_none() && s.waiting.is_none() && a.lock().unwrap().len() == 3 {
+            after = Some(hotend_target(&m));
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    let a = a.lock().unwrap();
+    for i in 0..2 {
+        assert!(
+            matches!(&a[i].1, Err(InjectError::Refused(e)) if e.contains("extrusion minimum")),
+            "{:?}",
+            a[i]
+        );
+    }
+    assert_eq!(a[2].1, Ok(Vec::new()));
+    // The wait ended on the console's target and the job went on at it.
+    assert_eq!(after, Some(195.0));
+    down(m, sim);
+}
+
+/// Paused inside the file's M109, a cooling target is allowed (as paused
+/// anywhere); resumed, the wait follows it, and the first extruding move
+/// is refused at queue time: the job fails, nothing is extruded cold, the
+/// machine is not faulted. A console `M104 S0` while paused there ends the
+/// job `failed` ("turned off while waiting") on resume.
+#[test]
+fn cooling_while_paused_in_the_files_wait_fails_the_job_cleanly() {
+    for (line, why) in [("M104 S150", "extru"), ("M104 S0", "turned off")] {
+        let cfg = config();
+        let (m, sim) = up(&cfg, 12);
+        let j = job(&program());
+        let h = j.handle();
+        let a: Answers = Arc::default();
+        let mut step = 0;
+        let r = j.run(&m, |s: &JobStatus| match step {
+            0 if s.waiting.as_deref() == Some("hotend") => {
+                step = 1;
+                h.pause();
+            }
+            1 if s.state == JobState::Paused => {
+                step = 2;
+                give(&h, &a, line);
+            }
+            2 if a.lock().unwrap().len() == 1 => {
+                step = 3;
+                h.resume();
+            }
+            _ => {}
+        });
+        assert_eq!(a.lock().unwrap()[0].1, Ok(Vec::new()), "{line}");
+        assert!(
+            matches!(&r.status.state, JobState::Failed(e) if e.contains(why)),
+            "{line}: {:?}",
+            r.status.state
+        );
+        assert!(
+            !matches!(m.state(), State::Faulted(_)),
+            "{line}: {:?}",
+            m.state()
+        );
+        // Nothing extruded: the E motor never stepped.
+        let e = cfg
+            .steppers
+            .iter()
+            .position(|s| s.name == "extruder")
+            .expect("extruder stepper");
+        assert_eq!(motors(&m, &sim)[e], 0, "{line}");
+        down(m, sim);
+    }
+}
+
+/// A console M140 S0 during the file's M190 ends the job `failed`, at
+/// once, rather than waiting for a bed that will not heat.
+#[test]
+fn bed_turned_off_during_the_files_wait_fails_the_job() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 13);
+    let j = job(&program());
+    let h = j.handle();
+    let a: Answers = Arc::default();
+    let mut given = false;
+    let r = j.run(&m, |s: &JobStatus| {
+        if !given && s.waiting.as_deref() == Some("bed") {
+            given = true;
+            give(&h, &a, "M140 S0");
+        }
+    });
+    assert_eq!(a.lock().unwrap()[0].1, Ok(Vec::new()));
+    assert!(
+        matches!(&r.status.state, JobState::Failed(e) if e.contains("turned off")),
+        "{:?}",
+        r.status.state
+    );
+    down(m, sim);
+}
+
+/// Lines still waiting at the moment of a halt (the emergency stop's
+/// order: halt, then drop): each line is answered exactly once, none runs
+/// after the halt, and no heater target or fan is set after it. Without
+/// the drop (a line the runner takes between the halt and the drop) the
+/// faulted machine refuses it (`Failed`), with the same outcome. Given
+/// from the job's status callback, which runs on the runner thread, so the
+/// lines are certainly waiting when the halt comes.
+#[test]
+fn lines_waiting_at_a_halt_are_answered_once_and_never_run() {
+    for drop in [true, false] {
+        let cfg = config();
+        let (m, sim) = up(&cfg, 14);
+        let text = program();
+        let half = text.lines().count() / 2;
+        let j = job(&text);
+        let h = j.handle();
+        let a: Answers = Arc::default();
+        let mut given = false;
+        let r = j.run(&m, |s: &JobStatus| {
+            if !given && s.state == JobState::Running && s.read.lines > half {
+                given = true;
+                give(&h, &a, "M104 S230");
+                give(&h, &a, "M140 S70");
+                give(&h, &a, "M106 S200");
+                give(&h, &a, "M105");
+                m.halt("estop by the test");
+                give(&h, &a, "M104 S240");
+                if drop {
+                    assert_eq!(h.drop_injected("emergency stop"), 5);
+                }
+            }
+        });
+        assert!(
+            matches!(r.status.state, JobState::Failed(_)),
+            "{:?}",
+            r.status.state
+        );
+        // Lines given after the job's end are answered at once too.
+        give(&h, &a, "M104 S250");
+        let a = a.lock().unwrap();
+        let lines: Vec<&str> = a.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "M104 S230",
+                "M140 S70",
+                "M106 S200",
+                "M105",
+                "M104 S240",
+                "M104 S250"
+            ],
+            "drop {drop}: each line answered exactly once, in order"
+        );
+        for (l, res) in a.iter() {
+            let ok = match res {
+                Err(InjectError::Cancelled(_)) => true,
+                // Taken by the runner after the halt: the machine refuses.
+                Err(InjectError::Failed(_)) => !drop,
+                // M105 only reads.
+                Ok(_) => !drop && l == "M105",
+                _ => false,
+            };
+            assert!(ok, "drop {drop}: {l}: {res:?}");
+        }
+        assert!(
+            m.temperatures().iter().all(|t| t.target <= 0.0),
+            "drop {drop}: {:?}",
+            m.temperatures()
+        );
+        assert!(
+            m.fans().iter().all(|f| f.duty == 0.0),
+            "drop {drop}: {:?}",
+            m.fans()
+        );
+        assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
+        down(m, sim);
+    }
+}

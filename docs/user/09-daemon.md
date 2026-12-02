@@ -292,6 +292,18 @@ Things to know:
   stop the printer with a fault. While paused you may cool it; heat it
   again (`M104 S..`, then wait until it is there) before you resume, or
   the print stops `failed` at its next extruding move.
+* While the print waits for a heater (the file's `M109`/`M190`), an
+  `M104`/`M140` from the console changes what it waits for: the wait
+  ends at your target, and the print goes on at your temperature until
+  the file sets one again. The rule above still applies there: a hotend
+  target below the minimum (`M104 S0` too) is refused while the print is
+  not paused. Turning the bed off (`M140 S0`) during its wait, or the
+  hotend while paused in its wait, ends the print `failed` ("turned off
+  while waiting"); a hotend set below the minimum while paused there ends
+  it `failed` at the first extruding move after resume, nothing extruded.
+* `M221` takes 1 to 1000 % during a print as from a file: a wrong value
+  (`M221 S1000` extrudes ten times the filament) ruins the print without
+  a warning. Check the number before you send it.
 * A temperature or fan change the file asked for in the ~2 s of motion
   already queued still happens when the nozzle gets there; so does any
   later one in the file.

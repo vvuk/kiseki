@@ -1132,9 +1132,28 @@ as before, is replaced by the job's when the job ends.
 | a console target change is late (after the queued motion) | `set_temperature`/`set_fan` on the runner thread at its next look, not `queue_temperature` | the next gap between file lines: a line is accepted once the planner has room (back-pressure of the 2 s queue), so at most about one queued move; tested under 250 ms of virtual time with over 500 ms queued |
 | a later file `M104`/`M106` queued before the console line overrides it | not prevented: a target the file queued before the console line still applies when print time reaches it (the file is the print's plan) | the queue's ~2 s |
 | the console cools the hotend mid-print and the job extrudes cold | below the extrusion minimum: refused while printing; while paused allowed, then on resume the extruding move is refused at queue time (the job ends `failed`, motion stopped, heaters off) or, if the target reaches commit, the unchanged cold-extrusion check faults the machine (docs/thermal.md "Cold extrusion at commit time") | unchanged |
-| the console turns off the heater a job's M109 waits for | the runner's wait ends the job `failed` ("turned off while waiting"), as before | 100 ms |
+| the console turns off the heater a job's M109 waits for | refused for the hotend while printing (below the extrusion minimum, the wait included); the bed, or the hotend while paused in the wait: the runner's wait ends the job `failed` ("turned off while waiting"), as before | 100 ms |
+| the console changes the target a job's M109/M190 waits for | the wait follows the live target (PROPOSED, "Console targets during a file's wait" below); a hotend target below the extrusion minimum is refused unless paused; set while paused, the first extruding move after resume is refused at queue time (job `failed`, nothing extruded, machine not faulted) | the wait's own timeout |
 | runaway, sensor faults, device-side limits | unchanged: the console line goes through the same `Machine` calls as an idle console; nothing bypasses the thermal monitor or the device limits | unchanged |
 | a line runs after an emergency stop | the stop halts first, then drops the waiting lines (each `cancelled`); a line the runner takes in between meets a faulted machine (`fault`); refused `state` while latched | none |
+
+**Console targets during a file's wait** (PROPOSED). The file's
+`M109`/`M190` waits for the heater's live target, not the number in the
+file. A console `M104`/`M140` during the wait therefore changes what it
+waits for: a higher target makes the wait longer, a lower one ends it at
+the console's temperature, and the job then prints at that temperature
+until the file sets one again. Waiting for the file's own number instead
+would hang once the console lowered the live target. The corner cases
+are defined: during the wait the job is running, so a hotend target below
+the extrusion minimum (`M104 S0` too) is refused as while printing; the
+bed turned off (`M140 S0`) ends the job `failed` ("turned off while
+waiting"); paused inside the wait, a cooling target is allowed and on
+resume either ends the job the same way (`S0`) or the wait completes at
+the low target and the first extruding move is refused at queue time
+(job `failed`, nothing extruded, the machine not faulted). Tests:
+`console_target_during_the_files_wait_is_followed`,
+`cooling_while_paused_in_the_files_wait_fails_the_job_cleanly`,
+`bed_turned_off_during_the_files_wait_fails_the_job`.
 
 **Control with lines waiting.** `job.cancel`: the runner cancels before
 it looks at the lines; every line still waiting, and any line given after
@@ -1165,6 +1184,25 @@ the state at once, refusals), `estop_and_queue_clear_with_console_lines_pending`
 (every line answered, the stop halts, refused while latched), and
 `pause_resume_and_typed_calls_refused_while_printing` (M114 while
 printing and paused, a move refused while paused, typed calls refused).
+
+**Fix round (review 3b).** Finding 1: the wait following the live target
+is kept and documented (above), with tests of the corners. Finding 2: the
+intake decides a `gcode.run`'s route (queue, job, refused) and its reason
+under one look at the live state (`console_route`), so a job ending in
+between no longer gives "the job is starting"; a job that has ended but
+is not yet cleared answers the line `cancelled` ("the job ended").
+Finding 3: `job_console.rs`
+`lines_waiting_at_a_halt_are_answered_once_and_never_run` halts the
+machine with five lines waiting (given on the runner thread, so certainly
+waiting), with and without the drop: each answered once, in order, none
+run, every heater target and fan 0. Daemon level:
+`shutdown_with_console_lines_waiting_answers_each_once` (the 3a-fix
+shutdown order) and `control.rs`
+`reload_while_printing_with_console_lines_waiting` (`config.reload` and
+SIGHUP are refused while printing, so a reload never ends a job; the
+lines run and are answered once). Notes: `M221`'s 1 to 1000 % range is
+kept (as from a file), stated in the user guide; answers on the runner
+thread: `Sink::send` documented as non-blocking (both sinks only queue).
 
 **Known and left**: a console change does not remove a target the file
 queued before it (bean ksk-a82d); pressure advance tuning (`M900`,

@@ -841,3 +841,42 @@ fn a_failed_reload_bring_up_can_be_left_by_reload_or_reconnect() {
         .unwrap();
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
 }
+
+/// `config.reload` cannot end a job (refused while printing), so console
+/// lines waiting beside it run as usual: each is answered exactly once and
+/// the job goes on.
+#[test]
+fn reload_while_printing_with_console_lines_waiting() {
+    let (r, c) = Rig::up(14, &[("ring.gcode", &program(1))]);
+    home(&c);
+    c.call(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    }))
+    .unwrap();
+    // Past the start's homing and heat-up: printing lines.
+    let text = program(1);
+    let half = text.lines().count() as u64 / 2;
+    wait(&c, 600, |d| {
+        d.job.as_ref().is_some_and(|j| j.read_line > half)
+    });
+    r.set_next(Ok(changed()));
+    let line = |l: &str| Call::GcodeRun(GcodeRunParams { line: l.into() });
+    let first = c.send(line("M106 S100"));
+    let reload_id = c.send(Call::ConfigReload);
+    let second = c.send(line("M105"));
+    r.handle().reload_from_signal();
+    let third = c.send(line("M114"));
+    let e = c
+        .wait(Some(reload_id), Duration::from_secs(60))
+        .unwrap()
+        .into_result()
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e}");
+    for id in [first, second, third] {
+        let resp = c.wait(Some(id), Duration::from_secs(5)).expect("answered");
+        resp.into_result().unwrap();
+        assert!(!c.answered(id), "line {id} answered twice");
+    }
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    c.call(Call::JobCancel).unwrap();
+}

@@ -1918,3 +1918,43 @@ fn estop_and_queue_clear_with_console_lines_pending() {
     assert_eq!(e.code, ErrorCode::State, "{e}");
     drop(r);
 }
+
+/// A daemon shutdown during a print with console lines waiting (the
+/// shutdown order of the 3a fix round: the job is cancelled, the machine
+/// closed, then the threads joined): every line gets exactly one answer,
+/// none after the daemon is gone, and the answers are the job's own
+/// (run before the cancel, or `cancelled`) or a refusal of the closing
+/// daemon.
+#[test]
+fn shutdown_with_console_lines_waiting_answers_each_once() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (mut r, c) = Rig::up(47, &[("ring.gcode", &text)]);
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+    let line = |l: &str| Call::GcodeRun(GcodeRunParams { line: l.into() });
+    let ids: Vec<u64> = ["M104 S210", "M106 S128", "M105", "M114", "M140 S65"]
+        .iter()
+        .map(|l| c.send(line(l)))
+        .collect();
+    r.daemon.take().unwrap().shutdown();
+    assert!(
+        r.sim.lock().unwrap().is_none(),
+        "the simulator was not stopped"
+    );
+    for id in &ids {
+        let resp = c
+            .wait(Some(*id), Duration::from_millis(1))
+            .unwrap_or_else(|| panic!("line {id} never answered"));
+        if let Err(e) = resp.into_result() {
+            assert!(
+                matches!(
+                    e.code,
+                    ErrorCode::Cancelled | ErrorCode::Fault | ErrorCode::State | ErrorCode::Refused
+                ),
+                "{e}"
+            );
+        }
+        assert!(!c.answered(*id), "line {id} answered twice");
+    }
+}

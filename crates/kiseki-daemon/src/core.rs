@@ -214,7 +214,9 @@ pub struct ClientId(pub u64);
 /// Where a client's messages go. Called from core threads: must not block
 /// (and must not block on the clock at all).
 pub trait Sink: Send + Sync {
-    /// Take one message.
+    /// Take one message. Must not block: it is called on the job
+    /// runner's thread for the answers to console lines given during a
+    /// job (section 16), where a wait would starve the planner.
     fn send(&self, m: &Arc<ServerMessage>);
 }
 
@@ -2090,6 +2092,19 @@ pub fn bring_up_fault_is_benign(f: &kiseki_proto::Fault) -> bool {
 /// One request on the intake thread: reads and immediate commands are
 /// answered here; queued ones are refused or put on the queue.
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
+    // A console line: to the running job's runner, refused, or queued,
+    // decided under one look at the live state (section 16).
+    let call = match call {
+        Call::GcodeRun(p) => match console_route(s) {
+            ConsoleRoute::Queue => Call::GcodeRun(p),
+            ConsoleRoute::Job(job) => return inject_console_line(s, c, id, job, p.line),
+            ConsoleRoute::Refuse(summary, why) => {
+                let e = ApiError::state(summary, format!("gcode.run: {why}"));
+                return s.respond(c, Some(id), Err(e));
+            }
+        },
+        call => call,
+    };
     match call {
         Call::StateGet => s.respond_ok(c, id, &*s.doc()),
         Call::Subscribe(p) => {
@@ -2291,9 +2306,6 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 },
             );
         }
-        Call::GcodeRun(p) if matches!(s.quick_summary(), Summary::Printing | Summary::Paused) => {
-            inject_console_line(s, c, id, p.line);
-        }
         call => {
             debug_assert_eq!(call.class(), Class::Queued);
             let summary = s.quick_summary();
@@ -2401,29 +2413,51 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     }
 }
 
+/// Where a `gcode.run` goes ([`console_route`]).
+enum ConsoleRoute {
+    /// No job: the command queue, as any queued call.
+    Queue,
+    /// To the running or paused job's runner.
+    Job(JobHandle),
+    /// Refused `state` with this summary and reason.
+    Refuse(Summary, &'static str),
+}
+
+/// Route a `gcode.run`: the summary, the job and the reason are all read
+/// under one `live` lock, so a job that ends in between cannot give the
+/// line the wrong reason (the review's finding 2). A job that has ended
+/// but is not yet cleared still takes the line: its handle answers
+/// `cancelled` ("the job ended ...").
+fn console_route(s: &Shared) -> ConsoleRoute {
+    let state = lock(&s.published)
+        .snap
+        .as_ref()
+        .map(|x| x.status.state.clone());
+    let l = lock(&s.live);
+    let summary = s.summary_of(&l, state.as_ref());
+    if !matches!(summary, Summary::Printing | Summary::Paused) {
+        return ConsoleRoute::Queue;
+    }
+    if l.latched {
+        return ConsoleRoute::Refuse(
+            summary,
+            "an emergency stop is latched; machine.recover first",
+        );
+    }
+    if l.cancelling {
+        return ConsoleRoute::Refuse(summary, "the job is cancelling");
+    }
+    match &l.job {
+        Some(j) => ConsoleRoute::Job(j.clone()),
+        // Printing with no job: a `job.start` is queued or opening its file.
+        None => ConsoleRoute::Refuse(summary, "the job is starting"),
+    }
+}
+
 /// `gcode.run` while a job prints or is paused (section 16): the line is
 /// given to the job's runner, which runs it between its own lines and
-/// answers through [`console_answer`]. Refused while the job is starting
-/// or cancelling, and while the emergency stop is latched.
-fn inject_console_line(s: &Arc<Shared>, c: ClientId, id: u64, line: String) {
-    let (job, why) = {
-        let l = lock(&s.live);
-        let why = if l.latched {
-            Some("an emergency stop is latched; machine.recover first")
-        } else if l.cancelling {
-            Some("the job is cancelling")
-        } else if l.job.is_none() {
-            Some("the job is starting")
-        } else {
-            None
-        };
-        (l.job.clone(), why)
-    };
-    let (Some(job), None) = (job, why) else {
-        let summary = s.quick_summary();
-        let e = ApiError::state(summary, format!("gcode.run: {}", why.unwrap_or("no job")));
-        return s.respond(c, Some(id), Err(e));
-    };
+/// answers through [`console_answer`].
+fn inject_console_line(s: &Arc<Shared>, c: ClientId, id: u64, job: JobHandle, line: String) {
     let s2 = s.clone();
     let l2 = line.clone();
     job.inject(
