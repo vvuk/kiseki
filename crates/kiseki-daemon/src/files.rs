@@ -20,10 +20,18 @@ pub const EXTENSIONS: [&str; 3] = ["gcode", "gco", "g"];
 pub fn valid_name(name: &str) -> bool {
     let mut c = Path::new(name).components();
     !name.is_empty()
+        && name.len() <= MAX_NAME_BYTES
         && !name.starts_with('.')
-        && !name.contains(['/', '\\', '\0'])
+        && !name.contains(['/', '\\'])
+        // Control characters (NUL, CR, LF, ESC, DEL, C1): a name goes
+        // verbatim into events, listings and terminals.
+        && !name.chars().any(char::is_control)
         && matches!((c.next(), c.next()), (Some(Component::Normal(_)), None))
 }
+
+/// The longest name, in bytes (the common file-system limit of one path
+/// component).
+pub const MAX_NAME_BYTES: usize = 255;
 
 /// Whether `name` has one of the listed G-code [`EXTENSIONS`].
 pub fn gcode_ext(name: &str) -> bool {
@@ -36,7 +44,10 @@ pub fn gcode_ext(name: &str) -> bool {
 fn bad_name(name: &str) -> ApiError {
     ApiError::new(
         ErrorCode::BadRequest,
-        format!("`{name}`: a file name without a path (no separators, no leading dot)"),
+        format!(
+            "`{}`: a file name without a path (no separators, no leading dot, no control characters, at most {MAX_NAME_BYTES} bytes)",
+            name.escape_debug()
+        ),
     )
 }
 
@@ -50,7 +61,8 @@ pub fn check_writable_name(name: &str) -> Result<(), ApiError> {
         return Err(ApiError::new(
             ErrorCode::BadRequest,
             format!(
-                "`{name}`: not a G-code file name (extensions: {})",
+                "`{}`: not a G-code file name (extensions: {})",
+                name.escape_debug(),
                 EXTENSIONS.join(", ")
             ),
         ));
@@ -85,30 +97,33 @@ pub fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// A hold on a name, released when dropped ([`store`]'s `reserve`).
+pub type Reservation = Box<dyn std::any::Any>;
+
 /// Write an upload: `len` bytes of `body` go to a temporary file in `dir`
 /// (a leading-dot name, never listed or opened as a job), which is synced
 /// and then renamed over `name`. A reader that ends early, a failed write
-/// or `in_use(name)` at the moment of the rename leaves `dir` as it was.
-/// `dir` is created when missing.
+/// or a refused `reserve(name)` at the moment of the rename leaves `dir`
+/// as it was. `dir` is created when missing.
 ///
-/// A job that already opened an earlier file of that name keeps reading
-/// the file it opened (a rename never changes an open file), but `in_use`
-/// refuses the upload while the job runs anyway, so that the name always
-/// means what the running job prints.
+/// `reserve(name)` is asked before anything is written (and its answer
+/// dropped at once) and again for the rename, held until the rename is
+/// done. The daemon's ([`crate::core::DaemonHandle::reserve_upload`])
+/// refuses the file of the queued or running job, and while it is held
+/// a `job.start` of the name is refused: the name always means what the
+/// running job prints.
 pub fn store(
     dir: &Path,
     name: &str,
     body: &mut dyn Read,
     len: u64,
-    in_use: &dyn Fn(&str) -> Option<ApiError>,
+    reserve: &dyn Fn(&str) -> Result<Reservation, ApiError>,
 ) -> Result<UploadResult, ApiError> {
     check_writable_name(name)?;
     if len > MAX_UPLOAD {
         return Err(too_large(len));
     }
-    if let Some(e) = in_use(name) {
-        return Err(e);
-    }
+    drop(reserve(name)?);
     let io = |what: &str, e: std::io::Error| ApiError::new(ErrorCode::Io, format!("{what}: {e}"));
     std::fs::create_dir_all(dir).map_err(|e| io(&dir.display().to_string(), e))?;
     static N: AtomicU64 = AtomicU64::new(0);
@@ -133,9 +148,7 @@ pub fn store(
         f.flush().map_err(|e| io(name, e))?;
         f.sync_all().map_err(|e| io(name, e))?;
         drop(f);
-        if let Some(e) = in_use(name) {
-            return Err(e);
-        }
+        let _reserved = reserve(name)?;
         let target = dir.join(name);
         let replaced = match std::fs::symlink_metadata(&target) {
             Ok(md) if md.is_file() => true,
@@ -158,6 +171,24 @@ pub fn store(
         let _ = std::fs::remove_file(&tmp);
     }
     r
+}
+
+/// Remove upload temporaries (`.upload-*.part`) a crashed daemon left in
+/// `dir`; run once at start, before any upload. Returns how many went.
+pub fn sweep_partials(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with(".upload-")
+                && n.ends_with(".part")
+                && e.file_type().is_ok_and(|t| t.is_file())
+        })
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
 }
 
 /// The refusal of an upload of `len` bytes.
@@ -254,9 +285,25 @@ mod tests {
             "a\\b",
             "../x",
             "a\0b",
+            // Review 3a finding 3: control characters.
+            "a\r\nFAKE EVENT.gcode",
+            "a\u{1b}[2Jb.gcode",
+            "tab\t.gcode",
+            "del\u{7f}.gcode",
+            "c1\u{9b}.gcode",
         ] {
             assert!(!valid_name(bad), "{bad:?}");
+            assert_eq!(
+                check_writable_name(bad).unwrap_err().code,
+                ErrorCode::BadRequest
+            );
         }
+        // Decoded first, then checked: an escaped control is refused too.
+        let n = percent_decode("a%0d%0aFAKE%20EVENT.gcode").unwrap();
+        assert!(!valid_name(&n));
+        assert!(!check_writable_name(&n).unwrap_err().message.contains('\n'));
+        assert!(valid_name(&"a".repeat(MAX_NAME_BYTES)));
+        assert!(!valid_name(&"a".repeat(MAX_NAME_BYTES + 1)));
     }
 
     #[test]
@@ -304,13 +351,17 @@ mod tests {
         None
     }
 
+    fn free_r(_: &str) -> Result<Box<dyn std::any::Any>, ApiError> {
+        Ok(Box::new(()))
+    }
+
     #[test]
     fn store_writes_renames_and_refuses() {
         let d = dir("store");
         // The directory is created; a new file, then a replacement.
-        let r = store(&d, "a b.gcode", &mut &b"G28\n"[..], 4, &free).unwrap();
+        let r = store(&d, "a b.gcode", &mut &b"G28\n"[..], 4, &free_r).unwrap();
         assert_eq!((r.size, r.replaced), (4, false));
-        let r = store(&d, "a b.gcode", &mut &b"G28\nG1 X1\n"[..], 10, &free).unwrap();
+        let r = store(&d, "a b.gcode", &mut &b"G28\nG1 X1\n"[..], 10, &free_r).unwrap();
         assert!(r.replaced);
         assert_eq!(
             std::fs::read_to_string(d.join("a b.gcode")).unwrap(),
@@ -318,16 +369,18 @@ mod tests {
         );
         // A body shorter than announced, a bad name, a wrong extension, a
         // file in use, too large: nothing changes and no temporary is left.
-        let e = store(&d, "a b.gcode", &mut &b"G2"[..], 4, &free).unwrap_err();
+        let e = store(&d, "a b.gcode", &mut &b"G2"[..], 4, &free_r).unwrap_err();
         assert_eq!(e.code, ErrorCode::BadRequest);
         for n in ["../x.gcode", ".x.gcode", "x.txt", ""] {
-            let e = store(&d, n, &mut &b"x"[..], 1, &free).unwrap_err();
+            let e = store(&d, n, &mut &b"x"[..], 1, &free_r).unwrap_err();
             assert_eq!(e.code, ErrorCode::BadRequest, "{n}");
         }
-        let busy = |n: &str| Some(in_use_error(n, kiseki_api::Summary::Printing));
+        let busy = |n: &str| -> Result<Box<dyn std::any::Any>, ApiError> {
+            Err(in_use_error(n, kiseki_api::Summary::Printing))
+        };
         let e = store(&d, "a b.gcode", &mut &b"M84\n"[..], 4, &busy).unwrap_err();
         assert_eq!(e.code, ErrorCode::State);
-        let e = store(&d, "big.gcode", &mut &b""[..], MAX_UPLOAD + 1, &free).unwrap_err();
+        let e = store(&d, "big.gcode", &mut &b""[..], MAX_UPLOAD + 1, &free_r).unwrap_err();
         assert_eq!(e.code, ErrorCode::TooLarge);
         assert_eq!(
             std::fs::read_to_string(d.join("a b.gcode")).unwrap(),
@@ -340,8 +393,32 @@ mod tests {
         assert_eq!(names, ["a b.gcode"]);
         // A directory in the way is left alone.
         std::fs::create_dir(d.join("sub.gcode")).unwrap();
-        let e = store(&d, "sub.gcode", &mut &b"x"[..], 1, &free).unwrap_err();
+        let e = store(&d, "sub.gcode", &mut &b"x"[..], 1, &free_r).unwrap_err();
         assert_eq!(e.code, ErrorCode::Io);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Review 3a note 10: leftovers of a crash go at start; nothing else.
+    #[test]
+    fn sweep_removes_only_upload_temporaries() {
+        let d = dir("sweep");
+        std::fs::create_dir_all(d.join(".upload-1-2.part.d")).unwrap();
+        for n in [
+            ".upload-1-0.part",
+            ".upload-99-3.part",
+            "a.gcode",
+            ".upload-x",
+        ] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        assert_eq!(sweep_partials(&d), 2);
+        let mut left: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".upload-1-2.part.d", ".upload-x", "a.gcode"]);
+        assert_eq!(sweep_partials(&d.join("missing")), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

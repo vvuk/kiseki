@@ -67,6 +67,13 @@ pub fn restore(path: &Path) -> Result<Option<JobReport>, String> {
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let j: Journal = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if j.version != VERSION {
+        return Err(format!(
+            "{}: journal version {} (this daemon reads {VERSION})",
+            path.display(),
+            j.version
+        ));
+    }
     let mut status = j.status;
     if !is_final(&status.state) {
         status.reason = Some(format!(
@@ -159,6 +166,17 @@ mod tests {
             std::fs::write(&p, bad).unwrap();
             assert!(restore(&p).is_err(), "{bad:?}");
         }
+        // Review 3a note 7: another version is not read as this one.
+        let mut j = Journal {
+            version: VERSION + 1,
+            status: status("running"),
+            output: Vec::new(),
+        };
+        write(&p, &j).unwrap();
+        assert!(restore(&p).unwrap_err().contains("version"));
+        j.version = VERSION;
+        write(&p, &j).unwrap();
+        assert!(restore(&p).is_ok());
         std::fs::remove_file(&p).unwrap();
         std::fs::create_dir(&p).unwrap();
         assert!(restore(&p).is_err());

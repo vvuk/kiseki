@@ -444,6 +444,7 @@ fn a_half_closed_unix_client_gets_its_answers() {
     let (x, y) = (c.read(), c.read());
     let (list, bad) = if x["id"] == 2 { (x, y) } else { (y, x) };
     assert_eq!(list["id"], 2);
+    assert!(list.get("result").is_some(), "{list}");
     assert_eq!(bad["error"]["code"], "bad-request");
     // Then the daemon closes its side.
     let mut l = String::new();

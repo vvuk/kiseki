@@ -20,6 +20,7 @@ First half (3a, branch `daemon3a`; docs/daemon-proposal.md section 15):
 - [x] Job journal `<data>/job.json` and the `interrupted` last_job after a restart (reported, never resumed)
 - [x] `kiseki-api` types, fixture, TypeScript model; `kiseki-cli --daemon upload|delete`
 - [x] Web `#/control`: Files panel (list, upload, print, delete), `interrupted` last job
+- [x] Review 3a fix round: journal written by `daemon-journal` (never stalls the job), shutdown closes the machine before waiting on file I/O (bounded), control characters refused in names, upload body deadline, upload/job.start race closed by a reservation, answer order documented, journal version checked, crash temporaries swept
 - [ ] Hardware test #225 (needs the user)
 
 Second half (3b, a later branch):

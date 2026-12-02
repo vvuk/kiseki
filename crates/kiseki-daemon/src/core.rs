@@ -84,6 +84,15 @@ const SHUTDOWN_HALT_AFTER: u32 = 50;
 /// Shutdown polls after which the daemon closes even with a command still
 /// running: 5 s (PROPOSED). The machine was halted 4 s before.
 const SHUTDOWN_MAX_POLLS: u32 = 250;
+/// How long [`Daemon::shutdown`] waits for each thread that can hang on
+/// a file system (intake: the latch file; publisher) before it halts the
+/// machine (heaters off) and closes the session without it; and for the
+/// files thread, which is only waited for after the machine is closed
+/// (`docs/daemon-proposal.md`, section 15, "Shutdown").
+pub const SHUTDOWN_JOIN_MAX: Duration = Duration::from_secs(2);
+/// How long [`Daemon::shutdown`] waits, after the machine is closed, for
+/// the journal writer to put the last record on disk.
+pub const JOURNAL_FLUSH_MAX: Duration = Duration::from_secs(5);
 /// How often a bring-up is tried again while there is no session
 /// (`no-device`; decision 6). Only then: after a fault or a lost link the
 /// daemon waits for a `session.reconnect`.
@@ -235,6 +244,26 @@ struct FilesQueue {
     /// Test hook ([`DaemonHandle::hold_files`]): the files thread takes
     /// nothing while set (a slow file system).
     hold: bool,
+    /// Test hook ([`DaemonHandle::stall_files_io`]): the files thread,
+    /// having taken a request, does not return from its I/O while set,
+    /// whatever `stop` says (a hung mount).
+    stall: bool,
+    stop: bool,
+}
+
+/// The journal writer's slot: the newest record wins (a record not yet
+/// written is replaced, never queued behind), so a slow disk delays only
+/// the journal, never the command thread.
+#[derive(Default)]
+struct JournalSlot {
+    pending: Option<Journal>,
+    /// The writer is inside a write.
+    busy: bool,
+    /// Test hook ([`DaemonHandle::hold_journal`]): the writer, having
+    /// taken a record, does not finish writing it while set.
+    hold: bool,
+    /// A failed write was reported (once until a write succeeds).
+    failed: bool,
     stop: bool,
 }
 
@@ -298,6 +327,10 @@ struct Live {
     /// The file of the job that is queued, starting or running (uploads
     /// over it and `files.delete` of it are refused).
     job_file: Option<String>,
+    /// Names an upload is renaming into place right now, with how many
+    /// ([`DaemonHandle::reserve_upload`]): a `job.start` of one is
+    /// refused until the rename is done.
+    uploading: BTreeMap<String, u32>,
     last_error: Option<String>,
     /// Emergency stops so far.
     estop_seq: u64,
@@ -355,6 +388,7 @@ struct Shared {
     queue: Monitor<CmdQueue>,
     pubsig: Monitor<PubSignal>,
     files: Monitor<FilesQueue>,
+    journal: Monitor<JournalSlot>,
     /// The job journal ([`DaemonOptions::journal_file`]).
     journal_file: Option<PathBuf>,
     live: Mutex<Live>,
@@ -832,6 +866,7 @@ pub struct Daemon {
     command: Option<Joiner<()>>,
     intake: Option<Joiner<()>>,
     files: Option<Joiner<()>>,
+    journal: Option<Joiner<()>>,
     publisher: Option<Joiner<()>>,
 }
 
@@ -962,6 +997,7 @@ impl Daemon {
             queue: Monitor::new(clock, CmdQueue::default()),
             pubsig: Monitor::new(clock, PubSignal::default()),
             files: Monitor::new(clock, FilesQueue::default()),
+            journal: Monitor::new(clock, JournalSlot::default()),
             journal_file,
             live: Mutex::new(Live {
                 session: first.session,
@@ -972,6 +1008,7 @@ impl Daemon {
                 cancelling: false,
                 last_job: restored_job.clone().and_then(Result::ok).flatten(),
                 job_file: None,
+                uploading: BTreeMap::new(),
                 last_error: None,
                 estop_seq: 0,
                 latched: restored.is_some(),
@@ -1039,6 +1076,15 @@ impl Daemon {
             ),
             _ => {}
         }
+        // Upload temporaries a crash left behind (never listed, never
+        // used again).
+        let swept = files::sweep_partials(&shared.gcode_dir);
+        if swept > 0 {
+            shared.event(
+                Level::Info,
+                format!("removed {swept} unfinished upload(s) left by an earlier run"),
+            );
+        }
         if let Some(r) = &restored {
             shared.event(
                 Level::Error,
@@ -1089,6 +1135,16 @@ impl Daemon {
                 files_loop(&s);
             })?
         };
+        let journal_writer = {
+            let s = shared.clone();
+            clock.spawn("daemon-journal", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-journal",
+                };
+                journal_loop(&s);
+            })?
+        };
         let publisher = {
             let s = shared.clone();
             clock.spawn_daemon("daemon-publisher", move || {
@@ -1104,6 +1160,7 @@ impl Daemon {
             command: Some(command),
             intake: Some(intake),
             files: Some(files),
+            journal: Some(journal_writer),
             publisher: Some(publisher),
         })
     }
@@ -1166,21 +1223,68 @@ impl Daemon {
         s.pubsig.notify_all();
         s.files.lock().stop = true;
         s.files.notify_all();
-        // The command thread drops the machine last: the others, which may
-        // hold a reference to it for the length of a look or a halt, have
-        // ended before it is told to close the session.
-        for j in [self.intake.take(), self.files.take(), self.publisher.take()]
-            .into_iter()
-            .flatten()
-        {
-            let _ = j.join();
+        // The command thread drops the machine last: the intake and the
+        // publisher, which may hold a reference to it for the length of a
+        // look or a halt, have ended before it is told to close the
+        // session. Each is waited for at most SHUTDOWN_JOIN_MAX (the
+        // intake writes the latch file); one still running then gets the
+        // machine halted (heaters off) and is left behind. The files
+        // thread never touches the machine and is waited for only after
+        // the session is closed: a hung mount never holds a heater on.
+        let mut late = Vec::new();
+        for (name, j) in [
+            ("daemon-intake", self.intake.take()),
+            ("daemon-publisher", self.publisher.take()),
+        ] {
+            if let Some(j) = j
+                && !join_within(&s.clock, j, SHUTDOWN_JOIN_MAX)
+            {
+                late.push(name);
+            }
+        }
+        if !late.is_empty() {
+            let m = lock(&s.live).machine.clone();
+            if let Some(m) = m {
+                m.halt("daemon shutting down");
+            }
+            s.event(
+                Level::Error,
+                format!("shutdown: {} did not end; machine halted", late.join(", ")),
+            );
         }
         s.queue.lock().stop = true;
         s.queue.notify_all();
         if let Some(j) = self.command.take() {
             let _ = j.join();
         }
+        // The machine is closed. The last journal record (the job's end)
+        // goes to disk if the disk answers within JOURNAL_FLUSH_MAX.
+        s.journal.lock().stop = true;
+        s.journal.notify_all();
+        let _ = s.journal.wait_timeout(JOURNAL_FLUSH_MAX, |j| {
+            (j.pending.is_none() && !j.busy).then_some(())
+        });
+        if let Some(j) = self.journal.take() {
+            let _ = join_within(&s.clock, j, SHUTDOWN_POLL);
+        }
+        if let Some(j) = self.files.take() {
+            let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
+        }
     }
+}
+
+/// Join `j` if it ends within `bound` (polled on the clock); otherwise
+/// leave it running (detached) and say so.
+fn join_within(clock: &Clock, j: Joiner<()>, bound: Duration) -> bool {
+    let t0 = clock.now();
+    while !j.is_finished() {
+        if clock.elapsed(t0) >= bound {
+            return false;
+        }
+        clock.sleep(SHUTDOWN_POLL);
+    }
+    let _ = j.join();
+    true
 }
 
 /// A daemon dropped without [`Daemon::shutdown`] is shut down the same
@@ -1188,6 +1292,24 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// An upload's hold on a name ([`DaemonHandle::reserve_upload`]).
+struct UploadReservation {
+    shared: Arc<Shared>,
+    name: String,
+}
+
+impl Drop for UploadReservation {
+    fn drop(&mut self) {
+        let mut l = lock(&self.shared.live);
+        if let Some(n) = l.uploading.get_mut(&self.name) {
+            *n -= 1;
+            if *n == 0 {
+                l.uploading.remove(&self.name);
+            }
+        }
     }
 }
 
@@ -1293,6 +1415,25 @@ impl DaemonHandle {
         self.shared.file_in_use(name)
     }
 
+    /// Reserve `name` for an upload's rename: refused like
+    /// [`DaemonHandle::file_in_use`]; while the returned value lives, a
+    /// `job.start` of `name` is refused (`state`). Takes only the short
+    /// state lock; never blocks on the clock. For [`crate::files::store`].
+    pub fn reserve_upload(&self, name: &str) -> Result<Box<dyn std::any::Any>, ApiError> {
+        let s = &self.shared;
+        {
+            let mut l = lock(&s.live);
+            if l.job_file.as_deref() != Some(name) {
+                *l.uploading.entry(name.to_string()).or_insert(0) += 1;
+                return Ok(Box::new(UploadReservation {
+                    shared: s.clone(),
+                    name: name.to_string(),
+                }));
+            }
+        }
+        Err(files::in_use_error(name, s.quick_summary()))
+    }
+
     /// Log an event from a thread outside the core (the intake writes it).
     /// Any thread; never blocks.
     pub fn note(&self, level: Level, text: String) {
@@ -1310,6 +1451,23 @@ impl DaemonHandle {
     pub fn hold_files(&self, on: bool) {
         self.shared.files.lock().hold = on;
         self.shared.files.notify_all();
+    }
+
+    /// Test hook: while `on`, the files thread does not return from the
+    /// I/O of a request it has taken, even when told to stop (a hung
+    /// mount). Shows that shutdown closes the machine regardless.
+    #[doc(hidden)]
+    pub fn stall_files_io(&self, on: bool) {
+        self.shared.files.lock().stall = on;
+        self.shared.files.notify_all();
+    }
+
+    /// Test hook: while `on`, the journal writer does not finish the write
+    /// it is in (a slow disk). Shows that a job never waits for it.
+    #[doc(hidden)]
+    pub fn hold_journal(&self, on: bool) {
+        self.shared.journal.lock().hold = on;
+        self.shared.journal.notify_all();
     }
 
     /// Hand a typed request to the intake. Any thread; never blocks.
@@ -1597,6 +1755,8 @@ fn files_loop(s: &Arc<Shared>) {
         let Some(Some((c, id, call))) = item else {
             return;
         };
+        // Test hook: the I/O below does not return (a hung mount).
+        s.files.wait_until(None, |q| (!q.stall).then_some(()));
         if s.injected("daemon-files") {
             #[allow(clippy::panic)]
             {
@@ -1629,6 +1789,45 @@ fn files_loop(s: &Arc<Shared>) {
             )),
         };
         s.respond(c, Some(id), r);
+    }
+}
+
+/// The journal writer: writes the newest record it is handed, one at a
+/// time, until told to stop with nothing left to write.
+fn journal_loop(s: &Arc<Shared>) {
+    loop {
+        let j = s.journal.wait_until(None, |q| {
+            if let Some(j) = q.pending.take() {
+                q.busy = true;
+                Some(Some(j))
+            } else {
+                q.stop.then_some(None)
+            }
+        });
+        let Some(j) = j.flatten() else { return };
+        // Test hook: the write below does not finish (a slow disk).
+        s.journal.wait_until(None, |q| (!q.hold).then_some(()));
+        let r = match &s.journal_file {
+            Some(p) => journal::write(p, &j).map_err(|e| (p.clone(), e)),
+            None => Ok(()),
+        };
+        let report = {
+            let mut q = s.journal.lock();
+            q.busy = false;
+            let report = r.is_err() && !q.failed;
+            q.failed = r.is_err();
+            report
+        };
+        s.journal.notify_all();
+        if let (true, Err((p, e))) = (report, r) {
+            s.event(
+                Level::Warn,
+                format!(
+                    "job journal {}: not written ({e}); a restart would not report this job",
+                    p.display()
+                ),
+            );
+        }
     }
 }
 
@@ -2142,6 +2341,18 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     if let Call::JobStart(p) = &call {
                         // From here on nothing else queues (decision 7).
                         let mut l = lock(&s.live);
+                        if l.uploading.contains_key(&p.file) {
+                            drop(l);
+                            drop(q);
+                            let e = ApiError::state(
+                                s.quick_summary(),
+                                format!(
+                                    "`{}` is being uploaded; start it once the upload is done",
+                                    p.file
+                                ),
+                            );
+                            return refuse(e);
+                        }
                         l.starting = true;
                         l.job_file = Some(p.file.clone());
                     }
@@ -2833,28 +3044,22 @@ impl CommandThread {
             }
         };
         let first = h.status();
-        // The journal: written at the start, on every state and layer
-        // change and at the end. A write that fails is an event (once per
-        // job), never a reason to stop the job.
-        let mut journal_failed = false;
-        let mut write_journal = |st: kiseki_api::JobStatus, output: Vec<String>| {
-            let Some(p) = &s.journal_file else { return };
-            let j = Journal {
+        // The journal: a record at the start, on every state and layer
+        // change and at the end, handed to the journal writer (newest
+        // wins; never waited for here, so a slow disk never stalls the
+        // job). A write that fails is an event, never a reason to stop the
+        // job.
+        let write_journal = |st: kiseki_api::JobStatus, output: Vec<String>| {
+            if s.journal_file.is_none() {
+                return;
+            }
+            s.journal.lock().pending = Some(Journal {
                 version: journal::VERSION,
                 status: st,
                 output,
-            };
-            if let Err(e) = journal::write(p, &j)
-                && !journal_failed
-            {
-                journal_failed = true;
-                s.event(
-                    Level::Warn,
-                    format!(
-                        "job journal {}: not written ({e}); a restart would not report this job",
-                        p.display()
-                    ),
-                );
+            });
+            if s.clock.can_block() {
+                s.journal.notify_all();
             }
         };
         write_journal(convert::job_status(&first), Vec::new());

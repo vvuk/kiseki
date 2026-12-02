@@ -915,6 +915,46 @@ fn reply_error(s: &mut TcpStream, method: &str, e: &ApiError) -> std::io::Result
     kiseki_httpd::reply(s, method, http_status(e.code), "application/json", &body)
 }
 
+/// The time an upload body may take: [`UPLOAD_TIME_BASE`] plus its length
+/// at [`UPLOAD_MIN_RATE`]. Each read is also bounded by the HTTP request
+/// timeout.
+pub fn upload_deadline(len: u64) -> Duration {
+    UPLOAD_TIME_BASE + Duration::from_secs(len / UPLOAD_MIN_RATE)
+}
+
+/// The fixed part of [`upload_deadline`] (impl).
+pub const UPLOAD_TIME_BASE: Duration = Duration::from_secs(60);
+/// The slowest upload rate taken, bytes per second (impl): 256 MiB get
+/// about 45 minutes.
+pub const UPLOAD_MIN_RATE: u64 = 100_000;
+
+/// A reader that fails with `TimedOut` once its time is up.
+struct Deadline<'a, R: Read> {
+    inner: &'a mut R,
+    end: std::time::Instant,
+}
+
+impl<'a, R: Read> Deadline<'a, R> {
+    fn new(inner: &'a mut R, within: Duration) -> Self {
+        Deadline {
+            inner,
+            end: std::time::Instant::now() + within,
+        }
+    }
+}
+
+impl<R: Read> Read for Deadline<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::time::Instant::now() >= self.end {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "the upload took longer than its time limit",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
 /// `PUT /api/files/NAME`: the body (exactly `Content-Length` bytes, no
 /// chunked encoding) becomes `NAME` in the G-code directory. The same
 /// `Origin` rule as the WebSocket; refused while `NAME` is the running
@@ -973,7 +1013,12 @@ fn upload(
             s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
                 .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
         }
-        crate::files::store(h.gcode_dir(), &name, &mut r, len, &|n| h.file_in_use(n))
+        // Bounded overall, not only per read: a client that drips its body
+        // cannot hold a connection slot for ever.
+        let mut body = Deadline::new(&mut r, upload_deadline(len));
+        crate::files::store(h.gcode_dir(), &name, &mut body, len, &|n| {
+            h.reserve_upload(n)
+        })
     })();
     match result {
         Ok(u) => {
@@ -1003,6 +1048,37 @@ fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 3a finding 4: an upload body that drips in (each read in
+    /// time) still ends at its deadline, and the upload leaves nothing.
+    #[test]
+    fn a_dripping_upload_ends_at_its_deadline() {
+        struct Drip;
+        impl Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                buf[0] = b'G';
+                Ok(1)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("kiseki-drip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut drip = Drip;
+        let mut body = Deadline::new(&mut drip, Duration::from_millis(200));
+        let t0 = std::time::Instant::now();
+        let free = |_: &str| -> Result<Box<dyn std::any::Any>, ApiError> { Ok(Box::new(())) };
+        let e = crate::files::store(&dir, "d.gcode", &mut body, 1_000_000, &free).unwrap_err();
+        let took = t0.elapsed();
+        assert!(e.message.contains("time limit"), "{e:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(upload_deadline(0), UPLOAD_TIME_BASE);
+        assert_eq!(
+            upload_deadline(kiseki_api::MAX_UPLOAD),
+            UPLOAD_TIME_BASE + Duration::from_secs(kiseki_api::MAX_UPLOAD / UPLOAD_MIN_RATE)
+        );
+    }
     use kiseki_api::{Event, Response, StateDoc};
 
     fn state(t: f64) -> Arc<ServerMessage> {

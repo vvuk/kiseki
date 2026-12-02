@@ -12,7 +12,7 @@
 
 use kiseki_api::{
     ApiError, Call, ErrorCode, EstopResult, FilesDeleteParams, FilesDeleteResult, FilesResult,
-    HomeParams, JobStartParams, Level, LogGetParams, LogResult, StateDoc, Summary,
+    GcodeRunParams, HomeParams, JobStartParams, Level, LogGetParams, LogResult, StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_daemon::journal;
@@ -56,7 +56,13 @@ fn data_dir() -> PathBuf {
 
 /// A daemon on `clock` with its G-code directory and journal in `data`.
 fn spawn(clock: &Clock, seed: u64, data: &Path) -> Daemon {
-    let (source, _sim) = kiseki_daemon::sim_source(SimOptions {
+    spawn_sim(clock, seed, data).0
+}
+
+/// [`spawn`], with the slot holding the simulated printer while a session
+/// is up.
+fn spawn_sim(clock: &Clock, seed: u64, data: &Path) -> (Daemon, kiseki_daemon::SimSlot) {
+    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
         clock: Some(clock.clone()),
         seed,
         start: Some([100.0, 100.0, 10.0]),
@@ -65,7 +71,7 @@ fn spawn(clock: &Clock, seed: u64, data: &Path) -> Daemon {
     let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, data.join("gcode"));
     opts.job_status_interval = Duration::from_millis(100);
     opts.journal_file = Some(data.join("job.json"));
-    Daemon::spawn(clock, opts).unwrap()
+    (Daemon::spawn(clock, opts).unwrap(), sim)
 }
 
 fn wait(c: &LocalClient, secs: u64, pred: impl FnMut(&StateDoc) -> bool) -> StateDoc {
@@ -301,6 +307,137 @@ fn a_corrupt_journal_does_not_stop_the_daemon() {
     let c = d.handle().client();
     up(&c);
     assert!(c.state().unwrap().last_job.is_none());
+    d.shutdown();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Review 3a finding 1: the journal is written off the command thread. A
+/// journal writer stuck in its write (a slow SD card) does not hold up the
+/// job: it runs to its end; the newest record (the job's end) reaches disk
+/// once the disk answers; shutdown waits for it at most
+/// `JOURNAL_FLUSH_MAX`.
+#[test]
+fn a_stuck_journal_write_never_stalls_the_job() {
+    let data = data_dir();
+    std::fs::write(data.join("gcode/ring.gcode"), program(3)).unwrap();
+    let jf = data.join("job.json");
+    let clock = kiseki_time::World::new(44);
+    let d = spawn(&clock, 44, &data);
+    let h = d.handle();
+    let c = d.handle().client();
+    up(&c);
+    h.hold_journal(true);
+    start_job(&c, "ring.gcode");
+    let done = wait(&c, 900, |d| {
+        d.last_job
+            .as_ref()
+            .is_some_and(|j| j.status.state == "done")
+    });
+    assert_eq!(done.last_job.unwrap().status.name, "ring.gcode");
+    // The writer took the first record and is still in its write.
+    assert!(!jf.exists());
+    let t0 = clock.now();
+    d.shutdown();
+    let took = clock.elapsed(t0);
+    assert!(
+        took >= kiseki_daemon::core::JOURNAL_FLUSH_MAX
+            && took < kiseki_daemon::core::JOURNAL_FLUSH_MAX + Duration::from_secs(6),
+        "{took:?}"
+    );
+    // The disk answers: the newest record (the end; the records between
+    // were replaced, never queued) is what lands.
+    h.hold_journal(false);
+    let mut state = String::new();
+    for _ in 0..100 {
+        if let Ok(j) = std::fs::read(&jf)
+            && let Ok(j) = serde_json::from_slice::<journal::Journal>(&j)
+        {
+            state = j.status.state;
+            if state == "done" {
+                break;
+            }
+        }
+        clock.sleep(Duration::from_millis(20));
+    }
+    assert_eq!(state, "done");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Review 3a finding 2 (safety): a files thread hung inside its I/O (a
+/// hung mount) does not keep the session, and so a heater target, alive
+/// at shutdown: the machine is closed within the shutdown bound.
+#[test]
+fn shutdown_closes_the_machine_while_file_io_hangs() {
+    let data = data_dir();
+    std::fs::write(data.join("gcode/a.gcode"), "G28\n").unwrap();
+    let clock = kiseki_time::World::new(45);
+    let (d, sim) = spawn_sim(&clock, 45, &data);
+    let c = d.handle().client();
+    up(&c);
+    c.call(Call::GcodeRun(GcodeRunParams {
+        line: "M104 S200".into(),
+    }))
+    .unwrap();
+    assert!(
+        c.state()
+            .unwrap()
+            .heaters
+            .iter()
+            .any(|h| h.name == "hotend" && h.target == 200.0)
+    );
+    let h = d.handle();
+    h.stall_files_io(true);
+    let listing = c.send(Call::FilesList);
+    clock.sleep(Duration::from_millis(50));
+    assert!(!c.answered(listing));
+    let t0 = clock.now();
+    drop(c);
+    d.shutdown();
+    let took = clock.elapsed(t0);
+    // Session closed (the simulated printer gone: every device halted,
+    // heaters off) within the files thread's bound plus the close.
+    assert!(sim.lock().unwrap().is_none());
+    assert!(
+        took < kiseki_daemon::core::SHUTDOWN_JOIN_MAX + Duration::from_secs(1),
+        "{took:?}"
+    );
+    h.stall_files_io(false);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Review 3a finding 5: while an upload renames into place (its
+/// reservation held), a `job.start` of that name is refused (`state`), so
+/// the job never opens the old file while the name gets the new one; an
+/// upload over the queued or running job's file is refused.
+#[test]
+fn job_start_is_refused_while_its_file_is_renamed_into_place() {
+    let data = data_dir();
+    std::fs::write(data.join("gcode/ring.gcode"), program(2)).unwrap();
+    let clock = kiseki_time::World::new(46);
+    let d = spawn(&clock, 46, &data);
+    let h = d.handle();
+    let c = h.client();
+    up(&c);
+    c.call(Call::MachineEnable).unwrap();
+    c.call(Call::MachineHome(HomeParams::default())).unwrap();
+    let r = h.reserve_upload("ring.gcode").unwrap();
+    let e = c
+        .call(Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+        }))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e:?}");
+    assert!(e.message.contains("being uploaded"), "{e:?}");
+    drop(r);
+    c.call(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    }))
+    .unwrap();
+    assert_eq!(
+        h.reserve_upload("ring.gcode").err().map(|e| e.code),
+        Some(ErrorCode::State)
+    );
+    assert!(h.reserve_upload("other.gcode").is_ok());
     d.shutdown();
     let _ = std::fs::remove_dir_all(&data);
 }

@@ -1016,11 +1016,12 @@ updated).
 
 | what | where | behaviour |
 |---|---|---|
-| `PUT /api/files/NAME` | the TCP port, `server::upload` on the connection's thread | `Origin` rule as the WebSocket (`403` + `refused` for another site's page; no `Origin`: not a browser, taken); name percent-decoded, one component, no leading dot, a G-code extension (`400`); `Content-Length` required, no chunked body (`400`); above 256 MiB `413` `too-large` before anything is written; the running job's file `409` `state`; `Expect: 100-continue` answered. `files::store` writes `.upload-<pid>-<n>.part` in the G-code directory (never listed: leading dot), `fsync`s it, asks the in-use check again and renames it over `NAME`; a short body or any error removes the temporary. `201` new / `200` replaced, body `{name, size, replaced}`; an `info` event "file NAME uploaded (N bytes)" |
+| `PUT /api/files/NAME` | the TCP port, `server::upload` on the connection's thread | `Origin` rule as the WebSocket (`403` + `refused` for another site's page; no `Origin`: not a browser, taken); name percent-decoded, then checked: one component, no leading dot, no control characters (C0, DEL, C1: a name goes verbatim into events and terminals), at most 255 bytes, a G-code extension (`400`); `Content-Length` required, no chunked body (`400`); above 256 MiB `413` `too-large` before anything is written; the running job's file `409` `state`; `Expect: 100-continue` answered. The body must arrive within 60 s plus 1 s per 100 kB (`server::upload_deadline`; each read also within the 5 s request timeout), else `500` `io` and nothing written: a dripping client cannot hold one of the 64 connection slots for ever. `files::store` writes `.upload-<pid>-<n>.part` in the G-code directory (never listed: leading dot), `fsync`s it, reserves the name (`DaemonHandle::reserve_upload`: refused for the job's file; while held, a `job.start` of the name is refused `state`) and renames it over `NAME`; a short body or any error removes the temporary. Temporaries a crash left behind are removed at the next start (an `info` event). `201` new / `200` replaced, body `{name, size, replaced}`; an `info` event "file NAME uploaded (N bytes)" |
 | `files.delete {name}` | immediate, on the `daemon-files` thread | the same name rule; a regular file only (a link or a directory: `not-found`); refused `state` for the job's file; answer `{name}`; an `info` event |
-| `files.list` | read, now on the `daemon-files` thread | unchanged answer |
-| job journal | `DaemonOptions::journal_file` (`kiseki-daemon`: `<data>/job.json`, `job-sim.json` with `--sim`), `journal.rs` | `{version: 1, status: JobStatus, output}` written by the command thread at the job's start, on every state change and layer change and at the end (with the kept output); temporary + `fsync` + rename. At `Daemon::spawn`: none -> nothing; a final state -> that `last_job`; any other -> `last_job` `interrupted` with the line, byte, layer and Z last written, `waiting`/`remaining_s` cleared, a `warn` event, written back as `interrupted`; unreadable -> a `warn` event, no `last_job`. The machine comes up as after every start (motors released, heaters off); nothing is resumed |
+| `files.list` | read, now on the `daemon-files` thread | unchanged answer; since `files.list` and `files.delete` are answered by another thread than the intake, their answers can overtake or follow other answers on the same connection: clients match answers by `id` |
+| job journal | `DaemonOptions::journal_file` (`kiseki-daemon`: `<data>/job.json`, `job-sim.json` with `--sim`), `journal.rs` | `{version: 1, status: JobStatus, output}` recorded by the command thread at the job's start, on every state change and layer change and at the end (with the kept output), and written by the `daemon-journal` thread: the command thread only puts the newest record in a one-record slot (a record not yet written is replaced, never queued) and never waits for the disk; temporary + `fsync` + rename. `Daemon::shutdown` waits for the last record at most `JOURNAL_FLUSH_MAX` (5 s), after the machine is closed. A journal of another version is unreadable. At `Daemon::spawn`: none -> nothing; a final state -> that `last_job`; any other -> `last_job` `interrupted` with the line, byte, layer and Z last written, `waiting`/`remaining_s` cleared, a `warn` event, written back as `interrupted`; unreadable -> a `warn` event, no `last_job`. The machine comes up as after every start (motors released, heaters off); nothing is resumed |
 | the running job's file | `Live::job_file` | set when `job.start` is queued, cleared when it is dropped, refused, fails to open or the job ends |
+| `Daemon::shutdown` order | `core.rs` `Daemon::stop` | cancel/abort/halt as before (bounded, 5 s); the intake and publisher are each waited for at most `SHUTDOWN_JOIN_MAX` (2 s; the intake writes the latch file), and one still running gets the machine halted (heaters off, an `error` event) and is left behind; then the command thread closes the session; only then the journal writer (at most 5 s) and the files thread (at most 2 s), which never touch the machine, and are left behind if they hang |
 | `Server::shutdown` | `server.rs` | acceptors stop (woken by a connection to themselves), every connection's socket shut down and outbox closed, every acceptor and connection thread joined; `kiseki-daemon` calls it after `Daemon::shutdown` |
 
 **Estop and file I/O** (hazard -> mechanism -> bound):
@@ -1028,8 +1029,9 @@ updated).
 | hazard | mechanism | bound |
 |---|---|---|
 | a slow or hung file system delays an `estop` | `files.list`/`files.delete` leave the intake for `daemon-files` (bounded queue, 64); uploads run on server connection threads | `estop` answered and halted within 100 ms of virtual time (the test's bound) while both file requests hang (`estop_is_served_while_a_file_request_hangs`) |
-| an upload or delete changes what the running job prints | the in-use check before the body and again before the rename/removal; an open file is never changed by a rename or unlink anyway | none |
-| a journal write fails or is slow during a print | written by the command thread between status callbacks (a few hundred bytes, state and layer changes only); a failure is an event, the job goes on | one `fsync` per layer |
+| an upload or delete changes what the running job prints | the in-use check before the body; for the rename a reservation under the state lock (no I/O under it) that refuses the job's file and makes a `job.start` of the name wait-refused until the rename is done; `files.delete` asks the in-use check right before the removal; an open file is never changed by a rename or unlink anyway | the name of a queued or running job is never replaced (a delete racing a `job.start` gives at worst `not-found` when the job opens it) |
+| a journal write fails or is slow during a print (an SD card behind a large upload's writeback) | the `daemon-journal` thread writes; the command thread, which feeds the planner, only stores the newest record; a failure is an event, the job goes on | the job never waits for the journal (`a_stuck_journal_write_never_stalls_the_job`: a writer stuck for the whole print, the job runs to `done`) |
+| a hung file system (files thread, journal) holds the session, and a heater target, open at shutdown | the machine is closed before the files thread and the journal writer are waited for; both waits bounded | session closed (devices halted, heaters off) within `SHUTDOWN_JOIN_MAX` (2 s) plus the close after the cancel phase, virtual time, with the files thread stuck inside its I/O (`shutdown_closes_the_machine_while_file_io_hangs`); a hung intake or publisher: machine halted after at most 2 s each |
 | a corrupt journal keeps the daemon down | read errors and parse errors are events | none |
 
 In a virtual-time world (`--sim` paced) a real file system call on a
@@ -1052,10 +1054,26 @@ Unit tests: `files::store`/`delete`/`percent_decode`, `journal`.
 `tests/server.rs`: the half-closed client now takes the `files.list`
 answer in either order. Web: the view's upload, delete and re-list.
 
+**Fix round (review 3a).** Journal writing moved to `daemon-journal`
+(finding 1); shutdown closes the machine before waiting on any thread
+that does file I/O, every such wait bounded (finding 2); control
+characters and over-long names refused (finding 3); the upload body
+deadline (finding 4); the upload/`job.start` race closed with the
+reservation (finding 5); answer ordering documented (finding 6); journal
+version checked, crash temporaries swept (notes 7, 10). Tests:
+`tests/files.rs` `a_stuck_journal_write_never_stalls_the_job`,
+`shutdown_closes_the_machine_while_file_io_hangs` (fails, deadlocked,
+with the old order), `job_start_is_refused_while_its_file_is_renamed_into_place`;
+unit tests `server::tests::a_dripping_upload_ends_at_its_deadline`,
+`files::tests::names`, `files::tests::sweep_removes_only_upload_temporaries`,
+`journal::tests::corrupt_or_unreadable_is_an_error_not_a_panic`;
+`tests/upload.rs` control-character names over HTTP.
+
 **Known and left**: the second half of slice 3 (ksk-12l3); an automated
 CAN test for `real_source` (needs SocketCAN, which the test environment
-does not have: ksk-e8bj stays open for it); `job.start` racing an upload
-of the same name between the upload's second check and the rename opens
-whichever file it finds (both complete: the rename is atomic); no free
+does not have: ksk-e8bj stays open for it); no free
 space check before an upload (the write fails with `io` and leaves
-nothing).
+nothing); the journal carries no printer identity (it lives in the
+printer's own data directory; two printers sharing one `--data` would
+also share their latch file, so that is not a supported setup); a thread
+left behind by a bounded shutdown wait ends with the process.

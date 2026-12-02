@@ -123,7 +123,15 @@ fn upload_writes_replaces_and_refuses() {
         (403, ErrorCode::Refused)
     );
     // Names: a path, a hidden name, another extension, a bad escape.
-    for n in ["..%2fx.gcode", ".x.gcode", "x.txt", "x%zz.gcode"] {
+    for n in [
+        "..%2fx.gcode",
+        ".x.gcode",
+        "x.txt",
+        "x%zz.gcode",
+        // Review 3a finding 3: control characters, decoded then refused.
+        "a%0d%0aFAKE%20EVENT.gcode",
+        "a%1b%5b2J.gcode",
+    ] {
         assert_eq!(
             err(put(&srv, n, "", b"G28\n")),
             (400, ErrorCode::BadRequest),

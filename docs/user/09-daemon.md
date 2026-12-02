@@ -182,16 +182,23 @@ curl -T configs/printers/small-print.gcode http://127.0.0.1:8780/api/files/small
 or by copying them in (`cp ... ~/.local/share/kiseki/ender3-skr-mini/gcode/`).
 
 * Only plain files with the extensions `.gcode`, `.gco` and `.g` are
-  listed, uploaded or deleted; names with a path or a leading dot are
-  refused.
+  listed, uploaded or deleted; names with a path, a leading dot or a
+  control character, or longer than 255 bytes, are refused.
 * An upload goes to the daemon's TCP port (`--listen`, default
   `127.0.0.1:8780`), with the same access rule as the web page: a
   browser page from another site is refused; there is no password yet.
+  With `--listen` on an address other than loopback, anyone who can reach
+  that port can upload, delete and print files.
 * At most 256 MiB per file. An upload is written under a temporary name
   and renamed when complete: an interrupted upload leaves nothing, and an
-  existing file of that name is replaced only by a complete one.
+  existing file of that name is replaced only by a complete one. The body
+  must arrive within 60 s plus 1 s per 100 kB, else the upload is refused
+  and nothing is written. Unfinished uploads a crash left behind are
+  removed at the next start.
 * The file of the running job cannot be replaced or deleted until the job
-  has ended (`state` error, HTTP 409).
+  has ended (`state` error, HTTP 409). A print of a file cannot start in
+  the moment its upload is being put in place (`state`, "being
+  uploaded"); start it again once the upload has answered.
 * `kiseki-cli --daemon delete NAME` (or the page's Delete button) removes
   a file.
 
@@ -336,6 +343,11 @@ echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
 ```
 
 A request line longer than 1 MiB ends the connection.
+
+Answers carry the request's `id`; match them by it. Most come in the
+order of the requests, but `files.list` and `files.delete` are answered
+by another thread and can overtake or follow other answers on the same
+connection.
 
 ```text
 {"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini","instance":"...","methods":[...]}
