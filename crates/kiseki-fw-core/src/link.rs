@@ -1017,9 +1017,19 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if self.not_host {
             known = false;
         }
+        // Identify and Describe are pre-session reads: any host, including
+        // one that refuses this board at bring-up or a tool polling it,
+        // sends them before deciding to adopt it. They do not restart the
+        // host-loss timer, so a board whose host died releases its drivers
+        // at its timeout however often it is identified (ksk-qung,
+        // protocol.md "Host-loss watchdog"). They still let held faults go
+        // out (a lock-out reaches whoever identifies).
+        let pre_session = key_matches(k, Identify::REQ_ID) || key_matches(k, Describe::REQ_ID);
         if known {
             self.host_seen = true;
-            p.lw().heard_now(p.tok(), hal.now());
+            if !pre_session {
+                p.lw().heard_now(p.tok(), hal.now());
+            }
         }
     }
 

@@ -401,3 +401,45 @@ fn an_image_without_the_eddy_probe_answers_stats_as_an_unknown_key() {
     assert!(key_matches(&h.key, ERROR_KEY));
     assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
 }
+
+/// ksk-qung: a host that only identifies (a refusing bring-up retrying, a
+/// tool polling) does not keep a dead host's drivers enabled.
+#[test]
+fn identify_and_describe_do_not_restart_the_timer() {
+    let mut d = dev_at(0);
+    enable(&mut d, 0);
+    let mut released_at = None;
+    for i in 0..30u64 {
+        let mut o = out();
+        send(&mut d, &mut o, Identify::REQ_ID, &());
+        assert_eq!(o.all::<Identity>(Identify::RESP_ID).len(), 1);
+        send(&mut d, &mut o, Describe::REQ_ID, &());
+        assert_eq!(o.all::<DeviceInfo>(Describe::RESP_ID).len(), 1);
+        let f = run(&mut d, 500, 100);
+        if released_at.is_none() && !d.motor_enabled(0) {
+            assert_eq!(f.len(), 1);
+            assert_eq!(f[0].code, FaultCode::HostLost);
+            released_at = Some((i + 1) * 500);
+        }
+    }
+    // Released at the timeout counted from the enable (the last session
+    // message), not from the last identify.
+    assert_eq!(released_at, Some(5_000));
+    assert!(!d.host_active());
+}
+
+/// Session traffic still restarts it after identifies (a normal bring-up).
+#[test]
+fn session_traffic_after_identify_keeps_it_alive() {
+    let mut d = dev_at(0);
+    let mut o = out();
+    send(&mut d, &mut o, Identify::REQ_ID, &());
+    enable(&mut d, 0);
+    for _ in 0..4 {
+        assert!(run(&mut d, 4_000, 100).is_empty());
+        let mut o = out();
+        send(&mut d, &mut o, Identify::REQ_ID, &());
+        ping(&mut d);
+    }
+    assert!(d.motor_enabled(0));
+}

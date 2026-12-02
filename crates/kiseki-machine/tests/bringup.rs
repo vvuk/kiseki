@@ -244,9 +244,11 @@ fn simulated_devices_report_the_config_hash() {
 
 /// Review finding 7: every device is identified and checked before ANY
 /// device has a fault cleared or a host timeout armed. Device 0 holds a
-/// latched `HostLost`; device 1 (the toolhead) is refused: nothing was
-/// cleared on device 0 (`on_fault` is called for each cleared fault, right
-/// after the clear). The control case without the mismatch does clear it.
+/// lock-out fault (an injected tick overrun); device 1 (the toolhead) is
+/// refused. A lock-out ends bring-up before `on_fault` under either order,
+/// so here the error tells the orders apart: `BoardMismatch` for `tool`,
+/// not `LockedOut` for `main`. The case with a fault that does not lock
+/// out is `a_refused_later_device_leaves_an_ordinary_fault_uncleared`.
 #[test]
 fn a_refused_later_device_leaves_earlier_ones_untouched() {
     let cfg = config("corexy-4z-ebb36.kdl");
@@ -285,6 +287,108 @@ fn a_refused_later_device_leaves_earlier_ones_untouched() {
         cleared.is_empty(),
         "nothing cleared on any device: {cleared:?}"
     );
+}
+
+/// ksk-ozdo: device 0 holds an ordinary latched fault (no lock-out), so
+/// `on_fault` is reached in pass 2 when bring-up goes on: the control case
+/// reports it; with device 1 refused, nothing is cleared on device 0 and
+/// the fault stays on the board for the next bring-up that passes pass 1
+/// (`docs/daemon-proposal.md` section 13).
+#[test]
+fn a_refused_later_device_leaves_an_ordinary_fault_uncleared() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let held = kiseki_proto::Fault {
+        source: kiseki_proto::FaultSource::Motor(0),
+        code: kiseki_proto::FaultCode::QueueUnderrun,
+        severity: kiseki_proto::Severity::StopMotion,
+        tick: 0,
+        detail: 3,
+    };
+    let run = |bad: Option<u64>| {
+        let mut so = sim_opts([150.0, 150.0, 10.0]);
+        so.board_hash = vec![None, bad];
+        so.boot_fault = vec![vec![held]];
+        let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+        let mut cleared = Vec::new();
+        let r = Machine::connect_with(
+            cfg.clone(),
+            links,
+            MachineOptions::default(),
+            &mut |c: &ClearedFault| cleared.push((c.device.clone(), c.fault.code)),
+        );
+        let err = r.as_ref().err().map(ToString::to_string);
+        let ok = r.is_ok();
+        drop(r);
+        sim.stop();
+        (ok, err, cleared)
+    };
+    let (ok, err, cleared) = run(None);
+    assert!(ok, "{err:?}");
+    assert!(
+        cleared.contains(&("main".to_string(), held.code)),
+        "control: the held fault is cleared and reported: {cleared:?}"
+    );
+    let (ok, err, cleared) = run(Some(0x0123_4567_89ab_cdef));
+    assert!(!ok);
+    assert!(err.unwrap().contains("device `tool`"));
+    assert!(cleared.is_empty(), "nothing cleared: {cleared:?}");
+}
+
+/// ksk-qung (d): a board left with every driver enabled by a host that
+/// died, then identified every 2 s by a host that refuses it (identify and
+/// describe only), releases at its 5 s host-loss timeout. The next accepted
+/// bring-up reports the `HostLost` it latched as a fault held from a
+/// previous session (cleared, not a lock-out; the daemon does not latch
+/// `HostLost`) and brings the board up normally.
+#[test]
+fn an_accepted_bring_up_after_a_refusal_reports_host_lost() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (sim, mut links) = SimPrinter::spawn(&cfg, &sim_opts([100.0, 100.0, 10.0])).unwrap();
+    let MachineLink::Virtual(link) = links.remove(0) else {
+        panic!("a virtual link")
+    };
+    let mut c = kiseki_host::Client::new(link);
+    let caps = c.identify().unwrap().caps;
+    kiseki_host::tmc2209::setup_all(&mut c, &kiseki_host::tmc2209::Settings::new(0.11, 0.5))
+        .unwrap();
+    for m in 0..caps.motors {
+        assert!(c.enable_motor(m, true).unwrap().enabled);
+    }
+    let clk = sim.clock().clone();
+    let last = clk.now();
+    let mut released = None;
+    while clk.elapsed(last) < std::time::Duration::from_secs(12) {
+        c.identify().unwrap();
+        for _ in 0..200 {
+            clk.sleep(std::time::Duration::from_millis(10));
+            if released.is_none() && !sim.device(0).outputs().enabled.iter().any(|e| *e) {
+                released = Some(clk.elapsed(last));
+            }
+        }
+    }
+    let released = released.expect("released");
+    println!("released {released:?} after the dead host's last message");
+    assert!(
+        released <= std::time::Duration::from_millis(5_100),
+        "{released:?}"
+    );
+    let link = c.into_link();
+    let mut cleared = Vec::new();
+    let m = Machine::connect_with(
+        cfg.clone(),
+        vec![MachineLink::Virtual(link)],
+        MachineOptions::default(),
+        &mut |f: &ClearedFault| cleared.push(f.clone()),
+    )
+    .unwrap();
+    assert_eq!(cleared.len(), 1, "{cleared:?}");
+    assert_eq!(cleared[0].fault.code, kiseki_proto::FaultCode::HostLost);
+    assert!(cleared[0].latched);
+    assert_eq!(m.state(), State::Connected);
+    m.configure().unwrap();
+    m.enable().unwrap();
+    drop(m);
+    sim.stop();
 }
 
 /// The escape hatch (`MachineOptions::allow_firmware_mismatch`, the CLI's

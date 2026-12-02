@@ -415,7 +415,34 @@ yet confirmed by the user).
 - **Detection on the device** (fw-core, so the simulator and the STM32
   firmware behave the same): every message from the host whose header
   parses and whose key is known (any request or host -> device topic)
-  restarts the timer. Unknown keys and unparseable datagrams do not count.
+  restarts the timer, except the pre-session reads `kiseki/identify` and
+  `kiseki/describe` (PROPOSED, ksk-qung, 2026-12-01). Unknown keys and
+  unparseable datagrams do not count either. A host sends identify (and
+  describe when the schema hash matches) before it decides to adopt a
+  board, and a bring-up that refuses one (id, previous id, schema hash,
+  build hash, link kind) sends it nothing else; so a host that refuses a
+  board, retries every 2 s or polls identify cannot keep a dead host's
+  drivers enabled: they release at the timeout counted from the last
+  session message. Identify still lets the device's held faults go out
+  (a lock-out reaches whoever identifies). CAN discovery frames never
+  counted (below). No wire change; `SCHEMA_HASH` unchanged.
+  - *Hazard* a host died with drivers enabled (heaters commanded) and
+    another host keeps identifying the board without adopting it. *Mechanism*
+    identify and describe do not restart the device's timer (device side,
+    whatever the host does); heater commands lapse at their own deadline
+    (at most 3 s, `docs/thermal.md`). *Bound* drivers released at the
+    timeout in force from the dead host's last session message (5 s
+    default; whatever `host-loss-timeout` the dead host set, `Off` never),
+    heaters off at the command deadline (2 s as the host sends it). Measured
+    on the simulator: released 5.00 to 5.01 s, heater off 2.0 s, with a
+    refusing bring-up every 2 s for 60 s, a schema-mismatched one, and an
+    identify poll every 100 ms (`crates/kiseki-host/tests/refused_board.rs`);
+    before the change the drivers stayed enabled for all 60 s.
+  - Not covered: any other request does count. A debug `kiseki-cli`
+    command (clock, position, status) is a host session by design, so a
+    tool polling those keeps the drivers on (bean ksk-ah7s). The host
+    does not halt a refused board: a halt keeps drivers enabled, and
+    releasing them needs the board's schema (bean ksk-6c1g).
 - **Expiry**: the device halts (motion, pin schedule, stop groups) and
   releases every driver. If anything was moving or enabled it latches a
   `HostLost` fault (`FaultSource::System`, severity `Shutdown`, `detail` =
@@ -426,7 +453,8 @@ yet confirmed by the user).
   re-enable without a new setup. A fault still latched when a host next
   connects (the previous host went away) is reported and cleared by
   `Machine::connect` ("device `main` held fault HostLost ... from a previous
-  session; cleared").
+  session; cleared"). This is also what the first accepted bring-up after
+  a refused one sees when the dead host had left drivers enabled.
 - **Link disconnect** (STM32: USB unplug/bus reset, configuration, DTR
   change, i.e. every point the firmware starts a new session; simulator:
   `SimHandle::host_disconnect`): `Device::host_link_lost` stops motion at

@@ -5490,3 +5490,42 @@ pull-ups off, 100 kHz).
   with both hashes and then connects (a bench image holds drivers off).
   The daemon has no such flag.
 - **Output to keep:** both error/status outputs, the two build hashes from `devices`, the WARNING line.
+
+## 224. A refused board releases a dead host's drivers at its timeout (ksk-qung) (needs the user)
+
+- **Energised:** X driver enabled (holding, never moved) with the motor
+  supply on; no heater, no Z, no E. Needs the user present because a
+  driver is enabled. The part without a driver (identify only) cannot show
+  the release, so there is none.
+
+- [ ] **Closes:** identify and describe do not restart the device's
+  host-loss timer (`docs/protocol.md` "Host-loss watchdog"): a host that
+  only identifies the board (a refusing bring-up retrying, an identify
+  poll) does not keep a dead host's drivers enabled. Run on the simulator
+  only so far (`crates/kiseki-host/tests/refused_board.rs`: released
+  5.0 s after the last session message, heater off at 2 s).
+- **Equipment:** the SKR on USB with the image of this change
+  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`),
+  `configs/printers/ender3-hwtest.kdl`, and a copy of it with `id=` on the
+  device's link changed to another valid id (`/tmp/wrong-id.kdl`, so
+  bring-up refuses the board with `IdMismatch` after identify only; never
+  committed).
+- **Do:**
+
+  ```sh
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
+  #   > enable       (X, Y and Z enable; the user keeps a hand on Z or
+  #                   removes the Z motor cable first)
+  # from another terminal: kill -KILL the kiseki-cli process (no shutdown)
+  for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl machine status; sleep 2; done
+  # (a second variant: `while true; do kiseki-cli identify; sleep 0.2; done`)
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  ```
+
+- **Pass:** every refusing run prints the `IdMismatch` error; the X shaft
+  turns freely about 5 s after the kill although the refusals continue
+  (by hand, or the TMC's `DRV_STATUS`/enable LED where visible); the last
+  command connects and reports `HostLost` held from a previous session,
+  cleared (not a lock-out). Fail: holding torque still there after 10 s.
+- **Output to keep:** time of the kill and of the release (stopwatch), the
+  outputs of the refusing runs and of the last command.

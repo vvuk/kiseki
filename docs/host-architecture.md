@@ -436,6 +436,12 @@ not involve. Sources of traffic, and the gaps found and fixed:
   the same 250 ms fire-and-forget clock request.
 * `Machine::connect` itself: devices connected later delay the earlier
   ones only by their identify and clock sampling (well under 1 s).
+  Identify and describe do not restart a device's timer (ksk-qung): pass 1
+  (identify every device before any is started) is not session traffic,
+  so a device still enabled from a dead host can release during pass 1;
+  pass 2 then clears and reports its `HostLost` like any fault from a
+  previous session. A refused bring-up (any error of pass 1) leaves every
+  device as it found it, and the devices' timeouts run on.
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request

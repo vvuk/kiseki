@@ -818,6 +818,15 @@ bring-up the file is written right after each fault is cleared on its
 board; a crash between the clear and the write loses that fault (closing
 it needs a fault report readable without clearing, bean ksk-fnt6).
 
+Bring-up identifies every board first (pass 1) and clears faults only in
+pass 2. So a serious fault held by one board is cleared, reported and
+latched only after **all** boards pass identification: while another
+board is refused, the daemon shows `no-device` with the refusal text and
+not that fault, which stays on the board (nothing is energised; it is
+read on the first bring-up that passes pass 1). Power-cycling that board
+meanwhile loses the record (ksk-ozdo; test
+`a_refused_later_device_leaves_an_ordinary_fault_uncleared`).
+
 **Safety argument for the new paths** (hazard -> mechanism -> bound):
 
 | hazard | mechanism | bound |
@@ -826,6 +835,7 @@ it needs a fault report readable without clearing, bean ksk-fnt6).
 | the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
 | a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
 | the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL, an abort on a second panic during the guard's halt): the devices' host-loss timeout (USB: heaters off at the link close; CAN: at the timeout) and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
+| a board refused at bring-up (id, previous id, schema or build hash, link kind) keeps a dead host's drivers enabled while the daemon retries every 2 s (ksk-qung) | device side: identify and describe, the only requests a refused board gets, do not restart its host-loss timer; heater commands lapse at their deadline whatever the host does. The daemon does not halt a refused board (a halt keeps drivers enabled; releasing needs the board's schema; bean ksk-6c1g) | drivers released at the timeout in force from the dead host's last message (5 s default), heaters off at the command deadline (2 s): 5.00 s and 2.0 s on the simulator with a refusing retry every 2 s for 60 s (`kiseki-host/tests/refused_board.rs`); the next accepted bring-up reports `HostLost` from a previous session, which does not latch |
 | a restart clears a stop or a board fault | the latch file; faults held at bring-up other than `HostLost` latch | none: the latch holds until `machine.recover` |
 | an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
 | the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
