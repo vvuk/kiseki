@@ -93,8 +93,8 @@ resetting into Katapult stops a running watchdog (hardware test 45).
 
 Without a watchdog the firmware **refuses to configure any heater**. A
 default image can move motors but cannot heat. Heating without a watchdog
-needs two deliberate switches, the build variable
-`KISEKI_HEAT_WITHOUT_WATCHDOG=1` and `heat-without-watchdog #true` in the
+needs two deliberate switches, the build option
+`--heat-without-watchdog` (the variable `KISEKI_HEAT_WITHOUT_WATCHDOG=1`) and `heat-without-watchdog #true` in the
 printer config, and then a complete firmware hang is covered by nothing.
 **Never leave such a machine unattended.**
 
@@ -155,7 +155,7 @@ These are gaps in the design as built, not missing tests.
 
 | limit | value |
 |---|---|
-| motion tick | 10 kHz on STM32G0 boards (SKR Mini, EBB36), 20 kHz on the Octopus H723 (5 kHz in an experimental STM32G0 build with timed steps, `KISEKI_STEP_OUTPUT=timed`) |
+| motion tick | 10 kHz on STM32G0 boards (SKR Mini, EBB36), 20 kHz on the Octopus H723 (5 kHz in an experimental STM32G0 build with timed steps, `--step-output timed`) |
 | step rate per motor | SKR Mini (four motors) 140 000 steps/s, EBB36 250 000: predicted from bench measurements, not yet confirmed at 10 kHz; Octopus H723 320 000: estimate |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |

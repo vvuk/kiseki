@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
+> **The way to build firmware is `cargo build-fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, all five slices built). The `KISEKI_*` variables and aliases described in the rest of this file are the development path: building by hand in `fw/` gives the same image (measured byte-identical), and the AGENTS.md check block keeps those direct builds. Parts: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build

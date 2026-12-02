@@ -49,7 +49,7 @@ to the due rule (ksk-dphk: now at most two bursts per tick, samples due
 on the tick's scheduled time, SKR limit 12; not yet re-run on hardware,
 #188, #189); the H723 stays at 20 kHz. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
-traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
+traffic; `cargo build-fw btt-ebb36-v1.2 --board`, by hand `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. Firmware is built with `cargo build-fw` (`<printer.kdl> --device NAME` or `<board> --board` with flags; the direct `fw/` builds with `KISEKI_*` variables are the development path and give the same images), and the build hash an image reports folds in its firmware options, so the host refuses at connect an image built with other options than the printer config asks for (simulator and host tests; hardware test 223). First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, homing, a print-time queue with lookahead streaming
 moves continuously (extruder as a motion axis), slicer G-code
@@ -116,7 +116,7 @@ simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
 and the MCU's internal pull-ups are build options the config must match
-(`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`); no temperature
+(`--eddy-probe-khz`, `--eddy-probe-pullups` of `cargo build-fw`, or the config's `i2c-khz`/`i2c-internal-pull-ups`; by hand `KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`); no temperature
 compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 stage 1):
 firmware for the BTT Eddy USB as a probe-only second device (fw-core with
 no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
@@ -161,7 +161,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`configs/boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; `build_options` (the `KISEKI_*` firmware build options as one value, or an options file named by `KISEKI_BUILD_OPTIONS`) and `build_target` (chip -> crate/target/feature/profile table); used by host and firmware build |
 | `crates/kiseki-uf2` | `kiseki-uf2 IN.elf OUT.uf2`: UF2 file of a firmware ELF for the RP2040 ROM bootloader (no dependencies), with a structure check; also a library (`rp2040_uf2`) |
-| `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; generic board mode (slice 2) and printer-config mode (slice 3: `<printer.kdl> --device <name>`, options derived from the config's device incl. the `firmware { }` node and the `link id=` baked as the device id, reading only the firmware-relevant part of the config; the host warns about a `previous-id=` device), images byte-identical to the direct `fw/` commands (measured); `fw/README.md` "The build tool" |
+| `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; generic board mode (slice 2) and printer-config mode (slice 3: `<printer.kdl> --device <name>`, options derived from the config's device incl. the `firmware { }` node and the `link id=` baked as the device id, reading only the firmware-relevant part of the config; the host warns about a `previous-id=` device), images byte-identical to the direct `fw/` commands (measured; slice 4: the derivation lives in `kiseki-config` `firmware_options` and the host expects the same hash, `BuildOptions::build_hash`); `fw/README.md` "The build tool" |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-daemon` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
@@ -200,7 +200,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
-| `docs/firmware-build-proposal.md` | firmware build tool (accepted 2026-12-01; slices 1 to 3 built: options file and chip table behind `build.rs`, `cargo build-fw <board> --board` for a board with no printer config, and `cargo build-fw <printer.kdl> --device <name>`): build options from the printer config or a board via `cargo build-fw`, inventory of every `KISEKI_*` option, seam to `build.rs`, migration slices, user decisions |
+| `docs/firmware-build-proposal.md` | firmware build tool (accepted 2026-12-01; all five slices built: options file and chip table behind `build.rs`, `cargo build-fw <board> --board` for a board with no printer config, `cargo build-fw <printer.kdl> --device <name>`, the options in the image's build hash, and the docs, hardware-test queue and agents switched to the tool): build options from the printer config or a board via `cargo build-fw`, inventory of every `KISEKI_*` option, seam to `build.rs`, migration slices, user decisions |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |

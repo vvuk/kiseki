@@ -43,7 +43,7 @@ With `--sim`, `gcode FILE` and `machine "COMMANDS"` run in **virtual time**
 the interactive `machine` prompt, `--pty` and `--realtime` run in real time
 (`--sim-scale` applies there only).
 
-Firmware (`fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`):
+Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/02-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that the check block keeps, and checks:
 
 ```sh
 cd fw && cargo build --release     # default board: SKR Mini E3 V3.0

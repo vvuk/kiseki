@@ -320,7 +320,7 @@ fan "hotend-fan" output="main:FAN1" {
   RGBW LEDs (checked when the machine starts). It keeps its colours
   through faults and when the host exits. Supported on the SKR Mini E3
   V3.0 by default; the EBB36 needs a firmware built with
-  `KISEKI_NEOPIXEL=board` (see Building firmware); not yet on the
+  a `neopixel` node on that device (`cargo build-fw <printer.kdl> --device NAME` then builds the driver; see Building firmware); not yet on the
   Octopus (H723). Simulator only so far.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.

@@ -75,13 +75,13 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 
 | image | command | flash used | of |
 |---|---|---|---|
-| SKR Mini E3 V3.0, USB | `cargo build --release` | 147 096 B | 504 KiB (29 %) |
-| SKR Mini E3 V3.0, probe on EXP1 | `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release` | 147 088 B | 504 KiB |
-| SKR Mini E3 V3.0, bench image | `cargo build --release --features bench-stream` | 152 872 B | 504 KiB |
-| EBB36, CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | 102 988 B | 120 KiB (84 %) |
-| EBB36, USB | `... KISEKI_LINK=usb cargo build-small` | 101 232 B | 120 KiB (82 %) |
-| EBB36, CAN, eddy probe | `... KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small` | 115 360 B | 120 KiB (94 %; budget off) |
-| Octopus V1.1 H723, USB | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | 136 572 B | 384 KiB (35 %) |
+| SKR Mini E3 V3.0, USB | `cargo build-fw btt-skr-mini-e3-v3.0 --board` | 147 096 B | 504 KiB (29 %) |
+| SKR Mini E3 V3.0, probe on EXP1 | `cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.4,EXP1.5` | 147 088 B | 504 KiB |
+| SKR Mini E3 V3.0, bench image | `cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream` | 152 872 B | 504 KiB |
+| EBB36, CAN | `cargo build-fw btt-ebb36-v1.2 --board` | 102 988 B | 120 KiB (84 %) |
+| EBB36, USB | `cargo build-fw btt-ebb36-v1.2 --board --link usb` | 101 232 B | 120 KiB (82 %) |
+| EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --eddy-probe I2C.3,I2C.4` | 115 360 B | 120 KiB (94 %; budget off) |
+| Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 136 572 B | 384 KiB (35 %) |
 
 ## Implemented, simulator only
 

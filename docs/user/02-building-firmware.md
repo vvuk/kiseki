@@ -1,6 +1,6 @@
 # 2. Building firmware
 
-> The build tool `cargo build-fw` (below) builds one device of a printer config or, with `--board`, a board with no config (`docs/firmware-build-proposal.md`; images measured byte-identical to the `KISEKI_*` commands, not run on hardware). The `KISEKI_*` commands on this page remain the development path.
+> The build tool `cargo build-fw` (below) is the way to build firmware: one device of a printer config or, with `--board`, a board with no config (`docs/firmware-build-proposal.md`; images measured byte-identical to the `KISEKI_*` commands, not run on hardware). Building by hand in `fw/` with the `KISEKI_*` variables remains the development path, described once in "One command per board (development path)" below.
 
 > **Hardware status:** every build command on this page was run while writing
 > it and produces an image. Of those images only the SKR Mini E3 V3.0 ones
@@ -224,14 +224,16 @@ path on a real board: `panic-test`, `watchdog-test`, `slow-tick-test`,
 ## Examples
 
 ```sh
-cd fw
-KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release                    # SKR with the eddy probe on EXP1
-KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release  # coil board without pull-ups
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36 with the probe on its I2C header
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9 cargo build-small # EBB36 keeping SWD usable
-KISEKI_BOOTLOADER=sd-card@0x2000 cargo build --release              # SKR with the vendor's SD-card bootloader
-KISEKI_SPARE_PINS=IO.1 KISEKI_WATCHDOG=on cargo build --release     # one host toggle pin, watchdog on
+# from the top directory
+cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.4,EXP1.5                    # SKR with the eddy probe on EXP1
+cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal  # coil board without pull-ups
+cargo build-fw btt-ebb36-v1.2 --board --eddy-probe I2C.3,I2C.4   # EBB36 with the probe on its I2C header
+cargo build-fw btt-ebb36-v1.2 --board --status-pin PB9           # EBB36 keeping SWD usable
+cargo build-fw btt-skr-mini-e3-v3.0 --board --bootloader sd-card@0x2000   # SKR with the vendor's SD-card bootloader
+cargo build-fw btt-skr-mini-e3-v3.0 --board --spare-pins IO.1 --watchdog on   # one host toggle pin, watchdog on
 ```
+
+For an image that goes with a printer config use `cargo build-fw <printer.kdl> --device NAME` instead: its options come from the config, and the host refuses an image built with other options ("Checking a board file" below).
 
 ## Checking a board file
 

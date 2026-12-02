@@ -14,7 +14,7 @@ You build one piece of work for Kiseki and hand it over finished: implemented, t
 4. Scope: build what was asked. Where the brief or a proposal is ambiguous, take the smaller option. Park optimisation and extras as beans.
 5. Decisions: a choice of yours that a user would notice (names, defaults, limits, behaviour on fault or host loss) is PROPOSED in `docs/decisions.md`; implementation details are `impl`; only the user's own decisions are DECIDED. If something needs a wire, evaluator or firmware change the brief did not expect, stop and report before making it.
 6. Docs and tracking: the docs that describe what you changed, the `AGENTS.md` status paragraph and tables if affected, a hardware-test-queue entry for every hardware-dependent claim (nothing is "run on hardware" unless the queue says so), and the bean (in progress, then completed with a change summary; beans for what you deferred).
-7. Device crates: no_std, no alloc, no panics; `unsafe` only as `AGENTS.md` allows.
+7. Device crates: no_std, no alloc, no panics; `unsafe` only as `AGENTS.md` allows. Build firmware images for tests and hand-over with `cargo build-fw` (`cargo build-fw --help`; `<printer.kdl> --device NAME`, or `<board-id> --board` with flags), not with `KISEKI_*` variables; the AGENTS.md check block keeps the direct `fw/` builds as the development path.
 8. Context budget: past roughly 200k tokens, stop at a committed, green state and hand off the rest.
 
 ## Hand-over

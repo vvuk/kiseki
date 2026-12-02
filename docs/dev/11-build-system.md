@@ -186,7 +186,7 @@ For a board with a supported chip no code changes:
    [`docs/board-definition.md`](../board-definition.md)); `based-on` can
    derive it from an existing file. Check it with
    `kiseki-cli board check configs/boards/<id>.board.kdl`.
-2. Build with `KISEKI_BOARD=<id>` and the family's command.
+2. Build with `cargo build-fw <id> --board` (the development path: `KISEKI_BOARD=<id>` and the family's command in `fw/`).
 3. Add the image to the check block in `AGENTS.md` and to `fw/README.md`.
 4. Add entries to the hardware test queue for the board's first power-up.
 
@@ -220,4 +220,4 @@ Another vendor's chips would get their own firmware crate (for example
 
 ## The firmware build tool
 
-`cargo build-fw` (root `.cargo/config.toml` alias to `run -q -p kiseki-fwbuild --`) resolves a board file and flags into an options file (`kiseki_board::build_options`, passed as `KISEKI_BUILD_OPTIONS`) and runs cargo in `fw/` with the crate, target, chip feature and profile of `kiseki_board::build_target`; the aliases above stay for development. See `docs/firmware-build-proposal.md` (slice 2 as built) and `fw/README.md` "The build tool".
+`cargo build-fw` (root `.cargo/config.toml` alias to `run -q -p kiseki-fwbuild --`) resolves a board file and flags into an options file (`kiseki_board::build_options`, passed as `KISEKI_BUILD_OPTIONS`) and runs cargo in `fw/` with the crate, target, chip feature and profile of `kiseki_board::build_target`; the aliases above stay for development (the check block builds them directly; `docs/development.md`). The build hash an image reports folds the resolved firmware options in (`BuildOptions::build_hash`), so the host refuses an image built with other options than the printer config asks for. See `docs/firmware-build-proposal.md` (slice 2 as built) and `fw/README.md` "The build tool".

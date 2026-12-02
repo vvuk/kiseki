@@ -306,9 +306,11 @@ two). The output ends with a table of every run (typical, longest tick,
 ticks over the period) and, per series, the highest clean pass and the
 counts that passed only on retry (failed first: intermittent, never
 reported as a clean pass). To measure the real limit, build the bench
-image with `KISEKI_BURST_LIMIT=25` (bench images only; the image's build
-hash differs from a normal one, so a printer config will not bring it
-up). A bench image built without it has the normal hash.
+image with `--set burst-limit=25` (`cargo build-fw`, bench images only; the
+image's build hash differs from a normal one, so a printer config will not
+bring it up). A bench image built without it is hashed by its options like
+any other image: a printer config accepts it only when its options are the
+config's.
 
 ## Reboot into the bootloader
 

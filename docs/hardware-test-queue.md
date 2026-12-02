@@ -12,18 +12,36 @@ Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
 **Since 2026-11-27 every board file assumes Katapult** (user decision):
 the default image is a `katapult` build (IWDG off, so it does not heat
 until #45 passes). A test written for the stock SD-card bootloader (SD
-card flashing, `NotSupported` in #46 (c)) needs `KISEKI_BOOTLOADER=sd-card@0x2000`
+card flashing, `NotSupported` in #46 (c)) needs `--bootloader sd-card@0x2000`
 on the build.
 
 ## Common setup
 
-From the repository root unless noted:
+From the repository root unless noted. Firmware images are built with
+`cargo build-fw` (`docs/user/02-building-firmware.md`): `<board> --board`
+plus the option flags, `--set key=value` for bench options, `--features` for
+cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
+directory (relative to `fw/`, as before). The direct builds with `KISEKI_*`
+variables in `fw/` still work and give the same images; this file keeps them
+only where the tool has no equivalent (`cargo run` under the debug probe, a
+cargo profile override).
+
+**A test that runs `kiseki-cli --config configs/printers/<x>.kdl ...` (bring-up
+from a config) needs an image built for that config**: `cargo build-fw
+configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
+in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
+generic-board image (`<board> --board ...`, the default image) is refused by the
+config's bring-up with `ERROR: device ... runs firmware that was not built for
+this config ...` (hardware test 223). Tests that talk to the board without a
+config (`--serial`, `--can`, `devices`) take any image. Where an entry below
+says "the default image" and then runs a config, build the config's image
+instead (the hardware session of 2026-11-30 ran before this check existed).
 
 ```sh
-# Firmware (default board file). Add KISEKI_SPARE_PINS=IO.1 for tests 11
+# Firmware (default board file). Add --spare-pins IO.1 for tests 11
 # and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
 # host pins: the status LED belongs to the firmware).
-(cd fw && cargo build --release)
+cargo build-fw btt-skr-mini-e3-v3.0 --board
 # Host tools and the schema file `call` needs:
 cargo build -p kiseki-cli
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
@@ -81,7 +99,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
   `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 500000 steps/s per motor`
-  (`pins ["IO.1"] (["PD5"])` in an image built with `KISEKI_SPARE_PINS=IO.1`),
+  (`pins ["IO.1"] (["PD5"])` in an image built with `--spare-pins IO.1`),
   and `reset cause ResetCause { power: true, ... }, watchdog IWDG 500 ms`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
 
@@ -95,7 +113,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** marking `STM32G0B1RET6` (512 KiB) or `STM32G0B1RCT6`
   (256 KiB). The first words are a vector table (initial SP `0x2000xxxx`,
   reset vector `0x0800xxxx` below `0x08002000`), i.e. a bootloader occupies the
-  first 8 KiB. If it is RCT6, rebuild with `KISEKI_FLASH_KIB=256` and fix the
+  first 8 KiB. If it is RCT6, rebuild with `--flash-kib 256` and fix the
   board file (`mcu "STM32G0B1RC"`, `flash-kib 256`). If the board has Katapult
   instead of the stock SD-card bootloader, note its offset (blt-0fv4).
 
@@ -107,7 +125,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `ls -l /dev/serial/by-id/`.
 - **Expected:** `cdc_acm ...: ttyACM0: USB ACM device`; `ID 1209:0001`;
   `usb-Kiseki_Kiseki_device_<device id>-if00 -> ../../ttyACM0`. The device
-  id (12 base-32 characters from the UID, or `KISEKI_DEVICE_ID`) equals the
+  id (12 base-32 characters from the UID, or `--device-id`) equals the
   `device id` in the boot log (see test 44). Log shows `USB configured`.
 
 ## 4. USB clock stability (HSI48 + CRS)
@@ -132,7 +150,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
   caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
   `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 0` (1 with
-  `KISEKI_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
+  `--spare-pins IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
   `MAX_GROUPS`,
   `max_message: 512`.
 
@@ -196,7 +214,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-8ygf ("Logic analyser capture").
 - **Equipment:** logic analyser on header IO pin 1 (PD5) and GND; firmware
-  built with `KISEKI_SPARE_PINS=IO.1` (pin index 0; `identify` shows
+  built with `--spare-pins IO.1` (pin index 0; `identify` shows
   `pins: 1`). The status LED is not a host pin any more.
 - **Do:** start a capture (>= 10 s, >= 24 MS/s), then schedule 8 toggles
   3 s ahead, spaced 80 123 device ticks (10.015 375 ms; deliberately not a
@@ -227,7 +245,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** ksk-b1jt (user decision "status LED stays with the
   firmware"; PROPOSED patterns, docs/decisions.md and `fw/README.md`).
 - **Equipment:** eyes, or a logic analyser on the LED's resistor (PD8) and
-  on PD5; image built with `KISEKI_SPARE_PINS=IO.1`.
+  on PD5; image built with `--spare-pins IO.1`.
 - **Do and expected:**
   1. Board powered, port closed: **slow blink** 500 ms on / 500 ms off.
   2. `$CLI --serial $DEV host-timeout 30` then, within 30 s, keep the port
@@ -327,7 +345,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-0fv4 ("Tested on the SKR Mini E3").
 - **Setup:** Katapult installed on the board (STM32G0B1, USB, 8 KiB offset);
-  Kiseki built with `KISEKI_BOOTLOADER=katapult@0x2000` and flashed (by
+  Kiseki built with `--bootloader katapult@0x2000` and flashed (by
   Katapult's flashtool, the SD card or the probe). Commands: `fw/README.md`,
   "Flash with Katapult".
 - **Do:** start a motor stream or toggle a pin first if possible (so outputs
@@ -448,7 +466,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-omot ("local stop latency measured").
 - **Equipment:** logic analyser on X-STOP (PC0, the connector signal), X STEP
-  PB13, X ENABLE PB14; firmware built with `KISEKI_SPARE_PINS=IO.1`; a wire
+  PB13, X ENABLE PB14; firmware built with `--spare-pins IO.1`; a wire
   from header IO pin 1 (PD5) to the X-STOP signal pin (the board's 10 k
   pull-up holds it high; PD5 drives it low on the first toggle). No motor.
 - **Do:** set PD5 low-active trigger: join motor 0 to group 2, arm X-STOP at
@@ -719,7 +737,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** blt-yumy ("measured on hardware").
 - **Needs:** the SKR on USB and the toolhead behind the USB-CAN adapter
   (or any two Kiseki devices), each with a spare output pin (SKR: header IO
-  pin 1 = PD5, exposed as toggle pin 0 with `KISEKI_SPARE_PINS=IO.1`; on
+  pin 1 = PD5, exposed as toggle pin 0 with `--spare-pins IO.1`; on
   the toolhead a free pin exposed the same way, also index 0 when it is the
   only spare pin).
 - **Equipment:** logic analyser only, one channel on each spare pin, common
@@ -970,7 +988,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** ksk-898b ("induced hang").
 - **Equipment:** logic analyser on X ENABLE PB14 and the status LED (PD8)
   optional; no probe attached (a halted core freezes the IWDG, see 22).
-- **Do:** `(cd fw && cargo build --release --features watchdog-test)`, flash
+- **Do:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features watchdog-test`, flash
   it, open a session (`$CLI --serial $DEV identify`) and within 10 s of boot
   `$CLI --serial $DEV host-timeout off; $CLI --serial $DEV motor enable 0`
   (needs `driver setup 0` first, VM on; skip the enable without VM).
@@ -992,22 +1010,22 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `katapult` builds flips to watchdog on** (build.rs, fw/README,
   decisions.md). Since 2026-11-27 every board file assumes Katapult, so
   until this passes **no default image heats on any board** (override:
-  `KISEKI_HEAT_WITHOUT_WATCHDOG=1`). Repeat it on the EBB36 (CAN Katapult,
+  `--heat-without-watchdog`). Repeat it on the EBB36 (CAN Katapult,
   #88) once it passes on the SKR.
 - **Have an SWD probe on hand** (probe-rs can flash the board: `cd fw &&
   cargo run --release`). If the IWDG survives the reset, this test makes
   Katapult's software entry unusable for that image; see Recovery (power
   cycle + button/double-reset first, the probe last).
 - **Setup:** as test 16 (Katapult installed); image built with
-  `KISEKI_BOOTLOADER=katapult@0x2000 KISEKI_WATCHDOG=on` (the build prints
+  `--bootloader katapult@0x2000 --watchdog on` (the build prints
   the IWDG warning). `identify` shows `watchdog: true`.
 - **Do:** `$CLI --serial $DEV bootloader`; then watch `lsusb` for **at
   least 10 s** before starting flashtool (twenty IWDG timeouts); then flash
-  a **`KISEKI_WATCHDOG=off`** Katapult image (so a failure here leaves a
+  a **`--watchdog off`** Katapult image (so a failure here leaves a
   flashable board) and let it run to the end. If that worked, repeat with
   the `stty` touch (test 16) and with a reset-button double press.
 - **Pass:** Katapult (1d50:6177) stays enumerated the whole 10 s and the
-  flash completes. Then flash a `KISEKI_WATCHDOG=on` image and repeat once
+  flash completes. Then flash a `--watchdog on` image and repeat once
   more (bootloader -> wait 10 s -> flash) to confirm.
 - **Failure looks like:** about 0.5 s after Katapult appears it vanishes
   again and the Kiseki device comes back (Katapult had already cleared its
@@ -1022,7 +1040,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   button through power-on (if that Katapult build has one), or press reset
   once within Katapult's ~0.5 s double-reset window after power-on (if built
   with double-reset detection; the power-on counts as the first reset); then
-  flash a `KISEKI_WATCHDOG=off` image. (b) A plain double press of reset
+  flash a `--watchdog off` image. (b) A plain double press of reset
   **without** the power cycle does not help: the first press already reboots
   into Kiseki, which starts the IWDG, and a pin reset is just another system
   reset. (c) SWD (`cd fw && KISEKI_BOOTLOADER=katapult@0x2000
@@ -1089,8 +1107,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   $CLI devices --usb-details   # opens each port: no host running
   $CLI --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
   # rebuild with an override and flash it:
-  (cd fw && KISEKI_DEVICE_ID=bench-main cargo build --release)
-  (cd fw && KISEKI_DEVICE_ID=Bad_Id cargo build --release)   # must fail
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --device-id bench-main
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --device-id Bad_Id   # must fail
   ls -l /dev/serial/by-id/
   # printer config with `link "usb" id="bench-main"` instead of path=:
   $CLI --config configs/printers/ender3-skr-mini.kdl machine status
@@ -1117,7 +1135,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Needs:** two CAN boards (e.g. EBB36) on one bus with a USB-CAN adapter
   or a CAN bridge mainboard, `can0` up at 1 Mbit/s (`ip link set can0 type
   can bitrate 1000000`, firmware built with the default
-  `KISEKI_CAN_BITRATE`); `kiseki-cli` built
+  `--can-bitrate`); `kiseki-cli` built
   with `--features socketcan` (`cargo build -p kiseki-cli --features
   socketcan`); `candump can0` in a second terminal.
 - **Do:**
@@ -1132,7 +1150,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   # stop the machine session (Ctrl-C) and at once:
   $CLI devices --can can0 --reset          # waits ~5 s (host-loss timeout), then resets
   # power a third board while the session runs, then run devices again;
-  # give two boards the same KISEKI_DEVICE_ID and run devices once more.
+  # give two boards the same --device-id and run devices once more.
   ```
 - **Expected:** the passive scan lists every board with id, board hash,
   firmware, `compatible` and node `-` before bring-up, the assigned node
@@ -1167,7 +1185,7 @@ pass.
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
 
 - [ ] **Closes:** ksk-ps5w (ADC path).
-- **Needs:** firmware with this branch flashed (with the IWDG: `KISEKI_WATCHDOG=on` for Katapult builds, else heating is refused), 24 V off (USB power is
+- **Needs:** firmware with this branch flashed (with the IWDG: `--watchdog on` for Katapult builds, else heating is refused), 24 V off (USB power is
   enough), thermistors unplugged, a 10 kΩ and a 100 kΩ 1 % resistor.
 - **Do:** plug the 100 kΩ resistor into TH0 and the 10 kΩ into THB, run
   `$M "temps"`; then plug both thermistors back and run `$M "temps"` again
@@ -1295,7 +1313,7 @@ pass.
 - **Expected:** the heat-sink fan runs while the hotend is above 50 °C,
   whatever is commanded, and stops below; after the panic every heater
   and fan output is inactive (LEDs dark). Repeat with the
-  `watchdog-test` image (#44, built with `KISEKI_WATCHDOG=on`; without the
+  `watchdog-test` image (#44, built with `--watchdog on`; without the
   IWDG the image refuses to heat) while a heater holds 60 °C: through the IWDG
   reset and after it the heater LED stays dark (pins inactive from init,
   heater unconfigured).
@@ -1454,7 +1472,7 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 - **Equipment:** logic analyser on X STEP PB13 and X DIR PB12 (>= 24 MS/s;
   50 MS/s or more is better for the widths). No motor needed (VM on for
   `driver setup`).
-- **Do:** on the sweep bench image of #73 (`KISEKI_BURST_LIMIT=25`,
+- **Do:** on the sweep bench image of #73 (`--set burst-limit=25`,
   drivers held off: the analyser sees the STEP and DIR pins all the same),
   `$CLI --serial $DEV bench stream --profile c --steps 25 --seconds 2`
   (motors 0-3 at 25 steps per tick, reversing every 400 ticks; it may end
@@ -1473,7 +1491,7 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 - [ ] **Closes:** "any number of motors at once" for the parallel slots.
 - **Equipment:** logic analyser on all four STEP pins (PB13, PB10, PB0,
   PB3).
-- **Do:** on #73's sweep bench image (`KISEKI_BURST_LIMIT=25`),
+- **Do:** on #73's sweep bench image (`--set burst-limit=25`),
   `$CLI --serial $DEV bench stream --profile c --steps 5 --seconds 2`
   (motors 0-3 at 5 steps per tick together). Pin timing only: whether the
   tick fits is #73's sweep, not this test (it may end in `Late`).
@@ -1516,7 +1534,7 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 **RUN 2026-11-30 at 20 kHz (bench agent; SKR Mini E3 V3.0, main
 bb278356, drivers held off; raw data outside the repo in the bench
 checkpoint `bench73/`).** Images: plain bench (A), sweep bench with
-`KISEKI_BURST_LIMIT=25` (B), `tick-profile` (P). Every FAIL below was a
+`--set burst-limit=25` (B), `tick-profile` (P). Every FAIL below was a
 guard trip (`System/TickOverrun`, Shutdown); a trip ended the sweep, so
 series 2-5 ran with a scratch copy of the CLI that ran one series each
 (the per-series selector `--series` now exists), after a reset each; the
@@ -1574,9 +1592,9 @@ the confirmation at 10 kHz is #186.
 
   ```sh
   # (1) plain bench image (the build's own limit 25; normal build hash)
-  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burst cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
   # (2) sweep bench image advertising 25 (own build hash: no printer config brings it up)
-  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set burst-limit=25 --features bench-stream
   # flash (2) first; this is the sweep:
   $CLI --serial $DEV identify                           # max_steps_per_tick 25, bench true
   $CLI --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
@@ -1655,7 +1673,7 @@ the confirmation at 10 kHz is #186.
 - **Output to keep:** the whole of `sweep.txt` (every run's report, the
   verdict lines, the table, the result lines), the two `identify`
   outputs, any `fault:` line, and the exact image paths and
-  `KISEKI_BURST_LIMIT` used.
+  the `burst-limit` used.
 - **Earlier text of this test** (before ksk-afus): pass was "worst-case
   motion-interrupt time at 4 motors x 25 <= 40 us", which the bench of
   2026-11-30 showed cannot hold (#164); the headroom part is the second
@@ -1714,10 +1732,10 @@ the confirmation at 10 kHz is #186.
 
 ## CAN toolhead: EBB36 CAN V1.2 (75-89)
 
-Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small)`
-(CAN, 1 Mbit/s, Katapult at `0x2000`; `KISEKI_BOOTLOADER=none` for an
-image flashed over ROM DFU at `0x0800_0000`); `KISEKI_LINK=usb` for the USB-C bench image;
-`KISEKI_STATUS_PIN=PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
+Firmware: `cargo build-fw btt-ebb36-v1.2 --board`
+(CAN, 1 Mbit/s, Katapult at `0x2000`; `--bootloader none` for an
+image flashed over ROM DFU at `0x0800_0000`); `--link usb` for the USB-C bench image;
+`--status-pin PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
 Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 `fw/README.md` "CAN link"; `kiseki-cli` built with `--features socketcan`;
 `candump -e can0` in a second terminal. Beans: blt-1x5e, ksk-11xe.
@@ -1727,7 +1745,7 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - [ ] **Closes:** the flashing instructions in `fw/README.md`; board facts
   (crystal 8 MHz, LED on PA13).
 - **Do:** heater and fans disconnected. Enter ROM DFU (BOOT held while
-  plugging USB-C), flash the `KISEKI_LINK=usb KISEKI_BOOTLOADER=none`
+  plugging USB-C), flash the `--link usb --bootloader none`
   image with the `dfu-util` command from `fw/README.md`; then
   `kiseki-cli devices --usb` and `identify`. Repeat with the CAN image.
   If BOOT is ignored (the application starts instead of DFU): read the
@@ -1758,7 +1776,7 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - [ ] **Closes:** the bit-timing claims (`kiseki_fw_support::can_timing`).
 - **Equipment:** logic analyser on the transceiver RXD/TXD (PB0/PB1) or a
   scope on CANH/CANL.
-- **Do:** builds with `KISEKI_CAN_BITRATE=1000000`, `500000`, `250000`
+- **Do:** builds with `--can-bitrate 1000000`, `500000`, `250000`
   (interface set to match: `ip link set can0 type can bitrate 1000000
   sample-point 0.75`, `0.875` for 500 k and 250 k), a passive scan each.
   Record the adapter's actual timing from `ip -details link show can0`
@@ -1864,8 +1882,8 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 ## 85. Cross-device pin toggle sync (EBB36 vs SKR)
 
 - [ ] **Closes:** blt-1x5e "Cross-device pin toggle sync".
-- **Do:** EBB36 built with `KISEKI_SPARE_PINS=I2C.3` (PB3), SKR with
-  `KISEKI_SPARE_PINS=IO.1`; schedule toggles at the same machine time on
+- **Do:** EBB36 built with `--spare-pins I2C.3` (PB3), SKR with
+  `--spare-pins IO.1`; schedule toggles at the same machine time on
   both (one host, both devices); analyser on both pins.
 - **Expected:** edges within the clock-sync error bound (record it).
 
@@ -1917,7 +1935,7 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - [ ] **Closes:** the normal flashing path in `fw/README.md` ("Flash the
   EBB36").
 - **Do:** with the toolhead mounted and only the CAN cable connected:
-  build a new image (e.g. a changed `KISEKI_DEVICE_ID`), `kiseki-cli
+  build a new image (e.g. a changed `--device-id`), `kiseki-cli
   bootloader` as in #88, `flashtool.py -i can0 -u <UUID> -f
   fw/kiseki-ebb36.bin`; then `kiseki-cli devices --can can0` and a
   bring-up. Also cut power during a flash once, then power up.
@@ -1934,8 +1952,11 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 board (0x2A, own 12 MHz oscillator and 3.3 V regulator, **no I2C
 pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
-`(cd fw && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
-KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release)`; config
+`cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (the
+bus, 100 kHz and the pull-ups come from the config's `eddy-probe` node; by hand
+`<board> --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100
+--eddy-probe-pullups internal` builds a different image, which the config
+refuses); config
 `configs/printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
 `invert-direction`, probe `offset`). Where a test below names EXP1.4/
 EXP1.5 or 400 kHz, the user's printer uses this instead.
@@ -2007,9 +2028,9 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
   `i2c-internal-pull-ups #true`, `machine "eddy-probe"`.
 - **Expected:** chip ids read, or a clear `Bus` refusal ("built for another
   I2C bus than the config's") if the image was built for other pins; Z
-  homing then refuses with that message. Also build once without `KISEKI_EDDY_PROBE` (bus
+  homing then refuses with that message. Also build once without `--eddy-probe` (bus
   PB6/PB7): configuration must be refused `Bus` with the host message
-  naming `KISEKI_EDDY_PROBE`, and the device log must name the pins it was
+  naming the eddy-probe option, and the device log must name the pins it was
   built for (PB6/PB7).
 - **Also (bus clock and pull-ups, fix round):** with the correct image,
   remove `i2c-khz 100` from a copy of the config (400 kHz): refused
@@ -2246,7 +2267,7 @@ instead.)
 - **Do:** run a Z move near the step-rate limit with the probe sampling
   at 250 samples/s and streaming; read the longest motion tick (logged
   every 10 s) and compare with the same move with the probe off
-  (`KISEKI_EDDY_PROBE=off`).
+  (`--eddy-probe off`).
 - **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
   most a few µs (I2C and DMA interrupts only).
 - **Also:** the probe task shares the executor with the supervisor;
@@ -2279,7 +2300,7 @@ instead.)
   the Z motors (host relay path; simulated in
   `eddy_probe_on_another_device_than_the_z_motors`).
 - **Do:** only once an EBB36 image with a probe bus exists
-  (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`, bean ksk-b255): home Z at 2 and 5 mm/s
+  (`--eddy-probe I2C.3,I2C.4`, bean ksk-b255): home Z at 2 and 5 mm/s
   with the coil on the EBB36 and Z on the mainboard; record stop latency
   and overshoot.
 - **Expected:** stop latency below the 8 ms budget plus one link round
@@ -2291,8 +2312,8 @@ instead.)
   (`EddyProbeRt::connect` has only run on the simulator) and the `eddy-probe`
   readout with nothing moving (ksk-qp36 prerequisites).
 - **Equipment:** the Ender 3, SKR with the image from the section header
-  (`KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
-  KISEKI_EDDY_PROBE_PULLUPS=internal`), coil board wired (195, 90), the
+  (`--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100
+  --eddy-probe-pullups internal`), coil board wired (195, 90), the
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
 - **Do:** `configs/printers/ender3-eddy-hwtest.kdl` with the placeholders filled
@@ -2514,7 +2535,7 @@ instead.)
 
 ## Octopus V1.1 H723 first power-up (106-115)
 
-Firmware: `(cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7)`
+Firmware: `cargo build-fw btt-octopus-v1.1-h723 --board`
 (STM32H723ZE, `thumbv7em-none-eabihf`, USB, Katapult at `0x0802_0000`;
 `fw/README.md` "Octopus V1.1 H723"). The image drives all 8 sockets as
 motors (STEP on four ports, ksk-kv0j; tests 116-121; keep driver modules
@@ -2580,8 +2601,8 @@ is switched.
   PLL and after init), I-cache on, the clock reset from Katapult's tree
   (`kiseki_fw_support::rcc_reset`).
 - **Do:** with a debug probe (SWD on the J72 header; the status LED is on
-  SWDIO, so build with `KISEKI_STATUS_PIN=<free pin>` for this test),
-  `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo run-h7`; read the defmt log.
+  SWDIO, so build with `--status-pin <free pin>` for this test),
+  `cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo run-h7`; read the defmt log (running under the probe has no tool equivalent).
   Boot it once from Katapult too (flash, then reset) and read the log.
   Then build twice with a deliberately wrong crystal (copies of the board
   file with `hse-hz 8_000_000` and with `hse-hz 16_000_000`) and flash
@@ -2625,17 +2646,18 @@ is switched.
 - [ ] **Closes:** test 45's question on the H7 (does the reset into
   Katapult stop a running IWDG1?), the IWDG1 start/feed, the DBGMCU
   freeze while halted.
-- **Do:** build with `KISEKI_WATCHDOG=on`; (a) with `--features
-  watchdog-test` (`cargo build-h7 --features watchdog-test`): the
+- **Do:** build with `--watchdog on`; (a) with `--features
+  watchdog-test` (`cargo build-fw btt-octopus-v1.1-h723 --board --watchdog on
+  --features watchdog-test`): the
   executor hangs 10 s after boot; (b) the normal image under the debug
-  probe (`KISEKI_STATUS_PIN=<free pin>`): halt the core in probe-rs for
+  probe (`--status-pin <free pin>`): halt the core in probe-rs for
   2 s, resume; (c) the normal image: `kiseki-cli bootloader`, then wait
   5 s in Katapult and flash.
 - **Expected:** (a) reset about 0.5 s after the hang, `system/info`
   shows `independent_watchdog`; (b) no reset after the resume (the IWDG
   is frozen while halted), the link carries on; (c) Katapult stays and
   flashes (if it resets after 0.5 s: the IWDG survives the system reset
-  on the H7 too, keep `KISEKI_WATCHDOG=off` the default; recovery as in
+  on the H7 too, keep `--watchdog off` the default; recovery as in
   docs/katapult-interface.md: power cycle and enter Katapult before
   Kiseki starts).
 
@@ -2651,7 +2673,7 @@ is switched.
   disabled) and STEP (0 V) pin: at power-on, during Katapult's wait,
   after Kiseki boots, after `kiseki-cli bootloader`, after a reset; while
   the wrong-crystal image of test 108 runs (refusing, LED fast); while
-  that image is built with `KISEKI_WATCHDOG=on` (refuse, IWDG reset,
+  that image is built with `--watchdog on` (refuse, IWDG reset,
   refuse: a reset loop); and while the `watchdog-test` image of test 110
   is hung and resetting.
 - **Expected:** every heater and fan output off in every phase (HE3,
@@ -2682,9 +2704,9 @@ is switched.
 - [ ] **Closes:** the active-high heater and fan gates on the H723 build
   (board file, test 74 Expected).
 - **Requires:** tests 110 (a) and 111 passed.
-- **Do:** with a `KISEKI_WATCHDOG=on` image (test 110 established it;
+- **Do:** with a `--watchdog on` image (test 110 established it;
   only if 110 (c) showed the IWDG survives into Katapult, use
-  `KISEKI_HEAT_WITHOUT_WATCHDOG=1` instead, operator present), connect a
+  `--heat-without-watchdog` instead, operator present), connect a
   12 V lamp or a resistor load (not a heater) to each of BED-OUT,
   HE0..HE2 and a fan to FAN0..FAN3 in turn; configure the heater with a
   short command (and the printer config flag the image needs) and the fan
@@ -2787,10 +2809,10 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
 ## 120. H723: PA14 as MOTOR7 DIR (SWD lost)
 
 - [ ] **Closes:** the deliberate SWCLK use (board file `shared`
-  MOTOR7-DIR-SWCLK) and `KISEKI_UNUSED_MOTORS`.
+  MOTOR7-DIR-SWCLK) and `--unused-motors`.
 - **Do:** (a) default image: connect an SWD probe, try to attach after
-  boot; move MOTOR7 both ways. (b) `KISEKI_UNUSED_MOTORS=MOTOR7
-  KISEKI_STATUS_PIN=<free pin>`: attach SWD while running; identify;
+  boot; move MOTOR7 both ways. (b) `--unused-motors MOTOR7
+  --status-pin <free pin>`: attach SWD while running; identify;
   bring up a config with steppers on MOTOR0..MOTOR6 and move each, then
   one that puts a stepper on MOTOR7.
 - **Expected:** (a) no attach after init (connect under reset still
@@ -2798,7 +2820,7 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   8 motors with motor 7 unavailable (`unavailable_motors` = 0x80),
   socket 7 EN stays 3.3 V, each of MOTOR0..MOTOR6 moves the socket the
   config names (indices unchanged), the MOTOR7 config is refused at
-  bring-up naming MOTOR7 and `KISEKI_UNUSED_MOTORS`.
+  bring-up naming MOTOR7 and `unused-motors`.
 
 ## 121. H723: DIR setup across ports at the first move after boot
 
@@ -3244,7 +3266,7 @@ ksk-4jsr.
 - **Build:** the default release build, opt-level 2 (user decision
   2026-11-28); figures from an `"s"` or level-3 build are not comparable.
 - **Do:** (a) power the board off, flash the default image
-  (`cd fw && cargo build --release`, Katapult as in #17, or
+  (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, Katapult as in #17, or
   `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`),
   power on cold; `$CLI --serial $DEV identify`. (b) leave it idle 30 s
   with the log attached. (c) with the probe attached, halt and resume the
@@ -3262,7 +3284,7 @@ ksk-4jsr.
   pending SysTick is not a criterion) and N not inflated by the halts.
   (d) #13's pulse-width and setup figures hold (they are timed on TIM2, not
   by instruction count).
-- **Profile (optional):** `cargo build --release --features tick-profile`
+- **Profile (optional):** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`
   logs every 10 s each phase's max and typical cost (`tick-profile entry:`,
   `pins`, `motion`, `groups`, `reports`, `chore`, `stats`; since ksk-2v2n,
   the per-housekeeping-item costs are in the always-on `tick split` line,
@@ -3280,7 +3302,7 @@ ksk-4jsr.
   motor, heater or fan configured; motor power (VM) off**, so nothing can
   be energised while a meter is on a gate.
 - **Do:** flash the slow-tick image
-  (`cd fw && cargo build --release --features slow-tick-test`, then
+  (`cargo build-fw btt-skr-mini-e3-v3.0 --board --features slow-tick-test`, then
   Katapult as in #17 or `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`);
   wait 10 s; then, in this order:
   `$CLI --serial $DEV identify`; `$CLI --serial $DEV motor enable 0`;
@@ -3302,7 +3324,7 @@ ksk-4jsr.
   `no fault was latched` (latched until reset; it clears nothing); the
   second `identify` answers (the LED is the lasting sign of the trip);
   `bootloader` is accepted and Katapult enumerates. With
-  `KISEKI_WATCHDOG=on` the board keeps running (no IWDG reset: the
+  `--watchdog on` the board keeps running (no IWDG reset: the
   supervisor still sees motion ticks and feeds it).
 
 ## 150. Tick cost with four motors streaming (ksk-2823)
@@ -3310,7 +3332,7 @@ ksk-4jsr.
 - [ ] **Closes:** ksk-2823 (cost under motion), feeds #73.
 - **Equipment:** as #13 and #73: all four drivers configured (VM on,
   `driver setup` per motor as in the common setup), motors or no motors.
-- **Build:** `cd fw && cargo build --release --features tick-profile`
+- **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`
   (opt-level 2, the default since 2026-11-28); figures from an `"s"` or
   level-3 build are not comparable.
 - **Do:** stream all four motors at their step limit (#73's command) for
@@ -3333,8 +3355,8 @@ ksk-4jsr.
   (`probe-rs run`). **No printer config, motor power (VM) off**, nothing
   configured.
 - **Build:** both, opt-level 2: the default image
-  (`cd fw && cargo build --release`) and the profile image
-  (`cd fw && CARGO_TARGET_DIR=target-profile cargo build --release --features tick-profile`,
+  (`cargo build-fw btt-skr-mini-e3-v3.0 --board`) and the profile image
+  (`CARGO_TARGET_DIR=target-profile cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`,
   ELF under `fw/target-profile/thumbv6m-none-eabi/release/`).
 - **Do:** (a) default image: boot, `$CLI --serial $DEV identify`, leave it
   idle 60 s with the log attached; then 30 s with
@@ -3402,7 +3424,7 @@ ksk-4jsr.
 - [ ] **Closes:** ksk-z0tu (hardware check).
 - **Equipment:** USB to the host; debug probe attached; for (c) as #150
   (VM on, four drivers configured).
-- **Build:** the default image (`cd fw && cargo build --release`).
+- **Build:** the default image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`).
 - **Do:** (a) probe attached: `cd fw && cargo run --release`, then
   `$CLI --serial $DEV identify`, idle 60 s with the log attached. (b)
   probe detached: flash, unplug the probe's SWD cable (or stop
@@ -3432,7 +3454,7 @@ ksk-4jsr.
 - [ ] **Closes:** ksk-z0tu (drop accounting on hardware).
 - **Equipment:** USB to the host; debug probe attached. No printer
   config, VM off.
-- **Build:** `cd fw && CARGO_TARGET_DIR=target-flood cargo build --release --features log-flood-test`
+- **Build:** `CARGO_TARGET_DIR=target-flood cargo build-fw btt-skr-mini-e3-v3.0 --board --features log-flood-test`
   (ELF under `fw/target-flood/thumbv6m-none-eabi/release/`).
 - **Do:** `cd fw && CARGO_TARGET_DIR=target-flood cargo run --release --features log-flood-test`;
   `$CLI --serial $DEV identify`; watch 30 s of the log.
@@ -3459,7 +3481,7 @@ ksk-4jsr.
   section 10).
 - **Equipment:** SKR Mini E3 V3.0, USB to the host; debug probe attached
   for the defmt log. No printer config, VM off, nothing configured.
-- **Build:** the default image (`cd fw && cargo build --release`).
+- **Build:** the default image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`).
 - **Do:** (a) `cd fw && cargo run --release`; read the boot log. (b)
   `$CLI --serial $DEV identify`, then idle 60 s with the log attached.
   (c) 30 s with `while :; do $CLI --serial $DEV identify; done` running.
@@ -3498,13 +3520,13 @@ ksk-4jsr.
   locked out, reachable, no watchdog reset loop).
 - **Equipment:** SKR Mini E3 V3.0 and, when on hand, the Octopus V1.1
   H723, USB to the host; VM off, nothing configured.
-- **Build:** one image per fake, each with the IWDG on, from `fw/`:
-  `KISEKI_WATCHDOG=on cargo build --release --features boot-crystal-test`
+- **Build:** one image per fake, each with the IWDG on, from the top directory:
+  `cargo build-fw btt-skr-mini-e3-v3.0 --board --watchdog on --features boot-crystal-test`
   (a), `--features boot-tick-clock-test` (b), `--features
   boot-after-test` (c); on the H723 also `--features
   boot-usb-supply-test` (d; H723 only: on the SKR it would never
   enumerate and need a double-tap of reset to recover; H723 builds:
-  `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_WATCHDOG=on cargo build-h7
+  `cargo build-fw btt-octopus-v1.1-h723 --board --watchdog on
   --features ...`). Flash each through Katapult as usual. On the SKR
   (a) is the G0 crystal-start fallback (64 MHz PLL from HSI16).
 - **Do:** per image: wait 10 s after power-up, then `$CLI --serial $DEV
@@ -3538,8 +3560,8 @@ ksk-4jsr.
 - **Equipment:** EBB36 CAN V1.2 on a USB-CAN adapter as `can0` at
   1 Mbit/s (set up as in test 50), `candump can0` in a second terminal;
   VM off, nothing configured.
-- **Build:** from `fw/`: `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_WATCHDOG=on
-  cargo build-small --features boot-crystal-test`; flash through
+- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --watchdog on
+  --features boot-crystal-test`; flash through
   Katapult over CAN as usual.
 - **Do:** wait 10 s, then `$CLI devices --can can0 --reset`, `$CLI --can
   can0 --id <toolhead id> identify`, `$CLI --can can0 --id <toolhead id>
@@ -3559,9 +3581,9 @@ ksk-4jsr.
 - [ ] **Closes:** ksk-dhie step 2 gate (tick cost within 10 % of `main`).
 - **Equipment:** as #151 (SKR Mini E3 V3.0, USB, debug probe for the
   defmt log, no printer config, VM off, nothing configured).
-- **Build:** the step-2 commit, both images as #151: `cd fw && cargo
-  build --release` and `cd fw && CARGO_TARGET_DIR=target-profile cargo
-  build --release --features tick-profile`.
+- **Build:** the step-2 commit, both images as #151: `cargo build-fw
+  btt-skr-mini-e3-v3.0 --board` and `CARGO_TARGET_DIR=target-profile cargo
+  build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`.
 - **Do:** as #151 (a) and (b): boot, `$CLI --serial $DEV identify`, idle
   60 s with the log attached, then 30 s with
   `while :; do $CLI --serial $DEV identify; done` running; the same with
@@ -3613,7 +3635,7 @@ ksk-4jsr.
   rebuilt from the state at send time).
 - **Equipment:** as #151 (SKR Mini E3 V3.0, USB, debug probe for the
   defmt log), 12/24 V on for `driver setup`, no motor.
-- **Build:** the step-2 commit, `cd fw && cargo build --release`.
+- **Build:** the step-2 commit, `cargo build-fw btt-skr-mini-e3-v3.0 --board`.
 - **Do:** `$CLI --serial $DEV driver setup 0 --current 0.6`, then
   `$CLI --serial $DEV stream` three times, the second and third with
   `while :; do $CLI --serial $DEV identify; done` running in another
@@ -3639,9 +3661,9 @@ ksk-4jsr.
   `.bss`).
 - **Equipment:** EBB36 CAN V1.2 with Katapult, CAN adapter as #157, 24 V,
   thermistor fitted, no motor needed; SWD under reset for the log
-  (`KISEKI_STATUS_PIN=PB9`).
-- **Build:** `cd fw && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9
-  cargo build-small` (and once with `KISEKI_EDDY_PROBE=I2C.3,I2C.4` if an
+  (`--status-pin PB9`).
+- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --status-pin PB9`
+  (and once with `--eddy-probe I2C.3,I2C.4` if an
   LDC1612 is fitted).
 - **Do:** flash, boot, `$CLI --can can0 --id <ID> identify`, read the
   thermistor (`thermal` status), let it run 60 s idle with the host
@@ -3657,7 +3679,7 @@ ksk-4jsr.
 
 - [ ] **Closes:** ksk-184d (panic message through defmt).
 - **Equipment:** as #151 (SKR Mini, debug probe), 12/24 V, no motor.
-- **Build:** `cd fw && cargo build --release --features panic-test`.
+- **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features panic-test`.
 - **Do:** as the existing panic test: enable a driver and let the
   deliberate panic fire.
 - **Expected:** outputs safe and LED on exactly as before; the log shows
@@ -3670,9 +3692,9 @@ ksk-4jsr.
   reference to a zero-initialised `StaticCell`; nothing else exercises it).
 - **Equipment:** as #160; CAN adapter `can0`, `CLI` = `kiseki-cli` built
   with `--features socketcan`.
-- **Build:** from `fw/`, two images: (a) `KISEKI_BOARD=btt-ebb36-v1.2
-  KISEKI_STATUS_PIN=PB9 cargo build-small`; (b) the same with
-  `KISEKI_WATCHDOG=on cargo build-small --features boot-crystal-test`
+- **Build:** two images: (a) `cargo build-fw btt-ebb36-v1.2 --board
+  --status-pin PB9`; (b) the same with
+  `--watchdog on --features boot-crystal-test`
   (the fake-failure build, as #157).
 - **Do:** with (a): boot, `$CLI devices --can can0 --reset`, `$CLI --can
   can0 --id <ID> identify`, `$CLI --can can0 --id <ID> clock`, then 30 s
@@ -3717,10 +3739,10 @@ ksk-4jsr.
   commands of "163, ksk-t9n3" below (each needs its own `kiseki-cli`).
   First bench build (kept for reference), level 2 and `s`:
   ```sh
-  (cd fw && CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream)
-  (cd fw && KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)
+  CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
+  (cd fw && KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)   # no tool equivalent: the tool strips CARGO_PROFILE_*
   # ELFs: fw/target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32, fw/target-bench-s/...
-  # EBB36: (cd fw && KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream)
+  # EBB36: CARGO_TARGET_DIR=target-bench-ebb36 cargo build-fw btt-ebb36-v1.2 --board --features bench-stream
   ```
 - **Do (per build):**
   ```sh
@@ -3795,7 +3817,7 @@ workspace, e.g. `jj workspace add --name cli-fe31 -r fe319bc0
 ../kiseki-cli-fe31 && (cd ../kiseki-cli-fe31 && cargo build --release -p
 kiseki-cli)`, then `jj workspace forget cli-fe31` and remove the
 directory. Rebuilding an ELF (only if one is lost), from `fw/` at its
-commit: `CARGO_TARGET_DIR=<dir> cargo build --release --features
+commit: `CARGO_TARGET_DIR=<dir> cargo build-fw btt-skr-mini-e3-v3.0 --board --features
 <features>`.
 
 What each comparison isolates:
@@ -3895,9 +3917,9 @@ fit. Results: (pending hardware run).
   `fw/README.md` "Tick from SRAM") on hardware.
 - **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log); later
   the EBB36 (CAN) with its normal image.
-- **Build:** `(cd fw && cargo build --release)` (tick from SRAM by
-  default); the fault path: `(cd fw && CARGO_TARGET_DIR=target-ramfail
-  cargo build --release --features boot-ramtext-test)`.
+- **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board` (tick from SRAM by
+  default); the fault path: `CARGO_TARGET_DIR=target-ramfail
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --features boot-ramtext-test`.
 - **Do:** flash the normal image; boot log; `kiseki-cli --serial $DEV
   identify`; a short `--config configs/printers/ender3-skr-mini.kdl machine`
   session (home, a few moves) with the motors as usual. Then the
@@ -3947,8 +3969,8 @@ fit. Results: (pending hardware run).
 - **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log).
 - **Build** (branch `ctx3`):
   ```sh
-  (cd fw && CARGO_TARGET_DIR=target-bench5 cargo build --release --features bench-stream)
-  (cd fw && cargo build --release)           # normal SKR image
+  CARGO_TARGET_DIR=target-bench5 cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
+  cargo build-fw btt-skr-mini-e3-v3.0 --board           # normal SKR image
   cargo build --release -p kiseki-cli        # matching kiseki-cli
   ```
 - **Do:** (1) bench image: `identify` (`-bench`), then `bench stream
@@ -4012,7 +4034,7 @@ fit. Results: (pending hardware run).
 - **Equipment:** SKR Mini E3 V3.0 over USB; debug probe for the log
   (optional); meter on a driver EN. **No printer config, motor power (VM)
   off.**
-- **Build:** `(cd fw && cargo build --release --features refused-tick-test)`;
+- **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features refused-tick-test`;
   flash as in #17.
 - **Do:** before 5 s after boot: `$CLI --serial $DEV motor enable 0`
   (succeeds, EN active). Wait 10 s. Then `$CLI --serial $DEV identify`;
@@ -4046,9 +4068,9 @@ fit. Results: (pending hardware run).
   **Motor power (VM) off** (bench images never enable a driver).
 - **Build** (from `fw/`; each command overwrites
   `target/thumbv6m-none-eabi/release/kiseki-fw-stm32`, copy it away):
-  1. timed bench: `KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream`
-  2. burst bench, same pins: `KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream`
-  3. normal image (unchanged behaviour): `cargo build --release`
+  1. timed bench: `cargo build-fw btt-skr-mini-e3-v3.0 --board --step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream`
+  2. burst bench, same pins: `cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream`
+  3. normal image (unchanged behaviour): `cargo build-fw btt-skr-mini-e3-v3.0 --board`
   4. host: `cargo build --release -p kiseki-cli` (repo root).
 - **Do:** flash (1); check the boot log: `interrupt priorities read back
   (boot, ...): SysTick 1 (want 1), NVIC lines 0..31 min 0 max 2 (0 not at
@@ -4291,7 +4313,7 @@ ran on the handshape branch 3c0428e9):**
 Equipment: SKR Mini E3 V3.0 on USB, logic analyser on EXP1 PB9 (D1) and
 PB8 (D0) (and GND), no fan, heater or motor switched. Images in
 `fw/target/hwpwm/` (build commands in `fw/README.md` "Bench test fans"):
-`skr-testfans-100hz.elf` (`KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8`: fan 0 =
+`skr-testfans-100hz.elf` (`--set test-fans=PB9:TIM17_CH1,PB8`: fan 0 =
 PB9 on TIM17_CH1 at 100 Hz, fan 1 = PB8 on software PWM),
 `skr-testfans-25khz.elf` (`...PB9:TIM17_CH1:25000,PB8`),
 `skr-testfans-tim4.elf` (`PB9:TIM4_CH4,PB8:TIM4_CH3`, both hardware on the
@@ -4378,7 +4400,7 @@ results below. OPEN until fixed and re-measured: the boot pulse.
 Equipment as #174, plus a fourth analyser channel on EXP1 pin 7 (NRST) if
 possible, and a 10 kOhm resistor. Image
 `fw/target/hwpwm/skr-testfans-marker.elf`
-(`KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5`): PB5 rises
+(`--set test-fans=PB9:TIM17_CH1,PB8 --set boot-marker=PB5`): PB5 rises
 at the firmware's first statement, falls once `safe_outputs_early` has
 driven every power output and test fan inactive, rises after
 `embassy_stm32::init`, falls after the power outputs are held, rises after
@@ -4397,7 +4419,7 @@ the fan timers are set up and stays high.
 - [ ] The same capture with `skr.elf` and the marker image's PB5 as the
   only reference, to repeat the "no high phase" observation.
 - [ ] Identify on the test-fan images now reports a build hash different
-  from `skr.elf`'s and from each other's (`KISEKI_TEST_FANS` enters it).
+  from `skr.elf`'s and from each other's (`--set test-fans` enters it).
 
 ## 175. G0 time driver on TIM4; SKR FAN0/FAN1 hardware PWM on TIM3 (ksk-8syf, OPEN)
 
@@ -4611,7 +4633,7 @@ board's Neopixel1 pin (PA8) rests low. Analyser on PB9 (and GND),
 sample rate at least 24 MHz.
 
 ```sh
-cd fw && KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 cargo build --release   # flash as fw/README.md "Flashing"
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1   # flash as fw/README.md "Flashing"
 kiseki-cli --serial /dev/serial/by-id/<skr> led info                 # LedInfo { chains: 1, max_bytes: 256, .. }
 kiseki-cli --serial /dev/serial/by-id/<skr> led ff0000 00ff00 0000ff # one 3-LED frame (9 bytes)
 kiseki-cli --serial /dev/serial/by-id/<skr> led 00ff00 --repeat 50 --every 5
@@ -4631,7 +4653,7 @@ about 10 % longer (`docs/thermal.md` "Addressable LEDs"). Bench image
 with the test chain, drivers held off as for #163:
 
 ```sh
-cd fw && KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream
+CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
 kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20
 kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20 --leds 5
 ```
@@ -4644,7 +4666,7 @@ kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds
 
 A real WS2812B or SK6812 strip (a few LEDs) on the SKR's Neopixel1
 header (PA8 through the 74LVC1G125 level shifter), header power by
-jumper "Neo-PWR1" on 5 V. Default image (`cargo build --release`).
+jumper "Neo-PWR1" on 5 V. Default image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`).
 Config: the `neopixel "strip"` node of
 `configs/printers/ender3-skr-mini.kdl` with `count` set to the strip.
 
@@ -4667,7 +4689,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   Ender example): expected no fault, the final position check bit-exact,
   motion tick cost within the burst image's budget (`fw/README.md`); record
   the tick cost next to the last measurement without cubic segments.
-- [ ] The same with `KISEKI_STEP_OUTPUT=timed` (bench image): expected no
+- [ ] The same with `--step-output timed` (bench image): expected no
   `INTERNAL_STEPS_LOST`, no late steps beyond the earlier runs.
 - [ ] With a printer printing (after #176): `print configs/printers/test-print.gcode`
   reports every device's least queued motion at or above 100 ms; record
@@ -4689,11 +4711,11 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
   ```sh
   # (1) plain bench image: advertises the build's own limit (14 on the SKR)
-  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burst cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
   # (2) sweep bench image advertising 25 (own build hash)
-  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set burst-limit=25 --features bench-stream
   # (3) idle tick statistics: normal image with tick-profile
-  CARGO_TARGET_DIR=target-prof cargo build --release --features tick-profile
+  CARGO_TARGET_DIR=target-prof cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile
 
   # flash (1):
   $CLI --serial $DEV identify          # motion_tick_ticks 800, max_steps_per_tick 14, bench true
@@ -4711,7 +4733,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   # flash (3), reset, attach for 75 s (first 10 s window and six later ones):
   probe-rs attach --chip STM32G0B1RE target-prof/thumbv6m-none-eabi/release/kiseki-fw-stm32 | tee idle.log
   #   write 0 to DEMCR and reset after the attach (fw/README.md)
-  # end: flash the normal image (`cargo build --release`), identify.
+  # end: flash the normal image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`), identify.
   ```
 
 - **Pass:** image (1): profiles a, b, c (four motors reversing at 14
@@ -4746,7 +4768,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   `dir` from the reversing row now that it should pass) and set the
   advertised limits (decisions row) from the measured highest clean passes.
 - **Output to keep:** `profile-all.txt`, `sweep.txt` (every continuation),
-  `idle.log`, the `identify` outputs, image paths and `KISEKI_BURST_LIMIT`.
+  `idle.log`, the `identify` outputs, image paths and the `burst-limit`.
 
 - **Result 2026-12-01 (bench run on `main` 3ae2e1b1; full report with tables:
   `~/.cache/kiseki-bench-checkpoint/RESULTS-bench186-2026-12-01.md`; the
@@ -4783,7 +4805,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   and moved X/Y at 20 kHz). Needs the user at the printer.
 - **Equipment:** the Ender 3 with the SKR Mini E3 V3.0, VM on, the
   hardware-session config `configs/printers/ender3-hwtest.kdl`.
-- **Do:** normal image (`cd fw && cargo build --release`, flash), then the
+- **Do:** normal image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, flash), then the
   same steps as the hardware session: `kiseki-cli --config
   configs/printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
   800`, `max_steps_per_tick 12` since ksk-dphk), home X and Y, then
@@ -4813,14 +4835,14 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Do** (in `fw/` of the commit under test; `$CLI` as in #186):
 
   ```sh
-  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burst cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
   # flash it:
   $CLI --serial $DEV identify      # motion_tick_ticks 800, max_steps_per_tick 12, bench true
   $CLI --serial $DEV bench stream --profile c --seconds 20 --repeat 10 | tee rev-limit.txt
   # in parallel, the firmware log (10 s lines, includes the burst counters):
   probe-rs attach --chip STM32G0B1RE target-burst/thumbv6m-none-eabi/release/kiseki-fw-stm32 | tee rev-limit.log
   #   write 0 to DEMCR and reset after the attach (fw/README.md)
-  # optional analyser image: KISEKI_STEP_MIRROR=PB5,PB8,PB9 ... --features bench-stream,
+  # optional analyser image: --set step-mirror=PB5,PB8,PB9 ... --features bench-stream,
   #   at a reversal tick at most two step bursts with the DIR edges between them
   ```
 
@@ -4836,7 +4858,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Output to keep:** `rev-limit.txt`, `rev-limit.log`, the identify output.
 
   - Result 2026-12-01 (bench, `main` b882eb77, drivers off): PASSED. Profile c at
-    12 (10 x 20 s) and at 14 (5 x 20 s, `KISEKI_BURST_LIMIT=14` image): no fault, bit-exact,
+    12 (10 x 20 s) and at 14 (5 x 20 s, `--set burst-limit=14` image): no fault, bit-exact,
     0 motion ticks lost, guard not tripped, 0 ticks over two periods; longest tick 774-849
     at 12 and 790-841 at 14 (0-2 ticks over one period; #186 at 14: 18 lost, longest 1738,
     2101 over); typical 489-495 at 12, 506-515 at 14 (#186: 466); entry lateness from own
@@ -4857,7 +4879,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Do:**
 
   ```sh
-  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set burst-limit=25 --features bench-stream
   # flash it:
   $CLI --serial $DEV identify      # max_steps_per_tick 25
   $CLI --serial $DEV bench stream --profile s --seconds 10 --series rev4 --repeat 3 | tee rev4.txt
@@ -5052,7 +5074,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 Order for the Eddy USB: #210, #211, #217, #212, #218, #213, #219, #214,
 #215, #216. Every test needs the user to plug, press BOOTSEL or look; #216
 needs the user at the printer. RP2040 image of `fw/kiseki-fw-rp`
-(`cargo build-rp`, default 100 kHz with internal pull-ups,
+(`cargo build-fw btt-eddy-usb --board`, default 100 kHz with internal pull-ups,
 `docs/rp2040.md`), flashed by UF2 (BOOTSEL; `fw/README.md` "RP2040").
 Nothing else connected to the Eddy USB but the host's USB.
 
@@ -5147,7 +5169,7 @@ session (the Z session rule of the eddy section).
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
 Before any I2C traffic at the default settings: decides the bus clock.
-Image built with `KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` (internal
+Image built with `cargo build-fw btt-eddy-usb --board --eddy-probe-pullups external` (internal
 pull-ups off, 100 kHz).
 
 - [ ] The image logs the idle levels at start, before any traffic
@@ -5155,8 +5177,8 @@ pull-ups off, 100 kHz).
   log). Without a probe for the log: configure the probe with a config
   saying `i2c-khz 100` and no `i2c-internal-pull-ups` and read the result.
 - [ ] Idle SCL and SDA high and the chip id read (`ldc1612: at 0x2a`):
-  external pull-ups exist; then build `KISEKI_EDDY_PROBE_KHZ=400
-  KISEKI_EDDY_PROBE_PULLUPS=external` and set `i2c-khz 400` (or leave the
+  external pull-ups exist; then build `--eddy-probe-khz 400
+  --eddy-probe-pullups external` and set `i2c-khz 400` (or leave the
   config default), repeat #213 at 400 kHz, and record it in the board
   file and `docs/rp2040.md`. Lines low or `Bus`/`Nack`: no external
   pull-ups; keep the default image (100 kHz, internal).
