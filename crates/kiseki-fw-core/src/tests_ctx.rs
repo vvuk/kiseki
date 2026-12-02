@@ -400,6 +400,14 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
             }
             seq = seq.wrapping_add(1);
             let msg = body.encode(key, seq);
+            // A Credit already in `out` was published before the ack this
+            // request is about to get, and the ack carries the newer free
+            // count: drop it. Left in `out` it is read much later, when
+            // `free` has reached 0, and its old `free` then admits a
+            // segment into a full queue (`QueueFull`; seen under load,
+            // when M is descheduled and the queue fills). The device is
+            // right in both messages: each `free` is true when sent.
+            let _ = out.take::<Credit>(CreditTopic::TOPIC_ID);
             hl.now = clock.load(Ordering::Relaxed);
             let now = hl.now;
             l.handle(&mut hl, &msg, now, out);
