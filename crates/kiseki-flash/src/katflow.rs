@@ -254,11 +254,19 @@ pub(crate) fn run(
             env.say(&format!(
                 "{name}: its image is on another schema, so the bootloader request may not decode: using the 1200-baud touch on {shown}"
             ));
-            env.touch_1200(&shown).map_err(|e| {
+            let doubt = env.touch_1200(&shown).map_err(|e| {
                 Failure::refused(format!(
-                    "{name}: the 1200-baud touch failed ({e}). Nothing was reset"
+                    "{name}: the 1200-baud touch could not be made ({e}). Nothing was reset"
                 ))
             })?;
+            if let Some(e) = doubt {
+                // The board resets on DTR falling, so that request can
+                // fail as the device leaves the bus (ksk-pkgs): whether it
+                // reset is what the wait for Katapult on its USB path shows.
+                env.say(&format!(
+                    "{name}: the 1200-baud touch ended with an error ({e}); it may be resetting: waiting for Katapult on USB {usb}"
+                ));
+            }
         }
         let node = wait_for_katapult(p, env, &name, &usb)?;
         let port = env.open_katapult(&node).map_err(|e| {

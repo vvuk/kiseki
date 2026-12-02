@@ -153,7 +153,13 @@ pub trait Env {
     }
     /// The 1200-baud touch on `path` (open at 1200 baud, DTR up, DTR down,
     /// close): the reboot request an image on another schema understands.
-    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+    /// `Err`: the port could not be claimed or opened, nothing was sent.
+    /// `Ok(Some(e))`: the port was open at 1200 baud and a DTR request then
+    /// failed with `e`. The firmware resets on DTR falling, so the request
+    /// that asks for it can fail because the device is already leaving the
+    /// bus (seen on the SKR Mini E3 V3.0: `Broken pipe`, ksk-pkgs): whether
+    /// the board reset is not known, the wait for Katapult decides.
+    fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         Err(format!("{path}: the 1200-baud touch is not available here"))
     }
     /// Open the Katapult serial node `node` as a raw byte port, holding its
@@ -577,16 +583,20 @@ impl Env for SystemEnv {
         crate::usb::usb_ttys(&kiseki_link::owner::identity_roots().sys, &self.dev_root)
     }
 
-    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+    fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         use serialport::SerialPort as _;
         let _own = kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(path.into())])
             .map_err(|e| format!("{path}: {e}"))?;
         let mut port = serialport::new(path, 1200)
             .open_native()
             .map_err(|e| format!("{path}: {e}"))?;
-        port.write_data_terminal_ready(true)
+        // From here the device has seen 1200 baud: a failing DTR request is
+        // not proof that nothing happened (the trait's doc).
+        Ok(port
+            .write_data_terminal_ready(true)
             .and_then(|()| port.write_data_terminal_ready(false))
-            .map_err(|e| format!("{path}: {e}"))
+            .err()
+            .map(|e| format!("{path}: {e}")))
     }
 
     fn open_katapult(

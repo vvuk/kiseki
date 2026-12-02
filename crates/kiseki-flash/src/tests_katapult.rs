@@ -76,6 +76,11 @@ struct KFake {
     answer: bool,
     /// The new image appears on USB after COMPLETE.
     comes_back: bool,
+    /// The 1200-baud touch: `Ok(None)` clean; `Ok(Some(e))` a DTR request
+    /// failed after the port was open; `Err` it could not be opened.
+    touch: Result<Option<String>, String>,
+    /// Whether the touch resets the board into Katapult.
+    touch_resets: bool,
 }
 
 impl KFake {
@@ -101,6 +106,8 @@ impl KFake {
             interactive: false,
             answer: true,
             comes_back: true,
+            touch: Ok(None),
+            touch_resets: true,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -247,11 +254,13 @@ impl Env for KFake {
         }
         v
     }
-    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+    fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         let mut s = self.s.borrow_mut();
         s.log.push(format!("touch {path}"));
-        s.phase = Phase::Boot;
-        Ok(())
+        if self.touch.is_ok() && self.touch_resets {
+            s.phase = Phase::Boot;
+        }
+        self.touch.clone()
     }
     fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn Port>, String> {
         let mut s = self.s.borrow_mut();
@@ -462,6 +471,71 @@ fn another_schema_uses_the_touch_and_needs_the_unknown_state_accepted() {
     .unwrap();
     assert!(f.logged("touch /dev/ttyACM0"));
     assert!(!f.logged("enter"));
+}
+
+/// ksk-pkgs (seen on the SKR Mini E3 V3.0): the board resets on DTR
+/// falling, so the DTR request fails (`Broken pipe`) although the touch
+/// worked. The flash goes on; the wait for Katapult decides.
+#[test]
+fn a_touch_whose_dtr_request_fails_as_the_board_resets_still_flashes() {
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    f.touch = Ok(Some("/dev/ttyACM0: Broken pipe".into()));
+    run_with(
+        &mut f,
+        Request {
+            accept_unknown_state: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(f.logged("open katapult"));
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("Broken pipe") && l.contains("may be resetting")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// The same error with a board that did not reset: the wait for Katapult
+/// times out and says so; no message claims that nothing was reset.
+#[test]
+fn a_touch_error_without_a_reset_fails_at_the_wait_for_katapult() {
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    f.touch = Ok(Some("/dev/ttyACM0: Broken pipe".into()));
+    f.touch_resets = false;
+    let e = run_with(
+        &mut f,
+        Request {
+            accept_unknown_state: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_ne!(e.kind, ExitKind::Refused, "{}", e.message);
+    assert!(!e.message.contains("Nothing was reset"), "{}", e.message);
+    assert!(!f.logged("open katapult"));
+}
+
+/// A port that cannot be opened at all: refused, nothing was sent.
+#[test]
+fn a_touch_that_cannot_open_the_port_is_refused() {
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    f.touch = Err("/dev/ttyACM0: Permission denied".into());
+    let e = run_with(
+        &mut f,
+        Request {
+            accept_unknown_state: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("Nothing was reset"), "{}", e.message);
 }
 
 #[test]

@@ -459,7 +459,9 @@ otherwise slice 1's finding, Identify, state reads and refusals unchanged
 board's USB port path must be known, else refused before the reset; the
 confirmation (slice 1's rule); from here signals are held; the bootloader
 request (`kiseki/bootloader/enter`; an image on another schema: the
-1200-baud touch); poll `/sys/class/tty` every 100 ms for 10 s for exactly
+1200-baud touch; a DTR request that fails once the port is open is not
+a failure, since the board resets on DTR falling and the request can fail
+as it leaves the bus, seen on the SKR, ksk-pkgs: the wait decides); poll `/sys/class/tty` every 100 ms for 10 s for exactly
 one device with USB id `1d50:6177` on that port path; open it raw (its node
 lock held while open); CONNECT; check application start, block size and
 MCU string (a mismatch: COMPLETE, nothing written); SEND_BLOCK for every
