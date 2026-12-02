@@ -211,7 +211,7 @@ not shown). Documentation only, no source.
 |---|---|---|
 | Frame: `0x01 0x88`, command byte, payload length in 4-byte words, payload, CRC16 little endian, `0x99 0x03` | protocol.md | doc |
 | CRC covers command, length and payload; called "CRC16-CCITT", no parameters given | protocol.md | doc |
-| The example frames `01 88 f1 00 68 95 99 03` (NACK) and `01 88 f2 00 00 bf 99 03` (error) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor), not XMODEM, CCITT-FALSE or KERMIT | computed here from the doc's examples | inference; **uncertain** until a real Katapult answers. The doc's busy example (`f3`) repeats the error frame's CRC, apparently a typo |
+| The example frames `01 88 f1 00 68 95 99 03` (NACK) and `01 88 f2 00 00 bf 99 03` (error) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor), not XMODEM, CCITT-FALSE or KERMIT | computed here from the doc's examples | inference, now confirmed by the user-provided description below; not yet checked against a real Katapult (slice 2 hardware test). The doc's busy example (`f3`) repeats the error frame's CRC, apparently a typo |
 | Integers little endian; payloads multiples of 4 bytes | protocol.md | doc |
 | CONNECT `0x11` -> protocol version (3 low bytes), application start address, block size (bytes, "typically 64"), MCU type string, NUL, software version string | protocol.md | doc |
 | SEND_BLOCK `0x12`: address + block (short last block padded `0xFF`); first block at the start address; reply echoes the address | protocol.md | doc |
@@ -222,3 +222,40 @@ not shown). Documentation only, no source.
 | ACK `0xA0` (payload begins with the 4-byte command echo); NACK `0xF1` (malformed, retry); error `0xF2`; busy `0xF3`; the last three carry no payload | protocol.md | doc |
 | CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | **unknown**; to read from the README (or minimal source) before a CAN client is built |
 | Katapult does not erase the application area; it wipes one page/sector just before it writes it | user statement 2026-12-01 | user-stated, **not verified by us** |
+
+### Frame and CRC: user-provided description (2026-12-01)
+
+Source: user-provided description, 2026-12-01. Interface facts only, in
+our own words; not verified on hardware by us.
+
+| offset | bytes | content |
+|---|---|---|
+| 0, 1 | 2 | start `0x01 0x88` |
+| 2 | 1 | command id (host -> device) or reply type (device -> host) |
+| 3 | 1 | N = number of 32-bit payload words |
+| 4 | 4N | payload, each word little endian |
+| 4+4N | 2 | CRC-16 over offsets 2 .. 3+4N (type, N, payload), low byte first |
+| 6+4N, 7+4N | 2 | end `0x99 0x03` |
+
+| fact | |
+|---|---|
+| layout | the same in both directions; frame length 8+4N bytes, 8..128, so N <= 30 |
+| CRC | CRC-16/MCRF4XX: width 16, poly 0x1021 (reflected 0x8408), init 0xFFFF, input and output reflected, no final xor; check value of ASCII `123456789` = `0x6F91`. Bitwise: start 0xFFFF; per byte xor it into the low 8 bits, then 8 times shift right, xoring 0x8408 when the dropped bit was 1 |
+| wrong-variant tells | `123456789` -> `0x29B1` is CCITT-FALSE (not reflected); `0x906E` is X.25 (final xor 0xFFFF) |
+| receiver | check start bytes, length within 8..128, end bytes, CRC; on any failure drop bytes up to the next `0x01` and resynchronise there; never answer a bad frame; the sender notices the missing reply and resends |
+| replies | `0xA0` ACK (payload word 0 = the acknowledged command as a 32-bit value, then its results), `0xF1` NACK, `0xF2` command error (no payload) |
+| example | COMPLETE `0x15`, no payload: `01 88 15 00 91 1B 99 03` (CRC of `15 00` = `0x1B91`) |
+
+Checked here by computation: the check value `0x6F91`, the example's
+`0x1B91`, X.25's `0x906E`, and the two `protocol.md` example frames all
+agree with this CRC.
+
+Differences from `protocol.md` (as read 2026-12-01):
+
+| # | protocol.md | user description | consequence for the client |
+|---|---|---|---|
+| D1 | lists busy `0xF3` | lists only `0xA0`, `0xF1`, `0xF2` | accept `0xF3` as "retry later" anyway; harmless if never sent |
+| D2 | no maximum frame length | 8..128 bytes, N <= 30 | the client never sends N > 30 (a 64-byte block + address is N = 17) and treats a longer frame as bad |
+| D3 | NACK means "did not receive a well-formed command, retry" | a bad frame is never answered; the sender resends on a missing reply | the client resends on NACK **and** on a reply timeout; what exactly provokes a NACK is unsettled (slice 2 hardware test) |
+| D4 | no resynchronisation rule | drop to the next `0x01` | our simulated Katapult and our reply parser resynchronise the same way |
+| D5 | CRC named "CRC16-CCITT" without parameters | full MCRF4XX parameters | none: consistent with our inference |

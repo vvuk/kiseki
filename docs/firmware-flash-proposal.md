@@ -49,7 +49,7 @@ the repository root, read 2026-12-01; recorded in
 | item | fact |
 |---|---|
 | frame | `01 88` · command (1 B) · length in 4-byte words (1 B) · payload · CRC16 (2 B, little endian) · `99 03` |
-| CRC | over command, length, payload. The doc calls it "CRC16-CCITT" without parameters; its two example frames (`f1 00` -> `68 95`, `f2 00` -> `00 bf`) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor) and none of XMODEM, CCITT-FALSE, KERMIT (checked here by computation) |
+| CRC | over command, length, payload: CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor; check `0x6F91`), stated by the user 2026-12-01 and consistent with our inference from `protocol.md`'s two example frames; to be confirmed against a real Katapult in the slice 2 hardware test. Frames 8..128 bytes; bad frames unanswered, receiver resyncs at the next `0x01`; differences D1-D4 in `docs/katapult-interface.md` |
 | integers | little endian; payloads a multiple of 4 bytes |
 | CONNECT `0x11` | reply: protocol version, application start address, block size (typically 64), MCU type string, NUL, software version string |
 | SEND_BLOCK `0x12` | address + one block (last block padded with `0xFF`); the first block must be at the start address; reply echoes the address |
@@ -67,7 +67,7 @@ application offsets per chip; CAN bit rate fixed at Katapult build time.
 | | USB serial | CAN |
 |---|---|---|
 | boards | SKR Mini E3 V3.0, Octopus V1.1 H723 (and F4 variants) | EBB36 CAN V1.2 |
-| unverified | the protocol against a real Katapult (the CRC inference above too); manufacturer/product strings | **the CAN identifiers Katapult uses for its admin/query/set-id traffic and how a node gets a data id: not in `protocol.md`; must be read from the README or minimal source (interface facts only) before slice 4 (OPEN O1)**; whether Katapult's FDCAN on G0B1 works (test 88); "query lists nodes only with a single node waiting" (README) |
+| unverified | the protocol against a real Katapult (CRC as stated by the user, NACK cause D3); manufacturer/product strings | **the CAN identifiers Katapult uses for its admin/query/set-id traffic and how a node gets a data id: not in `protocol.md`; must be read from the README or minimal source (interface facts only) before slice 4 (OPEN O1)**; whether Katapult's FDCAN on G0B1 works (test 88); "query lists nodes only with a single node waiting" (README) |
 | host needs | nothing beyond Kiseki (serial access as today) | SocketCAN interface up at the Katapult build's bit rate (as for Kiseki) |
 | failure leaves | see below | see below |
 
