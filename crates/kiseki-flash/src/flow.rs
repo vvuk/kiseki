@@ -6,7 +6,7 @@
 //! method.
 
 use crate::env::{BoardState, Env};
-use crate::{Failure, Finding, FlashPlan, probe};
+use crate::{Failure, Finding, FlashPlan, Method, probe};
 use kiseki_link::owner::{self, Claim, OwnershipError};
 use kiseki_proto::SCHEMA_HASH;
 use std::path::{Path, PathBuf};
@@ -45,18 +45,18 @@ fn owned(name: &str, e: &OwnershipError) -> Failure {
 }
 
 /// What is known of the board before the flash.
-enum Known {
+pub(crate) enum Known {
     State(BoardState),
     Unknown(String),
 }
 
-const WARNING_TAIL: &str = "Its stepper drivers release at the reset: an unbraked Z axis DROPS. Support the gantry/bed now.";
+pub(crate) const WARNING_TAIL: &str = "Its stepper drivers release at the reset: an unbraked Z axis DROPS. Support the gantry/bed now.";
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn motors(v: &[u8]) -> String {
+pub(crate) fn motors(v: &[u8]) -> String {
     v.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")
 }
 
@@ -66,6 +66,11 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     let name = p.name();
     let t = &p.target;
     let req = &p.request;
+    // Katapult: the image is checked before anything is touched.
+    let image = match p.method {
+        Method::Katapult => Some(crate::katflow::load_image(p, env)?),
+        _ => None,
+    };
     if let Some(sel) = &req.probe
         && !probe::valid_selector(sel)
     {
@@ -76,6 +81,13 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
 
     // 4.2: the identity locks, old and new id, for the whole run.
     let _locks = owner::claim_all(&identity_claims(p)).map_err(|e| owned(&name, &e))?;
+
+    // A board already in Katapult, named by --port (proposal 4.1 case 3).
+    if let (Some(img), Finding::Port(port)) = (&image, &p.finding)
+        && env.is_katapult(Path::new(port))
+    {
+        return crate::katflow::already_in(p, env, port, img);
+    }
 
     // 4.1: find it.
     let path: Option<PathBuf> = match &p.finding {
@@ -120,6 +132,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     // 4.3: Identify and the state, then close the port.
     let mut usb_before: Option<String> = None;
     let mut answered_id: Option<String> = None;
+    let mut schema_ok = false;
     let known = match &path {
         None => Known::Unknown("the board was not found on its link".into()),
         Some(path) => {
@@ -172,7 +185,8 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                             ident.build_hash
                         ));
                         answered_id = Some(got);
-                        if ident.schema_hash == SCHEMA_HASH {
+                        schema_ok = ident.schema_hash == SCHEMA_HASH;
+                        if schema_ok {
                             match s.read_state() {
                                 Ok(st) => Known::State(st),
                                 Err(e) => {
@@ -213,7 +227,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                     motors(&st.moving)
                 )));
             }
-            if !st.heaters_on.is_empty() {
+            if !st.heaters_on.is_empty() && (p.method != Method::Katapult || !req.force_release) {
                 let hs: Vec<String> = st
                     .heaters_on
                     .iter()
@@ -228,12 +242,22 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                         }
                     })
                     .collect();
+                let why = if p.method == Method::Katapult {
+                    "The bootloader entry cuts it (heaters off before the reset); run again with --force-release to accept that, or"
+                } else {
+                    "The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written."
+                };
                 return Err(Failure::refused(format!(
-                    "{name}: {}. The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written. \
+                    "{name}: {}. {why} \
                      Turn it off from the host that set it (M104 S0 / M140 S0, or stop that host: the heater's own deadline then cuts it \
                      within seconds) and run this again; this tool only reads the board, so retrying never keeps a heater on. Nothing was touched",
                     hs.join(", ")
                 )));
+            }
+            if !st.heaters_on.is_empty() {
+                env.say(&format!(
+                    "{name}: a heater is on; --force-release: the bootloader entry cuts it before the reset"
+                ));
             }
             if !st.enabled.is_empty() {
                 let what = format!(
@@ -256,7 +280,12 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             env.say(&format!("{name}: state unknown: {why}"));
             env.say(&format!(
                 "WARNING: flashing resets {name}. Its stepper drivers release at the reset: an unbraked Z axis DROPS; support it now. \
-                 Whether a heater is on is NOT known: if one is, it stays on, frozen, while the probe writes (the MCU is halted) and is cut at the reset."
+                 Whether a heater is on is NOT known: {}",
+                if p.method == Method::Katapult {
+                    "if one is, the bootloader entry (or the reset) cuts it."
+                } else {
+                    "if one is, it stays on, frozen, while the probe writes (the MCU is halted) and is cut at the reset."
+                }
             ));
             if req.accept_unknown_state {
                 env.say("--accept-unknown-state: continuing with the state unknown");
@@ -275,6 +304,50 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         }
     }
 
+    let pre = Pre {
+        name,
+        path,
+        usb_before,
+        answered_id,
+        new_id,
+        known,
+        confirm,
+        unknown_state,
+        schema_ok,
+    };
+    match (p.method, image) {
+        (Method::Katapult, Some(img)) => crate::katflow::run(p, env, pre, &img),
+        _ => probe_rest(p, env, pre),
+    }
+}
+
+/// What the common part of the flow found out, for the method's part.
+pub(crate) struct Pre {
+    pub(crate) name: String,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) usb_before: Option<String>,
+    pub(crate) answered_id: Option<String>,
+    pub(crate) new_id: String,
+    pub(crate) known: Known,
+    pub(crate) confirm: Vec<String>,
+    pub(crate) unknown_state: bool,
+    pub(crate) schema_ok: bool,
+}
+
+fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Failure> {
+    let Pre {
+        name,
+        path,
+        usb_before,
+        answered_id,
+        new_id,
+        known,
+        mut confirm,
+        unknown_state,
+        ..
+    } = pre;
+    let t = &p.target;
+    let req = &p.request;
     // 2.1: exactly one probe (or the one named); chip from the board file.
     let probes = match env.capture(&probe::list_command(), p.timeouts.short_tool) {
         Ok((Some(0), out)) => probe::parse_list(&out),
@@ -511,7 +584,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     )
 }
 
-fn come_back(
+pub(crate) fn come_back(
     p: &FlashPlan,
     env: &mut dyn Env,
     name: &str,
@@ -545,9 +618,15 @@ fn come_back(
                     {
                         return Err(Failure::failed(format!(
                             "{name} came back as `{got}` with build hash {:#018x} (schema {:#018x}), not `{new_id}` with {:#018x}: \
-                             the image now running is not the one this run built (the write did not take, or the probe is wired to another board). \
-                             Check the probe wiring and run this again",
-                            ident.build_hash, ident.schema_hash, p.target.build_hash
+                             the image now running is not the one this run built ({}). Run this again",
+                            ident.build_hash,
+                            ident.schema_hash,
+                            p.target.build_hash,
+                            if p.method == Method::Katapult {
+                                "the bootloader started an image other than the one written"
+                            } else {
+                                "the write did not take, or the probe is wired to another board: check the probe wiring"
+                            }
                         )));
                     }
                     return Ok(format!(
@@ -568,6 +647,15 @@ fn come_back(
         .filter(|o| *o != new_id && seen.iter().any(|s| s == o))
         .map(|o| format!(" It is still on USB under its old id `{o}`: the new image did not start, or the probe is wired to another board."))
         .unwrap_or_default();
+    if p.method == Method::Katapult {
+        return Err(Failure::failed(format!(
+            "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
+             The image was written and read back through Katapult, then started; it may not start, or the board waits in Katapult again. \
+             Check `kiseki-cli devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>",
+            p.timeouts.come_back.as_secs(),
+            if seen.is_empty() { "none".into() } else { seen.join(", ") }
+        )));
+    }
     Err(Failure::failed(format!(
         "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
          The image was written by the probe; the board is likely running something else or nothing. \

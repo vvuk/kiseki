@@ -29,6 +29,15 @@ pub trait Port {
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String>;
 }
 
+impl<P: Port + ?Sized> Port for Box<P> {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        (**self).send(bytes)
+    }
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
+        (**self).recv(buf, wait)
+    }
+}
+
 /// Retry limits (PROPOSED values).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retry {

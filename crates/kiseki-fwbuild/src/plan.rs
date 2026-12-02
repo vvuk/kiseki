@@ -72,6 +72,11 @@ pub struct FlashFacts {
     pub previous_id: Option<String>,
     /// A serial path the config names for the device.
     pub config_path: Option<String>,
+    /// Absolute address the image starts at (flash start + bootloader
+    /// offset, the `bootloader` option's `@offset` when given).
+    pub app_start: u32,
+    /// End of the chip's flash (absolute, exclusive).
+    pub flash_end: u32,
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the
@@ -413,7 +418,27 @@ pub fn assemble(
             kiseki_board::model::Bootloader::Kind { kind, .. } => kind.clone(),
         },
     };
+    let offset = options
+        .get(OptionKey::Bootloader)
+        .and_then(|v| v.split_once('@'))
+        .and_then(|(_, o)| {
+            let o = o.trim();
+            match o.strip_prefix("0x").or_else(|| o.strip_prefix("0X")) {
+                Some(h) => u32::from_str_radix(&h.replace('_', ""), 16).ok(),
+                None => o.parse().ok(),
+            }
+        })
+        .unwrap_or_else(|| device.mcu.app_offset());
+    // Flash start: STM32 0x0800_0000 (RM0444 / RM0468 memory map), RP2040's
+    // XIP window 0x1000_0000.
+    let flash_base: u32 = if target.family == kiseki_board::build_target::ChipFamily::Rp2040 {
+        0x1000_0000
+    } else {
+        0x0800_0000
+    };
     let flash = FlashFacts {
+        app_start: flash_base.saturating_add(offset),
+        flash_end: flash_base.saturating_add(device.mcu.flash_kib.saturating_mul(1024)),
         chip: device.mcu.chip.clone(),
         rp2040: target.family == kiseki_board::build_target::ChipFamily::Rp2040,
         bootloader,

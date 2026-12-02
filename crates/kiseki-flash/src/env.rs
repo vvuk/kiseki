@@ -102,6 +102,11 @@ pub trait Session {
     /// Every motor's enable/stream state and the heaters' state. Only
     /// called when Identify gave this host's schema.
     fn read_state(&mut self) -> Result<BoardState, String>;
+    /// `kiseki/bootloader/enter` (only on this host's schema): the kind of
+    /// bootloader the device resets into, or why it refused.
+    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, String> {
+        Err("bootloader entry not supported by this session".into())
+    }
 }
 
 /// The machine the flash step runs on.
@@ -137,6 +142,33 @@ pub trait Env {
     fn interrupted(&self) -> bool {
         false
     }
+    /// Whether the serial node `node` is a USB device with Katapult's USB
+    /// ids (looked up in sysfs, nothing sent).
+    fn is_katapult(&self, _node: &Path) -> bool {
+        false
+    }
+    /// Every USB serial device present (sysfs), Katapult's and others.
+    fn usb_ttys(&self) -> Vec<crate::usb::TtyDevice> {
+        Vec::new()
+    }
+    /// The 1200-baud touch on `path` (open at 1200 baud, DTR up, DTR down,
+    /// close): the reboot request an image on another schema understands.
+    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+        Err(format!("{path}: the 1200-baud touch is not available here"))
+    }
+    /// Open the Katapult serial node `node` as a raw byte port, holding its
+    /// node lock while open.
+    fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        Err(format!("{}: cannot open", node.display()))
+    }
+    /// Read the image file.
+    fn read_image(&self, elf: &Path) -> Result<Vec<u8>, String> {
+        std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))
+    }
+    /// From `true` to `false`: a signal (SIGINT, SIGTERM, SIGHUP) does not
+    /// end the process but is counted ([`Env::interrupted`]); the Katapult
+    /// transfer stops between blocks.
+    fn hold_interrupts(&mut self, _on: bool) {}
 }
 
 /// Environment variables a tool keeps; everything else is removed (a
@@ -155,6 +187,8 @@ pub struct SystemEnv {
     pub interactive: Option<bool>,
     /// Poll interval of a running tool.
     pub tool_poll: Duration,
+    /// Where serial nodes are (`/dev`; tests: a private directory).
+    pub dev_root: PathBuf,
 }
 
 impl SystemEnv {
@@ -165,6 +199,7 @@ impl SystemEnv {
             path: None,
             interactive: None,
             tool_poll: Duration::from_millis(20),
+            dev_root: PathBuf::from("/dev"),
         }
     }
 
@@ -326,6 +361,8 @@ pub mod interrupt {
         count: AtomicUsize,
         /// A signal was counted at some point.
         ever: AtomicBool,
+        /// A Katapult transfer runs: signals are only counted.
+        transfer: AtomicBool,
     }
 
     impl Interrupts {
@@ -336,6 +373,14 @@ pub mod interrupt {
         /// Whether any signal was counted in this process.
         pub fn ever(&self) -> bool {
             self.ever.load(Ordering::SeqCst)
+        }
+        pub(crate) fn arm_transfer(&self) {
+            self.transfer.store(true, Ordering::SeqCst);
+            self.idle.store(false, Ordering::SeqCst);
+        }
+        pub(crate) fn disarm_transfer(&self) {
+            self.transfer.store(false, Ordering::SeqCst);
+            self.idle.store(true, Ordering::SeqCst);
         }
         pub(crate) fn arm(&self, download: bool) {
             self.count.store(0, Ordering::SeqCst);
@@ -381,7 +426,11 @@ pub mod interrupt {
                         SIGTERM => "SIGTERM",
                         _ => "SIGHUP",
                     };
-                    if n == 1 && s.download.load(Ordering::SeqCst) {
+                    if s.transfer.load(Ordering::SeqCst) {
+                        eprintln!(
+                            "\n{name}: stopping after the current Katapult block (the bootloader stays waiting; locks are held until then)"
+                        );
+                    } else if n == 1 && s.download.load(Ordering::SeqCst) {
                         eprintln!(
                             "\n{name}: interrupt held until `probe-rs download` ends (a cut-off write leaves a partial image); \
                              the board will NOT be reset afterwards. Interrupt again to stop the write now."
@@ -397,6 +446,7 @@ pub mod interrupt {
             download: AtomicBool::new(false),
             count: AtomicUsize::new(0),
             ever: AtomicBool::new(false),
+            transfer: AtomicBool::new(false),
         })
     }
 }
@@ -471,6 +521,72 @@ impl Env for SystemEnv {
     fn interrupted(&self) -> bool {
         interrupt::install().is_some_and(interrupt::Interrupts::ever)
     }
+
+    fn is_katapult(&self, node: &Path) -> bool {
+        crate::usb::is_katapult(&kiseki_link::owner::identity_roots().sys, node)
+    }
+
+    fn usb_ttys(&self) -> Vec<crate::usb::TtyDevice> {
+        crate::usb::usb_ttys(&kiseki_link::owner::identity_roots().sys, &self.dev_root)
+    }
+
+    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+        use serialport::SerialPort as _;
+        let _own = kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(path.into())])
+            .map_err(|e| format!("{path}: {e}"))?;
+        let mut port = serialport::new(path, 1200)
+            .open_native()
+            .map_err(|e| format!("{path}: {e}"))?;
+        port.write_data_terminal_ready(true)
+            .and_then(|()| port.write_data_terminal_ready(false))
+            .map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        let shown = node.display().to_string();
+        let own = kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(shown.clone())])
+            .map_err(|e| format!("{shown}: {e}"))?;
+        // USB CDC-ACM ignores the rate; 250000 is what a UART build would use.
+        let port = serialport::new(&shown, 250_000)
+            .timeout(Duration::from_millis(10))
+            .open_native()
+            .map_err(|e| format!("{shown}: {e}"))?;
+        Ok(Box::new(RawPort { port, _own: own }))
+    }
+
+    fn hold_interrupts(&mut self, on: bool) {
+        if let Some(i) = interrupt::install() {
+            if on {
+                i.arm_transfer();
+            } else {
+                i.disarm_transfer();
+            }
+        }
+    }
+}
+
+/// A raw serial port to Katapult, with its node lock.
+struct RawPort {
+    port: serialport::TTYPort,
+    _own: Vec<kiseki_link::owner::Ownership>,
+}
+
+impl crate::katapult::client::Port for RawPort {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.port.write_all(bytes).map_err(|e| e.to_string())
+    }
+
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
+        use serialport::SerialPort as _;
+        self.port
+            .set_timeout(wait.max(Duration::from_millis(1)))
+            .map_err(|e| e.to_string())?;
+        match self.port.read(buf) {
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
+            Err(e) => Err(e.to_string()),
+        }
+    }
 }
 
 /// A session over a serial link.
@@ -485,6 +601,20 @@ impl Session for SerialSession {
 
     fn read_state(&mut self) -> Result<BoardState, String> {
         read_state(&mut self.client)
+    }
+
+    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, String> {
+        use kiseki_proto::{BOOTLOADER_MAGIC, BootloaderEnter, BootloaderEnterEp};
+        match self
+            .client
+            .request::<BootloaderEnterEp>(&BootloaderEnter {
+                magic: BOOTLOADER_MAGIC,
+            })
+            .map_err(|e| e.to_string())?
+        {
+            Ok(a) => Ok(a.kind),
+            Err(e) => Err(format!("refused: {e:?}")),
+        }
     }
 }
 

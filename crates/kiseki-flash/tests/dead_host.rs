@@ -220,6 +220,8 @@ fn target(id: &str) -> Target {
         bootloader: "katapult".into(),
         elf: PathBuf::from("/fw/kiseki-fw-stm32"),
         build_hash: 1,
+        app_start: 0x0800_2000,
+        flash_end: 0x0808_0000,
     }
 }
 

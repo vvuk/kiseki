@@ -1,0 +1,562 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `katapult` method's flow against a fake machine in virtual time: a
+//! fake board that, on the bootloader request, "re-enumerates" as a
+//! simulated Katapult on a USB port path and after COMPLETE comes back as
+//! the image written.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use crate::env::{BoardState, Env, ExtCommand, Session};
+use crate::katapult::client::Port;
+use crate::katapult::sim::{Fault, SimKatapult, SimPort};
+use crate::usb::TtyDevice;
+use kiseki_proto::identity::Identity;
+use kiseki_proto::{BootloaderKind, DeviceId, FirmwareVersion, PROTOCOL_VERSION, SCHEMA_HASH};
+use kiseki_time::{Clock, World};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+const HASH: u64 = 0x1234_5678_9abc_def0;
+const OLD: u64 = 0x77;
+const START: u32 = 0x0800_2000;
+
+fn image() -> Vec<u8> {
+    (0..3000u32).map(|i| (i * 13 % 251) as u8).collect()
+}
+
+fn ident(hash: u64, schema: u64) -> Identity {
+    Identity {
+        protocol_version: PROTOCOL_VERSION,
+        schema_hash: schema,
+        build_hash: hash,
+        device_id: DeviceId::new("a").unwrap(),
+        firmware: FirmwareVersion::new("0.1.0").unwrap(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    App,
+    Boot,
+    New,
+}
+
+struct Shared {
+    phase: Phase,
+    log: Vec<String>,
+    port: Option<SimPort>,
+    /// Interrupt after this many host frames to Katapult.
+    interrupt_after: Option<u32>,
+    interrupted: bool,
+}
+
+type S = Rc<RefCell<Shared>>;
+
+struct KFake {
+    clock: Clock,
+    s: S,
+    state: Result<BoardState, String>,
+    schema: u64,
+    /// USB path of the Katapult that appears.
+    kat_path: String,
+    /// Another Katapult (on `extra_path`).
+    extra: Option<String>,
+    /// The board's own USB path (`None`: unknown).
+    usb: Option<String>,
+    /// Build hash the board comes back with.
+    back_hash: u64,
+    image_elf: Vec<u8>,
+    interactive: bool,
+}
+
+impl KFake {
+    fn new() -> Self {
+        let clock = World::new(5);
+        let dev = SimKatapult::skr(&[0x11; 4096]);
+        KFake {
+            clock: clock.clone(),
+            s: Rc::new(RefCell::new(Shared {
+                phase: Phase::App,
+                log: Vec::new(),
+                port: Some(SimPort::new(dev, clock)),
+                interrupt_after: None,
+                interrupted: false,
+            })),
+            state: Ok(BoardState::default()),
+            schema: SCHEMA_HASH,
+            kat_path: "1-1.3".into(),
+            extra: None,
+            usb: Some("1-1.3".into()),
+            back_hash: HASH,
+            image_elf: crate::image::tests::elf(&[(START, &image())]),
+            interactive: false,
+        }
+    }
+    fn log(&self) -> Vec<String> {
+        self.s.borrow().log.clone()
+    }
+    fn logged(&self, p: &str) -> bool {
+        self.log().iter().any(|l| l.starts_with(p))
+    }
+    fn faults(&self, f: Vec<Fault>) {
+        self.s.borrow_mut().port.as_mut().unwrap().faults = f;
+    }
+    fn dev(&self) -> SimKatapult {
+        // The port is taken while open; it is put back on drop.
+        self.s.borrow().port.as_ref().unwrap().dev.clone()
+    }
+}
+
+struct FSession {
+    s: S,
+    ident: Identity,
+    state: Result<BoardState, String>,
+}
+
+impl Session for FSession {
+    fn identify(&mut self) -> Result<Identity, String> {
+        self.s.borrow_mut().log.push("identify".into());
+        Ok(self.ident)
+    }
+    fn read_state(&mut self) -> Result<BoardState, String> {
+        self.s.borrow_mut().log.push("state".into());
+        self.state.clone()
+    }
+    fn enter_bootloader(&mut self) -> Result<BootloaderKind, String> {
+        let mut s = self.s.borrow_mut();
+        s.log.push("enter".into());
+        s.phase = Phase::Boot;
+        Ok(BootloaderKind::Katapult)
+    }
+}
+
+/// The open Katapult node: the shared simulated port, put back on drop.
+struct FPort {
+    s: S,
+    port: Option<SimPort>,
+}
+
+impl Port for FPort {
+    fn send(&mut self, b: &[u8]) -> Result<(), String> {
+        let p = self.port.as_mut().unwrap();
+        p.send(b)?;
+        let n = p.sends();
+        let done = p.dev.completed;
+        let mut s = self.s.borrow_mut();
+        if s.interrupt_after.is_some_and(|k| n >= k) {
+            s.interrupted = true;
+        }
+        if done {
+            s.phase = Phase::New;
+        }
+        Ok(())
+    }
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
+        self.port.as_mut().unwrap().recv(buf, wait)
+    }
+}
+
+impl Drop for FPort {
+    fn drop(&mut self) {
+        let mut s = self.s.borrow_mut();
+        s.log.push("close katapult".into());
+        s.port = self.port.take();
+    }
+}
+
+impl Env for KFake {
+    fn clock(&self) -> Clock {
+        self.clock.clone()
+    }
+    fn usb_devices(&self) -> Vec<(String, PathBuf)> {
+        match self.s.borrow().phase {
+            Phase::App => vec![("a".into(), "/dev/ttyACM0".into())],
+            Phase::Boot => vec![],
+            Phase::New => vec![("a".into(), "/dev/ttyACM2".into())],
+        }
+    }
+    fn usb_path(&self, path: &Path) -> Option<String> {
+        match path.to_str() {
+            Some("/dev/ttyACM0") => self.usb.clone(),
+            Some("/dev/ttyACM1" | "/dev/ttyACM2") => Some(self.kat_path.clone()),
+            _ => None,
+        }
+    }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Session>, String> {
+        self.s.borrow_mut().log.push(format!("open {path}"));
+        let ident = match (path, self.s.borrow().phase) {
+            ("/dev/ttyACM0", Phase::App) => ident(OLD, self.schema),
+            ("/dev/ttyACM2", Phase::New) => ident(self.back_hash, SCHEMA_HASH),
+            _ => return Err(format!("{path}: no such file")),
+        };
+        Ok(Box::new(FSession {
+            s: self.s.clone(),
+            ident,
+            state: self.state.clone(),
+        }))
+    }
+    fn run(&mut self, c: &ExtCommand, _t: Duration) -> Result<Option<i32>, String> {
+        panic!("no tool runs in the katapult method: {}", c.render())
+    }
+    fn capture(&mut self, c: &ExtCommand, _t: Duration) -> Result<(Option<i32>, String), String> {
+        panic!("no tool runs in the katapult method: {}", c.render())
+    }
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn ask(&mut self, p: &str) -> bool {
+        self.s.borrow_mut().log.push(format!("ask {p}"));
+        true
+    }
+    fn say(&mut self, l: &str) {
+        self.s.borrow_mut().log.push(format!("say {l}"));
+    }
+    fn interrupted(&self) -> bool {
+        self.s.borrow().interrupted
+    }
+    fn is_katapult(&self, node: &Path) -> bool {
+        node == Path::new("/dev/ttyACM1") && self.s.borrow().phase == Phase::Boot
+    }
+    fn usb_ttys(&self) -> Vec<TtyDevice> {
+        let mut v = vec![];
+        if self.s.borrow().phase == Phase::Boot {
+            v.push(TtyDevice {
+                node: "/dev/ttyACM1".into(),
+                usb_path: self.kat_path.clone(),
+                usb_id: "1d50:6177".into(),
+            });
+        }
+        if let Some(p) = &self.extra {
+            v.push(TtyDevice {
+                node: "/dev/ttyACM9".into(),
+                usb_path: p.clone(),
+                usb_id: "1d50:6177".into(),
+            });
+        }
+        v
+    }
+    fn touch_1200(&mut self, path: &str) -> Result<(), String> {
+        let mut s = self.s.borrow_mut();
+        s.log.push(format!("touch {path}"));
+        s.phase = Phase::Boot;
+        Ok(())
+    }
+    fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn Port>, String> {
+        let mut s = self.s.borrow_mut();
+        s.log.push(format!("open katapult {}", node.display()));
+        let port = s.port.take().ok_or("already open")?;
+        Ok(Box::new(FPort {
+            s: self.s.clone(),
+            port: Some(port),
+        }))
+    }
+    fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
+        Ok(self.image_elf.clone())
+    }
+    fn hold_interrupts(&mut self, on: bool) {
+        self.s.borrow_mut().log.push(format!("hold {on}"));
+    }
+}
+
+fn target() -> Target {
+    Target {
+        device: Some("mcu".into()),
+        id: Some("a".into()),
+        previous_id: None,
+        config_path: None,
+        link: LinkClass::Usb,
+        board: "btt-skr-mini-e3-v3.0".into(),
+        chip: "STM32G0B1RE".into(),
+        rp2040: false,
+        bootloader: "katapult".into(),
+        elf: PathBuf::from("/fw/kiseki-fw-stm32"),
+        build_hash: HASH,
+        app_start: START,
+        flash_end: 0x0808_0000,
+    }
+}
+
+fn run_with(f: &mut KFake, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(target(), r)?;
+    assert_eq!(p.method, Method::Katapult);
+    p.timeouts.come_back = Duration::from_secs(2);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    flash(&p, f)
+}
+
+fn run(f: &mut KFake) -> Result<String, Failure> {
+    run_with(f, Request::default())
+}
+
+#[test]
+fn flashes_verifies_and_comes_back() {
+    let mut f = KFake::new();
+    let ok = run(&mut f).unwrap();
+    assert!(ok.contains("came back as a"), "{ok}");
+    let dev = f.dev();
+    assert_eq!(dev.image(3000), image().as_slice());
+    assert!(dev.completed);
+    // every block written then read back: 47 blocks of 64
+    let n = |k| dev.commands.iter().filter(|&&c| c == k).count();
+    assert_eq!(n(0x12), 47);
+    assert_eq!(n(0x14), 47);
+    assert_eq!(n(0x13), 1);
+    let log = f.log();
+    let pos = |p: &str| log.iter().position(|l| l.starts_with(p)).unwrap();
+    assert!(pos("identify") < pos("state"));
+    assert!(pos("state") < pos("enter"));
+    assert!(pos("enter") < pos("open katapult /dev/ttyACM1"));
+    assert!(pos("close katapult") < pos("open /dev/ttyACM2"));
+    assert!(log.contains(&"hold false".to_string()));
+}
+
+#[test]
+fn a_bootloader_on_another_port_path_is_never_used() {
+    let mut f = KFake::new();
+    f.kat_path = "1-2".into();
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.contains("no Katapult device"), "{e}");
+    assert!(e.message.contains("/dev/ttyACM1 (USB 1-2, 1d50:6177)"), "{e}");
+    assert!(!f.logged("open katapult"));
+    assert!(f.dev().commands.is_empty());
+}
+
+#[test]
+fn a_stray_katapult_elsewhere_is_ignored() {
+    let mut f = KFake::new();
+    f.extra = Some("3-1".into());
+    run(&mut f).unwrap();
+    assert!(f.logged("open katapult /dev/ttyACM1"));
+    assert!(!f.logged("open katapult /dev/ttyACM9"));
+}
+
+#[test]
+fn two_katapults_on_the_path_are_refused() {
+    let mut f = KFake::new();
+    f.extra = Some("1-1.3".into());
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("2 Katapult devices"), "{e}");
+    assert!(!f.logged("open katapult"));
+}
+
+#[test]
+fn unknown_usb_path_is_refused_before_the_reset() {
+    let mut f = KFake::new();
+    f.usb = None;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("USB port path"), "{e}");
+    assert!(!f.logged("enter"));
+}
+
+#[test]
+fn energised_and_moving_boards() {
+    let mut f = KFake::new();
+    f.state = Ok(BoardState {
+        enabled: vec![2],
+        ..Default::default()
+    });
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(!f.logged("enter"));
+    let mut f = KFake::new();
+    f.state = Ok(BoardState {
+        enabled: vec![2],
+        ..Default::default()
+    });
+    run_with(
+        &mut f,
+        Request {
+            force_release: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(f.logged("say WARNING: flashing resets mcu"));
+
+    // a heater on: refused, --force-release proceeds (the entry cuts it)
+    let heat = Ok(BoardState {
+        heaters_on: vec![(0, 30000)],
+        ..Default::default()
+    });
+    let mut f = KFake::new();
+    f.state = heat.clone();
+    let e = run(&mut f).unwrap_err();
+    assert!(e.message.contains("heater 0 is on"), "{e}");
+    assert!(!f.logged("enter"));
+    let mut f = KFake::new();
+    f.state = heat;
+    run_with(
+        &mut f,
+        Request {
+            force_release: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // moving: refused whatever the flags
+    let mut f = KFake::new();
+    f.state = Ok(BoardState {
+        moving: vec![0],
+        ..Default::default()
+    });
+    let e = run_with(
+        &mut f,
+        Request {
+            force_release: true,
+            accept_unknown_state: true,
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(e.message.contains("moving"), "{e}");
+    assert!(!f.logged("enter"));
+    // only reads were sent
+    assert!(f.log().iter().all(|l| l.starts_with("identify")
+        || l.starts_with("state")
+        || l.starts_with("open /dev/ttyACM0")
+        || l.starts_with("say")));
+}
+
+#[test]
+fn another_schema_uses_the_touch_and_needs_the_unknown_state_accepted() {
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(!f.logged("touch"));
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    run_with(
+        &mut f,
+        Request {
+            accept_unknown_state: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(f.logged("touch /dev/ttyACM0"));
+    assert!(!f.logged("enter"));
+}
+
+#[test]
+fn connect_facts_mismatch_refuses_before_writing() {
+    for tweak in [
+        (|d: &mut SimKatapult| d.info.app_start = 0x0800_1000) as fn(&mut SimKatapult),
+        |d| d.info.mcu = "stm32f446xx".into(),
+        |d| d.info.block_size = 6,
+    ] {
+        let mut f = KFake::new();
+        tweak(&mut f.s.borrow_mut().port.as_mut().unwrap().dev);
+        let e = run(&mut f).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Failed);
+        assert!(e.message.contains("refused before writing"), "{e}");
+        let dev = f.dev();
+        assert!(!dev.commands.contains(&0x12), "a block was sent");
+        assert!(dev.completed, "COMPLETE starts the old image");
+        assert_eq!(dev.image(4096), &[0x11; 4096][..]);
+    }
+}
+
+#[test]
+fn image_below_the_app_offset_is_refused_before_anything() {
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::elf(&[(0x0800_0000, &[1, 2, 3, 4])]);
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("overwrite the bootloader"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+}
+
+#[test]
+fn cut_off_mid_transfer_leaves_a_partial_image_and_says_so() {
+    let mut f = KFake::new();
+    f.faults(vec![Fault::CutOff(10)]);
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("PARTIAL image"), "{e}");
+    assert!(e.message.contains("--port /dev/ttyACM1"), "{e}");
+    assert!(!f.dev().completed);
+    assert!(!f.logged("open /dev/ttyACM2"));
+}
+
+#[test]
+fn transient_faults_are_recovered() {
+    let mut f = KFake::new();
+    f.faults(vec![
+        Fault::DropReply(5),
+        Fault::LongLength(12),
+        Fault::CorruptSend(40),
+        Fault::DelayReply(60, Duration::from_millis(900)),
+    ]);
+    run(&mut f).unwrap();
+    assert_eq!(f.dev().image(3000), image().as_slice());
+}
+
+#[test]
+fn verify_mismatch_is_a_loud_failure() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.wrong_read_back = Some(START + 64 * 20);
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("VERIFY FAILED"), "{e}");
+    assert!(!f.dev().completed);
+}
+
+#[test]
+fn interrupt_stops_between_blocks() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().interrupt_after = Some(10);
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.starts_with("flash interrupted at block 10 of 47"), "{e}");
+    let dev = f.dev();
+    assert!(!dev.completed);
+    assert_eq!(dev.commands.iter().filter(|&&c| c == 0x12).count(), 9);
+    assert!(f.log().last().unwrap() == "hold false" || f.logged("hold false"));
+}
+
+#[test]
+fn already_in_katapult_by_port() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    let ok = run_with(
+        &mut f,
+        Request {
+            port: Some("/dev/ttyACM1".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(ok.contains("came back as a"));
+    assert!(!f.logged("identify /dev/ttyACM1"));
+    assert!(!f.logged("enter"));
+    assert_eq!(f.dev().image(3000), image().as_slice());
+}
+
+#[test]
+fn coming_back_with_another_hash_fails() {
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.contains("not the one this run built"), "{e}");
+}
+
+#[test]
+fn interactive_asks_once() {
+    let mut f = KFake::new();
+    f.interactive = true;
+    run(&mut f).unwrap();
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+}

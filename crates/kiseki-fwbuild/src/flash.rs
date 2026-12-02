@@ -26,6 +26,8 @@ pub fn target(p: &Plan) -> Target {
         rp2040: f.rp2040,
         bootloader: f.bootloader.clone(),
         elf: p.elf.clone(),
+        app_start: f.app_start,
+        flash_end: f.flash_end,
         build_hash: p.build_hash,
     }
 }

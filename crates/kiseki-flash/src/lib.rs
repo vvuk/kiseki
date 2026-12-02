@@ -31,11 +31,13 @@ pub mod env;
 mod flow;
 pub mod image;
 pub mod katapult;
+mod katflow;
 pub mod probe;
 pub mod usb;
 
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
 pub use flow::flash;
+pub use katflow::{check_connect, mcu_matches};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -146,6 +148,12 @@ pub struct Target {
     pub bootloader: String,
     /// The ELF to write.
     pub elf: PathBuf,
+    /// Absolute address the image starts at: flash start plus the
+    /// bootloader offset (the Katapult method writes from here and checks
+    /// that Katapult reports the same).
+    pub app_start: u32,
+    /// End of the chip's flash (absolute, exclusive): the image must fit.
+    pub flash_end: u32,
     /// The build hash the image reports (this run's).
     pub build_hash: u64,
 }
@@ -183,8 +191,11 @@ pub struct Timeouts {
     /// Wait for the device under its new id after the reset (proposal 4.4:
     /// 10 s USB).
     pub come_back: Duration,
-    /// Poll interval of that wait.
+    /// Poll interval of that wait and of the bootloader's appearance.
     pub poll: Duration,
+    /// Wait for the bootloader's USB device after the entry request
+    /// (Katapult).
+    pub bootloader: Duration,
 }
 
 impl Default for Timeouts {
@@ -194,6 +205,7 @@ impl Default for Timeouts {
             short_tool: Duration::from_secs(30),
             come_back: Duration::from_secs(10),
             poll: Duration::from_millis(100),
+            bootloader: Duration::from_secs(10),
         }
     }
 }
@@ -267,6 +279,9 @@ impl FlashPlan {
 
     /// The plan as text (`--print`): method, finding, checks, commands.
     pub fn describe(&self) -> String {
+        if self.method == Method::Katapult {
+            return self.describe_katapult();
+        }
         let t = &self.target;
         let mut s = String::new();
         let mut line = |l: String| {
@@ -383,12 +398,120 @@ impl FlashPlan {
     }
 }
 
+impl FlashPlan {
+    fn describe_katapult(&self) -> String {
+        let t = &self.target;
+        let mut s = String::new();
+        let mut line = |l: String| {
+            s.push_str(&l);
+            s.push('\n');
+        };
+        line(format!("flash plan for {}:", self.name()));
+        line(format!("  method        katapult ({})", self.why));
+        line(format!(
+            "  image         {} (build hash {:#018x}) as raw bytes from {:#010x} (must start there and end before {:#010x})",
+            t.elf.display(),
+            t.build_hash,
+            t.app_start,
+            t.flash_end
+        ));
+        match &self.finding {
+            Finding::ById { id, previous } => line(format!(
+                "  find          Kiseki USB device `{id}` in /dev/serial/by-id{}",
+                previous
+                    .as_ref()
+                    .map(|p| format!(", else under its previous id `{p}`"))
+                    .unwrap_or_default()
+            )),
+            Finding::Port(p) => line(format!(
+                "  find          {p}: a Katapult device there (USB id {}:{}) is written directly; else the Kiseki device on it",
+                usb::KATAPULT_USB_ID.0,
+                usb::KATAPULT_USB_ID.1
+            )),
+        }
+        let locks: Vec<String> = flow::identity_claims(self)
+            .iter()
+            .map(|c| match c {
+                kiseki_link::owner::Claim::UsbId(i) => format!("`{i}`"),
+                c => format!("{c:?}"),
+            })
+            .collect();
+        line(format!(
+            "  lock          {} for the whole run, and Katapult's serial node while open",
+            if locks.is_empty() {
+                "the serial device".to_string()
+            } else {
+                format!("device id {}", locks.join(" and "))
+            }
+        ));
+        line("  check         Identify; on a matching schema (reads only): motors' enable and stream state, heaters".into());
+        line("                moving: refused".into());
+        let fr = if self.request.force_release {
+            "proceed after the warning (--force-release)"
+        } else {
+            "refused (--force-release proceeds after the warning)"
+        };
+        line(format!("                driver enabled or heater on: {fr}"));
+        line(format!(
+            "                state unknown: {}",
+            if self.request.accept_unknown_state {
+                "proceed after the warning (--accept-unknown-state)"
+            } else {
+                "asks on a terminal, else refused (--accept-unknown-state)"
+            }
+        ));
+        line("                the board's USB port path (sysfs) must be known, else refused".into());
+        line("  enter         kiseki/bootloader/enter (an image on another schema: the 1200-baud touch)".into());
+        line(format!(
+            "  match         exactly one Katapult device (USB id {}:{}) on the SAME USB port path within {} s; others are ignored, several refused",
+            usb::KATAPULT_USB_ID.0,
+            usb::KATAPULT_USB_ID.1,
+            self.timeouts.bootloader.as_secs()
+        ));
+        line(format!(
+            "  connect       CONNECT: application start must be {:#010x}, MCU must name {}, block size a multiple of 4 up to {}; else COMPLETE (old image starts) and refused",
+            t.app_start,
+            t.chip,
+            katflow::MAX_BLOCK
+        ));
+        line("  write         SEND_BLOCK per block (Katapult erases each page just before writing it), EOF".into());
+        line("  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE".into());
+        line(format!(
+            "  come back     the device answers under id `{}` within {} s on the same USB path, Identify, build hash {:#018x}",
+            self.new_id
+                .clone()
+                .unwrap_or_else(|| "<the id it answered with before>".into()),
+            self.timeouts.come_back.as_secs(),
+            t.build_hash
+        ));
+        line("  interrupt     Ctrl-C/SIGTERM/SIGHUP stop between blocks; the board is left waiting in Katapult (partial image: flash again)".into());
+        line("  nothing is touched by --print".into());
+        s
+    }
+}
+
 /// Resolve what the user asked for: method, finding, refusals that need no
 /// board (proposal sections 3 and 5). Pure.
 pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     let (method, why) = choose_method(&target, request.method)?;
-    if method != Method::ProbeRs {
+    let built = match method {
+        Method::ProbeRs => true,
+        Method::Katapult => target.link == LinkClass::Usb,
+        Method::Rp2040Rom => false,
+    };
+    if !built {
         return Err(Failure::refused(not_built(method, &target)));
+    }
+    if method == Method::Katapult && request.dead_board {
+        return Err(Failure::refused(
+            "--dead-board is for the probe-rs method: Katapult is reached through the running image, \
+             or, for a board already waiting in Katapult (double reset, button, empty application), by naming its node with --port",
+        ));
+    }
+    if method == Method::Katapult && request.probe.is_some() {
+        return Err(Failure::refused(
+            "--probe names a debug probe, which the katapult method does not use (--flash-method probe-rs)",
+        ));
     }
     if target.link != LinkClass::Usb {
         return Err(Failure::refused(format!(
@@ -491,3 +614,5 @@ fn not_built(m: Method, t: &Target) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_katapult;

@@ -42,6 +42,8 @@ fn target(id: &str) -> Target {
         bootloader: "katapult".into(),
         elf: PathBuf::from("/fw/kiseki-fw-stm32"),
         build_hash: HASH,
+        app_start: 0x0800_2000,
+        flash_end: 0x0808_0000,
     }
 }
 
@@ -235,13 +237,10 @@ fn run(t: Target, r: Request, f: &mut Fake) -> Result<String, Failure> {
 #[test]
 fn method_table() {
     let mut t = target("a");
-    let e = plan(t.clone(), Request::default()).unwrap_err();
-    assert_eq!(e.kind, ExitKind::Refused);
-    assert!(
-        e.message.contains("katapult")
-            && e.message.contains("slice 2")
-            && e.message.contains("--flash-method probe-rs"),
-        "{e}"
+    // Katapult on USB: built (slice 2), the default for this board.
+    assert_eq!(
+        plan(t.clone(), Request::default()).unwrap().method,
+        Method::Katapult
     );
     t.link = LinkClass::Can;
     assert!(

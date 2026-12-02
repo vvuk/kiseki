@@ -569,11 +569,21 @@ fn flash_facts_and_plan_from_the_config() {
     assert_eq!(fp.target.build_hash, plan.build_hash);
     assert_eq!(fp.target.elf, plan.elf);
     assert!(fp.describe().contains("--probe 1366:0101"));
-    // Without the override: Katapult (slice 2), refused before any build.
+    // Without the override: Katapult over USB (slice 2), from the board
+    // file's bootloader and offset.
+    assert_eq!(plan.flash.app_start, 0x0800_2000);
+    assert_eq!(plan.flash.flash_end, 0x0808_0000);
     let a = args::parse(&[p.display().to_string(), "--flash".into()]).unwrap();
+    let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
+    assert_eq!(fp.method, Method::Katapult);
+    let d = fp.describe();
+    assert!(d.contains("method        katapult (bootloader katapult, USB link)"), "{d}");
+    assert!(d.contains("SAME USB port path"), "{d}");
+    assert!(d.contains("from 0x08002000"), "{d}");
+    // --dead-board does not apply to Katapult
+    let a = args::parse(&[p.display().to_string(), "--flash".into(), "--dead-board".into()]).unwrap();
     let e = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("not built yet (slice 2"), "{e}");
     // `bootloader "none"` on the device: probe-rs by itself.
     let p = skr(
         "flashnone",
