@@ -158,7 +158,10 @@ pub trait Env {
     }
     /// Open the Katapult serial node `node` as a raw byte port, holding its
     /// node lock while open.
-    fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+    fn open_katapult(
+        &mut self,
+        node: &Path,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
         Err(format!("{}: cannot open", node.display()))
     }
     /// Read the image file.
@@ -542,10 +545,14 @@ impl Env for SystemEnv {
             .map_err(|e| format!("{path}: {e}"))
     }
 
-    fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+    fn open_katapult(
+        &mut self,
+        node: &Path,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
         let shown = node.display().to_string();
-        let own = kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(shown.clone())])
-            .map_err(|e| format!("{shown}: {e}"))?;
+        let own =
+            kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(shown.clone())])
+                .map_err(|e| format!("{shown}: {e}"))?;
         // USB CDC-ACM ignores the rate; 250000 is what a UART build would use.
         let port = serialport::new(&shown, 250_000)
             .timeout(Duration::from_millis(10))

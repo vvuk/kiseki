@@ -1,0 +1,50 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Ctrl-C during a Katapult transfer on the system environment (its own
+//! test binary: the signal handling is process-wide). SIGINT is raised in
+//! this process by the simulated Katapult after some blocks; the transfer
+//! stops between blocks, the bootloader is left waiting without COMPLETE,
+//! the run reports a partial image and how to recover, and the process
+//! lives on (the handler counted the signal instead of ending it).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+#[path = "katapult_common/mod.rs"]
+mod common;
+
+use common::*;
+use kiseki_flash::{ExitKind, Request};
+use std::sync::atomic::Ordering;
+
+#[test]
+fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
+    let _g = lock();
+    let b = Bench::new("intr");
+    let (node, w) = b.katapult_only("1-1.3");
+    // CONNECT (8) + ten 76-byte SEND_BLOCK frames
+    RAISE_SIGINT_AFTER.store(8 + 76 * 10, Ordering::SeqCst);
+    let e = b
+        .run(Request {
+            port: Some(node.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap_err();
+    let out = w.finish();
+    assert_eq!(e.kind, ExitKind::InBootloader, "{e}");
+    assert!(e.message.starts_with("flash interrupted at block"), "{e}");
+    assert!(e.message.contains("PARTIAL image"), "{e}");
+    assert!(
+        e.message.contains(&format!("--port {}", node.display())),
+        "{e}"
+    );
+    assert!(!out.completed, "COMPLETE was sent");
+    // stopped within a few blocks of the signal, far from the end (40 blocks)
+    let frames = (out.received - 8) / 76;
+    assert!((10..20).contains(&frames), "{frames} blocks sent");
+}

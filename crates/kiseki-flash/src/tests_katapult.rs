@@ -323,7 +323,10 @@ fn a_bootloader_on_another_port_path_is_never_used() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(e.message.contains("no Katapult device"), "{e}");
-    assert!(e.message.contains("/dev/ttyACM1 (USB 1-2, 1d50:6177)"), "{e}");
+    assert!(
+        e.message.contains("/dev/ttyACM1 (USB 1-2, 1d50:6177)"),
+        "{e}"
+    );
     assert!(!f.logged("open katapult"));
     assert!(f.dev().commands.is_empty());
 }
@@ -519,7 +522,10 @@ fn interrupt_stops_between_blocks() {
     f.s.borrow_mut().interrupt_after = Some(10);
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
-    assert!(e.message.starts_with("flash interrupted at block 10 of 47"), "{e}");
+    assert!(
+        e.message.starts_with("flash interrupted at block 10 of 47"),
+        "{e}"
+    );
     let dev = f.dev();
     assert!(!dev.completed);
     assert_eq!(dev.commands.iter().filter(|&&c| c == 0x12).count(), 9);

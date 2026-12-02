@@ -54,6 +54,6 @@ filter = """
     (package(kiseki-machine) & binary(realtime))
   | (package(kiseki-daemon) & (binary(real_device) | binary(server) | binary(signal) | binary(devices)))
   | (package(kiseki-host) & (binary(serial_pty) | binary(triggered_links)))
-  | (package(kiseki-flash) & binary(pty))
+  | (package(kiseki-flash) & (binary(pty) | binary(katapult_pty) | binary(katapult_interrupt)))
 """
 test-group = "realtime"

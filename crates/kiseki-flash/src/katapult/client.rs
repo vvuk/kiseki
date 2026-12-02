@@ -183,7 +183,7 @@ impl<P: Port> Client<P> {
             self.stats.sent += 1;
             let end = self.clock.now() + self.retry.reply_timeout;
             let outcome = 'wait: loop {
-                while let Some(s) = self.scanner.next() {
+                while let Some(s) = self.scanner.next_frame() {
                     let Scan::Frame(f) = s else { continue };
                     match f.kind {
                         proto::NACK => {

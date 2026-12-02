@@ -577,11 +577,19 @@ fn flash_facts_and_plan_from_the_config() {
     let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
     assert_eq!(fp.method, Method::Katapult);
     let d = fp.describe();
-    assert!(d.contains("method        katapult (bootloader katapult, USB link)"), "{d}");
+    assert!(
+        d.contains("method        katapult (bootloader katapult, USB link)"),
+        "{d}"
+    );
     assert!(d.contains("SAME USB port path"), "{d}");
     assert!(d.contains("from 0x08002000"), "{d}");
     // --dead-board does not apply to Katapult
-    let a = args::parse(&[p.display().to_string(), "--flash".into(), "--dead-board".into()]).unwrap();
+    let a = args::parse(&[
+        p.display().to_string(),
+        "--flash".into(),
+        "--dead-board".into(),
+    ])
+    .unwrap();
     let e = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     // `bootloader "none"` on the device: probe-rs by itself.

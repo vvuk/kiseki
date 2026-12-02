@@ -460,7 +460,9 @@ impl FlashPlan {
                 "asks on a terminal, else refused (--accept-unknown-state)"
             }
         ));
-        line("                the board's USB port path (sysfs) must be known, else refused".into());
+        line(
+            "                the board's USB port path (sysfs) must be known, else refused".into(),
+        );
         line("  enter         kiseki/bootloader/enter (an image on another schema: the 1200-baud touch)".into());
         line(format!(
             "  match         exactly one Katapult device (USB id {}:{}) on the SAME USB port path within {} s; others are ignored, several refused",
@@ -475,7 +477,10 @@ impl FlashPlan {
             katflow::MAX_BLOCK
         ));
         line("  write         SEND_BLOCK per block (Katapult erases each page just before writing it), EOF".into());
-        line("  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE".into());
+        line(
+            "  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE"
+                .into(),
+        );
         line(format!(
             "  come back     the device answers under id `{}` within {} s on the same USB path, Identify, build hash {:#018x}",
             self.new_id

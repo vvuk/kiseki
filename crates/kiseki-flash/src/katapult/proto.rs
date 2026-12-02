@@ -137,42 +137,40 @@ impl Scanner {
     }
 
     /// The next frame or bad frame, `None` when more bytes are needed.
-    pub fn next(&mut self) -> Option<Scan> {
-        loop {
-            // Drop noise before a start byte.
-            while self.buf.front().is_some_and(|&b| b != START0) {
-                self.buf.pop_front();
-            }
-            if self.buf.len() < 2 {
-                return None;
-            }
-            if self.buf[1] != START1 {
-                self.buf.pop_front();
-                return Some(Scan::Bad);
-            }
-            if self.buf.len() < 4 {
-                return None;
-            }
-            let len = MIN_FRAME + 4 * usize::from(self.buf[3]);
-            if len > MAX_FRAME {
-                self.buf.pop_front();
-                return Some(Scan::Bad);
-            }
-            if self.buf.len() < len {
-                return None;
-            }
-            let f: Vec<u8> = self.buf.iter().take(len).copied().collect();
-            let crc = u16::from_le_bytes([f[len - 4], f[len - 3]]);
-            if f[len - 2] != END0 || f[len - 1] != END1 || crc16(&f[2..len - 4]) != crc {
-                self.buf.pop_front();
-                return Some(Scan::Bad);
-            }
-            self.buf.drain(..len);
-            return Some(Scan::Frame(Frame {
-                kind: f[2],
-                payload: f[4..len - 4].to_vec(),
-            }));
+    pub fn next_frame(&mut self) -> Option<Scan> {
+        // Drop noise before a start byte.
+        while self.buf.front().is_some_and(|&b| b != START0) {
+            self.buf.pop_front();
         }
+        if self.buf.len() < 2 {
+            return None;
+        }
+        if self.buf[1] != START1 {
+            self.buf.pop_front();
+            return Some(Scan::Bad);
+        }
+        if self.buf.len() < 4 {
+            return None;
+        }
+        let len = MIN_FRAME + 4 * usize::from(self.buf[3]);
+        if len > MAX_FRAME {
+            self.buf.pop_front();
+            return Some(Scan::Bad);
+        }
+        if self.buf.len() < len {
+            return None;
+        }
+        let f: Vec<u8> = self.buf.iter().take(len).copied().collect();
+        let crc = u16::from_le_bytes([f[len - 4], f[len - 3]]);
+        if f[len - 2] != END0 || f[len - 1] != END1 || crc16(&f[2..len - 4]) != crc {
+            self.buf.pop_front();
+            return Some(Scan::Bad);
+        }
+        self.buf.drain(..len);
+        Some(Scan::Frame(Frame {
+            kind: f[2],
+            payload: f[4..len - 4].to_vec(),
+        }))
     }
 }
 
@@ -207,7 +205,11 @@ impl ConnectInfo {
         let app_start = word(r, 1).ok_or_else(short)?;
         let block_size = word(r, 2).ok_or_else(short)?;
         let rest = &r[12..];
-        let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\0').to_string();
+        let text = |b: &[u8]| {
+            String::from_utf8_lossy(b)
+                .trim_end_matches('\0')
+                .to_string()
+        };
         let (mcu, version) = match rest.iter().position(|&b| b == 0) {
             Some(i) => (text(&rest[..i]), text(&rest[i + 1..])),
             None => (text(rest), String::new()),
@@ -258,13 +260,16 @@ mod tests {
 
     #[test]
     fn example_frames() {
-        assert_eq!(encode(COMPLETE, &[]).unwrap(), hex("01 88 15 00 91 1B 99 03"));
+        assert_eq!(
+            encode(COMPLETE, &[]).unwrap(),
+            hex("01 88 15 00 91 1B 99 03")
+        );
         assert_eq!(encode(NACK, &[]).unwrap(), hex("01 88 f1 00 68 95 99 03"));
         assert_eq!(encode(ERROR, &[]).unwrap(), hex("01 88 f2 00 00 bf 99 03"));
         for f in ["01 88 15 00 91 1B 99 03", "01 88 f1 00 68 95 99 03"] {
             let mut s = Scanner::new();
             s.push(&hex(f));
-            assert!(matches!(s.next(), Some(Scan::Frame(_))));
+            assert!(matches!(s.next_frame(), Some(Scan::Frame(_))));
             assert_eq!(s.pending(), 0);
         }
     }
@@ -290,7 +295,7 @@ mod tests {
         s.push(&good);
         let mut frames = 0;
         let mut bad = 0;
-        while let Some(x) = s.next() {
+        while let Some(x) = s.next_frame() {
             match x {
                 Scan::Frame(f) => {
                     assert_eq!(f.kind, ACK);
@@ -312,14 +317,14 @@ mod tests {
         // corrupted length: 30 words = 128 bytes awaited
         s.push(&[0x01, 0x88, 0x15, 30]);
         s.push(&good);
-        assert_eq!(s.next(), None, "waits for 128 bytes");
+        assert_eq!(s.next_frame(), None, "waits for 128 bytes");
         s.push(&[0u8; 120]);
-        assert_eq!(s.next(), Some(Scan::Bad));
-        assert!(matches!(s.next(), Some(Scan::Frame(f)) if f.kind == COMPLETE));
+        assert_eq!(s.next_frame(), Some(Scan::Bad));
+        assert!(matches!(s.next_frame(), Some(Scan::Frame(f)) if f.kind == COMPLETE));
         // length over the limit: bad at once
         let mut s = Scanner::new();
         s.push(&[0x01, 0x88, 0x15, 31]);
-        assert_eq!(s.next(), Some(Scan::Bad));
+        assert_eq!(s.next_frame(), Some(Scan::Bad));
     }
 
     #[test]

@@ -653,7 +653,11 @@ pub(crate) fn come_back(
              The image was written and read back through Katapult, then started; it may not start, or the board waits in Katapult again. \
              Check `kiseki-cli devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>",
             p.timeouts.come_back.as_secs(),
-            if seen.is_empty() { "none".into() } else { seen.join(", ") }
+            if seen.is_empty() {
+                "none".into()
+            } else {
+                seen.join(", ")
+            }
         )));
     }
     Err(Failure::failed(format!(

@@ -197,7 +197,7 @@ impl SimKatapult {
             return out;
         }
         self.scanner.push(bytes);
-        while let Some(s) = self.scanner.next() {
+        while let Some(s) = self.scanner.next_frame() {
             match s {
                 Scan::Bad => {
                     self.bad_frames += 1;

@@ -121,7 +121,11 @@ mod tests {
         let (c, r) = run(&img, vec![Fault::LongLength(2)], |_| {});
         r.unwrap();
         assert!(c.stats.timeouts >= 1);
-        assert!(c.stats.resends >= 1 && c.stats.resends <= 2, "{:?}", c.stats);
+        assert!(
+            c.stats.resends >= 1 && c.stats.resends <= 2,
+            "{:?}",
+            c.stats
+        );
         let (got, dev) = written(c, img.len());
         assert_eq!(got, img);
         assert!(dev.bad_frames >= 1);

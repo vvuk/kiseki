@@ -26,15 +26,11 @@ fn in_bootloader(m: impl Into<String>) -> Failure {
 /// The image as Katapult writes it, checked before anything is touched.
 pub(crate) fn load_image(p: &FlashPlan, env: &mut dyn Env) -> Result<Vec<u8>, Failure> {
     let t = &p.target;
-    let elf = env
-        .read_image(&t.elf)
-        .map_err(|e| Failure::refused(format!("cannot read the image: {e}. Nothing was touched")))?;
-    let img = crate::image::flat_binary(&elf, t.app_start, t.flash_end).map_err(|e| {
-        Failure::refused(format!(
-            "{}: {e}. Nothing was touched",
-            t.elf.display()
-        ))
+    let elf = env.read_image(&t.elf).map_err(|e| {
+        Failure::refused(format!("cannot read the image: {e}. Nothing was touched"))
     })?;
+    let img = crate::image::flat_binary(&elf, t.app_start, t.flash_end)
+        .map_err(|e| Failure::refused(format!("{}: {e}. Nothing was touched", t.elf.display())))?;
     Ok(img)
 }
 
@@ -65,7 +61,7 @@ pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
             info.app_start, t.app_start
         ));
     }
-    if info.block_size == 0 || info.block_size % 4 != 0 || info.block_size > MAX_BLOCK {
+    if info.block_size == 0 || !info.block_size.is_multiple_of(4) || info.block_size > MAX_BLOCK {
         return Err(format!(
             "Katapult reports a block size of {} bytes; this client handles multiples of 4 up to {MAX_BLOCK}",
             info.block_size
@@ -152,11 +148,14 @@ pub(crate) fn run(
     let r = (|| {
         // Enter the bootloader.
         if schema_ok {
-            let mut s = env.open(&shown).map_err(|e| {
-                Failure::refused(format!("{name}: {e}. Nothing was reset"))
-            })?;
+            let mut s = env
+                .open(&shown)
+                .map_err(|e| Failure::refused(format!("{name}: {e}. Nothing was reset")))?;
             match s.enter_bootloader() {
-                Ok(kiseki_proto::BootloaderKind::Katapult | kiseki_proto::BootloaderKind::Simulated) => {
+                Ok(
+                    kiseki_proto::BootloaderKind::Katapult
+                    | kiseki_proto::BootloaderKind::Simulated,
+                ) => {
                     env.say(&format!("{name}: entering Katapult"));
                 }
                 Ok(k) => {
@@ -165,10 +164,18 @@ pub(crate) fn run(
                          Nothing was reset; flash it by the method its image was built for"
                     )));
                 }
-                Err(e) => {
+                Err(e) if e.starts_with("refused") => {
                     return Err(Failure::refused(format!(
                         "{name} refused to enter its bootloader ({e}). Nothing was reset"
                     )));
+                }
+                Err(e) => {
+                    // The board resets right after its reply, so the reply
+                    // can be lost; whether it reset is what the wait for
+                    // Katapult on its USB path shows.
+                    env.say(&format!(
+                        "{name}: no reply to the bootloader request ({e}); it may be resetting: waiting for Katapult on USB {usb}"
+                    ));
                 }
             }
         } else {
@@ -176,7 +183,9 @@ pub(crate) fn run(
                 "{name}: its image is on another schema, so the bootloader request may not decode: using the 1200-baud touch on {shown}"
             ));
             env.touch_1200(&shown).map_err(|e| {
-                Failure::refused(format!("{name}: the 1200-baud touch failed ({e}). Nothing was reset"))
+                Failure::refused(format!(
+                    "{name}: the 1200-baud touch failed ({e}). Nothing was reset"
+                ))
             })?;
         }
         let node = wait_for_katapult(p, env, &name, &usb)?;
@@ -218,9 +227,9 @@ pub(crate) fn already_in(
     confirm(p, env, &name, port, &[])?;
     env.hold_interrupts(true);
     let r = (|| {
-        let kp = env.open_katapult(&node).map_err(|e| {
-            Failure::refused(format!("{port}: {e}. Nothing was sent"))
-        })?;
+        let kp = env
+            .open_katapult(&node)
+            .map_err(|e| Failure::refused(format!("{port}: {e}. Nothing was sent")))?;
         let usb_shown = usb.clone().unwrap_or_else(|| "?".into());
         write(p, env, &name, kp, img, &node, &usb_shown)?;
         come_back(p, env, &name, &new_id, usb.as_deref(), None)
@@ -284,7 +293,11 @@ fn wait_for_katapult(
                 crate::usb::KATAPULT_USB_ID.0,
                 crate::usb::KATAPULT_USB_ID.1,
                 p.timeouts.bootloader.as_secs(),
-                if seen.is_empty() { "none".into() } else { seen.join(", ") }
+                if seen.is_empty() {
+                    "none".into()
+                } else {
+                    seen.join(", ")
+                }
             )));
         }
         clock.sleep(p.timeouts.poll);
@@ -319,7 +332,9 @@ fn write(
     ));
     let abort = |c: &mut Client<Box<dyn Port>>| match c.complete() {
         Ok(()) => "COMPLETE was sent: the old image starts again".to_string(),
-        Err(e) => format!("COMPLETE failed ({e}): it waits in Katapult; power-cycle to start the old image"),
+        Err(e) => format!(
+            "COMPLETE failed ({e}): it waits in Katapult; power-cycle to start the old image"
+        ),
     };
     if let Err(why) = check_connect(p, &info) {
         let r = abort(&mut c);
@@ -356,7 +371,11 @@ fn write(
         }
         Err(e) => {
             let intr = e.why == "interrupted";
-            let head = if intr { "flash interrupted" } else { "flash failed" };
+            let head = if intr {
+                "flash interrupted"
+            } else {
+                "flash failed"
+            };
             Err(match e.stage {
                 Stage::BeforeWrite => {
                     let r = abort(&mut c);
@@ -380,11 +399,16 @@ fn write(
                      and waits in Katapult on {at}, not started. {again}; if it fails the same way, the flash may be worn or \
                      the bootloader is not the one expected"
                 )),
-                Stage::Completing => in_bootloader(format!(
-                    "the image was written and verified, but COMPLETE was not acknowledged ({}): {name} may still wait in \
-                     Katapult on {at}. Power-cycle it (the new image starts) or {again}",
-                    e.why
-                )),
+                Stage::Completing => {
+                    // The bootloader resets right after its reply, so the
+                    // reply can be lost with the USB device; whether the
+                    // new image started is what the come-back check sees.
+                    env.say(&format!(
+                        "written and verified {total} blocks; COMPLETE was not acknowledged ({}): checking whether the new image started",
+                        e.why
+                    ));
+                    return Ok(());
+                }
             })
         }
     }

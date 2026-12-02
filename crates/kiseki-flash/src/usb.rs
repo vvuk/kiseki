@@ -87,7 +87,10 @@ pub fn usb_path_of_char(sys: &Path, major: u64, minor: u64) -> Option<String> {
 /// Whether the USB device behind `node` has Katapult's USB ids.
 pub fn is_katapult(sys: &Path, node: &Path) -> bool {
     usb_dir(sys, node).is_some_and(|d| {
-        (attr(&d, "idVendor").as_str(), attr(&d, "idProduct").as_str()) == KATAPULT_USB_ID
+        (
+            attr(&d, "idVendor").as_str(),
+            attr(&d, "idProduct").as_str(),
+        ) == KATAPULT_USB_ID
     })
 }
 
@@ -173,8 +176,7 @@ mod tests {
             sys.join("class/tty/ttyACM0"),
         )
         .unwrap();
-        std::os::unix::fs::symlink("../../devices/virtual/tty/x", sys.join("class/tty/x"))
-            .unwrap();
+        std::os::unix::fs::symlink("../../devices/virtual/tty/x", sys.join("class/tty/x")).unwrap();
         let v = usb_ttys(&sys, Path::new("/dev"));
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].node, PathBuf::from("/dev/ttyACM0"));
