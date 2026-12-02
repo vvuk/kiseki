@@ -313,6 +313,17 @@ flowchart LR
   changes and at its end; at start an unfinished journal becomes the
   `interrupted` `last_job`, never resumed. `Server::shutdown` joins every
   server thread (`docs/daemon-proposal.md` section 15).
+* **Console lines during a job (slice 3b).** A `gcode.run` while
+  printing or paused bypasses the command queue: the intake hands it to
+  `JobHandle::inject` with an answer callback; the runner runs waiting
+  lines at each look at its flags (`Runner::serve_console`: before every
+  file line, while pausing, paused and in a heat wait) under an allow-list
+  (heater and fan changes at once through `set_temperature`/`set_fan`,
+  reports, `M220`/`M221`, `SET_LED`; anything that moves, changes modal
+  state or waits is refused). `job.cancel`, the job's end, `estop` and
+  `queue.clear` answer waiting lines `cancelled` (`drop_injected`)
+  (`docs/daemon-proposal.md` section 16,
+  [`tests/job_console.rs`](../../crates/kiseki-gcode/tests/job_console.rs)).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
   ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs);

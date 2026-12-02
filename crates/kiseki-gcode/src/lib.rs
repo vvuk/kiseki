@@ -1043,13 +1043,39 @@ pub fn format_temps(m: &Machine) -> String {
 }
 
 /// The heater M104/M109 (tool, `hotend`) or M140/M190 (`bed`) address.
-fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError> {
+pub(crate) fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError> {
     let name = if bed { m.bed_heater() } else { m.tool_heater() };
     name.ok_or_else(|| {
         MachineError::Refused(format!(
             "no {} heater in the config (a heater named `{}`)",
             if bed { "bed" } else { "tool" },
             if bed { "bed" } else { "hotend" }
+        ))
+    })
+}
+
+/// The fan M106/M107 `P<index>` addresses: the index-th manual fan
+/// (neither heater-linked nor bound), without one `part` or the first.
+pub(crate) fn fan_name(m: &Machine, index: Option<u8>) -> Result<String, MachineError> {
+    let cfg = m.config();
+    let free: Vec<&str> = cfg
+        .fans
+        .iter()
+        .filter(|f| f.heater.is_none() && f.bound().is_none())
+        .map(|f| f.name.as_str())
+        .collect();
+    let name = match index {
+        Some(i) => free.get(usize::from(i)).copied(),
+        None => free
+            .iter()
+            .copied()
+            .find(|n| *n == "part")
+            .or(free.first().copied()),
+    };
+    name.map(String::from).ok_or_else(|| {
+        MachineError::Refused(format!(
+            "no such fan (manual fans, neither heater-linked nor bound by `with-motors` or `cool`: {})",
+            free.join(", ")
         ))
     })
 }
@@ -1261,29 +1287,9 @@ impl Interpreter {
                 m.queue_neopixel(&name, range, rgbw)?;
             }
             Command::Fan { index, duty } => {
-                let cfg = m.config();
-                let free: Vec<&str> = cfg
-                    .fans
-                    .iter()
-                    .filter(|f| f.heater.is_none() && f.bound().is_none())
-                    .map(|f| f.name.as_str())
-                    .collect();
-                let name = match index {
-                    Some(i) => free.get(usize::from(i)).copied(),
-                    None => free
-                        .iter()
-                        .copied()
-                        .find(|n| *n == "part")
-                        .or(free.first().copied()),
-                };
-                let name = name.ok_or_else(|| {
-                    MachineError::Refused(format!(
-                        "no such fan (manual fans, neither heater-linked nor bound by `with-motors` or `cool`: {})",
-                        free.join(", ")
-                    ))
-                })?;
+                let name = fan_name(m, index)?;
                 // Queued state: at the print time of this line.
-                m.queue_fan(name, duty)?;
+                m.queue_fan(&name, duty)?;
             }
             Command::Nothing => {}
             Command::Unknown(name) => {

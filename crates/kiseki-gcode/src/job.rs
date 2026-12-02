@@ -34,8 +34,9 @@
 //! shortest stop along the queued path), then turns every heater and fan
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
-use crate::{Command, GcodeError, Interpreter, UnknownPolicy, parse_line};
+use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
 use kiseki_machine::{Machine, MachineError, QueueHealth, State, TempWait};
+use std::collections::VecDeque;
 use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -211,6 +212,47 @@ pub fn hms(d: Duration) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// Console lines that may wait for the runner ([`JobHandle::inject`]);
+/// one more is answered [`InjectError::Busy`]. PROPOSED.
+pub const INJECT_BOUND: usize = 16;
+
+/// Why a console line given to a job ([`JobHandle::inject`]) did not run
+/// or did not succeed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InjectError {
+    /// Not allowed while a job prints or is paused, or a parse error:
+    /// nothing was done.
+    Refused(String),
+    /// The machine refused or failed it.
+    Failed(String),
+    /// Dropped before it ran: the job ended, a `queue.clear`, an
+    /// emergency stop.
+    Cancelled(String),
+    /// [`INJECT_BOUND`] lines already wait.
+    Busy(String),
+}
+
+impl std::fmt::Display for InjectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(s) | Self::Failed(s) | Self::Cancelled(s) | Self::Busy(s) => {
+                f.write_str(s)
+            }
+        }
+    }
+}
+
+/// The answer of a console line given to a job: called exactly once, on
+/// the runner's (command) thread or on the thread that dropped the line.
+pub type InjectReply = Box<dyn FnOnce(Result<Vec<String>, InjectError>) + Send>;
+
+#[derive(Default)]
+struct Inbox {
+    items: VecDeque<(String, InjectReply)>,
+    /// The job has ended: why (lines given now are answered at once).
+    closed: Option<String>,
+}
+
 #[derive(Default)]
 struct Flags {
     pause: AtomicBool,
@@ -225,6 +267,11 @@ struct Flags {
 pub struct JobHandle {
     flags: Arc<Flags>,
     status: Arc<Mutex<JobStatus>>,
+    inbox: Arc<Mutex<Inbox>>,
+}
+
+fn lock_inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl JobHandle {
@@ -243,6 +290,42 @@ impl JobHandle {
     pub fn cancel(&self) {
         self.flags.cancel.store(true, Ordering::SeqCst);
     }
+    /// Give the job a console line (`docs/daemon-proposal.md` section 16):
+    /// the runner runs it at its next look at the flags (between file
+    /// lines, while pausing, paused or waiting for a heater) and calls
+    /// `reply` with its output. Never blocks; `reply` is called exactly
+    /// once: here (job ended, [`INJECT_BOUND`] lines waiting) or later.
+    pub fn inject(&self, line: impl Into<String>, reply: InjectReply) {
+        let mut g = lock_inbox(&self.inbox);
+        if let Some(why) = g.closed.clone() {
+            drop(g);
+            return reply(Err(InjectError::Cancelled(why)));
+        }
+        if g.items.len() >= INJECT_BOUND {
+            drop(g);
+            return reply(Err(InjectError::Busy(format!(
+                "{INJECT_BOUND} console lines already wait for the job"
+            ))));
+        }
+        g.items.push_back((line.into(), reply));
+    }
+
+    /// Drop every console line not yet run, each answered
+    /// [`InjectError::Cancelled`] with `why`; returns how many.
+    pub fn drop_injected(&self, why: &str) -> usize {
+        let items: Vec<_> = lock_inbox(&self.inbox).items.drain(..).collect();
+        let n = items.len();
+        for (_, reply) in items {
+            reply(Err(InjectError::Cancelled(why.to_string())));
+        }
+        n
+    }
+
+    /// Console lines waiting.
+    pub fn injected_waiting(&self) -> usize {
+        lock_inbox(&self.inbox).items.len()
+    }
+
     /// The latest status snapshot (refreshed at least every
     /// [`JobOptions::status_interval`] of machine time while the job runs).
     pub fn status(&self) -> JobStatus {
@@ -369,6 +452,7 @@ impl Job {
             handle: JobHandle {
                 flags: Arc::default(),
                 status: Arc::new(Mutex::new(status)),
+                inbox: Arc::default(),
             },
             shared_done: Arc::default(),
         }
@@ -442,6 +526,17 @@ impl Job {
         };
         if !matches!(m.state(), State::Faulted(_)) {
             r.all_off();
+        }
+        // Console lines still waiting are answered; later ones at once.
+        let left: Vec<_> = {
+            let mut g = lock_inbox(&self.handle.inbox);
+            g.closed = Some(format!("the job ended ({state})"));
+            g.items.drain(..).collect()
+        };
+        for (_, reply) in left {
+            reply(Err(InjectError::Cancelled(format!(
+                "the job ended ({state}) before the line ran"
+            ))));
         }
         r.set_state(state);
         // A panicking callback cannot undo the stop above.
@@ -589,6 +684,7 @@ impl Runner<'_> {
             if self.flags().cancel.load(Ordering::SeqCst) {
                 return self.cancel(cb);
             }
+            self.serve_console();
             if self.flags().pause.swap(false, Ordering::SeqCst) {
                 match self.paused_loop(cb) {
                     Flow::Go => {
@@ -637,6 +733,7 @@ impl Runner<'_> {
         if self.flags().cancel.load(Ordering::SeqCst) {
             return self.cancel(cb);
         }
+        self.serve_console();
         if self.flags().pause.swap(false, Ordering::SeqCst) {
             self.set_state(JobState::Pausing);
             self.refresh(cb, true);
@@ -650,6 +747,7 @@ impl Runner<'_> {
                     self.paused += clk.elapsed(p0);
                     return self.cancel(cb);
                 }
+                self.serve_console();
                 if self.flags().resume.swap(false, Ordering::SeqCst) {
                     self.paused += clk.elapsed(p0);
                     self.set_state(JobState::Running);
@@ -689,6 +787,7 @@ impl Runner<'_> {
             if self.flags().cancel.load(Ordering::SeqCst) {
                 return self.cancel(cb);
             }
+            self.serve_console();
             if self.flags().resume.swap(false, Ordering::SeqCst) {
                 self.flags().pause.store(false, Ordering::SeqCst);
                 self.set_state(JobState::Running);
@@ -702,6 +801,83 @@ impl Runner<'_> {
             clk.sleep(POLL);
             self.paused += clk.elapsed(t);
         }
+    }
+
+    /// Run the console lines that wait, in order, each answered as it
+    /// ends. A line takes effect at the planning point (after everything
+    /// the job has already handed to the machine), except heater and fan
+    /// changes, which take effect at once.
+    fn serve_console(&mut self) {
+        loop {
+            let Some((line, reply)) = lock_inbox(&self.handle.inbox).items.pop_front() else {
+                return;
+            };
+            let r = self.console_line(&line);
+            reply(r);
+        }
+    }
+
+    /// One console line during the job (`docs/daemon-proposal.md` section
+    /// 16, "What a console line may do during a job").
+    fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
+        let c = match parse_line(line) {
+            Err(msg) => return Err(InjectError::Refused(msg)),
+            Ok(None) => return Ok(Vec::new()),
+            Ok(Some(c)) => c,
+        };
+        let failed = |e: MachineError| InjectError::Failed(e.to_string());
+        let printing = matches!(
+            self.handle.status().state,
+            JobState::Running | JobState::Pausing
+        );
+        match c {
+            // Immediate, not at the print time of the planning point.
+            Command::SetTemp {
+                bed,
+                target,
+                wait: None,
+            } => {
+                let name = heater_name(self.m, bed).map_err(failed)?;
+                if printing && let Some(min) = self.extrusion_min(&name)
+                    && target < min
+                {
+                    return Err(InjectError::Refused(format!(
+                        "heater `{name}` to {target} °C while the job prints: below the extrusion minimum ({min} °C), the next extruding move would fault the machine; pause the job first"
+                    )));
+                }
+                self.m.set_temperature(&name, target).map_err(failed)?;
+                Ok(Vec::new())
+            }
+            Command::Fan { index, duty } => {
+                let name = fan_name(self.m, index).map_err(failed)?;
+                self.m.set_fan(&name, duty).map_err(failed)?;
+                Ok(Vec::new())
+            }
+            // Read only, or the job's own factors (the stated intent of
+            // M220/M221 during a print): through the job's interpreter.
+            c @ (Command::ReportTemps
+            | Command::ReportPosition
+            | Command::SpeedFactor(_)
+            | Command::FlowFactor(_)
+            | Command::Led { .. }
+            | Command::Pixels { .. }
+            | Command::Nothing) => Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect()),
+            Command::SetTemp { wait: Some(_), .. } => Err(InjectError::Refused(
+                "M109/M190 wait for the heater: not from the console while a job prints or is paused (M104/M140 set the target at once)".into(),
+            )),
+            c => Err(InjectError::Refused(format!(
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_LED); cancel the job first",
+                command_name(&c)
+            ))),
+        }
+    }
+
+    /// The extrusion minimum of the extruder `heater` melts for (`None`:
+    /// no extruder uses it, or cold extrusion is allowed).
+    fn extrusion_min(&self, heater: &str) -> Option<f64> {
+        let x = self.m.config().extruder.as_ref()?;
+        let h = x.heater.clone().or_else(|| self.m.tool_heater())?;
+        (h == heater && !x.allow_cold).then_some(x.min_extrude_temp)
     }
 
     fn cancel(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
@@ -843,6 +1019,31 @@ impl Runner<'_> {
             g.clone()
         };
         cb(&snap);
+    }
+}
+
+/// What a refused console line was, for the message.
+fn command_name(c: &Command) -> String {
+    match c {
+        Command::Move { .. } => "a move (G0/G1)".into(),
+        Command::Dwell(_) => "G4".into(),
+        Command::Home(_) => "G28".into(),
+        Command::Absolute => "G90".into(),
+        Command::Relative => "G91".into(),
+        Command::SetPosition { .. } => "G92".into(),
+        Command::AbsoluteE => "M82".into(),
+        Command::RelativeE => "M83".into(),
+        Command::Enable => "M17".into(),
+        Command::Disable => "M18/M84".into(),
+        Command::WaitIdle => "M400".into(),
+        Command::Recover => "M999".into(),
+        Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
+        Command::BedMeshCalibrate => "BED_MESH_CALIBRATE".into(),
+        Command::BedMeshClear => "BED_MESH_CLEAR".into(),
+        Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),
+        Command::InputShaper { .. } => "SET_INPUT_SHAPER".into(),
+        Command::Unknown(n) => format!("`{n}`"),
+        _ => "this command".into(),
     }
 }
 

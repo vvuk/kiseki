@@ -203,7 +203,7 @@
   </Panel>
 
   <Panel title="Console" span={7}>
-    {#snippet aside()}<span>one console for every client; refused while a job runs</span>{/snippet}
+    {#snippet aside()}<span>{summary === 'printing' || summary === 'paused' ? 'given to the job: M104, M140, M105, M106, M107, M114, M220, M221, SET_LED; heaters and fans at once' : 'one console for every client'}</span>{/snippet}
     <ol class="console" bind:this={log} aria-live="polite">
       {#each view.console as r (r.key)}
         <li class:other={!r.mine}>

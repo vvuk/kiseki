@@ -151,7 +151,7 @@ to a device):
 | `estop` | latch only (no machine) | latch only (no machine) | after bring-up | yes | yes | yes | yes (halts again) | yes (the machine ignores it) |
 | `config.reload` | yes | yes | no | yes | no | no | yes | yes |
 | `session.reconnect` | no | yes | no | yes | no | no | yes | yes |
-| `gcode.run`, `machine.*` motion and heat | no | no | no | yes (machine rules apply) | no (decision 7) | no (decision 7) | no | no |
+| `gcode.run`, `machine.*` motion and heat | no | no | no | yes (machine rules apply) | `machine.*` no; `gcode.run` given to the job (decision 7, section 16) | as printing | no | no |
 | `machine.recover` | no | no | no | yes | no | no | yes | no |
 | `job.start` | no | no | no | yes | no | no | no | no |
 | `job.pause` / `resume` / `cancel` | no | no | no | no | yes | yes | no | no |
@@ -164,7 +164,7 @@ command thread until the job's final state (`Job::run` blocks there), so
 nothing else queued runs during a print: in slice 1 such commands are
 refused at once rather than left waiting for hours. From slice 3 the job
 runner takes injected lines between its own lines and while paused
-(decision 7). A job starts from a fresh `Interpreter` (as the CLI does);
+(decision 7; as built: section 16). A job starts from a fresh `Interpreter` (as the CLI does);
 the console's interpreter is replaced by the job's final one when it ends.
 
 **Emergency stop.** `estop` = `Machine::halt("emergency stop (api)")`:
@@ -1077,3 +1077,97 @@ nothing); the journal carries no printer identity (it lives in the
 printer's own data directory; two printers sharing one `--data` would
 also share their latch file, so that is not a supported setup); a thread
 left behind by a bounded shutdown wait ends with the process.
+
+## 16. Slice 3b as built (2026-12-01, ksk-12l3 second half)
+
+Console G-code lines during a print and immediate heater and fan
+changes, on the simulator only (hardware test #226). No wire, machine or
+`kiseki-api` change (the existing error codes cover every answer); the
+runner change is in `kiseki-gcode` `job` (`JobHandle::inject`,
+`drop_injected`, `InjectError`, `INJECT_BOUND`), the daemon change in
+`kiseki-daemon` `core` (`inject_console_line`, `console_answer`).
+
+**Path.** A `gcode.run` that arrives while the summary is `printing` or
+`paused` does not go to the command queue (the command thread is inside
+`Job::run`): the intake hands the line to the job's handle with an answer
+callback and returns. The runner runs the waiting lines, in arrival
+order, at each of its looks at the flags: before every file line, every
+100 ms while pausing (draining), while paused and while it waits in a
+job's M109/M190. Each line is answered when it has run, to the client
+that sent it, and published on the `console` topic like any console line;
+its output never goes into the job's output. Typed `machine.*` calls and
+`job.start` stay refused `state` during a job. Refused `state` also
+while the job is starting (`job.start` queued, the job not yet running),
+while it is cancelling, and while the emergency stop is latched.
+
+**Ordering.** A console line takes effect at the **planning point**:
+after every line the job has already handed to the machine (up to the
+lookahead window and commit horizon, about 2 s of motion), not at the
+nozzle's current position. The exceptions are heater and fan changes,
+which act at once (below). Lines from several clients run in the order
+the intake received them.
+
+**What a console line may do during a job** (the same rule printing and
+paused; everything else is refused `refused`, nothing done):
+
+| line | effect |
+|---|---|
+| `M104`, `M140` (no wait) | `Machine::set_temperature` at once (not queued at the planning point). While printing (running or pausing), a target below the extrusion minimum for the extruder's heater is refused: the next extruding move would fault the machine (cold extrusion at commit). Paused, any target is allowed |
+| `M106`, `M107` | `Machine::set_fan` at once, the same fan rule as the file's `M106` (`P` index among the manual fans, else `part`) |
+| `M105`, `M114` | report (M114 in the job's coordinates) |
+| `M220`, `M221` | change the job's speed and flow factors: the stated intent of those lines during a print; they apply from the planning point on and stay for the rest of the job |
+| `SET_LED` | queued at the planning point, as from the file |
+| comments, blank lines, `G21` | nothing, answered with no output |
+| `M109`, `M190` | refused: a blocking wait from the console would hold the job. Use `M104`/`M140` and watch the temperature |
+| moves (`G0`/`G1`), `G28`, `G92`, `G90`/`G91`, `M82`/`M83`, `M17`, `M18`/`M84`, `M400`, `M999`, `G4`, `Z_TILT_ADJUST`, `BED_MESH_*`, `SET_PRESSURE_ADVANCE`/`M900`, `SET_INPUT_SHAPER`, unknown commands | refused. They would move the toolhead away from the job's path (a paused job resumes from where it stopped, so no console move may run while paused either), change the job's modal state (G90/G91, M82/M83, G92 offsets, feed) or its position, or end it (motors released, homing lost). Parking and filament changes while paused are a later feature |
+
+So no modal state leaks into the job: only `M220`/`M221` change the job's
+interpreter, on purpose; the console's own interpreter is untouched and,
+as before, is replaced by the job's when the job ends.
+
+**Heaters: the safety argument** (hazard -> mechanism -> bound):
+
+| hazard | mechanism | bound |
+|---|---|---|
+| a console target change is late (after the queued motion) | `set_temperature`/`set_fan` on the runner thread at its next look, not `queue_temperature` | the next gap between file lines: a line is accepted once the planner has room (back-pressure of the 2 s queue), so at most about one queued move; tested under 250 ms of virtual time with over 500 ms queued |
+| a later file `M104`/`M106` queued before the console line overrides it | not prevented: a target the file queued before the console line still applies when print time reaches it (the file is the print's plan) | the queue's ~2 s |
+| the console cools the hotend mid-print and the job extrudes cold | below the extrusion minimum: refused while printing; while paused allowed, then on resume the extruding move is refused at queue time (the job ends `failed`, motion stopped, heaters off) or, if the target reaches commit, the unchanged cold-extrusion check faults the machine (docs/thermal.md "Cold extrusion at commit time") | unchanged |
+| the console turns off the heater a job's M109 waits for | the runner's wait ends the job `failed` ("turned off while waiting"), as before | 100 ms |
+| runaway, sensor faults, device-side limits | unchanged: the console line goes through the same `Machine` calls as an idle console; nothing bypasses the thermal monitor or the device limits | unchanged |
+| a line runs after an emergency stop | the stop halts first, then drops the waiting lines (each `cancelled`); a line the runner takes in between meets a faulted machine (`fault`); refused `state` while latched | none |
+
+**Control with lines waiting.** `job.cancel`: the runner cancels before
+it looks at the lines; every line still waiting, and any line given after
+the job's final state, is answered `cancelled` ("the job ended ..."). A
+pause or resume does not touch them (they run while pausing and paused).
+`estop`: after the halt the waiting lines are answered `cancelled` and
+counted in the answer's `dropped`. `queue.clear`: the waiting lines are
+dropped like queued commands (`cancelled`, counted in `dropped`).
+`machine.abort` stays refused during a job (no injected line blocks: the
+allowed set has no wait). At most 16 lines wait (`INJECT_BOUND`); one more
+is answered `busy`.
+
+**Clients.** `kiseki-cli --daemon gcode LINE` works during a print and
+while paused (the same call); the web `#/control` console stays usable and
+its header lists what a job accepts.
+
+**Tests.** `crates/kiseki-gcode/tests/job_console.rs` (simulated Ender 3,
+virtual time): lines in order mid-print, every refused line refused and
+the job's end (motor steps, E, moves, lines, modal state, output count)
+identical to the same job without them; `M106`/`M104` act within 250 ms
+with more than 500 ms queued; while paused: a cooling refused while
+printing is allowed, fan and M114 run, a move is refused, the toolhead
+stays put, resumed the job ends on the plain job's motor steps; the bound
+(`busy`), a drop, a cancel with a line waiting and a line after the end.
+`crates/kiseki-daemon/tests/daemon.rs`: `console_lines_during_a_print`
+(answer to the sender, the `console` topic to another client, the fan in
+the state at once, refusals), `estop_and_queue_clear_with_console_lines_pending`
+(every line answered, the stop halts, refused while latched), and
+`pause_resume_and_typed_calls_refused_while_printing` (M114 while
+printing and paused, a move refused while paused, typed calls refused).
+
+**Known and left**: a console change does not remove a target the file
+queued before it (bean ksk-a82d); pressure advance tuning (`M900`,
+`SET_PRESSURE_ADVANCE`) and parking or filament moves while paused are
+refused (later features); the injected-line count is not in the state
+document.

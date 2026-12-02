@@ -246,7 +246,7 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | command | does |
 |---|---|
 | `status` | summary, machine state, position, each device (connected or link lost), heaters, fans, job, last job |
-| `gcode LINE` | one console line; returns when its motion has ended |
+| `gcode LINE` | one console line; returns when its motion has ended (during a print: see "The console during a print") |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
 | `reconnect` | end the session (motors released, heaters off) and bring the devices up again |
 | `files` | the G-code directory |
@@ -266,15 +266,47 @@ A refused command prints the error code and the reason and exits with 1:
 error: state: gcode.run: not while faulted
 ```
 
+## The console during a print
+
+While a print runs or is paused, `kiseki-cli --daemon gcode LINE` (and
+the web page's console) still works, for a short list of lines:
+
+| line | what happens |
+|---|---|
+| `M104 S..`, `M140 S..` | the heater target changes **at once**, not after the motion already queued |
+| `M106 S..`, `M107` | the fan changes at once |
+| `M105`, `M114` | temperatures, position |
+| `M220 S..`, `M221 S..` | the print's speed and flow factors, from where the print has been read to (about 2 s ahead of the nozzle) for the rest of the job |
+| `SET_LED ...` | as from the file |
+
+Everything else is refused with a reason, nothing done: moves, `G28`,
+`G92`, `G90`/`G91`, `M82`/`M83`, `M84`, `M400`, `G4`, `M999`, `M109`
+and `M190` (they would wait; use `M104`/`M140` and watch the
+temperature), pressure advance and input shaper changes. No move is
+allowed while paused either: the print resumes exactly where it stopped.
+
+Things to know:
+
+* While the print is running, a hotend target below the extruder's
+  minimum (`min-extrude-temp`) is refused: the next extruding move would
+  stop the printer with a fault. While paused you may cool it; heat it
+  again (`M104 S..`, then wait until it is there) before you resume, or
+  the print stops `failed` at its next extruding move.
+* A temperature or fan change the file asked for in the ~2 s of motion
+  already queued still happens when the nozzle gets there; so does any
+  later one in the file.
+* At most 16 lines wait for the job; `cancel`, the emergency stop and
+  `queue-clear` answer the waiting ones `cancelled`.
+
 ## Rules to know
 
 * **One console.** Every client's lines go through one interpreter in one
   order: G90/G91, the feed rate and the E position are shared.
 * **The console does not enable the motors.** Send `M17` (or `enable`)
   first. Starting a print enables them.
-* **While a job runs or is paused, console lines and `home`, `enable`,
-  `disable`, `recover` are refused.** Pause, resume, cancel and the
-  emergency stop work.
+* **While a job runs or is paused, `home`, `enable`, `disable`, `recover`
+  are refused; console lines go to the job.** Pause, resume, cancel and
+  the emergency stop work. See "The console during a print".
 * **Emergency stop** never waits for other commands. It turns every heater
   off, halts every device and leaves the machine `faulted` with the motors
   still enabled (they are released after the config's

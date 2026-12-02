@@ -44,7 +44,7 @@ use kiseki_api::{
     ServerMessage, Session, StateDoc, Summary, Topic, TopicsResult,
 };
 use kiseki_config::PrinterConfig;
-use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
+use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
 use kiseki_gcode::{Command, GcodeError, Interpreter, UnknownPolicy};
 use kiseki_machine::telemetry::{BoundTap, Tap};
 use kiseki_machine::{
@@ -1905,7 +1905,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
     //    the lock ends on the abort flag, and no operation can
     //    start (or clear the flag) until the halt has run
     //    (docs/host-architecture.md "Halt and exit paths").
-    let r = match (session, machine) {
+    let mut r = match (session, machine) {
         (_, Some(m)) => {
             s.event(
                 Level::Warn,
@@ -1947,6 +1947,14 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
             }
         }
     };
+    // 4. Console lines waiting for a job (section 16): after the halt, so
+    //    their answers never delay it (one the runner takes meanwhile
+    //    meets a faulted machine and is refused).
+    // (The live lock is released first: each answer looks at the machine.)
+    let job = lock(&s.live).job.clone();
+    if let Some(j) = job {
+        r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
+    }
     let _ = s.persist_latch(reason);
     if r.halted {
         // The answer follows the published state.
@@ -2206,7 +2214,15 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
         Call::QueueClear => {
-            let n = drop_queued(s, &format!("cancelled by queue.clear (client {})", c.0));
+            let why = format!("cancelled by queue.clear (client {})", c.0);
+            let mut n = drop_queued(s, &why);
+            // Console lines waiting for a job are queued commands too.
+            // (The live lock is released first: each answer looks at the
+            // machine.)
+            let job = lock(&s.live).job.clone();
+            if let Some(j) = job {
+                n += j.drop_injected(&why) as u32;
+            }
             if n > 0 {
                 s.event(
                     Level::Info,
@@ -2274,6 +2290,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     effect,
                 },
             );
+        }
+        Call::GcodeRun(p) if matches!(s.quick_summary(), Summary::Printing | Summary::Paused) => {
+            inject_console_line(s, c, id, p.line);
         }
         call => {
             debug_assert_eq!(call.class(), Class::Queued);
@@ -2380,6 +2399,91 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             s.kick();
         }
     }
+}
+
+/// `gcode.run` while a job prints or is paused (section 16): the line is
+/// given to the job's runner, which runs it between its own lines and
+/// answers through [`console_answer`]. Refused while the job is starting
+/// or cancelling, and while the emergency stop is latched.
+fn inject_console_line(s: &Arc<Shared>, c: ClientId, id: u64, line: String) {
+    let (job, why) = {
+        let l = lock(&s.live);
+        let why = if l.latched {
+            Some("an emergency stop is latched; machine.recover first")
+        } else if l.cancelling {
+            Some("the job is cancelling")
+        } else if l.job.is_none() {
+            Some("the job is starting")
+        } else {
+            None
+        };
+        (l.job.clone(), why)
+    };
+    let (Some(job), None) = (job, why) else {
+        let summary = s.quick_summary();
+        let e = ApiError::state(summary, format!("gcode.run: {}", why.unwrap_or("no job")));
+        return s.respond(c, Some(id), Err(e));
+    };
+    let s2 = s.clone();
+    let l2 = line.clone();
+    job.inject(
+        line,
+        Box::new(move |r| {
+            let r = r.map_err(|e| {
+                let code = match &e {
+                    InjectError::Refused(_) => ErrorCode::Refused,
+                    InjectError::Failed(_) => {
+                        if s2
+                            .machine()
+                            .is_some_and(|m| matches!(m.state(), State::Faulted(_)))
+                        {
+                            ErrorCode::Fault
+                        } else {
+                            ErrorCode::Refused
+                        }
+                    }
+                    InjectError::Cancelled(_) => ErrorCode::Cancelled,
+                    InjectError::Busy(_) => ErrorCode::Busy,
+                };
+                ApiError::new(code, format!("gcode.run: {e}"))
+            });
+            let machine = s2
+                .machine()
+                .map_or_else(|| "none".into(), |m| m.state().to_string());
+            let r = r.map(|output| OutputResult { output, machine });
+            console_answer(&s2, c, id, l2, r);
+            s2.kick();
+        }),
+    );
+}
+
+/// A console line's answer: to the client that sent it, and on the
+/// `console` topic for every subscriber.
+fn console_answer(
+    s: &Shared,
+    client: ClientId,
+    id: u64,
+    line: String,
+    r: Result<OutputResult, ApiError>,
+) {
+    let (output, error) = match &r {
+        Ok(o) => (o.output.clone(), None),
+        Err(e) => (Vec::new(), Some(e.clone())),
+    };
+    let entry = {
+        let mut pb = lock(&s.published);
+        pb.console_seq += 1;
+        ConsoleEntry {
+            seq: pb.console_seq,
+            t_s: s.t_s(),
+            client: client.0,
+            line,
+            output,
+            error,
+        }
+    };
+    s.notify(Notification::Console(entry));
+    s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
 }
 
 struct CommandThread {
@@ -2703,25 +2807,8 @@ impl CommandThread {
         match call {
             Call::GcodeRun(p) => {
                 let r = self.console_line(&m, &p.line);
-                let (output, error) = match &r {
-                    Ok(o) => (o.output.clone(), None),
-                    Err(e) => (Vec::new(), Some(e.clone())),
-                };
-                let entry = {
-                    let mut pb = lock(&s.published);
-                    pb.console_seq += 1;
-                    ConsoleEntry {
-                        seq: pb.console_seq,
-                        t_s: s.t_s(),
-                        client: client.0,
-                        line: p.line,
-                        output,
-                        error,
-                    }
-                };
                 s.refresh(true);
-                s.notify(Notification::Console(entry));
-                s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
+                console_answer(&s, client, id, p.line, r);
             }
             Call::MachineHome(p) => {
                 let axes: Result<Vec<_>, _> = p

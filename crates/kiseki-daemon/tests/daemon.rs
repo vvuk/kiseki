@@ -388,7 +388,7 @@ fn a_print_starts_reports_progress_and_finishes() {
 }
 
 #[test]
-fn pause_resume_and_console_refused_while_printing() {
+fn pause_resume_and_typed_calls_refused_while_printing() {
     let text = program(2);
     let half = text.lines().count() as u64 / 2;
     let (r, c) = Rig::up(4, &[("ring.gcode", &text)]);
@@ -398,13 +398,12 @@ fn pause_resume_and_console_refused_while_printing() {
     start(&c, "ring.gcode").unwrap();
     wait(&c, 600, |d| job_line(d) > half);
 
-    // Decision 7: while a job runs, console lines, typed machine calls and
-    // a second job are refused at once (not queued behind the job).
+    // Decision 7: while a job runs, typed machine calls and a second job
+    // are refused at once (not queued behind the job); console lines are
+    // given to the job (section 16).
     let t0 = r.clock.now();
+    assert!(gcode(&c, "M114").unwrap().output[0].starts_with("X:"));
     for call in [
-        Call::GcodeRun(GcodeRunParams {
-            line: "M114".into(),
-        }),
         Call::MachineHome(HomeParams::default()),
         Call::MachineDisable,
         Call::MachineRecover,
@@ -435,8 +434,13 @@ fn pause_resume_and_console_refused_while_printing() {
     r.sleep(3000);
     let d = c.state().unwrap();
     assert_eq!((d.summary, machine(&d).position), (Summary::Paused, p0));
-    // Still refused while paused.
-    let e = gcode(&c, "M114").unwrap_err();
+    // Console lines while paused (section 16); moves are refused.
+    assert!(gcode(&c, "M114").unwrap().output[0].starts_with("X:"));
+    let e = gcode(&c, "G1 X10").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    let e = c
+        .call(Call::MachineHome(HomeParams::default()))
+        .unwrap_err();
     assert_eq!(
         (e.code, e.summary),
         (ErrorCode::State, Some(Summary::Paused))
@@ -1816,4 +1820,101 @@ fn a_signal_estop_during_bring_up_halts_once_the_machine_exists() {
     assert!(e.message.contains("latched"), "{e:?}");
     c.call(Call::MachineRecover).unwrap();
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// Section 16: console lines during a print. A fan change shows in the
+/// state at once (well inside the motion queued ahead), the answer goes to
+/// the client that sent it and to `console` subscribers, refused lines are
+/// `refused`, and the job ends `done`.
+#[test]
+fn console_lines_during_a_print() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (r, c) = Rig::up(31, &[("ring.gcode", &text)]);
+    let other = r.client();
+    other
+        .call(Call::Subscribe(kiseki_api::TopicsParams {
+            topics: vec![kiseki_api::Topic::Console],
+        }))
+        .unwrap();
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+    let t0 = r.clock.now();
+    let o = gcode(&c, "M106 S51").unwrap();
+    assert!(
+        r.clock.elapsed(t0) < Duration::from_millis(300),
+        "{:?}",
+        r.clock.elapsed(t0)
+    );
+    assert!(o.output.is_empty(), "{o:?}");
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Printing);
+    let part = d.fans.iter().find(|f| f.name == "part").unwrap();
+    assert!((part.duty - 0.2).abs() < 1e-3, "{part:?}");
+    for line in ["G28", "M84", "G91", "M109 S200"] {
+        let e = gcode(&c, line).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused, "{line}: {e}");
+    }
+    // The other client saw every line on the console topic.
+    let mut seen = Vec::new();
+    while let Some(n) = other.next_notification(Duration::from_millis(500)) {
+        if let Notification::Console(e) = n {
+            seen.push((e.line, e.client, e.error.is_some()));
+        }
+    }
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert_eq!(seen[0], ("M106 S51".into(), c.id().0, false));
+    assert!(seen[1..].iter().all(|s| s.2));
+    let d = wait(&c, 900, |d| d.job.is_none());
+    assert_eq!(d.last_job.unwrap().status.state, "done");
+}
+
+/// Console lines sent together with an emergency stop or a queue.clear
+/// are each answered (run, or `cancelled`), never lost; the stop halts.
+#[test]
+fn estop_and_queue_clear_with_console_lines_pending() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (r, c) = Rig::up(32, &[("ring.gcode", &text)]);
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+    let line = |l: &str| Call::GcodeRun(GcodeRunParams { line: l.into() });
+    let ids: Vec<u64> = (0..8).map(|_| c.send(line("M105"))).collect();
+    let clear = c.send(Call::QueueClear);
+    for id in ids {
+        let resp = c.wait(Some(id), Duration::from_secs(5)).expect("answered");
+        match resp.into_result() {
+            Ok(_) => {}
+            Err(e) => assert_eq!(e.code, ErrorCode::Cancelled, "{e}"),
+        }
+    }
+    c.wait(Some(clear), Duration::from_secs(5))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    let ids: Vec<u64> = (0..8).map(|_| c.send(line("M106 S255"))).collect();
+    let stop = c.send(Call::Estop);
+    for id in ids {
+        let resp = c.wait(Some(id), Duration::from_secs(5)).expect("answered");
+        if let Err(e) = resp.into_result() {
+            assert!(
+                matches!(
+                    e.code,
+                    ErrorCode::Cancelled | ErrorCode::Fault | ErrorCode::State
+                ),
+                "{e}"
+            );
+        }
+    }
+    c.wait(Some(stop), Duration::from_secs(5))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    let d = wait(&c, 30, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Faulted);
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    // Refused while latched.
+    let e = gcode(&c, "M105").unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e}");
+    drop(r);
 }

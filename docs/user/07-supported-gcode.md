@@ -150,6 +150,13 @@ runs to its end at rest.
 | refusal | `G1 X500` gives `line 2: X 500 is outside the axis limits 0..235` | nothing of that move is sent; the job stops; the machine stays ready |
 | machine fault | a device fault, a lost link | every device is halted, homing is lost; `M999` or `recover` afterwards |
 
+## From the daemon's console during a print
+
+A print started through the daemon takes a few console lines while it
+runs or is paused (`M104`, `M140`, `M106`, `M107` at once; `M105`,
+`M114`, `M220`, `M221`, `SET_LED`); every other line is refused. See
+[page 9](09-daemon.md), "The console during a print".
+
 ## Comments the job runner reads
 
 `print` reads `;LAYER:n` comments to number layers. Without them it counts a

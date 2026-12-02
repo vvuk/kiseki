@@ -967,6 +967,13 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   stays a plain error. Long extruding moves are queued in pieces of at
   most 1 s, so the check repeats at least every second (PROPOSED). Tests:
   `crates/kiseki-gcode/tests/safety.rs`.
+* Console heater changes during a daemon job (`docs/daemon-proposal.md`
+  section 16, PROPOSED): `M104`/`M140`/`M106`/`M107` from the console act
+  at once through `set_temperature`/`set_fan` (the same checks as an idle
+  console); while the job prints, a target below the extrusion minimum
+  for the extruder's heater is refused, so the console cannot cause the
+  cold-extrusion fault above; while paused it is allowed and the rules
+  above apply on resume.
 
 ## Simulator
 
