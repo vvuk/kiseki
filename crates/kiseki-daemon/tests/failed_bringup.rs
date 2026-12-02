@@ -41,6 +41,7 @@ fn config(dir: &Path) -> PrinterConfig {
             &f,
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
+                ..Default::default()
             },
         )
         .unwrap(),

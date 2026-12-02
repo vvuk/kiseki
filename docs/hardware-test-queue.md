@@ -5518,12 +5518,13 @@ pull-ups off, 100 kHz).
   committed: `/tmp/wrong-id.kdl` with `id=` on the device's link changed to
   another valid id (refused with `IdMismatch` after identify only), and
   `/tmp/too-fast.kdl` with the kinematics `max-velocity` raised from 50 to
-  5000 mm/s (loads as a config: `kiseki-cli --config /tmp/too-fast.kdl
+  5000 mm/s (loads as a config: `kiseki-cli --config /tmp/too-fast.kdl --board-dir configs/boards
   config` prints it; the SKR's 80 usteps/mm at 5000 mm/s is 400 k steps/s,
   above the image's step limit of about 120 k, so the bring-up is refused
   with `StepRate`, a check made after pass 2 has started the board: clock
   exchange, fault clear, endstop input set-up and position reads).
-  Check that the config loads before the run; an unknown input name or a
+  The copies live outside `configs/`, so every command on them carries
+  `--board-dir configs/boards`. Check that the config loads before the run; an unknown input name or a
   bad pin is a config error that sends nothing and would not test (b).
 - **Do** (carriage resting on the bed or a block throughout):
 
@@ -5532,7 +5533,7 @@ pull-ups off, 100 kHz).
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
   #   > enable       (X, Y, Z and E hold)
   # from another terminal: kill -KILL the kiseki-cli process (no shutdown)
-  for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl machine status; sleep 2; done
+  for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl --board-dir configs/boards machine status; sleep 2; done
   # (a second variant: `while true; do kiseki-cli identify; sleep 0.2; done`)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
   # (b) refused after pass 1 (start the second command at once after the kill)
@@ -5540,7 +5541,7 @@ pull-ups off, 100 kHz).
   #   > enable
   # from another terminal: kill -KILL the kiseki-cli process
   # (note the time of the kill: the shaft holds)
-  kiseki-cli --config /tmp/too-fast.kdl machine status
+  kiseki-cli --config /tmp/too-fast.kdl --board-dir configs/boards machine status
   ```
 
 - **Pass:** (a) every refusing run prints the `IdMismatch` error; the X
