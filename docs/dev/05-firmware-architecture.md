@@ -1,7 +1,8 @@
 # 5. Firmware architecture
 
-The firmware is one crate, `fw/kiseki-fw-stm32`, built on the Embassy HAL. It
-is thin: it brings up the chip, owns the pins and peripherals, and runs
+The STM32 firmware is one crate, `fw/kiseki-fw-stm32`, built on the Embassy
+HAL, for every STM32 family. The RP2040 has its own crate, `fw/kiseki-fw-rp`
+(below). Both are thin: it brings up the chip, owns the pins and peripherals, and runs
 `kiseki-fw-core`, which holds all device logic that does not touch hardware.
 This chapter describes how that logic is split across execution contexts, who
 owns which state, and the mechanisms that keep the board reachable and safe
@@ -11,6 +12,14 @@ References: [`fw/README.md`](../../fw/README.md) for every behaviour note and
 measurement; [`docs/firmware-contexts-proposal.md`](../firmware-contexts-proposal.md)
 for the design of the context split (the document is still titled a proposal;
 its steps 1 to 3 are on `main`, step 4 is not).
+
+The RP2040 crate (stage 1, the BTT Eddy USB) runs the same fw-core contexts
+with no motors: a 1 MHz device tick from the system timer, USB CDC-ACM, the
+LDC1612 on I2C0 through the shared `kiseki_fw_support::ldc1612_task`, the
+coil thermistor on ADC0, and a reboot into the ROM's USB bootloader for
+flashing. It builds and runs on the simulator, not yet on hardware
+([`docs/rp2040.md`](../rp2040.md)). The rest of this chapter describes the
+STM32 crate.
 
 ## The three cores
 
@@ -268,12 +277,14 @@ shows the fault on the LED only.
 | `adc.rs` | thermistor sampling task |
 | `driver_bus.rs`, `socket_bus.rs` | TMC2209 UART: a shared bus, or one software-UART line per driver socket |
 | `ldc1612.rs`, `i2c_bus.rs` | LDC1612 driver seams (fw-core hand-off; the I2C bus as a `BusPort`) for the shared task `kiseki_fw_support::ldc1612_task` (configure, poll, recovery; generic over `embedded_hal_async::i2c::I2c`) |
-| `boot.rs` | reboot into Katapult |
+| `boot.rs` | reboot into Katapult (the request `cargo build-fw --flash` sends) |
 | `logger.rs` | the defmt logger |
 | `panic.rs` | panic, HardFault and default handlers |
 | `ramtext.rs` | boot copy of the tick code into SRAM |
 | `sites.rs` | marks which thread-mode site is running, for lateness attribution |
 | `entropy.rs` | per-boot nonce for CAN discovery |
+| `neopixel.rs` | addressable-LED driver on the G0: a timer in PWM mode with DMA (chapter 7) |
+| `step_events.rs` | the G0's timed step output: the TIM2 compare interrupt that plays step entries (EXPERIMENTAL, chapter 6) |
 
 ## Logging
 

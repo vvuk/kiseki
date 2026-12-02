@@ -182,7 +182,18 @@ flowchart LR
   steps (`zjog`), then the machine lifts to the top of the calibration
   range and samples frequency at every height on the way down, fits the map and
   writes `<printer>.eddy-probe.kdl` next to the config. Homing picks the raw
-  threshold for the configured trigger height from that map.
+  threshold for the configured trigger height from that map, then takes Z
+  from a stationary averaged reading after the stop.
+* **Approach bounds** (ksk-qp36). Probe homing refuses an implausible
+  starting reading (already near the bed, or no signal), approaches in
+  checked steps of at most 1 mm with a read between them, and with Z
+  unhomed stops after `home-max-approach` (default 10 mm), so a probe that
+  never triggers cannot drive the nozzle into the bed
+  (`docs/eddy-probe.md` "Approach bounds").
+* **Probe on its own device.** The Eddy USB is an RP2040 board with no
+  motors (`fw/kiseki-fw-rp`); its trigger reaches the Z motors on the
+  mainboard through the host relay above. On the simulator Z homes this way
+  ([`docs/rp2040.md`](../rp2040.md)).
 * **Bus choice.** The probe's I2C bus is chosen when the firmware is built
   (`KISEKI_EDDY_PROBE`); the config names it too and the device refuses a bus it
   was not built for.

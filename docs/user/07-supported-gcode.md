@@ -1,6 +1,8 @@
 # 7. Supported G-code
 
-> **Hardware status:** the G-code layer has run on the simulator only. This
+> **Hardware status:** the G-code layer has run on the simulator, and on
+> hardware only for plain XY moves (a 40 mm square on the SKR
+> in an Ender 3, 2026-11-30). This
 > page was written from the parser
 > ([`crates/kiseki-gcode/src/lib.rs`](../../crates/kiseki-gcode/src/lib.rs),
 > `parse_line` and `Interpreter::execute`) and checked by running lines

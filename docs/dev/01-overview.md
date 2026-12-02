@@ -24,14 +24,18 @@ flowchart LR
     HO -- "CAN link" --> F2["Device: toolhead MCU<br/>fw-core + board code"]:::device
 ```
 
-* **Host.** One process. Today that process is the debug tool `kiseki-cli`;
-  a daemon with an API is design only
-  ([`docs/host-architecture.md`](../host-architecture.md)). The host owns the
+* **Host.** One process, which owns its devices exclusively (a lock per
+  device). It is either the debug tool `kiseki-cli` or the host daemon
+  `kiseki-daemon`, which serves a JSON API over a Unix socket and a
+  WebSocket to the CLI and the web control page (simulator only so far;
+  [`docs/daemon-proposal.md`](../daemon-proposal.md)). The host owns the
   printer configuration, parses G-code, plans motion, and sends every motor
   its own stream of short polynomial pieces called *segments*. It runs the
   heater controllers and sends duty cycles with deadlines.
 * **Device.** One microcontroller running Kiseki firmware, reached over one
-  point-to-point *link* (USB CDC-ACM serial or classic CAN). A printer can
+  point-to-point *link* (USB CDC-ACM serial or classic CAN). The firmware
+  runs on STM32G0B1 and STM32H723 (`kiseki-fw-stm32`) and, as a probe-only
+  device with no motors, on the RP2040 (`kiseki-fw-rp`). A printer can
   have several devices; the host talks to each directly. The firmware
   evaluates segments at a fixed rate, emits step pulses, switches heater and
   fan outputs, samples sensors, watches trigger inputs, and applies the
@@ -47,7 +51,7 @@ There are three clocks to keep apart.
 
 | domain | what it is | where defined |
 |---|---|---|
-| device tick | a free-running 32-bit counter on each device; 8 MHz (125 ns) on the STM32 boards, 10 MHz in the simulator. Wraps; the host extends it. Every scheduled action on the wire is an absolute device tick | `Capabilities::tick_rate_hz`; STM32: `hal::TICK_HZ`, TIM2 |
+| device tick | a free-running 32-bit counter on each device; 8 MHz (125 ns) on the STM32 boards, 1 MHz on the RP2040, 10 MHz in the simulator. Wraps; the host extends it. Every scheduled action on the wire is an absolute device tick | `Capabilities::tick_rate_hz`; STM32: `hal::TICK_HZ`, TIM2 |
 | motion tick | the period at which the device evaluates one sample per motor: 10 kHz on the STM32G0 burst build (800 device ticks), 20 kHz on the H723 (400), 5 kHz on a G0 timed build (1600); the simulator follows the board (1000, 500, 2000 of its 10 MHz clock; 500 for the built-in device) | `Capabilities::motion_tick_ticks`; STM32: `motion::MOTION_HZ`, SysTick |
 | print time | the host's time line for planned motion, in host seconds. Converted to each device's ticks through that device's clock model | `kiseki_host::clock::ClockModel`, `kiseki_machine::trajectory::SampleGrid` |
 
@@ -125,7 +129,8 @@ energised only on request. A heater runs only while it is configured,
 commanded and inside a deadline of at most 3 s. When the link reports a
 disconnect the device stops motion at once; when it has heard nothing from a
 host for the host-loss timeout (5 s by default) it stops motion and releases
-the drivers. Faults of severity `StopMotion` or higher latch and
+the drivers; only commands and the host's lifeline (`kiseki/host/alive`)
+restart that timer, reads never do. Faults of severity `StopMotion` or higher latch and
 turn the heaters off. Chapter 5 covers the firmware-level guards (overrun
 guard, watchdog, panic path), chapter 7 the thermal rules.
 
@@ -139,7 +144,10 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | endpoint | a request with a reply (`kiseki/motion/enq`) |
 | topic | a one-way message without a reply (`kiseki/fault`, `kiseki/heater/set`) |
 | device tick | one count of the device's free-running counter |
-| motion tick | the evaluator sample period, 10 or 20 kHz by chip |
+| motion tick | the evaluator sample period, 10 or 20 kHz by chip (5 kHz on the G0's timed-step build) |
+| daemon | `kiseki-daemon`: the long-running host process with the JSON API, one command queue and one print job |
+| build hash | the hash a firmware image reports at identify: board file, link and the image's firmware build options; the host refuses a mismatch |
+| lifeline | `kiseki/host/alive`, the session's message that keeps a device's host-loss timer running |
 | segment | one polynomial piece (order at most 3) of one motor's trajectory, `WireSegment` |
 | stream | a run of segments on one motor, from a start segment to an end segment |
 | credit | free slots in a motor's device queue; the host never sends more |
@@ -154,6 +162,7 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | schema hash | a 64-bit hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
 | board file | `configs/boards/<id>.board.kdl`: a board's MCU, pins and resources |
 | printer config | a KDL file describing one printer in terms of board resources |
+| `cargo build-fw` | the firmware build tool (`kiseki-fwbuild`): builds, and with `--flash` flashes, an image from a printer config or a board file |
 | bean | one work item in `.beans/` (the project's issue tracker) |
 
 ## Where to go next

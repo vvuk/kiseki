@@ -96,7 +96,7 @@ the heat-sink fan rule.
 | model identification from a recorded heat-up | `model.rs` `fit` |
 | host-side runaway monitor in degrees | `monitor.rs` `Monitor`, `Alarm` |
 | simulated plant | `plant.rs` `Plant` |
-| config nodes `heater`, `fan` | `crates/kiseki-config/src/thermal.rs` |
+| config nodes `heater`, `fan`, `temperature-sensor`, `led` | `crates/kiseki-config/src/thermal.rs` |
 | the control loop, waits, calibration | `crates/kiseki-machine/src/thermal.rs` |
 
 Two controllers exist. **Bang-bang** switches full power around the target
@@ -108,6 +108,24 @@ heating, stuck on, and for the model controller a divergence check.
 
 On any machine fault the host sends duty 0 to every heater before it halts
 the devices. The device's deadline is the backstop if that message is lost.
+
+Thermal control runs in every machine state, not only in `Ready`, so a
+heated print and a heat wait behave the same on the simulator as they would
+on hardware.
+
+**Bound fans and sensors** (host rules, simulator only; `docs/thermal.md`
+"Bound fans"). A fan is manual (`M106`), heater-linked (`heater` +
+`on-above`), or bound to one rule that sets its duty and refuses manual
+commands:
+
+* `fan { with-motors }`: on while any motor is enabled (an
+  electronics-bay fan), with a delay after the motors are released;
+* `fan { cool }`: keeps a `temperature-sensor` (a thermistor with no
+  heater) below a target with a proportional band; failing to cool is
+  never a fault.
+
+**Single-colour LEDs** (`led "name" output="main:FAN0"`, G-code `SET_LED`)
+drive a board fan output as a dimmable light (`docs/thermal.md` "LEDs").
 
 ## The hazard argument in brief
 

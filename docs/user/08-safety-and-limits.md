@@ -10,19 +10,27 @@
 
 | | status |
 |---|---|
-| a board boots, enumerates on USB, answers `identify` | **run on hardware** (SKR Mini E3 V3.0) |
-| the motion tick's cost measured with an image that cannot move motors | **run on hardware** (SKR Mini E3 V3.0) |
-| a motor driven by Kiseki | **never** |
-| a stepper driver configured over UART | **never** |
-| an endstop read, an axis homed | **never** |
-| a heater switched, a thermistor read | **never** |
+All "run on hardware" rows are the SKR Mini E3 V3.0, most of them from one
+session in an Ender 3 on 2026-11-30 with `configs/printers/ender3-hwtest.kdl`.
+
+| | status |
+|---|---|
+| a board boots, enumerates on USB, answers `identify` | **run on hardware** |
+| the motion tick's cost measured with an image that cannot move motors | **run on hardware** |
+| stepper drivers configured over UART and read back | **run on hardware** |
+| a motor driven by Kiseki | **run on hardware**: X and Y moved, X/Y/Z/E enabled and holding; **Z and E never moved** |
+| an endstop read, an axis homed | **run on hardware**: X and Y homed once each; Z never homed; the eddy probe never run |
+| G-code motion | **run on hardware**: one 40 mm XY square, no extrusion |
+| a thermistor read, a fan switched | **run on hardware**: both thermistors at room temperature; two fans by ear |
+| a heater switched | **never** |
 | any safety reaction below observed on a board | **never**, except that the motion-tick overrun condition was seen (before the guard existed) and USB enumeration was restored by the fixes |
-| the EBB36 and Octopus H723 firmware | **never run at all** |
+| the daemon, the flash tool (`cargo build-fw --flash`), device ownership locks against a real board | **never** |
+| the EBB36, Octopus H723 and Eddy USB (RP2040) firmware | **never run at all** |
 | a print | **never** |
 
 The ordered list of tests still owed is
-[`docs/hardware-test-queue.md`](../hardware-test-queue.md), 169 entries.
-None is ticked as passed.
+[`docs/hardware-test-queue.md`](../hardware-test-queue.md), about 230
+entries; results are recorded inside the entries.
 
 ## What the firmware is designed to protect against
 
@@ -52,6 +60,7 @@ holding. Stops are immediate, without deceleration.
 | USB unplugged or the port closed | motion stops at once; heaters off at once; drivers stay enabled | no (test 41) |
 | the host process dies, hangs or is killed | nothing is heard for the host-loss timeout (5 s by default): motion stops and **every driver is released** | no (test 40) |
 | a CAN cable pulled | no event exists on CAN; the heater deadlines (2 s) and the host-loss timeout act | no (test 81) |
+| the host is alive but only reads (a monitor polling `clock` or status) | reads never restart the host-loss timer; only commands and a printer session's own lifeline (`kiseki/host/alive`, every 250 ms) do, so a dead host's motors are released even while something polls the board | no (test 228) |
 | Ctrl-C on `kiseki-cli` | `machine` and `gcode`: the CLI halts every device (motion stopped, heaters off) and exits with the motors still enabled; the devices' host-loss timeout releases them (5 s by default; never with `host-timeout off`). A `machine` command list that ends normally releases every motor at once. `print`: the job is cancelled (motion stopped, heaters off) and the motors stay enabled until the host-loss timeout releases them | no (tests 43, 68) |
 
 **Consequences to know about:**
@@ -188,7 +197,7 @@ These are gaps in the design as built, not missing tests.
 | tools | one |
 | kinematics | cartesian, CoreXY |
 | links | USB, classic CAN at up to 1 Mbit/s; one link per firmware image |
-| boards with firmware | SKR Mini E3 V3.0, EBB36 CAN V1.2, Octopus V1.1 H723 |
+| boards with firmware | SKR Mini E3 V3.0, EBB36 CAN V1.2, Octopus V1.1 H723, BTT Eddy USB (RP2040, probe only) |
 | host | one process per session (`kiseki-cli`), or the daemon and its API ([page 9](09-daemon.md); real devices not yet run on hardware), without authentication |
 
 ## If you bring up real hardware anyway

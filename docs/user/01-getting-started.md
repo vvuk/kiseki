@@ -11,14 +11,16 @@ simulated device.
 | for | you need |
 |---|---|
 | host tools and tests | a stable Rust toolchain, 1.90 or newer (`rustup`); Linux |
-| firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0 boards) and `thumbv7em-none-eabihf` (STM32H723) |
+| firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0 boards, RP2040) and `thumbv7em-none-eabihf` (STM32H723) |
 | turning an ELF into a `.bin` | `arm-none-eabi-objcopy` (GNU Arm binutils), or `llvm-objcopy`, or `rust-objcopy` from cargo-binutils |
 | image sizes, the tick-code check | `arm-none-eabi-size` or `llvm-size`; `llvm-objdump` |
 | flashing and logs with a debug probe | [`probe-rs`](https://probe.rs) and an SWD probe |
-| flashing without a probe | the Katapult bootloader on the board and Katapult's `scripts/flashtool.py` from your own Katapult checkout (Python 3) |
+| flashing without a probe | the Katapult bootloader on the board; `cargo build-fw --flash` talks to it itself over USB. Katapult's own `scripts/flashtool.py` (Python 3) only for flashing by hand or over CAN |
+| flashing an RP2040 board (Eddy USB) | nothing extra; a udev rule for the ROM bootloader ([Flashing](03-flashing.md)) |
 | first install or recovery over USB | `dfu-util` (STM32 ROM bootloader) |
 | CAN | Linux SocketCAN and a USB-CAN adapter; build the CLI with `--features socketcan` |
-| the web monitor | Node 22 |
+| the web monitor and control page | Node 22 |
+| the test runner | `cargo-nextest` (`cargo install cargo-nextest --locked`) |
 | the Miri check only | the nightly toolchain with the `miri` component |
 
 ```sh
@@ -34,10 +36,13 @@ following Katapult's own instructions, with the settings on the
 From the repository root:
 
 ```sh
-cargo build -p kiseki-cli -p kiseki-monitor
+cargo build -p kiseki-cli -p kiseki-monitor -p kiseki-daemon
 ```
 
-This produces `target/debug/kiseki-cli` and `target/debug/kiseki-monitor`.
+This produces `target/debug/kiseki-cli`, `target/debug/kiseki-monitor` and
+`target/debug/kiseki-daemon`. Firmware is built with `cargo build-fw` from
+the repository root ([Building firmware](02-building-firmware.md)); it
+needs no separate build.
 For simulated prints of large files use a release build, which is several
 times faster:
 
@@ -102,11 +107,13 @@ here.
 ## Run the tests
 
 ```sh
-cargo test --workspace
+cargo test-quick     # every host test except the slow ones (cargo-nextest)
+cargo test-gate      # every host test
 ```
 
-This runs every host test, including end-to-end tests of whole simulated
-printers. Tests that need a virtual CAN interface skip themselves when
+These run the host tests in parallel under cargo-nextest, including
+end-to-end tests of whole simulated printers; `cargo test --workspace` also
+works, more slowly. Tests that need a virtual CAN interface skip themselves when
 `vcan0` is absent. The firmware workspace has its own tests:
 
 ```sh
@@ -125,11 +132,13 @@ The full set of checks the project runs before landing a change is in
 | `configs/boards/` | board definition files |
 | `configs/sim/` | simulator-only boards and the example printers that need them |
 | `fw/` | the firmware workspace (its own Cargo workspace) |
-| `web/` | the web front end for the monitor |
+| `web/` | the web front end: the monitor and the daemon's control page |
 | `docs/` | design documents; these guides |
 
 ## Not yet
 
-There is no host daemon, no API and no installer. `kiseki-cli` is a debug
-tool that runs one session and exits; it is the only way to drive a printer
-today.
+There is no installer. `kiseki-cli` is a debug tool that runs one session
+and exits. The host daemon (`kiseki-daemon`, [page 9](09-daemon.md)) keeps
+a printer up and serves the CLI and the web control page; it runs on the
+simulator and has not yet run against a real board. It has no
+authentication and listens on loopback only.

@@ -21,13 +21,13 @@ a line number.
 | 2 | [Repository map](02-repository-map.md) | crates and their dependencies, the firmware workspace, where to start reading |
 | 3 | [Wire protocol](03-wire-protocol.md) | header, endpoints and topics, schema hash, framing on USB and CAN, streams, credit, transmit queue, faults |
 | 4 | [Motion](04-motion.md) | segments and the fixed-point evaluator, bit-exactness, the host planner, the device queue |
-| 5 | [Firmware architecture](05-firmware-architecture.md) | execution contexts, shared state, priorities, the tick, guards and lock-outs, boot, logging, every `unsafe` |
-| 6 | [Step output and drivers](06-step-output-and-drivers.md) | burst step output, pulse rules, TMC2209 over UART, enable handling |
-| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, the hazard argument in brief |
-| 8 | [Triggered stops, homing and probing](08-triggered-stops.md) | stop groups, the trigger tick, the relay, the eddy probe path |
-| 9 | [Host](09-host.md) | host layers, machine state machine, print-time queue, clock model, jobs, telemetry, virtual time |
-| 10 | [Simulator and tests](10-simulator-and-tests.md) | `kiseki-sim`, virtual-time tests, schedule tests, Miri, the bench image, the tick-code guard |
-| 11 | [Build system](11-build-system.md) | firmware `build.rs`, options, size budget, profiles, adding a board or chip |
+| 5 | [Firmware architecture](05-firmware-architecture.md) | the STM32 and RP2040 crates, execution contexts, shared state, priorities, the tick, guards and lock-outs, boot, logging, every `unsafe` |
+| 6 | [Step output and drivers](06-step-output-and-drivers.md) | burst and timed step output, pulse rules, TMC2209 over UART, enable handling |
+| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, the hazard argument in brief, bound fans, fan PWM, LEDs |
+| 8 | [Triggered stops, homing and probing](08-triggered-stops.md) | stop groups, the trigger tick, the relay, homing, Z tilt, bed mesh, the eddy probe path |
+| 9 | [Host](09-host.md) | host layers, machine state machine, device ownership and liveness, print-time queue, clock model, jobs, telemetry, the daemon, virtual time |
+| 10 | [Simulator and tests](10-simulator-and-tests.md) | `kiseki-sim`, virtual-time tests, schedule tests, Miri, the bench image, the tick-code guard, everyday checks and the landing gate |
+| 11 | [Build system](11-build-system.md) | firmware `build.rs`, options, size budget, profiles, adding a board or chip, `cargo build-fw` and `--flash` |
 | 12 | [Where things stand](12-status.md) | what has run on hardware, what only on the simulator, known open problems |
 
 ## Reading order

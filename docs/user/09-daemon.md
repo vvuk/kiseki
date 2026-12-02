@@ -4,7 +4,7 @@
 > the daemon opens the devices of the config (USB, serial, CAN) exactly as
 > `kiseki-cli --config` does, but that path has been tested only against
 > the simulated printer behind a pty, not on the SKR; the hardware tests
-> are #196 to #201, #220, #221 and #224 in `docs/hardware-test-queue.md`. Everything else on
+> are #196 to #201, #220, #221, #224 to #228 in `docs/hardware-test-queue.md`. Everything else on
 > this page was run on the simulator (`--sim`).
 
 `kiseki-daemon` is one long-running process per printer. It owns the

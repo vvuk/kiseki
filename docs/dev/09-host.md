@@ -1,11 +1,11 @@
 # 9. Host
 
-The host side is a set of library crates with one front end today, the debug
-tool `kiseki-cli`. There is no daemon, no API server and no extension
-mechanism yet; those are design only
-([`docs/extensions-and-api.md`](../extensions-and-api.md)). The libraries are
-shaped so that a daemon would call the same `Machine` methods the CLI and the
-G-code layer call now.
+The host side is a set of library crates with two front ends: the debug
+tool `kiseki-cli` and the host daemon `kiseki-daemon` (slices 1 to 3b, see
+"The daemon" below; run on the simulator, not yet on hardware). Both call
+the same `Machine` methods. Tokens, extensions and the object model are
+design only ([`docs/extensions-and-api.md`](../extensions-and-api.md),
+[`docs/daemon-proposal.md`](../daemon-proposal.md) slices 4 and 5).
 
 Reference: [`docs/host-architecture.md`](../host-architecture.md).
 
@@ -13,7 +13,7 @@ Reference: [`docs/host-architecture.md`](../host-architecture.md).
 
 ```mermaid
 flowchart TB
-    CLI["kiseki-cli<br/>front end"]:::host
+    CLI["kiseki-cli, kiseki-daemon<br/>front ends"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
@@ -33,7 +33,7 @@ flowchart TB
 | `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out; no device I/O | devices at run time |
 | `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, thermal control | G-code syntax |
 | `kiseki-gcode` | G-code words and modal state; print jobs | anything below `Machine` |
-| `kiseki-cli` | argument parsing, printing, signals | |
+| `kiseki-cli`, `kiseki-daemon` | argument parsing, printing, signals; the daemon's API, command queue, files and journal | |
 
 Every G-code command maps to one or a few `Machine` calls, so G-code is one
 front end of the core API and not a special path.
@@ -85,7 +85,7 @@ state.
 
 | transition | what happens |
 |---|---|
-| open links (`open_links`) | serial ports opened by path or by USB device id; on each CAN interface the discovery procedure assigns node ids and matches the configured device ids |
+| open links (`open_links`) | every device of the config claimed first (one exclusive lock per device, below); serial ports opened by path or by USB device id; on each CAN interface the discovery procedure assigns node ids and matches the configured device ids |
 | `connect` | every link goes behind one relay hub; identify and describe; checks against the config: device id, **device build hash**, link kind, every used motor and input exists, queue depth, each stepper's driver; clocks synchronised |
 | `configure` | any motor left enabled by an earlier session is released; every TMC2209 is configured and verified from the config, then marked configured on its device |
 | `enable` | every configured motor energised; wait for the settle time |
@@ -93,6 +93,32 @@ state.
 | any fault | halt every reachable device, heaters to 0, homing lost, state `Faulted(reason)`. Drivers keep their enable state |
 | `recover` | clear every device's fault, re-read every motor's position, and return to `Ready` (motors still enabled), `Configured` (released) or `Connected` (a driver lost its configuration); homing stays lost |
 | `shutdown` | halt and release everything; final (`Shutdown` can be entered from any state) |
+
+A bring-up that fails after the first device answered makes every started
+device safe before it returns the error (halt, heaters off, motors
+released; ksk-qung). Identify and describe are reads and never restart a
+board's host-loss timer, so a refused board still releases what a dead
+host left energised.
+
+**One owner per device.** Every host open of a device goes through
+`kiseki_link::owner` first: an exclusive non-blocking `flock` on a lock file
+per device node, USB identity, CAN interface and CAN id, in
+`$KISEKI_LOCK_DIR` (default `/run/lock/kiseki`). `SerialLink::open` and
+`SocketCanIo::open` take it themselves; `open_links_with` claims every
+device of the config, all or nothing, before opening any. A second daemon or
+`kiseki-cli` is refused before it sends a byte. The kernel drops the lock
+with the owner's last descriptor, so there is no stale lock to clean up
+(ksk-67fo, `docs/daemon-proposal.md` section 13; simulator and ptys only,
+hardware test 227).
+
+**Liveness.** Each device halts and releases its drivers when the host-loss
+timer runs out (chapter 3). The machine makes every device's client a
+*session*: its background clock exchanges are `kiseki/host/alive`, the
+lifeline, and long waits send one every 250 ms (`LIFELINE_MAX_PERIOD`, a
+quarter of the 1 s minimum timeout). Only commands and the lifeline restart
+the timer; reads (status, describe, identify, a plain `kiseki/clock`) never
+do, so a monitoring tool cannot keep a dead host's motors energised
+(ksk-ah7s, `docs/protocol.md` "Host liveness"; hardware test 228).
 
 Input pulls, heaters, fans and the probe are also configured on the devices
 during bring-up. Moves and homing need `Ready`. A move refuses unhomed axes and targets
@@ -237,7 +263,7 @@ streams, and serves a WebSocket feed plus the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
 
-## The daemon (slices 1 and 2)
+## The daemon (slices 1 to 3b)
 
 Code: [`crates/kiseki-daemon`](../../crates/kiseki-daemon/src/core.rs),
 [`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
@@ -364,7 +390,7 @@ telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
 `web/src/lib/api/schema.test.ts` for enum values).
 
 Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), sections 12
-and 13 for what is built; [user guide page 9](../user/09-daemon.md).
+to 16 for what is built; [user guide page 9](../user/09-daemon.md).
 
 ## Virtual time
 
@@ -416,3 +442,5 @@ real-time tests cover it (chapter 10; bean ksk-7q0o).
 | host code takes time only from `kiseki-time` | determinism of every simulated test |
 | the machine's shared state is locked with `kiseki_time::Lock`, never a std mutex held across a wait | a blocked std mutex would stall a virtual world |
 | any machine fault sends duty 0 to every heater first | heaters must not outlive a faulted machine |
+| a device is opened only by the process holding its lock | two hosts on one board would kill a print or drop an unbraked Z |
+| reads never restart a device's host-loss timer | only a live host may keep motors energised |

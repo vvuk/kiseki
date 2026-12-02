@@ -2,9 +2,11 @@
 
 > **Hardware status:** every command on this page was run against the
 > simulator while writing it, and the output shown is from those runs. On a
-> real board, `identify`, `clock` and `bench stream` have run on the SKR Mini
-> E3 V3.0 over USB. `driver`, `motor`, `stream`, `move`, `home` and
-> `sync-toggle` have **not** run on hardware.
+> real board, on the SKR Mini E3 V3.0 over USB in an Ender 3 (2026-11-30):
+> `identify`, `clock`, `bench stream`, `driver status` and `driver setup`,
+> `motor enable` and `move` on X and Y. `stream`, the two-device `home` and
+> `sync-toggle`, CAN and the host-loss release have **not** run on
+> hardware.
 
 `kiseki-cli` talks to one device at a time with the commands on this page.
 Driving a whole printer from a config is on
@@ -369,6 +371,9 @@ config's.
 kiseki-cli --serial $DEV bootloader      # not run while writing this
 ```
 
+An STM32 board resets into Katapult; an RP2040 board (Eddy USB) reboots into
+its ROM's USB bootloader. `cargo build-fw ... --flash` sends this request
+itself after its safety checks, so you need it only for flashing by hand.
 See [Flashing](03-flashing.md).
 
 ## Two-device commands

@@ -4,6 +4,10 @@ The host crates build with plain Cargo and need nothing special. This chapter
 is about the firmware build: how one crate becomes an image for a particular
 board, what the options are, and what it would take to add a board or a chip.
 
+The normal way to build is `cargo build-fw` from the repository root
+("The firmware build tool" below); the per-family cargo aliases in `fw/`
+remain the development path and give the same images.
+
 The user-facing reference, with every command and option, is
 [`fw/README.md`](../../fw/README.md) and the user guide's
 [Building firmware](../user/02-building-firmware.md). This chapter explains
@@ -24,8 +28,10 @@ pulled into `cargo test --workspace`.
 | (none) `cargo build --release` | default target, default feature `stm32g0b1re` | G0 boards with more than 128 KiB flash |
 | `cargo build-small` | `build --profile release-small` | G0 boards with 128 KiB or less |
 | `cargo build-h7` | `build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze` | H723 boards |
+| `cargo build-rp` | `build --release -p kiseki-fw-rp` | RP2040 boards (the Eddy USB); the UF2 file is made by `kiseki-uf2` |
 
-Matching `clippy-small`, `clippy-h7`, `run-small` and `run-h7` exist.
+Matching `clippy-small`, `clippy-h7`, `clippy-rp`, `run-small` and `run-h7`
+exist.
 
 The Rust target and the chip feature have to be chosen before `build.rs`
 runs, so Cargo cannot derive them from the board file. Instead `build.rs`
@@ -37,7 +43,8 @@ command that does.
 ```mermaid
 flowchart TB
     BF["configs/boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
-    ENV["KISEKI_* variables"]:::host --> KB
+    TOOL["cargo build-fw:<br/>options file"]:::host --> ENV
+    ENV["KISEKI_BUILD_OPTIONS<br/>or KISEKI_* variables"]:::host --> KB
     KB --> T["fw-support tables:<br/>resources to code"]:::host
     T --> BR["board.rs:<br/>constants, pin macros"]:::device
     KB --> MX["memory.x, size_budget.x,<br/>RAM-code sections"]:::device
@@ -92,8 +99,11 @@ at connect.
 
 ## Build options
 
-All are environment variables read by `build.rs`. Each is described with its
-values in the user guide; this table is the complete list.
+All are read by `build.rs` through `kiseki_board::build_options`, either from
+an options file named by `KISEKI_BUILD_OPTIONS` (what `cargo build-fw`
+writes) or from the environment variables below. Each is described with its
+values in the user guide and `fw/README.md`; this table is the complete
+list.
 
 | variable | selects |
 |---|---|
@@ -107,6 +117,15 @@ values in the user guide; this table is the complete list.
 | `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
 | `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots |
 | `KISEKI_EDDY_PROBE` | the eddy probe's I2C bus |
+| `KISEKI_EDDY_PROBE_KHZ` | probe bus clock, 100 or 400 kHz (the config's `i2c-khz` must match) |
+| `KISEKI_EDDY_PROBE_PULLUPS` | `internal` or `external` pull-ups on the probe bus |
+| `KISEKI_STEP_OUTPUT` | `burst` (default) or `timed` (G0, EXPERIMENTAL; chapter 6) |
+| `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
+| `KISEKI_FAN_PWM` | `board` (hardware PWM where the pin has a timer channel) or `software` |
+| `KISEKI_NEOPIXEL` | the board's addressable-LED chain on or off |
+| `KISEKI_TEST_FANS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BOOT_MARKER` | bench pins: test fans, a test LED chain, a boot-stage marker |
+| `KISEKI_BURST_LIMIT` | the advertised steps per tick, bench images only |
+| `KISEKI_ALLOW_PLACEHOLDER` | build from a board file with placeholders (test images only) |
 | `KISEKI_WATCHDOG` | independent watchdog on or off |
 | `KISEKI_HEAT_WITHOUT_WATCHDOG` | allow heating in an image without a watchdog |
 | `KISEKI_TICK_IN_RAM` | run the motion tick from SRAM or flash |
@@ -138,7 +157,7 @@ On 128 KiB boards the device state lives in a zero-initialised static
 
 ## Size budget
 
-The link fails when an image uses more than 85 % of its flash region (90 % on the EBB36)
+The link fails when an image uses more than 85 % of its flash region (90 % on the EBB36 without the probe)
 (`SIZE_BUDGET_PCT`; an `ASSERT` in the generated `size_budget.x`). The point
 is that growth is noticed when it happens and not when the image stops
 fitting.
@@ -172,7 +191,8 @@ the checks before and after init, and the interrupt priorities.
 | family | file | chips | target | notes |
 |---|---|---|---|---|
 | `g0` | `chip/g0.rs` | STM32G0B1 (RE, RC, CB packages are one die) | `thumbv6m-none-eabi` | 64 MHz, device tick 8 MHz, USB from HSI48, FDCAN |
-| `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus yet |
+| `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus, no LED driver yet; STEP on several GPIO ports |
+| (own crate) | `fw/kiseki-fw-rp` | RP2040 | `thumbv6m-none-eabi` | device tick 1 MHz, probe-only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
 
 Board files for the Octopus V1.1 with F407, F429 and F446 chips exist in
 `configs/boards/`, but there is no F4 chip family in the firmware, so they cannot be
@@ -187,11 +207,12 @@ For a board with a supported chip no code changes:
    derive it from an existing file. Check it with
    `kiseki-cli board check configs/boards/<id>.board.kdl`.
 2. Build with `cargo build-fw <id> --board` (the development path: `KISEKI_BOARD=<id>` and the family's command in `fw/`).
-3. Add the image to the check block in `AGENTS.md` and to `fw/README.md`.
+3. Add the image and a `--print` line to the check block in `AGENTS.md` and
+   to `fw/README.md`.
 4. Add entries to the hardware test queue for the board's first power-up.
 
 Constraints the build enforces today: a G0 board must have all STEP pins on
-one GPIO port; at most four heaters, four fans and four ADC channels are
+one GPIO port (the H723 allows several); at most four heaters, four fans and four ADC channels are
 exposed on the wire (`THERMAL_WIRE_MAX`); a `uart` link fails the build.
 
 ## Adding a chip family
@@ -203,10 +224,78 @@ exposed on the wire (`THERMAL_WIRE_MAX`); a `uart` link fails the build.
 5. Verify the interrupt priority scheme on the new core
    (`kiseki_fw_support::irq_prio`).
 
-Another vendor's chips would get their own firmware crate (for example
-`kiseki-fw-rp2040`) next to `kiseki-fw-stm32`, reusing `kiseki-fw-core` and
-`kiseki-fw-support`. A dual-core chip must not enable `kiseki-fw-support`'s
+Another vendor's chips get their own firmware crate next to
+`kiseki-fw-stm32`, reusing `kiseki-fw-core` and `kiseki-fw-support`, as
+`kiseki-fw-rp` does for the RP2040 (`kiseki_board::build_target` maps each
+chip to its crate, target, feature and profile). A dual-core chip must not enable `kiseki-fw-support`'s
 `single-core` feature: `IrqCell` is only sound on one core.
+
+## The firmware build tool
+
+Code: [`crates/kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs);
+design and slices: [`docs/firmware-build-proposal.md`](../firmware-build-proposal.md).
+
+`cargo build-fw` (root `.cargo/config.toml` alias to
+`run -q -p kiseki-fwbuild --`, also `build-firmware`) has two modes:
+
+* **board mode**, `cargo build-fw <board> --board [flags]`: the options come
+  from the board file and flags (`--link`, `--eddy-probe`, `--set`,
+  `--features`, ...);
+* **printer-config mode**, `cargo build-fw <printer.kdl> --device <name>`:
+  the options are derived from that device in the config, including its
+  `firmware { }` node, and the config's `link id=` is baked in as the device
+  id. Only the firmware-relevant part of the config is read.
+
+Either way it writes an options file (`kiseki_board::build_options`, passed
+as `KISEKI_BUILD_OPTIONS`) and runs cargo inside `fw/` with the crate,
+target, chip feature and profile from `kiseki_board::build_target`; for the
+RP2040 it also writes a UF2 file. `--print` resolves and prints, building
+nothing. The images are byte-identical to the direct `fw/` commands.
+
+The derivation from a config lives in `kiseki-config` (`firmware_options`),
+and the host uses the same function at connect: the image's build hash folds
+the resolved options in (`BuildOptions::build_hash`), so a board flashed with
+other options than the config asks for is refused (hardware test 223).
+
+### Flashing (`--flash`)
+
+Code: [`crates/kiseki-flash`](../../crates/kiseki-flash/src/lib.rs);
+[`docs/firmware-flash-proposal.md`](../firmware-flash-proposal.md) sections
+11 to 13.
+
+`--flash` hands the built image to `kiseki-flash`, a library whose only
+contact with the system is its `Env` trait. The flow is the same for every
+method:
+
+1. **Plan**: the method from the board's bootloader and link (or
+   `--flash-method`); the board found by its device id, then a
+   `previous-id`, or a port given by hand.
+2. **Safety before the reset**: identity locks for the whole run; reads only
+   (identify, state; a read never restarts a dead host's timer); refused
+   while another host owns the board, or it is moving, heating or holding a
+   driver (`--force-release`), or its state is unknown (a terminal
+   confirmation or `--accept-unknown-state`).
+3. **Write and verify** by the method:
+   * `probe-rs`: exactly one debug probe, named in full on every call; the
+     probe bound to the board checked by the chip UID read through it
+     against `kiseki/describe`'s `uid_hash`; `download --verify`, `reset`.
+   * `katapult` (default for a Katapult board on USB): the board reset into
+     Katapult, matched only on the USB port path it was on, written by
+     Kiseki's own Katapult client (`katapult/`: frames with CRC-16/MCRF4XX,
+     resend on NACK, busy or timeout within a budget, every block read
+     back); a Katapult already waiting only by `--port`.
+   * `rp2040-rom` (RP2040 boards): the firmware's reboot request, the ROM's
+     boot device (`2e8a:0003`) matched on the same USB port path, PICOBOOT
+     over `nusb` (`picoboot/`), erase and write per sector with every page
+     read back, REBOOT; a board already in BOOTSEL by `--usb-path`; a drive
+     the user mounted by `--uf2-dir`.
+4. **Come-back check**: success only when the board answers under its new id
+   with this run's build hash.
+
+A board whose identity cannot be checked (`--usb-path`, `--uf2-dir`, a probe
+that cannot read the UID) needs the unchecked-identity confirmation. All of
+it runs on the simulator and fakes only; real runs are hardware tests 229 to
+235.
 
 ## Invariants
 
@@ -217,7 +306,5 @@ Another vendor's chips would get their own firmware crate (for example
 | the size assertion is part of the link | an image that is too large must not be produced at all |
 | every function placed in RAM is asserted to exist | a silent fall back to flash would hide a regression |
 | boards differ only in generated data | no per-board code paths to keep in step |
-
-## The firmware build tool
-
-`cargo build-fw` (root `.cargo/config.toml` alias to `run -q -p kiseki-fwbuild --`) resolves a board file and flags into an options file (`kiseki_board::build_options`, passed as `KISEKI_BUILD_OPTIONS`) and runs cargo in `fw/` with the crate, target, chip feature and profile of `kiseki_board::build_target`; the aliases above stay for development (the check block builds them directly; `docs/development.md`). The build hash an image reports folds the resolved firmware options in (`BuildOptions::build_hash`), so the host refuses an image built with other options than the printer config asks for. See `docs/firmware-build-proposal.md` (slice 2 as built) and `fw/README.md` "The build tool". `--flash` hands the built image to `crates/kiseki-flash` (flash slice 1: probe-rs; plan, identity locks, state check by reads only, the probe bound to the board by the chip UID, `probe-rs download --verify` and `reset`, build-hash check after; simulator only): `docs/firmware-flash-proposal.md` section 11. Slice 2 adds the Katapult method (the board reset into Katapult, matched by its USB port path, written and read back over the serial node; or a Katapult already running, named by `--port`); slice 3 the `rp2040-rom` method for RP2040 boards (the firmware's reboot request, or a board in BOOTSEL named by `--usb-path`; PICOBOOT over USB bulk through `nusb`, erase and write per sector, read-back of every page, REBOOT; the fallback `--uf2-dir` for a drive the user mounted; the udev rule `docs/user/examples/60-kiseki-rp2040.rules`). A board whose identity cannot be checked (named by `--usb-path` or `--uf2-dir`, or on a probe that cannot read the chip UID) needs the confirmation of the unchecked-identity rule. All of it runs on the simulator and fakes only; real runs are hardware tests 231 to 235 (`docs/hardware-test-queue.md`).
+| the host's expected build hash and the tool's options come from one function (`firmware_options`) | a config and the image built for it cannot disagree silently |
+| a flash succeeds only when the board comes back with this run's build hash | a write that did not take is never reported as done |

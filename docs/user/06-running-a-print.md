@@ -1,8 +1,10 @@
 # 6. Running a print on the simulator
 
 > **Hardware status:** simulator only. Every command on this page was run
-> with `--sim` while writing it. **None of this has run on a real printer:**
-> no homing, no heated print, no job. The same commands without `--sim`
+> with `--sim` while writing it. **Almost none of this has run on a real
+> printer:** X and Y have been homed and a 40 mm XY square run from G-code
+> on the SKR in an Ender 3 (`configs/printers/ender3-hwtest.kdl`); no Z or
+> probe homing, no heated print, no job. The same commands without `--sim`
 > would drive real devices; do not do that on the strength of this page (see
 > [Safety and limits](08-safety-and-limits.md)).
 

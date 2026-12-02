@@ -1,8 +1,10 @@
 # 5. Printer configuration
 
 > **Hardware status:** loading and checking configs, and running the example
-> printers, was done on the simulator while writing this page. No printer
-> config has been used to bring up a real machine.
+> printers, was done on the simulator while writing this page. One config,
+> `configs/printers/ender3-hwtest.kdl`, has brought up a real machine (the
+> SKR in an Ender 3, 2026-11-30: drivers set up, X and Y homed, no heater);
+> nothing else here has run on hardware.
 
 A printer is described by one KDL file. It names the devices, says which
 board each one is, and describes steppers, axes, heaters and the rest in
@@ -50,6 +52,8 @@ is used).
 | file | machine |
 |---|---|
 | `configs/printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
+| `configs/printers/ender3-hwtest.kdl` | the config of the 2026-11-30 hardware session on that Ender 3: X/Y endstops, thermistors as `temperature-sensor`s, **no heater**, Z enabled but never homed |
+| `configs/printers/ender3-eddy-hwtest.kdl` | first-run config for the eddy probe on that Ender 3; **does not load as committed** until its `PLACEHOLDER` values are measured (hardware tests 190 to 195) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
 | `configs/printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |
 | `configs/sim/sovol-zero-sim.kdl` | SIMULATOR-ONLY model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed), 3-motor main board on USB, extruder toolhead on CAN; for host-speed measurements, not a real board |
@@ -439,8 +443,9 @@ board file can be derived from another with `based-on`, which is how a
 board mod or a variant with a different chip is described.
 
 Board files in the repository: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`,
-`btt-octopus-v1.1` with its `-h723`, `-f407`, `-f429` and `-f446` variants
-(the F4 variants have no firmware support yet).
+`btt-eddy-usb` (RP2040, a probe-only device), `btt-octopus-v1.1` with its
+`-h723`, `-f407`, `-f429` and `-f446` variants (the F4 variants have no
+firmware support yet). Simulator-only boards are in `configs/sim/`.
 
 ## Not yet
 
