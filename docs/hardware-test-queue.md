@@ -5491,41 +5491,59 @@ pull-ups off, 100 kHz).
   The daemon has no such flag.
 - **Output to keep:** both error/status outputs, the two build hashes from `devices`, the WARNING line.
 
-## 224. A refused board releases a dead host's drivers at its timeout (ksk-qung) (needs the user)
+## 224. A board not adopted releases a dead host's drivers (ksk-qung) (needs the user)
 
-- **Energised:** X driver enabled (holding, never moved) with the motor
-  supply on; no heater, no Z, no E. Needs the user present because a
-  driver is enabled. The part without a driver (identify only) cannot show
-  the release, so there is none.
+- **Energised:** every driver of the SKR (X, Y, Z and E: the `machine`
+  session's `enable` enables them all; it cannot enable one alone), holding,
+  never moved, with the motor supply on; no heater. Needs the user present
+  because drivers are enabled. **Z drops** when its driver releases (belted
+  Z, see "Z session rule" above), which this test makes happen on purpose:
+  before `enable`, rest the carriage on the bed or on a block (nothing
+  between nozzle and bed that it can hit), and keep it resting there for
+  the whole test. The part without a driver (identify only) cannot show the
+  release, so there is none.
 
-- [ ] **Closes:** identify and describe do not restart the device's
+- [ ] **Closes:** (a) identify and describe do not restart the device's
   host-loss timer (`docs/protocol.md` "Host-loss watchdog"): a host that
-  only identifies the board (a refusing bring-up retrying, an identify
-  poll) does not keep a dead host's drivers enabled. Run on the simulator
-  only so far (`crates/kiseki-host/tests/refused_board.rs`: released
-  5.0 s after the last session message, heater off at 2 s).
+  only identifies the board (a bring-up refusing it in pass 1 and retrying,
+  an identify poll) does not keep a dead host's drivers enabled; (b) a
+  bring-up that fails after pass 1 releases the boards it started at once.
+  Run on the simulator only so far (`crates/kiseki-host/tests/refused_board.rs`:
+  released 5.0 s after the last session message, heater off at 2 s;
+  `crates/kiseki-machine/tests/failed_bringup.rs`: released by the end of
+  the first failed attempt).
 - **Equipment:** the SKR on USB with the image of this change
   (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`),
-  `configs/printers/ender3-hwtest.kdl`, and a copy of it with `id=` on the
-  device's link changed to another valid id (`/tmp/wrong-id.kdl`, so
-  bring-up refuses the board with `IdMismatch` after identify only; never
-  committed).
-- **Do:**
+  `configs/printers/ender3-hwtest.kdl`, and two copies of it, never
+  committed: `/tmp/wrong-id.kdl` with `id=` on the device's link changed to
+  another valid id (refused with `IdMismatch` after identify only), and
+  `/tmp/wrong-endstop.kdl` with the X endstop moved to an input number the
+  board does not have (refused with `MissingResource` after pass 2 has
+  started the board).
+- **Do** (carriage resting on the bed or a block throughout):
 
   ```sh
+  # (a) refused in pass 1
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
-  #   > enable       (X, Y and Z enable; the user keeps a hand on Z or
-  #                   removes the Z motor cable first)
+  #   > enable       (X, Y, Z and E hold)
   # from another terminal: kill -KILL the kiseki-cli process (no shutdown)
   for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl machine status; sleep 2; done
   # (a second variant: `while true; do kiseki-cli identify; sleep 0.2; done`)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  # (b) refused after pass 1
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
+  #   > enable
+  # from another terminal: kill -KILL the kiseki-cli process
+  kiseki-cli --config /tmp/wrong-endstop.kdl machine status
   ```
 
-- **Pass:** every refusing run prints the `IdMismatch` error; the X shaft
-  turns freely about 5 s after the kill although the refusals continue
-  (by hand, or the TMC's `DRV_STATUS`/enable LED where visible); the last
-  command connects and reports `HostLost` held from a previous session,
-  cleared (not a lock-out). Fail: holding torque still there after 10 s.
+- **Pass:** (a) every refusing run prints the `IdMismatch` error; the X
+  shaft turns freely (and Z settles onto its support) about 5 s after the
+  kill although the refusals continue (by hand, or the TMC's enable LED
+  where visible); the last command connects and reports `HostLost` held
+  from a previous session, cleared (not a lock-out). (b) the run prints the
+  `MissingResource` error and the drivers release as it exits, well under
+  5 s after the kill (it starts at once). Fail: holding torque still there
+  10 s after the kill in (a), or after the error in (b).
 - **Output to keep:** time of the kill and of the release (stopwatch), the
   outputs of the refusing runs and of the last command.

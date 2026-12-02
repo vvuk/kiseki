@@ -440,8 +440,17 @@ not involve. Sources of traffic, and the gaps found and fixed:
   (identify every device before any is started) is not session traffic,
   so a device still enabled from a dead host can release during pass 1;
   pass 2 then clears and reports its `HostLost` like any fault from a
-  previous session. A refused bring-up (any error of pass 1) leaves every
-  device as it found it, and the devices' timeouts run on.
+  previous session. A refused bring-up (any error of pass 1) sends the
+  devices nothing beyond identify and describe, and their timeouts run on.
+  A bring-up that fails after pass 1 has started some devices (clock
+  exchange, fault clear): before it returns, every started device is
+  halted, its heaters set off and every motor released (best effort,
+  200 ms per request, a mute device skipped; `Started::make_safe` in
+  `connect_inner`, `Machine::abandon` for a failure of
+  `Machine::start_with`'s driver configuration; also on a panic, as the
+  stack unwinds). The config's host-loss timeouts are set last, after
+  the driver configuration in `start_with`, so a failed bring-up leaves
+  every device's timeout as it was (ksk-qung fix round; PROPOSED).
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request

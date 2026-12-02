@@ -708,6 +708,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 }
             };
         }
+        // A message that energises an output (a driver enable, a heater
+        // command) restarts the host-loss timer BEFORE it takes effect, not
+        // after: otherwise an enable that is the first counted message after
+        // a long silence (pre-session identifies do not count) could be
+        // applied by M and then, with H preempting L before the restart at
+        // the end of this function, meet an expired timer and be released
+        // at once as `HostLost` (review finding 3 of ksk-qung). Both keys are
+        // in every image, so this never counts a key the image does not know.
+        #[cfg(test)]
+        let energises_ok = !self.not_host;
+        #[cfg(not(test))]
+        let energises_ok = true;
+        if energises_ok
+            && (key_matches(k, MotorEnableEp::REQ_ID) || key_matches(k, HeaterSetTopic::TOPIC_ID))
+        {
+            p.lw().heard_now(p.tok(), hal.now());
+        }
         if key_matches(k, Identify::REQ_ID) {
             let id = self.identity(hal);
             self.reply(out, &hdr, Identify::RESP_ID, &id);

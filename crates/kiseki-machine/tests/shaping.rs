@@ -255,8 +255,11 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
 /// (`check_all` still holds). Again in its fix round: shorter steps near
-/// the trigger height (`approach_step_at`), same cause.
-const LEGACY_STREAM: (usize, u64) = (426, 0x420a_d5cb_f78b_2140);
+/// the trigger height (`approach_step_at`), same cause. Again in the
+/// ksk-qung fix round: the host-loss timeout request moved from the
+/// connect to the end of the bring-up (after the driver setup), same cause
+/// (with the old order the old digests still come out).
+const LEGACY_STREAM: (usize, u64) = (424, 0x904c_b7a4_b416_9f86);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -268,8 +271,11 @@ const LEGACY_STREAM: (usize, u64) = (426, 0x420a_d5cb_f78b_2140);
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
 /// (`check_all` still holds). Again in its fix round: shorter steps near
-/// the trigger height (`approach_step_at`), same cause.
-const UNSHAPED_STREAM: (usize, u64) = (346, 0xa7f0_9304_5b31_51e9);
+/// the trigger height (`approach_step_at`), same cause. Again in the
+/// ksk-qung fix round: the host-loss timeout request moved from the
+/// connect to the end of the bring-up (after the driver setup), same cause
+/// (with the old order the old digests still come out).
+const UNSHAPED_STREAM: (usize, u64) = (344, 0xde6f_7718_2006_3e21);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -290,8 +296,11 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// them, which shifts the host's virtual-time clock before the print; the
 /// print is the same moves, only the segment boundaries moved
 /// (`check_all` still holds). Again in its fix round: shorter steps near
-/// the trigger height (`approach_step_at`), same cause.
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x05af_5a6b_8d58_b7a0);
+/// the trigger height (`approach_step_at`), same cause. Again in the
+/// ksk-qung fix round: the host-loss timeout request moved from the
+/// connect to the end of the bring-up (after the driver setup), same cause
+/// (with the old order the old digests still come out).
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xb29f_f9ac_dfbc_73f5);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

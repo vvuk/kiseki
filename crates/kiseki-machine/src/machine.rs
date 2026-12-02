@@ -760,11 +760,33 @@ impl Machine {
     /// (a caller that keeps a record of it, as the daemon's latch file,
     /// writes it while the window in which only the device knew of the
     /// fault is shortest).
+    ///
+    /// A bring-up that fails after it has started a device (anything sent
+    /// beyond identify) makes every device it started safe before it
+    /// returns: halted, heaters off, every motor released, best effort,
+    /// 200 ms per request, a device that does not answer skipped
+    /// ([`MachineError::BringUpCleanup`] carries the original error and
+    /// what failed). The config's host-loss timeout is set on the devices
+    /// only once every device has passed, so a failed bring-up never
+    /// leaves a device with another timeout than it had (ksk-qung).
     pub fn connect_with(
         cfg: PrinterConfig,
         links: Vec<MachineLink>,
         opts: MachineOptions,
         on_fault: &mut dyn FnMut(&ClearedFault),
+    ) -> Result<Machine, MachineError> {
+        Self::connect_inner(cfg, links, opts, on_fault, true)
+    }
+
+    /// [`Machine::connect_with`]; `timeouts`: set the config's host-loss
+    /// timeouts at the end (false: the caller does, after more steps of
+    /// its bring-up, [`Machine::start_with`]).
+    fn connect_inner(
+        cfg: PrinterConfig,
+        links: Vec<MachineLink>,
+        opts: MachineOptions,
+        on_fault: &mut dyn FnMut(&ClearedFault),
+        timeouts: bool,
     ) -> Result<Machine, MachineError> {
         if links.len() != cfg.devices.len() {
             return Err(MachineError::Refused(format!(
@@ -795,7 +817,6 @@ impl Machine {
             })
             .collect::<Result<_, _>>()
             .map_err(|e| MachineError::Refused(e.to_string()))?;
-        let mut devs = Vec::new();
         let mut cleared_faults = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         let desc_of = |d: &DeviceConfig| match &d.link.transport {
@@ -891,152 +912,170 @@ impl Machine {
             }
             identified.push((client, info));
         }
-        // Pass 2: per device, the clock exchange, then what changes the
-        // device's state.
-        for (d, (client, info)) in cfg.devices.iter().zip(identified) {
-            let dev =
-                Device::start(client, info, opts.connect_samples).map_err(|e| map_err(d, e))?;
-            let mut dev = dev;
-            // A fault latched before this session (e.g. `HostLost` after the
-            // previous host went away) would refuse every enable: report
-            // it and clear it.
-            let cleared = dev.client.clear_fault().map_err(|e| MachineError::Device {
-                device: d.name.clone(),
-                source: e,
-            })?;
-            // A locked-out device answers `None` and sends the fault it
-            // holds again, last (after any raised earlier at boot): name
-            // that one, as the device does.
-            let drained = dev.client.drain_events();
-            let held = drained.iter().rev().find_map(|e| match e {
-                Event::Fault(f) => lock_out_cause(f).map(|why| (*f, why)),
-                _ => None,
-            });
-            if let Some((fault, why)) = held {
-                return Err(MachineError::LockedOut {
-                    device: d.name.clone(),
-                    fault,
-                    why,
+        // Pass 2 and the checks after it: every device started (sent
+        // anything beyond identify) is in `started`, made safe if any
+        // step fails (or panics) before the machine exists.
+        let mut started = Started {
+            devs: Vec::new(),
+            names: cfg.devices.iter().map(|d| d.name.clone()).collect(),
+        };
+        let rest = (|| -> Result<_, MachineError> {
+            let devs = &mut started.devs;
+            // Pass 2: per device, the clock exchange, then what changes the
+            // device's state.
+            for (d, (client, info)) in cfg.devices.iter().zip(identified) {
+                let clock =
+                    kiseki_host::clock::ClockModel::new(info.caps.tick_rate_hz, client.clock());
+                devs.push(Device {
+                    client,
+                    info,
+                    clock,
                 });
-            }
-            let before = cleared_faults.len();
-            if let Some(f) = cleared {
-                cleared_faults.push(ClearedFault {
+                let Some(dev) = devs.last_mut() else {
+                    continue;
+                };
+                dev.sync_clock(opts.connect_samples, Duration::from_millis(2))
+                    .map_err(|e| map_err(d, e))?;
+                // A fault latched before this session (e.g. `HostLost` after the
+                // previous host went away) would refuse every enable: report
+                // it and clear it.
+                let cleared = dev.client.clear_fault().map_err(|e| MachineError::Device {
                     device: d.name.clone(),
-                    fault: f,
-                    latched: true,
+                    source: e,
+                })?;
+                // A locked-out device answers `None` and sends the fault it
+                // holds again, last (after any raised earlier at boot): name
+                // that one, as the device does.
+                let drained = dev.client.drain_events();
+                let held = drained.iter().rev().find_map(|e| match e {
+                    Event::Fault(f) => lock_out_cause(f).map(|why| (*f, why)),
+                    _ => None,
                 });
-            }
-            // Faults the device reported besides its latch (it keeps only
-            // its first `StopMotion` or worse; later ones are records,
-            // published as they are raised): those that reached this
-            // session (raised after the identify drain, or still queued
-            // on the device), so that a serious one behind a `HostLost`
-            // latch is not lost. Records published before this host
-            // connected are gone (docs/daemon-proposal.md, section 13).
-            for e in &drained {
-                if let Event::Fault(f) = e
-                    && cleared != Some(*f)
-                {
-                    cleared_faults.push(ClearedFault {
+                if let Some((fault, why)) = held {
+                    return Err(MachineError::LockedOut {
                         device: d.name.clone(),
-                        fault: *f,
-                        latched: false,
+                        fault,
+                        why,
                     });
                 }
+                let before = cleared_faults.len();
+                if let Some(f) = cleared {
+                    cleared_faults.push(ClearedFault {
+                        device: d.name.clone(),
+                        fault: f,
+                        latched: true,
+                    });
+                }
+                // Faults the device reported besides its latch (it keeps only
+                // its first `StopMotion` or worse; later ones are records,
+                // published as they are raised): those that reached this
+                // session (raised after the identify drain, or still queued
+                // on the device), so that a serious one behind a `HostLost`
+                // latch is not lost. Records published before this host
+                // connected are gone (docs/daemon-proposal.md, section 13).
+                for e in &drained {
+                    if let Event::Fault(f) = e
+                        && cleared != Some(*f)
+                    {
+                        cleared_faults.push(ClearedFault {
+                            device: d.name.clone(),
+                            fault: *f,
+                            latched: false,
+                        });
+                    }
+                }
+                for c in &cleared_faults[before..] {
+                    on_fault(c);
+                }
+                // The host-loss timeout is set at the end, once every device
+                // has passed: a failed bring-up leaves each device's as it was.
             }
-            for c in &cleared_faults[before..] {
-                on_fault(c);
-            }
-            apply_host_timeout(&mut dev, d)?;
-            devs.push(dev);
-        }
-        for e in cfg.axes.iter().filter_map(|a| a.endstop.as_ref()) {
-            let ecaps = devs[e.device].info.caps;
-            if e.index >= INPUT_LEVEL_BITS {
-                return Err(MachineError::MissingResource {
-                    device: cfg.devices[e.device].name.clone(),
-                    what: format!(
-                        "endstop {} is input {}: endstops must be inputs 0..{} (`kiseki/input/levels` reports {} inputs)",
-                        e.name,
-                        e.index,
-                        INPUT_LEVEL_BITS - 1,
-                        INPUT_LEVEL_BITS
-                    ),
-                });
-            }
-            if e.index >= ecaps.inputs {
-                return Err(MachineError::MissingResource {
-                    device: cfg.devices[e.device].name.clone(),
-                    what: format!(
-                        "endstop {} is input {}, the device has {} inputs",
-                        e.name, e.index, ecaps.inputs
-                    ),
-                });
-            }
-            configure_input(&mut devs[e.device], &cfg.devices[e.device].name, e)?;
-            if e.floating() {
-                warnings.push(format!(
+            for e in cfg.axes.iter().filter_map(|a| a.endstop.as_ref()) {
+                let ecaps = devs[e.device].info.caps;
+                if e.index >= INPUT_LEVEL_BITS {
+                    return Err(MachineError::MissingResource {
+                        device: cfg.devices[e.device].name.clone(),
+                        what: format!(
+                            "endstop {} is input {}: endstops must be inputs 0..{} (`kiseki/input/levels` reports {} inputs)",
+                            e.name,
+                            e.index,
+                            INPUT_LEVEL_BITS - 1,
+                            INPUT_LEVEL_BITS
+                        ),
+                    });
+                }
+                if e.index >= ecaps.inputs {
+                    return Err(MachineError::MissingResource {
+                        device: cfg.devices[e.device].name.clone(),
+                        what: format!(
+                            "endstop {} is input {}, the device has {} inputs",
+                            e.name, e.index, ecaps.inputs
+                        ),
+                    });
+                }
+                configure_input(&mut devs[e.device], &cfg.devices[e.device].name, e)?;
+                if e.floating() {
+                    warnings.push(format!(
                     "endstop {}:{} has no pull anywhere (no resistor on the board, `pull=\"none\"`): an open switch or open-collector probe floats; homing refuses while it reads triggered",
                     cfg.devices[e.device].name, e.name
                 ));
+                }
             }
-        }
-        let mut motors = Vec::new();
-        for s in &cfg.steppers {
-            let caps = devs[s.motor.device].info.caps;
-            let dname = &cfg.devices[s.motor.device].name;
-            if s.motor.index >= caps.motors {
-                return Err(MachineError::MissingResource {
-                    device: dname.clone(),
-                    what: format!(
-                        "stepper `{}` uses motor {} ({}), the device has {} motors{}",
-                        s.name,
-                        s.motor.index,
-                        s.motor.name,
-                        caps.motors,
-                        if caps.motors == 0 {
-                            " (an image without motors? the firmware build log lists them)"
-                        } else {
-                            ""
-                        }
-                    ),
-                });
-            }
-            if s.motor.index < 8 && caps.unavailable_motors & (1 << s.motor.index) != 0 {
-                return Err(MachineError::MissingResource {
-                    device: dname.clone(),
-                    what: format!(
-                        "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
-                        s.name, s.motor.name, s.motor.index, s.motor.name
-                    ),
-                });
-            }
-            if caps.queue_depth < 4 || caps.groups < 1 {
-                return Err(MachineError::MissingResource {
-                    device: dname.clone(),
-                    what: format!(
-                        "queue depth {} and {} stop groups; need at least 4 and 1",
-                        caps.queue_depth, caps.groups
-                    ),
-                });
-            }
-            let mut info = devs[s.motor.device]
-                .client
-                .driver_info(s.motor.index)
-                .map_err(|e| MachineError::Device {
-                    device: dname.clone(),
-                    source: e,
-                })?;
-            // A module in a socket with a line: tell the device what sits
-            // there (`kiseki/driver/attach`); the motor is gated from now
-            // until configured.
-            if let Some(want) = &s.driver
-                && let Some(sock) = &want.socket
-                && info.is_none()
-            {
-                let c = &mut devs[s.motor.device].client;
-                c.attach_driver(s.motor.index, DriverKind::Tmc2209, want.address)
+            let mut motors = Vec::new();
+            for s in &cfg.steppers {
+                let caps = devs[s.motor.device].info.caps;
+                let dname = &cfg.devices[s.motor.device].name;
+                if s.motor.index >= caps.motors {
+                    return Err(MachineError::MissingResource {
+                        device: dname.clone(),
+                        what: format!(
+                            "stepper `{}` uses motor {} ({}), the device has {} motors{}",
+                            s.name,
+                            s.motor.index,
+                            s.motor.name,
+                            caps.motors,
+                            if caps.motors == 0 {
+                                " (an image without motors? the firmware build log lists them)"
+                            } else {
+                                ""
+                            }
+                        ),
+                    });
+                }
+                if s.motor.index < 8 && caps.unavailable_motors & (1 << s.motor.index) != 0 {
+                    return Err(MachineError::MissingResource {
+                        device: dname.clone(),
+                        what: format!(
+                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
+                            s.name, s.motor.name, s.motor.index, s.motor.name
+                        ),
+                    });
+                }
+                if caps.queue_depth < 4 || caps.groups < 1 {
+                    return Err(MachineError::MissingResource {
+                        device: dname.clone(),
+                        what: format!(
+                            "queue depth {} and {} stop groups; need at least 4 and 1",
+                            caps.queue_depth, caps.groups
+                        ),
+                    });
+                }
+                let mut info = devs[s.motor.device]
+                    .client
+                    .driver_info(s.motor.index)
+                    .map_err(|e| MachineError::Device {
+                        device: dname.clone(),
+                        source: e,
+                    })?;
+                // A module in a socket with a line: tell the device what sits
+                // there (`kiseki/driver/attach`); the motor is gated from now
+                // until configured.
+                if let Some(want) = &s.driver
+                    && let Some(sock) = &want.socket
+                    && info.is_none()
+                {
+                    let c = &mut devs[s.motor.device].client;
+                    c.attach_driver(s.motor.index, DriverKind::Tmc2209, want.address)
                     .map_err(|e| MachineError::DriverMismatch {
                         stepper: s.name.clone(),
                         msg: format!(
@@ -1044,83 +1083,99 @@ impl Machine {
                             s.motor.index
                         ),
                     })?;
-                info = c
-                    .driver_info(s.motor.index)
-                    .map_err(|e| MachineError::Device {
-                        device: dname.clone(),
-                        source: e,
-                    })?;
-            }
-            match (&s.driver, info) {
-                (Some(want), Some(got)) => {
-                    if got.kind != DriverKind::Tmc2209 || got.address != want.address {
-                        return Err(MachineError::DriverMismatch {
-                            stepper: s.name.clone(),
-                            msg: format!(
-                                "device reports {:?} at address {}, the {} says TMC2209 at {}",
-                                got.kind,
-                                got.address,
-                                if want.socket.is_some() {
-                                    "config's socket module"
-                                } else {
-                                    "board file"
-                                },
-                                want.address
-                            ),
-                        });
-                    }
+                    info = c
+                        .driver_info(s.motor.index)
+                        .map_err(|e| MachineError::Device {
+                            device: dname.clone(),
+                            source: e,
+                        })?;
                 }
-                (None, None) => {
-                    warnings.push(format!(
+                match (&s.driver, info) {
+                    (Some(want), Some(got)) => {
+                        if got.kind != DriverKind::Tmc2209 || got.address != want.address {
+                            return Err(MachineError::DriverMismatch {
+                                stepper: s.name.clone(),
+                                msg: format!(
+                                    "device reports {:?} at address {}, the {} says TMC2209 at {}",
+                                    got.kind,
+                                    got.address,
+                                    if want.socket.is_some() {
+                                        "config's socket module"
+                                    } else {
+                                        "board file"
+                                    },
+                                    want.address
+                                ),
+                            });
+                        }
+                    }
+                    (None, None) => {
+                        warnings.push(format!(
                         "stepper `{}` ({}:{}): no driver register bus (socket module or plain STEP/DIR driver): its current is whatever the module is set to (VREF), nothing is configured over UART",
                         s.name, dname, s.motor.name
                     ));
+                    }
+                    (Some(_), None) => {
+                        return Err(MachineError::DriverMismatch {
+                            stepper: s.name.clone(),
+                            msg: "the device has no driver register bus for this motor".into(),
+                        });
+                    }
+                    (None, Some(_)) => {
+                        return Err(MachineError::DriverMismatch {
+                            stepper: s.name.clone(),
+                            msg:
+                                "the device has a driver register bus the config does not configure"
+                                    .into(),
+                        });
+                    }
                 }
-                (Some(_), None) => {
-                    return Err(MachineError::DriverMismatch {
-                        stepper: s.name.clone(),
-                        msg: "the device has no driver register bus for this motor".into(),
-                    });
-                }
-                (None, Some(_)) => {
-                    return Err(MachineError::DriverMismatch {
-                        stepper: s.name.clone(),
-                        msg: "the device has a driver register bus the config does not configure"
-                            .into(),
-                    });
+                let p = devs[s.motor.device]
+                    .client
+                    .request::<kiseki_proto::Position>(&GetPosition {
+                        motor: s.motor.index,
+                    })
+                    .map_err(|e| MachineError::Device {
+                        device: dname.clone(),
+                        source: e,
+                    })?
+                    .map_err(|e| MachineError::Device {
+                        device: dname.clone(),
+                        source: HostError::Invalid(format!("{e:?}")),
+                    })?;
+                motors.push(Motor {
+                    stepper: s.name.clone(),
+                    device: s.motor.device,
+                    index: s.motor.index,
+                    spm: s.steps_per_mm(),
+                    sign: if s.invert { -1.0 } else { 1.0 },
+                    raw: p.position,
+                    offset_mm: 0.0,
+                    e: if s.role == kiseki_config::Role::E {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                });
+            }
+            check_step_rates(&cfg, &kin, devs, &motors)?;
+            let thermal = crate::thermal::Thermal::connect(&cfg, devs)?;
+            let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, devs, &mut warnings);
+            if timeouts {
+                for (dev, d) in devs.iter_mut().zip(&cfg.devices) {
+                    apply_host_timeout(dev, d)?;
                 }
             }
-            let p = devs[s.motor.device]
-                .client
-                .request::<kiseki_proto::Position>(&GetPosition {
-                    motor: s.motor.index,
-                })
-                .map_err(|e| MachineError::Device {
-                    device: dname.clone(),
-                    source: e,
-                })?
-                .map_err(|e| MachineError::Device {
-                    device: dname.clone(),
-                    source: HostError::Invalid(format!("{e:?}")),
-                })?;
-            motors.push(Motor {
-                stepper: s.name.clone(),
-                device: s.motor.device,
-                index: s.motor.index,
-                spm: s.steps_per_mm(),
-                sign: if s.invert { -1.0 } else { 1.0 },
-                raw: p.position,
-                offset_mm: 0.0,
-                e: if s.role == kiseki_config::Role::E {
-                    1.0
-                } else {
-                    0.0
-                },
-            });
-        }
-        check_step_rates(&cfg, &kin, &devs, &motors)?;
-        let mut thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
-        let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, &mut devs, &mut warnings);
+            Ok((motors, thermal, eddy_probe))
+        })();
+        let (motors, mut thermal, eddy_probe) = match rest {
+            Ok(r) => r,
+            Err(e) => {
+                let errs = started.make_safe();
+                return Err(e.with_cleanup(errs));
+            }
+        };
+        let devs = std::mem::take(&mut started.devs);
         let abort = Arc::new(AtomicBool::new(false));
         let halt_gate = Arc::new(HaltGate::default());
         let n = devs.len();
@@ -1242,27 +1297,74 @@ impl Machine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = gate;
     }
 
-    /// [`Machine::connect`] then [`Machine::configure`].
+    /// [`Machine::connect`] then [`Machine::configure`], then the host-loss
+    /// timeouts; see [`Machine::start_with`].
     pub fn start(
         cfg: PrinterConfig,
         links: Vec<MachineLink>,
         opts: MachineOptions,
     ) -> Result<Machine, MachineError> {
-        let m = Self::connect(cfg, links, opts)?;
-        m.configure()?;
-        Ok(m)
+        Self::start_with(cfg, links, opts, &mut |_| {})
     }
 
     /// [`Machine::start`] with [`Machine::connect_with`]'s `on_fault`.
+    ///
+    /// The config's host-loss timeouts are set last, after the drivers are
+    /// configured; a failure of the configuration (or of setting them)
+    /// shuts the machine down (every device halted, heaters off, every
+    /// motor released, as [`Machine::connect_with`] does for its own
+    /// steps), so a failed bring-up leaves no device with drivers enabled
+    /// or another host-loss timeout than it had (ksk-qung).
     pub fn start_with(
         cfg: PrinterConfig,
         links: Vec<MachineLink>,
         opts: MachineOptions,
         on_fault: &mut dyn FnMut(&ClearedFault),
     ) -> Result<Machine, MachineError> {
-        let m = Self::connect_with(cfg, links, opts, on_fault)?;
-        m.configure()?;
-        Ok(m)
+        let m = Self::connect_inner(cfg, links, opts, on_fault, false)?;
+        // A panic in between: the machine's `Drop` halts and releases.
+        let r = m.configure().and_then(|()| m.apply_host_timeouts());
+        match r {
+            Ok(()) => Ok(m),
+            Err(e) => {
+                let errs = m.abandon();
+                Err(e.with_cleanup(errs))
+            }
+        }
+    }
+
+    /// Set every device's host-loss timeout from the config.
+    fn apply_host_timeouts(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        let cfg = g.cfg.clone();
+        for (dev, d) in g.devs.iter_mut().zip(&cfg.devices) {
+            apply_host_timeout(dev, d)?;
+        }
+        Ok(())
+    }
+
+    /// A failed bring-up: heaters off, every device halted, every motor
+    /// released (as `Drop` does, bounded at 200 ms per request), the
+    /// machine shut down; what failed, in words.
+    fn abandon(&self) -> Vec<String> {
+        let mut g = lock(&self.inner);
+        if g.state == State::Shutdown {
+            return Vec::new();
+        }
+        for d in g.devs.iter_mut() {
+            d.client.timeout = Duration::from_millis(200);
+        }
+        g.heaters_off();
+        g.halt_all(None);
+        let r = g.release_all();
+        g.motor_fans_idle();
+        g.state = State::Shutdown;
+        g.homed = [false; 3];
+        self.stop.store(true, Ordering::Relaxed);
+        r.err()
+            .map(|(d, e)| format!("device `{d}`: release: {e}"))
+            .into_iter()
+            .collect()
     }
 
     /// Faults the devices held from an earlier session, cleared at
@@ -2567,6 +2669,66 @@ impl Drop for Machine {
             let _ = g.release_all();
             g.motor_fans_idle();
             g.state = State::Shutdown;
+        }
+    }
+}
+
+/// The devices a bring-up has started (sent anything beyond identify),
+/// in config order, before the machine exists. Made safe by
+/// [`Started::make_safe`] when the bring-up fails, and by `Drop` (errors
+/// ignored) when it panics; emptied when the machine takes them.
+struct Started {
+    devs: Vec<Device<HubLink>>,
+    names: Vec<String>,
+}
+
+impl Started {
+    /// Best effort, every started device: halt, every heater off, every
+    /// motor released, with a 200 ms limit per request; a device that
+    /// does not answer the halt is skipped (its host-loss timeout, never
+    /// changed by this bring-up, is the backstop). Returns what failed.
+    fn make_safe(&mut self) -> Vec<String> {
+        let mut errs = Vec::new();
+        for (dev, name) in self.devs.iter_mut().zip(&self.names) {
+            let caps = dev.info.caps;
+            let c = &mut dev.client;
+            c.timeout = Duration::from_millis(200);
+            if let Err(e) = c.halt() {
+                errs.push(format!("device `{name}`: halt: {e}; skipped"));
+                continue;
+            }
+            match c.thermal_info() {
+                Ok(t) => {
+                    for h in 0..t.heaters {
+                        if let Err(e) = c.set_heater(h, 0, 0) {
+                            errs.push(format!("device `{name}`: heater {h} off: {e}"));
+                        }
+                    }
+                }
+                Err(e) => errs.push(format!("device `{name}`: thermal info: {e}")),
+            }
+            for m in 0..caps.motors {
+                if m < 8 && caps.unavailable_motors & (1 << m) != 0 {
+                    continue;
+                }
+                if let Err(e) = c.enable_motor(m, false) {
+                    let gone = matches!(e, HostError::Timeout(_) | HostError::Link(_));
+                    errs.push(format!("device `{name}`: release motor {m}: {e}"));
+                    if gone {
+                        break;
+                    }
+                }
+            }
+        }
+        self.devs.clear();
+        errs
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if !self.devs.is_empty() {
+            let _ = self.make_safe();
         }
     }
 }

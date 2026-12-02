@@ -1074,3 +1074,101 @@ pub fn thermal_spec(
         seed: opts.seed ^ 0x7e57 ^ dev as u64,
     }
 }
+
+/// TEST SUPPORT: a host-side link of a simulated device (virtual time)
+/// that can be handed out again and again, as a USB device stays plugged
+/// in while host processes come and go. [`Reattach::link`] gives a fresh
+/// link for each bring-up; dropping it (the host's session ending) leaves
+/// the simulated device running with all its state (a board that keeps
+/// what an earlier host left it in). One link is attached at a time: a new
+/// one replaces the last for the device's replies.
+pub struct Reattach {
+    clock: kiseki_time::Clock,
+    mtu: usize,
+    to_dev: Arc<Mutex<kiseki_link::vlink::VirtualTx>>,
+    to_host: Arc<Mutex<Option<kiseki_link::vlink::VirtualTx>>>,
+    seed: u64,
+    /// The attached link's number; datagrams of an older one are dropped.
+    attached: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for Reattach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reattach")
+    }
+}
+
+impl Reattach {
+    /// Take over `link` (one of [`SimPrinter::spawn`]'s links in a virtual
+    /// world); `None` for any other kind.
+    pub fn new(link: MachineLink) -> Option<Reattach> {
+        use kiseki_link::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
+        let MachineLink::Virtual(v) = link else {
+            return None;
+        };
+        let (clock, mtu) = (v.clock(), v.mtu());
+        let (tx, mut rx) = v.split();
+        let to_host: Arc<Mutex<Option<kiseki_link::vlink::VirtualTx>>> = Arc::default();
+        let th = to_host.clone();
+        // The device's replies go to whichever host link is attached; ends
+        // when the simulated device stops.
+        clock
+            .spawn_daemon("reattach-up", move || {
+                let mut buf = vec![0u8; mtu];
+                while let Ok(r) = rx.recv_timeout(&mut buf, Duration::MAX) {
+                    if let Some(n) = r
+                        && let Ok(mut g) = th.lock()
+                        && let Some(t) = g.as_mut()
+                    {
+                        let _ = t.send(&buf[..n]);
+                    }
+                }
+            })
+            .ok()?;
+        Some(Reattach {
+            clock,
+            mtu,
+            to_dev: Arc::new(Mutex::new(tx)),
+            to_host,
+            seed: 1,
+            attached: Arc::default(),
+        })
+    }
+
+    /// A fresh host-side link to the device.
+    pub fn link(&mut self) -> MachineLink {
+        use kiseki_link::{LinkRx, LinkTx, SplitLink};
+        self.seed += 1;
+        let (host, far) = kiseki_link::vlink::link_pair(&self.clock, self.mtu, self.seed);
+        let (ftx, mut frx) = far.split();
+        let attached = self.attached.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut g) = self.to_host.lock() {
+            *g = Some(ftx);
+        }
+        let (to_dev, mtu, now) = (self.to_dev.clone(), self.mtu, self.attached.clone());
+        // The host's datagrams to the device, until the host drops its end.
+        let _ = self.clock.spawn_daemon("reattach-down", move || {
+            let mut buf = vec![0u8; mtu];
+            while let Ok(r) = frx.recv_timeout(&mut buf, Duration::MAX) {
+                if let Some(n) = r
+                    && now.load(Ordering::SeqCst) == attached
+                    && let Ok(mut t) = to_dev.lock()
+                {
+                    let _ = t.send(&buf[..n]);
+                }
+            }
+        });
+        MachineLink::Virtual(host)
+    }
+
+    /// Cut the attached link both ways, as a host that died (or a cable
+    /// pulled at the host end): its later datagrams never reach the
+    /// device, the device's replies go nowhere, and the host's link sees
+    /// its far end close. The device notices nothing.
+    pub fn sever(&self) {
+        self.attached.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut g) = self.to_host.lock() {
+            *g = None;
+        }
+    }
+}

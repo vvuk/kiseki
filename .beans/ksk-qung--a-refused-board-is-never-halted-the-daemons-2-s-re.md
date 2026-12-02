@@ -34,3 +34,37 @@ Found by the delta review of the firmware build tool's slice 4 (2026-12-01); tru
   (PROPOSED row), hardware test 224.
 - Deferred: ksk-ah7s (debug CLI polling other requests is host traffic),
   ksk-6c1g (host-side release of a refused board as a fast path).
+
+## Fix round (review of 031f92eb)
+
+- Finding 1 (major): a bring-up that fails after pass 1 had already sent
+  counted traffic to the devices it started, so a retrying daemon kept a
+  dead host's drivers enabled on them and re-applied its config's
+  host-loss timeout (possibly `Off`) every 2 s. Now `Machine::connect_with`
+  keeps every started device in a `Started` guard and, on any error (or a
+  panic, on unwind), halts it, sets every heater off and releases every
+  motor (200 ms per request, a mute device skipped; cleanup errors beside
+  the original in `MachineError::BringUpCleanup`); `Machine::start_with`
+  shuts the machine down if the driver configuration fails. The config's
+  host-loss timeouts are set only once the whole bring-up passed (end of
+  `connect_with`; after the driver configuration in `start_with`). Same
+  code for the daemon retry, `session.reconnect`, `config.reload` and
+  `kiseki-cli --config`. Simulator: safe by the end of the first failed
+  attempt (0.18 s through the daemon, 0.20 to 0.31 s at machine level),
+  never re-enabled in 60 s of retries. Tests:
+  `kiseki-machine/tests/failed_bringup.rs` (locked-out toolhead, `Off` in
+  the retrying config, a silent TMC2209, a failing cleanup, a panic),
+  `kiseki-daemon/tests/failed_bringup.rs`; test support
+  `kiseki_machine::sim::Reattach` (boards that persist across host
+  sessions).
+- Finding 2: identify alone no longer starts thermal reports and, on a
+  board whose timer ran out idle, leaves `host_active` false (an unforced
+  CAN reset is accepted). Both kept as intended, documented (protocol.md,
+  decisions PROPOSED) and tested (`identify_alone_is_not_an_active_host`).
+- Finding 3: a motor enable or heater command restarts the timer before it
+  takes effect; `tests_ctx_schedule::enable_right_at_the_limit_restarts_the_timer_first`
+  (fails with the old order).
+- Finding 4: hardware test 224 rewritten (all drivers enabled, Z resting on
+  a support, a second part for a failure after pass 1).
+- ksk-6c1g closed: a pass-1 refusal stays device-side by design; the
+  failure after pass 1 is now released by the host.

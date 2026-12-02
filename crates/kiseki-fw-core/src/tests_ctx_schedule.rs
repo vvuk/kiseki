@@ -1316,3 +1316,51 @@ fn ctx_refused_tick_lock_out_stops_motion_until_reset() {
         });
     }
 }
+
+// ------------------------------------------------ host-loss timer and enable
+
+/// Review finding 3 of ksk-qung: a motor enable that is the first counted
+/// message after a silence just under the host-loss limit (identify does
+/// not count) restarts the timer before M can apply it. The interrupt is
+/// forced in right after L queued the enable for M (`Point::SendM`) and
+/// runs ticks past the limit: M energises the driver, H's host watch runs,
+/// and the driver must stay enabled with no `HostLost`. With the restart
+/// after the dispatch (as before the fix) this releases at once.
+#[test]
+#[cfg_attr(miri, ignore = "100 000 ticks over the interrupt hand-off")]
+fn enable_right_at_the_limit_restarts_the_timer_first() {
+    with_ctx(0, 0, |h| {
+        h.req(
+            HostTimeoutEp::REQ_ID,
+            &Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)),
+        );
+        let r = CHORE_ROTATION.len() as u32;
+        let limit_ticks = HOST_TIMEOUT_MIN_MS * 1_000 / PERIOD;
+        for _ in 0..(limit_ticks - 4 * r) {
+            h.tick();
+        }
+        h.pump();
+        assert!(h.seen.faults.is_empty(), "{:?}", h.seen.faults);
+        h.req(Identify::REQ_ID, &());
+        h.sched.borrow_mut().forced = Some((Point::SendM, std::vec![Op::Tick; 8 * r as usize]));
+        h.enable(0);
+        assert!(
+            h.sched.borrow().forced.is_none(),
+            "the forced preemption ran"
+        );
+        h.settle();
+        for _ in 0..(4 * r) {
+            h.tick();
+            h.pump();
+        }
+        assert!(
+            !h.seen.faults.iter().any(|f| f.code == FaultCode::HostLost),
+            "{:?}",
+            h.seen.faults
+        );
+        assert!(
+            h.l.motor_enabled(0),
+            "released by a timer the enable restarted"
+        );
+    });
+}

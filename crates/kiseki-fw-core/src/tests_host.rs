@@ -15,6 +15,8 @@ const HZ: u32 = 1_000_000;
 struct Mock {
     now: Tick,
     enables: Vec<(u8, bool)>,
+    /// One ADC channel (thermal reports are due while a host is active).
+    adc: bool,
 }
 
 impl Clock for Mock {
@@ -37,7 +39,14 @@ impl StepOutput for Mock {
 impl DeviceIdentity for Mock {}
 impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
-impl Thermal for Mock {}
+impl Thermal for Mock {
+    fn adc_count(&self) -> u8 {
+        u8::from(self.adc)
+    }
+    fn adc_read(&mut self, _ch: u8) -> Option<u16> {
+        Some(3000)
+    }
+}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0
@@ -439,6 +448,66 @@ fn session_traffic_after_identify_keeps_it_alive() {
         assert!(run(&mut d, 4_000, 100).is_empty());
         let mut o = out();
         send(&mut d, &mut o, Identify::REQ_ID, &());
+        ping(&mut d);
+    }
+    assert!(d.motor_enabled(0));
+}
+
+/// Review finding 2 of ksk-qung, stated in protocol.md "Host-loss
+/// watchdog": a host that has only identified is not an active host. (a)
+/// Thermal reports wait for the first counted message, which a bring-up
+/// sends right after identify (the clock exchange), before it reads any
+/// temperature. (b) On a board whose timer ran out idle `host_active`
+/// stays false after an identify, so on CAN such a board accepts an
+/// unforced node reset (no session to protect).
+#[test]
+fn identify_alone_is_not_an_active_host() {
+    let mut d = dev_at(0);
+    d.hal_mut().adc = true;
+    let mut o = out();
+    send(&mut d, &mut o, Identify::REQ_ID, &());
+    send(&mut d, &mut o, Describe::REQ_ID, &());
+    let reports = |d: &mut Dev| {
+        let mut n = 0;
+        for _ in 0..20 {
+            let t = d.hal().now.wrapping_add(10_000);
+            d.hal_mut().now = t;
+            let mut o = out();
+            d.poll(&mut o);
+            n += o.all::<ThermalReport>(ThermalTopic::TOPIC_ID).len();
+        }
+        n
+    };
+    assert_eq!(reports(&mut d), 0, "no thermal reports to an identify");
+    // Past the idle expiry (counted from boot, silent): an identify does
+    // not make the host active again.
+    assert!(run(&mut d, 6_000, 100).is_empty());
+    let mut o = out();
+    send(&mut d, &mut o, Identify::REQ_ID, &());
+    assert!(!d.host_active(), "identify alone after the timer ran out");
+    ping(&mut d);
+    assert!(d.host_active());
+    assert!(
+        reports(&mut d) > 0,
+        "reports start on the first counted message"
+    );
+}
+
+/// Review finding 3 of ksk-qung: an enable that is the first counted
+/// message after a silence just under the limit is never released by the
+/// timer that its own arrival restarts. Here the enable lands 1 ms before
+/// the limit and the device runs on another 10 s with session traffic
+/// every 4 s. (The preempted ordering is pinned in
+/// `tests_ctx_schedule::enable_right_at_the_limit_restarts_the_timer_first`.)
+#[test]
+fn enable_just_before_the_limit_is_not_released() {
+    let mut d = dev_at(0);
+    let mut o = out();
+    send(&mut d, &mut o, Identify::REQ_ID, &());
+    assert!(run(&mut d, 4_999, 1).is_empty());
+    enable(&mut d, 0);
+    for _ in 0..3 {
+        assert!(run(&mut d, 3_000, 1).is_empty());
         ping(&mut d);
     }
     assert!(d.motor_enabled(0));

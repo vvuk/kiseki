@@ -419,13 +419,48 @@ yet confirmed by the user).
   `kiseki/describe` (PROPOSED, ksk-qung, 2026-12-01). Unknown keys and
   unparseable datagrams do not count either. A host sends identify (and
   describe when the schema hash matches) before it decides to adopt a
-  board, and a bring-up that refuses one (id, previous id, schema hash,
-  build hash, link kind) sends it nothing else; so a host that refuses a
-  board, retries every 2 s or polls identify cannot keep a dead host's
-  drivers enabled: they release at the timeout counted from the last
-  session message. Identify still lets the device's held faults go out
-  (a lock-out reaches whoever identifies). CAN discovery frames never
-  counted (below). No wire change; `SCHEMA_HASH` unchanged.
+  board, and a bring-up that refuses one in its first pass (id, previous
+  id, schema hash, build hash, link kind) sends it nothing else; so a host
+  that refuses a board that way, retries every 2 s or polls identify
+  cannot keep a dead host's drivers enabled: they release at the timeout
+  counted from the last session message. Identify still lets the device's
+  held faults go out (a lock-out reaches whoever identifies). CAN
+  discovery frames never counted (below). No wire change; `SCHEMA_HASH`
+  unchanged.
+  - A bring-up that fails AFTER its first pass (a later device locked out,
+    a missing resource, a driver mismatch, a TMC2209 that does not answer,
+    a thermal error, ...) has already sent counted traffic (clock exchange,
+    fault clear) to the devices it started. The host then makes every
+    started device safe before it lets the links go (`Machine::connect_with`,
+    `Machine::start_with`; PROPOSED, ksk-qung fix round): a halt, every
+    heater off, every motor released, 200 ms per request at most, a device
+    that does not answer skipped, errors reported beside the bring-up's own
+    (`MachineError::BringUpCleanup`). It also sets the config's
+    `host-loss-timeout` on the devices only once the whole bring-up has
+    passed on every device, so a failed bring-up never leaves a device with
+    another timeout than it had (in particular never `Off`). The device's
+    timeout, unchanged, is the backstop for a device the cleanup cannot
+    reach and for a host process that dies mid bring-up (a panic on the
+    bring-up's own thread unwinds through the cleanup). Measured on the
+    simulator with a dead host's mainboard energised and heating and the
+    toolhead locked out, retried every 2 s for 60 s: released and heater
+    off by the end of the first failed attempt (0.18 to 0.31 s after the
+    host died, never re-enabled; `kiseki-machine/tests/failed_bringup.rs`,
+    `kiseki-daemon/tests/failed_bringup.rs`); before the fix the drivers
+    stayed enabled for all 60 s.
+  - A host that has only identified is not an active host (PROPOSED,
+    ksk-qung fix round): the device sends no thermal reports until the
+    first counted message (a bring-up's clock exchange comes right after
+    identify, before it reads any temperature), and a board whose timer ran
+    out idle still reads as having no active host after an identify, so on
+    CAN it accepts an unforced node reset (there is no session to protect).
+    Both are fw-core tests (`identify_alone_is_not_an_active_host`).
+  - A driver enable or heater command restarts the timer before it takes
+    effect (fw-core, `link.rs`): an enable that is the first counted
+    message after a silence just under the limit cannot be released at
+    once by the timer it restarts, even with the interrupt preempting
+    between the enable and the end of its handling
+    (`tests_ctx_schedule::enable_right_at_the_limit_restarts_the_timer_first`).
   - *Hazard* a host died with drivers enabled (heaters commanded) and
     another host keeps identifying the board without adopting it. *Mechanism*
     identify and describe do not restart the device's timer (device side,
@@ -441,8 +476,9 @@ yet confirmed by the user).
   - Not covered: any other request does count. A debug `kiseki-cli`
     command (clock, position, status) is a host session by design, so a
     tool polling those keeps the drivers on (bean ksk-ah7s). The host
-    does not halt a refused board: a halt keeps drivers enabled, and
-    releasing them needs the board's schema (bean ksk-6c1g).
+    sends nothing more to a board it refuses in the first pass (its
+    schema may be unknown, its identity is wrong): the device rule above
+    is the mechanism there (bean ksk-6c1g, scrapped).
 - **Expiry**: the device halts (motion, pin schedule, stop groups) and
   releases every driver. If anything was moving or enabled it latches a
   `HostLost` fault (`FaultSource::System`, severity `Shutdown`, `detail` =

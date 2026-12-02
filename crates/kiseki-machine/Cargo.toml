@@ -57,6 +57,10 @@ name = "host_loss"
 required-features = ["sim"]
 
 [[test]]
+name = "failed_bringup"
+required-features = ["sim"]
+
+[[test]]
 name = "review"
 required-features = ["sim"]
 

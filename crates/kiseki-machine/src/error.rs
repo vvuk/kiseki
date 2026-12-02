@@ -126,6 +126,15 @@ pub enum MachineError {
         /// The cause in words.
         why: &'static str,
     },
+    /// A bring-up failed (`source`) and making the devices it had started
+    /// safe failed too, for some of them (`cleanup`).
+    #[error("{source} (making the devices this bring-up started safe: {cleanup})")]
+    BringUpCleanup {
+        /// The bring-up's own error.
+        source: Box<MachineError>,
+        /// What the cleanup could not do.
+        cleanup: String,
+    },
     /// A resource the config uses is not on the device.
     #[error("device `{device}`: {what}")]
     MissingResource {
@@ -225,4 +234,27 @@ pub enum MachineError {
         /// Largest reachable axis velocity, mm/s.
         max_velocity: f64,
     },
+}
+
+impl MachineError {
+    /// `self`, with what a failed bring-up's cleanup could not do
+    /// (nothing: `self` unchanged).
+    pub fn with_cleanup(self, errs: Vec<String>) -> MachineError {
+        if errs.is_empty() {
+            self
+        } else {
+            MachineError::BringUpCleanup {
+                source: Box::new(self),
+                cleanup: errs.join("; "),
+            }
+        }
+    }
+
+    /// The bring-up's own error under a [`MachineError::BringUpCleanup`].
+    pub fn root(&self) -> &MachineError {
+        match self {
+            MachineError::BringUpCleanup { source, .. } => source.root(),
+            e => e,
+        }
+    }
 }
