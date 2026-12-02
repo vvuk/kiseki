@@ -11,7 +11,7 @@ refused during a session), F6 (stale doc comment and doubled command name).
 Slices:
 1. kiseki-machine (sweep callback, session read, X/Y refusal, text fixes), kiseki-api, kiseki-daemon,
    kiseki-cli --daemon eddy, virtual-time tests; about 1200 lines.
-2. web `#/probe` page; about 600 lines.
+2. web `#/calibration` page; about 600 lines.
 
 ## 13. Decisions needed from the user
 
@@ -39,5 +39,5 @@ Slices:
 7. **New error code `stale`.** (a) add it; (b) reuse `refused` with a
    message. Recommend (a): the page must branch (re-read and re-enable)
    rather than show an error.
-8. **Page placement.** (a) own page `#/probe`; (b) a panel on `#/control`.
+8. **Page placement.** (a) own page `#/calibration`; (b) a panel on `#/control`.
    Recommend (a): the procedure is modal and refuses most of `#/control`.

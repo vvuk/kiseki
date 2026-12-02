@@ -1,6 +1,6 @@
 ---
 # ksk-z7rn
-title: 'Eddy calibration via daemon, slice 2: web #/probe page'
+title: 'Eddy calibration via daemon, slice 2: web #/calibration page'
 status: todo
 type: task
 created_at: 2026-12-02T20:43:08Z

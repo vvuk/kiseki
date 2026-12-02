@@ -30,7 +30,7 @@ is needed: every call is host-side over existing endpoints).
 | F3 | A fault (`fault_lost`: estop, abort, link loss) closes the session; `disable()` and `shutdown()` do not (the session survives a disable; jogs are then refused by `require_ready`, and allowed again after `enable` with Z unhomed) | `machine.rs` 3828, 1635, 2630 | the daemon reads the machine's session flag; it never keeps its own copy as truth |
 | F4 | The jog budget lives in the `Machine` value: it survives faults and `abort`, but a new `Machine` (`session.reconnect`, changed `config.reload`, daemon restart) starts at zero | `EddyProbeRt::jog` | in the daemon the budget is "since Z was homed **in this session**"; OPEN row, left to ksk-p09v (section 8) |
 | F5 | The machine does not refuse X/Y moves while a session is open. `accept` sweeps Z at the **current** X/Y: an X/Y move between `start` and `accept` calibrates at the wrong point, possibly with no metal under the coil | `eddy_probe.rs` `eddy_probe_cal_begin`, sweep | refuse it (decision 4) |
-| F6 | Doc comment on `Machine::eddy_probe_jog` says "at most 1 mm per call"; the code's `MAX_JOG_MM` is 5 mm (user decision 2026-12-01). Messages name `eddy-eddy-probe-calibrate` (doubled prefix) | `machine.rs` 2525, `eddy_probe.rs` | fix in slice 1 (comment and text only) |
+| F6 | Doc comment on `Machine::eddy_probe_jog` says "at most 1 mm per call"; the code's `MAX_JOG_MM` is 5 mm (user decision 2026-12-01). Messages name `eddy-probe-calibrate` (doubled prefix) | `machine.rs` 2525, `eddy_probe.rs` | fix in slice 1 (comment and text only) |
 | F7 | `kiseki-daemon --sim` already redirects the calibration file to `$TMPDIR/kiseki-sim-<file>` and uses the simulator's model calibration, as the CLI does | `kiseki-daemon/src/main.rs` 174-205 | nothing new for the simulator path |
 | F8 | `accept` holds the machine lock for the whole sweep (about 52 moves plus 51 x 150 ms of settle and sampling: estimated 12 to 15 s on the Ender 3 defaults, unmeasured). `estop` sets the abort flag before locking; the sweep checks it at every move and `abort_point` | `eddy_probe_sweep` | estop ends the sweep within one point (section 5) |
 
@@ -237,7 +237,7 @@ budget should outlive a `Machine` (F4).
 
 ## 9. Web page (slice 2)
 
-A page of its own, `#/probe` ("Probe"), not a panel on `#/control`: the
+A page of its own, `#/calibration` ("Probe"), not a panel on `#/control`: the
 procedure is modal, step by step, and refuses most of what `#/control`
 offers while it runs. It uses only the methods above, the state document
 and `machine.home`.
@@ -270,7 +270,7 @@ opened while another drives the session shows the current step.
 | slice | crates | contents | rough size | hardware tests owed (listed, not written) |
 |---|---|---|---|---|
 | 1 | `kiseki-machine` (3.3: callback, session read, X/Y refusal, F6 text), `kiseki-api`, `kiseki-daemon`, `kiseki-cli` (`--daemon eddy status\|start\|jog MM\|accept\|abort\|reset-jog`; the CLI reads the state for `session`/`jogs`, never retries), `web/` types only | API, rules of sections 4 to 6, tests of section 7, user guide page 09 section, `docs/eddy-probe.md` "User procedure" variant through the daemon | about 1200 lines incl. tests | daemon calibration on the Ender 3 (jog up first, lower, accept, home Z without restart); a duplicate jog over a real WebSocket (two clients) does not move twice; estop and `machine.abort` mid-sweep on hardware (time to halt); the refusals of 5.4 on a live session; the SIGTERM drop warning (carriage supported) |
-| 2 | `web/` | `#/probe` page, view-model tests (vitest) against the fixture | about 600 lines | the page end to end on the Ender 3; page reload and a second browser during a session |
+| 2 | `web/` | `#/calibration` page, view-model tests (vitest) against the fixture | about 600 lines | the page end to end on the Ender 3; page reload and a second browser during a session |
 
 Each slice lands alone; slice 2 needs slice 1's API. Review: one round,
 delta review on the jog rules (safety-critical: blind Z).
@@ -312,5 +312,5 @@ delta review on the jog rules (safety-critical: blind Z).
 7. **New error code `stale`.** (a) add it; (b) reuse `refused` with a
    message. Recommend (a): the page must branch (re-read and re-enable)
    rather than show an error.
-8. **Page placement.** (a) own page `#/probe`; (b) a panel on `#/control`.
+8. **Page placement.** (a) own page `#/calibration`; (b) a panel on `#/control`.
    Recommend (a): the procedure is modal and refuses most of `#/control`.

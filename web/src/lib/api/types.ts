@@ -44,6 +44,7 @@ export const ERROR_CODES = [
   'not-found',
   'io',
   'too-large',
+  'stale',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['state', 'event', 'console', 'job'] as const;
@@ -161,6 +162,71 @@ export interface StateDoc {
   queue: QueueState;
   /** Reserved for extension-published state, keyed by extension name. */
   ext: { [name: string]: unknown };
+  /** Eddy probe calibration state; null without an eddy probe or a machine. */
+  eddy: EddyState | null;
+}
+
+export interface EddyReading {
+  freq_hz: number;
+  std_hz: number;
+  samples: number;
+  errors: number;
+  far: number;
+  /** height, below, above, far or uncalibrated */
+  at: string;
+  height_mm: N;
+  text: string;
+}
+
+export interface EddyBudget {
+  down: number;
+  up: number;
+  max_descent: number;
+}
+
+export interface EddyCalibration {
+  points: number;
+  range_mm: number[];
+  freq_hz: number[];
+  rms_mm: number;
+  max_residual_mm: number;
+}
+
+export interface EddySessionState {
+  /** Below 2^53 (exact as a number). Echoed by eddy.jog and eddy.accept. */
+  id: number;
+  /** Echoed by eddy.jog and eddy.accept; a stale value is refused `stale`. */
+  jogs: number;
+  started_by: number;
+  /** open or sweeping */
+  step: string;
+}
+
+export interface EddySweep {
+  index: number;
+  total: number;
+  z: number;
+}
+
+export interface EddyLastResult {
+  ok: boolean;
+  message: string;
+  calibration: EddyCalibration | null;
+}
+
+export interface EddyState {
+  name: string;
+  problem: S;
+  calibrated: EddyCalibration | null;
+  uncalibrated: S;
+  session: EddySessionState | null;
+  budget: EddyBudget;
+  last_reading: EddyReading | null;
+  last_reading_t_s: N;
+  sweep: EddySweep | null;
+  last_result: EddyLastResult | null;
+  /** Why the last session ended without an accept, until the next start. */
+  closed: S;
 }
 
 export interface Event {
@@ -243,6 +309,35 @@ export interface LogResult {
   more: boolean;
   first_seq: number;
 }
+export interface EddyStatusResult {
+  eddy: EddyState;
+  reading_error: S;
+  output: string[];
+}
+export interface EddyStartResult {
+  session: number;
+  jogs: number;
+  reading: EddyReading;
+  output: string[];
+}
+export interface EddyJogResult {
+  jogs: number;
+  reading: EddyReading;
+  budget: EddyBudget;
+}
+export interface EddyAcceptResult {
+  calibration: EddyCalibration;
+  warnings: string[];
+  file: string;
+  output: string[];
+}
+export interface EddyAbortResult {
+  was_open: boolean;
+}
+export interface EddyResetJogResult {
+  down: number;
+  up: number;
+}
 export interface JobStartResult {
   file: string;
   total_bytes: N;
@@ -271,6 +366,14 @@ export interface Methods {
   'queue.clear': { params: Empty; result: QueueClearResult };
   'log.get': { params: { after: N; limit: N }; result: LogResult };
   'files.delete': { params: { name: string }; result: FilesDeleteResult };
+  'eddy.status': { params: Empty; result: EddyStatusResult };
+  'eddy.start': { params: Empty; result: EddyStartResult };
+  /** Never retried automatically (stale-jog rule). */
+  'eddy.jog': { params: { mm: number; session: number; jogs: number }; result: EddyJogResult };
+  /** Never retried automatically (stale-jog rule). */
+  'eddy.accept': { params: { session: number; jogs: number }; result: EddyAcceptResult };
+  'eddy.abort': { params: Empty; result: EddyAbortResult };
+  'eddy.reset-jog': { params: { confirm: string }; result: EddyResetJogResult };
 }
 export type Method = keyof Methods;
 

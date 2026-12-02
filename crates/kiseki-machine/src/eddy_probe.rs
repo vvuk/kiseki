@@ -21,7 +21,7 @@
 //! the machine here; Z is set from a stationary reading after the stop,
 //! which must agree with the trigger height; the manual jog moves at most
 //! 1 mm per step and a bounded total (down, up net and up total, kept for
-//! the machine's life until Z homes or `eddy-eddy-probe-calibrate reset-jog`), only
+//! the machine's life until Z homes or `eddy-probe-calibrate reset-jog`), only
 //! during calibration. An approach that does not trigger faults the
 //! machine (no automatic retry): the nozzle most likely reached the bed.
 
@@ -208,7 +208,7 @@ pub(crate) struct EddyProbeRt {
     pub session: Option<Session>,
     /// The manual jog budget: kept across sessions (abort and start again
     /// does not reset it), reset only by a successful Z homing or
-    /// `eddy-eddy-probe-calibrate reset-jog`.
+    /// `eddy-probe-calibrate reset-jog`.
     pub jog: JogBudget,
 }
 
@@ -241,7 +241,7 @@ impl JogBudget {
         };
         if n.down > max_descent + 1e-9 {
             return Err(format!(
-                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`eddy-eddy-probe-calibrate reset-jog` resets it)",
+                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`eddy-probe-calibrate reset-jog` resets it)",
                 self.down
             ));
         }
@@ -253,7 +253,7 @@ impl JogBudget {
         }
         if n.up > 2.0 * max_descent + 1e-9 {
             return Err(format!(
-                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`eddy-eddy-probe-calibrate reset-jog` resets it)",
+                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`eddy-probe-calibrate reset-jog` resets it)",
                 self.up,
                 2.0 * max_descent
             ));
@@ -392,6 +392,39 @@ pub struct EddyProbeStatus {
     pub eddy_polls: Option<Result<kiseki_proto::EddyProbeStats, String>>,
 }
 
+/// The eddy probe's calibration state from memory
+/// ([`crate::Machine::eddy_probe_session`]).
+#[derive(Debug, Clone)]
+pub struct EddyProbeSessionInfo {
+    /// Name.
+    pub name: String,
+    /// Configured at bring-up, or why not.
+    pub ready: Result<(), String>,
+    /// The calibration in force, or why there is none.
+    pub calibration: Result<FreqMap, String>,
+    /// `None`: no session; `Some(z_known)`: a session is open (Z was
+    /// homed when it started).
+    pub session: Option<bool>,
+    /// Manual jog since Z was last homed or the budget reset.
+    pub jog: JogBudget,
+    /// `calibrate { max-descent }`, mm.
+    pub max_descent: f64,
+}
+
+/// One point of the calibration sweep (the progress callback of
+/// [`crate::Machine::eddy_probe_calibrate_accept_with`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepEvent {
+    /// Sampled points done (1-based once a point is measured).
+    pub index: usize,
+    /// Points to sample in total.
+    pub total: usize,
+    /// The point's Z, mm from the accepted Z = 0.
+    pub z: f64,
+    /// Its mean frequency, Hz.
+    pub freq: f64,
+}
+
 /// The wire configuration of `p` for a device ticking at `rate` Hz.
 pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::EddyProbeConfig {
     let t_c = p.conversion_s();
@@ -458,12 +491,12 @@ impl EddyProbeRt {
         let problem = match &p.calibration_problem {
             None => None,
             Some(kiseki_config::eddy_probe::CalibrationProblem::Missing) => Some(format!(
-                "not calibrated ({} does not exist): run `eddy-eddy-probe-calibrate start`",
+                "not calibrated ({} does not exist): run `eddy-probe-calibrate start`",
                 p.calibration_file.display()
             )),
             Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { file, config }) => {
                 Some(format!(
-                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `eddy-eddy-probe-calibrate start` again",
+                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `eddy-probe-calibrate start` again",
                     p.calibration_file.display()
                 ))
             }
@@ -715,7 +748,8 @@ impl Inner {
         let p = self.eddy_probe_ready()?.clone();
         if p.session.is_none() {
             return Err(MachineError::Refused(
-                "zjog is only allowed during eddy probe calibration (`eddy-eddy-probe-calibrate start`)".into(),
+                "zjog is only allowed during eddy probe calibration (`eddy-probe-calibrate start`)"
+                    .into(),
             ));
         }
         if !(d.is_finite() && d != 0.0 && d.abs() <= MAX_JOG_MM) {
@@ -743,7 +777,7 @@ impl Inner {
         self.eddy_probe_measure(Duration::from_millis(READ_MS))
     }
 
-    /// Reset the manual jog budget (`eddy-eddy-probe-calibrate reset-jog`): the user
+    /// Reset the manual jog budget (`eddy-probe-calibrate reset-jog`): the user
     /// states the nozzle is clear of the bed. Returns what it was.
     pub(crate) fn eddy_probe_jog_reset(&mut self) -> Result<JogBudget, MachineError> {
         let pr = self
@@ -760,6 +794,45 @@ impl Inner {
         }
     }
 
+    /// A calibration session is open.
+    pub(crate) fn eddy_probe_session_open(&self) -> bool {
+        self.eddy_probe
+            .as_ref()
+            .is_some_and(|p| p.session.is_some())
+    }
+
+    /// Refuse an operation that moves X or Y (`moves_xy`) while a
+    /// calibration session is open: `accept` sweeps Z at the current X/Y,
+    /// so the coil must stay where `start` put it (DECIDED 2026-12-02).
+    pub(crate) fn eddy_probe_refuse_xy(
+        &self,
+        op: &str,
+        moves_xy: bool,
+    ) -> Result<(), MachineError> {
+        if moves_xy && self.eddy_probe_session_open() {
+            return Err(MachineError::Refused(format!(
+                "{op}: an eddy probe calibration session is open and X/Y must stay at the calibration point (`eddy-probe-calibrate accept` or `abort` first)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The session and jog budget, read from memory (no device access).
+    pub(crate) fn eddy_probe_session_info(&self) -> Option<EddyProbeSessionInfo> {
+        let p = self.eddy_probe.as_ref()?;
+        Some(EddyProbeSessionInfo {
+            name: p.cfg.name.clone(),
+            ready: p.ready.as_ref().map(|_| ()).map_err(Clone::clone),
+            calibration: p
+                .map
+                .clone()
+                .ok_or_else(|| p.problem.clone().unwrap_or_else(|| "not calibrated".into())),
+            session: p.session.map(|s| s.z_known),
+            jog: p.jog,
+            max_descent: p.cfg.calibrate.max_descent,
+        })
+    }
+
     /// End a calibration session without a result.
     pub(crate) fn eddy_probe_cal_abort(&mut self) {
         if let Some(p) = self.eddy_probe.as_mut() {
@@ -770,16 +843,17 @@ impl Inner {
     /// Accept the jogged position as Z = 0, sweep up, fit, write the file.
     pub(crate) fn eddy_probe_cal_accept(
         &mut self,
+        progress: &mut dyn FnMut(&SweepEvent),
     ) -> Result<EddyProbeCalibrationReport, MachineError> {
         let p = self.eddy_probe_ready()?.clone();
         if p.session.is_none() {
             return Err(MachineError::Refused(
-                "no calibration session (`eddy-eddy-probe-calibrate start`)".into(),
+                "no calibration session (`eddy-probe-calibrate start`)".into(),
             ));
         }
         // Whatever happens next, the session is over.
         self.eddy_probe_cal_abort();
-        let r = self.eddy_probe_sweep(&p);
+        let r = self.eddy_probe_sweep(&p, progress);
         if r.is_err() {
             // Z is only known relative to the paper test: not homed.
             self.homed[2] = false;
@@ -790,6 +864,7 @@ impl Inner {
     fn eddy_probe_sweep(
         &mut self,
         p: &EddyProbeRt,
+        progress: &mut dyn FnMut(&SweepEvent),
     ) -> Result<EddyProbeCalibrationReport, MachineError> {
         let c = p.cfg.calibrate;
         self.set_axis_here(Axis::Z, 0.0);
@@ -836,6 +911,12 @@ impl Inner {
                 )));
             }
             points.push((z, m.freq));
+            progress(&SweepEvent {
+                index: points.len(),
+                total: plan.len() - 1,
+                z,
+                freq: m.freq,
+            });
         }
         let (map, warnings) =
             FreqMap::fit(&points, p.cfg.settings()).map_err(MachineError::EddyProbe)?;
@@ -869,7 +950,7 @@ impl Inner {
         let p = self.eddy_probe_ready()?.clone();
         if p.session.is_some() {
             return Err(MachineError::Refused(
-                "homing z: an eddy probe calibration session is open (`eddy-eddy-probe-calibrate accept` or `abort`)".into(),
+                "homing z: an eddy probe calibration session is open (`eddy-probe-calibrate accept` or `abort`)".into(),
             ));
         }
         let Some(map) = &p.map else {
@@ -1236,7 +1317,7 @@ impl Inner {
 const HOMED_BOUND_ADVICE: &str = "either the eddy probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the eddy probe near the bed with `eddy probe` (a numeric height, not far), then home Z";
 
 /// Can a calibration file be written at `path`? Checked at
-/// `eddy-eddy-probe-calibrate start`, so a read-only directory is reported before
+/// `eddy-probe-calibrate start`, so a read-only directory is reported before
 /// the jog and the sweep, not after.
 fn check_writable(path: &std::path::Path) -> Result<(), String> {
     let dir = match path.parent() {

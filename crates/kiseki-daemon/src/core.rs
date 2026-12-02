@@ -34,6 +34,7 @@
 //! block (the server's are bounded queues, [`LocalClient`] is a monitor).
 
 use crate::convert;
+use crate::eddy::{self, EddyLive, EddyOpen};
 use crate::files;
 use crate::journal::{self, Journal};
 use kiseki_api::{
@@ -48,7 +49,8 @@ use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
 use kiseki_gcode::{Command, GcodeError, Interpreter, UnknownPolicy};
 use kiseki_machine::telemetry::{BoundTap, Tap};
 use kiseki_machine::{
-    FanStatus, Machine, MachineError, MachineLink, MachineOptions, State, Status,
+    EddyProbeSessionInfo, FanStatus, Machine, MachineError, MachineLink, MachineOptions, State,
+    Status,
 };
 use kiseki_time::{Clock, Joiner, Monitor};
 use serde_json::Value;
@@ -283,6 +285,8 @@ struct Queued {
     /// [`Live::estop_seq`] when the intake accepted it: an emergency stop
     /// since then cancels it.
     estop_seq: u64,
+    /// When the intake accepted it (the stale-jog rule's pickup bound).
+    at: Instant,
 }
 
 #[derive(Default)]
@@ -303,6 +307,9 @@ struct CmdQueue {
     /// Test hook ([`DaemonHandle::hold_close`]): the command thread does
     /// not close the session at shutdown while set.
     hold_close: bool,
+    /// Test hook ([`DaemonHandle::hold_take`]): the command thread takes
+    /// nothing from the queue while set (a slow pickup).
+    hold_take: bool,
 }
 
 #[derive(Default)]
@@ -373,6 +380,8 @@ struct Snap {
     status: Status,
     fans: Vec<FanStatus>,
     lock_hold: Duration,
+    /// The eddy probe's calibration state (`None`: no eddy probe).
+    eddy: Option<EddyProbeSessionInfo>,
 }
 
 struct Published {
@@ -404,6 +413,9 @@ struct Shared {
     /// The job journal ([`DaemonOptions::journal_file`]).
     journal_file: Option<PathBuf>,
     live: Mutex<Live>,
+    /// Eddy-probe calibration ([`crate::eddy`]); never held across a
+    /// machine call or another lock's wait.
+    eddy: Mutex<EddyLive>,
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
     next_client: AtomicU64,
@@ -747,6 +759,8 @@ impl Shared {
             ),
             None => (None, Vec::new(), Vec::new(), 0.0),
         };
+        let busy = queue.running.is_some();
+        let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
         StateDoc {
             summary,
             t_s: self.t_s(),
@@ -761,7 +775,30 @@ impl Shared {
             last_job,
             queue,
             ext: BTreeMap::new(),
+            eddy,
         }
+    }
+
+    /// The `eddy` object from a look at the machine. A session the daemon
+    /// holds that the machine closed after it was opened (a fault while
+    /// the command thread is idle: a lost link, a thermal fault) is closed
+    /// here. While a command runs (`busy`) the command thread does it
+    /// itself afterwards, with the command as the reason.
+    fn eddy_doc(&self, snap: &Snap, busy: bool) -> Option<kiseki_api::EddyState> {
+        let info = snap.eddy.as_ref()?;
+        let mut e = lock(&self.eddy);
+        let gone = !busy
+            && e.session
+                .as_ref()
+                .is_some_and(|o| !o.sweeping && o.opened <= snap.at && info.session.is_none());
+        if gone {
+            let why = match &snap.status.state {
+                State::Faulted(r) => format!("the machine faulted: {r}"),
+                _ => "the machine closed the session".into(),
+            };
+            e.close(why);
+        }
+        Some(e.state(info))
     }
 
     /// Look at the machine, build the state document, store it, derive
@@ -777,11 +814,14 @@ impl Shared {
     /// with a `std` lock held.
     fn refresh(&self, wait: bool) -> Arc<StateDoc> {
         let machine = self.machine();
+        // The eddy look: `None` when it could not be taken (the lock was
+        // held), then the previous one stands.
         let look = machine.as_ref().and_then(|m| {
             if wait {
-                Some((m.status(), m.fans()))
+                Some((m.status(), m.fans(), Some(m.eddy_probe_session())))
             } else {
                 m.try_status()
+                    .map(|(st, f)| (st, f, m.try_eddy_probe_session()))
             }
         });
         let at = self.clock.now();
@@ -794,14 +834,19 @@ impl Shared {
             let mut p = lock(&self.published);
             if lock(&self.live).machine.is_none() {
                 p.snap = None;
-            } else if let Some((status, fans)) = look
+            } else if let Some((status, fans, eddy)) = look
                 && p.snap.as_ref().is_none_or(|s| s.at <= at)
             {
+                let eddy = match eddy {
+                    Some(e) => e,
+                    None => p.snap.as_ref().and_then(|s| s.eddy.clone()),
+                };
                 p.snap = Some(Snap {
                     at,
                     status,
                     fans,
                     lock_hold,
+                    eddy,
                 });
             }
             p.snap.clone()
@@ -989,6 +1034,7 @@ impl Daemon {
                 pending: 0,
             },
             ext: BTreeMap::new(),
+            eddy: None,
         };
         let shared = Arc::new(Shared {
             clock: clock.clone(),
@@ -1034,6 +1080,7 @@ impl Daemon {
                     .filter(|r| r.starts_with(LATCH_UNREADABLE))
                     .cloned(),
             }),
+            eddy: Mutex::new(EddyLive::default()),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
                 snap: None,
@@ -1502,6 +1549,14 @@ impl DaemonHandle {
         self.shared.queue.notify_all();
     }
 
+    /// Test hook: the command thread takes nothing from the queue while
+    /// `on` (a slow pickup: the eddy jog's 1 s bound).
+    #[doc(hidden)]
+    pub fn hold_take(&self, on: bool) {
+        self.shared.queue.lock().hold_take = on;
+        self.shared.queue.notify_all();
+    }
+
     /// Test hook: while `on`, removing the latch file (a
     /// `machine.recover`) does not return (a hung mount). Shows that an
     /// estop is never blocked by it.
@@ -1938,6 +1993,14 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
         l.latch_reason = None;
         (l.session, l.machine.clone())
     };
+    // A calibration session ends with the halt (the machine closes its
+    // own as it faults); a jog or accept built before now is stale.
+    if lock(&s.eddy).close(format!("emergency stop ({by})")) {
+        s.event(
+            Level::Warn,
+            "eddy calibration session closed by the emergency stop",
+        );
+    }
     // 2. Everything queued before the stop is refused, each with
     //    its own typed answer. Only this thread queues, so nothing
     //    can slip in behind the drain.
@@ -2125,7 +2188,15 @@ fn without_maps(text: &str, key: &str) -> Option<String> {
 fn is_abortable(method: &str) -> bool {
     matches!(
         method,
-        "gcode.run" | "machine.home" | "machine.enable" | "machine.disable" | "job.start"
+        "gcode.run"
+            | "machine.home"
+            | "machine.enable"
+            | "machine.disable"
+            | "job.start"
+            | "eddy.status"
+            | "eddy.start"
+            | "eddy.jog"
+            | "eddy.accept"
     )
 }
 
@@ -2413,9 +2484,39 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 );
                 return refuse(e);
             }
+            // The stale-jog rule at intake (docs/eddy-calibration-daemon-
+            // proposal.md section 4): the request names the open session as
+            // it is now, and nothing runs or waits ahead of it. Decided
+            // under the queue lock the command thread takes commands with.
+            let guard = match &call {
+                Call::EddyJog(p) => Some((p.session, p.jogs)),
+                Call::EddyAccept(p) => Some((p.session, p.jogs)),
+                _ => None,
+            };
+            let mut eddy_refusal = None;
             let full = {
                 let mut q = s.queue.lock();
-                if q.items.len() >= QUEUE_BOUND {
+                if let Some((sid, jogs)) = guard {
+                    let e = lock(&s.eddy);
+                    if !e.current(sid, jogs) {
+                        eddy_refusal = Some(ApiError::new(
+                            ErrorCode::Stale,
+                            e.stale_reason(call.method(), sid, jogs),
+                        ));
+                    } else if q.running.is_some() || !q.items.is_empty() {
+                        eddy_refusal = Some(ApiError::new(
+                            ErrorCode::Busy,
+                            format!(
+                                "{}: {} is running or waiting; a jog runs only on an empty queue (nothing moved)",
+                                call.method(),
+                                q.running.unwrap_or("a command")
+                            ),
+                        ));
+                    }
+                }
+                if eddy_refusal.is_some() {
+                    false
+                } else if q.items.len() >= QUEUE_BOUND {
                     true
                 } else {
                     if let Call::JobStart(p) = &call {
@@ -2441,10 +2542,14 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         id,
                         call,
                         estop_seq,
+                        at: s.clock.now(),
                     });
                     false
                 }
             };
+            if let Some(e) = eddy_refusal {
+                return refuse(e);
+            }
             if full {
                 let e = ApiError::new(
                     ErrorCode::Busy,
@@ -2603,7 +2708,7 @@ impl CommandThread {
                 if q.stop || q.inject {
                     return Some(None);
                 }
-                if q.closing {
+                if q.closing || q.hold_take {
                     return None;
                 }
                 let c = q.items.pop_front()?;
@@ -2833,6 +2938,7 @@ impl CommandThread {
             id,
             call,
             estop_seq,
+            at,
         } = cmd;
         let method = call.method();
         // Taken from the queue as a stop or the shutdown arrived. (A stop
@@ -2850,6 +2956,11 @@ impl CommandThread {
             self.clear_starting(&call);
             let e = ApiError::new(ErrorCode::Cancelled, format!("{method}: {why}"));
             return s.respond(client, Some(id), Err(e));
+        }
+        if matches!(call, Call::SessionReconnect | Call::ConfigReload) {
+            // Decision 6 (2026-12-02): not refused during a calibration
+            // session; the session ends first, as by `eddy.abort`.
+            self.end_calibration(&format!("{method} by client {}", client.0));
         }
         if matches!(call, Call::SessionReconnect) {
             let r = self.reconnect();
@@ -2889,7 +3000,28 @@ impl CommandThread {
             return s.respond(client, Some(id), Err(e));
         }
         s.kick();
+        let after = match &call {
+            Call::GcodeRun(p) => Some(format!("gcode.run `{}`", p.line)),
+            Call::MachineDisable => Some("machine.disable: the motors were released".into()),
+            Call::EddyStatus
+            | Call::EddyStart
+            | Call::EddyJog(_)
+            | Call::EddyAccept(_)
+            | Call::EddyAbort
+            | Call::EddyResetJog(_) => None,
+            _ => Some(method.to_string()),
+        };
         match call {
+            call @ (Call::EddyStatus
+            | Call::EddyStart
+            | Call::EddyJog(_)
+            | Call::EddyAccept(_)
+            | Call::EddyAbort
+            | Call::EddyResetJog(_)) => {
+                let r = self.eddy(&m, client, call, at);
+                s.refresh(true);
+                s.respond(client, Some(id), r);
+            }
             Call::GcodeRun(p) => {
                 let r = self.console_line(&m, &p.line);
                 s.refresh(true);
@@ -3017,6 +3149,387 @@ impl CommandThread {
                     format!("{method} is not a queued method"),
                 )),
             ),
+        }
+        if let Some(why) = after {
+            self.eddy_follow(&m, &why);
+        }
+    }
+
+    /// After a command other than `eddy.*`: if it ended the machine's
+    /// calibration session (`machine.disable`, `M84`, a fault), the
+    /// daemon's ends too, with the reason shown in the state.
+    fn eddy_follow(&self, m: &Machine, why: &str) {
+        if lock(&self.s.eddy).session.is_none() {
+            return;
+        }
+        if m.eddy_probe_session().is_some_and(|i| i.session.is_some()) {
+            return;
+        }
+        let why = match m.state() {
+            State::Faulted(r) => format!("{why}: the machine faulted: {r}"),
+            _ => why.to_string(),
+        };
+        if lock(&self.s.eddy).close(why.clone()) {
+            self.s.event(
+                Level::Warn,
+                format!("eddy calibration session closed: {why}"),
+            );
+        }
+    }
+
+    /// End a calibration session (machine and daemon) before an operation
+    /// that ends it (`config.reload`, `session.reconnect`; decision 6).
+    fn end_calibration(&self, why: &str) {
+        let s = &self.s;
+        let machine_open = s
+            .machine()
+            .filter(|m| m.eddy_probe_session().is_some_and(|i| i.session.is_some()));
+        if let Some(m) = &machine_open {
+            m.eddy_probe_calibrate_abort();
+        }
+        let daemon_open = lock(&s.eddy).close(why);
+        if daemon_open || machine_open.is_some() {
+            s.event(
+                Level::Warn,
+                format!("eddy calibration session closed: {why} (Z is not homed)"),
+            );
+            s.kick();
+        }
+    }
+
+    /// The `eddy.*` methods (docs/eddy-calibration-daemon-proposal.md).
+    fn eddy(
+        &mut self,
+        m: &Arc<Machine>,
+        client: ClientId,
+        call: Call,
+        at: Instant,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let method = call.method();
+        let merr = |e: &MachineError| machine_error(m, e);
+        // The stale-jog rule on the command thread: picked up promptly, and
+        // still naming the session as it is now.
+        if let Call::EddyJog(kiseki_api::EddyJogParams { session, jogs, .. })
+        | Call::EddyAccept(kiseki_api::EddyAcceptParams { session, jogs }) = &call
+        {
+            let waited = s.clock.now().saturating_duration_since(at);
+            if waited > Duration::from_millis(kiseki_api::EDDY_PICKUP_MAX_MS) {
+                return Err(ApiError::new(
+                    ErrorCode::Stale,
+                    format!(
+                        "{method}: waited {:.0} ms for the command thread (more than {} ms); nothing moved, press again",
+                        waited.as_secs_f64() * 1e3,
+                        kiseki_api::EDDY_PICKUP_MAX_MS
+                    ),
+                ));
+            }
+            let e = lock(&s.eddy);
+            if !e.current(*session, *jogs) {
+                return Err(ApiError::new(
+                    ErrorCode::Stale,
+                    e.stale_reason(method, *session, *jogs),
+                ));
+            }
+        }
+        let now_t = s.t_s();
+        match call {
+            Call::EddyStatus => {
+                let st = m.eddy_probe_status().map_err(|e| merr(&e))?;
+                let mut output = vec![match &st.ready {
+                    Ok(id) => format!(
+                        "eddy-probe {}: chip ids 0x{:04x} 0x{:04x}",
+                        st.name, id.manufacturer, id.device
+                    ),
+                    Err(e) => format!("eddy-probe {}: NOT WORKING: {e}", st.name),
+                }];
+                match &st.calibration {
+                    Ok(c) => output.push(format!(
+                        "  calibrated {:.3}..{:.3} mm, {:.0}..{:.0} Hz, {} points, fit RMS {:.4} mm",
+                        c.h_lo,
+                        c.h_hi,
+                        c.f_lo,
+                        c.f_hi,
+                        c.points.len(),
+                        c.rms
+                    )),
+                    Err(e) => output.push(format!("  {e}")),
+                }
+                let mut reading_error = None;
+                match &st.reading {
+                    Some(Ok(r)) => {
+                        output.push(format!("  reading: {r}"));
+                        lock(&s.eddy).last_reading = Some((eddy::reading(r), now_t));
+                    }
+                    Some(Err(e)) => {
+                        output.push(format!("  reading: {e}"));
+                        reading_error = Some(e.clone());
+                    }
+                    None => reading_error = Some("the eddy probe is not working".into()),
+                }
+                let info = m.eddy_probe_session().ok_or_else(|| {
+                    ApiError::new(ErrorCode::Refused, "the config has no `eddy probe`")
+                })?;
+                let eddy = lock(&s.eddy).state(&info);
+                to_value(&kiseki_api::EddyStatusResult {
+                    eddy,
+                    reading_error,
+                    output,
+                })
+            }
+            Call::EddyStart => {
+                if let Some(o) = &lock(&s.eddy).session {
+                    return Err(ApiError::new(
+                        ErrorCode::Refused,
+                        format!(
+                            "eddy.start: calibration session {} is open: eddy.accept or eddy.abort first",
+                            o.id
+                        ),
+                    ));
+                }
+                match m.eddy_probe_calibrate_start() {
+                    Ok(r) => {
+                        let id = (s.clock.random_u64() & eddy::SESSION_ID_MASK).max(1);
+                        let reading = eddy::reading(&r);
+                        {
+                            let mut e = lock(&s.eddy);
+                            e.session = Some(EddyOpen {
+                                id,
+                                jogs: 0,
+                                started_by: client.0,
+                                sweeping: false,
+                                opened: s.clock.now(),
+                            });
+                            e.closed = None;
+                            e.last_result = None;
+                            e.sweep = None;
+                            e.last_reading = Some((reading.clone(), now_t));
+                        }
+                        s.event(
+                            Level::Info,
+                            format!(
+                                "eddy calibration session {id} started by client {} (Z is not homed)",
+                                client.0
+                            ),
+                        );
+                        to_value(&kiseki_api::EddyStartResult {
+                            session: id,
+                            jogs: 0,
+                            output: vec![
+                                "at the calibration X/Y; Z is NOT homed now".into(),
+                                format!("reading: {r}"),
+                            ],
+                            reading,
+                        })
+                    }
+                    Err(err) => {
+                        // A start that failed after the machine opened its
+                        // session (the reading): closed again, so the
+                        // daemon and the machine agree.
+                        if m.eddy_probe_session().is_some_and(|i| i.session.is_some()) {
+                            m.eddy_probe_calibrate_abort();
+                        }
+                        lock(&s.eddy).closed = Some(format!("eddy.start failed: {err}"));
+                        Err(merr(&err))
+                    }
+                }
+            }
+            Call::EddyJog(p) => {
+                let jogs = {
+                    let mut e = lock(&s.eddy);
+                    let Some(o) = e.session.as_mut() else {
+                        return Err(ApiError::new(ErrorCode::Stale, "eddy.jog: no session"));
+                    };
+                    // Counted before the call: whatever the machine does
+                    // with it, a view from before this jog is stale.
+                    o.jogs += 1;
+                    o.jogs
+                };
+                let r = m.eddy_probe_jog(p.mm);
+                let info = m.eddy_probe_session();
+                if info.as_ref().is_none_or(|i| i.session.is_none()) {
+                    let why = match &r {
+                        Err(e) => format!("eddy.jog {:+} failed: {e}", p.mm),
+                        Ok(_) => "the machine closed the session".into(),
+                    };
+                    lock(&s.eddy).close(why.clone());
+                    s.event(
+                        Level::Warn,
+                        format!("eddy calibration session closed: {why}"),
+                    );
+                }
+                let r = r.map_err(|e| merr(&e))?;
+                let reading = eddy::reading(&r);
+                lock(&s.eddy).last_reading = Some((reading.clone(), s.t_s()));
+                let budget = info.as_ref().map_or(
+                    kiseki_api::EddyBudget {
+                        down: 0.0,
+                        up: 0.0,
+                        max_descent: 0.0,
+                    },
+                    eddy::budget,
+                );
+                to_value(&kiseki_api::EddyJogResult {
+                    jogs,
+                    reading,
+                    budget,
+                })
+            }
+            Call::EddyAccept(_) => {
+                {
+                    let mut e = lock(&s.eddy);
+                    if let Some(o) = e.session.as_mut() {
+                        o.sweeping = true;
+                    }
+                    e.sweep = None;
+                }
+                s.kick();
+                let s2 = s.clone();
+                let r = m.eddy_probe_calibrate_accept_with(&mut |ev| {
+                    {
+                        let mut e = lock(&s2.eddy);
+                        if e.session.is_some() {
+                            e.sweep = Some(kiseki_api::EddySweep {
+                                index: ev.index as u32,
+                                total: ev.total as u32,
+                                z: ev.z,
+                            });
+                        }
+                    }
+                    s2.kick();
+                });
+                match r {
+                    Ok(rep) => {
+                        let cal = eddy::calibration(&rep.map);
+                        let message = format!(
+                            "{} points {:.3}..{:.3} mm, {:.0}..{:.0} Hz, fit RMS {:.4} mm (largest {:.4} mm); written to {}",
+                            rep.map.points.len(),
+                            rep.map.h_lo,
+                            rep.map.h_hi,
+                            rep.map.f_lo,
+                            rep.map.f_hi,
+                            rep.map.rms,
+                            rep.map.max_residual,
+                            rep.file.display()
+                        );
+                        {
+                            let mut e = lock(&s.eddy);
+                            e.session = None;
+                            e.sweep = None;
+                            e.closed = None;
+                            e.last_result = Some(kiseki_api::EddyLastResult {
+                                ok: true,
+                                message: message.clone(),
+                                calibration: Some(cal.clone()),
+                            });
+                        }
+                        s.event(Level::Info, format!("eddy calibration: {message}"));
+                        let mut output = vec![message];
+                        output.extend(rep.warnings.iter().map(|w| format!("warning: {w}")));
+                        if let Some(w) = self.take_calibration(&rep.map) {
+                            s.event(Level::Warn, w.clone());
+                            output.push(w);
+                        }
+                        output.push(
+                            "Z is not homed: home it with the eddy probe now (machine.home z)"
+                                .into(),
+                        );
+                        to_value(&kiseki_api::EddyAcceptResult {
+                            calibration: cal,
+                            warnings: rep.warnings,
+                            file: rep.file.display().to_string(),
+                            output,
+                        })
+                    }
+                    Err(err) => {
+                        let why = format!("eddy.accept failed: {err}");
+                        {
+                            let mut e = lock(&s.eddy);
+                            e.close(why.clone());
+                            e.last_result = Some(kiseki_api::EddyLastResult {
+                                ok: false,
+                                message: err.to_string(),
+                                calibration: None,
+                            });
+                        }
+                        s.event(
+                            Level::Warn,
+                            format!("{why}; nothing written, Z is not homed"),
+                        );
+                        Err(merr(&err))
+                    }
+                }
+            }
+            Call::EddyAbort => {
+                m.eddy_probe_calibrate_abort();
+                let was_open = lock(&s.eddy).close(format!("eddy.abort by client {}", client.0));
+                if was_open {
+                    s.event(
+                        Level::Info,
+                        format!(
+                            "eddy calibration session aborted by client {} (Z is not homed; the jog budget is kept)",
+                            client.0
+                        ),
+                    );
+                }
+                to_value(&kiseki_api::EddyAbortResult { was_open })
+            }
+            Call::EddyResetJog(p) => {
+                if p.confirm != kiseki_api::EDDY_RESET_CONFIRM {
+                    return Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!(
+                            "eddy.reset-jog: needs `confirm: \"{}\"` (the nozzle is visibly clear of the bed and of the top of the Z axis)",
+                            kiseki_api::EDDY_RESET_CONFIRM
+                        ),
+                    ));
+                }
+                let (down, up) = m.eddy_probe_jog_reset().map_err(|e| merr(&e))?;
+                s.event(
+                    Level::Warn,
+                    format!(
+                        "eddy jog budget reset by client {} (it had gone down {down:.2} mm, up {up:.2} mm)",
+                        client.0
+                    ),
+                );
+                to_value(&kiseki_api::EddyResetJogResult { down, up })
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("{method} is not an eddy method"),
+            )),
+        }
+    }
+
+    /// After a successful accept: the held config takes the calibration as
+    /// the config loader would read it now, so the next `config.reload`
+    /// compares equal (finding F1). Through the loader when there is one
+    /// (under `--sim` that is the simulator's model calibration, which the
+    /// loader always puts in); otherwise the new map. A warning when the
+    /// loader fails.
+    fn take_calibration(&mut self, map: &kiseki_config::eddy_probe::FreqMap) -> Option<String> {
+        let cfg = self.cfg.as_mut()?;
+        let held = cfg.eddy_probe.as_mut()?;
+        match self.loader.as_mut().map(|l| l()) {
+            Some(Ok(new)) => {
+                let Some(n) = new.eddy_probe else {
+                    return Some(
+                        "the config file no longer has an eddy probe: the next config.reload ends the session".into(),
+                    );
+                };
+                held.calibration = n.calibration;
+                held.calibration_problem = n.calibration_problem;
+                None
+            }
+            Some(Err(e)) => Some(format!(
+                "the config file does not load now ({}): the next config.reload will not see the new calibration as unchanged",
+                e.join("; ")
+            )),
+            None => {
+                held.calibration = Some(map.clone());
+                held.calibration_problem = None;
+                None
+            }
         }
     }
 

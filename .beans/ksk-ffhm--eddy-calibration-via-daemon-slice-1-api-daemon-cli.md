@@ -1,10 +1,11 @@
 ---
 # ksk-ffhm
 title: 'Eddy calibration via daemon, slice 1: API, daemon, CLI client, tests'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-02T20:43:08Z
-updated_at: 2026-12-02T20:43:08Z
+updated_at: 2026-12-02T21:18:15Z
 parent: ksk-ih46
 ---
 

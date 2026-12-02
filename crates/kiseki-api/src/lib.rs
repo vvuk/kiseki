@@ -101,6 +101,11 @@ pub enum ErrorCode {
     Io,
     /// An upload larger than [`MAX_UPLOAD`].
     TooLarge,
+    /// An `eddy.jog` or `eddy.accept` built from an old view: its
+    /// `session`/`jogs` are not the open session's, or it waited more than
+    /// [`EDDY_PICKUP_MAX_MS`] for the command thread. Nothing moved; read
+    /// the state document again (never retried automatically).
+    Stale,
 }
 
 /// The client-facing summary of the daemon state (section 2).
@@ -252,6 +257,43 @@ pub struct LogGetParams {
     pub limit: Option<u32>,
 }
 
+/// `eddy.jog` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyJogParams {
+    /// Distance, mm (negative: down), nonzero, at most 5 mm.
+    pub mm: f64,
+    /// The open session's id ([`EddySessionState::id`]).
+    pub session: u64,
+    /// The session's jog count as the client last saw it
+    /// ([`EddySessionState::jogs`]).
+    pub jogs: u32,
+}
+
+/// `eddy.accept` parameters (the same guard as a jog).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyAcceptParams {
+    /// The open session's id.
+    pub session: u64,
+    /// The session's jog count as the client last saw it.
+    pub jogs: u32,
+}
+
+/// `eddy.reset-jog` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyResetJogParams {
+    /// Must be [`EDDY_RESET_CONFIRM`]: the user states the nozzle is
+    /// visibly clear of the bed and of the top of the Z axis.
+    #[serde(default)]
+    pub confirm: String,
+}
+
+/// The confirmation `eddy.reset-jog` needs.
+pub const EDDY_RESET_CONFIRM: &str = "nozzle-clear";
+
+/// Longest time an `eddy.jog` or `eddy.accept` may wait between the
+/// intake and the command thread before it is refused `stale`.
+pub const EDDY_PICKUP_MAX_MS: u64 = 1000;
+
 /// `log.get` page size without a `limit`.
 pub const LOG_PAGE_DEFAULT: u32 = 100;
 /// The largest `log.get` page (the whole kept log).
@@ -315,11 +357,29 @@ pub enum Call {
     QueueClear,
     /// `log.get` -> [`LogResult`]: a page of the kept event log.
     LogGet(LogGetParams),
+    /// `eddy.status` -> [`EddyStatusResult`]: the eddy probe's state and a
+    /// 100 ms reading.
+    EddyStatus,
+    /// `eddy.start` -> [`EddyStartResult`]: open a calibration session (X
+    /// and Y homed; the toolhead goes to the calibration X/Y; Z unhomed).
+    EddyStart,
+    /// `eddy.jog` -> [`EddyJogResult`]: one guarded blind Z jog of the open
+    /// session (stale-jog rule: `docs/eddy-calibration-daemon-proposal.md`
+    /// section 4).
+    EddyJog(EddyJogParams),
+    /// `eddy.accept` -> [`EddyAcceptResult`]: this position is Z = 0;
+    /// sweep, fit, write the file (the same guard as a jog).
+    EddyAccept(EddyAcceptParams),
+    /// `eddy.abort` -> [`EddyAbortResult`]: close the session without a
+    /// result.
+    EddyAbort,
+    /// `eddy.reset-jog` -> [`EddyResetJogResult`]: reset the jog budget.
+    EddyResetJog(EddyResetJogParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 20] = [
+pub const METHODS: [(&str, Class); 26] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -340,6 +400,12 @@ pub const METHODS: [(&str, Class); 20] = [
     ("queue.clear", Class::Immediate),
     ("log.get", Class::Read),
     ("files.delete", Class::Immediate),
+    ("eddy.status", Class::Queued),
+    ("eddy.start", Class::Queued),
+    ("eddy.jog", Class::Queued),
+    ("eddy.accept", Class::Queued),
+    ("eddy.abort", Class::Queued),
+    ("eddy.reset-jog", Class::Queued),
 ];
 
 impl Call {
@@ -366,6 +432,12 @@ impl Call {
             Self::QueueClear => "queue.clear",
             Self::LogGet(_) => "log.get",
             Self::FilesDelete(_) => "files.delete",
+            Self::EddyStatus => "eddy.status",
+            Self::EddyStart => "eddy.start",
+            Self::EddyJog(_) => "eddy.jog",
+            Self::EddyAccept(_) => "eddy.accept",
+            Self::EddyAbort => "eddy.abort",
+            Self::EddyResetJog(_) => "eddy.reset-jog",
         }
     }
 
@@ -387,6 +459,9 @@ impl Call {
             Self::JobStart(p) => serde_json::to_value(p),
             Self::LogGet(p) => serde_json::to_value(p),
             Self::FilesDelete(p) => serde_json::to_value(p),
+            Self::EddyJog(p) => serde_json::to_value(p),
+            Self::EddyAccept(p) => serde_json::to_value(p),
+            Self::EddyResetJog(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -426,6 +501,12 @@ impl Call {
             "queue.clear" => Self::QueueClear,
             "log.get" => Self::LogGet(p(method, params)?),
             "files.delete" => Self::FilesDelete(p(method, params)?),
+            "eddy.status" => Self::EddyStatus,
+            "eddy.start" => Self::EddyStart,
+            "eddy.jog" => Self::EddyJog(p(method, params)?),
+            "eddy.accept" => Self::EddyAccept(p(method, params)?),
+            "eddy.abort" => Self::EddyAbort,
+            "eddy.reset-jog" => Self::EddyResetJog(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -911,6 +992,189 @@ pub struct StateDoc {
     pub queue: QueueState,
     /// Reserved for extension-published state, keyed by extension name.
     pub ext: BTreeMap<String, Value>,
+    /// The eddy probe's calibration state; absent when the config has no
+    /// eddy probe or no machine is up.
+    #[serde(default)]
+    pub eddy: Option<EddyState>,
+}
+
+/// A stationary eddy probe reading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyReading {
+    /// Mean sensor frequency, Hz (0 when every sample was far).
+    pub freq_hz: f64,
+    /// Its standard deviation over the samples, Hz.
+    pub std_hz: f64,
+    /// Error-free samples averaged.
+    pub samples: u32,
+    /// Samples with an error.
+    pub errors: u32,
+    /// Far (amplitude-high) samples.
+    pub far: u32,
+    /// `height`, `below` (under the calibrated range), `above`, `far`
+    /// (amplitude-high: no height) or `uncalibrated`.
+    pub at: String,
+    /// The height through the calibration in force, mm (`at` = `height`).
+    pub height_mm: Option<f64>,
+    /// The reading as the CLI prints it.
+    pub text: String,
+}
+
+/// The jog budget since Z was last homed (or the budget reset), mm.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EddyBudget {
+    /// Total downward jog.
+    pub down: f64,
+    /// Total upward jog.
+    pub up: f64,
+    /// `calibrate { max-descent }`: down at most this, net up at most this,
+    /// up at most twice this.
+    pub max_descent: f64,
+}
+
+/// A calibration in force.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyCalibration {
+    /// Points of the fit.
+    pub points: u32,
+    /// Calibrated height range, mm.
+    pub range_mm: [f64; 2],
+    /// Its frequency range, Hz.
+    pub freq_hz: [f64; 2],
+    /// Fit RMS, mm.
+    pub rms_mm: f64,
+    /// Largest residual, mm.
+    pub max_residual_mm: f64,
+}
+
+/// An open calibration session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddySessionState {
+    /// Made by the daemon at `eddy.start` (below 2^53: exact in a
+    /// JavaScript number).
+    pub id: u64,
+    /// Jogs sent to the machine in this session (refused, failed and
+    /// successful ones alike): echoed by `eddy.jog` and `eddy.accept`.
+    pub jogs: u32,
+    /// The connection that started it.
+    pub started_by: u64,
+    /// `open` or `sweeping` (an `eddy.accept` is running).
+    pub step: String,
+}
+
+/// Sweep progress while `eddy.accept` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EddySweep {
+    /// Points sampled so far.
+    pub index: u32,
+    /// Points in total.
+    pub total: u32,
+    /// The last sampled point's Z, mm above the accepted Z = 0.
+    pub z: f64,
+}
+
+/// The `eddy` object of the state document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyState {
+    /// The eddy probe's name.
+    pub name: String,
+    /// Why the eddy probe is not working (`null`: configured).
+    pub problem: Option<String>,
+    /// The calibration in force.
+    pub calibrated: Option<EddyCalibration>,
+    /// Why there is none (`calibrated` is `null`).
+    pub uncalibrated: Option<String>,
+    /// The open session.
+    pub session: Option<EddySessionState>,
+    /// The jog budget (also without a session).
+    pub budget: EddyBudget,
+    /// The last reading (`eddy.status`, `eddy.start`, `eddy.jog`).
+    pub last_reading: Option<EddyReading>,
+    /// When it was taken, seconds on the daemon's clock.
+    pub last_reading_t_s: Option<f64>,
+    /// While sweeping.
+    pub sweep: Option<EddySweep>,
+    /// The last accept's outcome, until the next `eddy.start`.
+    pub last_result: Option<EddyLastResult>,
+    /// Why the last session ended without an accept (abort, estop, fault,
+    /// `machine.disable`, `config.reload`, `session.reconnect`), until the
+    /// next `eddy.start`.
+    pub closed: Option<String>,
+}
+
+/// The outcome of the last `eddy.accept`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyLastResult {
+    /// The file was written and the map is in force.
+    pub ok: bool,
+    /// The report (ok) or why not.
+    pub message: String,
+    /// The new calibration (ok).
+    pub calibration: Option<EddyCalibration>,
+}
+
+/// Result of `eddy.status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyStatusResult {
+    /// The state (as in the state document).
+    pub eddy: EddyState,
+    /// Why there is no reading (the probe not working, a read error).
+    pub reading_error: Option<String>,
+    /// The CLI's `eddy-probe` text.
+    pub output: Vec<String>,
+}
+
+/// Result of `eddy.start`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyStartResult {
+    /// The new session's id.
+    pub session: u64,
+    /// Its jog count (0).
+    pub jogs: u32,
+    /// A reading at the calibration point.
+    pub reading: EddyReading,
+    /// For people.
+    pub output: Vec<String>,
+}
+
+/// Result of `eddy.jog`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyJogResult {
+    /// The session's jog count now (the next jog echoes it).
+    pub jogs: u32,
+    /// A reading after the jog.
+    pub reading: EddyReading,
+    /// The budget after it.
+    pub budget: EddyBudget,
+}
+
+/// Result of `eddy.accept`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyAcceptResult {
+    /// The new calibration (in force now).
+    pub calibration: EddyCalibration,
+    /// Fit warnings.
+    pub warnings: Vec<String>,
+    /// The file written.
+    pub file: String,
+    /// For people.
+    pub output: Vec<String>,
+}
+
+/// Result of `eddy.abort`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyAbortResult {
+    /// A session was open.
+    pub was_open: bool,
+}
+
+/// Result of `eddy.reset-jog`: what the budget had used, mm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyResetJogResult {
+    /// Down.
+    pub down: f64,
+    /// Up.
+    pub up: f64,
 }
 
 /// Event severity.
@@ -1029,6 +1293,21 @@ mod tests {
             }),
             Call::FilesDelete(FilesDeleteParams {
                 name: "a.gcode".into(),
+            }),
+            Call::EddyStatus,
+            Call::EddyStart,
+            Call::EddyJog(EddyJogParams {
+                mm: -0.1,
+                session: (1 << 53) - 1,
+                jogs: 4,
+            }),
+            Call::EddyAccept(EddyAcceptParams {
+                session: 7,
+                jogs: 5,
+            }),
+            Call::EddyAbort,
+            Call::EddyResetJog(EddyResetJogParams {
+                confirm: EDDY_RESET_CONFIRM.into(),
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

@@ -95,6 +95,67 @@ fn state() -> StateDoc {
             pending: 1,
         },
         ext: Default::default(),
+        eddy: Some(eddy_state()),
+    }
+}
+
+fn eddy_reading() -> EddyReading {
+    EddyReading {
+        freq_hz: 3_101_234.5,
+        std_hz: 2.5,
+        samples: 40,
+        errors: 1,
+        far: 0,
+        at: "height".into(),
+        height_mm: Some(1.25),
+        text: "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm".into(),
+    }
+}
+
+fn eddy_calibration() -> EddyCalibration {
+    EddyCalibration {
+        points: 51,
+        range_mm: [0.0, 5.0],
+        freq_hz: [3_000_000.5, 3_200_000.5],
+        rms_mm: 0.0025,
+        max_residual_mm: 0.005,
+    }
+}
+
+fn eddy_budget() -> EddyBudget {
+    EddyBudget {
+        down: 10.5,
+        up: 1.5,
+        max_descent: 20.0,
+    }
+}
+
+fn eddy_state() -> EddyState {
+    EddyState {
+        name: "eddy".into(),
+        problem: Some("chip ids do not match".into()),
+        calibrated: Some(eddy_calibration()),
+        uncalibrated: Some("not calibrated".into()),
+        session: Some(EddySessionState {
+            id: 4_503_599_627_370_495,
+            jogs: 7,
+            started_by: 2,
+            step: "sweeping".into(),
+        }),
+        budget: eddy_budget(),
+        last_reading: Some(eddy_reading()),
+        last_reading_t_s: Some(10.5),
+        sweep: Some(EddySweep {
+            index: 12,
+            total: 51,
+            z: 3.75,
+        }),
+        last_result: Some(EddyLastResult {
+            ok: true,
+            message: "51 points, fit RMS 0.0025 mm".into(),
+            calibration: Some(eddy_calibration()),
+        }),
+        closed: Some("machine.disable: the motors were released".into()),
     }
 }
 
@@ -143,6 +204,7 @@ fn enums() -> Value {
         ErrorCode::NotFound,
         ErrorCode::Io,
         ErrorCode::TooLarge,
+        ErrorCode::Stale,
     ];
     for v in &error_code {
         match v {
@@ -155,7 +217,8 @@ fn enums() -> Value {
             | ErrorCode::Cancelled
             | ErrorCode::NotFound
             | ErrorCode::Io
-            | ErrorCode::TooLarge => {}
+            | ErrorCode::TooLarge
+            | ErrorCode::Stale => {}
         }
     }
     for v in &TOPICS {
@@ -248,6 +311,21 @@ fn fixture() -> Value {
         Call::FilesDelete(FilesDeleteParams {
             name: "benchy.gcode".into(),
         }),
+        Call::EddyStatus,
+        Call::EddyStart,
+        Call::EddyJog(EddyJogParams {
+            mm: -0.1,
+            session: 4_503_599_627_370_495,
+            jogs: 7,
+        }),
+        Call::EddyAccept(EddyAcceptParams {
+            session: 4_503_599_627_370_495,
+            jogs: 8,
+        }),
+        Call::EddyAbort,
+        Call::EddyResetJog(EddyResetJogParams {
+            confirm: EDDY_RESET_CONFIRM.into(),
+        }),
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -311,6 +389,33 @@ fn fixture() -> Value {
             }),
             Call::FilesDelete(_) => serde_json::to_value(FilesDeleteResult {
                 name: "benchy.gcode".into(),
+            }),
+            Call::EddyStatus => serde_json::to_value(EddyStatusResult {
+                eddy: eddy_state(),
+                reading_error: Some("no eddy probe sample in 100 ms".into()),
+                output: vec!["eddy-probe eddy: chip ids 0x5449 0x3055".into()],
+            }),
+            Call::EddyStart => serde_json::to_value(EddyStartResult {
+                session: 4_503_599_627_370_495,
+                jogs: 0,
+                reading: eddy_reading(),
+                output: vec!["at the calibration X/Y; Z is NOT homed now".into()],
+            }),
+            Call::EddyJog(_) => serde_json::to_value(EddyJogResult {
+                jogs: 8,
+                reading: eddy_reading(),
+                budget: eddy_budget(),
+            }),
+            Call::EddyAccept(_) => serde_json::to_value(EddyAcceptResult {
+                calibration: eddy_calibration(),
+                warnings: vec!["few points".into()],
+                file: "/home/user/printer.eddy-probe.kdl".into(),
+                output: vec!["Z is not homed: home it with the eddy probe now".into()],
+            }),
+            Call::EddyAbort => serde_json::to_value(EddyAbortResult { was_open: true }),
+            Call::EddyResetJog(_) => serde_json::to_value(EddyResetJogResult {
+                down: 10.5,
+                up: 1.5,
             }),
         }
         .unwrap();

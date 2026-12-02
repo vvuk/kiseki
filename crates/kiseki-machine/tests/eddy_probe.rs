@@ -1001,3 +1001,58 @@ fn bus_clock_and_pull_ups_must_match_the_image() {
         sim.stop();
     }
 }
+
+/// User decision 2026-12-02 (daemon calibration, decision 4): X/Y motion
+/// is refused while a session is open (accept sweeps at the current X/Y);
+/// Z-only and refused operations move nothing. Decision 6: releasing the
+/// motors (disable) closes the session. The sweep reports every point.
+#[test]
+fn session_refuses_xy_motion_and_disable_closes_it() {
+    let cfg = uncalibrated("xy-refused");
+    let (m, sim) = bring_up(&cfg, &opts(12.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    assert_eq!(m.eddy_probe_session().unwrap().session, None);
+    m.eddy_probe_calibrate_start().unwrap();
+    let s = m.eddy_probe_session().unwrap();
+    assert_eq!(s.session, Some(false));
+    let before = sim.motor_steps();
+    let xy = |e: MachineError| {
+        assert!(
+            matches!(e, MachineError::Refused(ref s) if s.contains("X/Y must stay")),
+            "{e}"
+        )
+    };
+    xy(m.move_to([Some(10.0), None, None], 50.0).unwrap_err());
+    xy(m.queue_move([None, Some(10.0), None], None, 50.0)
+        .unwrap_err());
+    xy(m.home(&[Axis::X]).unwrap_err());
+    xy(m.home(&[]).unwrap_err());
+    xy(m.bed_mesh_calibrate(&mut |_| {}).unwrap_err());
+    assert_eq!(sim.motor_steps(), before);
+    // The same X/Y is not a move.
+    let p = m.position().toolhead;
+    let e = m.move_to([p[0], p[1], None], 50.0);
+    assert!(e.is_ok(), "{e:?}");
+    // Disable releases the motors and ends the session.
+    m.disable().unwrap();
+    assert_eq!(m.eddy_probe_session().unwrap().session, None);
+    m.enable().unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // Progress callback: one event per sampled point, in order.
+    m.eddy_probe_calibrate_start().unwrap();
+    paper(&m, &sim);
+    let mut ev: Vec<SweepEvent> = Vec::new();
+    let rep = m
+        .eddy_probe_calibrate_accept_with(&mut |e| ev.push(*e))
+        .unwrap();
+    assert_eq!(ev.len(), rep.map.points.len());
+    assert!(
+        ev.iter()
+            .enumerate()
+            .all(|(i, e)| e.index == i + 1 && e.total == ev.len())
+    );
+    assert_eq!(ev.last().unwrap().z, 0.0);
+    assert!(m.eddy_probe_session().unwrap().session.is_none());
+    drop(m);
+    sim.stop();
+}

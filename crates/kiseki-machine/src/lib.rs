@@ -43,7 +43,10 @@ pub mod trajectory;
 pub mod ztilt;
 pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
 
-pub use eddy_probe::{EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeStatus};
+pub use eddy_probe::{
+    EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeSessionInfo, EddyProbeStatus,
+    JogBudget, SweepEvent,
+};
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use kiseki_link::owner::Ownership;

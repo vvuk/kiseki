@@ -24,6 +24,7 @@
 
 mod convert;
 pub mod core;
+mod eddy;
 pub mod files;
 pub mod journal;
 pub mod server;

@@ -1650,6 +1650,9 @@ impl Machine {
                 });
             }
         }
+        // Released motors end a calibration session (decision 6 of the
+        // daemon calibration proposal): Z can be moved by hand now.
+        g.eddy_probe_cal_abort();
         g.release_all().map_err(|(d, e)| MachineError::Device {
             device: d,
             source: e,
@@ -1806,6 +1809,7 @@ impl Machine {
                 axes: unhomed.to_uppercase(),
             });
         }
+        g.eddy_probe_refuse_xy("move", (0..2).any(|i| (p[i] - lc[i]).abs() > 1e-9))?;
         let homed = g.homed;
         self.forget_tail();
         if g.comp().is_some() {
@@ -1908,6 +1912,7 @@ impl Machine {
                     axes: unhomed.to_uppercase(),
                 });
             }
+            g.eddy_probe_refuse_xy("move", (0..2).any(|i| (to[i] - from[i]).abs() > 1e-9))?;
             if let Some(e) = e {
                 if !e.is_finite() || e.abs() > 1e9 {
                     return Err(MachineError::Refused(format!("bad extruder position {e}")));
@@ -2372,6 +2377,7 @@ impl Machine {
             v.dedup();
             v
         };
+        g.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z))?;
         let mut out = Vec::new();
         self.forget_tail();
         for a in axes {
@@ -2397,6 +2403,7 @@ impl Machine {
         // between the first check and taking it (impl).
         self.refuse_if_moving("adjust Z tilt")?;
         g.require_ready("adjust Z tilt")?;
+        g.eddy_probe_refuse_xy("adjust Z tilt", true)?;
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
@@ -2413,6 +2420,7 @@ impl Machine {
         let mut g = lock(&self.inner);
         self.refuse_if_moving("probe")?;
         g.require_ready("probe")?;
+        g.eddy_probe_refuse_xy("probe", true)?;
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
@@ -2447,6 +2455,7 @@ impl Machine {
         let mut g = lock(&self.inner);
         self.refuse_if_moving("measure the bed mesh")?;
         g.require_ready("measure the bed mesh")?;
+        g.eddy_probe_refuse_xy("measure the bed mesh", true)?;
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
@@ -2526,7 +2535,7 @@ impl Machine {
     }
 
     /// Guarded manual Z jog, only during a calibration session: at most
-    /// 1 mm per call, the session's total descent bounded
+    /// 5 mm per call (`MAX_JOG_MM`), the jog budget bounded
     /// (`calibrate { max-descent }`). Returns a reading after the jog.
     pub fn eddy_probe_jog(&self, d: f64) -> Result<crate::EddyProbeMeasurement, MachineError> {
         self.wait_idle()?;
@@ -2543,12 +2552,34 @@ impl Machine {
     pub fn eddy_probe_calibrate_accept(
         &self,
     ) -> Result<crate::EddyProbeCalibrationReport, MachineError> {
+        self.eddy_probe_calibrate_accept_with(&mut |_| {})
+    }
+
+    /// [`Machine::eddy_probe_calibrate_accept`] with `progress` called
+    /// after every sampled point of the sweep (under the machine lock).
+    pub fn eddy_probe_calibrate_accept_with(
+        &self,
+        progress: &mut dyn FnMut(&crate::SweepEvent),
+    ) -> Result<crate::EddyProbeCalibrationReport, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("calibrate the eddy probe")?;
         g.begin_op()?;
         self.forget_tail();
-        g.eddy_probe_cal_accept()
+        g.eddy_probe_cal_accept(progress)
+    }
+
+    /// The eddy probe's calibration session, jog budget and calibration
+    /// from memory (no device read); `None` without an eddy probe. Waits
+    /// for the machine lock (a sweep holds it for seconds).
+    pub fn eddy_probe_session(&self) -> Option<crate::EddyProbeSessionInfo> {
+        lock(&self.inner).eddy_probe_session_info()
+    }
+
+    /// [`Machine::eddy_probe_session`] without waiting: `None` when the
+    /// machine lock is held (for a publisher that must never wait).
+    pub fn try_eddy_probe_session(&self) -> Option<Option<crate::EddyProbeSessionInfo>> {
+        Some(self.inner.try_lock()?.eddy_probe_session_info())
     }
 
     /// Reset the manual jog budget (`eddy-probe-calibrate reset-jog`): only
@@ -2639,6 +2670,7 @@ impl Machine {
         }
         g.heaters_off();
         g.halt_all(None);
+        g.eddy_probe_cal_abort();
         let q = g.queue.clone();
         g.drop_queue(&q, "shut down");
         let r = g.release_all();

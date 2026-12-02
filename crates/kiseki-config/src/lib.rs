@@ -1173,8 +1173,8 @@ impl PrinterConfig {
                         m.rms
                     ),
                     (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
-                        "made with other chip settings: re-run `eddy-eddy-probe-calibrate`".into(),
-                    (None, _) => "missing: run `eddy-eddy-probe-calibrate` before homing Z".into(),
+                        "made with other chip settings: re-run `eddy-probe-calibrate`".into(),
+                    (None, _) => "missing: run `eddy-probe-calibrate` before homing Z".into(),
                 }
             );
         }
