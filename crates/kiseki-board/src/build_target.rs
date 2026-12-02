@@ -119,6 +119,32 @@ impl BuildTarget {
     pub fn target(&self) -> &'static str {
         self.family.target()
     }
+
+    /// The crate's `default` chip feature (the first row of its crate:
+    /// `stm32g0b1re`, `rp2040`).
+    pub fn crate_default_feature(&self) -> &'static str {
+        BUILD_TARGETS
+            .iter()
+            .find(|t| t.crate_name() == self.crate_name())
+            .map_or(self.feature, |t| t.feature)
+    }
+
+    /// The chip feature the documented build commands use for this part: the
+    /// crate's default whenever it fits ([`feature_fits`]: one die, only the
+    /// package differs, as `cargo build-small` does for the EBB36), else the
+    /// row's own. Building the default feature with the default features on
+    /// is also what keeps the ELF equal to the plain commands of
+    /// `fw/README.md` (turning the default features off changes the crate's
+    /// symbol hash and so the debug sections, and an exact-part feature
+    /// changes the code of the chip support).
+    pub fn build_feature(&self) -> &'static str {
+        let d = self.crate_default_feature();
+        if feature_fits(d, self.chip) {
+            d
+        } else {
+            self.feature
+        }
+    }
 }
 
 /// Every chip a firmware crate has a feature for.

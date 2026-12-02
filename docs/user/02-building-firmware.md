@@ -1,6 +1,6 @@
 # 2. Building firmware
 
-> Proposed replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md` (not built).
+> The build tool `cargo build-fw` (below) is built for a board with no printer config; building from a printer config is proposed (`docs/firmware-build-proposal.md`, not built). The `KISEKI_*` commands on this page remain the development path.
 
 > **Hardware status:** every build command on this page was run while writing
 > it and produces an image. Of those images only the SKR Mini E3 V3.0 ones
@@ -8,13 +8,39 @@
 > images have never run.
 
 The firmware is one crate, `fw/kiseki-fw-stm32`, built for one board at a
-time. The board comes from a board file in `configs/boards/`; options come from
-environment variables. All commands run from `fw/`, which is its own Cargo
-workspace.
+time. The board comes from a board file in `configs/boards/`. Build it with
+the tool from the repository root (next section); the commands from `fw/`
+with `KISEKI_*` environment variables, which the rest of this page lists, are
+the development path and build the same images.
 
 Full reference: [`fw/README.md`](../../fw/README.md).
 
-## One command per board
+## The build tool
+
+From the repository root:
+
+```sh
+cargo build-fw btt-skr-mini-e3-v3.0 --board                  # the board's id, or its file
+cargo build-fw btt-ebb36-v1.2 --board --link usb             # the EBB36 on its USB-C port
+cargo build-fw btt-octopus-v1.1-h723 --board
+cargo build-fw btt-eddy-usb --board                          # also writes the UF2
+cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal
+cargo build-fw btt-skr-mini-e3-v3.0 --board --print          # show the options and the cargo command, build nothing
+```
+
+The tool reads the board file, picks the crate, target, chip feature and
+profile from the board's `mcu` (so no alias to choose), writes the options file
+and runs cargo in `fw/`. It prints the path of the ELF (and the UF2). Each
+option below has a flag of the same name (`KISEKI_EDDY_PROBE_KHZ` is
+`--eddy-probe-khz`); bench options are `--set KEY=VALUE`, cargo features
+`--features bench-stream`; `cargo build-fw --help` lists them. A
+`KISEKI_*` variable in the environment is refused (the flags are the options).
+It refuses a simulator-only board. Run it from the top directory or any
+directory below it (not from `fw/`). The images are byte-identical to those of
+the commands below (measured at one checkout path: `fw/README.md`, "The build
+tool"). Building from a printer config (`--device`) is not built yet.
+
+## One command per board (development path)
 
 | board | chip | command | image |
 |---|---|---|---|
@@ -70,7 +96,7 @@ exception.
 
 ## Build options
 
-Environment variables read by the build script. Unset means the default.
+Environment variables read by the build script (each is also a flag of `cargo build-fw`). Unset means the default.
 
 ### Board and device instance
 

@@ -1,0 +1,15 @@
+[package]
+name = "kiseki-fwbuild"
+description = "cargo build-fw: builds the firmware image of a board (resolves the build options, runs cargo in fw/)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-board.workspace = true
+kiseki-uf2 = { path = "../kiseki-uf2" }
+
+[lints]
+workspace = true

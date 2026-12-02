@@ -290,3 +290,192 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let file = parse("link \"usb\"\n").unwrap().rerun_lines();
     assert!(file.contains(&"cargo:rerun-if-changed=/o/options.kdl".to_string()));
 }
+
+// ------------------------------------------------------------------ review round (ksk-tzuv)
+
+#[test]
+fn integers_only_for_numeric_options() {
+    // numeric options take a bare integer
+    let o = parse("flash-kib 128\ncan-bitrate 500_000\nheat-without-watchdog 1\n").unwrap();
+    assert_eq!(o.get(OptionKey::FlashKib), Some("128"));
+    assert_eq!(o.get(OptionKey::CanBitrate), Some("500000"));
+    // a string option given a bare number is an error that says what to write,
+    // not a silent `1_0` -> "10"
+    let e = parse("device-id 1_0\n").unwrap_err();
+    assert!(
+        e.contains("`device-id` takes a string, found the number 10"),
+        "{e}"
+    );
+    assert!(e.contains("device-id \"10\""), "{e}");
+    let e = parse("link 5\n").unwrap_err();
+    assert!(e.contains("takes a string"), "{e}");
+    // quoted digits are fine for a string option
+    let o = parse("device-id \"0123456789ab\"\n").unwrap();
+    assert_eq!(o.get(OptionKey::DeviceId), Some("0123456789ab"));
+    // and render writes strings for all, so the round trip holds
+    let o = parse("flash-kib 64\n").unwrap();
+    assert_eq!(o.render(), "flash-kib \"64\"\n");
+    assert_eq!(
+        parse(&o.render()).unwrap().get(OptionKey::FlashKib),
+        Some("64")
+    );
+}
+
+/// Every `KISEKI_*` name a build script or firmware source mentions is an
+/// option of the table (or the options-file variable), so a new variable
+/// cannot be read without going through `OptionKey` (which gives it the
+/// both-sources rule and the rerun lines).
+#[test]
+fn every_kiseki_variable_in_the_firmware_build_is_in_the_table() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
+    let known: Vec<&str> = OptionKey::ALL
+        .iter()
+        .map(|k| k.env_name())
+        .chain([BUILD_OPTIONS_VAR])
+        .collect();
+    let mut files = Vec::new();
+    for krate in ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support"] {
+        files.push(root.join(krate).join("build.rs"));
+        collect_rs(&root.join(krate).join("src"), &mut files);
+    }
+    let mut checked = 0;
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        checked += 1;
+        let b = text.as_bytes();
+        let mut i = 0;
+        while let Some(p) = text[i..].find("KISEKI_") {
+            let start = i + p;
+            let mut end = start;
+            while end < b.len()
+                && (b[end].is_ascii_uppercase() || b[end].is_ascii_digit() || b[end] == b'_')
+            {
+                end += 1;
+            }
+            let name = text[start..end].trim_end_matches('_');
+            // a name that continues a longer identifier (`MY_KISEKI_X`) is not ours
+            let own = start == 0 || !(b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_');
+            assert!(
+                !own || name == "KISEKI" || known.contains(&name),
+                "{} mentions {name}, which is not in OptionKey::ALL (add it there so the build \
+                 tool and the both-sources rule see it)",
+                f.display()
+            );
+            i = end.max(start + 1);
+        }
+    }
+    assert!(checked >= 2, "the firmware sources were not found");
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_rs(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The chip table, the aliases of `fw/.cargo/config.toml` and the crates'
+/// `[features]` say the same: nothing else ties them together.
+#[test]
+fn table_agrees_with_the_fw_aliases_and_features() {
+    let fw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
+    let cfg = std::fs::read_to_string(fw.join(".cargo/config.toml")).unwrap();
+    // the default target of the fw workspace is the G0's
+    assert!(
+        cfg.contains(&format!("target = \"{}\"", ChipFamily::G0.target())),
+        "fw/.cargo/config.toml build.target"
+    );
+    let alias = |name: &str| -> String {
+        cfg.lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == name).then(|| v.trim().trim_matches('"').to_string())
+            })
+            .unwrap_or_else(|| panic!("alias `{name}` missing in fw/.cargo/config.toml"))
+    };
+    // a family's build command is `cargo <alias>` (or plain `cargo build`)
+    for fam in [ChipFamily::G0, ChipFamily::H7, ChipFamily::Rp2040] {
+        let cmd = fam.build_command();
+        match cmd.strip_prefix("cargo build-") {
+            None => assert_eq!(fam, ChipFamily::G0, "only the G0 is the plain build: {cmd}"),
+            Some(a) => {
+                let body = alias(&format!("build-{a}"));
+                assert!(body.contains("--release"), "{cmd}: {body}");
+                if fam != ChipFamily::G0 && fam != ChipFamily::Rp2040 {
+                    assert!(body.contains(fam.target()), "{cmd}: {body}");
+                }
+                if fam == ChipFamily::Rp2040 {
+                    assert!(body.contains(&format!("-p {}", fam.crate_name())), "{body}");
+                }
+                for t in BUILD_TARGETS.iter().filter(|t| t.family == fam) {
+                    if fam == ChipFamily::H7 {
+                        assert!(
+                            body.contains(&format!("--features {}", t.feature)),
+                            "{body}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(alias("build-small").contains("--profile release-small"));
+    // every chip feature of the table is a `[features]` key of its crate
+    for t in BUILD_TARGETS {
+        let manifest = std::fs::read_to_string(fw.join(t.crate_name()).join("Cargo.toml")).unwrap();
+        let features = manifest.split("[features]").nth(1).unwrap();
+        assert!(
+            features
+                .lines()
+                .any(|l| l.split('=').next().map(str::trim) == Some(t.feature)),
+            "{}: feature `{}` missing in {}/Cargo.toml",
+            t.chip,
+            t.feature,
+            t.crate_name()
+        );
+        // and the profile the rule names exists
+        let p = t.profile.profile(1);
+        if p != "release" {
+            assert!(
+                manifest.contains(&format!("[profile.{p}]")) || {
+                    let ws = std::fs::read_to_string(fw.join("Cargo.toml")).unwrap();
+                    ws.contains(&format!("[profile.{p}]"))
+                },
+                "profile {p}"
+            );
+        }
+    }
+    // the default feature of each crate is the table's first row of the crate
+    for (krate, feat) in [
+        ("kiseki-fw-stm32", "stm32g0b1re"),
+        ("kiseki-fw-rp", "rp2040"),
+    ] {
+        let m = std::fs::read_to_string(fw.join(krate).join("Cargo.toml")).unwrap();
+        assert!(m.contains(&format!("default = [\"{feat}\"]")), "{krate}");
+        let row = BUILD_TARGETS
+            .iter()
+            .find(|t| t.crate_name() == krate)
+            .unwrap();
+        assert_eq!(row.feature, feat);
+        assert_eq!(row.crate_default_feature(), feat);
+    }
+    // what the documented commands build for each part
+    let bf = |c: &str| build_target(c).unwrap().build_feature();
+    assert_eq!(bf("STM32G0B1RE"), "stm32g0b1re");
+    assert_eq!(bf("STM32G0B1RC"), "stm32g0b1re");
+    assert_eq!(
+        bf("STM32G0B1CB"),
+        "stm32g0b1re",
+        "same die: the default build"
+    );
+    assert_eq!(bf("STM32H723ZE"), "stm32h723ze");
+    assert_eq!(bf("RP2040"), "rp2040");
+}

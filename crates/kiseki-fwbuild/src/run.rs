@@ -1,0 +1,61 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Running the plan: write the options file, run cargo in `fw/`, make the UF2.
+
+use crate::plan::{Plan, env_to_remove};
+use std::path::Path;
+use std::process::Command;
+
+/// Write the options file unless it already holds exactly this text (so an
+/// unchanged build does not touch the file cargo watches).
+pub fn write_options(plan: &Plan) -> Result<(), String> {
+    if std::fs::read_to_string(&plan.options_path).is_ok_and(|t| t == plan.options_text) {
+        return Ok(());
+    }
+    if let Some(dir) = plan.options_path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&plan.options_path, &plan.options_text)
+        .map_err(|e| format!("{}: {e}", plan.options_path.display()))
+}
+
+/// Build (or clippy) and write the UF2; `out` copies the results.
+pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
+    write_options(plan)?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = Command::new(cargo);
+    cmd.current_dir(repo.join("fw")).args(&plan.cargo_args);
+    for k in env_to_remove(std::env::vars().map(|(k, _)| k)) {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &plan.env_set {
+        cmd.env(k, v);
+    }
+    let status = cmd.status().map_err(|e| format!("cannot run cargo: {e}"))?;
+    if !status.success() {
+        return Err(format!("cargo failed ({status})"));
+    }
+    if plan.cargo_args.first().map(String::as_str) == Some("clippy") {
+        return Ok(());
+    }
+    println!("elf: {}", plan.elf.display());
+    let mut copies = vec![(plan.elf.clone(), "elf")];
+    if let Some(uf2) = &plan.uf2 {
+        let elf = std::fs::read(&plan.elf).map_err(|e| format!("{}: {e}", plan.elf.display()))?;
+        let (bytes, summary) = kiseki_uf2::rp2040_uf2(&elf)?;
+        std::fs::write(uf2, bytes).map_err(|e| format!("{}: {e}", uf2.display()))?;
+        println!("uf2: {} ({summary})", uf2.display());
+        copies.push((uf2.clone(), "uf2"));
+    }
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for (from, ext) in copies {
+            let to = dir.join(format!("{}.{ext}", plan.copy_name));
+            std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            println!("copy: {}", to.display());
+        }
+    }
+    Ok(())
+}

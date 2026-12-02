@@ -212,3 +212,7 @@ Another vendor's chips would get their own firmware crate (for example
 | the size assertion is part of the link | an image that is too large must not be produced at all |
 | every function placed in RAM is asserted to exist | a silent fall back to flash would hide a regression |
 | boards differ only in generated data | no per-board code paths to keep in step |
+
+## The firmware build tool
+
+`cargo build-fw` (root `.cargo/config.toml` alias to `run -q -p kiseki-fwbuild --`) resolves a board file and flags into an options file (`kiseki_board::build_options`, passed as `KISEKI_BUILD_OPTIONS`) and runs cargo in `fw/` with the crate, target, chip feature and profile of `kiseki_board::build_target`; the aliases above stay for development. See `docs/firmware-build-proposal.md` (slice 2 as built) and `fw/README.md` "The build tool".

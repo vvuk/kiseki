@@ -1,0 +1,303 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The command line.
+//!
+//! ```text
+//! cargo build-fw <board.board.kdl | board-id> --board [options] [common]
+//! ```
+//!
+//! Printer-config mode (`<printer.kdl> --device <name>`) is parsed far enough
+//! to say it is not built yet.
+
+use kiseki_board::build_options::OptionKey;
+
+/// How a generic flag's value is checked.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// Any text; `build.rs` validates it where it is used.
+    Free,
+    /// A positive whole number.
+    Number,
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// No value: the flag alone sets the option to `1`.
+    Switch,
+}
+
+/// The generic-mode flags: `--name`, the option it sets and how it is checked,
+/// in the order of the proposal's grammar.
+pub const FLAGS: &[(&str, OptionKey, Kind)] = &[
+    ("link", OptionKey::Link, Kind::Free),
+    ("bootloader", OptionKey::Bootloader, Kind::Free),
+    ("flash-kib", OptionKey::FlashKib, Kind::Number),
+    ("device-id", OptionKey::DeviceId, Kind::Free),
+    ("can-bitrate", OptionKey::CanBitrate, Kind::Number),
+    ("eddy-probe", OptionKey::EddyProbe, Kind::Free),
+    (
+        "eddy-probe-khz",
+        OptionKey::EddyProbeKhz,
+        Kind::OneOf(&["100", "400"]),
+    ),
+    (
+        "eddy-probe-pullups",
+        OptionKey::EddyProbePullups,
+        Kind::OneOf(&["internal", "external"]),
+    ),
+    ("watchdog", OptionKey::Watchdog, Kind::OneOf(&["on", "off"])),
+    (
+        "heat-without-watchdog",
+        OptionKey::HeatWithoutWatchdog,
+        Kind::Switch,
+    ),
+    (
+        "tick-in-ram",
+        OptionKey::TickInRam,
+        Kind::OneOf(&["on", "off"]),
+    ),
+    (
+        "step-output",
+        OptionKey::StepOutput,
+        Kind::OneOf(&["burst", "timed"]),
+    ),
+    ("status-pin", OptionKey::StatusPin, Kind::Free),
+    ("spare-pins", OptionKey::SparePins, Kind::Free),
+    ("unused-motors", OptionKey::UnusedMotors, Kind::Free),
+    (
+        "fan-pwm",
+        OptionKey::FanPwm,
+        Kind::OneOf(&["board", "software"]),
+    ),
+    (
+        "neopixel",
+        OptionKey::Neopixel,
+        Kind::OneOf(&["board", "off"]),
+    ),
+];
+
+/// The parsed command line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// Board file path or board id.
+    pub input: String,
+    /// `--board`: generic mode.
+    pub board_mode: bool,
+    /// `--device NAME` (printer-config mode, not built).
+    pub device: Option<String>,
+    /// Options set by generic flags and `--set`, in the order given.
+    pub options: Vec<(OptionKey, String)>,
+    /// Extra cargo features (`--features`).
+    pub features: Vec<String>,
+    /// `--out DIR`.
+    pub out: Option<String>,
+    /// `--clippy`.
+    pub clippy: bool,
+    /// `--print`.
+    pub print: bool,
+}
+
+/// The usage text.
+pub const USAGE: &str = "\
+usage: cargo build-fw <board.board.kdl | board-id> --board [options]
+
+  <board>       a board file, or the id of configs/boards/<id>.board.kdl
+  --board       generic mode: build the board with no printer config
+                (printer-config mode, `<printer.kdl> --device <name>`, is not built yet)
+
+options (each sets the build option of the same name; docs/user/02-building-firmware.md):
+  --link NAME  --bootloader none|KIND@OFFSET  --flash-kib N  --device-id ID
+  --can-bitrate N  --eddy-probe off|BUS|SCL,SDA  --eddy-probe-khz 100|400
+  --eddy-probe-pullups internal|external  --watchdog on|off
+  --heat-without-watchdog  --tick-in-ram on|off  --step-output burst|timed
+  --status-pin PIN  --spare-pins PIN,..  --unused-motors M,..
+  --fan-pwm board|software  --neopixel board|off
+
+common:
+  --features F,..     cargo features passed through (bench-stream, panic-test, ...)
+  --set KEY=VALUE     a bench/test option, repeatable: test-fans, test-neopixel,
+                      boot-marker, step-mirror, burst-limit, allow-placeholder,
+                      opt-level, size-budget-pct
+  --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
+  --clippy            run clippy instead of build, same options
+  --print             print the resolved options and the cargo command; build nothing
+
+No KISEKI_* variable may be set in the environment: the options are these
+flags (the variables are for building by hand in fw/).";
+
+/// Parse the arguments after the program name.
+pub fn parse(argv: &[String]) -> Result<Args, String> {
+    let mut a = Args::default();
+    let mut input: Option<String> = None;
+    let mut it = argv.iter().peekable();
+    while let Some(arg) = it.next() {
+        let Some(flag) = arg.strip_prefix("--") else {
+            if input.replace(arg.clone()).is_some() {
+                return Err(format!(
+                    "more than one board: `{}` and `{arg}`",
+                    input.unwrap_or_default()
+                ));
+            }
+            continue;
+        };
+        let (name, inline) = match flag.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (flag, None),
+        };
+        let mut value = |what: &str| -> Result<String, String> {
+            match inline.clone().or_else(|| it.next().cloned()) {
+                Some(v) => Ok(v),
+                None => Err(format!("--{name} needs a value ({what})")),
+            }
+        };
+        match name {
+            "board" => {
+                no_value(name, &inline)?;
+                a.board_mode = true;
+            }
+            "clippy" => {
+                no_value(name, &inline)?;
+                a.clippy = true;
+            }
+            "print" => {
+                no_value(name, &inline)?;
+                a.print = true;
+            }
+            "device" => a.device = Some(value("a device name")?),
+            "out" => a.out = Some(value("a directory")?),
+            "features" => {
+                let v = value("a comma-separated list")?;
+                for f in v.split(',').filter(|f| !f.is_empty()) {
+                    if !f
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        return Err(format!("--features: `{f}` is not a feature name"));
+                    }
+                    a.features.push(f.to_string());
+                }
+            }
+            "set" => {
+                let v = value("KEY=VALUE")?;
+                let Some((k, val)) = v.split_once('=') else {
+                    return Err(format!("--set {v}: expected KEY=VALUE"));
+                };
+                let Some(key) = OptionKey::ALL.iter().find(|o| o.file_name() == k) else {
+                    let names: Vec<&str> = bench_keys().map(OptionKey::file_name).collect();
+                    return Err(format!(
+                        "--set {k}: not an option (bench options: {})",
+                        names.join(", ")
+                    ));
+                };
+                if !key.is_bench() {
+                    return Err(format!(
+                        "--set {k}: `{k}` is a firmware option, not a bench option; use --{k}"
+                    ));
+                }
+                a.add(*key, val.to_string(), &format!("--set {k}"))?;
+            }
+            _ => {
+                let Some((_, key, kind)) = FLAGS.iter().find(|(n, _, _)| *n == name) else {
+                    let names: Vec<&str> = FLAGS.iter().map(|f| f.0).collect();
+                    return Err(format!(
+                        "unknown option --{name}{}",
+                        did_you_mean(name, &names)
+                    ));
+                };
+                let v = match kind {
+                    Kind::Switch => {
+                        no_value(name, &inline)?;
+                        "1".to_string()
+                    }
+                    Kind::Free => value("text")?,
+                    Kind::Number => {
+                        let v = value("a number")?;
+                        match v.parse::<u32>() {
+                            Ok(n) if n > 0 => v,
+                            _ => return Err(format!("--{name} {v}: expected a positive number")),
+                        }
+                    }
+                    Kind::OneOf(words) => {
+                        let v = value(&words.join("|"))?;
+                        if !words.contains(&v.as_str()) {
+                            return Err(format!("--{name} {v}: expected {}", words.join(" or ")));
+                        }
+                        v
+                    }
+                };
+                a.add(*key, v, &format!("--{name}"))?;
+            }
+        }
+    }
+    a.input =
+        input.ok_or("no board given (a board file or the id of configs/boards/<id>.board.kdl)")?;
+    if a.device.is_some() && !a.board_mode {
+        return Err(
+            "printer-config mode (`<printer.kdl> --device <name>`) is not built yet \
+             (firmware build slice 3, bean ksk-2fxf); build a board with --board"
+                .into(),
+        );
+    }
+    if !a.board_mode {
+        return Err(
+            "say what is being built: `--board` for a board file (printer-config mode, \
+             `<printer.kdl> --device <name>`, is not built yet)"
+                .into(),
+        );
+    }
+    if a.device.is_some() {
+        return Err(
+            "--device belongs to printer-config mode; with --board there is no device".into(),
+        );
+    }
+    Ok(a)
+}
+
+impl Args {
+    fn add(&mut self, key: OptionKey, value: String, how: &str) -> Result<(), String> {
+        if self.options.iter().any(|(k, _)| *k == key) {
+            return Err(format!("{how}: `{}` is given twice", key.file_name()));
+        }
+        self.options.push((key, value));
+        Ok(())
+    }
+}
+
+fn bench_keys() -> impl Iterator<Item = OptionKey> {
+    OptionKey::ALL.iter().copied().filter(|k| k.is_bench())
+}
+
+fn no_value(name: &str, inline: &Option<String>) -> Result<(), String> {
+    match inline {
+        Some(_) => Err(format!("--{name} takes no value")),
+        None => Ok(()),
+    }
+}
+
+fn did_you_mean(name: &str, names: &[&str]) -> String {
+    let best = names
+        .iter()
+        .map(|n| (distance(name, n), n))
+        .filter(|(d, n)| *d <= 2 || n.starts_with(name) || name.starts_with(**n))
+        .min_by_key(|(d, _)| *d);
+    match best {
+        Some((_, n)) => format!(" (did you mean --{n}?)"),
+        None => " (see --help)".to_string(),
+    }
+}
+
+/// Edit distance (insert, delete, replace) of two short words.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}

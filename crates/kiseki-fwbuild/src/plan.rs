@@ -1,0 +1,338 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Resolving a command line to what the tool does: a pure function of the
+//! arguments, the board file and the chip table (no cargo is run here).
+
+use crate::args::Args;
+use kiseki_board::build_options::{BUILD_OPTIONS_VAR, BuildOptions, OptionKey};
+use kiseki_board::build_target::{BuildTarget, build_target};
+use kiseki_board::{Board, DeviceChoices, FILE_SUFFIX};
+use std::path::{Path, PathBuf};
+
+/// Everything one build needs.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    /// Board id (file stem).
+    pub board_id: String,
+    /// The board file as the tool found it.
+    pub board_file: PathBuf,
+    /// The link the image is built for (the board's own spelling).
+    pub link: String,
+    /// The chip table row.
+    pub target: BuildTarget,
+    /// Cargo profile.
+    pub profile: &'static str,
+    /// The resolved options (what the options file holds).
+    pub options: BuildOptions,
+    /// The options file's text (canonical).
+    pub options_text: String,
+    /// Where the options file is written.
+    pub options_path: PathBuf,
+    /// Arguments to `cargo`, run with `fw/` as the working directory.
+    pub cargo_args: Vec<String>,
+    /// Variables set for cargo.
+    pub env_set: Vec<(String, String)>,
+    /// The cargo target directory.
+    pub target_dir: PathBuf,
+    /// The ELF cargo writes.
+    pub elf: PathBuf,
+    /// The UF2 file written next to the ELF (RP2040).
+    pub uf2: Option<PathBuf>,
+    /// Name of a copy made by `--out`, without extension.
+    pub copy_name: String,
+}
+
+/// Where the tool runs: the repository, the caller's directory, and the
+/// cargo target directory when the caller set `CARGO_TARGET_DIR`.
+#[derive(Clone, Debug)]
+pub struct Where {
+    /// Repository root (holds `fw/` and `configs/`).
+    pub repo: PathBuf,
+    /// The caller's working directory (relative paths start here).
+    pub cwd: PathBuf,
+    /// `CARGO_TARGET_DIR` as the caller set it, if it did.
+    pub cargo_target_dir: Option<PathBuf>,
+}
+
+/// A `KISEKI_*` variable in the caller's environment is an error: the options
+/// of a tool build come from its flags only (one source), and a variable would
+/// otherwise reach cargo as a second one. Empty values count as unset, as in
+/// the build scripts.
+pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(), String> {
+    let mut set: Vec<String> = vars
+        .into_iter()
+        .filter(|(k, v)| k.starts_with("KISEKI_") && !v.is_empty())
+        .map(|(k, _)| k)
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    set.sort();
+    Err(format!(
+        "{} {} set in the environment; `cargo build-fw` takes its options from its flags only \
+         (and sets {BUILD_OPTIONS_VAR} itself). Unset {}, or build by hand in fw/ with the variables",
+        set.join(", "),
+        if set.len() == 1 { "is" } else { "are" },
+        if set.len() == 1 { "it" } else { "them" },
+    ))
+}
+
+/// The environment variables to remove from cargo's: every `KISEKI_*` and
+/// the ones the outer `cargo run` sets for this tool, which would otherwise
+/// leak into the build scripts of the inner cargo.
+pub fn env_to_remove(vars: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = vars
+        .into_iter()
+        .filter(|k| {
+            k.starts_with("KISEKI_")
+                || k.starts_with("CARGO_PKG_")
+                || k.starts_with("CARGO_BIN_EXE_")
+                || matches!(
+                    k.as_str(),
+                    "CARGO_MANIFEST_DIR"
+                        | "CARGO_MANIFEST_PATH"
+                        | "CARGO_PRIMARY_PACKAGE"
+                        | "CARGO_BIN_NAME"
+                        | "CARGO_CRATE_NAME"
+                )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The ids of the board files in `configs/boards`.
+pub fn board_ids(repo: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(repo.join("configs/boards"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_suffix(FILE_SUFFIX).map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// 64-bit FNV-1a, for the options file name (not a security hash).
+fn fnv64(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Resolve the arguments.
+pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
+    // The board file: a path (has a separator or the suffix) or an id.
+    let is_path = args.input.contains('/') || args.input.ends_with(".kdl");
+    let board_file = if is_path {
+        let p = PathBuf::from(&args.input);
+        if p.is_absolute() { p } else { at.cwd.join(p) }
+    } else {
+        at.repo
+            .join("configs/boards")
+            .join(format!("{}{FILE_SUFFIX}", args.input))
+    };
+    if !board_file.is_file() {
+        let ids = board_ids(&at.repo);
+        return Err(if is_path {
+            format!("no board file {}", board_file.display())
+        } else {
+            format!(
+                "no board `{}` (no file {}); boards: {}",
+                args.input,
+                board_file.display(),
+                ids.join(", ")
+            )
+        });
+    }
+    let board_file = std::fs::canonicalize(&board_file).unwrap_or(board_file);
+    let board = Board::load(&board_file)
+        .map_err(|e| format!("board file {} does not load:\n{e}", board_file.display()))?;
+    if board.info.simulated {
+        return Err(format!(
+            "board {} is marked `simulated #true`: it describes no real hardware (simulator \
+             only) and cannot be built as firmware",
+            board.id
+        ));
+    }
+    let Some(target) = build_target(&board.mcu.chip).copied() else {
+        return Err(format!(
+            "board {}: mcu \"{}\" has no firmware crate (supported: {})",
+            board.id,
+            board.mcu.chip,
+            kiseki_board::build_target::BUILD_TARGETS
+                .iter()
+                .map(|t| t.chip)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+
+    let mut options = BuildOptions::empty();
+    // The board: its id when it is a file of configs/boards (the same text
+    // in every checkout), else the absolute path.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let standard = at
+        .repo
+        .join("configs/boards")
+        .join(format!("{}{FILE_SUFFIX}", board.id));
+    let board_value = if canon(&board_file) == canon(&standard) {
+        board.id.clone()
+    } else {
+        canon(&board_file).display().to_string()
+    };
+    options.set(OptionKey::Board, board_value);
+    let mut choices = DeviceChoices::default();
+    for (k, v) in &args.options {
+        let v = if *k == OptionKey::Link {
+            // the board's own spelling (`--link USB` for `usb`)
+            match board.links.iter().find(|l| l.name.eq_ignore_ascii_case(v)) {
+                Some(l) => l.name.clone(),
+                None => {
+                    let names: Vec<&str> = board.links.iter().map(|l| l.name.as_str()).collect();
+                    return Err(format!(
+                        "board {} has no link `{v}` (links: {})",
+                        board.id,
+                        names.join(", ")
+                    ));
+                }
+            }
+        } else {
+            v.clone()
+        };
+        match k {
+            OptionKey::Link => choices.link = Some(v.clone()),
+            OptionKey::FlashKib => choices.flash_kib = v.parse().ok(),
+            _ => {}
+        }
+        options.set(*k, v);
+    }
+    let device = board
+        .resolve(&choices)
+        .map_err(|e| format!("board {}: {e}", board.id))?;
+    let profile = target.profile.profile(device.mcu.flash_kib);
+    let link = device.link.name.clone();
+
+    let options_text = options.render();
+    let target_dir = at
+        .cargo_target_dir
+        .clone()
+        .unwrap_or_else(|| at.repo.join("fw/target"));
+    let options_path = target_dir
+        .join("kiseki-build")
+        .join(format!("options-{:016x}.kdl", fnv64(&options_text)));
+
+    // The crate's default chip feature is built with the default features
+    // (the commands of fw/README.md do; see `build_feature`), any other
+    // chip feature without them, as the aliases do.
+    let chip_feature = target.build_feature();
+    let is_default = chip_feature == target.crate_default_feature();
+    let mut features = if is_default {
+        Vec::new()
+    } else {
+        vec![chip_feature.to_string()]
+    };
+    for f in &args.features {
+        if f != chip_feature && !features.contains(f) {
+            features.push(f.clone());
+        }
+    }
+    let mut cargo_args: Vec<String> = [
+        if args.clippy { "clippy" } else { "build" },
+        "--profile",
+        profile,
+        "-p",
+        target.crate_name(),
+        "--target",
+        target.target(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if !is_default {
+        cargo_args.push("--no-default-features".into());
+    }
+    if !features.is_empty() {
+        cargo_args.push("--features".into());
+        cargo_args.push(features.join(","));
+    }
+    let mut env_set = vec![(
+        BUILD_OPTIONS_VAR.to_string(),
+        options_path.display().to_string(),
+    )];
+    if let Some(d) = &at.cargo_target_dir {
+        env_set.push(("CARGO_TARGET_DIR".into(), d.display().to_string()));
+    }
+    let elf = target_dir
+        .join(target.target())
+        .join(profile)
+        .join(target.crate_name());
+    let uf2 = (target.family == kiseki_board::build_target::ChipFamily::Rp2040 && !args.clippy)
+        .then(|| elf.with_extension("uf2"));
+    Ok(Plan {
+        copy_name: format!("{}-{link}", board.id),
+        board_id: board.id.clone(),
+        board_file,
+        link,
+        target,
+        profile,
+        options,
+        options_text,
+        options_path,
+        cargo_args,
+        env_set,
+        target_dir,
+        elf,
+        uf2,
+    })
+}
+
+impl Plan {
+    /// The text `--print` shows.
+    pub fn describe(&self) -> String {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "board:    {} ({}), link {}\n",
+            self.board_id,
+            self.board_file.display(),
+            self.link
+        ));
+        s.push_str(&format!(
+            "chip:     {} -> crate {}, target {}, chip feature {}, profile {}\n",
+            self.target.chip,
+            self.target.crate_name(),
+            self.target.target(),
+            self.target.build_feature(),
+            self.profile
+        ));
+        s.push_str(&format!("options:  {}\n", self.options_path.display()));
+        for l in self.options_text.lines() {
+            s.push_str(&format!("    {l}\n"));
+        }
+        s.push_str(&format!("command:  {}\n", self.command_line()));
+        s.push_str(&format!("elf:      {}\n", self.elf.display()));
+        if let Some(u) = &self.uf2 {
+            s.push_str(&format!("uf2:      {}\n", u.display()));
+        }
+        s
+    }
+
+    /// The command as a shell line (the environment it sets in front).
+    pub fn command_line(&self) -> String {
+        let env: Vec<String> = self
+            .env_set
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        format!(
+            "(cd fw && {} cargo {})",
+            env.join(" "),
+            self.cargo_args.join(" ")
+        )
+    }
+}

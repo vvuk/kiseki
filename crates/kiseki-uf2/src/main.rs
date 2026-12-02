@@ -16,23 +16,9 @@ fn main() -> ExitCode {
     };
     let run = || -> Result<String, String> {
         let elf = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
-        let segs = kiseki_uf2::load_segments(&elf)?;
-        let uf2 = kiseki_uf2::to_uf2(&segs, kiseki_uf2::RP2040_FLASH, kiseki_uf2::FAMILY_RP2040)?;
-        let blocks = kiseki_uf2::check(&uf2, kiseki_uf2::FAMILY_RP2040)?;
-        if blocks.first().map(|b| b.0) != Some(kiseki_uf2::RP2040_FLASH.0) {
-            return Err(
-                "the image does not start at 0x10000000 (no second-stage bootloader)".into(),
-            );
-        }
+        let (uf2, summary) = kiseki_uf2::rp2040_uf2(&elf)?;
         std::fs::write(output, &uf2).map_err(|e| format!("{output}: {e}"))?;
-        let last = blocks.last().map_or(0, |b| b.0);
-        Ok(format!(
-            "{output}: {} blocks, {:#010x}..{:#010x}, family {:#010x} (RP2040)",
-            blocks.len(),
-            kiseki_uf2::RP2040_FLASH.0,
-            last + kiseki_uf2::PAYLOAD as u32,
-            kiseki_uf2::FAMILY_RP2040
-        ))
+        Ok(format!("{output}: {summary}"))
     };
     match run() {
         Ok(s) => {

@@ -16,7 +16,8 @@
 //! Values are the strings the variables carry (`"256"`, `"katapult@0x2000"`,
 //! `"EXP1.8,EXP1.6"`); each option is validated where it is used, as before.
 //! An empty value is the same as unset, except for `board` (as before).
-//! The file format accepts a string or an integer argument; [`render`]
+//! The file format accepts a string argument for every option and a bare
+//! integer for the numeric ones ([`OptionKey::is_numeric`]); [`render`]
 //! writes the canonical text (declaration order, strings, no paths), so the
 //! same options give the same bytes wherever the file lives.
 //!
@@ -85,6 +86,25 @@ option_keys! {
     AllowPlaceholder, "KISEKI_ALLOW_PLACEHOLDER", "allow-placeholder", true;
     OptLevel, "KISEKI_OPT_LEVEL", "opt-level", true;
     SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
+}
+
+impl OptionKey {
+    /// Whether the option's value is a number (`flash-kib 256`): only these
+    /// take a bare integer in an options file; every other option takes a
+    /// string (`device-id "0123456789ab"`), so a bare number cannot turn
+    /// into a different string (`1_0` is 10) or fail to parse as a token.
+    pub fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            OptionKey::FlashKib
+                | OptionKey::CanBitrate
+                | OptionKey::EddyProbeKhz
+                | OptionKey::HeatWithoutWatchdog
+                | OptionKey::BurstLimit
+                | OptionKey::AllowPlaceholder
+                | OptionKey::SizeBudgetPct
+        )
+    }
 }
 
 /// Where the options came from.
@@ -200,7 +220,15 @@ impl BuildOptions {
                     }
                     Some(e) => match e.value() {
                         KdlValue::String(s) => s.clone(),
-                        KdlValue::Integer(i) => i.to_string(),
+                        KdlValue::Integer(i) if key.is_numeric() => i.to_string(),
+                        KdlValue::Integer(i) => {
+                            ctx.err_help(
+                                e.span().offset(),
+                                format!("`{name}` takes a string, found the number {i}"),
+                                Some(format!("write it in quotes: {name} \"{i}\"")),
+                            );
+                            continue;
+                        }
                         v => {
                             ctx.err(
                                 e.span().offset(),

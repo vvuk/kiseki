@@ -13,8 +13,12 @@
 //!
 //! Adding a family (F4 next, bean ksk-rm47): a row in `kiseki-board`'s
 //! chip -> build table (`build_target`: crate, target, chip feature,
-//! profile), a variant here, its RAM and ports, a Cargo feature, and `kiseki-fw-stm32/src/chip/<family>.rs` implementing the
-//! same items as `chip/g0.rs`.
+//! profile), a variant here, its RAM and ports, a Cargo feature, a build and
+//! a clippy alias in `fw/.cargo/config.toml` (`build_command` names the
+//! build alias; the test `table_agrees_with_the_fw_aliases_and_features` in
+//! `kiseki-board` pins table, aliases and features together), and
+//! `kiseki-fw-stm32/src/chip/<family>.rs` implementing the same items as
+//! `chip/g0.rs`.
 
 use kiseki_board::build_target::ChipFamily;
 

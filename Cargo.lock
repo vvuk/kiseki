@@ -706,6 +706,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-fwbuild"
+version = "0.1.0"
+dependencies = [
+ "kiseki-board",
+ "kiseki-uf2",
+]
+
+[[package]]
 name = "kiseki-gcode"
 version = "0.1.0"
 dependencies = [

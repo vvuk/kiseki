@@ -1,8 +1,8 @@
 # Firmware build tool (PROPOSAL)
 
 Status: accepted 2026-12-01 (epic ksk-2fxf, first slice ksk-r7vy). The user accepted all eight recommendations of the
-question list at the end and decided the device id rule (section 4.3); they are DECIDED in `docs/decisions.md`. Only the
-detail of how the config's explicit id relates to `link id=` is PROPOSED (4.3). Only slice 1 of section 8 is built.
+question list at the end and decided the device id rule (section 4.3); they are DECIDED in `docs/decisions.md`. The
+explicit id being the config's existing `link id=` was decided too (4.3, DECIDED 2026-12-01). Slices 1 and 2 of section 8 are built (slice 2: "Slice 2 as built").
 
 ## 1. What it is and is not
 
@@ -60,7 +60,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_OPT_LEVEL` | stm32 (rp reads `OPT_LEVEL`) | expected opt level for an experiment | profile's | (d) |
 | `KISEKI_SIZE_BUDGET_PCT` | stm32 | size budget override | 85 % (exceptions in `build.rs`) | (d); default stays (e) in `build.rs` |
 
-26 variables; 19 have a printer-config home, 7 are bench/test only.
+26 variables; 18 have a printer-config home, 8 are bench/test only (`OptionKey::is_bench`).
 
 ### 2.2 Cargo features, aliases, profiles
 
@@ -196,7 +196,7 @@ Rule:
 * **Default**: the config sets no id: the tool bakes nothing, the image
   derives its id from the chip UID. The tool cannot know that id before
   the device is read (`kiseki-cli` shows it), as today.
-* **Explicit** (PROPOSED detail): the config's existing `link id="..."` of
+* **Explicit** (DECIDED 2026-12-01, "reuse link id=, that's fine and makes sense"): the config's existing `link id="..."` of
   the device's link is the explicit id. The tool bakes it into the image
   (options file `device-id`, today `KISEKI_DEVICE_ID`). One key means "the
   id this device has" for both the image and the host. No new key. Not
@@ -224,10 +224,11 @@ code-generation bits (RAM, ADC channels, reserved timers).
 | `STM32H723ZE` | h7 | kiseki-fw-stm32 | thumbv7em-none-eabihf | `stm32h723ze` | `release` |
 | `RP2040` | rp2040 | kiseki-fw-rp | thumbv6m-none-eabi | `rp2040` | `release` |
 
-The tool passes `--no-default-features --features <chip>[,extra]`. That
-makes the EBB36 build use `stm32g0b1cb` where today's alias uses the
-default `stm32g0b1re` ("same die" warning): one recorded behaviour change
-(impl; image size to be compared in slice 2). `build.rs` keeps its checks
+The tool passes `--no-default-features --features <chip>[,extra]`. (Slice 2 changed
+this: the tool passes no chip feature for the crate's default one. See
+"Slice 2 as built": the EBB36 builds `stm32g0b1re` as `cargo build-small`
+does, because `stm32g0b1cb` changes 1865 bytes of the code and the default
+features off change the ELF's debug sections.) `build.rs` keeps its checks
 but reads the same table, so the two cannot disagree; its error message
 names `cargo build-fw` first and the `fw/` alias second.
 
@@ -307,7 +308,7 @@ in the AGENTS.md block produces a byte-identical ELF to the env-var build
 | slice | content | crates | checks | size |
 |---|---|---|---|---|
 | 1 | **BUILT** (ksk-r7vy, 2026-12-01): `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
-| 2 | `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
+| 2 | **BUILT** (ksk-tzuv, 2026-12-01): `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
 | 3 | printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags | kiseki-config, kiseki-fwbuild | config tests, golden `--print` for every printer | ~500 |
 | 4 | consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
 | 5 | docs and check block switch to `cargo build-fw`; env vars kept as dev overrides (Decision 4) | AGENTS.md, fw/README.md, docs/user/02, docs/hardware-test-queue.md, docs/dev, `.claude/agents/*.md` | docs build | docs |
@@ -343,7 +344,68 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   the probe bus on EXP1.8/EXP1.6 (100 kHz, internal pull-ups), EBB36 CAN,
   Octopus H723 and the RP2040 (built at one checkout path and one
   target directory: see the `impl` row in `docs/decisions.md` on the target
-  directory path); an options-file build equals the variable build.
+  directory path). The slice 1 handoff measured an options-file build equal
+  to the variable build for the SKR with the probe and the EBB36 only; slice 2
+  measured it for nine images (table in `fw/README.md` "The build tool"),
+  also at one checkout path and an in-tree target directory.
+
+### Slice 2 as built
+
+* `crates/kiseki-fwbuild` (root workspace; `args.rs` parse, `plan.rs` a pure
+  resolution to the options text, cargo command, environment and paths,
+  `run.rs` writes the file and runs cargo), root `.cargo/config.toml` with
+  only `[alias]` lines `build-fw` and `build-firmware` (`run -q -p
+  kiseki-fwbuild --`, debug build of the tool; no `--release`). Works from
+  the top directory and from any subdirectory of the root workspace
+  (relative paths are the caller's); from `fw/` cargo looks for the tool in the
+  `fw/` workspace and says the package is not found.
+* Grammar as in 4.2 for generic mode: `<board file | board id> --board`,
+  the generic flags, `--features`, `--set`, `--out`, `--clippy`, `--print`.
+  Printer-config mode (`--device`) gives "not built yet". Choices where the
+  proposal was silent (PROPOSED in `docs/decisions.md`): a board id is the file
+  `configs/boards/<id>.board.kdl` (a value with `/` or `.kdl` is a path,
+  relative to the caller's directory); `--link` matches the board's link
+  names ignoring case; `--set` takes the bench options only (a firmware
+  option has its flag; one source per option), each option once; flags are
+  validated only as far as the tool needs (word lists, positive numbers),
+  `build.rs` stays the last word; `--out` names copies `<board>-<link>.elf`/`.uf2`;
+  the UF2 is `<elf>.uf2` next to the ELF (`kiseki-uf2` gained a library
+  function `rp2040_uf2`, the binary uses it too); `--print` also lists the
+  output paths; image size and the build hash (slice 4) are not printed.
+* The both-set rule: the tool refuses when any non-empty `KISEKI_*` variable
+  (the table's variables and `KISEKI_BUILD_OPTIONS`, and any other name with
+  the prefix) is in its own environment, naming them (the proposal's 4.2
+  rule); the child's environment also has every `KISEKI_*` and the
+  outer `cargo run`'s `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, `CARGO_BIN_NAME`,
+  `CARGO_CRATE_NAME`, `CARGO_PRIMARY_PACKAGE` removed, and `CARGO_TARGET_DIR`
+  passed (made absolute against the caller's directory).
+* Options file: `<cargo target dir>/kiseki-build/options-<FNV-1a of the text,
+  16 hex>.kdl`, written only when the content differs. Same options give
+  the same text and path; the board is named by its id when it is a file of
+  `configs/boards` (so the text is the same in every checkout), else by absolute path.
+  The path never reaches the image (measured: images from the file equal
+  images from the variables).
+* Chip feature: the crate's default chip feature (`stm32g0b1re`, `rp2040`) is
+  built with the default features, as every plain command of `fw/README.md`;
+  `BuildTarget::build_feature` gives that feature for every part it fits
+  (the EBB36's `STM32G0B1CB` too), else the row's feature with
+  `--no-default-features` (H723). This differs from 4.4 as first written,
+  for two measured reasons: `--no-default-features --features stm32g0b1re`
+  changes the crate symbol hash (so the ELF's debug sections, not the flash
+  content), and `stm32g0b1cb` changes 1865 bytes of the flash image (one die,
+  different chip metadata). An exact-part build stays a by-hand command.
+* Slice 1 review fixes: `kiseki-board` test pinning the table against the `fw/`
+  aliases and the crates' features (the aliases stay for development; the
+  `chip.rs` checklist names the alias step again); a test that every
+  `KISEKI_*` name in the firmware build scripts and sources is in
+  `OptionKey`; bare integers in an options file only for the numeric options.
+* Tests: 10 in `crates/kiseki-fwbuild/tests/tool.rs` (grammar, errors,
+  resolution of every check-block image, canonical options file independent of
+  flag order and caller directory, target directory, board/mcu/link
+  diagnostics, simulated boards refused, environment rules), 3 more in
+  `kiseki-board`; no firmware build in `cargo test`.
+* Measured: nine images byte-identical to the direct commands (table in
+  `fw/README.md`); an unchanged repeat is not rebuilt.
 
 ## 9. Costs
 

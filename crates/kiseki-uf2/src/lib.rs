@@ -173,6 +173,26 @@ pub fn check(uf2: &[u8], family: u32) -> Result<Vec<BlockInfo>, String> {
     Ok(out)
 }
 
+/// The UF2 file of an RP2040 firmware ELF, checked (block family, start at
+/// the flash base): the bytes and a one-line summary (`blocks`, range).
+pub fn rp2040_uf2(elf: &[u8]) -> Result<(Vec<u8>, String), String> {
+    let segs = load_segments(elf)?;
+    let uf2 = to_uf2(&segs, RP2040_FLASH, FAMILY_RP2040)?;
+    let blocks = check(&uf2, FAMILY_RP2040)?;
+    if blocks.first().map(|b| b.0) != Some(RP2040_FLASH.0) {
+        return Err("the image does not start at 0x10000000 (no second-stage bootloader)".into());
+    }
+    let last = blocks.last().map_or(0, |b| b.0);
+    let summary = format!(
+        "{} blocks, {:#010x}..{:#010x}, family {:#010x} (RP2040)",
+        blocks.len(),
+        RP2040_FLASH.0,
+        last + PAYLOAD as u32,
+        FAMILY_RP2040
+    );
+    Ok((uf2, summary))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

@@ -1,0 +1,10 @@
+# Aliases only: nothing here may set build.target, a rustc wrapper or flags
+# (they would change the host workspace's builds). The firmware has its own
+# cargo workspace and configuration in fw/.cargo/config.toml.
+#
+# `cargo build-fw ...` builds a firmware image (docs/firmware-build-proposal.md);
+# it runs this checkout's tool, so there is nothing to install. No `--release`:
+# the tool only drives cargo in fw/ (and is not in a hurry).
+[alias]
+build-fw = "run -q -p kiseki-fwbuild --"
+build-firmware = "run -q -p kiseki-fwbuild --"

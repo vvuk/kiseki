@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below); the tool itself (`cargo build-fw`) is not built.
+> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below) and slice 2 (the tool `cargo build-fw` for a board, "The build tool" below); building from a printer config is not built.
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
@@ -437,9 +437,85 @@ Both `build.rs` files read every option through `kiseki_board::build_options::Bu
 Setting `KISEKI_BUILD_OPTIONS` and any option variable (non-empty) in one
 build is an error that names the variables. The file is strict (unknown
 option with a did-you-mean, duplicate, missing or extra argument, with line
-and column). The build reruns when the file or any variable changes. Images
-from the file and from the variables are byte-identical. The planned tool
-(`cargo build-fw`) writes the file; today it is written by hand.
+and column). The build reruns when the file or any variable changes. A bare
+integer is accepted only for the numeric options (`flash-kib`, `can-bitrate`,
+`eddy-probe-khz`, `heat-without-watchdog`, `burst-limit`, `allow-placeholder`,
+`size-budget-pct`); every other option takes a quoted string
+(`device-id "0123456789ab"`), and a bare number there is an error that says
+so. Measured: the images from the file and from the variables are
+byte-identical for the default SKR, the SKR with the probe options, the
+SKR timed bench image, EBB36 (CAN, USB, probe), the Octopus H723 and the
+RP2040 (the tool table below; one checkout path, `fw/target`). `cargo
+build-fw` writes the file; by hand it is written like the example.
+
+A new `KISEKI_*` name in a build script or firmware source must be a row of
+`OptionKey` (test `every_kiseki_variable_in_the_firmware_build_is_in_the_table`
+in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines.
+
+### The build tool (`cargo build-fw`)
+
+From the repository root (the root `.cargo/config.toml` aliases
+`build-fw` and `build-firmware` to `run -q -p kiseki-fwbuild --`; the alias
+needs the root workspace, so from a subdirectory of the root workspace it
+works (give paths relative to where you are) and from `fw/` it does not:
+cargo looks for the tool in the `fw/` workspace):
+
+```sh
+cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board    # or the board id
+cargo build-fw btt-ebb36-v1.2 --board --link usb
+cargo build-fw btt-octopus-v1.1-h723 --board --print                    # resolve, print, build nothing
+cargo build-fw btt-eddy-usb --board --out /tmp/images                   # also writes the UF2
+```
+
+It loads the board, refuses a `simulated #true` board, takes crate, target,
+chip feature and profile from `kiseki_board::build_target`, writes the options
+file `<target dir>/kiseki-build/options-<hash of the text>.kdl` (only when
+the text changed, so an unchanged build is not rebuilt; the path is the
+cargo target directory: `fw/target`, or `CARGO_TARGET_DIR`), and runs cargo in
+`fw/` with `KISEKI_BUILD_OPTIONS` set and every `KISEKI_*` and the
+`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, `CARGO_PRIMARY_PACKAGE`,
+`CARGO_BIN_NAME`, `CARGO_CRATE_NAME` variables of the outer `cargo run`
+removed from cargo's environment. A non-empty `KISEKI_*` variable in the tool's
+own environment is an error (naming it): the tool takes its options from its
+flags only. It prints the ELF path (and, for the RP2040, writes
+`kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). Flags are the
+build options by name (`--link`, `--bootloader`, `--flash-kib`,
+`--device-id`, `--can-bitrate`, `--eddy-probe`, `--eddy-probe-khz`,
+`--eddy-probe-pullups`, `--watchdog on|off`, `--heat-without-watchdog`,
+`--tick-in-ram`, `--step-output`, `--status-pin`, `--spare-pins`,
+`--unused-motors`, `--fan-pwm`, `--neopixel`), `--set KEY=VALUE` for the
+bench options, `--features F,..` for cargo features (bench-stream, ...),
+`--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`.
+
+The tool builds what the plain commands above build: the crate's default
+chip feature with the default features whenever it fits the part (the EBB36's
+STM32G0B1CB builds the default `stm32g0b1re`, as `cargo build-small`
+does), `--no-default-features --features stm32h723ze` for the H723.
+
+Measured (slice 2): each image built by `cargo build-fw` and by the direct
+command from `fw/` (a clean environment, the same checkout path, the same
+`fw/target`), whole ELF compared with `cmp`:
+
+| image | direct command | tool | result |
+|---|---|---|---|
+| SKR default | `cargo build --release` | `btt-skr-mini-e3-v3.0 --board` | identical |
+| SKR, probe on EXP1.4/EXP1.5 | `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release` | `--eddy-probe EXP1.4,EXP1.5` | identical |
+| SKR, probe on EXP1.8/EXP1.6 (100 kHz, internal pull-ups) | three variables | `--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal` | identical |
+| SKR timed bench | `KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream` | `--step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream` | identical |
+| EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | identical |
+| EBB36 USB | `... KISEKI_LINK=usb cargo build-small` | `--link usb` | identical |
+| EBB36 CAN, probe on I2C.3/I2C.4 | `... KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small` | `--eddy-probe I2C.3,I2C.4` | identical |
+| Octopus H723 | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `btt-octopus-v1.1-h723 --board` | identical |
+| RP2040 (BTT Eddy USB) | `cargo build-rp` | `btt-eddy-usb --board` | identical; the UF2 equals `kiseki-uf2`'s |
+
+Two measured pitfalls, now handled: building the default chip feature with
+`--no-default-features --features stm32g0b1re` gives the same flash content but a different crate symbol
+hash, so a different ELF (debug sections); and the exact-part feature
+`stm32g0b1cb` for the EBB36 changes the code (1865 bytes of the flash image
+differ, same size), so the tool does not use it. An exact-part build is by
+hand: `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small --no-default-features --features stm32g0b1cb`.
+Byte identity was measured at one checkout path with an in-tree target
+directory (ksk-1v7v).
 
 The chip -> crate, target, chip feature and profile table is
 `kiseki_board::build_target` (the same data the aliases above encode);
