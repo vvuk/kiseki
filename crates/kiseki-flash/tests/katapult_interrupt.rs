@@ -34,6 +34,7 @@ fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
     let e = b
         .run(Request {
             port: Some(node.display().to_string()),
+            yes: true,
             ..Default::default()
         })
         .unwrap_err();

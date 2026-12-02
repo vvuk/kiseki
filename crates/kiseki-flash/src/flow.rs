@@ -514,13 +514,22 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
                 "IDENTITY NOT CHECKED ({why}): the probe writes and resets the board it is WIRED to, whichever that is; \
                  only {checked} was checked"
             ));
-            if req.yes && req.probe.is_some() {
-                env.say("--yes with --probe: the probe is taken as the one wired to this board");
-            } else {
-                confirm.push(format!(
-                    "the identity is not checked: is probe {sel} ({}) wired to {name} ({})? (--yes answers this only with --probe)",
-                    t.chip, entry.line
-                ));
+            // The shared rule (confirm.rs): --probe with --yes answers it;
+            // a terminal is asked (with any other reason, in one question).
+            let q = format!(
+                "the identity is not checked: is probe {sel} ({}) wired to {name} ({})?",
+                t.chip, entry.line
+            );
+            if crate::confirm::decide(
+                env,
+                req.yes,
+                req.probe.is_some(),
+                "--probe VID:PID:SERIAL",
+                &name,
+                &q,
+            )? == crate::confirm::Unchecked::Ask
+            {
+                confirm.push(q);
             }
         }
     }

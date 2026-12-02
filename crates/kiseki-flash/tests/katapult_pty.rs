@@ -68,6 +68,7 @@ fn a_board_already_in_katapult_by_port() {
     let (node, w) = b.katapult_only("1-1.3");
     let r = b.run(Request {
         port: Some(node.display().to_string()),
+        yes: true,
         ..Default::default()
     });
     let out = w.finish();
@@ -97,6 +98,7 @@ fn a_held_katapult_node_is_not_opened_twice() {
     let e = b
         .run(Request {
             port: Some(node.display().to_string()),
+            yes: true,
             ..Default::default()
         })
         .unwrap_err();

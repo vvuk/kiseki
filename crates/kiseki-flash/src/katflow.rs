@@ -293,12 +293,21 @@ pub(crate) fn already_in(
     let usb = env.usb_path(&node);
     env.say(&format!(
         "{name}: {port} is a Katapult bootloader{} (no Kiseki image is running: nothing to check or release). \
-         It is written because --port names it: which board this is can NOT be checked, only its chip family ({}) \
-         and application start, after CONNECT",
+         It is written with {name}'s image because --port names it. IDENTITY NOT CHECKED: which board this is can NOT be \
+         checked, only its chip family ({}) and application start, after CONNECT",
         usb.as_deref().map(|u| format!(" on USB {u}")).unwrap_or_default(),
         p.target.chip
     ));
-    confirm(p, env, &name, port, &[])?;
+    // The identity is not checked: the shared rule (confirm.rs), --port
+    // being the naming flag.
+    crate::confirm::ask(
+        env,
+        p.request.yes,
+        true,
+        &format!("--port {port}"),
+        &name,
+        &format!("Write {name}'s image through the Katapult on {port} (identity not checked)?"),
+    )?;
     env.hold_interrupts(true);
     let r = (|| {
         let kp = env

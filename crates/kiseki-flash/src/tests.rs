@@ -991,3 +991,69 @@ fn uid_vector_through_the_probe_read_path() {
     assert_eq!(uid, BYTES);
     assert_eq!(kiseki_proto::identity::hash64(&uid), HASH);
 }
+
+/// The shared rule for an unchecked identity (user decision 2026-12-02)
+/// on probe-rs: --probe with --yes writes without a question, terminal or
+/// not; a terminal without --yes asks (yes writes, no touches nothing);
+/// no terminal without --yes refuses naming the flags. The notice is
+/// printed in every case.
+#[test]
+fn identity_not_checked_shared_rule_matrix() {
+    for interactive in [false, true] {
+        for yes in [false, true] {
+            for answer in [true, false] {
+                if (!interactive || yes) && !answer {
+                    continue;
+                }
+                let mut f = Fake::new("mx-40");
+                f.probe_uid = None;
+                f.interactive = interactive;
+                f.answer = answer;
+                let r = run(
+                    target("mx-40"),
+                    Request {
+                        yes,
+                        probe: Some("1366:0101:000801".into()),
+                        ..probe_req()
+                    },
+                    &mut f,
+                );
+                let case = format!("interactive {interactive} yes {yes} answer {answer}");
+                let log = f.log();
+                let asked = log.iter().any(|l| l.starts_with("ask"));
+                let wrote = log.iter().any(|l| l.starts_with("run probe-rs download"));
+                assert!(
+                    log.iter().any(|l| l.contains("IDENTITY NOT CHECKED"))
+                        && log.iter().any(|l| l.starts_with("say about to write")),
+                    "{case}: {log:?}"
+                );
+                match (interactive, yes, answer) {
+                    (_, true, _) => {
+                        assert!(r.is_ok(), "{case}: {r:?}");
+                        assert!(!asked && wrote, "{case}");
+                    }
+                    (true, false, true) => {
+                        assert!(r.is_ok(), "{case}: {r:?}");
+                        assert!(asked && wrote, "{case}");
+                    }
+                    (true, false, false) => {
+                        let e = r.unwrap_err();
+                        assert!(e.message.contains("not confirmed"), "{case}: {e}");
+                        refused_untouched(&f, &e);
+                        assert!(asked, "{case}");
+                    }
+                    (false, false, _) => {
+                        let e = r.unwrap_err();
+                        assert!(
+                            e.message.contains("no terminal")
+                                && e.message.contains("--probe VID:PID:SERIAL --yes"),
+                            "{case}: {e}"
+                        );
+                        refused_untouched(&f, &e);
+                        assert!(!asked, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}

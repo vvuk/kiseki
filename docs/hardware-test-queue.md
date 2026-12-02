@@ -6010,9 +6010,11 @@ the re-flash of #234 through the running image).
   enabled right before the command). With Katapult waiting and no `--port`:
   `no Kiseki USB device with id ...`, exit 2, nothing sent. With `--port`
   naming it: `... is a Katapult bootloader on USB 1-... It is written
-  because --port names it: which board this is can NOT be checked, only
-  its chip family (STM32G0B1RE) and application start, after CONNECT`,
-  then as 231, exit 0.
+  with main's image because --port names it. IDENTITY NOT CHECKED: which
+  board this is can NOT be checked, only its chip family (STM32G0B1RE) and
+  application start, after CONNECT`, then the identity question (answer
+  y; with `--yes` added it is not asked: the shared rule, user decision
+  2026-12-02), then as 231, exit 0.
 
 ## 233. First flash of a blank Eddy USB from BOOTSEL through the tool (ksk-gfgx) (needs the user)
 
@@ -6037,12 +6039,13 @@ the re-flash of #234 through the running image).
   time cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 6: answer y to the identity question
   ```
 
-  The identity question is slice 1's "identity not checked" rule: a board
-  named by `--usb-path` cannot be asked who it is. On a terminal it is asked
-  even with `--yes`; in 6 try the same once with the output piped
-  (`... --usb-path <port> --yes < /dev/null | cat`, no terminal): with
-  `--yes` it writes, without `--yes` it is refused before anything is
-  touched.
+  The identity question is the shared "identity not checked" rule (user
+  decision 2026-12-02): a board named by `--usb-path` cannot be asked who
+  it is. Without `--yes` a terminal asks; with `--usb-path` and `--yes` it
+  writes without a question, terminal or not (the notice still says
+  IDENTITY NOT CHECKED); in 6 try once with the output piped and without
+  `--yes` (`... --usb-path <port> < /dev/null | cat`, no terminal): refused
+  before anything is touched.
 
 - **Expected:** 1 prints `method        rp2040-rom` and the plan; 3: `no
   Kiseki USB device with id eddy`, exit 2, nothing opened; 4: `cannot be
@@ -6144,5 +6147,6 @@ the re-flash of #234 through the running image).
   close error right at the end is expected and must NOT make the tool report
   a failed write (it says "every byte of the UF2 file was handed over, then:
   ..." and the come-back check decides); exit 0 when the board comes back as
-  `eddy`. Note whether that message appeared. The drive's port is known, so
-  the identity question is asked even with `--yes`.
+  `eddy`. Note whether that message appeared. The drive's port is known,
+  but the identity is not checked: without `--yes` the question is asked,
+  with `--uf2-dir` and `--yes` it is not (the notice still says so).

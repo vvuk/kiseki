@@ -57,51 +57,47 @@ pub(crate) fn load(p: &FlashPlan, env: &mut dyn Env) -> Result<RpImage, Failure>
 /// The recovery for a board left in its ROM bootloader.
 fn recover(usb: &str) -> String {
     format!(
-        "The ROM bootloader cannot be damaged and the board waits in it: run the flash again with --usb-path {usb} (the board's identity is then not checked: it is asked on a terminal, \
-         and without one --yes is needed). \
+        "The ROM bootloader cannot be damaged and the board waits in it: run the flash again with --usb-path {usb} (the board's identity is then not checked: \
+         --usb-path with --yes answers that, otherwise it is asked on a terminal). \
          If it was unplugged or reset since, hold its BOOT button while plugging it in, then run again with --usb-path {usb}"
     )
 }
 
-/// Slice 1's rule for a board whose identity cannot be checked (flow.rs
-/// "IDENTITY NOT CHECKED"), for a board named by `--usb-path` or
-/// `--uf2-dir`: the notice says what was and was not verified; on a
-/// terminal the question is asked even with `--yes`; without a terminal
-/// the write goes ahead only with `--yes` (the naming flag is necessarily
-/// there: this is reached only through it), otherwise it is refused before
-/// anything is touched.
+/// A board named by `--usb-path` or `--uf2-dir` has an identity that
+/// cannot be checked: the notice says what was and was not verified, then
+/// the shared rule (`confirm.rs`) decides: the naming flag with `--yes`
+/// answers it, a terminal is asked, otherwise refused before anything is
+/// touched.
 fn confirm_unchecked(
     p: &FlashPlan,
     env: &mut dyn Env,
     name: &str,
     what: &str,
     checked: &str,
-    via: &str,
 ) -> Result<(), Failure> {
     env.say(&format!(
         "IDENTITY NOT CHECKED: only {checked} was verified; whichever RP2040 is {what} will be ERASED and written with {name}'s image \
          (no Kiseki image is asked who it is). After the write the board must come back as `{}`",
         p.new_id.as_deref().unwrap_or("?")
     ));
-    let naming = if p.request.uf2_dir.is_some() {
-        "--uf2-dir"
-    } else {
-        "--usb-path"
-    };
-    if env.interactive() {
-        let q = format!(
+    unchecked_rule(
+        p,
+        env,
+        name,
+        &format!(
             "Erase and write whatever RP2040 is {what} with {name}'s image (identity not checked)?"
-        );
-        if !env.ask(&q) {
-            return Err(Failure::refused("not confirmed; nothing was touched"));
-        }
-    } else if !p.request.yes {
-        return Err(Failure::refused(format!(
-            "{name}: the identity of the board {via} is not checked and there is no terminal to ask: \
-             run it interactively, or name it with {naming} AND give --yes. Nothing was touched"
-        )));
-    }
-    Ok(())
+        ),
+    )
+}
+
+/// The shared rule with this method's naming flag.
+fn unchecked_rule(p: &FlashPlan, env: &mut dyn Env, name: &str, q: &str) -> Result<(), Failure> {
+    let (named, naming) = match (&p.request.uf2_dir, &p.request.usb_path) {
+        (Some(_), _) => (true, "--uf2-dir"),
+        (None, Some(_)) => (true, "--usb-path"),
+        (None, None) => (false, "--usb-path"),
+    };
+    crate::confirm::ask(env, p.request.yes, named, naming, name, q)
 }
 
 /// The method's part after the common checks: the board runs Kiseki on
@@ -407,7 +403,6 @@ pub(crate) fn already_in(
             "the USB id {}:{} and the port path {usb}",
             ROM_USB_ID.0, ROM_USB_ID.1
         ),
-        &format!("on USB {usb}"),
     )?;
     env.hold_interrupts(true);
     let r = (|| {
@@ -460,24 +455,24 @@ pub(crate) fn uf2_dir(
                 &format!(
                     "INFO_UF2.TXT (an RP2040 boot drive) and that the drive is on USB port {m}"
                 ),
-                &format!("behind {shown}"),
             )?;
             Some(m.clone())
         }
         (None, _) => {
-            // Unverified: asked on a terminal, never answered by --yes.
-            let q = format!(
-                "{shown} could not be matched to a USB port (sysfs shows no USB device for the mount): it is UNVERIFIED which \
-                 board this drive belongs to. Write {name}'s image to it?"
-            );
-            if !env.interactive() {
-                return Err(Failure::refused(format!(
-                    "{q} There is no terminal to ask (--yes does not answer this). Nothing was touched"
-                )));
-            }
-            if !env.ask(&q) {
-                return Err(Failure::refused("not confirmed; nothing was touched"));
-            }
+            // Unverified: the notice says so; the shared rule decides.
+            env.say(&format!(
+                "IDENTITY NOT CHECKED: {shown} could not be matched to a USB port (sysfs shows no USB device for the mount): \
+                 it is UNVERIFIED which board this drive belongs to; it will be written with {name}'s image, and after the \
+                 write the board must come back as `{new_id}`"
+            ));
+            unchecked_rule(
+                p,
+                env,
+                &name,
+                &format!(
+                    "Write {name}'s image to the UNVERIFIED drive {shown} (identity not checked)?"
+                ),
+            )?;
             p.request.usb_path.clone()
         }
     };
@@ -561,7 +556,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         .unwrap_or_else(|| "<the id it answered with before>".into());
     if let Some(dir) = &p.request.uf2_dir {
         line(format!(
-            "  find          the boot drive mounted at {} (INFO_UF2.TXT must name {}); its USB port from the mount, else UNVERIFIED and asked on a terminal",
+            "  find          the boot drive mounted at {} (INFO_UF2.TXT must name {}); its USB port from the mount, else UNVERIFIED (identity not checked: --uf2-dir with --yes, or a terminal question)",
             dir.display(),
             crate::usb::RP2040_BOARD_ID
         ));

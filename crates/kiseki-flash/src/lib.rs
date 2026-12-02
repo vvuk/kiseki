@@ -27,6 +27,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod confirm;
 pub mod env;
 mod flow;
 pub mod image;
@@ -172,8 +173,10 @@ pub struct Request {
     /// `--force-release`: reset even with drivers enabled, after the
     /// warning. Does not cover an unknown state.
     pub force_release: bool,
-    /// `--yes`: answer the "flash D now?" confirmation. When the identity
-    /// check through the probe could not run, only together with `--probe`.
+    /// `--yes`: answer the "flash D now?" confirmation. When the board's
+    /// identity is not checked, only together with the flag that named the
+    /// target (`--probe`, `--usb-path`, `--uf2-dir`, `--port`; one rule for
+    /// every method, `confirm.rs`). Never answers an unknown state.
     pub yes: bool,
     /// `--dead-board`: the board need not answer on its link (blank,
     /// crashed, not Kiseki); its state is then unknown.

@@ -409,7 +409,7 @@ Differences from sections 2 to 5:
 | no bootloader entry | the probe needs none; the state check is the only step before the probe halts the chip | impl |
 | board not answering | refused unless `--dead-board` (new flag); with it the state and the identity are unknown (see the two rows below) and success is the new id answering with the hash | PROPOSED |
 | probe bound to the board checked (review finding 1) | the chip's 96-bit UID is read through the chosen probe (`probe-rs read`, G0B1 at 0x1FFF 7590, RM0444 Rev 6 section 41.1 p. 1368; H723 at 0x1FF1 E800, RM0468 Rev 3 section 66.1 p. 3315; `ChipFamily::uid_address`) and its hash compared with `uid_hash`, a new read-only field of `kiseki/describe` (wire change: `SCHEMA_HASH` changes, `PROTOCOL_VERSION` not; Describe stays `Never` in the liveness table); a mismatch refuses before any write naming both. The read runs only after the state check passed (not moving, no heater on): probe-rs 0.31's help does not say whether `read` halts the core, so it is treated as a possible halt of milliseconds (outputs frozen, nothing reset; the G0 freezes its watchdog in debug halt). The chip name itself is not compared (probe-rs is told `--chip <mcu>`); a probe on another chip gives another UID (or a failed read) | PROPOSED |
-| identity not checked | a board on another schema or not answering (`--dead-board`), a chip without a memory-mapped UID (RP2040) or a failed UID read: the notice says IDENTITY NOT CHECKED and that the probe writes whatever board it is wired to; a confirmation naming probe and chip is required: asked on a terminal even with `--yes`; without one only `--probe ... --yes` answers it | PROPOSED |
+| identity not checked | a board on another schema or not answering (`--dead-board`), a chip without a memory-mapped UID (RP2040) or a failed UID read: the notice says IDENTITY NOT CHECKED and that the probe writes whatever board it is wired to; a confirmation naming probe and chip is required, under the shared rule (`confirm.rs`, user decision 2026-12-02): `--probe` with `--yes` answers it without a question, on a terminal or not; a terminal without `--yes` is asked; no terminal without `--yes` is refused | DECIDED (user, 2026-12-02) |
 | state unknown (review finding 3) | asked on a terminal; without one refused before the probe is touched, unless `--accept-unknown-state` (new flag); `--force-release` and `--yes` never accept it. The warning says a heater MAY be on and would stay on, frozen, during the write. The heater refusal applies only to a state that was read | PROPOSED |
 | a dead host's board | every pre-flash request is a read (`PRE_FLASH_REQUESTS`, checked at compile time against the liveness table and on the wire in `tests/dead_host.rs`), so retrying a refused flash never restarts the host-loss timer; residual: after the timeout the board sends no thermal report, so a board with a configured heater reads as "state unknown" until a host session or a power cycle (then `--accept-unknown-state` or the terminal question) | impl / PROPOSED (residual) |
 | probe pinned (review finding 4) | `list` cannot take `--probe` (probe-rs 0.31); every later call takes the chosen entry's full selector and `--non-interactive`; a `list` line without a readable VID:PID refuses | impl |
@@ -469,7 +469,10 @@ new id on the same USB path, Identify, schema and build hash).
 
 Case 3, a board already in Katapult: only by `--port NODE`, and only when
 sysfs shows Katapult's USB id on that node; nothing Kiseki is sent; the
-state needs no reading (no Kiseki image runs); the confirmation; then the
+state needs no reading (no Kiseki image runs); the identity is not checked,
+so the shared rule applies (`--port` with `--yes` answers it without a
+question; a terminal without `--yes` is asked; no terminal without `--yes`
+is refused; user decision 2026-12-02, ksk-31m9); then the
 same CONNECT ... COMPLETE and the come-back check on that node's USB path.
 
 | item | as built | status |
@@ -563,12 +566,14 @@ REBOOT (flash boot, 500 ms); slice 1's come-back check on the same path
 
 Case 3: `--usb-path PATH` names an RP2040 in BOOTSEL (the first flash of a
 blank Eddy USB: BOOT held at plug-in); exactly one boot device on that path
-or refused; nothing Kiseki is sent; the confirmation; then the same write
+or refused; nothing Kiseki is sent; the shared rule for an unchecked
+identity (`--usb-path` with `--yes`, else a terminal answer); then the same write
 and come-back check. `--uf2-dir DIR`: the drive the user mounted;
 `INFO_UF2.TXT` must say `Board-ID: RPI-RP2`; the mount's port path from
 sysfs (`/sys/dev/block/M:m`), compared with `--usb-path` if given; if it
-cannot be established the write is UNVERIFIED and needs a terminal answer
-(not `--yes`); `kiseki.uf2` written and synced; the come-back check.
+cannot be established the write is UNVERIFIED (said in the notice) and
+follows the shared rule for an unchecked identity (`--uf2-dir` with
+`--yes`, else a terminal answer; user decision 2026-12-02); `kiseki.uf2` written and synced; the come-back check.
 
 | item | as built | status |
 |---|---|---|
@@ -580,7 +585,7 @@ cannot be established the write is UNVERIFIED and needs a terminal answer
 | erratum E14 | `kiseki-uf2` completes every touched sector but the last with zero pages; `check` refuses a file of the RP2040 family that breaks it (other families are not subject to this bootrom erratum). The Eddy USB image today is contiguous (410 pages from `0x1000_0000`), so its UF2 is unchanged | impl |
 | verify | READ of every page after all writes, compared; a difference: exit 3, "VERIFY FAILED", no REBOOT | PROPOSED |
 | interrupts | checked before every sector (write and read-back); before the first erase nothing is written; after it a PARTIAL image, no REBOOT, exit 3, recovery: run again with `--usb-path` (after a power cycle hold BOOT at plug-in); the ROM cannot be damaged | PROPOSED |
-| `--uf2-dir` | only for a board already in BOOTSEL; no read-back over mass storage (the come-back check decides); a failing sync or a vanished drive after the last byte is not a failure; the board's identity cannot be checked: slice 1's rule (asked on a terminal even with `--yes`; without one `--uf2-dir` and `--yes`) | PROPOSED |
+| `--uf2-dir` | only for a board already in BOOTSEL; no read-back over mass storage (the come-back check decides); a failing sync or a vanished drive after the last byte is not a failure; the board's identity cannot be checked: the shared rule (`--uf2-dir` with `--yes` answers it, also on a terminal and also for an UNVERIFIED drive; a terminal without `--yes` is asked; no terminal without `--yes` refused; user decision 2026-12-02) | PROPOSED |
 | other schema | refused (no fallback to reach the ROM) | PROPOSED |
 
 Tests: command vectors byte by byte from tables 175-181 and 187

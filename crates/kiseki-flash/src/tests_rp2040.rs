@@ -716,15 +716,29 @@ fn uf2_dir_verified_unverified_and_wrong() {
     );
     assert!(!f.logged("write uf2"));
 
-    // unverified: refused without a terminal, even with --yes
+    // unverified: the shared identity rule (user decision 2026-12-02).
+    // No terminal, no --yes: refused, naming the flags.
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), None));
-    let mut r = dir();
-    r.yes = true;
-    let e = run_with(&mut f, r).unwrap_err();
+    let e = run_with(&mut f, dir()).unwrap_err();
     assert!(e.message.contains("UNVERIFIED"), "{e}");
+    assert!(e.message.contains("--uf2-dir --yes"), "{e}");
     assert!(!f.logged("write uf2"));
-    // on a terminal it is asked; a no writes nothing, a yes writes
+    // --uf2-dir with --yes: written without a question, terminal or not,
+    // after the notice.
+    for interactive in [false, true] {
+        let mut f = RFake::blank_in_bootsel();
+        f.drive = Some((info.clone(), None));
+        f.interactive = interactive;
+        let mut r = dir();
+        r.yes = true;
+        assert!(run_with(&mut f, r).is_ok());
+        assert!(f.logged("write uf2") && !f.logged("ask "));
+        assert!(f.logged("say IDENTITY NOT CHECKED") && f.logged("say --yes with --uf2-dir"));
+    }
+    // on a terminal without --yes it is asked; a no writes nothing, a yes writes
+    let mut f = RFake::blank_in_bootsel();
+    f.drive = Some((info.clone(), None));
     f.interactive = true;
     f.answer = false;
     assert!(run_with(&mut f, dir()).is_err());
@@ -734,10 +748,11 @@ fn uf2_dir_verified_unverified_and_wrong() {
     assert!(f.logged("ask "));
 }
 
-/// Finding 1: a board named by --usb-path or --uf2-dir has an identity that
-/// cannot be checked. Terminal: always asked, `--yes` or not. No terminal:
-/// written only with `--yes` (the naming flag is there by construction),
-/// else refused before anything is touched.
+/// A board named by --usb-path or --uf2-dir has an identity that cannot be
+/// checked: the shared rule (user decision 2026-12-02). The naming flag
+/// with `--yes`: written without a question, terminal or not. A terminal
+/// without `--yes`: asked. No terminal without `--yes`: refused before
+/// anything is touched. The notice is printed in every case.
 #[test]
 fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
     let info = "Board-ID: RPI-RP2\n".to_string();
@@ -761,7 +776,7 @@ fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
         for interactive in [false, true] {
             for yes in [false, true] {
                 for answer in [true, false] {
-                    if !interactive && !answer {
+                    if (!interactive || yes) && !answer {
                         continue;
                     }
                     let mut f = RFake::blank_in_bootsel();
@@ -775,24 +790,26 @@ fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
                     let asked = f.logged("ask ");
                     let notice = f.logged("say IDENTITY NOT CHECKED");
                     match (interactive, yes, answer) {
-                        (true, _, true) => {
+                        (_, true, _) => {
                             assert!(r.is_ok(), "{case}: {r:?}");
-                            assert!(asked && wrote, "{case}: asked even with --yes");
+                            assert!(!asked && wrote, "{case}: no question with --yes");
                         }
-                        (true, _, false) => {
+                        (true, false, true) => {
+                            assert!(r.is_ok(), "{case}: {r:?}");
+                            assert!(asked && wrote, "{case}");
+                        }
+                        (true, false, false) => {
                             let e = r.unwrap_err();
                             assert!(e.message.contains("not confirmed"), "{case}: {e}");
                             assert!(asked && !wrote, "{case}");
-                        }
-                        (false, true, _) => {
-                            assert!(r.is_ok(), "{case}: {r:?}");
-                            assert!(!asked && wrote, "{case}");
                         }
                         (false, false, _) => {
                             let e = r.unwrap_err();
                             assert_eq!(e.kind, ExitKind::Refused, "{case}");
                             assert!(
-                                e.message.contains("no terminal") && e.message.contains("--yes"),
+                                e.message.contains("no terminal")
+                                    && (e.message.contains("--usb-path --yes")
+                                        || e.message.contains("--uf2-dir --yes")),
                                 "{case}: {e}"
                             );
                             assert!(!asked && !wrote, "{case}: nothing touched");

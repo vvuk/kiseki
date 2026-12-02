@@ -76,7 +76,9 @@ way. The bootloader is intact; flash with the debug probe then
 A board already waiting in Katapult (double reset, button, empty
 application): name its node, `--port /dev/serial/by-path/...` (or the
 `/dev/ttyACM*` node); the tool writes it only then, and only if the node
-carries Katapult's USB id.
+carries Katapult's USB id. Which board waits there cannot be checked, so
+the identity rule applies: `--port ... --yes` writes without a question;
+without `--yes` a terminal asks and no terminal refuses.
 
 Exit status 3 means the board was left in Katapult: the message says
 whether the image is partial and gives both ways back: the `--port <node>`
@@ -145,9 +147,11 @@ What it does, in order (and what stops it):
    which board it checked. When the identity cannot be checked (the board
    did not answer, another schema, an RP2040, the read failed) it says
    `IDENTITY NOT CHECKED`: the probe writes whatever board it is wired to.
-   Then a confirmation naming probe and chip is required: asked on a
-   terminal even with `--yes`; without a terminal only `--probe ... --yes`
-   answers it. On a terminal with the identity checked it asks `Flash main
+   Then a confirmation naming probe and chip is required: `--probe ...
+   --yes` answers it without a question (on a terminal too); otherwise a
+   terminal asks, and without a terminal it is refused. Every flash method
+   follows this one rule when the identity is not checked, with its own
+   naming flag (`--probe`, `--usb-path`, `--uf2-dir`, `--port`). On a terminal with the identity checked it asks `Flash main
    through probe <probe> (<chip>) now (it resets)?` (`--yes` answers it).
 6. Runs `probe-rs download --chip <mcu> --probe <probe> --non-interactive
    --verify <elf>` and `probe-rs reset --chip <mcu> --probe <probe>
@@ -175,7 +179,7 @@ not known, and that one that is stays on, frozen, while the probe writes.
 | `--probe VID:PID[:SN]` | the probe, when several are attached; with `--yes` it also answers the identity confirmation |
 | `--force-release` | reset although a driver is enabled (never covers an unknown state) |
 | `--accept-unknown-state` | flash although the board's state could not be read |
-| `--yes` | answer the confirmation (when the identity is not checked, only together with `--probe`) |
+| `--yes` | answer the confirmation (when the identity is not checked, only together with the flag that named the board: `--probe`, `--usb-path`, `--uf2-dir` or `--port`); never accepts an unknown state |
 | `--dead-board` | the board need not answer (blank or crashed image); its state and identity are then unknown |
 
 Exit status: 0 flashed and checked; 1 failed after the board was touched
@@ -239,9 +243,9 @@ cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path 1-1.3
 The tool never picks "the only RP2040 in BOOTSEL" by itself. A board named
 this way cannot be asked who it is (no Kiseki image runs on it): the tool says
 what it did verify (the USB id and the port) and that whatever RP2040 is there
-will be **erased**. On a terminal it asks, even with `--yes`; without a
-terminal it writes only if you gave `--usb-path` **and** `--yes`, and refuses
-otherwise before touching anything. It writes, reads
+will be **erased**. With `--usb-path` **and** `--yes` it writes without a
+question; without `--yes` it asks on a terminal, and without a terminal it
+refuses before touching anything. It writes, reads
 every page back, reboots the board and waits up to 15 s for it to come back
 as `eddy` with the build hash just built.
 
@@ -257,11 +261,10 @@ power cycle, hold BOOT while plugging it in first).
 **Fallback: `--uf2-dir`.** If you mounted the `RPI-RP2` drive yourself
 (the tool never mounts anything), `--uf2-dir /media/you/RPI-RP2` writes the
 UF2 file there instead. The tool checks the drive's `INFO_UF2.TXT` and, if
-it can, which USB port the drive is on; if it cannot, it asks you on the
-terminal (`--yes` does not answer that). A drive whose port is known is a
-board whose identity cannot be checked either: the same rule as for
-`--usb-path` (asked on a terminal even with `--yes`; without one `--uf2-dir`
-and `--yes` together). There is no read-back over the drive: once the whole
+it can, which USB port the drive is on; if it cannot, it says the drive is
+UNVERIFIED. Either way the board's identity cannot be checked: the same rule
+as for `--usb-path` (`--uf2-dir` with `--yes` writes without a question;
+without `--yes` a terminal asks and no terminal refuses). There is no read-back over the drive: once the whole
 file has been written the ROM reboots and the drive disappears, which is
 normal (a sync error at that point is not a failure); the come-back check
 decides whether it worked. The `--uf2-dir` way is for a board already in

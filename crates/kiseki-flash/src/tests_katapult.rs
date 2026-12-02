@@ -72,6 +72,8 @@ struct KFake {
     back_hash: u64,
     image_elf: Vec<u8>,
     interactive: bool,
+    /// The answer to every question.
+    answer: bool,
     /// The new image appears on USB after COMPLETE.
     comes_back: bool,
 }
@@ -97,6 +99,7 @@ impl KFake {
             back_hash: HASH,
             image_elf: crate::image::tests::elf(&[(START, &image())]),
             interactive: false,
+            answer: true,
             comes_back: true,
         }
     }
@@ -215,7 +218,7 @@ impl Env for KFake {
     }
     fn ask(&mut self, p: &str) -> bool {
         self.s.borrow_mut().log.push(format!("ask {p}"));
-        true
+        self.answer
     }
     fn say(&mut self, l: &str) {
         self.s.borrow_mut().log.push(format!("say {l}"));
@@ -566,6 +569,7 @@ fn already_in_katapult_by_port() {
         &mut f,
         Request {
             port: Some("/dev/ttyACM1".into()),
+            yes: true,
             ..Default::default()
         },
     )
@@ -574,6 +578,74 @@ fn already_in_katapult_by_port() {
     assert!(!f.logged("identify /dev/ttyACM1"));
     assert!(!f.logged("enter"));
     assert_eq!(f.dev().image(3000), image().as_slice());
+}
+
+/// The shared rule for an unchecked identity (user decision 2026-12-02)
+/// on a board already in Katapult, named by --port: --port with --yes
+/// writes without a question, terminal or not; a terminal without --yes
+/// asks (yes writes, no touches nothing); no terminal without --yes
+/// refuses naming the flags. The notice is printed in every case.
+#[test]
+fn already_in_katapult_identity_rule() {
+    for interactive in [false, true] {
+        for yes in [false, true] {
+            for answer in [true, false] {
+                if (!interactive || yes) && !answer {
+                    continue;
+                }
+                let mut f = KFake::new();
+                f.s.borrow_mut().phase = Phase::Boot;
+                f.interactive = interactive;
+                f.answer = answer;
+                let r = run_with(
+                    &mut f,
+                    Request {
+                        port: Some("/dev/ttyACM1".into()),
+                        yes,
+                        ..Default::default()
+                    },
+                );
+                let case = format!("interactive {interactive} yes {yes} answer {answer}");
+                let asked = f.logged("ask ");
+                let written = f.dev().image(3000) == image().as_slice();
+                assert!(
+                    f.log()
+                        .iter()
+                        .any(|l| l.contains("/dev/ttyACM1 is a Katapult bootloader")),
+                    "{case}"
+                );
+                assert!(
+                    f.log().iter().any(|l| l.contains("IDENTITY NOT CHECKED")),
+                    "{case}"
+                );
+                match (interactive, yes, answer) {
+                    (_, true, _) => {
+                        assert!(r.is_ok(), "{case}: {r:?}");
+                        assert!(!asked && written, "{case}");
+                    }
+                    (true, false, true) => {
+                        assert!(r.is_ok(), "{case}: {r:?}");
+                        assert!(asked && written, "{case}");
+                    }
+                    (true, false, false) => {
+                        let e = r.unwrap_err();
+                        assert!(e.message.contains("not confirmed"), "{case}: {e}");
+                        assert!(asked && !written, "{case}");
+                    }
+                    (false, false, _) => {
+                        let e = r.unwrap_err();
+                        assert_eq!(e.kind, ExitKind::Refused, "{case}");
+                        assert!(
+                            e.message.contains("no terminal")
+                                && e.message.contains("--port /dev/ttyACM1 --yes"),
+                            "{case}: {e}"
+                        );
+                        assert!(!asked && !written, "{case}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
