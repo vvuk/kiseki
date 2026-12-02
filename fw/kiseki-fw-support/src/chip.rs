@@ -11,10 +11,12 @@
 //! and names the right command), the RAM the linker may use, and the bits
 //! of per-family code generation (ADC channels) that depend on it.
 //!
-//! Adding a family (F4 next, bean ksk-rm47): a variant here, its RAM and
-//! ports, a `[alias]` build command in `fw/.cargo/config.toml`, a Cargo
-//! feature, and `kiseki-fw-stm32/src/chip/<family>.rs` implementing the
+//! Adding a family (F4 next, bean ksk-rm47): a row in `kiseki-board`'s
+//! chip -> build table (`build_target`: crate, target, chip feature,
+//! profile), a variant here, its RAM and ports, a Cargo feature, and `kiseki-fw-stm32/src/chip/<family>.rs` implementing the
 //! same items as `chip/g0.rs`.
+
+use kiseki_board::build_target::ChipFamily;
 
 /// A chip family with its own `kiseki-fw-stm32/src/chip/<name>.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,13 +30,18 @@ pub enum Family {
 impl Family {
     /// The family of a board file `mcu` chip name (`"STM32G0B1RE"`).
     pub fn of_chip(chip: &str) -> Option<Family> {
-        let c = chip.to_ascii_uppercase();
-        if c.starts_with("STM32G0B1") {
-            Some(Family::G0)
-        } else if c.starts_with("STM32H723") {
-            Some(Family::H7)
-        } else {
-            None
+        match ChipFamily::of_chip(chip)? {
+            ChipFamily::G0 => Some(Family::G0),
+            ChipFamily::H7 => Some(Family::H7),
+            ChipFamily::Rp2040 => None,
+        }
+    }
+
+    /// The family in `kiseki-board`'s chip -> build table.
+    fn table(self) -> ChipFamily {
+        match self {
+            Family::G0 => ChipFamily::G0,
+            Family::H7 => ChipFamily::H7,
         }
     }
 
@@ -65,27 +72,18 @@ impl Family {
 
     /// `cfg(chip_family = "...")` value and source file name.
     pub fn name(self) -> &'static str {
-        match self {
-            Family::G0 => "g0",
-            Family::H7 => "h7",
-        }
+        self.table().name()
     }
 
-    /// Rust target the family builds for.
+    /// Rust target the family builds for (`kiseki-board`'s table).
     pub fn target(self) -> &'static str {
-        match self {
-            Family::G0 => "thumbv6m-none-eabi",
-            Family::H7 => "thumbv7em-none-eabihf",
-        }
+        self.table().target()
     }
 
     /// The documented build command (from `fw/`, `fw/.cargo/config.toml`
     /// aliases), without the board's environment variables.
     pub fn build_command(self) -> &'static str {
-        match self {
-            Family::G0 => "cargo build --release",
-            Family::H7 => "cargo build-h7",
-        }
+        self.table().build_command()
     }
 
     /// GPIO ports the family's safe-level code maps (A = 0): the G0B1 has

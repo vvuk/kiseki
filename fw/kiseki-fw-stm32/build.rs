@@ -8,6 +8,8 @@
 //! file `boards/<id>.board.kdl`) or a path (relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
+use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_target::{chip_features, feature_fits};
 use kiseki_board::model::{Bootloader, LinkKind};
 use kiseki_board::{Board, DeviceChoices};
 use kiseki_fw_support::chip::Family;
@@ -15,18 +17,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_BOARD: &str = "boards/btt-skr-mini-e3-v3.0.board.kdl";
-
-/// Chips this crate has a Cargo feature for.
-const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb", "stm32h723ze"];
-
-/// Whether the enabled chip feature `feature` can build for `chip`: the
-/// exact part, or the 64-pin 512 KiB G0B1RE for any STM32G0B1 (one die:
-/// the packages differ only in bonded pins and the flash size, which
-/// memory.x takes from the board file; the board file names only pins its
-/// package has). So the default build works for every G0B1 board.
-fn feature_fits(feature: &str, chip: &str) -> bool {
-    feature == chip || (feature == "stm32g0b1re" && chip.starts_with("stm32g0b1"))
-}
 
 fn fail(msg: impl AsRef<str>) -> ! {
     eprintln!("\nerror: {}\n", msg.as_ref());
@@ -36,16 +26,21 @@ fn fail(msg: impl AsRef<str>) -> ! {
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo = manifest.join("../..");
-    println!("cargo:rerun-if-env-changed=KISEKI_BOARD");
     println!("cargo:rerun-if-changed=build.rs");
-    let board_path = match std::env::var("KISEKI_BOARD") {
-        Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
+    // Every option comes through `BuildOptions`: the options file
+    // `KISEKI_BUILD_OPTIONS` names or the `KISEKI_*` variables, not both.
+    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
+    for l in opts.rerun_lines() {
+        println!("{l}");
+    }
+    let board_path = match opts.raw(OptionKey::Board) {
+        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
         // A bare board id.
-        Ok(p) if !p.contains('/') && !p.ends_with(".kdl") => {
+        Some(p) if !p.contains('/') && !p.ends_with(".kdl") => {
             repo.join("boards").join(format!("{p}.board.kdl"))
         }
-        Ok(p) => repo.join(p),
-        Err(_) => repo.join(DEFAULT_BOARD),
+        Some(p) => repo.join(p),
+        None => repo.join(DEFAULT_BOARD),
     };
     // Bases live next to the file; watch the whole directory.
     if let Some(dir) = board_path.parent() {
@@ -65,14 +60,11 @@ fn main() {
         ));
     }
     // Device-instance choices (a firmware image is built for one instance).
-    for v in ["KISEKI_LINK", "KISEKI_BOOTLOADER", "KISEKI_FLASH_KIB"] {
-        println!("cargo:rerun-if-env-changed={v}");
-    }
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let opt = |k: OptionKey| opts.get(k).map(str::to_string);
     let choices = DeviceChoices {
-        link: env("KISEKI_LINK"),
-        bootloader: env("KISEKI_BOOTLOADER").map(|v| parse_bootloader(&v)),
-        flash_kib: env("KISEKI_FLASH_KIB").map(|v| {
+        link: opt(OptionKey::Link),
+        bootloader: opt(OptionKey::Bootloader).map(|v| parse_bootloader(&v)),
+        flash_kib: opt(OptionKey::FlashKib).map(|v| {
             v.parse()
                 .unwrap_or_else(|_| fail(format!("KISEKI_FLASH_KIB={v} is not a number")))
         }),
@@ -109,7 +101,8 @@ fn main() {
     }
 
     // Chip feature must agree with the board file.
-    let enabled: Vec<&str> = CHIP_FEATURES
+    let chip_feats: Vec<&str> = chip_features("kiseki-fw-stm32").collect();
+    let enabled: Vec<&str> = chip_feats
         .iter()
         .copied()
         .filter(|f| std::env::var_os(format!("CARGO_FEATURE_{}", f.to_uppercase())).is_some())
@@ -129,7 +122,7 @@ fn main() {
             mcu.chip,
             enabled,
             family.build_command(),
-            if CHIP_FEATURES.contains(&want.as_str()) {
+            if chip_feats.contains(&want.as_str()) {
                 ""
             } else {
                 " (this crate has no such feature yet; add one)"
@@ -137,7 +130,7 @@ fn main() {
         )),
     }
 
-    check_opt_level(&board.id, mcu.flash_kib);
+    check_opt_level(&opts, &board.id, mcu.flash_kib);
 
     // memory.x
     let offset = mcu.app_offset();
@@ -193,8 +186,7 @@ fn main() {
     // vector table (`_stext` moved past it); `ramtext.rs` copies and
     // verifies it before the tick starts. Matched by section name: no
     // `#[link_section]`, fw-core untouched.
-    println!("cargo:rerun-if-env-changed=KISEKI_TICK_IN_RAM");
-    let ram_tick = match env("KISEKI_TICK_IN_RAM").as_deref() {
+    let ram_tick = match opt(OptionKey::TickInRam).as_deref() {
         Some("on") => true,
         Some("off") => false,
         Some(v) => fail(format!("KISEKI_TICK_IN_RAM={v}: expected `on` or `off`")),
@@ -217,8 +209,7 @@ fn main() {
     // `timed` (G0 only: steps placed inside the tick, played by the TIM2
     // compare interrupt; motion tick 5 kHz). The H723's timed output is
     // DMA playback (round D), not built yet.
-    println!("cargo:rerun-if-env-changed=KISEKI_STEP_OUTPUT");
-    let timed = match env("KISEKI_STEP_OUTPUT").as_deref() {
+    let timed = match opt(OptionKey::StepOutput).as_deref() {
         None | Some("burst") => false,
         Some("timed") => true,
         Some(v) => fail(format!(
@@ -293,7 +284,7 @@ fn main() {
     // KISEKI_STATUS_PIN overrides the board's `led` too: on the EBB36 the
     // LED is on SWDIO (PA13), so a build that keeps SWD and RTT usable moves
     // the blink to a free pin.
-    let status_env = env("KISEKI_STATUS_PIN");
+    let status_env = opt(OptionKey::StatusPin);
     let (led_pin, led_active_low, led_note) = match (board.status_led(), status_env) {
         (_, Some(p)) => {
             // Same on-board check as the spare pins: never a heater,
@@ -312,7 +303,6 @@ fn main() {
             board.id
         )),
     };
-    println!("cargo:rerun-if-env-changed=KISEKI_STATUS_PIN");
     // A board LED on an SWD pin (EBB36: PA13 = SWDIO) takes SWD and RTT
     // away once the firmware runs: say so in every such build.
     if let Some(swd) = &device.mcu.swd
@@ -340,8 +330,7 @@ fn main() {
         std::env::var("OPT_LEVEL").unwrap_or_default()
     );
     // Device id override (otherwise derived from the MCU UID at run time).
-    println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
-    let device_id = env("KISEKI_DEVICE_ID");
+    let device_id = opt(OptionKey::DeviceId);
     if let Some(id) = &device_id
         && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
     {
@@ -353,8 +342,7 @@ fn main() {
     // CAN bit rate (CAN links; reported in every image). Default 1 Mbit/s
     // (DECIDED 2026-11-27); the bit timing is derived below and a rate the
     // FDCAN clock cannot hit exactly fails the build.
-    println!("cargo:rerun-if-env-changed=KISEKI_CAN_BITRATE");
-    let can_bitrate: u32 = env("KISEKI_CAN_BITRATE")
+    let can_bitrate: u32 = opt(OptionKey::CanBitrate)
         .map(|v| {
             v.parse()
                 .ok()
@@ -378,15 +366,15 @@ fn main() {
         rs,
         "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
-            let h = env("KISEKI_TEST_FANS").map_or(device.build_hash(), |spec| {
+            let h = opt(OptionKey::TestFans).map_or(device.build_hash(), |spec| {
                 kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
             });
-            let h = env("KISEKI_TEST_NEOPIXEL").map_or(h, |spec| {
+            let h = opt(OptionKey::TestNeopixel).map_or(h, |spec| {
                 kiseki_fw_support::tables::test_neopixel_hash(h, &spec)
             });
             // Validated further down (bench images only, 1..=25); an
             // unparsable value fails there.
-            env("KISEKI_BURST_LIMIT")
+            opt(OptionKey::BurstLimit)
                 .and_then(|v| v.parse::<u32>().ok())
                 .map_or(h, |n| kiseki_fw_support::step::burst_limit_hash(h, n))
         }
@@ -442,8 +430,7 @@ fn main() {
     // #45 shows the reset into Katapult stops it (otherwise Katapult, which
     // never feeds it, is reset after 0.5 s and cannot flash; recovery needs
     // SWD). KISEKI_WATCHDOG=on|off overrides.
-    println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
-    let watchdog = match env("KISEKI_WATCHDOG").as_deref() {
+    let watchdog = match opt(OptionKey::Watchdog).as_deref() {
         None => !katapult,
         Some("on") => true,
         Some("off") => false,
@@ -465,8 +452,7 @@ fn main() {
     );
     // Heating without the IWDG: refused by fw-core unless this user
     // override is set (docs/thermal.md, "No watchdog, no heating").
-    println!("cargo:rerun-if-env-changed=KISEKI_HEAT_WITHOUT_WATCHDOG");
-    let heat_unguarded = match env("KISEKI_HEAT_WITHOUT_WATCHDOG").as_deref() {
+    let heat_unguarded = match opt(OptionKey::HeatWithoutWatchdog).as_deref() {
         None | Some("0") => false,
         Some("1") => true,
         Some(v) => fail(format!("KISEKI_HEAT_WITHOUT_WATCHDOG={v}: expected 1 or 0")),
@@ -552,8 +538,7 @@ fn main() {
     );
     // Motors and exposed output pins (kiseki_fw_support::gen holds the
     // index rules and their tests).
-    println!("cargo:rerun-if-env-changed=KISEKI_SPARE_PINS");
-    let spare_env = env("KISEKI_SPARE_PINS").unwrap_or_default();
+    let spare_env = opt(OptionKey::SparePins).unwrap_or_default();
     let spare: Vec<&str> = spare_env
         .split(',')
         .map(str::trim)
@@ -561,7 +546,7 @@ fn main() {
         .collect();
     // A KISEKI_STATUS_PIN (board without `led`) is driven by the firmware:
     // its input slot, if any, is unavailable (index kept).
-    let status_only = (board.status_led().is_none() || env("KISEKI_STATUS_PIN").is_some())
+    let status_only = (board.status_led().is_none() || opt(OptionKey::StatusPin).is_some())
         .then_some(led_pin.as_str());
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
@@ -570,8 +555,7 @@ fn main() {
     // inert slots that keep their board-file index (ENABLE held inactive,
     // STEP/DIR untouched); the device reports them unavailable and the
     // host refuses a config that uses one.
-    println!("cargo:rerun-if-env-changed=KISEKI_UNUSED_MOTORS");
-    let unused_env = env("KISEKI_UNUSED_MOTORS").unwrap_or_default();
+    let unused_env = opt(OptionKey::UnusedMotors).unwrap_or_default();
     let unused: Vec<&str> = unused_env
         .split(',')
         .map(str::trim)
@@ -643,8 +627,7 @@ fn main() {
     // Bench images only: a burst limit set by hand (1..=25) to find the
     // real limit on hardware (`bench stream --profile s`, hardware test
     // #73). Never in a normal image.
-    println!("cargo:rerun-if-env-changed=KISEKI_BURST_LIMIT");
-    let (max_steps, why) = match env("KISEKI_BURST_LIMIT") {
+    let (max_steps, why) = match opt(OptionKey::BurstLimit) {
         None => (max_steps, why),
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
@@ -683,8 +666,7 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // Eddy probe I2C bus (KISEKI_EDDY_PROBE; docs/eddy-probe.md "Firmware"):
     // marks its pins' input slots unavailable, so it goes before render.
-    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE");
-    let eddy_probe_spec = env("KISEKI_EDDY_PROBE");
+    let eddy_probe_spec = opt(OptionKey::EddyProbe);
     if eddy_probe_spec.is_some() && family != Family::G0 {
         fail(format!(
             "KISEKI_EDDY_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
@@ -702,11 +684,9 @@ fn main() {
     // The eddy probe bus's clock and pull-ups (KISEKI_EDDY_PROBE_KHZ,
     // KISEKI_EDDY_PROBE_PULLUPS; docs/eddy-probe.md "Firmware"): unset = 400 kHz
     // and no internal pull-ups (the image is unchanged).
-    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ");
-    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_PULLUPS");
     let (khz_spec, pu_spec) = (
-        env("KISEKI_EDDY_PROBE_KHZ"),
-        env("KISEKI_EDDY_PROBE_PULLUPS"),
+        opt(OptionKey::EddyProbeKhz),
+        opt(OptionKey::EddyProbePullups),
     );
     let mut eddy_probe = eddy_probe;
     if let Some(pb) = eddy_probe.as_mut() {
@@ -716,7 +696,7 @@ fn main() {
     } else if khz_spec.is_some() || pu_spec.is_some() {
         fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this build has no eddy probe bus");
     }
-    size_budget(&out, &board.id, eddy_probe.is_some(), flash_len);
+    size_budget(&opts, &out, &board.id, eddy_probe.is_some(), flash_len);
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     match &eddy_probe {
         Some(pb) => {
@@ -766,9 +746,8 @@ fn main() {
     }
     // Bench analyser pins (KISEKI_STEP_MIRROR, bench images only; marks
     // their input slots unavailable, so before render).
-    println!("cargo:rerun-if-env-changed=KISEKI_STEP_MIRROR");
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
-    if let Some(spec) = env("KISEKI_STEP_MIRROR") {
+    if let Some(spec) = opt(OptionKey::StepMirror) {
         if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
             fail("KISEKI_STEP_MIRROR is for bench images only (--features bench-stream)");
         }
@@ -789,8 +768,7 @@ fn main() {
     }
     // Bench test fans (KISEKI_TEST_FANS, docs/hardware-test-queue.md):
     // free pins become this build's fans, the board's fans stay held off.
-    println!("cargo:rerun-if-env-changed=KISEKI_TEST_FANS");
-    if let Some(spec) = env("KISEKI_TEST_FANS") {
+    if let Some(spec) = opt(OptionKey::TestFans) {
         if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
             fail(
                 "KISEKI_TEST_FANS: a bench-stream image drops every fan command; build without --features bench-stream",
@@ -810,8 +788,7 @@ fn main() {
     // Bench test chain (KISEKI_TEST_NEOPIXEL, docs/hardware-test-queue.md):
     // a free pin carries the LED data line instead of the board's
     // `neopixel` pin. After the test fans, so their pins count as used.
-    println!("cargo:rerun-if-env-changed=KISEKI_TEST_NEOPIXEL");
-    if let Some(spec) = env("KISEKI_TEST_NEOPIXEL") {
+    if let Some(spec) = opt(OptionKey::TestNeopixel) {
         let mut taken = vec![led_pin.clone()];
         if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
@@ -831,9 +808,8 @@ fn main() {
     }
     // Boot-stage marker (KISEKI_BOOT_MARKER, bench/test images only):
     // after the test fans, so their pins count as used.
-    println!("cargo:rerun-if-env-changed=KISEKI_BOOT_MARKER");
     println!("cargo::rustc-check-cfg=cfg(boot_marker)");
-    if let Some(spec) = env("KISEKI_BOOT_MARKER") {
+    if let Some(spec) = opt(OptionKey::BootMarker) {
         let mut taken = vec![led_pin.clone()];
         if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
@@ -855,8 +831,7 @@ fn main() {
     // Fan PWM: hardware where the board file names a timer channel, unless
     // KISEKI_FAN_PWM=software; never in a bench-stream image (no fan pin
     // is written there).
-    println!("cargo:rerun-if-env-changed=KISEKI_FAN_PWM");
-    let fan_sw = match env("KISEKI_FAN_PWM").as_deref() {
+    let fan_sw = match opt(OptionKey::FanPwm).as_deref() {
         None | Some("board") => std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some(),
         Some("software") => true,
         Some(v) => fail(format!(
@@ -872,17 +847,16 @@ fn main() {
     // Addressable LEDs: the board's `neopixel ... timer=` (or the test
     // chain), unless KISEKI_NEOPIXEL=off. After the fans: a fan's PWM
     // timer cannot also make the LED waveform.
-    println!("cargo:rerun-if-env-changed=KISEKI_NEOPIXEL");
     println!("cargo::rustc-check-cfg=cfg(neopixel)");
     // Default: on, except on a board of 128 KiB flash or less (the EBB36
     // image has no room for it inside the size budget, fw/README.md).
-    let neo_off = match env("KISEKI_NEOPIXEL").as_deref() {
-        None => mcu.flash_kib <= 128 && env("KISEKI_TEST_NEOPIXEL").is_none(),
+    let neo_off = match opt(OptionKey::Neopixel).as_deref() {
+        None => mcu.flash_kib <= 128 && opt(OptionKey::TestNeopixel).is_none(),
         Some("board") => false,
         Some("off") => true,
         Some(v) => fail(format!("KISEKI_NEOPIXEL={v}: expected `board` or `off`")),
     };
-    if neo_off && env("KISEKI_TEST_NEOPIXEL").is_some() {
+    if neo_off && opt(OptionKey::TestNeopixel).is_some() {
         fail("KISEKI_TEST_NEOPIXEL with KISEKI_NEOPIXEL=off: the test chain would not be built");
     }
     let neo_g0 = matches!(family, kiseki_fw_support::chip::Family::G0);
@@ -1001,8 +975,7 @@ const SMALL_FLASH_KIB: u32 = 128;
 /// board, `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z` for a
 /// 128 KiB one).
 /// Debug builds are not checked.
-fn check_opt_level(board: &str, flash_kib: u32) {
-    println!("cargo:rerun-if-env-changed=KISEKI_OPT_LEVEL");
+fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
     let built = std::env::var("OPT_LEVEL").unwrap_or_default();
     let small = flash_kib <= SMALL_FLASH_KIB;
     println!("cargo::rustc-check-cfg=cfg(small_flash)");
@@ -1012,10 +985,7 @@ fn check_opt_level(board: &str, flash_kib: u32) {
     if std::env::var("PROFILE").as_deref() != Ok("release") {
         return;
     }
-    let (want, why) = match std::env::var("KISEKI_OPT_LEVEL")
-        .ok()
-        .filter(|v| !v.is_empty())
-    {
+    let (want, why) = match opts.get(OptionKey::OptLevel).map(str::to_string) {
         Some(v) if ["2", "s", "z"].contains(&v.as_str()) => (v, "KISEKI_OPT_LEVEL".to_string()),
         Some(v) => fail(format!("KISEKI_OPT_LEVEL={v}: expected 2, s or z")),
         None if small => ("s".into(), format!("{flash_kib} KiB flash")),
@@ -1159,20 +1129,19 @@ fn ramtext_sections(timed: bool) -> String {
     )
 }
 
-fn size_budget(out: &Path, board: &str, eddy_probe: bool, flash_len: u32) {
+fn size_budget(opts: &BuildOptions, out: &Path, board: &str, eddy_probe: bool, flash_len: u32) {
     let pct = SIZE_BUDGET_EXCEPTIONS
         .iter()
         .find(|(b, p, _)| *b == board && *p == eddy_probe)
         .map_or(SIZE_BUDGET_PCT, |e| e.2);
     // Experiments only (an image to measure that is over its budget).
-    println!("cargo:rerun-if-env-changed=KISEKI_SIZE_BUDGET_PCT");
-    let pct = match std::env::var("KISEKI_SIZE_BUDGET_PCT") {
-        Ok(v) if !v.is_empty() => v
+    let pct = match opts.get(OptionKey::SizeBudgetPct) {
+        Some(v) => v
             .parse()
             .ok()
             .filter(|p| (1..=100).contains(p))
             .unwrap_or_else(|| fail(format!("KISEKI_SIZE_BUDGET_PCT={v}: expected 1..=100"))),
-        _ => pct,
+        None => pct,
     };
     let budget = u64::from(flash_len) * u64::from(pct) / 100;
     let x = format!(

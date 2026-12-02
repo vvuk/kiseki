@@ -12,6 +12,8 @@
 //! unless `KISEKI_ALLOW_PLACEHOLDER=1` (a test build that is never to be
 //! flashed: its identify reports the firmware version with `-placeholder`).
 
+use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_target::ChipFamily;
 use kiseki_board::model::{BusKind, LinkKind, ResourceKind};
 use kiseki_board::{Board, DeviceChoices};
 use std::fmt::Write as _;
@@ -53,20 +55,20 @@ fn gpio(pin: &str) -> Option<u8> {
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo = manifest.join("../..");
-    println!("cargo:rerun-if-env-changed=KISEKI_BOARD");
-    println!("cargo:rerun-if-env-changed=KISEKI_ALLOW_PLACEHOLDER");
-    println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
-    println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
-    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ");
-    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_PULLUPS");
     println!("cargo:rerun-if-changed=build.rs");
-    let board_path = match std::env::var("KISEKI_BOARD") {
-        Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
-        Ok(p) if !p.contains('/') && !p.ends_with(".kdl") => {
+    // Every option comes through `BuildOptions`: the options file
+    // `KISEKI_BUILD_OPTIONS` names or the `KISEKI_*` variables, not both.
+    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
+    for l in opts.rerun_lines() {
+        println!("{l}");
+    }
+    let board_path = match opts.raw(OptionKey::Board) {
+        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
+        Some(p) if !p.contains('/') && !p.ends_with(".kdl") => {
             repo.join("boards").join(format!("{p}.board.kdl"))
         }
-        Ok(p) => repo.join(p),
-        Err(_) => repo.join(DEFAULT_BOARD),
+        Some(p) => repo.join(p),
+        None => repo.join(DEFAULT_BOARD),
     };
     if let Some(dir) = board_path.parent() {
         println!("cargo:rerun-if-changed={}", dir.display());
@@ -77,14 +79,14 @@ fn main() {
             board_path.display()
         ))
     });
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let opt = |k: OptionKey| opts.get(k).map(str::to_string);
     if board.info.simulated {
         fail(format!(
             "board file {} is marked `simulated #true`: simulator only, not firmware",
             board_path.display()
         ));
     }
-    let allow_placeholder = env("KISEKI_ALLOW_PLACEHOLDER").as_deref() == Some("1");
+    let allow_placeholder = opt(OptionKey::AllowPlaceholder).as_deref() == Some("1");
     if let Some(what) = &board.info.placeholder {
         if !allow_placeholder {
             fail(format!(
@@ -104,7 +106,7 @@ fn main() {
         .resolve(&DeviceChoices::default())
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let mcu = &device.mcu;
-    if !mcu.chip.eq_ignore_ascii_case("RP2040") {
+    if ChipFamily::of_chip(&mcu.chip) != Some(ChipFamily::Rp2040) {
         fail(format!(
             "board {}: mcu \"{}\" is not built by kiseki-fw-rp (RP2040 only); STM32 boards build \
              with kiseki-fw-stm32 (fw/README.md)",
@@ -112,9 +114,11 @@ fn main() {
         ));
     }
     let target = std::env::var("TARGET").unwrap_or_default();
-    if target != "thumbv6m-none-eabi" {
+    if target != ChipFamily::Rp2040.target() {
         fail(format!(
-            "the RP2040 builds for thumbv6m-none-eabi, not {target}: from fw/, `cargo build-rp`"
+            "the RP2040 builds for {}, not {target}: from fw/, `{}`",
+            ChipFamily::Rp2040.target(),
+            ChipFamily::Rp2040.build_command()
         ));
     }
     if mcu.hse_hz != Some(XOSC_HZ) {
@@ -202,7 +206,7 @@ fn main() {
         "/// Optimisation level of the firmware crate (Cargo profile).\npub const OPT_LEVEL: &str = {:?};",
         std::env::var("OPT_LEVEL").unwrap_or_default()
     );
-    let device_id = env("KISEKI_DEVICE_ID");
+    let device_id = opt(OptionKey::DeviceId);
     if let Some(id) = &device_id
         && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
     {
@@ -217,7 +221,7 @@ fn main() {
     );
     // Watchdog: on unless KISEKI_WATCHDOG=off (no bootloader that could
     // be reset by it: the ROM's BOOTSEL mode does not run the watchdog).
-    let watchdog = match env("KISEKI_WATCHDOG").as_deref() {
+    let watchdog = match opt(OptionKey::Watchdog).as_deref() {
         None | Some("on") => true,
         Some("off") => false,
         Some(v) => fail(format!("KISEKI_WATCHDOG={v}: on or off")),
@@ -282,8 +286,8 @@ fn main() {
     // whose external pull-ups are not confirmed (the Eddy USB, test #217)
     // is only in spec at standard mode (docs/rp2040.md, "Bus clock").
     let (khz_spec, pu_spec) = (
-        env("KISEKI_EDDY_PROBE_KHZ"),
-        env("KISEKI_EDDY_PROBE_PULLUPS"),
+        opt(OptionKey::EddyProbeKhz),
+        opt(OptionKey::EddyProbePullups),
     );
     if i2c.is_none() && (khz_spec.is_some() || pu_spec.is_some()) {
         fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this board has no i2c-bus");

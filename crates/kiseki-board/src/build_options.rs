@@ -1,0 +1,307 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The options of one firmware image: the `KISEKI_*` build variables as
+//! one value, read from a resolved-options file or from the variables.
+//!
+//! Both firmware `build.rs` files read every option through
+//! [`BuildOptions`] (`docs/firmware-build-proposal.md`, section 5):
+//!
+//! * `KISEKI_BUILD_OPTIONS=<absolute path>` names an options file (KDL, one
+//!   node per option: `link "usb"`), or
+//! * the individual `KISEKI_*` variables are read (the development path),
+//! * both at once is an error.
+//!
+//! Values are the strings the variables carry (`"256"`, `"katapult@0x2000"`,
+//! `"EXP1.8,EXP1.6"`); each option is validated where it is used, as before.
+//! An empty value is the same as unset, except for `board` (as before).
+//! The file format accepts a string or an integer argument; [`render`]
+//! writes the canonical text (declaration order, strings, no paths), so the
+//! same options give the same bytes wherever the file lives.
+//!
+//! [`render`]: BuildOptions::render
+
+use kiseki_kdl::{Ctx, Diagnostic, Error};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The variable naming the options file.
+pub const BUILD_OPTIONS_VAR: &str = "KISEKI_BUILD_OPTIONS";
+
+macro_rules! option_keys {
+    ($($variant:ident, $env:literal, $file:literal, $bench:literal;)*) => {
+        /// One build option.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[allow(missing_docs)] // named after the variable
+        pub enum OptionKey { $($variant),* }
+
+        impl OptionKey {
+            /// Every option, in canonical order.
+            pub const ALL: &'static [OptionKey] = &[$(OptionKey::$variant),*];
+
+            /// The environment variable of the option.
+            pub fn env_name(self) -> &'static str {
+                match self { $(OptionKey::$variant => $env),* }
+            }
+
+            /// The node name in an options file.
+            pub fn file_name(self) -> &'static str {
+                match self { $(OptionKey::$variant => $file),* }
+            }
+
+            /// Whether the option is for bench and test images only.
+            pub fn is_bench(self) -> bool {
+                match self { $(OptionKey::$variant => $bench),* }
+            }
+        }
+    };
+}
+
+option_keys! {
+    Board, "KISEKI_BOARD", "board", false;
+    Link, "KISEKI_LINK", "link", false;
+    Bootloader, "KISEKI_BOOTLOADER", "bootloader", false;
+    FlashKib, "KISEKI_FLASH_KIB", "flash-kib", false;
+    DeviceId, "KISEKI_DEVICE_ID", "device-id", false;
+    CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
+    EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
+    EddyProbeKhz, "KISEKI_EDDY_PROBE_KHZ", "eddy-probe-khz", false;
+    EddyProbePullups, "KISEKI_EDDY_PROBE_PULLUPS", "eddy-probe-pullups", false;
+    Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
+    HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
+    TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;
+    StepOutput, "KISEKI_STEP_OUTPUT", "step-output", false;
+    StatusPin, "KISEKI_STATUS_PIN", "status-pin", false;
+    SparePins, "KISEKI_SPARE_PINS", "spare-pins", false;
+    UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
+    FanPwm, "KISEKI_FAN_PWM", "fan-pwm", false;
+    Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
+    TestFans, "KISEKI_TEST_FANS", "test-fans", true;
+    TestNeopixel, "KISEKI_TEST_NEOPIXEL", "test-neopixel", true;
+    BootMarker, "KISEKI_BOOT_MARKER", "boot-marker", true;
+    StepMirror, "KISEKI_STEP_MIRROR", "step-mirror", true;
+    BurstLimit, "KISEKI_BURST_LIMIT", "burst-limit", true;
+    AllowPlaceholder, "KISEKI_ALLOW_PLACEHOLDER", "allow-placeholder", true;
+    OptLevel, "KISEKI_OPT_LEVEL", "opt-level", true;
+    SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
+}
+
+/// Where the options came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionsSource {
+    /// The `KISEKI_*` variables (possibly none set).
+    Env,
+    /// An options file.
+    File(PathBuf),
+}
+
+/// The resolved options of one image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildOptions {
+    values: BTreeMap<OptionKey, String>,
+    source: OptionsSource,
+}
+
+impl BuildOptions {
+    /// No option set, read from the environment.
+    pub fn empty() -> Self {
+        BuildOptions {
+            values: BTreeMap::new(),
+            source: OptionsSource::Env,
+        }
+    }
+
+    /// Where the options came from.
+    pub fn source(&self) -> &OptionsSource {
+        &self.source
+    }
+
+    /// The value of an option; an empty value counts as unset.
+    pub fn get(&self, key: OptionKey) -> Option<&str> {
+        self.values
+            .get(&key)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// The value as given, even if empty (only `board` distinguishes).
+    pub fn raw(&self, key: OptionKey) -> Option<&str> {
+        self.values.get(&key).map(String::as_str)
+    }
+
+    /// Set an option (a tool resolving options; tests).
+    pub fn set(&mut self, key: OptionKey, value: impl Into<String>) {
+        self.values.insert(key, value.into());
+    }
+
+    /// Whether any option other than the bench and test ones is set.
+    pub fn has_firmware_options(&self) -> bool {
+        OptionKey::ALL
+            .iter()
+            .any(|k| !k.is_bench() && self.get(*k).is_some())
+    }
+
+    /// The canonical text of the options (declaration order, string
+    /// arguments, set options only), the same wherever the file lives.
+    pub fn render(&self) -> String {
+        let mut s = String::new();
+        for k in OptionKey::ALL {
+            if let Some(v) = self.values.get(k) {
+                s.push_str(k.file_name());
+                s.push_str(" \"");
+                for c in v.chars() {
+                    match c {
+                        '\\' => s.push_str("\\\\"),
+                        '"' => s.push_str("\\\""),
+                        '\n' => s.push_str("\\n"),
+                        '\r' => s.push_str("\\r"),
+                        '\t' => s.push_str("\\t"),
+                        c => s.push(c),
+                    }
+                }
+                s.push_str("\"\n");
+            }
+        }
+        s
+    }
+
+    /// Parse an options file's text (`file` names it in diagnostics).
+    ///
+    /// Strict: every node is a known option name with exactly one string
+    /// or integer argument, no properties, no children, each once.
+    pub fn parse(file: &Path, src: &str) -> Result<Self, Error> {
+        use kiseki_kdl::kdl::KdlValue;
+        let mut ctx = Ctx::new(file, src);
+        let mut values = BTreeMap::new();
+        if let Some(doc) = kiseki_kdl::parse_document(&mut ctx) {
+            let names: Vec<&str> = OptionKey::ALL.iter().map(|k| k.file_name()).collect();
+            for node in doc.nodes() {
+                let name = node.name().value();
+                let off = node.name().span().offset();
+                let Some(key) = OptionKey::ALL.iter().find(|k| k.file_name() == name) else {
+                    ctx.err_help(
+                        off,
+                        format!("unknown build option `{name}`"),
+                        Some(format!(
+                            "{}options are: {}",
+                            kiseki_kdl::did_you_mean(name, names.iter().copied()),
+                            names.join(", ")
+                        )),
+                    );
+                    continue;
+                };
+                kiseki_kdl::shape(&mut ctx, node, 1, &[], false);
+                let mut args = kiseki_kdl::args(node);
+                let value = match args.next() {
+                    None => {
+                        ctx.err(off, format!("`{name}` needs a value"));
+                        continue;
+                    }
+                    Some(e) => match e.value() {
+                        KdlValue::String(s) => s.clone(),
+                        KdlValue::Integer(i) => i.to_string(),
+                        v => {
+                            ctx.err(
+                                e.span().offset(),
+                                format!("`{name}`: expected a string or an integer, found `{v}`"),
+                            );
+                            continue;
+                        }
+                    },
+                };
+                if values.insert(*key, value).is_some() {
+                    ctx.err(node.span().offset(), format!("duplicate `{name}`"));
+                }
+            }
+        }
+        if ctx.errors.is_empty() {
+            Ok(BuildOptions {
+                values,
+                source: OptionsSource::File(file.to_path_buf()),
+            })
+        } else {
+            Err(Error(ctx.errors))
+        }
+    }
+
+    /// Read the options of a build from an environment: the options file
+    /// `KISEKI_BUILD_OPTIONS` names, or else the `KISEKI_*` variables; both
+    /// is an error. `var` reads one variable, `read` one file.
+    pub fn from_env_with(
+        var: &dyn Fn(&str) -> Option<String>,
+        read: &dyn Fn(&Path) -> std::io::Result<String>,
+    ) -> Result<Self, Error> {
+        let file_var = var(BUILD_OPTIONS_VAR).filter(|v| !v.is_empty());
+        let set: Vec<(OptionKey, String)> = OptionKey::ALL
+            .iter()
+            .filter_map(|k| var(k.env_name()).map(|v| (*k, v)))
+            .collect();
+        let Some(path) = file_var else {
+            return Ok(BuildOptions {
+                values: set.into_iter().collect(),
+                source: OptionsSource::Env,
+            });
+        };
+        let path = PathBuf::from(path);
+        let clash: Vec<&str> = set
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, _)| k.env_name())
+            .collect();
+        if !clash.is_empty() {
+            return Err(Error(vec![Diagnostic::file(
+                &path,
+                format!(
+                    "{BUILD_OPTIONS_VAR} names an options file and {} {} set as well: \
+                     two sources for one image",
+                    clash.join(", "),
+                    if clash.len() == 1 { "is" } else { "are" }
+                ),
+                Some(format!(
+                    "unset {}, or put the option in the file",
+                    if clash.len() == 1 {
+                        "that variable"
+                    } else {
+                        "those variables"
+                    }
+                )),
+            )]));
+        }
+        if !path.is_absolute() {
+            return Err(Error(vec![Diagnostic::file(
+                &path,
+                format!("{BUILD_OPTIONS_VAR} must be an absolute path"),
+                None,
+            )]));
+        }
+        let src = read(&path).map_err(|e| {
+            Error(vec![Diagnostic::file(
+                &path,
+                format!("cannot read the build options file: {e}"),
+                None,
+            )])
+        })?;
+        Self::parse(&path, &src)
+    }
+
+    /// [`from_env_with`](Self::from_env_with) on the process environment
+    /// and file system.
+    pub fn from_process_env() -> Result<Self, Error> {
+        Self::from_env_with(&|k| std::env::var(k).ok(), &|p| std::fs::read_to_string(p))
+    }
+
+    /// The `cargo:rerun-if-*` lines a build script must print: every
+    /// variable (so a change of source or value rebuilds), and the options
+    /// file itself.
+    pub fn rerun_lines(&self) -> Vec<String> {
+        let mut v = vec![format!("cargo:rerun-if-env-changed={BUILD_OPTIONS_VAR}")];
+        for k in OptionKey::ALL {
+            v.push(format!("cargo:rerun-if-env-changed={}", k.env_name()));
+        }
+        if let OptionsSource::File(p) = &self.source {
+            v.push(format!("cargo:rerun-if-changed={}", p.display()));
+        }
+        v
+    }
+}

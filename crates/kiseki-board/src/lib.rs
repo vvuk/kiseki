@@ -29,6 +29,8 @@
 //! the board facts as this crate version understands them.
 #![forbid(unsafe_code)]
 
+pub mod build_options;
+pub mod build_target;
 pub mod device;
 mod inputs;
 pub mod model;
@@ -876,3 +878,5 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_build;

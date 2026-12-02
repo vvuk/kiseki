@@ -2,8 +2,7 @@
 
 Status: accepted 2026-12-01 (epic ksk-2fxf, first slice ksk-r7vy). The user accepted all eight recommendations of the
 question list at the end and decided the device id rule (section 4.3); they are DECIDED in `docs/decisions.md`. Only the
-detail of how the config's explicit id relates to `link id=` is PROPOSED (4.3). Nothing is built until a slice in section
-8 says so.
+detail of how the config's explicit id relates to `link id=` is PROPOSED (4.3). Only slice 1 of section 8 is built.
 
 ## 1. What it is and is not
 
@@ -307,7 +306,7 @@ in the AGENTS.md block produces a byte-identical ELF to the env-var build
 
 | slice | content | crates | checks | size |
 |---|---|---|---|---|
-| 1 | `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
+| 1 | **BUILT** (ksk-r7vy, 2026-12-01): `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
 | 2 | `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
 | 3 | printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags | kiseki-config, kiseki-fwbuild | config tests, golden `--print` for every printer | ~500 |
 | 4 | consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
@@ -323,6 +322,28 @@ build command), `docs/dev/` build-system chapter, `docs/eddy-probe.md` and
 
 The check block itself may keep direct `fw/` builds (it tests the dev
 path) and add one `cargo build-fw --print` per printer; Decision 7.
+
+### Slice 1 as built
+
+* `crates/kiseki-board/src/build_target.rs`: `ChipFamily` (family by chip
+  prefix, crate, target, build command), `BUILD_TARGETS` (one row per exact
+  part: chip feature, profile rule), `chip_features`, `feature_fits`.
+  `kiseki-fw-support::chip::Family` keeps the per-family code-generation
+  data and reads name, target and build command from it.
+* `crates/kiseki-board/src/build_options.rs`: `OptionKey` (26 options, 8
+  bench-only), `BuildOptions` (`from_process_env`, `from_env_with` for
+  tests, `parse`, `render`, `get`/`raw`, `rerun_lines`). Values stay the
+  variables' strings and each `build.rs` parses and checks them where it
+  uses them (the smaller option: no typed fields yet). The file is read
+  with `kiseki-kdl`'s strict machinery; messages and checks of `build.rs`
+  are unchanged.
+* both `build.rs` files: every `KISEKI_*` read, the `rerun-if-env-changed`
+  lines and the chip feature list now go through these.
+* Checked: images byte-identical to `main` for the default SKR, SKR with
+  the probe bus on EXP1.8/EXP1.6 (100 kHz, internal pull-ups), EBB36 CAN,
+  Octopus H723 and the RP2040 (built at one checkout path and one
+  target directory: see the `impl` row in `docs/decisions.md` on the target
+  directory path); an options-file build equals the variable build.
 
 ## 9. Costs
 

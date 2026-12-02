@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The chip -> firmware build table: which crate, Rust target, chip
+//! feature and profile build the image for a board file's `mcu`.
+//!
+//! One table, read by every firmware `build.rs` (and by the firmware build
+//! tool of `docs/firmware-build-proposal.md`), so a build script and the tool
+//! cannot disagree. The table is data only: per-family code generation
+//! (RAM, ports, reserved timers) stays in `kiseki-fw-support`.
+
+/// A chip family with its own firmware code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipFamily {
+    /// STM32G0B1 (Cortex-M0+): `kiseki-fw-stm32`.
+    G0,
+    /// STM32H723 (Cortex-M7): `kiseki-fw-stm32`.
+    H7,
+    /// RP2040 (dual Cortex-M0+): `kiseki-fw-rp`.
+    Rp2040,
+}
+
+impl ChipFamily {
+    /// The family of a board file `mcu` chip name (`"STM32G0B1RE"`), by
+    /// prefix and ignoring case; any package of a family counts.
+    pub fn of_chip(chip: &str) -> Option<ChipFamily> {
+        let c = chip.to_ascii_uppercase();
+        if c.starts_with("STM32G0B1") {
+            Some(ChipFamily::G0)
+        } else if c.starts_with("STM32H723") {
+            Some(ChipFamily::H7)
+        } else if c == "RP2040" {
+            Some(ChipFamily::Rp2040)
+        } else {
+            None
+        }
+    }
+
+    /// Short name (`cfg(chip_family = ...)` value for the STM32 families).
+    pub fn name(self) -> &'static str {
+        match self {
+            ChipFamily::G0 => "g0",
+            ChipFamily::H7 => "h7",
+            ChipFamily::Rp2040 => "rp2040",
+        }
+    }
+
+    /// The firmware crate that builds the family.
+    pub fn crate_name(self) -> &'static str {
+        match self {
+            ChipFamily::G0 | ChipFamily::H7 => "kiseki-fw-stm32",
+            ChipFamily::Rp2040 => "kiseki-fw-rp",
+        }
+    }
+
+    /// Rust target the family builds for.
+    pub fn target(self) -> &'static str {
+        match self {
+            ChipFamily::G0 | ChipFamily::Rp2040 => "thumbv6m-none-eabi",
+            ChipFamily::H7 => "thumbv7em-none-eabihf",
+        }
+    }
+
+    /// The documented build command from `fw/` (`fw/.cargo/config.toml`
+    /// aliases), without the build options.
+    pub fn build_command(self) -> &'static str {
+        match self {
+            ChipFamily::G0 => "cargo build --release",
+            ChipFamily::H7 => "cargo build-h7",
+            ChipFamily::Rp2040 => "cargo build-rp",
+        }
+    }
+}
+
+/// How the Cargo profile follows from the resolved flash size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileRule {
+    /// `release`.
+    Release,
+    /// `release-small` when the resolved flash is 128 KiB or less, else `release`.
+    SmallAtMost128Kib,
+    /// Always `release-small`.
+    Small,
+}
+
+impl ProfileRule {
+    /// The Cargo profile for a resolved flash size.
+    pub fn profile(self, flash_kib: u32) -> &'static str {
+        match self {
+            ProfileRule::Release => "release",
+            ProfileRule::SmallAtMost128Kib if flash_kib <= 128 => "release-small",
+            ProfileRule::SmallAtMost128Kib => "release",
+            ProfileRule::Small => "release-small",
+        }
+    }
+}
+
+/// One row of the table: a chip (exact part) and what builds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildTarget {
+    /// Board file `mcu` chip name, upper case.
+    pub chip: &'static str,
+    /// Its family.
+    pub family: ChipFamily,
+    /// Cargo chip feature of the firmware crate.
+    pub feature: &'static str,
+    /// Profile rule.
+    pub profile: ProfileRule,
+}
+
+impl BuildTarget {
+    /// The firmware crate.
+    pub fn crate_name(&self) -> &'static str {
+        self.family.crate_name()
+    }
+
+    /// The Rust target.
+    pub fn target(&self) -> &'static str {
+        self.family.target()
+    }
+}
+
+/// Every chip a firmware crate has a feature for.
+pub const BUILD_TARGETS: &[BuildTarget] = &[
+    BuildTarget {
+        chip: "STM32G0B1RE",
+        family: ChipFamily::G0,
+        feature: "stm32g0b1re",
+        profile: ProfileRule::SmallAtMost128Kib,
+    },
+    BuildTarget {
+        chip: "STM32G0B1RC",
+        family: ChipFamily::G0,
+        feature: "stm32g0b1rc",
+        profile: ProfileRule::SmallAtMost128Kib,
+    },
+    BuildTarget {
+        chip: "STM32G0B1CB",
+        family: ChipFamily::G0,
+        feature: "stm32g0b1cb",
+        profile: ProfileRule::Small,
+    },
+    BuildTarget {
+        chip: "STM32H723ZE",
+        family: ChipFamily::H7,
+        feature: "stm32h723ze",
+        profile: ProfileRule::Release,
+    },
+    BuildTarget {
+        chip: "RP2040",
+        family: ChipFamily::Rp2040,
+        feature: "rp2040",
+        profile: ProfileRule::Release,
+    },
+];
+
+/// The row of an exact chip name (ignoring case).
+pub fn build_target(chip: &str) -> Option<&'static BuildTarget> {
+    BUILD_TARGETS
+        .iter()
+        .find(|t| t.chip.eq_ignore_ascii_case(chip))
+}
+
+/// The chip features of one firmware crate, in table order.
+pub fn chip_features(crate_name: &str) -> impl Iterator<Item = &'static str> + '_ {
+    BUILD_TARGETS
+        .iter()
+        .filter(move |t| t.crate_name() == crate_name)
+        .map(|t| t.feature)
+}
+
+/// Whether the enabled chip feature `feature` can build for `chip`: the
+/// exact part, or the 64-pin 512 KiB G0B1RE for any STM32G0B1 (one die:
+/// the packages differ only in bonded pins and the flash size, which
+/// memory.x takes from the board file; the board file names only pins its
+/// package has). So the default build works for every G0B1 board.
+pub fn feature_fits(feature: &str, chip: &str) -> bool {
+    let (feature, chip) = (feature.to_ascii_lowercase(), chip.to_ascii_lowercase());
+    feature == chip || (feature == "stm32g0b1re" && chip.starts_with("stm32g0b1"))
+}

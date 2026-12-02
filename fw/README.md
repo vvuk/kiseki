@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> Proposed replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md` (not built).
+> Accepted replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md`. Built so far: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below); the tool itself (`cargo build-fw`) is not built.
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
@@ -416,6 +416,34 @@ read by `build.rs`:
 | `KISEKI_WATCHDOG` | `on`, but `off` for bootloader `katapult` | `on`/`off`: independent watchdog (see Status) |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
+
+### Build options file (`KISEKI_BUILD_OPTIONS`)
+
+Both `build.rs` files read every option through `kiseki_board::build_options::BuildOptions`
+(`crates/kiseki-board/src/build_options.rs`), from one of two sources:
+
+* the `KISEKI_*` variables above (the development path, unchanged), or
+* `KISEKI_BUILD_OPTIONS=<absolute path>` naming an options file: KDL, one
+  node per option, the node name the variable's name in lower case with `-`
+  (`KISEKI_EDDY_PROBE_KHZ` is `eddy-probe-khz`), one string or integer
+  argument. The values are the strings the variables carry:
+
+  ```kdl
+  board "btt-ebb36-v1.2"
+  eddy-probe "I2C.3,I2C.4"
+  flash-kib 128
+  ```
+
+Setting `KISEKI_BUILD_OPTIONS` and any option variable (non-empty) in one
+build is an error that names the variables. The file is strict (unknown
+option with a did-you-mean, duplicate, missing or extra argument, with line
+and column). The build reruns when the file or any variable changes. Images
+from the file and from the variables are byte-identical. The planned tool
+(`cargo build-fw`) writes the file; today it is written by hand.
+
+The chip -> crate, target, chip feature and profile table is
+`kiseki_board::build_target` (the same data the aliases above encode);
+`build.rs` takes its family, target and chip features from it.
 
 Exactly one chip feature must be enabled. With none, or with two, the build
 stops inside `stm32-metapac`'s build script (a panic, not our message): that
