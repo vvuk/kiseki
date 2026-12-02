@@ -448,9 +448,9 @@ yet confirmed by the user).
     another daemon thread panicking (exit 70) or a process kill in the
     middle of a bring-up leaves only the device timeout; a debug
     `kiseki-cli` polling counted requests keeps a dead host's outputs
-    alive (ksk-ah7s); no port is opened exclusively, so a second process
-    whose bring-up fails halts and releases a board a running print owns
-    (ksk-67fo). Measured on the
+    alive (ksk-ah7s); a second host process is refused by the host's
+    device ownership lock before it sends anything (ksk-67fo), except a
+    host on another machine on the same CAN bus. Measured on the
     simulator with a dead host's mainboard energised and heating and the
     toolhead locked out, retried every 2 s for 60 s: released and heater
     off by the end of the first failed attempt (0.18 to 0.31 s after the

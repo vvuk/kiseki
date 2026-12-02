@@ -71,6 +71,15 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   Homing, heater targets and the console's G90/G91 and feed are lost. It
   is also the way back after an emergency stop on a lost link: the new
   machine comes up halted and needs a `recover`.
+* **One owner per board**: the daemon owns its devices from start to
+  exit, also while it retries in `no-device` and across `reconnect` and
+  `reload`. Another daemon or a `kiseki-cli` on the same board is refused
+  before it sends anything; a second daemon stays in `no-device` with
+  `last_error` naming the owner (`... is in use by another Kiseki process
+  (pid N, kiseki-daemon) ...`) and takes the board when the first exits.
+  If `/run/lock/kiseki` cannot be created, every start is refused: create
+  it (`sudo install -d -m 1777 /run/lock/kiseki`) or set `KISEKI_LOCK_DIR`
+  to the same directory for every Kiseki program.
 * **Real-time priority**: the link threads ask for it as `kiseki-cli`
   does; without the right limits you get one warning per thread and the
   daemon runs at normal priority.

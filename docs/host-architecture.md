@@ -455,8 +455,11 @@ not involve. Sources of traffic, and the gaps found and fixed:
   dead host's `Off` survives and then has no backstop on a board the
   cleanup cannot reach; a panic elsewhere or a kill mid bring-up leaves
   only the device timeout; a polling debug CLI keeps a dead host's
-  outputs alive (ksk-ah7s); the cleanup of a second process halts a board
-  another process owns, since no port is exclusive (ksk-67fo).
+  outputs alive (ksk-ah7s). A second process no longer reaches a board
+  another process owns: every device is claimed (an exclusive `flock` per
+  device, `kiseki_link::owner`) before any is opened, and refused with
+  the owner's pid and program (ksk-67fo; `docs/daemon-proposal.md`
+  section 13 "Device ownership").
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request

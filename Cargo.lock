@@ -678,12 +678,14 @@ dependencies = [
  "kiseki-gcode",
  "kiseki-host",
  "kiseki-httpd",
+ "kiseki-link",
  "kiseki-machine",
  "kiseki-proto",
  "kiseki-sim",
  "kiseki-time",
  "serde",
  "serde_json",
+ "serialport",
  "signal-hook",
 ]
 

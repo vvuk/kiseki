@@ -5637,3 +5637,36 @@ pull-ups off, 100 kHz).
   paused`; paused, the toolhead does not move and resumes on its path;
   the job ends `cancelled`, fans off.
 - **Output to keep:** daemon stderr, `$C log` after the cancel.
+
+## 227. One owner per board (ksk-67fo)
+
+- **Energised:** nothing: drivers off is enough (no `enable`, no heater);
+  the test only checks who may talk to the board.
+- [ ] **Closes:** device ownership on a real USB tty (run on the simulator
+  over ptys only: `crates/kiseki-daemon/tests/ownership.rs`): a second
+  program is refused before it sends anything, the lock follows the
+  by-id name and `/dev/ttyACM*` alike, and it is gone after `kill -9`;
+  the tty's `TIOCEXCL` clears on the owner's last close (a pty held open
+  by the simulator never clears it).
+- **Equipment:** the SKR on USB with its normal image
+  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`),
+  `configs/printers/ender3-hwtest.kdl`.
+- **Do:**
+
+  ```sh
+  target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl &   # idle
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status       # refused
+  kiseki-cli --serial /dev/ttyACM0 identify                                   # refused (other name)
+  kiseki-cli --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
+  target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
+  kiseki-cli --daemon /tmp/b.sock status                                      # no-device, owner named
+  kiseki-cli --daemon reconnect                                               # first daemon: idle again; b still no-device
+  kill -KILL <pid of the first daemon>
+  kiseki-cli --daemon /tmp/b.sock status                                      # idle within ~2 s
+  kill -TERM <pid of b>; kiseki-cli --serial /dev/ttyACM0 identify            # answers
+  ```
+
+- **Expected:** each refusal prints `... is in use by another Kiseki
+  process (pid N, kiseki-daemon); stop that process ...` and the first
+  daemon's log shows no session error; `ls /run/lock/kiseki` lists
+  `dev-166-*.lock` and `usb-*.lock`.

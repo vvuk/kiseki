@@ -69,10 +69,14 @@ holding. Stops are immediate, without deceleration.
   every board it had started and releases every motor on that board's
   image, also motors the config does not name. An unbraked Z drops either
   way.
-* Two programs must not drive the same board: no port is opened
-  exclusively, so a second program (another daemon, a `kiseki-cli
-  --config` run) whose bring-up fails halts and releases a board that a
-  running print owns (bean ksk-67fo).
+* One program owns a board at a time: a second Kiseki program (another
+  daemon, any `kiseki-cli` command) is refused before it sends anything,
+  with `... is in use by another Kiseki process (pid N, kiseki-daemon);
+  stop that process ...`. Stop the owner first (or send the command to
+  the daemon). The lock lives in `/run/lock/kiseki` (`KISEKI_LOCK_DIR`
+  changes it, for every process alike) and goes away when the owner exits
+  or is killed. It does not stop a second computer on the same CAN bus or
+  a program that is not Kiseki (simulator and pty only; hardware test 227).
 * A machine left in the faulted state releases its drivers after 10 minutes
   (`faulted-release-timeout`).
 

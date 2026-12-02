@@ -44,6 +44,9 @@ pub mod vlink;
 pub mod serial;
 
 #[cfg(feature = "std")]
+pub mod owner;
+
+#[cfg(feature = "std")]
 pub mod canlink;
 
 #[cfg(feature = "socketcan")]

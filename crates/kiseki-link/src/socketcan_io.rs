@@ -17,6 +17,10 @@ pub enum SocketCanError {
     /// OS error.
     #[error("socketcan: {0}")]
     Io(#[from] std::io::Error),
+    /// Another process owns the interface, or its lock cannot be taken
+    /// (nothing was opened; [`crate::owner`]).
+    #[error("{0}")]
+    Owned(#[from] crate::owner::OwnershipError),
     /// Id out of range.
     #[error("invalid CAN id {0:#x}")]
     BadId(u32),
@@ -29,6 +33,8 @@ pub enum SocketCanError {
 #[derive(Debug, Clone)]
 pub struct SocketCanIo {
     sock: Arc<CanSocket>,
+    /// The interface lock, held while any clone is alive.
+    _owner: crate::owner::Ownership,
 }
 
 impl SocketCanIo {
@@ -59,14 +65,18 @@ impl SocketCanIo {
         Self::open_filtered(ifname, &[(0x700, 0x700), (0x100, 0x780)])
     }
 
-    /// Open `ifname` (e.g. "vcan0").
+    /// Open `ifname` (e.g. "vcan0"). Claims the interface first
+    /// ([`crate::owner::claim_can`]): if another process owns it, fails
+    /// with [`SocketCanError::Owned`] without opening a socket.
     pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
+        let owner = crate::owner::claim_can(ifname)?;
         let sock = CanSocket::open(ifname)?;
         // Every read and write is non-blocking: `try_*` never waits, and a
         // timed receive waits only in `poll` (see `recv_frame_timeout`).
         sock.set_nonblocking(true)?;
         Ok(Self {
             sock: Arc::new(sock),
+            _owner: owner,
         })
     }
 }

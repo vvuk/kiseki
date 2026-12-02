@@ -41,6 +41,10 @@ pub enum SerialLinkError {
     /// Read or write failed.
     #[error("serial I/O: {0}")]
     Io(#[from] std::io::Error),
+    /// Another process owns the device, or its lock cannot be taken
+    /// (nothing was opened; [`crate::owner`]).
+    #[error("{0}")]
+    Owned(#[from] crate::owner::OwnershipError),
     /// Message longer than [`SERIAL_MTU`].
     #[error("message too long for the serial link")]
     TooLong,
@@ -93,6 +97,8 @@ pub struct SerialTx {
     tx_timeouts: u64,
     /// Longest a send waits for the port to take the frame.
     pub write_timeout: Duration,
+    /// The device lock, held while either half is alive.
+    _owner: Option<crate::owner::Ownership>,
 }
 
 /// Receiving half of a [`SerialLink`].
@@ -102,6 +108,7 @@ pub struct SerialRx {
     rx: VecDeque<Vec<u8>>,
     chunk: Vec<u8>,
     stats: SerialLinkStats,
+    _owner: Option<crate::owner::Ownership>,
 }
 
 impl std::fmt::Debug for SerialLink {
@@ -131,12 +138,19 @@ impl std::fmt::Debug for SerialRx {
 }
 
 impl SerialLink {
-    /// Open the serial device at `path` (e.g. `/dev/ttyACM0`).
+    /// Open the serial device at `path` (e.g. `/dev/ttyACM0`). Claims the
+    /// device first ([`crate::owner::claim_serial`]): if another process
+    /// owns it, fails with [`SerialLinkError::Owned`] without opening it.
+    /// The link holds the claim until both halves are dropped.
     pub fn open(path: &str) -> Result<Self, SerialLinkError> {
+        let owner = crate::owner::claim_serial(path)?;
         let port = serialport::new(path, DEFAULT_BAUD)
             .timeout(Duration::from_millis(10))
             .open_native()?;
-        Self::new(port)
+        let mut l = Self::new(port)?;
+        l.tx._owner = Some(owner.clone());
+        l.rx._owner = Some(owner);
+        Ok(l)
     }
 
     /// Use an already open port (e.g. one side of a pty pair). Discards
@@ -160,6 +174,7 @@ impl SerialLink {
                 frames_tx: 0,
                 tx_timeouts: 0,
                 write_timeout: WRITE_TIMEOUT,
+                _owner: None,
             },
             rx: SerialRx {
                 port,
@@ -167,6 +182,7 @@ impl SerialLink {
                 rx: VecDeque::new(),
                 chunk: vec![0; 4096],
                 stats: SerialLinkStats::default(),
+                _owner: None,
             },
         })
     }

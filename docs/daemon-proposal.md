@@ -835,7 +835,7 @@ meanwhile loses the record (ksk-ozdo; test
 | the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
 | a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
 | the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL, an abort on a second panic during the guard's halt): the devices' host-loss timeout (USB: heaters off at the link close; CAN: at the timeout) and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
-| a board not adopted at bring-up keeps a dead host's drivers enabled (and heaters commanded) while the daemon retries every 2 s (ksk-qung) | two mechanisms. (1) A board refused in pass 1 (id, previous id, schema or build hash, link kind) gets identify and describe only, which do not restart its host-loss timer (device side). (2) A bring-up that fails after pass 1 (a later board locked out, a missing resource, a driver mismatch or setup error, a thermal error) makes every board it had started safe before it returns: halt, heaters off, every motor released, 200 ms per request, a mute board skipped; the config's host-loss timeout is set only after the whole bring-up passed, so a failed bring-up never gives a board a longer timeout than it had (it never sets `Off`; a board whose dead host had set `Off` keeps it). The same code serves the retry, `session.reconnect`, `config.reload` and `kiseki-cli --config`; a panic on the command thread unwinds through the cleanup. Backstop: each board's own timeout, unchanged by the failed bring-up. Residuals: a dead host's `Off` survives a failed bring-up (the cleanup never sets a timeout, so a board it cannot reach, because it did not answer the halt, then has no backstop at all and keeps its drivers until power-off); another daemon thread panicking (exit 70) or the process being killed in the middle of a bring-up leaves only the device timeout; a debug `kiseki-cli` polling counted requests keeps a dead host's outputs alive (ksk-ah7s); and a second process on the same board whose bring-up fails halts and releases a board a running print owns, as a successful one already did (no exclusive device ownership, ksk-67fo). Heater commands lapse at their deadline whatever happens | (1) released at the timeout in force from the dead host's last message (5 s default), heaters off at the command deadline (2 s): 5.00 s and 2.0 s on the simulator, refusing retry every 2 s for 60 s (`kiseki-host/tests/refused_board.rs`). (2) released and heater off by the end of the first failed attempt: 0.18 s after the host died through the daemon, 0.20 to 0.31 s at machine level, never re-enabled over 60 s of retries (`kiseki-daemon/tests/failed_bringup.rs`, `kiseki-machine/tests/failed_bringup.rs`); the next accepted bring-up reports `HostLost` from a previous session only if the timeout ran out first, which does not latch |
+| a board not adopted at bring-up keeps a dead host's drivers enabled (and heaters commanded) while the daemon retries every 2 s (ksk-qung) | two mechanisms. (1) A board refused in pass 1 (id, previous id, schema or build hash, link kind) gets identify and describe only, which do not restart its host-loss timer (device side). (2) A bring-up that fails after pass 1 (a later board locked out, a missing resource, a driver mismatch or setup error, a thermal error) makes every board it had started safe before it returns: halt, heaters off, every motor released, 200 ms per request, a mute board skipped; the config's host-loss timeout is set only after the whole bring-up passed, so a failed bring-up never gives a board a longer timeout than it had (it never sets `Off`; a board whose dead host had set `Off` keeps it). The same code serves the retry, `session.reconnect`, `config.reload` and `kiseki-cli --config`; a panic on the command thread unwinds through the cleanup. Backstop: each board's own timeout, unchanged by the failed bring-up. Residuals: a dead host's `Off` survives a failed bring-up (the cleanup never sets a timeout, so a board it cannot reach, because it did not answer the halt, then has no backstop at all and keeps its drivers until power-off); another daemon thread panicking (exit 70) or the process being killed in the middle of a bring-up leaves only the device timeout; a debug `kiseki-cli` polling counted requests keeps a dead host's outputs alive (ksk-ah7s); and a second process on the same board, now refused before it sends anything by the device ownership lock ("Device ownership" below, ksk-67fo), except a host on another machine on the same CAN bus or a program that ignores the lock. Heater commands lapse at their deadline whatever happens | (1) released at the timeout in force from the dead host's last message (5 s default), heaters off at the command deadline (2 s): 5.00 s and 2.0 s on the simulator, refusing retry every 2 s for 60 s (`kiseki-host/tests/refused_board.rs`). (2) released and heater off by the end of the first failed attempt: 0.18 s after the host died through the daemon, 0.20 to 0.31 s at machine level, never re-enabled over 60 s of retries (`kiseki-daemon/tests/failed_bringup.rs`, `kiseki-machine/tests/failed_bringup.rs`); the next accepted bring-up reports `HostLost` from a previous session only if the timeout ran out first, which does not latch |
 | a restart clears a stop or a board fault | the latch file; faults held at bring-up other than `HostLost` latch | none: the latch holds until `machine.recover` |
 | an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
 | the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
@@ -912,6 +912,64 @@ in an unguarded thread recorded by the hook (`tests/panic_hook.rs`), an
 `OverTemp` record behind a `HostLost` latch latches, an unreadable latch
 file starts latched, a failed write at an `estop` still halts and is
 reported, a failed remove is reported by the recover.
+
+### Device ownership (ksk-67fo, 2026-12-01; simulator and pty only)
+
+| hazard | mechanism | bound |
+|---|---|---|
+| a second host process (another daemon, `kiseki-cli --config`, the plain `kiseki-cli`, `kiseki-cli devices`, `bootloader`) talks to a board a running print owns: its bring-up (failed: `make_safe` halts and releases every motor; succeeded: configure releases the configured steppers) kills the print and drops an unbraked Z; two readers on one tty steal each other's bytes | every host open of a device goes through a lock first (`kiseki_link::owner`): an exclusive non-blocking `flock` on a lock file per device in one lock directory. `SerialLink::open` and `SocketCanIo::open` take it themselves, so no open site can skip it; `open_links_with` claims every device of the config (sorted, all or nothing) before touching any. The daemon's link source keeps the locks of its last successful claim for the daemon's life (through `no-device` retries, faults, `session.reconnect`, `config.reload`), not per port open | the second process is refused before it opens the device: not one byte, not an Identify (asserted on a pty's master side, `kiseki-daemon/tests/ownership.rs`). The kernel drops the lock with the owner's last descriptor (exit, crash, `kill -9`): no stale lock exists to recover |
+
+What is locked (lock files in `$KISEKI_LOCK_DIR`, default `/run/lock/kiseki`):
+
+* `dev-<major>-<minor>.lock`: the serial node a path resolves to (symbolic
+  links followed), so `/dev/ttyACM0`, its `/dev/serial/by-id` name and a
+  `path=` symlink contend. A `path=` link has no id before Identify, so
+  the node is all that is locked for it.
+* `usb-<id>.lock`: a `link id=` device by identity (and its `previous-id`),
+  held even while the device is absent, so a board that re-enumerates
+  (reset, bootloader, a reflash that renames it) stays owned. This is the
+  primitive the future flash tool (`docs/firmware-flash-proposal.md` 4.2)
+  needs: one owner may hold the old and the new id at once, with no port
+  open (`kiseki_link::owner::claim_all`, `Claim::UsbId`, `Claim::CanDevice`).
+* `can-<iface>.lock` and `can-<iface>-id-<id>.lock`: a CAN interface as a
+  whole (discovery resets every node's id, so two hosts on one interface
+  cannot coexist; two printers on one bus need one daemon) and each CAN
+  device by identity.
+
+Choices (PROPOSED, `docs/decisions.md`): the directory (`/run/lock` is a
+world-writable sticky tmpfs on Debian-family systems and is not aged by
+cleaners; the directory is created mode 1777); an unusable directory is a
+refusal, not a fallback (two processes falling back to different places
+would not contend); a second daemon on an owned device does not refuse to
+start: it stays in `no-device` with the ownership error in `last_error`
+and takes the device when the owner exits; the plain CLI is refused with
+no override flag (a second reader on a tty cannot work anyway; inspect a
+daemon-owned printer through the daemon). The error a second process
+sees:
+
+```text
+device `main`: cannot open /dev/serial/by-id/usb-Kiseki_..-if00: /dev/serial/by-id/usb-Kiseki_..-if00 is in use by another Kiseki process (pid 1234, kiseki-daemon); stop that process (or send the command to the daemon that owns the printer) and try again
+```
+
+Inside one process the locks are shared (a counted handle; the lock goes
+with the last one). A `fork` copies the descriptors until the child's
+exec closes them (`O_CLOEXEC`), so a child process holds the lock for
+that instant; no host binary forks. On top, serialport opens every tty
+with `TIOCEXCL` (a second open gets `EBUSY` while the port is open,
+except for root): defence while a port is open, not between retries.
+
+`make_safe` (release every motor on a failed bring-up) is unchanged: it
+now only reaches boards this process owns, which is what it was written
+for; narrowing it would leave a dead host's motors on boards the config
+does not name enabled.
+
+Residuals: a host on another machine on the same CAN bus (the lock is
+per machine); a program that ignores the lock (an old binary, another
+firmware's host, `cat /dev/ttyACM0`; root also bypasses `TIOCEXCL`);
+processes that see different `KISEKI_LOCK_DIR` values; a tty device number
+reused by another board after an unplug (the owner holds a lock that now
+names that board; it identifies before use and refuses a wrong id).
+Hardware test 227.
 
 ## 14. Slice 2b as built (2026-12-01, ksk-2j7t)
 

@@ -46,11 +46,12 @@ pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
 pub use eddy_probe::{EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeStatus};
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
+pub use kiseki_link::owner::Ownership;
 pub use machine::{
     AdvanceLimits, Calibration, ClearedFault, DeviceStatus, EndstopStatus, HaltPendingHold,
     Machine, MachineLink, MachineOptions, MotorPosition, MoveReport, OpenOptions, Position,
-    RecoverGate, ShapedLimits, State, Status, TempWait, can_ids, lock_out_cause, open_links,
-    open_links_report, open_links_with,
+    RecoverGate, ShapedLimits, State, Status, TempWait, can_ids, claim_devices, device_claims,
+    lock_out_cause, open_links, open_links_report, open_links_with,
 };
 pub use queue::{
     ActionContext, AllowExtrusion, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats, PENDING_AHEAD,

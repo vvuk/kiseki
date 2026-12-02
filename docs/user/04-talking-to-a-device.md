@@ -19,6 +19,12 @@ Driving a whole printer from a config is on
 | `--can IFNAME [--id DEVICE-ID]` | a device on a CAN interface (needs the CLI built with `--features socketcan`); the bus is brought up as a host does, with discovery |
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
+A device another Kiseki program owns (a running `kiseki-daemon`, another
+`kiseki-cli`) is refused before anything is sent: `... is in use by
+another Kiseki process (pid N, kiseki-daemon); stop that process ...`.
+There is no override: two programs on one serial port steal each other's
+replies. Ask the daemon (`kiseki-cli --daemon status`) or stop it first.
+
 A simulated device that keeps its state between commands, as a real board
 does:
 

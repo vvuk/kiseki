@@ -25,6 +25,8 @@ signal-hook = "0.3.18"
 
 [dev-dependencies]
 kiseki-sim.workspace = true
+kiseki-link = { workspace = true, features = ["std"] }
+serialport.workspace = true
 
 [[bin]]
 name = "kiseki-daemon"

@@ -77,7 +77,7 @@ check, no authentication; clients `kiseki-cli --daemon` and the web
 `#/control` page). Slice 2 (real devices, ksk-dbvq): without `--sim` the
 daemon opens the config's devices, retries every 2 s while none answers
 (`no-device`), faults on a lost link and comes back only by an explicit
-`session.reconnect`; the estop latch survives a restart and a fault the
+`session.reconnect`; one host process owns a device at a time (ksk-67fo: an exclusive `flock` per device node, USB id, CAN interface and CAN id in `/run/lock/kiseki`, taken before any open; a second daemon or `kiseki-cli` is refused before it sends a byte; simulator and pty only, hardware test 227); the estop latch survives a restart and a fault the
 board held (other than `HostLost`) latches at bring-up; a panic in any
 daemon thread halts the machine and exits 70; tested on the simulator and with the real binary over
 a pty, NOT run on hardware (hardware tests #196 to #201). Slice 2b

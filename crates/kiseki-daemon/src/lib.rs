@@ -41,8 +41,24 @@ use std::sync::{Arc, Mutex};
 /// devices by id under `/dev/serial/by-id`, CAN discovery with the
 /// `socketcan` feature of `kiseki-machine`). Dropping the links closes
 /// them; nothing runs at close.
+///
+/// Device ownership (`kiseki_link::owner`, ksk-67fo): the source keeps
+/// the device locks of its last successful claim for as long as it lives
+/// (the daemon's life), across closed sessions, `no-device` retries,
+/// faults, reconnects and reloads, so no other process can take a device
+/// while the port is closed between attempts. Each attempt claims the
+/// config's devices before opening any; a refusal (another process owns a
+/// device) fails the attempt with that error, keeping the locks already
+/// held. A successful claim replaces the held set, so a reload that drops
+/// a device releases it.
 pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
+    let mut held: Vec<kiseki_machine::Ownership> = Vec::new();
     Box::new(move |cfg| {
+        let claimed = kiseki_machine::claim_devices(cfg).map_err(|e| e.to_string())?;
+        // Old handles go only after the new ones are held (shared ones
+        // stay locked throughout).
+        held.clear();
+        held.extend(claimed);
         kiseki_machine::open_links_with(cfg, &opts)
             .map(|(links, notes)| Links {
                 links,

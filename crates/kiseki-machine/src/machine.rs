@@ -108,6 +108,96 @@ pub fn open_links_report(
     open_links_with(cfg, &OpenOptions::default())
 }
 
+/// The device locks a config's devices need ([`kiseki_link::owner`]):
+/// a USB device by its id (and its `previous-id`; held even while it is
+/// absent) and, when present, by the node its `/dev/serial/by-id` entry
+/// resolves to (found by listing the directory, nothing opened); a `path=`
+/// device by the node its path resolves to; a CAN device by
+/// (interface, id), and each CAN interface once (discovery is bus-wide).
+/// Simulated devices need none.
+pub fn device_claims(cfg: &PrinterConfig) -> Result<Vec<kiseki_link::owner::Claim>, MachineError> {
+    use kiseki_link::owner::Claim;
+    let mut out = Vec::new();
+    for d in &cfg.devices {
+        match &d.link.transport {
+            Transport::Serial { path } => out.push(Claim::Serial(path.clone())),
+            Transport::UsbId { id } => {
+                out.push(Claim::UsbId(id.clone()));
+                if let Some(p) = &d.link.previous_id {
+                    out.push(Claim::UsbId(p.clone()));
+                }
+                // Absent: the identity locks above are what is held.
+                if let Ok(p) = crate::devices::find_usb_for(
+                    Path::new(crate::devices::USB_BY_ID_DIR),
+                    &d.name,
+                    id,
+                    d.link.previous_id.as_deref(),
+                ) {
+                    out.push(Claim::Serial(p.to_string_lossy().into_owned()));
+                }
+            }
+            Transport::Can { interface, id, .. } => {
+                out.push(Claim::Can(interface.clone()));
+                out.push(Claim::CanDevice {
+                    interface: interface.clone(),
+                    id: id.clone(),
+                });
+            }
+            Transport::Sim => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Claim every device of `cfg` ([`device_claims`],
+/// [`kiseki_link::owner::claim_all`]: sorted, all or nothing, never
+/// blocking). The error names the device and its owner.
+pub fn claim_devices(
+    cfg: &PrinterConfig,
+) -> Result<Vec<kiseki_link::owner::Ownership>, MachineError> {
+    let claims = device_claims(cfg)?;
+    kiseki_link::owner::claim_all(&claims).map_err(|e| {
+        let (device, link) = match &e {
+            kiseki_link::owner::OwnershipError::InUse { device, .. }
+            | kiseki_link::owner::OwnershipError::NotFound { device, .. }
+            | kiseki_link::owner::OwnershipError::LockDir { device, .. } => {
+                (owner_device_name(cfg, device), device.clone())
+            }
+        };
+        MachineError::Open {
+            device,
+            link,
+            msg: e.to_string(),
+        }
+    })
+}
+
+/// The config device(s) behind a claimed link name, for errors.
+fn owner_device_name(cfg: &PrinterConfig, link: &str) -> String {
+    let names: Vec<&str> = cfg
+        .devices
+        .iter()
+        .filter(|d| match &d.link.transport {
+            Transport::Serial { path } => path == link,
+            Transport::Can { interface, .. } => link.contains(&format!("`{interface}`")),
+            Transport::UsbId { id } => {
+                link.contains(id.as_str())
+                    || d.link
+                        .previous_id
+                        .as_deref()
+                        .is_some_and(|p| link.contains(p))
+            }
+            Transport::Sim => false,
+        })
+        .map(|d| d.name.as_str())
+        .collect();
+    if names.is_empty() {
+        link.to_string()
+    } else {
+        names.join("`, `")
+    }
+}
+
 /// How [`open_links_with`] opens links.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenOptions {
@@ -134,6 +224,9 @@ pub fn open_links_with(
             ),
         });
     }
+    // Every device's lock before any device is touched (the links take
+    // their own handles of the same locks as they open).
+    let _claims = claim_devices(cfg)?;
     #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
     let mut notes = Vec::new();
     #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
