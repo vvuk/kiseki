@@ -857,7 +857,7 @@ the bed moved is dangerous only by its size, which `max-range` bounds.
 
 **Measured** (simulator, `--sim-bed-surface 0.3,0.1,0.05`: bowl 0.3 mm,
 twist 0.1 mm, 6 bumps of 0.05 mm over the X/Y travel; 5 x 5 mesh, ranges
-0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `printers/test-print.gcode`
+0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `configs/printers/test-print.gcode`
 with G29 after G28 (Trident: Z_TILT_ADJUST then G29), release CLI). The
 "no mesh" rows run the same file with `BED_MESH_CLEAR` right after G29, so
 both start from the same place; planned motion counts the queued moves
@@ -1012,7 +1012,7 @@ command thread                          motion thread ("machine-motion")
   moves/s). The motion thread asks for the relay threads' real-time
   priority on real machines.
   **Segment fit (user decision 2026-11-30, ksk-s9ay).** On a fast CoreXY
-  model (`printers/sovol-zero-sim.kdl`, 1200 mm/s, 40 000 mm/s², step cap
+  model (`configs/sim/sovol-zero-sim.kdl`, 1200 mm/s, 40 000 mm/s², step cap
   16) fine-chord arcs left the 64-deep queue full with credit 0 yet holding
   26 to 48 ms: segments of 0.7 to 0.8 ms, a quarter of them 1-tick corner
   segments ("20, 1, 20, 1" ticks per 0.2 mm chord). Two host-only changes
@@ -1309,7 +1309,7 @@ superpose.
   every motor it moves. Measured on the simulator with shapers on X and
   Y plus advance 0.04 s: segments +22 % (cartesian) and +44 % (CoreXY with
   the CAN toolhead) after merging (`shaped_prints_end_exactly_on_every_target`);
-  `printers/test-print.gcode` through `--sim print` takes 7:20 instead of
+  `configs/printers/test-print.gcode` through `--sim print` takes 7:20 instead of
   7:15 (cartesian) and 7:06 instead of 7:00 (CoreXY), planned motion time
   of the small heated print +4 to +6 %; the 100 ms queued-time guarantee
   held on every device. Those figures are from before the limits below;

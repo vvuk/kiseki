@@ -211,8 +211,8 @@ fn run(o: Opts) -> Result<(), String> {
         .to_string();
     let mut boards = o.boards.clone();
     if boards.is_empty() {
-        // As kiseki-cli: `boards/` in the working directory.
-        boards.push("boards".into());
+        // As kiseki-cli: `configs/boards/` in the working directory.
+        boards.push("configs/boards".into());
     }
     // A config that does not load leaves the daemon up in `config-error`
     // with the diagnostics in the state. The same loader serves

@@ -1,5 +1,5 @@
 // NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the main board of a fast CoreXY
-// (printers/sovol-zero-sim.kdl): three TMC2209 stepper ports (X, Y, Z), a bed
+// (configs/sim/sovol-zero-sim.kdl): three TMC2209 stepper ports (X, Y, Z), a bed
 // heater, a bed thermistor and a USB link. The pins are placeholders chosen
 // only to be distinct (and valid for the stand-in chip); this is NOT the real
 // board's pinout. The real main MCU is an STM32H750, which the firmware does

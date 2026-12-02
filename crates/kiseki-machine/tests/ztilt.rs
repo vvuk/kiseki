@@ -17,7 +17,7 @@ use kiseki_machine::*;
 use std::time::Duration;
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
 }
 
 fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {

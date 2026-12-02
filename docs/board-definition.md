@@ -2,8 +2,8 @@
 
 Status: **format 1, implemented** by `crates/kiseki-board` (bean `blt-6k02`).
 `kiseki-cli board check <file>` loads a file and prints a summary or the errors.
-Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl`, `boards/btt-ebb36-v1.2.board.kdl`,
-and `boards/btt-octopus-v1.1.board.kdl` (abstract base, driver sockets) with its MCU
+Examples: `configs/boards/btt-skr-mini-e3-v3.0.board.kdl`, `configs/boards/btt-ebb36-v1.2.board.kdl`,
+and `configs/boards/btt-octopus-v1.1.board.kdl` (abstract base, driver sockets) with its MCU
 variants `btt-octopus-v1.1-{f446,f429,f407,h723}`.
 
 ## Goals

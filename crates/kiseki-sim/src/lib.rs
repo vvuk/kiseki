@@ -2302,7 +2302,7 @@ mod tests {
     fn board_leds_are_not_host_pins() {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+            "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
         );
         let b = kiseki_board::Board::load(p).unwrap();
         let r = SimResources::from_board(&b).unwrap();
@@ -2325,35 +2325,44 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused)
         };
-        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(12));
         assert_eq!(
-            lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
+            lim("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0),
+            Some(12)
+        );
+        assert_eq!(
+            lim("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
             Some(24)
         );
-        assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(25));
+        assert_eq!(lim("configs/boards/btt-ebb36-v1.2.board.kdl", 0), Some(25));
         assert_eq!(
-            lim("printers/boards/sovol-zero-sim-tool.board.kdl", 0),
+            lim("configs/sim/sovol-zero-sim-tool.board.kdl", 0),
             Some(25)
         );
-        assert_eq!(lim("boards/btt-octopus-v1.1-h723.board.kdl", 0), Some(16));
         assert_eq!(
-            lim("printers/boards/sovol-zero-sim-main.board.kdl", 0),
+            lim("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),
+            Some(16)
+        );
+        assert_eq!(
+            lim("configs/sim/sovol-zero-sim-main.board.kdl", 0),
             Some(20)
         );
-        assert_eq!(
-            lim("printers/boards/kiseki-sim-mainboard.board.kdl", 0),
-            None
-        );
+        assert_eq!(lim("configs/sim/kiseki-sim-mainboard.board.kdl", 0), None);
         let mt = |file: &str| {
             let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
             let b = kiseki_board::Board::load(&p).unwrap();
             let d = b.resolve(&Default::default()).unwrap();
             firmware_burst_motion_tick_ticks(&d, 0)
         };
-        assert_eq!(mt("boards/btt-skr-mini-e3-v3.0.board.kdl"), Some(1000));
-        assert_eq!(mt("boards/btt-ebb36-v1.2.board.kdl"), Some(1000));
-        assert_eq!(mt("boards/btt-octopus-v1.1-h723.board.kdl"), Some(500));
-        assert_eq!(mt("printers/boards/kiseki-sim-mainboard.board.kdl"), None);
+        assert_eq!(
+            mt("configs/boards/btt-skr-mini-e3-v3.0.board.kdl"),
+            Some(1000)
+        );
+        assert_eq!(mt("configs/boards/btt-ebb36-v1.2.board.kdl"), Some(1000));
+        assert_eq!(
+            mt("configs/boards/btt-octopus-v1.1-h723.board.kdl"),
+            Some(500)
+        );
+        assert_eq!(mt("configs/sim/kiseki-sim-mainboard.board.kdl"), None);
     }
 
     /// Send `kiseki/bootloader/enter` on `b` and check the reply.

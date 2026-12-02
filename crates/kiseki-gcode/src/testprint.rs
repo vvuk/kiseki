@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A generated slicer-like test print (the `gen_test_print` example writes
-//! `printers/test-print.gcode` with it; tests generate smaller ones).
+//! `configs/printers/test-print.gcode` with it; tests generate smaller ones).
 //!
 //! Per layer: two perimeters of a circle with fine chords, a small boss
 //! with finer chords (slicer "arcs"), a rounded square island, zig-zag
@@ -40,7 +40,7 @@ pub struct Heat {
 }
 
 impl Default for TestPrint {
-    /// The file in `printers/`: 8 layers of a 20 mm circle with 0.1 mm
+    /// The file in `configs/printers/`: 8 layers of a 20 mm circle with 0.1 mm
     /// chords, bed 60 °C, hotend 205 °C.
     fn default() -> Self {
         Self {
@@ -105,7 +105,7 @@ pub fn generate(p: &TestPrint) -> String {
     };
     g.line("; Generated test print (kiseki-gcode example gen_test_print).");
     g.line(
-        "; Run: kiseki-cli --config printers/ender3-skr-mini.kdl --sim gcode printers/test-print.gcode",
+        "; Run: kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim gcode configs/printers/test-print.gcode",
     );
     g.line(";FLAVOR:Marlin");
     g.line("M73 P0 R4");

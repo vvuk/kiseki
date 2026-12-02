@@ -82,8 +82,8 @@ the output.
 A printer config describes a machine; `--sim` simulates every device in it.
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl config
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim gcode printers/square.gcode
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl config
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim gcode configs/printers/square.gcode
 ```
 
 The first command loads and checks the config and prints a summary. The
@@ -121,8 +121,9 @@ The full set of checks the project runs before landing a change is in
 
 | path | what |
 |---|---|
-| `printers/` | example printer configs and test G-code |
-| `boards/` | board definition files |
+| `configs/printers/` | printer configs for real hardware (they also run under `--sim`) and test G-code |
+| `configs/boards/` | board definition files |
+| `configs/sim/` | simulator-only boards and the example printers that need them |
 | `fw/` | the firmware workspace (its own Cargo workspace) |
 | `web/` | the web front end for the monitor |
 | `docs/` | design documents; these guides |

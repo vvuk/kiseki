@@ -19,9 +19,9 @@ fn root() -> PathBuf {
 fn square_program_on_the_simulator() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -46,7 +46,7 @@ fn square_program_on_the_simulator() {
         }) => {}
         r => panic!("{r:?}"),
     }
-    let prog = std::fs::read_to_string(root().join("printers/square.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("configs/printers/square.gcode")).unwrap();
     let mut out = Vec::new();
     let n = it
         .run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
@@ -124,9 +124,9 @@ fn generated_program(n: usize) -> String {
 fn long_program(n: usize) {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -173,9 +173,9 @@ fn long_generated_program_in_virtual_time() {
 fn heating_program_on_the_simulator() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -194,7 +194,7 @@ fn heating_program_on_the_simulator() {
     // Heaters work on a cold machine with motors released.
     it.run_line(&m, "M104 S50", 1).unwrap();
     it.run_line(&m, "M17", 2).unwrap();
-    let prog = std::fs::read_to_string(root().join("printers/heat.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("configs/printers/heat.gcode")).unwrap();
     let mut out = Vec::new();
     let t0 = m.clock().now();
     it.run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
@@ -242,9 +242,9 @@ fn heating_program_on_the_simulator() {
 fn small_slicer_style_print_with_extrusion() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -260,7 +260,7 @@ fn small_slicer_style_print_with_extrusion() {
     .unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     m.enable().unwrap();
-    let prog = std::fs::read_to_string(root().join("printers/small-print.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("configs/printers/small-print.gcode")).unwrap();
     // Error policy: stops at the first unknown command (M73, line 6).
     let mut strict = Interpreter {
         unknown: kiseki_gcode::UnknownPolicy::Error,
@@ -308,9 +308,9 @@ fn small_slicer_style_print_with_extrusion() {
 fn e_modes_flow_and_resets() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -358,15 +358,15 @@ fn e_modes_flow_and_resets() {
 fn generated_test_print_runs_with_the_default_policy() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
     );
     // The first 3000 lines (about a third of a layer and more).
-    let prog: String = std::fs::read_to_string(root().join("printers/test-print.gcode"))
+    let prog: String = std::fs::read_to_string(root().join("configs/printers/test-print.gcode"))
         .unwrap()
         .lines()
         .take(3000)

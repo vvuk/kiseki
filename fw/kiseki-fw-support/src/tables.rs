@@ -1841,7 +1841,7 @@ mod tests {
     fn skr() -> Board {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+            "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
         );
         Board::load(p).unwrap()
     }
@@ -1849,7 +1849,7 @@ mod tests {
     fn octopus_h723() -> Board {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../boards/btt-octopus-v1.1-h723.board.kdl"
+            "/../../configs/boards/btt-octopus-v1.1-h723.board.kdl"
         );
         Board::load(p).unwrap()
     }
@@ -2009,7 +2009,7 @@ mod tests {
     fn ebb36() -> Board {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../boards/btt-ebb36-v1.2.board.kdl"
+            "/../../configs/boards/btt-ebb36-v1.2.board.kdl"
         );
         Board::load(p).unwrap()
     }
@@ -2559,7 +2559,7 @@ mod tests {
     fn ebb36_single_wire_bus_on_the_rx_pin() {
         let b = Board::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../boards/btt-ebb36-v1.2.board.kdl"),
+                .join("../../configs/boards/btt-ebb36-v1.2.board.kdl"),
         )
         .unwrap();
         let d = b.resolve(&DeviceChoices::default()).unwrap();

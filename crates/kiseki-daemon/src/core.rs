@@ -2749,9 +2749,9 @@ mod tests {
     fn config() -> PrinterConfig {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         PrinterConfig::load(
-            root.join("printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root.join("boards")],
+                board_dirs: vec![root.join("configs/boards")],
             },
         )
         .unwrap()

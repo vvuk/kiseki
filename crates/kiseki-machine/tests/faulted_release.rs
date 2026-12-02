@@ -15,7 +15,8 @@ use kiseki_machine::*;
 use std::time::Duration;
 
 fn faulted(test: &str, timeout: &str) -> (Machine, SimPrinter) {
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap()
+    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl"))
+        .unwrap()
         + &format!("machine {{\n    faulted-release-timeout {timeout}\n}}\n");
     let cfg = config_text(test, &text);
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 3.0]));
@@ -102,7 +103,7 @@ fn off_never_releases() {
 fn a_silent_device_does_not_delay_the_others_and_is_retried() {
     // Belt B on the toolhead board; the toolhead never releases on host
     // loss by itself, so only the host can release it.
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
         .replace(
             "stepper \"belt-b\" motor=\"main:Y\"",

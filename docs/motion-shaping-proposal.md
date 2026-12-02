@@ -89,7 +89,7 @@ generation.
    (`MAX_CUBIC_DURATION` 2^18 ticks). So both can be represented **exactly**
    on the wire, at the price of more pieces.
 2. **The price is the piece count** where moves are short. Measured on the
-   test files (`printers/test-print.gcode`, 0.05 mm arcs at 150 mm/s):
+   test files (`configs/printers/test-print.gcode`, 0.05 mm arcs at 150 mm/s):
    without shaping the planner already sends about one segment per move per
    moving motor (1.0 per move on the CoreXY belts plus 1-sample corner
    segments; 1.0 on E at merge tolerance 0, 0.6 at 0.25 µstep), i.e. up to

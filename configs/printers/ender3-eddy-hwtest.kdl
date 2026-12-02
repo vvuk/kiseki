@@ -1,5 +1,5 @@
 // First-run config for the eddy-current Z probe on the Ender 3 + SKR Mini
-// E3 V3.0: `printers/ender3-hwtest.kdl` (the 2026-11-30 session: device
+// E3 V3.0: `configs/printers/ender3-hwtest.kdl` (the 2026-11-30 session: device
 // id, X/Y directions and currents measured there) plus the probe and Z
 // homing by probe. Hardware tests 195, 190-194 and 90-104
 // (docs/hardware-test-queue.md, "Eddy-current Z probe", order there).
@@ -30,7 +30,7 @@
 // by a device-side Shutdown-severity fault (host loss, and the firmware's
 // own self-check faults listed in docs/protocol.md; none needs a heater).
 // Do every Z step in ONE interactive session (`kiseki-cli --config
-// printers/ender3-eddy-hwtest.kdl machine`, one command per line) and
+// configs/printers/ender3-eddy-hwtest.kdl machine`, one command per line) and
 // support the carriage (a block under it, or a hand) before it ends
 // (docs/eddy-probe.md, "User procedure"; test 192). End of input (a
 // closed terminal, an ended pipe, a dropped SSH session) releases them

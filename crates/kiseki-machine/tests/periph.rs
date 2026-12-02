@@ -19,7 +19,8 @@ fn root() -> PathBuf {
 
 /// The Ender 3 example with `extra` appended.
 fn config(test: &str, extra: &str) -> PrinterConfig {
-    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     text.push_str(extra);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("periph-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -28,7 +29,7 @@ fn config(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap()
@@ -269,7 +270,7 @@ fn calibration_refuses_a_bound_fan() {
 fn motor_fan_config_errors() {
     let load = |extra: &str| {
         let mut text =
-            std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+            std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
         text.push_str(extra);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-errors");
         std::fs::create_dir_all(&dir).unwrap();
@@ -278,7 +279,7 @@ fn motor_fan_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .map(|_| ())
@@ -303,7 +304,8 @@ fn motor_fan_config_errors() {
 fn zero_max_power_and_too_many_outputs_are_config_errors() {
     let load = |tag: &str, from: &str, to: &str| {
         let text =
-            std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap();
+            std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
+                .unwrap();
         assert!(text.contains(from), "{from}");
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-zero-power");
         std::fs::create_dir_all(&dir).unwrap();
@@ -312,7 +314,7 @@ fn zero_max_power_and_too_many_outputs_are_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .map(|_| ())
@@ -363,7 +365,8 @@ fn zero_max_power_and_too_many_outputs_are_config_errors() {
 /// `bay-fan` on FAN1, `cool "bay" { target 45; min-temp 35; min-duty 0.3 }`)
 /// with `edit` applied, the bay plant ten times faster than the default.
 fn trident(test: &str, edit: impl Fn(String) -> String) -> (Machine, SimPrinter) {
-    let text = std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap();
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("periph-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");
@@ -371,7 +374,7 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> (Machine, SimPrinter)
     let cfg = PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap();
@@ -559,7 +562,8 @@ fn cooling_fan_max_temp_faults_only_when_configured() {
 fn cooling_fan_and_sensor_config_errors() {
     let load = |from: &str, to: &str| {
         let text =
-            std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap();
+            std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
+                .unwrap();
         assert!(text.contains(from), "{from}");
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-cool-errors");
         std::fs::create_dir_all(&dir).unwrap();
@@ -568,7 +572,7 @@ fn cooling_fan_and_sensor_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .map(|_| ())

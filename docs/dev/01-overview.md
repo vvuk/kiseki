@@ -152,7 +152,7 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | M, H, L | the three cores of `kiseki-fw-core`: motion, housekeeping, link |
 | chore | one housekeeping item run after the fast path of a motion tick |
 | schema hash | a 64-bit hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
-| board file | `boards/<id>.board.kdl`: a board's MCU, pins and resources |
+| board file | `configs/boards/<id>.board.kdl`: a board's MCU, pins and resources |
 | printer config | a KDL file describing one printer in terms of board resources |
 | bean | one work item in `.beans/` (the project's issue tracker) |
 

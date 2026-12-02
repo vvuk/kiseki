@@ -5,7 +5,7 @@
 //! Reads the board definition file and generates `memory.x` and `board.rs`.
 //!
 //! The board file is `KISEKI_BOARD`: a board id (`btt-ebb36-v1.2`, the
-//! file `boards/<id>.board.kdl`) or a path (relative paths are taken from
+//! file `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
 use kiseki_board::build_options::{BuildOptions, OptionKey};
@@ -16,7 +16,7 @@ use kiseki_fw_support::chip::Family;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_BOARD: &str = "boards/btt-skr-mini-e3-v3.0.board.kdl";
+const DEFAULT_BOARD: &str = "configs/boards/btt-skr-mini-e3-v3.0.board.kdl";
 
 fn fail(msg: impl AsRef<str>) -> ! {
     eprintln!("\nerror: {}\n", msg.as_ref());
@@ -37,7 +37,7 @@ fn main() {
         Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
         // A bare board id.
         Some(p) if !p.contains('/') && !p.ends_with(".kdl") => {
-            repo.join("boards").join(format!("{p}.board.kdl"))
+            repo.join("configs/boards").join(format!("{p}.board.kdl"))
         }
         Some(p) => repo.join(p),
         None => repo.join(DEFAULT_BOARD),

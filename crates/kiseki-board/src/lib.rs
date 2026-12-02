@@ -10,7 +10,7 @@
 //! [`Diagnostic`] with file, line and column.
 //!
 //! ```no_run
-//! let board = kiseki_board::Board::load("boards/btt-skr-mini-e3-v3.0.board.kdl")?;
+//! let board = kiseki_board::Board::load("configs/boards/btt-skr-mini-e3-v3.0.board.kdl")?;
 //! println!("{} {:016x}", board.id, board.hash());
 //! # Ok::<(), kiseki_board::Error>(())
 //! ```

@@ -293,9 +293,9 @@ set and reset words, the spacing clamp below).
 
 | board | chip | STEP pins | DIR pins | STEP ports | STEP+DIR ports | source |
 |---|---|---|---|---|---|---|
-| SKR Mini E3 V3.0 | G0B1, 64 MHz | PB13, PB10, PB0, PB3 | PB12, PB2, PC5, PB4 | B | B, C | `boards/btt-skr-mini-e3-v3.0.board.kdl` |
-| EBB36 CAN V1.2 | G0B1 | PD0 | PD1 | D | D | `boards/btt-ebb36-v1.2.board.kdl` |
-| Octopus V1.1 (H723) | H723, 400 MHz | PF13, PG0, PF11, PG4, PF9, PC13, PE2, PE6 | PF12, PG1, PG3, PC1, PF10, PF0, PE3, PA14 | C, E, F, G | A, C, E, F, G | `boards/btt-octopus-v1.1.board.kdl` |
+| SKR Mini E3 V3.0 | G0B1, 64 MHz | PB13, PB10, PB0, PB3 | PB12, PB2, PC5, PB4 | B | B, C | `configs/boards/btt-skr-mini-e3-v3.0.board.kdl` |
+| EBB36 CAN V1.2 | G0B1 | PD0 | PD1 | D | D | `configs/boards/btt-ebb36-v1.2.board.kdl` |
+| Octopus V1.1 (H723) | H723, 400 MHz | PF13, PG0, PF11, PG4, PF9, PC13, PE2, PE6 | PF12, PG1, PG3, PC1, PF10, PF0, PE3, PA14 | C, E, F, G | A, C, E, F, G | `configs/boards/btt-octopus-v1.1.board.kdl` |
 
 | | G0B1 | H723 |
 |---|---|---|

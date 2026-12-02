@@ -14,14 +14,14 @@ rule). Board files: [`docs/board-definition.md`](../board-definition.md).
 ## Checking a config
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl config
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl config
 ```
 
 This loads the file, validates it against the board files and prints what it
 understood. Nothing is connected. From the example:
 
 ```text
-printer printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
+printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
   machine: release drivers after 600 s Faulted, real-time relay priority requested
   device main: board btt-skr-mini-e3-v3.0 (hash 2ae4bbb6a61d56e8), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s
   stepper x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
@@ -33,24 +33,24 @@ printer printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/
   fan hotend-fan: main:FAN1 (fan 1), on with heater hotend above 50 °C
 ```
 
-Board files are looked for next to the config file and in `boards/`; add
+Board files are looked for next to the config file and in `configs/boards/`; add
 directories with `--boards DIR`.
 
 ## The examples
 
 | file | machine |
 |---|---|
-| `printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
-| `printers/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
-| `printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |
-| `printers/sovol-zero-sim.kdl` | SIMULATOR-ONLY model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed), 3-motor main board on USB, extruder toolhead on CAN; for host-speed measurements, not a real board |
+| `configs/printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
+| `configs/sim/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
+| `configs/printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |
+| `configs/sim/sovol-zero-sim.kdl` | SIMULATOR-ONLY model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed), 3-motor main board on USB, extruder toolhead on CAN; for host-speed measurements, not a real board |
 
 Each carries comments marking every value that must be verified on the real
 machine before first use.
 
 ## A worked example
 
-The following is `printers/ender3-skr-mini.kdl`, shortened. Units are mm,
+The following is `configs/printers/ender3-skr-mini.kdl`, shortened. Units are mm,
 mm/s, mm/s² and amperes unless a name says otherwise.
 
 ### Format and devices
@@ -67,7 +67,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 ```
 
 `device` gives a device a name of your choice (`main`) and its board (the
-file `boards/btt-skr-mini-e3-v3.0.board.kdl`). Everything else refers to
+file `configs/boards/btt-skr-mini-e3-v3.0.board.kdl`). Everything else refers to
 board resources as `main:<name>`.
 
 `link` says how to reach it:
@@ -341,7 +341,7 @@ bed-mesh {
 ```
 
 `probing` holds what every probing procedure shares. `bed-mesh` defines the
-grid and the fade. `z-tilt` (see `printers/trident-octopus-ebb36.kdl`) lists
+grid and the fade. `z-tilt` (see `configs/printers/trident-octopus-ebb36.kdl`) lists
 each Z motor's pivot position and the probe points.
 
 ## Layering
@@ -379,7 +379,7 @@ bad.kdl:20:15: error: board `btt-skr-mini-e3-v3` not found (looked for btt-skr-m
 Warnings do not stop the load. The example prints one:
 
 ```text
-printers/ender3-skr-mini.kdl:195:1: warning: heater `hotend`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at 275 °C
+configs/printers/ender3-skr-mini.kdl:195:1: warning: heater `hotend`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at 275 °C
   help: prefer a datasheet table type or `sensor-type "points"` with three measured points
 ```
 
@@ -390,7 +390,7 @@ driver answers.
 
 ## Board files in brief
 
-A board file, `boards/<id>.board.kdl`, describes one board once, for
+A board file, `configs/boards/<id>.board.kdl`, describes one board once, for
 everyone: the MCU, flash size and bootloader, the links, each stepper's
 pins and driver, heaters, fans, thermistors with their pull-up values,
 inputs with their pull resistors, headers and jumpers. The board id is the

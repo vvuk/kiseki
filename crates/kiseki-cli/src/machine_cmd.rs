@@ -116,7 +116,7 @@ struct Opts {
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         config: String::new(),
-        boards: vec!["boards".into()],
+        boards: vec!["configs/boards".into()],
         sim: false,
         pty: false,
         sim_start: None,
@@ -1543,9 +1543,9 @@ mod tests {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let cfg = kiseki_machine::sim::with_model_calibration(
             kiseki_config::PrinterConfig::load(
-                format!("{root}/printers/ender3-skr-mini.kdl"),
+                format!("{root}/configs/printers/ender3-skr-mini.kdl"),
                 &kiseki_config::LoadOptions {
-                    board_dirs: vec![format!("{root}/boards").into()],
+                    board_dirs: vec![format!("{root}/configs/boards").into()],
                 },
             )
             .unwrap(),
@@ -1584,9 +1584,9 @@ mod tests {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let args: Vec<String> = [
             "--config",
-            &format!("{root}/printers/corexy-4z-ebb36.kdl"),
+            &format!("{root}/configs/sim/corexy-4z-ebb36.kdl"),
             "--boards",
-            &format!("{root}/boards"),
+            &format!("{root}/configs/boards"),
             "--sim",
             "machine",
             "home; status",

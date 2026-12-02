@@ -138,7 +138,8 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join("ttyKISEKI0");
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let usb = r#"link "usb" id="replace-with-your-id""#;
     assert!(text.contains(usb));
     let cfg_path = dir.join("ender3-pty.kdl");
@@ -150,7 +151,7 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
     let cfg = PrinterConfig::load(
         &cfg_path,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap();

@@ -17,7 +17,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=%h/kiseki
-ExecStart=%h/kiseki/target/release/kiseki-daemon --config printers/my-printer.kdl
+ExecStart=%h/kiseki/target/release/kiseki-daemon --config configs/printers/my-printer.kdl
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The
 # daemon's own shutdown is bounded (about 5 s plus the machine shutdown);

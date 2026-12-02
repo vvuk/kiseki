@@ -19,7 +19,16 @@ use kiseki_machine::*;
 use std::time::Duration;
 
 fn text(name: &str) -> String {
-    std::fs::read_to_string(root().join("printers").join(name)).unwrap()
+    std::fs::read_to_string(
+        root()
+            .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                "configs/sim"
+            } else {
+                "configs/printers"
+            })
+            .join(name),
+    )
+    .unwrap()
 }
 
 fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {

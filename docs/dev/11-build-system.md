@@ -36,7 +36,7 @@ command that does.
 
 ```mermaid
 flowchart TB
-    BF["boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
+    BF["configs/boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
     ENV["KISEKI_* variables"]:::host --> KB
     KB --> T["fw-support tables:<br/>resources to code"]:::host
     T --> BR["board.rs:<br/>constants, pin macros"]:::device
@@ -170,17 +170,17 @@ the checks before and after init, and the interrupt priorities.
 | `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus yet |
 
 Board files for the Octopus V1.1 with F407, F429 and F446 chips exist in
-`boards/`, but there is no F4 chip family in the firmware, so they cannot be
+`configs/boards/`, but there is no F4 chip family in the firmware, so they cannot be
 built (bean ksk-rm47).
 
 ## Adding a board
 
 For a board with a supported chip no code changes:
 
-1. Write `boards/<id>.board.kdl` (format:
+1. Write `configs/boards/<id>.board.kdl` (format:
    [`docs/board-definition.md`](../board-definition.md)); `based-on` can
    derive it from an existing file. Check it with
-   `kiseki-cli board check boards/<id>.board.kdl`.
+   `kiseki-cli board check configs/boards/<id>.board.kdl`.
 2. Build with `KISEKI_BOARD=<id>` and the family's command.
 3. Add the image to the check block in `AGENTS.md` and to `fw/README.md`.
 4. Add entries to the hardware test queue for the board's first power-up.

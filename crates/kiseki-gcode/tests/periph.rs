@@ -21,7 +21,8 @@ fn root() -> PathBuf {
 
 /// The Ender 3 example with `extra` appended.
 fn load(test: &str, extra: &str) -> Result<PrinterConfig, String> {
-    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     text.push_str(extra);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gperiph-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -30,7 +31,7 @@ fn load(test: &str, extra: &str) -> Result<PrinterConfig, String> {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .map_err(|e| format!("{e:?}"))
@@ -207,7 +208,8 @@ fn led_max_power_caps_every_path_and_queued_state_waits_for_its_move() {
 /// and by the job end's "free fans off".
 #[test]
 fn m106_numbering_skips_bound_fans_and_job_end_leaves_them() {
-    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     text = text.replace(
         "fan \"part\" output=\"main:FAN0\"",
         "fan \"bay\" output=\"main:FAN2\" { with-motors }\nfan \"part\" output=\"main:FAN0\"",
@@ -219,7 +221,7 @@ fn m106_numbering_skips_bound_fans_and_job_end_leaves_them() {
     let cfg = PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap();

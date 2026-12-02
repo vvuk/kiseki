@@ -102,7 +102,7 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
     let sock = dir.join("d.sock");
     let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
         .current_dir(root())
-        .args(["--config", "printers/ender3-skr-mini.kdl", "--sim"])
+        .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])
         .args(["--pace", "4", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")

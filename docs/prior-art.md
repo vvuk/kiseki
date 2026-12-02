@@ -193,7 +193,7 @@ squashed PR on 2026-11-25); 233 stars.
 | input shaping / PA | host, on sampled axis positions | MCU, feature flags | OPEN |
 | homing | hardware loop-move until switch; StallGuard | MCU | OPEN |
 | config | one JSON, per-module versioned schema, web editor | compile time + EEPROM | KDL + overlays + API, schemas |
-| boards/pins | fixed by board software | Rust consts per board crate | KDL board definition files |
+| configs/boards/pins | fixed by board software | Rust consts per board crate | KDL board definition files |
 | extensions | compiled Ada modules | none | Python in-process + Rust crates |
 | API/UI | HTTP + WebSocket, built-in web UI | serial G-code, TFT | core API + front-end API, separate UIs |
 | testing | unit, JSON scenarios, coverage, formal proofs | native sim, integration feature, coverage | proptests, e2e simulator, bit-exact mirror checks |

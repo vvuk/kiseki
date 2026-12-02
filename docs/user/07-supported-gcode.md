@@ -157,7 +157,7 @@ layer at the first extruding move above the current layer's height.
 
 ## Slicer start sequences
 
-The example `printers/small-print.gcode` shows a start sequence that works:
+The example `configs/printers/small-print.gcode` shows a start sequence that works:
 set targets with `M140`/`M104`, wait with `M190`/`M109`, `G21`, `G90`, `M82`,
 `G28`, `G92 E0`, then moves. Slicer profiles usually emit more than Kiseki
 accepts (acceleration commands, tool selection, custom macros such as

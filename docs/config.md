@@ -10,16 +10,16 @@ Board definition files are separate:
 ## Format 1 (implemented, PROPOSED vocabulary)
 
 `kiseki-cli --config FILE config` loads, checks and summarises a file.
-Examples: `printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
-USB), `printers/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
-simulator-only 7-port mainboard `printers/boards/kiseki-sim-mainboard`,
+Examples: `configs/printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
+USB), `configs/sim/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
+simulator-only 7-port mainboard `configs/sim/kiseki-sim-mainboard`,
 Z probe on the EBB36's `Probe` header pin on CAN).
-`printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
+`configs/printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
 what a Trident needs that format 1 cannot express yet: neopixels on the H723 ksk-zp13 (the EBB36's needs `KISEKI_NEOPIXEL=board`), CAN through the
 Octopus ksk-pg52/ksk-no9u).
-`printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
+`configs/sim/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
 Units are mm, mm/s, mm/s^2, A unless the property name says otherwise.
 
@@ -348,8 +348,10 @@ Rules (all PROPOSED unless noted):
   setting is in force only while a host has set it since the last reset.
   Per motor (hold Z, release X/Y): not yet, bean blt-vpu7.
 * Board files are looked up as `<id>.board.kdl` in the config's
-  directory, its `boards/` subdirectory, then `--boards DIR` (the CLI adds
-  `./boards`).
+  directory (`configs/sim/` holds the simulator-only boards beside the
+  printers that need them), then `--boards DIR` (the CLI adds
+  `./configs/boards`). A printer in `configs/printers/` therefore never
+  resolves a simulator-only board unless `--boards` names `configs/sim`.
 * Checked against the board: device, board, link and jumper names (with
   did-you-mean), stepper and input resources, each MCU pin used once, an
   endstop sharing its pin with a driver DIAG through a fitted jumper

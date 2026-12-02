@@ -244,7 +244,7 @@ kiseki-cli --sim-bench bench stream --profile a --seconds 2        # the simulat
 | profile | what streams |
 |---|---|
 | `a` | one motor at a constant 1000 steps/s |
-| `b` | every motor of the config's first device, replaying the segments a real print produces (`--config`, `--gcode`; defaults `printers/ender3-skr-mini.kdl` and `printers/test-print.gcode`) |
+| `b` | every motor of the config's first device, replaying the segments a real print produces (`--config`, `--gcode`; defaults `configs/printers/ender3-skr-mini.kdl` and `configs/printers/test-print.gcode`) |
 | `c` | up to four motors at the step-rate limit, reversing every 20 ms |
 | `d` | one motor replaying the extruder's segments of the same print |
 

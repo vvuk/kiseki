@@ -19,9 +19,15 @@ fn root() -> PathBuf {
 fn config(name: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers").join(name),
+            root()
+                .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                    "configs/sim"
+                } else {
+                    "configs/printers"
+                })
+                .join(name),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),

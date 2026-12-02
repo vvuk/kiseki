@@ -8,7 +8,7 @@ use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn boards_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards")
 }
 
 /// A fresh scratch directory holding the given `(file name, text)` pairs.
@@ -868,7 +868,7 @@ fn thermal_pins_are_never_input_slots() {
     // driver or the analog divider).
     let b = Board::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+        "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
     ))
     .unwrap();
     let d = b.resolve(&DeviceChoices::default()).unwrap();
@@ -889,7 +889,7 @@ fn thermal_pins_are_never_input_slots() {
 fn power_outputs_need_an_explicit_polarity() {
     let src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+        "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
     ))
     .unwrap()
     .replacen(

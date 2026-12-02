@@ -2,10 +2,10 @@
 // Zero, to measure how the host stack copes at 1,200 mm/s and 40,000 mm/s^2.
 // NOT the real board's pinout; hardware unsupported (main MCU STM32H750,
 // toolhead STM32F103: neither is supported by the firmware); nothing here
-// has run on hardware. Boards: printers/boards/sovol-zero-sim-*.board.kdl.
+// has run on hardware. Boards: configs/sim/sovol-zero-sim-*.board.kdl.
 //
-// Run:  kiseki-cli --config printers/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
-//           gcode printers/sovol-zero-fast-moves.gcode   (also printers/sovol-zero-dense.gcode)
+// Run:  kiseki-cli --config configs/sim/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
+//           gcode configs/sim/sovol-zero-fast-moves.gcode   (also configs/sim/sovol-zero-dense.gcode)
 //
 // Facts given by the user: CoreXY, one Z motor, three motors on the main
 // board, extruder + hotend heater + fans on a CAN toolhead board, TMC2209

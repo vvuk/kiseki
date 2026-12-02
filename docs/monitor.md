@@ -24,8 +24,8 @@ The tap is a **diagnostic stream, not the host's public API**
 
 ```sh
 # Simulated Trident print, held to real time so it can be watched:
-kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim \
-    print printers/test-print.gcode --telemetry --pace 1
+kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim \
+    print configs/printers/test-print.gcode --telemetry --pace 1
 # In another terminal (same machine):
 kiseki-monitor
 # Record, replay (gzip when the name ends in .gz):
@@ -242,7 +242,7 @@ recorded spacing divided by `--speed` (0: as fast as possible); gaps over
 2 s are skipped, said in the status line (`--no-skip` plays them). Lines
 over 1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
 (about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
-part of layer 2 of `printers/test-print.gcode`; recorded with the monitor
+part of layer 2 of `configs/printers/test-print.gcode`; recorded with the monitor
 from an unpaced `--sim print`, snapshots before t = 150 s removed, the
 events kept).
 

@@ -170,7 +170,7 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
     // a diagonal move at 120 mm/s per axis turns one belt at 170 mm/s: only
     // the planner's per-motor step limit keeps it below the device limit.
     // The simulator faults (`Late`) on any sample above it.
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
     let text = text
         .replace(
             "microsteps 16\n    run-current 0.8",
@@ -346,7 +346,7 @@ fn segment_rate_limits_neither_oscillate_nor_starve() {
 /// times the per-axis acceleration on diagonals) slows diagonal moves.
 #[test]
 fn per_stepper_accel_limit() {
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
     let limited = text.replacen(
         "stepper \"belt-a\" motor=\"main:X\" {",
         "stepper \"belt-a\" motor=\"main:X\" {\n    max-accel 1000",

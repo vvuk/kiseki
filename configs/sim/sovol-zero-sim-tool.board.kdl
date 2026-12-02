@@ -1,5 +1,5 @@
 // NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the toolhead board of a fast
-// CoreXY (printers/sovol-zero-sim.kdl): one TMC2209 extruder port, a hotend
+// CoreXY (configs/sim/sovol-zero-sim.kdl): one TMC2209 extruder port, a hotend
 // heater, its thermistor and two fans, on CAN. The pins are placeholders
 // chosen only to be distinct; this is NOT the real board's pinout. The real
 // toolhead MCU is an STM32F103, which the firmware does not support

@@ -18,7 +18,7 @@ use std::time::Duration;
 /// The CoreXY example with a 1 s (the minimum) host-loss timeout on both
 /// devices.
 fn cfg_1s() -> kiseki_config::PrinterConfig {
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
         .replace(
             "id=\"corexy-tool\"\n}",

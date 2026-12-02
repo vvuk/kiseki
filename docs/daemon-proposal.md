@@ -344,7 +344,7 @@ Only where they attach; their design is not part of this proposal.
   simulated printer (a few seconds). A slow or dead client must not delay
   the core (outbound queue test).
 * **Schema.** The fixture test of section 4, and `npm run check` in `web/`.
-* **By hand.** `kiseki-daemon --config printers/<x>.kdl --sim` runs a
+* **By hand.** `kiseki-daemon --config configs/printers/<x>.kdl --sim` runs a
   virtual-time printer **paced at 1x by default** (`--pace N`,
   `--realtime` as the CLI): an unpaced idle world would spin through
   virtual time. Real devices: every claim goes into

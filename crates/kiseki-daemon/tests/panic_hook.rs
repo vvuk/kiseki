@@ -21,9 +21,9 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root.join("printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root.join("boards")],
+                board_dirs: vec![root.join("configs/boards")],
             },
         )
         .unwrap(),

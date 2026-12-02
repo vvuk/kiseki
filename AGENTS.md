@@ -21,7 +21,7 @@ triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): the firmware has run
 on the board (boot, USB CDC-ACM enumeration, identify, clock exchange, motion
 tick cost measured with a bench image, drivers held off). Hardware session
-2026-11-30 on the Ender 3 (normal image, `printers/ender3-hwtest.kdl`): fans
+2026-11-30 on the Ender 3 (normal image, `configs/printers/ender3-hwtest.kdl`): fans
 FAN0/FAN2 switched on hardware PWM (by ear), both thermistors read at room
 temperature, TMC2209 setup and read-back over UART, X/Y/Z enabled and holding,
 X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
@@ -53,7 +53,7 @@ traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host 
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, homing, a print-time queue with lookahead streaming
 moves continuously (extruder as a motion axis), slicer G-code
-(`kiseki-cli --config printers/<x>.kdl --sim gcode FILE`); simulations and
+(`kiseki-cli --config configs/printers/<x>.kdl --sim gcode FILE`); simulations and
 tests run in deterministic virtual time (`kiseki-time`). Input shaping
 (`zv`, `mzv`, `zvd` per axis) and pressure advance run on the simulator as
 a host transform stage between lookahead and segment generation
@@ -68,7 +68,7 @@ of dense stretches"); on the simulator the device queues of a 1200 mm/s
 CoreXY model now hold 100 ms on the dense jobs with and without shaping,
 except the fast print unshaped (77 ms: the speed limiter's lag, ksk-4h5c). Host daemon
 (`docs/daemon-proposal.md`, accepted 2026-11-30): slice 1 runs on the
-simulator only (`kiseki-daemon --config printers/<x>.kdl --sim`: owns the
+simulator only (`kiseki-daemon --config configs/printers/<x>.kdl --sim`: owns the
 machine, one serialised command queue, console G-code, one print job with
 pause/resume/cancel, emergency stop outside the queue (a latch: cancels
 what is queued, cleared only by a recover requested after it), typed JSON API
@@ -111,7 +111,7 @@ on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
 is built, not run on hardware; probe homing approaches in checked 1 mm
 steps, refuses an implausible start reading and with Z unhomed stops
 after `home-max-approach` (default 10 mm; ksk-qp36, "Approach bounds",
-simulator only); first-run config `printers/ender3-eddy-hwtest.kdl`
+simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
 (does not load until its PLACEHOLDERs are measured; hardware tests
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
@@ -131,7 +131,7 @@ with bounded subdivision and fade in the machine layer; G-code
 `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`) runs on the simulator
 (`docs/host-architecture.md` "Bed mesh"); no rapid eddy scan yet. Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
-(`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
+(`kiseki-cli --config configs/printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 Live print statistics: a host telemetry tap (`print FILE --telemetry`,
 20 Hz JSON snapshots on a local socket, nothing sampled without a client)
 and the separate `kiseki-monitor` (terminal UI, record/replay, WebSocket
@@ -159,7 +159,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
 | `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), input shaping and pressure advance (`shaping.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
-| `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; `build_options` (the `KISEKI_*` firmware build options as one value, or an options file named by `KISEKI_BUILD_OPTIONS`) and `build_target` (chip -> crate/target/feature/profile table); used by host and firmware build |
+| `crates/kiseki-board` | loads board definition files (`configs/boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; `build_options` (the `KISEKI_*` firmware build options as one value, or an options file named by `KISEKI_BUILD_OPTIONS`) and `build_target` (chip -> crate/target/feature/profile table); used by host and firmware build |
 | `crates/kiseki-uf2` | `kiseki-uf2 IN.elf OUT.uf2`: UF2 file of a firmware ELF for the RP2040 ROM bootloader (no dependencies), with a structure check |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-daemon` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
@@ -167,11 +167,12 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
 | `crates/kiseki-daemon` | host daemon, slices 1 and 2 (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
-| `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
+| `configs/printers/` | printer configs for real hardware (they also run under `--sim`) and the test G-code files |
+| `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need one (CoreXY 4Z, Sovol Zero), flat; a printer here finds boards here, then in `configs/boards/` |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
 | `fw/kiseki-fw-rp` | RP2040 firmware (in the `fw/` workspace, `cargo build-rp`): stage 1, a probe-only device (BTT Eddy USB: fw-core with no motors, USB CDC-ACM, LDC1612 on I2C0); `docs/rp2040.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler; `ldc1612_task`: the LDC1612 driver task shared by the STM32 and RP2040 crates, over `embedded_hal_async::i2c::I2c`); `fw/README.md` |
-| `boards/` | board definition files `<id>.board.kdl` |
+| `configs/boards/` | real board definition files `<id>.board.kdl` (the only boards firmware builds use) |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
 

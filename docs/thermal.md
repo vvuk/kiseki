@@ -915,7 +915,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 
 ## Config
 
-`docs/config.md`, "Heaters and fans". Example: `printers/ender3-skr-mini.kdl`.
+`docs/config.md`, "Heaters and fans". Example: `configs/printers/ender3-skr-mini.kdl`.
 
 ## Machine and G-code
 
@@ -927,7 +927,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   (named `bed`). Heater commands work from Connected (motors released,
   "cold state"); refused while Faulted.
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
-  M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `printers/heat.gcode`
+  M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `configs/printers/heat.gcode`
   runs on the simulator (206 s machine time).
 * CLI: `temps`, `heat <h> <°C>`, `wait <h>`, `fan <f> <0..1>`,
   `calibrate <h> <°C> [fan]`.

@@ -14,7 +14,7 @@ fn root() -> PathBuf {
 
 fn opts() -> LoadOptions {
     LoadOptions {
-        board_dirs: vec![root().join("boards")],
+        board_dirs: vec![root().join("configs/boards")],
     }
 }
 
@@ -92,7 +92,8 @@ axis "z" {
 
 #[test]
 fn example_printers_load() {
-    let c = PrinterConfig::load(root().join("printers/ender3-skr-mini.kdl"), &opts()).unwrap();
+    let c =
+        PrinterConfig::load(root().join("configs/printers/ender3-skr-mini.kdl"), &opts()).unwrap();
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::Cartesian);
     assert_eq!(c.steppers.len(), 4);
@@ -165,7 +166,7 @@ fn example_printers_load() {
     );
     assert!(
         p.calibration_file
-            .ends_with("printers/ender3-skr-mini.eddy-probe.kdl")
+            .ends_with("configs/printers/ender3-skr-mini.eddy-probe.kdl")
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -174,7 +175,7 @@ fn example_printers_load() {
         }
     );
 
-    let c = PrinterConfig::load(root().join("printers/corexy-4z-ebb36.kdl"), &opts()).unwrap();
+    let c = PrinterConfig::load(root().join("configs/sim/corexy-4z-ebb36.kdl"), &opts()).unwrap();
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::CoreXy);
     assert_eq!(c.devices.len(), 2);
@@ -545,7 +546,7 @@ fn review_checks() {
     assert!(has(&e, "has no link `usbb`"));
     assert!(!has(&e, "no device named"), "{e:?}");
     // The simulator-only board is marked and the summary prints the link plainly.
-    let c = PrinterConfig::load(root().join("printers/corexy-4z-ebb36.kdl"), &opts()).unwrap();
+    let c = PrinterConfig::load(root().join("configs/sim/corexy-4z-ebb36.kdl"), &opts()).unwrap();
     assert!(c.devices[0].board.info.simulated);
     assert!(!c.devices[1].board.info.simulated);
     let sum = c.summary();
@@ -606,8 +607,8 @@ fn mutated_configs_never_panic() {
         (x % m.max(1) as u64) as usize
     };
     for which in [
-        "printers/ender3-skr-mini.kdl",
-        "printers/corexy-4z-ebb36.kdl",
+        "configs/printers/ender3-skr-mini.kdl",
+        "configs/sim/corexy-4z-ebb36.kdl",
     ] {
         let src: Vec<char> = std::fs::read_to_string(root().join(which))
             .unwrap()
@@ -639,7 +640,7 @@ fn mutated_configs_never_panic() {
             let f = dir.join("p.kdl");
             std::fs::write(&f, b.into_iter().collect::<String>()).unwrap();
             let mut o = opts();
-            o.board_dirs.push(root().join("printers/boards"));
+            o.board_dirs.push(root().join("configs/sim"));
             let _ = PrinterConfig::load(&f, &o);
         }
     }
@@ -1819,7 +1820,7 @@ fn sensorless_homing() {
 }
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
 }
 
 fn trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
@@ -1829,8 +1830,11 @@ fn trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic
 
 #[test]
 fn trident_z_tilt_loads() {
-    let c =
-        PrinterConfig::load(root().join("printers/trident-octopus-ebb36.kdl"), &opts()).unwrap();
+    let c = PrinterConfig::load(
+        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        &opts(),
+    )
+    .unwrap();
     let t = c.z_tilt.as_ref().unwrap();
     assert_eq!(t.pivots.len(), 3);
     assert_eq!(t.points.len(), 3);
@@ -1927,8 +1931,11 @@ fn z_tilt_diagnostics() {
 
 #[test]
 fn bed_mesh_loads_and_diagnostics() {
-    let c =
-        PrinterConfig::load(root().join("printers/trident-octopus-ebb36.kdl"), &opts()).unwrap();
+    let c = PrinterConfig::load(
+        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        &opts(),
+    )
+    .unwrap();
     let m = c.bed_mesh.as_ref().unwrap();
     assert_eq!(
         (m.count, m.min, m.max),
@@ -1967,7 +1974,8 @@ fn bed_mesh_loads_and_diagnostics() {
     assert!(has(&e, "sample-retrakt"));
     // The eddy probe on the Ender: the reading height must stay inside the
     // calibration.
-    let ender = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let ender =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let c = load("bm-ender", &[("printer.kdl", &ender)]).unwrap();
     assert_eq!(c.bed_mesh.as_ref().unwrap().count, (5, 5));
     let e = errors(
@@ -2173,7 +2181,7 @@ fn neopixel_errors_are_explained() {
 /// the small Z travel and the default unhomed approach bound.
 #[test]
 fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
-    let path = root().join("printers/ender3-eddy-hwtest.kdl");
+    let path = root().join("configs/printers/ender3-eddy-hwtest.kdl");
     let text = std::fs::read_to_string(&path).unwrap();
     let e = PrinterConfig::load(&path, &opts()).unwrap_err();
     let msg = e.to_string();

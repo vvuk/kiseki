@@ -1,5 +1,5 @@
 // NOT A REAL BOARD. A simulator-only mainboard for the CoreXY example
-// (printers/corexy-4z-ebb36.kdl): an SKR-style STM32G0B1 board with seven
+// (configs/sim/corexy-4z-ebb36.kdl): an SKR-style STM32G0B1 board with seven
 // TMC2209 stepper ports, so a flying-gantry CoreXY with four Z motors fits
 // on one device. The pins are placeholders chosen only to be distinct; no
 // firmware is built for this file. Replace it with the real board file of

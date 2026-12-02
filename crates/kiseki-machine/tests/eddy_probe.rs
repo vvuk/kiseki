@@ -30,7 +30,8 @@ const KEEPALIVE_BOUND_MS: f64 = 50.0;
 /// The Ender 3 example in its own directory, with NO calibration (the
 /// test's own run writes `printer.eddy probe.kdl` there).
 fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let mut cfg = config_text(&format!("eddy-probe-{test}"), &text);
     let p = cfg.eddy_probe.as_mut().unwrap();
     // `config_text` injects the simulator's model calibration: remove it
@@ -160,7 +161,7 @@ fn calibrate_then_home_z_within_tolerance() {
 
 fn opts_load() -> kiseki_config::LoadOptions {
     let mut o = common::opts();
-    o.board_dirs.push(root().join("printers/boards"));
+    o.board_dirs.push(root().join("configs/sim"));
     o
 }
 
@@ -668,7 +669,7 @@ fn zjog_budget_survives_abort_and_bounds_up() {
 /// within tolerance on the simulator.
 #[test]
 fn eddy_probe_on_another_device_than_the_z_motors() {
-    let t = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let t = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
     let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
     let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
     let text = format!(
@@ -703,7 +704,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
 }
 
 /// The Eddy USB case: the eddy probe on a second, motorless RP2040 device
-/// (`boards/btt-eddy-usb.board.kdl`, 1 MHz device tick, 10 kHz motion
+/// (`configs/boards/btt-eddy-usb.board.kdl`, 1 MHz device tick, 10 kHz motion
 /// tick, its image's default bus: 100 kHz, internal pull-ups), the Z motor
 /// on the mainboard (10 MHz simulated), the trigger reaching Z through the
 /// host relay. The two clocks drift apart (+150 / -150 ppm). Cases:
@@ -729,7 +730,7 @@ fn eddy_usb_config(text: &str) -> String {
 #[test]
 fn eddy_probe_on_an_eddy_probe_only_usb_device() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
     );
     struct Case {
         speed: f64,
@@ -929,7 +930,8 @@ fn steps_longer_than_believed_stop_the_approach() {
 /// (`Bus`, the eddy probe is not ready), the matching one configures.
 #[test]
 fn bus_clock_and_pull_ups_must_match_the_image() {
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let slow = text.replace(
         "    home-trigger-height 2",
         "    i2c-khz 100\n    i2c-internal-pull-ups #true\n    home-trigger-height 2",

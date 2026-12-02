@@ -720,7 +720,7 @@ where
         "setup" => {
             let mut current = None;
             let mut sense = None;
-            let mut board = "boards/btt-skr-mini-e3-v3.0.board.kdl".to_string();
+            let mut board = "configs/boards/btt-skr-mini-e3-v3.0.board.kdl".to_string();
             let mut s = Settings::new(0.0, 0.0);
             let mut it = cmd.iter().skip(3);
             while let Some(a) = it.next() {

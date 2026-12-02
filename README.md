@@ -23,7 +23,7 @@ Early. Not usable for printing yet.
   it, cartesian and CoreXY kinematics, a print-time queue with lookahead,
   homing, heaters, fans and the extruder, probing, Z tilt, bed mesh, slicer
   G-code and print jobs
-  (`cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
+  (`cargo run -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl --sim machine`).
   Scripted simulator runs (`--sim gcode FILE`, `--sim machine "..."`) run
   in deterministic virtual time, much faster than real time; `--realtime`
   forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
@@ -53,7 +53,7 @@ cargo run -p kiseki-cli -- identify          # device info and schema check
 cargo run -p kiseki-cli -- clock             # estimate the device clock
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
 cargo run -p kiseki-cli -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
-cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl
+cargo run -p kiseki-cli -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 Over a (virtual) CAN bus, with the simulator as a separate process:

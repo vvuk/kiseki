@@ -16,7 +16,7 @@
 //! column and a hint.
 //!
 //! ```no_run
-//! let cfg = kiseki_config::PrinterConfig::load("printers/ender3-skr-mini.kdl", &Default::default())?;
+//! let cfg = kiseki_config::PrinterConfig::load("configs/printers/ender3-skr-mini.kdl", &Default::default())?;
 //! println!("{}", cfg.summary());
 //! # Ok::<(), kiseki_config::Error>(())
 //! ```
@@ -911,7 +911,9 @@ pub struct PrinterConfig {
 #[derive(Clone, Debug, Default)]
 pub struct LoadOptions {
     /// Directories searched for `<board id>.board.kdl`, after the config
-    /// file's own directory and its `boards/` subdirectory.
+    /// file's own directory (`configs/sim/` holds the simulator-only
+    /// boards next to the printers that need them; a printer in
+    /// `configs/printers/` finds only the boards named here).
     pub board_dirs: Vec<PathBuf>,
 }
 
@@ -1224,7 +1226,7 @@ impl Errs {
 }
 
 fn find_board(id: &str, config_dir: &Path, opts: &LoadOptions) -> Result<PathBuf, Vec<PathBuf>> {
-    let mut dirs = vec![config_dir.to_path_buf(), config_dir.join("boards")];
+    let mut dirs = vec![config_dir.to_path_buf(), config_dir.join("configs/boards")];
     dirs.extend(opts.board_dirs.iter().cloned());
     let file = format!("{id}{}", kiseki_board::FILE_SUFFIX);
     dirs.iter()

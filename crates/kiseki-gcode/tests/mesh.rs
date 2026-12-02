@@ -20,9 +20,15 @@ fn root() -> PathBuf {
 fn load(name: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers").join(name),
+            root()
+                .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                    "configs/sim"
+                } else {
+                    "configs/printers"
+                })
+                .join(name),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -48,7 +54,7 @@ fn print_with(
     s: BedSurface,
     after_home: &str,
 ) -> kiseki_gcode::sim::SimRun {
-    let prog = std::fs::read_to_string(root().join("printers/small-print.gcode"))
+    let prog = std::fs::read_to_string(root().join("configs/printers/small-print.gcode"))
         .unwrap()
         .replace("\nG28\n", &format!("\nG28\n{after_home}\nM114\n"));
     let so = SimOptions {

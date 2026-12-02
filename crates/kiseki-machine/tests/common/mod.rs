@@ -23,13 +23,23 @@ pub fn root() -> PathBuf {
 
 pub fn opts() -> LoadOptions {
     LoadOptions {
-        board_dirs: vec![root().join("boards")],
+        board_dirs: vec![root().join("configs/boards")],
     }
 }
 
 pub fn config(name: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
-        PrinterConfig::load(root().join("printers").join(name), &opts()).unwrap(),
+        PrinterConfig::load(
+            root()
+                .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                    "configs/sim"
+                } else {
+                    "configs/printers"
+                })
+                .join(name),
+            &opts(),
+        )
+        .unwrap(),
     )
 }
 
@@ -37,7 +47,16 @@ pub fn config(name: &str) -> PrinterConfig {
 /// recorded wire stream, whose request boundaries move with the bring-up
 /// traffic (the LED chain adds a few round trips at connect).
 pub fn config_without_neopixels(test: &str, name: &str) -> PrinterConfig {
-    let text = std::fs::read_to_string(root().join("printers").join(name)).unwrap();
+    let text = std::fs::read_to_string(
+        root()
+            .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                "configs/sim"
+            } else {
+                "configs/printers"
+            })
+            .join(name),
+    )
+    .unwrap();
     let mut out = String::new();
     let mut skipping = false;
     for line in text.lines() {
@@ -63,7 +82,7 @@ pub fn config_text(test: &str, text: &str) -> PrinterConfig {
     let f = dir.join("printer.kdl");
     std::fs::write(&f, text).unwrap();
     let mut o = opts();
-    o.board_dirs.push(root().join("printers/boards"));
+    o.board_dirs.push(root().join("configs/sim"));
     kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
 }
 
@@ -99,7 +118,7 @@ pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
 /// switch homing. Without the `bed-mesh` (it needs Z homing at an
 /// `xy-position`).
 pub fn ender_z_switch() -> String {
-    let t = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let i = t.find("\nbed-mesh {").unwrap();
     let j = i + t[i..].find("\n}\n").unwrap() + 3;
     let t = format!("{}{}", &t[..i], &t[j..]);

@@ -24,9 +24,15 @@ fn root() -> PathBuf {
 fn config(name: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers").join(name),
+            root()
+                .join(if name.starts_with("corexy") || name.starts_with("sovol") {
+                    "configs/sim"
+                } else {
+                    "configs/printers"
+                })
+                .join(name),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -175,7 +181,7 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
     heated_print("corexy-4z-ebb36.kdl", true);
 }
 
-/// The Voron Trident example (printers/trident-octopus-ebb36.kdl): Octopus
+/// The Voron Trident example (configs/printers/trident-octopus-ebb36.kdl): Octopus
 /// H723 with three Z socket motors (TMC2209 modules configured over their
 /// own lines) on USB, EBB36 toolhead with extruder, hotend and the Z
 /// probe on the simulated CAN bus; X and Y home sensorless (StallGuard on

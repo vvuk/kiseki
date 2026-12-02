@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Writes `printers/test-print.gcode`: the generated slicer-like test
+//! Writes `configs/printers/test-print.gcode`: the generated slicer-like test
 //! print ([`kiseki_gcode::testprint`]), heated (bed 60 °C, hotend 205 °C,
 //! part-fan changes, cool-down); `--cold` leaves out heating and fans.
 //!
-//! `cargo run -p kiseki-gcode --example gen_test_print > printers/test-print.gcode`
+//! `cargo run -p kiseki-gcode --example gen_test_print > configs/printers/test-print.gcode`
 #![allow(clippy::print_stdout)]
 
 use kiseki_gcode::testprint::{TestPrint, generate};

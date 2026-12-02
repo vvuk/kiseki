@@ -6,7 +6,7 @@
 //! for an RP-series board (RP2040).
 //!
 //! The board file is `KISEKI_BOARD`: a board id (`btt-eddy-usb`, the file
-//! `boards/<id>.board.kdl`) or a path (relative paths are taken from the
+//! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from the
 //! repository root), defaulting to the BTT Eddy USB. A board file that
 //! still holds placeholders (`board { placeholder "..." }`) is refused
 //! unless `KISEKI_ALLOW_PLACEHOLDER=1` (a test build that is never to be
@@ -19,7 +19,7 @@ use kiseki_board::{Board, DeviceChoices};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_BOARD: &str = "boards/btt-eddy-usb.board.kdl";
+const DEFAULT_BOARD: &str = "configs/boards/btt-eddy-usb.board.kdl";
 
 /// The crystal frequency embassy-rp's `ClockConfig::crystal` set-up is
 /// made for (its system PLL: refdiv 1, feedback divider 125, VCO 1500 MHz,
@@ -65,7 +65,7 @@ fn main() {
     let board_path = match opts.raw(OptionKey::Board) {
         Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
         Some(p) if !p.contains('/') && !p.ends_with(".kdl") => {
-            repo.join("boards").join(format!("{p}.board.kdl"))
+            repo.join("configs/boards").join(format!("{p}.board.kdl"))
         }
         Some(p) => repo.join(p),
         None => repo.join(DEFAULT_BOARD),

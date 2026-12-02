@@ -15,7 +15,7 @@ use kiseki_machine::*;
 
 /// The CoreXY example plus a second EBB36 on the same CAN bus.
 fn two_can() -> kiseki_config::PrinterConfig {
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap()
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap()
         + "\ndevice \"tool2\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"corexy-tool-2\"\n}\n";
     config_text("two-can", &text)
 }
@@ -49,7 +49,7 @@ fn configured_id_must_match_the_reported_id() {
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     // The host's config expects another id for the USB device.
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
         .replace("id=\"corexy-main\"", "id=\"other-main\"");
     let host_cfg = config_text("id-mismatch", &text);

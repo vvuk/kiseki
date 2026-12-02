@@ -32,7 +32,7 @@ is before homing), `--seed N` (link jitter), `--sim-bed-tilt C,BX,BY` and
 ## A G-code file
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 gcode printers/square.gcode
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 gcode configs/printers/square.gcode
 ```
 
 ```text
@@ -62,22 +62,22 @@ with unsupported commands, see [Supported G-code](07-supported-gcode.md)),
 The two-device example works the same way:
 
 ```sh
-kiseki-cli --config printers/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 gcode printers/square.gcode
+kiseki-cli --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 gcode configs/printers/square.gcode
 ```
 
 For the large generated test print (23 000 lines) use a release build:
 
 ```sh
-cargo run --release -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim gcode printers/test-print.gcode
+cargo run --release -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl --sim gcode configs/printers/test-print.gcode
 ```
 
 ## Heated prints
 
-Heaters and fans are simulated too. `printers/heat.gcode` does what a slicer
+Heaters and fans are simulated too. `configs/printers/heat.gcode` does what a slicer
 start sequence does: set targets, home while heating, wait, move, cool down.
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim gcode printers/heat.gcode
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim gcode configs/printers/heat.gcode
 ```
 
 ```text
@@ -98,7 +98,7 @@ wait.
 cancel.
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim print printers/small-print.gcode
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim print configs/printers/small-print.gcode
 ```
 
 ```text
@@ -152,7 +152,7 @@ none are given. The machine is enabled before the first command that needs
 it.
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
     machine "status; home x y; move X100 Y100 F6000; M400; position"
 ```
 
@@ -207,7 +207,7 @@ The Ender 3 example homes Z with an eddy-current probe, which needs a
 calibration that maps the probe's frequency to height. The procedure:
 
 ```sh
-kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 30,30,6 machine \
+kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 30,30,6 machine \
   "home x y; eddy-probe-calibrate start; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; eddy-probe-calibrate accept; home z; probe"
 ```
 
@@ -249,7 +249,7 @@ terminal, a dropped SSH session: no confirmation) and 5 s after the
 program dies: support the carriage before you `quit`, and run the session
 locally or inside `tmux`/`screen` (see `docs/eddy-probe.md`, "User
 procedure"). The
-first-run config for the Ender 3 is `printers/ender3-eddy-hwtest.kdl`;
+first-run config for the Ender 3 is `configs/printers/ender3-eddy-hwtest.kdl`;
 it does not load until its PLACEHOLDER values are measured and filled
 in. (`--sim` widens `home-max-approach` to the whole Z travel because
 the simulated toolhead starts mid-Z; the example keeps 10 mm.) None of
@@ -261,7 +261,7 @@ For a bed on three or more Z motors (`z-tilt` in the config). The Trident
 example, with a deliberately tilted simulated bed:
 
 ```sh
-kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim --sim-start 150,150,10 \
+kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim --sim-start 150,150,10 \
     --sim-bed-tilt 0.2,0.001,-0.0005 machine "home; z-tilt"
 ```
 
@@ -282,7 +282,7 @@ or `G29`) probes the grid and applies the result to later moves; `mesh show`
 prints it; `mesh clear` (`BED_MESH_CLEAR`) drops it.
 
 ```sh
-kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim --sim-start 150,150,10 \
+kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim --sim-start 150,150,10 \
     machine "home; mesh calibrate"
 ```
 
@@ -304,8 +304,8 @@ separate `kiseki-monitor` tool reads.
 
 ```sh
 # terminal 1: a simulated print held to real time, with the tap
-kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim \
-    print printers/test-print.gcode --telemetry --pace 1
+kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim \
+    print configs/printers/test-print.gcode --telemetry --pace 1
 # terminal 2: the terminal UI
 kiseki-monitor
 ```

@@ -22,7 +22,8 @@ fn root() -> PathBuf {
 
 /// The Ender 3 example with `extra` appended.
 fn load(test: &str, extra: &str) -> PrinterConfig {
-    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     // The example's own chain, if any, is replaced by the test's.
     if let Some(i) = text.find("\nneopixel ") {
         let end = text[i + 1..]
@@ -38,7 +39,7 @@ fn load(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap()
@@ -212,7 +213,8 @@ fn chain_beyond_the_device_buffer_is_refused() {
 /// carries the chain has nothing else (review finding 1: the chain used
 /// to be dropped silently when the thermal bring-up skipped the device).
 fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
-    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let a = text.find("heater \"hotend\"").unwrap();
     let b = text.find("// An addressable LED strip").unwrap();
     text.replace_range(a..b, "");
@@ -231,7 +233,7 @@ fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("boards")],
+            board_dirs: vec![root().join("configs/boards")],
         },
     )
     .unwrap()
@@ -356,7 +358,8 @@ fn index_errors_say_what_is_wrong() {
 /// still before the end of the tail.
 #[test]
 fn queued_colour_follows_a_shaped_move() {
-    let base = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let base =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     // Device ticks: the simulator's default tick rate.
     let tick_hz = 10_000_000.0;
     // (first step, last step, red frame start) of one move and a colour
@@ -380,7 +383,7 @@ fn queued_colour_follows_a_shaped_move() {
         let cfg = PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap();

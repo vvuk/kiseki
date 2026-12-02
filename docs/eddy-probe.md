@@ -259,7 +259,7 @@ probe bus, 0 otherwise.
   `EddyProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
   bring-up. Ender 3 example config: `scl="main:EXP1.4" sda="main:EXP1.5"`
   and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
-  `printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
+  `configs/printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
   sda="main:EXP1.6"` and `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`.
 * **Bus clock and pull-ups are build-time choices too** (user decision
   2026-12-01, for a coil board without pull-ups): `KISEKI_EDDY_PROBE_KHZ=100`
@@ -462,7 +462,7 @@ on hardware (test 94).
 ## Latency budget and overshoot
 
 At 400 kHz (the default) as below; at 100 kHz (the user's first run,
-`printers/ender3-eddy-hwtest.kdl`) the poll period is 2 ms and the
+`configs/printers/ender3-eddy-hwtest.kdl`) the poll period is 2 ms and the
 three reads take 1.41 ms: the firmware share grows from about 2.0 ms to
 about 3.1 ms and the total from about 8 ms to **about 10.1 ms**
 (`EddyProbeConfig::stop_latency_s`: 8 ms + 1 ms longer poll + 3 x 352 µs
@@ -762,7 +762,7 @@ So every Z step below runs in **one** session that starts and ends with
 the carriage supported:
 
 ```
-kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine
+kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl machine
 ```
 
 with no commands: a prompt reads one command per line (the same commands
@@ -847,7 +847,7 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start
+it: `kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start
 30,30,6 machine "home x y; eddy-probe-calibrate start; zjog -1; ...;
 eddy-probe-calibrate accept; home z"`. The simulator widens
 `home-max-approach` to the whole Z travel (`sim::with_model_calibration`:

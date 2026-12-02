@@ -367,7 +367,7 @@ in `docs/hardware-test-queue.md`.
 ```sh
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
-KISEKI_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
+KISEKI_BOARD=configs/boards/other.board.kdl cargo build --release   # another board (path from repo root)
 KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small   # EBB36 on its USB-C port (bench)
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build-small
@@ -405,7 +405,7 @@ read by `build.rs`:
 
 | variable | default | meaning |
 |---|---|---|
-| `KISEKI_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board id (`btt-ebb36-v1.2` = `boards/btt-ebb36-v1.2.board.kdl`) or board file path (relative to the repo root) |
+| `KISEKI_BOARD` | `configs/boards/btt-skr-mini-e3-v3.0.board.kdl` | board id (`btt-ebb36-v1.2` = `configs/boards/btt-ebb36-v1.2.board.kdl`) or board file path (relative to the repo root) |
 | `KISEKI_LINK` | first `link` in the board file | link to build: `usb` or `can` (one link per image; `uart` links fail the build) |
 | `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
@@ -1365,7 +1365,7 @@ The printer config names the bus too (`eddy-probe "eddy" scl=... sda=...` or
 `sensor=`); the host sends it with the probe configuration and the firmware
 **refuses a bus it was not built for** (`EddyProbeError::Bus` at bring-up,
 a warning in the device log naming the pins it was built for). So the
-config and the build must agree: `printers/ender3-skr-mini.kdl` uses
+config and the build must agree: `configs/printers/ender3-skr-mini.kdl` uses
 `scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
 
 Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
@@ -1406,7 +1406,7 @@ Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
 with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
-KISEKI_EDDY_PROBE_PULLUPS=internal`; config `printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
+KISEKI_EDDY_PROBE_PULLUPS=internal`; config `configs/printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1496,7 +1496,7 @@ target/debug/kiseki-cli devices --can can0       # passive scan: lists the EBB36
 ```
 
 A printer config names the toolhead by device id on the CAN interface
-(`printers/corexy-4z-ebb36.kdl`: `link "can" interface="can0" id=...`).
+(`configs/sim/corexy-4z-ebb36.kdl`: `link "can" interface="can0" id=...`).
 
 ### Flash the EBB36
 
@@ -1645,7 +1645,7 @@ What you should see:
   `USB configured` appears once the board is plugged into a host (with a
   data cable). The logged hash is the device build hash (board hash plus
   link name); it must match the `device build hash` line for link `usb` of
-  `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`
+  `cargo run -p kiseki-cli -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl`
   run from the repository root.
 * A panic prints its message over defmt and probe-rs exits with an error.
 

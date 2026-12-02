@@ -394,7 +394,7 @@ fn arcs(
     fraction: f64,
     queue_time: Duration,
 ) -> (f64, u64, u64, f64, f64) {
-    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
         .replace(
             "link \"can\" interface=\"can0\" id=\"corexy-tool\"",

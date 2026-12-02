@@ -297,7 +297,7 @@ exactly or it is refused: that is the point, but it is user-visible
 Host only, no hardware: unit tests in `kiseki-board` (options round trip,
 env-to-struct mapping equal to today's parsing, `mcu` table), in
 `kiseki-config` (`firmware` node diagnostics), and in `kiseki-fwbuild`
-(`--print` golden output for every `printers/*.kdl` device and every
+(`--print` golden output for every `configs/printers/*.kdl` device and every
 board, no cargo run). One end-to-end check: `cargo build-fw` for each image
 in the AGENTS.md block produces a byte-identical ELF to the env-var build
 (slice 2; with `rustc-remap.sh` the images are reproducible).

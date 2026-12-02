@@ -34,9 +34,9 @@ fn config() -> PrinterConfig {
     let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root.join("printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root.join("boards")],
+                board_dirs: vec![root.join("configs/boards")],
             },
         )
         .unwrap(),

@@ -23,9 +23,9 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("boards")],
+                board_dirs: vec![root().join("configs/boards")],
             },
         )
         .unwrap(),
@@ -332,7 +332,7 @@ fn cold_extrusion_mid_print_fails_the_job() {
 /// chords, long infill lines, about 7 min of machine time).
 fn test_print_job() -> Job {
     Job::open(
-        root().join("printers/test-print.gcode"),
+        root().join("configs/printers/test-print.gcode"),
         JobOptions {
             status_interval: Duration::from_millis(50),
             ..JobOptions::default()

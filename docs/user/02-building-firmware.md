@@ -8,7 +8,7 @@
 > images have never run.
 
 The firmware is one crate, `fw/kiseki-fw-stm32`, built for one board at a
-time. The board comes from a board file in `boards/`; options come from
+time. The board comes from a board file in `configs/boards/`; options come from
 environment variables. All commands run from `fw/`, which is its own Cargo
 workspace.
 
@@ -76,7 +76,7 @@ Environment variables read by the build script. Unset means the default.
 
 | variable | values | default | meaning |
 |---|---|---|---|
-| `KISEKI_BOARD` | a board id (`btt-ebb36-v1.2`) or a path to a board file, relative to the repository root | `boards/btt-skr-mini-e3-v3.0.board.kdl` | which board to build for |
+| `KISEKI_BOARD` | a board id (`btt-ebb36-v1.2`) or a path to a board file, relative to the repository root | `configs/boards/btt-skr-mini-e3-v3.0.board.kdl` | which board to build for |
 | `KISEKI_LINK` | `usb`, `can` | the board file's first `link` | the one link compiled into the image |
 | `KISEKI_BOOTLOADER` | `none`, or `<kind>@<offset>`: `katapult@0x2000`, `sd-card@0x2000` | the board file's (Katapult on every board) | where the application starts, and whether the image can reboot into the bootloader on request (only `katapult` can) |
 | `KISEKI_FLASH_KIB` | a number | the board file's | total flash, for a part with a different size |
@@ -173,7 +173,7 @@ KISEKI_SPARE_PINS=IO.1 KISEKI_WATCHDOG=on cargo build --release     # one host t
 From the repository root:
 
 ```sh
-kiseki-cli board check boards/btt-skr-mini-e3-v3.0.board.kdl
+kiseki-cli board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 It prints the board's resources and two hashes: the board file's own hash and,

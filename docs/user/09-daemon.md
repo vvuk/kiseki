@@ -18,7 +18,7 @@ separate tool ([page 6](06-running-a-print.md), "The monitor").
 ```sh
 cargo build -p kiseki-daemon -p kiseki-cli
 (cd web && npm ci && npm run build)        # only for the web page
-target/debug/kiseki-daemon --config printers/ender3-skr-mini.kdl --sim
+target/debug/kiseki-daemon --config configs/printers/ender3-skr-mini.kdl --sim
 ```
 
 ```text
@@ -30,7 +30,7 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 
 | option | meaning | default |
 |---|---|---|
-| `--config FILE`, `--boards DIR` | the printer config and board files, as `kiseki-cli` | `boards/` in the working directory |
+| `--config FILE`, `--boards DIR` | the printer config and board files, as `kiseki-cli` | `configs/boards/` in the working directory |
 | `--sim` | a simulated printer instead of the config's devices | off: real devices |
 | `--no-rt` | do not ask for real-time priority for the link threads (real devices) | asked, unless the config says `realtime-priority #false` |
 | `--pace N` (with `--sim`) | hold the simulated printer to N times real time | 1 |
@@ -53,7 +53,7 @@ the socket; a second Ctrl-C exits at once (the board's host-loss timeout,
 ## Real devices
 
 ```sh
-target/release/kiseki-daemon --config printers/ender3-hwtest.kdl
+target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
 ```
 
 * **Device not there at start** (USB unplugged, printer off, wrong id):
@@ -174,7 +174,7 @@ A print starts from a file in the daemon's G-code directory. There is no
 upload yet: copy files there.
 
 ```sh
-cp printers/small-print.gcode ~/.local/share/kiseki/ender3-skr-mini/gcode/
+cp configs/printers/small-print.gcode ~/.local/share/kiseki/ender3-skr-mini/gcode/
 ```
 
 Only plain files with the extensions `.gcode`, `.gco` and `.g` are listed;

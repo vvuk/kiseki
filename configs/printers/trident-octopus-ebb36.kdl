@@ -8,15 +8,15 @@
 // the Z probe. Host: Raspberry Pi 5.
 //
 // Run it on the simulator:
-//   kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim machine
-//   kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim print printers/test-print.gcode
+//   kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim machine
+//   kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim print configs/printers/test-print.gcode
 //
 // Values are stock-Trident defaults from public Voron build documentation;
 // NOTHING here has run on hardware. SAFETY: Z = 0 after homing means "the
 // probe triggered", NOT "nozzle on the bed". Measure the probe's Z offset
 // (homing `position` of the z axis) BEFORE any print, or G-code at Z 0.2
 // crashes the nozzle into the bed or hovers. BEFORE THE FIRST REAL RUN, VERIFY every
-// value marked VERIFY (the same checks as printers/ender3-skr-mini.kdl:
+// value marked VERIFY (the same checks as configs/printers/ender3-skr-mini.kdl:
 // endstop polarity with `machine "endstops"`, directions by a short jog,
 // run currents against the motors' ratings, thermistor parts and readings).
 //

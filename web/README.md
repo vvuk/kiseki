@@ -33,7 +33,7 @@ cd web && npm run dev
 # The control page: a daemon on the simulator. `/api/ws` is proxied to it
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
 # the WebSocket's Origin, so the dev server's must be allowed.
-cargo run -p kiseki-daemon -- --config printers/ender3-skr-mini.kdl --sim --allow-origin http://localhost:5173
+cargo run -p kiseki-daemon -- --config configs/printers/ender3-skr-mini.kdl --sim --allow-origin http://localhost:5173
 ```
 
 ## Checks

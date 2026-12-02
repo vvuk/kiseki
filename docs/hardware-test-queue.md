@@ -123,11 +123,11 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 5. Identify
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** identify answers: protocol 12, schema and board hash accepted (board hash bb5bd11e8919b447), link Usb, tick 8 MHz, motion tick 400, order 3, motors 4. This entry is OUT OF DATE: the device now reports `queue_depth: 64` (not 32), `inputs: 23` (not 6, every header pin is an input), `groups: 2`, `max_steps_per_tick: 25`.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** identify answers: protocol 12, schema and board hash accepted (board hash bb5bd11e8919b447), link Usb, tick 8 MHz, motion tick 400, order 3, motors 4. This entry is OUT OF DATE: the device now reports `queue_depth: 64` (not 32), `inputs: 23` (not 6, every header pin is an input), `groups: 2`, `max_steps_per_tick: 25`.
 
 - [ ] **Closes:** blt-afx2 ("kiseki-cli identify ... work on hardware").
 - **Do:** `$CLI --serial $DEV identify`; compare with
-  `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`.
+  `cargo run -p kiseki-cli -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl`.
 - **Expected:** schema hash accepted (no mismatch error), `protocol_version`
   equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
   caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
@@ -147,7 +147,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 7. Clock sync: rate and residual
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** five default `clock` runs: -41.39, -0.48, -5.75, -0.55, -16.04 ppm, max residual 7070, 679, 1918, 1569, 6845 ticks: |ppm| < 100 passes, but the runs do not agree within a few ppm and the residuals exceed "a few hundred" (FAILED as written). `clock --seconds 5` x3: -15.14, +10.24, -4.96 ppm, residual 374/226/245 ticks. Bean ksk-l02j.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** five default `clock` runs: -41.39, -0.48, -5.75, -0.55, -16.04 ppm, max residual 7070, 679, 1918, 1569, 6845 ticks: |ppm| < 100 passes, but the runs do not agree within a few ppm and the residuals exceed "a few hundred" (FAILED as written). `clock --seconds 5` x3: -15.14, +10.24, -4.96 ppm, residual 374/226/245 ticks. Bean ksk-l02j.
 
 - [ ] **Closes:** blt-wqu8 ("Results in design doc").
 - **Do:** `$CLI --serial $DEV clock`, five times.
@@ -512,7 +512,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 27. Driver bus: echo, IOIN and VERSION of all four TMC2209s
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** motors 0..3 at addresses 0, 2, 1, 3; IOIN 0x21000041/49/45/4d (VERSION 0x21, ENN 1). No BadEcho/BadCrc/NoReply. PASSED (no analyser on the bus; the power-up IFCNT = 1 check not done).
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** motors 0..3 at addresses 0, 2, 1, 3; IOIN 0x21000041/49/45/4d (VERSION 0x21, ENN 1). No BadEcho/BadCrc/NoReply. PASSED (no analyser on the bus; the power-up IFCNT = 1 check not done).
 
 - [ ] **Closes:** blt-7gto ("Hardware check: read back IFCNT/GSTAT").
 - **Equipment:** 12/24 V motor supply on (the TMC2209 logic runs from it,
@@ -558,7 +558,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 29. IFCNT increments on every accepted write
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** IFCNT 12 -> 13 -> 14 on motor 0, motor 1 unchanged at 12. PASSED.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** IFCNT 12 -> 13 -> 14 on motor 0, motor 1 unchanged at 12. PASSED.
 
 - [ ] **Closes:** blt-7gto (IFCNT check).
 - **Equipment:** motor supply on.
@@ -580,7 +580,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 30. Set current and microsteps, read back, check status
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** (without enable) `driver setup --current 0.58` gives run 0.552 A, hold 0.276 A, vsense 0, IHOLD_IRUN 0x00080904, CHOPCONF 0x14010045 (0.58 A is just below the 0.581 A step: correct rounding down); 0.65 A gives 0.643 A, vsense 1, 0x00081409. GCONF/CHOPCONF read back equal; status ok, no flags. After enable at standstill CS_ACTUAL = IHOLD (4) at once (the drivers had been at standstill before enable). `--hold 1.0` gives IHOLD = IRUN, CS_ACTUAL 9.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** (without enable) `driver setup --current 0.58` gives run 0.552 A, hold 0.276 A, vsense 0, IHOLD_IRUN 0x00080904, CHOPCONF 0x14010045 (0.58 A is just below the 0.581 A step: correct rounding down); 0.65 A gives 0.643 A, vsense 1, 0x00081409. GCONF/CHOPCONF read back equal; status ok, no flags. After enable at standstill CS_ACTUAL = IHOLD (4) at once (the drivers had been at standstill before enable). `--hold 1.0` gives IHOLD = IRUN, CS_ACTUAL 9.
 
 - [ ] **Closes:** blt-7gto (configuration), current formula check.
 - **Equipment:** motor supply on; X motor connected; optional clamp meter
@@ -620,7 +620,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 31. Enable and move X slowly
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** X `move 0 400 2` / `move 0 -400 2`: bit-exact, final position 0.000, smooth and quiet (StealthChop), about 5 mm each way by eye (not measured). Positive microsteps (DIR active) move the head LEFT on this Ender (invert-direction #true for +X = right). Y the same: positive moves the bed to the BACK (invert-direction #true). Z was enabled first (belted Z needs holding). PASSED.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** X `move 0 400 2` / `move 0 -400 2`: bit-exact, final position 0.000, smooth and quiet (StealthChop), about 5 mm each way by eye (not measured). Positive microsteps (DIR active) move the head LEFT on this Ender (invert-direction #true for +X = right). Y the same: positive moves the bed to the BACK (invert-direction #true). Z was enabled first (belted Z needs holding). PASSED.
 
 - [ ] **Closes:** blt-2twi ("Stream a move on the Ender 3; position check
   passes"), blt-p0ew (explicit enable), test 15.
@@ -771,19 +771,19 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 36. Machine bring-up from the printer config
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** bring-up from `printers/ender3-hwtest.kdl` (no heaters, no Z endstop): `machine configured (motors released)`; clock at the first status -145.1 ppm, uncertainty 290.9 us (outside the expected +-100 ppm / 250 us; settled to -15 ppm / 84 us with the background service). `endstops`: both open read `low -> open`, pressed `high -> TRIGGERED` for X and Y: `trigger="high"` is right. PASSED (clock first-sample note: ksk-l02j).
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** bring-up from `configs/printers/ender3-hwtest.kdl` (no heaters, no Z endstop): `machine configured (motors released)`; clock at the first status -145.1 ppm, uncertainty 290.9 us (outside the expected +-100 ppm / 250 us; settled to -15 ppm / 84 us with the background service). `endstops`: both open read `low -> open`, pressed `high -> TRIGGERED` for X and Y: `trigger="high"` is right. PASSED (clock first-sample note: ksk-l02j).
 
 - [ ] **Closes:** blt-a9bu (hardware check).
 - **Needs:** tests 1-3 and 26-30 passed. Motor supply on, motors
-  connected, endstops connected. Edit `printers/ender3-skr-mini.kdl`:
+  connected, endstops connected. Edit `configs/printers/ender3-skr-mini.kdl`:
   `path=` = `$DEV`; check `run-current` against the motors' rating.
 - **Do:**
 
   ```sh
-  $CLI --config printers/ender3-skr-mini.kdl config     # summary, no errors
-  $CLI --config printers/ender3-skr-mini.kdl machine "status"
-  $CLI --config printers/ender3-skr-mini.kdl machine "endstops"   # all switches open
-  $CLI --config printers/ender3-skr-mini.kdl machine "sleep 5; endstops"   # hold X pressed, then Y, then Z
+  $CLI --config configs/printers/ender3-skr-mini.kdl config     # summary, no errors
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "status"
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "endstops"   # all switches open
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "sleep 5; endstops"   # hold X pressed, then Y, then Z
   ```
 
 - **Expected:** `machine configured (motors released)`; status shows the
@@ -801,14 +801,14 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 37. Driver setup from the config
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** `enable` energises X, Y, Z, E together ("a bit of a noticeable clunk" as they energise), all hold; Y at hold current 0.276 A can be pushed by hand (bed mass), X cannot. Driver setup from the config confirmed via `driver setup` read-back (#30). PASSED.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** `enable` energises X, Y, Z, E together ("a bit of a noticeable clunk" as they energise), all hold; Y at hold current 0.276 A can be pushed by hand (bed mass), X cannot. Driver setup from the config confirmed via `driver setup` read-back (#30). PASSED.
 
 - [ ] **Closes:** blt-a9bu (driver settings from config).
 - **Needs:** test 36.
 - **Do:**
 
   ```sh
-  $CLI --config printers/ender3-skr-mini.kdl machine "enable; sleep 1; disable"
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "enable; sleep 1; disable"
   $CLI --serial $DEV driver status 0     # and 1, 2
   ```
 
@@ -822,7 +822,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 38. Jog every axis: direction and steps per mm
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** NOTE: this entry is WRONG where it says the machine refuses moves before homing because of limits: the machine has no knowledge of limits before homing; it refuses unhomed moves (`NotHomed`) and has no way to set an axis position without homing (bean ksk-z3v9). Directions were found with low-level moves instead (#31). Not run as written; Z is not moved in this setup (belted Z, eddy probe homing).
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** NOTE: this entry is WRONG where it says the machine refuses moves before homing because of limits: the machine has no knowledge of limits before homing; it refuses unhomed moves (`NotHomed`) and has no way to set an axis position without homing (bean ksk-z3v9). Directions were found with low-level moves instead (#31). Not run as written; Z is not moved in this setup (belted Z, eddy probe homing).
 
 - [ ] **Closes:** blt-65qw (hardware check).
 - **Needs:** test 37. Put the axes mid-travel by hand first (motors
@@ -831,7 +831,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:**
 
   ```sh
-  $CLI --config printers/ender3-skr-mini.kdl machine "home; move X100 F3000; move X150; move Y100; move Y150; move Z20 F300; move Z10; position"
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home; move X100 F3000; move X150; move Y100; move Y150; move Z20 F300; move Z10; position"
   ```
 
 - **Expected:** X moves right (+), Y moves the bed so the nozzle goes
@@ -843,7 +843,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 39. Endstop homing from the config
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** `home x`, `home y` once each (10 mm/s, second 2 mm/s, retract 5): `reference shift +0.30 / -0.025 mm, overshoot 0, stop latency 0.00 ms`, end X 5 / Y 5; correct direction, smooth. PASSED once; the 5-repeat repeatability not done; Z not homed.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** `home x`, `home y` once each (10 mm/s, second 2 mm/s, retract 5): `reference shift +0.30 / -0.025 mm, overshoot 0, stop latency 0.00 ms`, end X 5 / Y 5; correct direction, smooth. PASSED once; the 5-repeat repeatability not done; Z not homed.
 
 - [ ] **Closes:** blt-65qw (homing on hardware).
 - **Needs:** test 37, endstops wired, the DIAG jumpers removed (the config
@@ -851,8 +851,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:**
 
   ```sh
-  $CLI --config printers/ender3-skr-mini.kdl machine "endstops"   # every switch reads open (test 36)
-  $CLI --config printers/ender3-skr-mini.kdl machine "home x; home y; home z; position"
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "endstops"   # every switch reads open (test 36)
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home x; home y; home z; position"
   ```
 
   Repeat each axis 5 times from different starting points.
@@ -882,7 +882,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
   Start the stopwatch when the command returns; push the carriage by hand
   every second. Then with a machine session:
-  `$CLI --config printers/ender3-skr-mini.kdl machine "home x; sleep 30"`
+  `$CLI --config configs/printers/ender3-skr-mini.kdl machine "home x; sleep 30"`
   and `kill -9` the `kiseki-cli` process during the `sleep`.
 - **Expected:** the carriage holds torque for about 5 s after the CLI
   exits, then can be pushed (release at 5 s +- 0.1 s; record the time).
@@ -892,7 +892,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `Shutdown`, detail 5000), and `motor enable 0` works without a new
   `driver setup` (the configured flag survives). Repeat the `kill -9`
   and reconnect with a machine session instead
-  (`$CLI --config printers/ender3-skr-mini.kdl machine "status"`): bring-up
+  (`$CLI --config configs/printers/ender3-skr-mini.kdl machine "status"`): bring-up
   prints `warning: device `main` held fault HostLost (System, Shutdown,
   detail 5000) from a previous session; cleared` and continues; `enable`
   then works.
@@ -943,7 +943,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:**
 
   ```sh
-  $CLI --config printers/ender3-skr-mini.kdl machine "home; move X200 F1200"
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home; move X200 F1200"
   # press Ctrl-C about 2 s into the X move; then: echo $?
   ```
 
@@ -1048,7 +1048,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** blt-hrs4 (header-pin trigger inputs, pull configuration).
 - **Needs:** tests 36-39. An NPN (open-collector) inductive probe or a
   plain switch to GND on the SKR `Z-PROBE` header, pin 2 (PC14).
-- **Do:** in `printers/ender3-skr-mini.kdl` set axis Z's endstop to
+- **Do:** in `configs/printers/ender3-skr-mini.kdl` set axis Z's endstop to
   `endstop "main:Z-PROBE.2" trigger="low"` (the board default MCU pull
   for PC14 is up). Run `machine "endstops"` with the probe open and
   triggered; then `machine "home z"`. Repeat with `pull="none"`.
@@ -1093,7 +1093,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   (cd fw && KISEKI_DEVICE_ID=Bad_Id cargo build --release)   # must fail
   ls -l /dev/serial/by-id/
   # printer config with `link "usb" id="bench-main"` instead of path=:
-  $CLI --config printers/ender3-skr-mini.kdl machine status
+  $CLI --config configs/printers/ender3-skr-mini.kdl machine status
   ```
 - **Expected:** the by-id entry is
   `usb-Kiseki_Kiseki_device_<12 base-32 chars>-if00` (no `i l o u`); the
@@ -1156,15 +1156,15 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 **#52 (and #61's first half) gate every other thermal test: run them with
 the heaters DISCONNECTED; connect a heater only after both pass.**
 
-All on the SKR Mini E3 V3.0 with `printers/ender3-skr-mini.kdl`
-(`$M = kiseki-cli --config printers/ender3-skr-mini.kdl machine`). Design:
+All on the SKR Mini E3 V3.0 with `configs/printers/ender3-skr-mini.kdl`
+(`$M = kiseki-cli --config configs/printers/ender3-skr-mini.kdl machine`). Design:
 `docs/thermal.md`. Keep one hand on the power switch for every test that
 heats; never leave a heating printer alone. Bean ksk-ps5w closes when all
 pass.
 
 ## 51. ADC reads a known resistor and room temperature
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
 
 - [ ] **Closes:** ksk-ps5w (ADC path).
 - **Needs:** firmware with this branch flashed (with the IWDG: `KISEKI_WATCHDOG=on` for Katapult builds, else heating is refused), 24 V off (USB power is
@@ -1199,7 +1199,7 @@ pass.
 
 ## 53. Sensor faults by unplugging
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** not done (the user declined unplugging; it also needs heat).
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done (the user declined unplugging; it also needs heat).
 
 - [ ] **Closes:** ksk-ps5w (range rules).
 - **Needs:** 51, 52; heaters connected; printer cold.
@@ -1268,7 +1268,7 @@ pass.
 
 - [ ] **Closes:** ksk-ps5w (timing).
 - **Do:** with both heaters holding temperature, run the square program
-  (`kiseki-cli --config printers/ender3-skr-mini.kdl gcode printers/square.gcode`)
+  (`kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode configs/printers/square.gcode`)
   and read the RTT log line `motion tick max cost`.
 - **Expected:** the max cost stays below the 400-tick period and within
   about 10 % of the value without heaters (the thermal work in the
@@ -1327,14 +1327,14 @@ pass.
 
 ## 62. First continuous multi-move run on real steppers
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** a 40 mm XY square at F1200 from G-code lines fed into one `machine` session (`printers/hwtest-xy-square.gcode`, no Z, no E): ends at X117 Y117, no fault, quiet, no skipping (user). Not the 200-move zig-zag; no analyser.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** a 40 mm XY square at F1200 from G-code lines fed into one `machine` session (`configs/printers/hwtest-xy-square.gcode`, no Z, no E): ends at X117 Y117, no fault, quiet, no skipping (user). Not the 200-move zig-zag; no analyser.
 
 - [ ] **Closes:** continuous streaming (print-time queue) on hardware.
 - **Needs:** tests 36-39 (homing, direction), the toolhead **off the bed**:
   home, then `G1 Z30` so nothing can touch; hand near the power switch.
-- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl gcode printers/square.gcode`,
+- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode configs/printers/square.gcode`,
   then a file of 200 short moves (`G1 X..` zig-zag with 0.5 mm steps at
-  F3000, generated like `printers/test-print.gcode` without E words) and
+  F3000, generated like `configs/printers/test-print.gcode` without E words) and
   `machine "status"` afterwards.
 - **Expected:** no pause between moves (one run), no fault, `status`
   Ready, position equal to the last target; the CLI's motion line reports
@@ -1346,7 +1346,7 @@ pass.
 
 ## 63. Extruder direction and steps per mm, cold, filament unloaded
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** not done: filament loaded and the hotend cold (no heat in the session). With no heater configured the machine refuses every E move (cold-extrusion guard); the low-level `kiseki-cli move 3` bypasses it.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done: filament loaded and the hotend cold (no heat in the session). With no heater configured the machine refuses every E move (cold-extrusion guard); the low-level `kiseki-cli move 3` bypasses it.
 
 - [ ] **Closes:** E direction and `rotation-distance` of both example
   printers.
@@ -1389,8 +1389,8 @@ pass.
 - **Needs:** #55 (first heat-up), #59 if the model controller is used, #62
   and #63 (with filament, guard on), bed levelled, hand on the power
   switch, never unattended.
-- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl gcode
-  printers/test-print.gcode` (heated: bed 60 °C, hotend 205 °C, part fan
+- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode
+  configs/printers/test-print.gcode` (heated: bed 60 °C, hotend 205 °C, part fan
   off/half/full on layers 0/1/2, cool-down); watch the summary lines at
   the end. Repeat on the CoreXY with the EBB36 (hotend and extruder on CAN).
 - **Expected:** extrusion refused before M109 has heated the hotend (try
@@ -1408,8 +1408,8 @@ pass.
 
 - [ ] **Closes:** the job runner (bean ksk-gbpb) on hardware.
 - **Needs:** #65, never unattended, hand on the power switch.
-- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl print
-  printers/test-print.gcode` on a terminal; watch the progress line; then
+- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl print
+  configs/printers/test-print.gcode` on a terminal; watch the progress line; then
   run it with output piped (`| cat`): plain lines every 10 s.
 - **Expected:** the line advances with the motion (executed view, at most
   25 lines behind), layer and Z match the print, the estimate settles after
@@ -1570,7 +1570,7 @@ the confirmation at 10 kHz is #186.
 - **Do** (in `fw/` of the commit under test; `$CLI` =
   `target/release/kiseki-cli` of the same commit,
   `cargo build --release -p kiseki-cli`, run from the repo root because
-  profiles b and d read `printers/...`):
+  profiles b and d read `configs/printers/...`):
 
   ```sh
   # (1) plain bench image (the build's own limit 25; normal build hash)
@@ -1686,7 +1686,7 @@ the confirmation at 10 kHz is #186.
 
 ## 74. Octopus V1.1: board facts before first power-up
 
-- [ ] **Closes:** UNVERIFIED items of `boards/btt-octopus-v1.1*.board.kdl`
+- [ ] **Closes:** UNVERIFIED items of `configs/boards/btt-octopus-v1.1*.board.kdl`
   (bean ksk-ehqh).
 - **Equipment:** magnifier, multimeter, board unpowered (then 24 V on the
   main input only, no loads).
@@ -1936,7 +1936,7 @@ pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
 `(cd fw && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
 KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release)`; config
-`printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
+`configs/printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
 `invert-direction`, probe `offset`). Where a test below names EXP1.4/
 EXP1.5 or 400 kHz, the user's printer uses this instead.
 
@@ -1953,7 +1953,7 @@ SSH session all end the session (the CLI prints the warning if it can),
 and Z falls. Run the session on the machine itself or inside
 `tmux`/`screen`; never pipe commands into it. So: run every
 Z step of a test in **one interactive session** (`kiseki-cli --config
-printers/ender3-eddy-hwtest.kdl machine`, one command per line; it
+configs/printers/ender3-eddy-hwtest.kdl machine`, one command per line; it
 warns before anything that releases and asks for `quit` twice).
 **Start:** carriage supported (resting on the bed or a block), bed
 clear; lift the carriage by hand to **20 mm above the bed measured with
@@ -1968,7 +1968,7 @@ releases 5 s later).
 **Order for the first run on the Ender 3** (added 2026-12-01, ksk-qp36,
 fix round): **195** (I2C waveform with the internal pull-ups, drivers
 off: FIRST, before the chip-ID test), 90, 91 (chip and bus, drivers
-off), 191, 192 (Z axis facts, with `printers/ender3-hwtest.kdl`; then
+off), 191, 192 (Z axis facts, with `configs/printers/ender3-hwtest.kdl`; then
 fill the placeholders), 190 (first light with the eddy config, drivers
 off), 93, 94, 193 (getting to the bed), 95, 96 (calibration), 194
 (approach bounds), 98, 97, 99, 100, 101, 102, 103, 104. 92 is the
@@ -1986,7 +1986,7 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
   regulates), GND; build the image in the section header; check the
   defmt log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
   `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; `kiseki-cli --config
-  printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (drivers off: the
+  configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (drivers off: the
   command does not enable). (Other boards: EXP1.4/EXP1.5, 3.3 V from SPI1
   pin 7 unless the coil board has a regulator.)
 - **Expected:** reply `Ok` with ids 0x5449 / 0x3055 and the log line
@@ -2295,9 +2295,9 @@ instead.)
   KISEKI_EDDY_PROBE_PULLUPS=internal`), coil board wired (195, 90), the
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
-- **Do:** `printers/ender3-eddy-hwtest.kdl` with the placeholders filled
+- **Do:** `configs/printers/ender3-eddy-hwtest.kdl` with the placeholders filled
   (191, the measured offset); `kiseki-cli --config
-  printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (does not enable)
+  configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (does not enable)
   with the coil in free air (lifted well away from any metal), then held
   by hand about 10, 5, 3, 2 and 1 mm above the sheet, `eddy-probe` at each.
 - **Expected:** bring-up prints no probe warning and `eddy-probe` shows ids
@@ -2311,12 +2311,12 @@ instead.)
 ## 191. Z direction and rotation distance (needs the user)
 
 - [ ] **Closes:** the PLACEHOLDER `invert-direction` of stepper "z" in
-  `printers/ender3-eddy-hwtest.kdl` and a check of the user-stated
+  `configs/printers/ender3-eddy-hwtest.kdl` and a check of the user-stated
   `rotation-distance 8` (Z is belted through a reduction gear; the
   2026-11-30 session never moved Z). **Precondition of every test that
   lifts Z blind** (95, 96, 98, 194) and of every probe millimetre bound
   (a rotation distance 4x off makes the 10 mm approach bound 40 mm).
-- **Equipment:** the Ender 3, VM on, `printers/ender3-hwtest.kdl`
+- **Equipment:** the Ender 3, VM on, `configs/printers/ender3-hwtest.kdl`
   (loads as committed), a ruler, dial indicator or calipers on the
   carriage; the bed clear; a block that holds the carriage about 30 mm
   up.
@@ -2329,7 +2329,7 @@ instead.)
   Repeat three times, then once with 5 revolutions. If the low-level
   tool cannot hold Z between invocations, do the direction part only
   (a short + move, watch which way), **fill `invert-direction` into
-  `printers/ender3-eddy-hwtest.kdl` from it first** (the file does not
+  `configs/printers/ender3-eddy-hwtest.kdl` from it first** (the file does not
   load until both PLACEHOLDERs are filled: put a provisional value in
   `offset x= y=` too, e.g. 0 0, nothing in this test uses it), and then
   do the distance part in the interactive session with that config
@@ -2468,7 +2468,7 @@ instead.)
   oscilloscope for the rise time.
 - **Do:** boot; check the log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
   `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; capture and decode I2C during
-  `kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine "eddy-probe"`
+  `kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"`
   (configuration and sampling; does not enable) and then 10 minutes of
   sampling with the probe configured (`defmt` log on RTT or the daemon
   log).
@@ -2916,7 +2916,7 @@ ksk-4jsr.
 
 ## 132. Trident: bring-up of the two-device example config
 
-- [ ] **Closes:** `printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
+- [ ] **Closes:** `configs/printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
 - **Equipment:** Voron Trident with Octopus V1.1 H723 (USB) and EBB36 CAN V1.2
   on a USB-CAN adapter (`can0`, 1 Mbit/s), motor power on, heaters unplugged.
 - **Do:** fill in both device ids; `kiseki-cli --config ... config`, then
@@ -2978,7 +2978,7 @@ ksk-4jsr.
 - [ ] **Closes:** the corner floor of the segment-rate limit (ksk-7dhw) on
   a real Octopus H723 over USB: the simulator showed 64 queued segments
   covering only 76 ms without it.
-- **Equipment:** the Trident with `printers/trident-octopus-ebb36.kdl`
+- **Equipment:** the Trident with `configs/printers/trident-octopus-ebb36.kdl`
   (A/B at 32 microsteps), heaters disconnected, no filament
   (`allow-cold-extrusion` or no E moves); a G-code file of small circles
   made of 0.2 mm segments (or the slicer's arcs) at 50 to 150 mm/s.
@@ -2993,7 +2993,7 @@ ksk-4jsr.
 - [ ] **Closes:** the DIAG route of `endstop stall=` (blt-mupm, ksk-mted):
   the board files' `diag` pins and jumpers (Octopus J16/J17, SKR X-DIAG),
   the polarity (DIAG active high, idle low through the 10K pull-up).
-- **Equipment:** the Trident (`printers/trident-octopus-ebb36.kdl`, jumpers
+- **Equipment:** the Trident (`configs/printers/trident-octopus-ebb36.kdl`, jumpers
   MOTOR0-DIAG and MOTOR1-DIAG fitted, no switches on DIAG0/DIAG1), motor
   supply on; optionally a scope on DIAG0.
 - **Do:** `machine`, then `endstops` with the motors enabled and still;
@@ -3067,7 +3067,7 @@ ksk-4jsr.
 - **Equipment:** the Trident with its Raspberry Pi 5 host, a real print of
   at least 20 minutes with dense small moves (e.g. a gyroid infill test).
 - **Do:** print the same file (a gyroid infill test, `gyroid-20min.gcode`,
-  or the scaled `printers/test-print.gcode` repeated to 20 minutes) twice
+  or the scaled `configs/printers/test-print.gcode` repeated to 20 minutes) twice
   with the same config: (a) `print FILE` with **no `--telemetry` at all**;
   (b) `print FILE --telemetry` with `kiseki-monitor` attached over ssh for
   the whole print and a second one with `--web` and a browser tab open
@@ -3385,7 +3385,7 @@ ksk-4jsr.
   polling. (b) after (a), VM and the heater supply off, **no fan
   connected** unless the fan rail is off too (as #149): start a 3 s
   capture on FAN0 and run
-  `$CLI --config printers/ender3-skr-mini.kdl machine "fan part 0.5; sleep 2"`
+  `$CLI --config configs/printers/ender3-skr-mini.kdl machine "fan part 0.5; sleep 2"`
   (`part` = `main:FAN0`, fan 0; bring-up configures the heaters but
   nothing heats them).
 - **Expected:** (a) no `TickOverrun`; `motion tick cost max` at most
@@ -3731,7 +3731,7 @@ ksk-4jsr.
   $CLI --serial $DEV bench stream --profile d --seconds 60
   ```
   (`--profile all` runs the four in a row; `b` and `d` first record
-  `printers/test-print.gcode` on a simulated `printers/ender3-skr-mini.kdl`
+  `configs/printers/test-print.gcode` on a simulated `configs/printers/ender3-skr-mini.kdl`
   printer, a few seconds of CPU.) No second process on the same tty
   (two readers of one CDC-ACM port steal each other's bytes); the bench
   command itself polls `kiseki/system/timing` during the run, which is
@@ -3899,7 +3899,7 @@ fit. Results: (pending hardware run).
   default); the fault path: `(cd fw && CARGO_TARGET_DIR=target-ramfail
   cargo build --release --features boot-ramtext-test)`.
 - **Do:** flash the normal image; boot log; `kiseki-cli --serial $DEV
-  identify`; a short `--config printers/ender3-skr-mini.kdl machine`
+  identify`; a short `--config configs/printers/ender3-skr-mini.kdl machine`
   session (home, a few moves) with the motors as usual. Then the
   `boot-ramtext-test` image: boot log, `identify`, `kiseki-cli fault`.
 - **Expected:** normal image: boot log `tick-in-ram: 12924 bytes of tick
@@ -4401,7 +4401,7 @@ the fan timers are set up and stays high.
 
 ## 175. G0 time driver on TIM4; SKR FAN0/FAN1 hardware PWM on TIM3 (ksk-8syf, OPEN)
 
-**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** second item: no analyser on PC6/PC7/PB15; watched by ear: FAN0 (heat-break fan) and FAN2 (part cooling) spin at 50 %, 100 %, 25 % (audible speed difference) and stop at 0 %; the other fan stays still. Both warble audibly at 50 % and 25 % (100 Hz PWM, bean ksk-vr0m). FAN1 not connected. Boot log (first item): `fan PWM on TIM3: 100000 mHz ...` and `fan PWM on TIM15: ...` lines present. Frequency not measured.
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** second item: no analyser on PC6/PC7/PB15; watched by ear: FAN0 (heat-break fan) and FAN2 (part cooling) spin at 50 %, 100 %, 25 % (audible speed difference) and stop at 0 %; the other fan stays still. Both warble audibly at 50 % and 25 % (100 Hz PWM, bean ksk-vr0m). FAN1 not connected. Boot log (first item): `fan PWM on TIM3: 100000 mHz ...` and `fan PWM on TIM15: ...` lines present. Frequency not measured.
 
 Embassy's time driver moved from TIM3 to TIM4 on the G0B1 (chip feature
 `time-driver-tim4`; the vector is the shared `TIM3_TIM4`). The SKR board
@@ -4442,7 +4442,7 @@ Equipment: the printer, filament, a ruler or calipers. Config: add
 `pressure-advance 0.04` to `extruder`.
 
 - [ ] Dry run without filament (`allow-cold-extrusion #true`, filament
-  unloaded): `kiseki-cli --config printers/<x>.kdl print printers/test-print.gcode`.
+  unloaded): `kiseki-cli --config configs/printers/<x>.kdl print configs/printers/test-print.gcode`.
   Expected: the job completes, no fault, the end-of-job report shows every
   device's least queued motion at or above the 100 ms guarantee, the motors
   end on their targets (`machine position` equals the last G-code
@@ -4524,7 +4524,7 @@ and a printer config with
 fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
 ```
 
-- [ ] `kiseki-cli --config printers/<x>.kdl machine` then `enable`: the
+- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine` then `enable`: the
   fan output goes to 100 % within about 0.5 s of the enable (meter:
   supply voltage across the fan header; analyser: the PWM pin constant
   active).
@@ -4544,12 +4544,12 @@ fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
 Host-side law on existing device mechanisms (thermal reports, `fan/set`,
 `FanLink`). Needs a board with a spare thermistor input and fan output
 (SKR Mini E3 V3.0: none spare with a hotend and bed configured; use the
-Octopus T2 + FAN1 of `printers/trident-octopus-ebb36.kdl`, or a config
+Octopus T2 + FAN1 of `configs/printers/trident-octopus-ebb36.kdl`, or a config
 without a bed heater and its `THB` + `FAN2`), a 100 k NTC that can be
 warmed by hand or a hot-air source, a fan or a meter/analyser on the fan
 output.
 
-- [ ] `kiseki-cli --config printers/<x>.kdl machine`, `temps`/status: the
+- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine`, `temps`/status: the
   sensor reads room temperature within 2 °C of a reference thermometer;
   fan off.
 - [ ] Warm the thermistor slowly through 35 °C: the fan starts at about
@@ -4588,7 +4588,7 @@ led "case" output="main:FAN2" { default 0.25; }
 ```
 
 - [ ] Reset the board with the host not running: the LED is off.
-- [ ] `kiseki-cli --config printers/<x>.kdl machine`: after bring-up the
+- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine`: after bring-up the
   LED is at 25 % (analyser: 25 % duty at the output's PWM frequency;
   SKR FAN2 is hardware PWM on TIM15_CH2, 100 Hz unless `pwm-hz` says
   otherwise). Visible flicker at 100 Hz: note it, and try `pwm-hz=1000`
@@ -4646,9 +4646,9 @@ A real WS2812B or SK6812 strip (a few LEDs) on the SKR's Neopixel1
 header (PA8 through the 74LVC1G125 level shifter), header power by
 jumper "Neo-PWR1" on 5 V. Default image (`cargo build --release`).
 Config: the `neopixel "strip"` node of
-`printers/ender3-skr-mini.kdl` with `count` set to the strip.
+`configs/printers/ender3-skr-mini.kdl` with `count` set to the strip.
 
-- [ ] Bring-up (`kiseki-cli --config printers/ender3-skr-mini.kdl machine`): the strip shows the `default` colour.
+- [ ] Bring-up (`kiseki-cli --config configs/printers/ender3-skr-mini.kdl machine`): the strip shows the `default` colour.
 - [ ] `neopixel strip 1 0 0`, `neopixel strip 0 1 0 @2`, `neopixel strip 0 0 1 @1-3`, G-code `SET_LED RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
 - [ ] `max-brightness 0.25`: visibly dimmer; current at full white about a quarter of the uncapped value (meter in the 5 V line).
 - [ ] An SK6812RGBW strip with `color-order "GRBW"`: `WHITE=1` lights the white LED only.
@@ -4663,13 +4663,13 @@ segments (the evaluator's `d3`), but no print stream with cubic segments
 has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 - [ ] `kiseki-cli --serial PATH bench stream --profile b` (recorded print
-  segments of `printers/test-print.gcode`, now about 14 % cubic on the
+  segments of `configs/printers/test-print.gcode`, now about 14 % cubic on the
   Ender example): expected no fault, the final position check bit-exact,
   motion tick cost within the burst image's budget (`fw/README.md`); record
   the tick cost next to the last measurement without cubic segments.
 - [ ] The same with `KISEKI_STEP_OUTPUT=timed` (bench image): expected no
   `INTERNAL_STEPS_LOST`, no late steps beyond the earlier runs.
-- [ ] With a printer printing (after #176): `print printers/test-print.gcode`
+- [ ] With a printer printing (after #176): `print configs/printers/test-print.gcode`
   reports every device's least queued motion at or above 100 ms; record
   it and the segment count per device with `--sim` for comparison.
 
@@ -4782,12 +4782,12 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   printer as the 20 kHz build did (the hardware session of 2026-11-30 homed
   and moved X/Y at 20 kHz). Needs the user at the printer.
 - **Equipment:** the Ender 3 with the SKR Mini E3 V3.0, VM on, the
-  hardware-session config `printers/ender3-hwtest.kdl`.
+  hardware-session config `configs/printers/ender3-hwtest.kdl`.
 - **Do:** normal image (`cd fw && cargo build --release`, flash), then the
   same steps as the hardware session: `kiseki-cli --config
-  printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
+  configs/printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
   800`, `max_steps_per_tick 12` since ksk-dphk), home X and Y, then
-  `kiseki-cli --config printers/ender3-hwtest.kdl gcode printers/hwtest-xy-square.gcode`.
+  `kiseki-cli --config configs/printers/ender3-hwtest.kdl gcode configs/printers/hwtest-xy-square.gcode`.
 - **Expected:** homing X/Y as at 20 kHz; the trigger is sampled every
   100 us (was 50 us), so the reported trigger position is quantised to
   one tick of travel: 5 um at the 50 mm/s first approach, 0.5 um at the
@@ -4893,14 +4893,14 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   (slice 2, `docs/daemon-proposal.md` section 13): bring-up over USB,
   status with device presence, `no-device` and the 2 s retry.
 - **Equipment:** the Ender 3 with the SKR on USB, normal image; printer
-  config `printers/ender3-hwtest.kdl` (its USB id).
+  config `configs/printers/ender3-hwtest.kdl` (its USB id).
 - **Do:**
 
   ```sh
   cargo build --release -p kiseki-daemon -p kiseki-cli
   D=target/release/kiseki-daemon; C="target/release/kiseki-cli --daemon $XDG_RUNTIME_DIR/kiseki.sock"
   # (a) board unplugged (USB out, printer off):
-  $D --config printers/ender3-hwtest.kdl &      # stderr: "bring-up failed: ... not found"
+  $D --config configs/printers/ender3-hwtest.kdl &      # stderr: "bring-up failed: ... not found"
   $C status                                     # no-device, last error names the USB id
   # (b) plug the USB cable in, printer on; within about 2 s:
   $C status                                     # idle; machine configured; device main: connected
@@ -5200,7 +5200,7 @@ pull-ups off, 100 kHz).
   motors released) and brings the board up again with the new config;
   a reload after an `estop` comes up halted and latched.
 - **Equipment:** as #197 (`$C` is `kiseki-cli --daemon`); a copy of
-  `printers/ender3-hwtest.kdl` the daemon was started with, to edit.
+  `configs/printers/ender3-hwtest.kdl` the daemon was started with, to edit.
 - **Do:**
 
   ```sh

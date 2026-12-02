@@ -403,7 +403,7 @@ fn config_errors(test: &str, text: &str) -> String {
 }
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
 }
 
 /// One stepper as the stall stepper of two axes: a dedicated message.
