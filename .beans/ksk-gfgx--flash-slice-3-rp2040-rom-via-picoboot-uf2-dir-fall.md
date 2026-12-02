@@ -37,7 +37,20 @@ docs/firmware-flash-proposal.md section 8. Design accepted by the user 2026-12-0
 - `cargo build-fw`: `--usb-path`, `--uf2-dir`; board mode `--device-id`
   is the flash id.
 - Tests: proto vectors, client/ROM property and fault tests, UF2 vs
-  PICOBOOT byte-identical flash, fake Eddy USB flow tests (13).
+  PICOBOOT flash (same bytes over the image pages), fake Eddy USB flow tests (13).
 - Docs: proposal section 13, decisions rows, `docs/rp2040.md`, user
   flashing page, AGENTS.md, hardware tests 233-235 and the Eddy entries
   210/217/219 switched to the tool.
+
+## Fix round (review of flash3)
+
+- A board named by `--usb-path` or `--uf2-dir` is a board whose identity cannot
+  be checked: slice 1's rule (asked on a terminal even with `--yes`; without a
+  terminal only with the naming flag and `--yes`); `--uf2-dir`: an error after
+  the last byte is not a failed write, the come-back check decides.
+- UF2 vs PICOBOOT: identical over the image's pages only (the rest of the last
+  sector is undefined for UF2); E14 check only for the RP2040 family;
+  INTERFACE_RESET after a timeout; the scanned device is the one opened;
+  `INFO_UF2.TXT` check tolerant; udev rule by `uaccess` (no `plugdev`
+  assumed); docs/dev and development.md updated; hardware tests 233 and 235
+  extended. Details: `docs/decisions.md` rows marked flash3 review.

@@ -10,7 +10,12 @@
 //!
 //! What is written: the pages of `kiseki_uf2::rp2040_pages`, the same
 //! pages the UF2 file of `kiseki-uf2` carries, so both ways leave the same
-//! flash contents (tested here).
+//! bytes over those pages (tested here). Not over the rest of the last
+//! sector: PICOBOOT erases the sector and leaves the pages the image does
+//! not hold at 0xFF; the ROM's UF2 path leaves them "erased but undefined"
+//! (datasheet 2.8.4.2 p. 143, erratum RP2040-E14 p. 603), and the
+//! simulator models them as a pattern so that nothing leans on them.
+//! Nothing executes there.
 
 pub mod client;
 pub mod proto;
@@ -190,10 +195,14 @@ mod tests {
         }
     }
 
-    /// The UF2 file and PICOBOOT leave byte-identical flash contents, for
-    /// a contiguous and for a sparse image, from the same old contents.
+    /// The UF2 file and PICOBOOT leave the same bytes over the image's
+    /// pages, for a contiguous and for a sparse image, from the same old
+    /// contents, and erase the same sectors. The rest of the last sector
+    /// is NOT compared as equal: PICOBOOT leaves it at 0xFF, the UF2 path
+    /// leaves it undefined (datasheet 2.8.4.2 p. 143; the simulator
+    /// models that as a pattern): both are asserted as what they are.
     #[test]
-    fn uf2_and_picoboot_write_the_same_flash() {
+    fn uf2_and_picoboot_write_the_same_image_pages() {
         let sparse = vec![
             (
                 FLASH_BASE,
@@ -212,8 +221,29 @@ mod tests {
             a.write_uf2(&uf2).unwrap();
             let pages = kiseki_uf2::rp2040_pages(&elf).unwrap();
             let b = flashed(SimRom::new(MIB2, &old), &pages).unwrap();
-            assert!(a.flash == b.flash, "flash contents differ");
+            assert!(holds(&a, &pages) && holds(&b, &pages), "image pages");
             assert_eq!(a.erased, b.erased);
+            // outside the image's pages: PICOBOOT 0xFF, UF2 undefined
+            let have: std::collections::BTreeSet<u32> = pages.iter().map(|p| p.0).collect();
+            let mut differs = false;
+            for s in &b.erased {
+                for k in 0..(SECTOR / PAGE) {
+                    let at = FLASH_BASE + s * SECTOR + k * PAGE;
+                    if have.contains(&at) {
+                        continue;
+                    }
+                    assert!(b.bytes(at, 256).iter().all(|x| *x == 0xFF));
+                    assert!(a.bytes(at, 256).iter().all(|x| *x == super::sim::UNDEFINED));
+                    differs = true;
+                }
+            }
+            // the last sector of these images is partly filled
+            assert!(differs);
+            // beyond the erased sectors both leave the old contents
+            assert_eq!(
+                a.bytes(FLASH_BASE + 0xA000, 256),
+                b.bytes(FLASH_BASE + 0xA000, 256)
+            );
         }
     }
 
@@ -240,7 +270,7 @@ mod tests {
             matches!(
                 e,
                 WriteError::Command(Stage::Verifying, PError::Short { .. })
-                    | WriteError::Command(Stage::Verifying, PError::Usb { .. })
+                    | WriteError::Command(Stage::Verifying, PError::TimedOut { .. })
             ),
             "{e:?}"
         );
@@ -264,20 +294,21 @@ mod tests {
 
         let mut rom = SimRom::new(MIB2, &[]);
         rom.timeout_on = Some((proto::FLASH_ERASE, 2));
-        let (_, e) = flashed(rom, &pages).unwrap_err();
+        let (rom, e) = flashed(rom, &pages).unwrap_err();
         assert!(
             matches!(
                 e,
-                WriteError::Command(
-                    Stage::Writing { done: 2, .. },
-                    PError::Usb {
-                        err: UsbError::Timeout,
-                        ..
-                    }
-                )
+                WriteError::Command(Stage::Writing { done: 2, .. }, PError::TimedOut { .. })
             ),
             "{e:?}"
         );
+        // after a timeout the interface was reset (the ROM may be
+        // mid-command), once, and the message says so
+        assert_eq!(rom.resets, 1);
+        let WriteError::Command(_, pe) = &e else {
+            unreachable!()
+        };
+        assert!(pe.to_string().contains("INTERFACE_RESET"), "{pe}");
 
         let mut rom = SimRom::new(MIB2, &[]);
         rom.wrong_read_at = Some(FLASH_BASE + 0x1234);

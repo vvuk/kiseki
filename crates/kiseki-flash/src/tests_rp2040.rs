@@ -80,6 +80,14 @@ struct RFake {
     answer: bool,
     /// `--uf2-dir` drive: (INFO_UF2.TXT, the mount's USB path).
     drive: Option<(String, Option<String>)>,
+    /// The boot device's address on its bus, as scanned, and what it is
+    /// when the flow opens it (another one: replugged in between).
+    address: u32,
+    address_at_open: u32,
+    /// `--uf2-dir` write faults: the drive vanishes after the last byte
+    /// (the sync fails), or it fails after this many blocks.
+    uf2_vanish_after_write: bool,
+    uf2_fail_mid_write: bool,
     entry: Result<BootloaderKind, String>,
 }
 
@@ -105,6 +113,10 @@ impl RFake {
             interactive: false,
             answer: true,
             drive: None,
+            address: 5,
+            address_at_open: 5,
+            uf2_vanish_after_write: false,
+            uf2_fail_mid_write: false,
             entry: Ok(BootloaderKind::RomUsb),
         }
     }
@@ -269,6 +281,8 @@ impl Env for RFake {
             serial: "E6614C".into(),
             node: format!("/dev/bus/usb/003/{}", p.len()).into(),
             accessible: self.accessible,
+            bus: 3,
+            address: self.address,
         };
         let mut v = Vec::new();
         if self.s.borrow().phase == Phase::Boot {
@@ -279,11 +293,18 @@ impl Env for RFake {
         }
         v
     }
-    fn open_picoboot(&mut self, usb_path: &str) -> Result<Box<dyn PicobootUsb>, String> {
+    fn open_picoboot(&mut self, dev: &BootDevice) -> Result<Box<dyn PicobootUsb>, String> {
+        let usb_path = dev.usb_path.as_str();
         let mut s = self.s.borrow_mut();
         s.log.push(format!("open picoboot {usb_path}"));
         if !self.accessible {
             return Err("permission denied opening the boot device".into());
+        }
+        if dev.address != self.address_at_open {
+            return Err(format!(
+                "the device that was scanned (USB {usb_path}, address {}) is not the one found now (address {})",
+                dev.address, self.address_at_open
+            ));
         }
         if s.phase != Phase::Boot || usb_path != self.boot_path || s.lent {
             return Err(format!("no RP2040 boot device on USB {usb_path}"));
@@ -296,11 +317,30 @@ impl Env for RFake {
             .clone()
             .ok_or_else(|| format!("{}: no readable INFO_UF2.TXT", dir.display()))
     }
-    fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), String> {
+    fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), crate::usb::Uf2WriteError> {
         let mut s = self.s.borrow_mut();
         s.log.push(format!("write uf2 {}", dir.display()));
-        s.rom.write_uf2(uf2)?;
+        if self.uf2_fail_mid_write {
+            // half the blocks reach the ROM, then the write fails
+            let _ = s.rom.write_uf2_blocks(uf2, uf2.len() / 512 / 2);
+            return Err(crate::usb::Uf2WriteError {
+                all_written: false,
+                message: "kiseki.uf2: Input/output error".into(),
+            });
+        }
+        s.rom
+            .write_uf2(uf2)
+            .map_err(|m| crate::usb::Uf2WriteError {
+                all_written: false,
+                message: m,
+            })?;
         s.phase = Phase::App;
+        if self.uf2_vanish_after_write {
+            return Err(crate::usb::Uf2WriteError {
+                all_written: true,
+                message: "kiseki.uf2: sync: No such device".into(),
+            });
+        }
         Ok(())
     }
     fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
@@ -338,6 +378,13 @@ fn run_with(f: &mut RFake, r: Request) -> Result<String, Failure> {
 
 fn run(f: &mut RFake) -> Result<String, Failure> {
     run_with(f, Request::default())
+}
+
+fn usb_path_yes(p: &str) -> Request {
+    Request {
+        yes: true,
+        ..usb_path(p)
+    }
 }
 
 fn usb_path(p: &str) -> Request {
@@ -559,7 +606,7 @@ fn interrupt_stops_between_sectors_and_leaves_the_rom_waiting() {
     assert_eq!(rom.erased.len(), 2);
     // and the same run again, naming the waiting board, finishes it
     f.s.borrow_mut().interrupt_after = None;
-    let ok = run_with(&mut f, usb_path("3-2")).unwrap();
+    let ok = run_with(&mut f, usb_path_yes("3-2")).unwrap();
     assert!(ok.contains("came back as eddy"), "{ok}");
 }
 
@@ -613,9 +660,9 @@ fn a_blank_board_in_bootsel_is_written_when_named() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("no RP2040 boot device"), "{e}");
 
-    let ok = run_with(&mut f, usb_path("3-2")).unwrap();
+    let ok = run_with(&mut f, usb_path_yes("3-2")).unwrap();
     assert!(ok.contains("came back as eddy"), "{ok}");
-    assert!(f.logged("say probe: USB 3-2 is an RP2040 in its ROM bootloader"));
+    assert!(f.logged("say IDENTITY NOT CHECKED: only the USB id 2e8a:0003 and the port path 3-2"));
     let log = f.log();
     assert!(
         log.iter().position(|l| l == "identify").unwrap()
@@ -636,7 +683,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
     // verified by the mount's USB path
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), Some("3-2".into())));
-    let ok = run_with(&mut f, dir()).unwrap();
+    let ok = run_with(&mut f, Request { yes: true, ..dir() }).unwrap();
     assert!(ok.contains("came back as eddy"), "{ok}");
     let pages = kiseki_uf2::rp2040_pages(&elf()).unwrap();
     assert!(pages.iter().all(|(a, d)| f.rom().bytes(*a, 256) == d));
@@ -659,6 +706,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), Some("3-3".into())));
     let mut r = dir();
+    r.yes = true;
     r.usb_path = Some("3-2".into());
     assert!(
         run_with(&mut f, r)
@@ -684,4 +732,163 @@ fn uf2_dir_verified_unverified_and_wrong() {
     f.answer = true;
     assert!(run_with(&mut f, dir()).is_ok());
     assert!(f.logged("ask "));
+}
+
+/// Finding 1: a board named by --usb-path or --uf2-dir has an identity that
+/// cannot be checked. Terminal: always asked, `--yes` or not. No terminal:
+/// written only with `--yes` (the naming flag is there by construction),
+/// else refused before anything is touched.
+#[test]
+fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
+    let info = "Board-ID: RPI-RP2\n".to_string();
+    let dir = |yes: bool| Request {
+        uf2_dir: Some("/media/RPI-RP2".into()),
+        yes,
+        ..Request::default()
+    };
+    type Make = Box<dyn Fn(bool) -> Request>;
+    let cases: Vec<(&str, Make)> = vec![
+        (
+            "--usb-path",
+            Box::new(|yes| Request {
+                yes,
+                ..usb_path("3-2")
+            }),
+        ),
+        ("--uf2-dir (port matched)", Box::new(dir)),
+    ];
+    for (what, req) in cases {
+        for interactive in [false, true] {
+            for yes in [false, true] {
+                for answer in [true, false] {
+                    if !interactive && !answer {
+                        continue;
+                    }
+                    let mut f = RFake::blank_in_bootsel();
+                    f.drive = Some((info.clone(), Some("3-2".into())));
+                    f.interactive = interactive;
+                    f.answer = answer;
+                    let r = run_with(&mut f, req(yes));
+                    let case =
+                        format!("{what} interactive {interactive} yes {yes} answer {answer}");
+                    let wrote = f.logged("write uf2") || f.logged("open picoboot");
+                    let asked = f.logged("ask ");
+                    let notice = f.logged("say IDENTITY NOT CHECKED");
+                    match (interactive, yes, answer) {
+                        (true, _, true) => {
+                            assert!(r.is_ok(), "{case}: {r:?}");
+                            assert!(asked && wrote, "{case}: asked even with --yes");
+                        }
+                        (true, _, false) => {
+                            let e = r.unwrap_err();
+                            assert!(e.message.contains("not confirmed"), "{case}: {e}");
+                            assert!(asked && !wrote, "{case}");
+                        }
+                        (false, true, _) => {
+                            assert!(r.is_ok(), "{case}: {r:?}");
+                            assert!(!asked && wrote, "{case}");
+                        }
+                        (false, false, _) => {
+                            let e = r.unwrap_err();
+                            assert_eq!(e.kind, ExitKind::Refused, "{case}");
+                            assert!(
+                                e.message.contains("no terminal") && e.message.contains("--yes"),
+                                "{case}: {e}"
+                            );
+                            assert!(!asked && !wrote, "{case}: nothing touched");
+                            assert!(
+                                f.log().iter().all(|l| !l.starts_with("hold true")),
+                                "{case}"
+                            );
+                        }
+                    }
+                    // the notice says what was and was not verified
+                    assert!(notice, "{case}");
+                    let n = f
+                        .log()
+                        .into_iter()
+                        .find(|l| l.starts_with("say IDENTITY NOT CHECKED"))
+                        .unwrap();
+                    assert!(n.contains("ERASED") && n.contains("only "), "{case}: {n}");
+                }
+            }
+        }
+    }
+}
+
+/// Finding 2: once every byte of the UF2 file is with the kernel, a failing
+/// sync or a vanished drive is not a failed write: the come-back check
+/// decides. Before the last byte it stays a failure.
+#[test]
+fn uf2_dir_a_vanished_drive_after_the_last_byte_is_not_a_failure() {
+    let info = "Board-ID: RPI-RP2\n".to_string();
+    let dir = Request {
+        uf2_dir: Some("/media/RPI-RP2".into()),
+        yes: true,
+        ..Request::default()
+    };
+    // the drive disappears after the last write: the board comes back
+    let mut f = RFake::blank_in_bootsel();
+    f.drive = Some((info.clone(), Some("3-2".into())));
+    f.uf2_vanish_after_write = true;
+    let ok = run_with(&mut f, dir.clone()).unwrap();
+    assert!(ok.contains("came back as eddy"), "{ok}");
+    assert!(f.logged("say probe: every byte of the UF2 file was handed over"));
+    assert!(f.logged("say probe: every byte of the UF2 file was handed over, then: kiseki.uf2: sync: No such device"));
+
+    // the same, but the board does not come back: the message says the
+    // drive's disappearance is normal and gives the recovery
+    let mut f = RFake::blank_in_bootsel();
+    f.drive = Some((info.clone(), Some("3-2".into())));
+    f.uf2_vanish_after_write = true;
+    f.s.borrow_mut().pages[5].1[0] ^= 1; // the image the ROM wrote never boots
+    let e = run_with(&mut f, dir.clone()).unwrap_err();
+    assert!(
+        e.message.contains("drive then disappeared")
+            && e.message.contains("which is normal")
+            && e.message.contains("did not come back")
+            && e.message.contains("hold BOOT"),
+        "{e}"
+    );
+    assert!(!e.message.contains("PARTIAL"), "{e}");
+
+    // a failure before the last byte is a failure: PARTIAL, in bootloader
+    let mut f = RFake::blank_in_bootsel();
+    f.drive = Some((info, Some("3-2".into())));
+    f.uf2_fail_mid_write = true;
+    let e = run_with(&mut f, dir).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(
+        e.message.contains("PARTIAL") && e.message.contains("before its last byte"),
+        "{e}"
+    );
+    assert!(!f.logged("say probe: every byte"));
+    // and the come-back check never ran: no Identify of a new image
+    assert!(!f.logged("identify"));
+}
+
+/// Finding 6: the device opened is the device that was scanned.
+#[test]
+fn a_boot_device_replugged_between_scan_and_open_is_refused() {
+    let mut f = RFake::new();
+    f.address_at_open = 9;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("is not the one found now"), "{e}");
+    assert!(f.rom().commands.is_empty());
+}
+
+/// Finding 5: after a transfer timeout the tool resets the PICOBOOT
+/// interface (the datasheet's way to kill a stuck transfer) before giving
+/// up, and the message says so.
+#[test]
+fn a_transfer_timeout_resets_the_interface_before_giving_up() {
+    let mut f = RFake::new();
+    f.with_rom(|r| r.timeout_on = Some((crate::picoboot::proto::FLASH_ERASE, 1)));
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("INTERFACE_RESET"), "{e}");
+    assert!(e.message.contains("PARTIAL"), "{e}");
+    assert_eq!(f.rom().resets, 1);
+    assert!(!f.rom().rebooted, "never rebooted after a failure");
 }

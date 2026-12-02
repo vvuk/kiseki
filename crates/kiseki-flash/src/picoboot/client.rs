@@ -100,6 +100,16 @@ pub enum PError {
         /// `bCmdId`.
         cmd: u8,
     },
+    /// No answer within the backend's timeout. The interface was reset
+    /// (INTERFACE_RESET, datasheet table 185 p. 148: "the only way to
+    /// kill a stuck flash transfer") before this was returned; `reset`
+    /// says whether that request itself succeeded.
+    TimedOut {
+        /// `bCmdId`.
+        cmd: u8,
+        /// INTERFACE_RESET was accepted.
+        reset: bool,
+    },
     /// The USB layer failed.
     Usb {
         /// `bCmdId`.
@@ -121,6 +131,15 @@ impl std::fmt::Display for PError {
                 write!(f, "command {cmd:#04x}: {got} of {want} bytes")
             }
             PError::BadAck { cmd } => write!(f, "command {cmd:#04x}: no empty acknowledgement"),
+            PError::TimedOut { cmd, reset } => write!(
+                f,
+                "command {cmd:#04x}: no answer (timeout); {}",
+                if *reset {
+                    "the interface was reset (INTERFACE_RESET) to stop whatever the ROM was doing"
+                } else {
+                    "the interface reset (INTERFACE_RESET) could not be sent either: the ROM may still be mid-command"
+                }
+            ),
             PError::Usb { cmd, err } => write!(f, "command {cmd:#04x}: {err}"),
         }
     }
@@ -165,10 +184,17 @@ impl<U: PicobootUsb> Picoboot<U> {
     }
 
     fn usb_err(&mut self, cmd: u8, err: UsbError) -> PError {
-        if err == UsbError::Stall {
-            self.stalled(cmd)
-        } else {
-            PError::Usb { cmd, err }
+        match err {
+            UsbError::Stall => self.stalled(cmd),
+            UsbError::Timeout => {
+                // The ROM may still be mid-command (a flash transfer):
+                // INTERFACE_RESET aborts it and clears the halt and the
+                // exclusive access, so nothing is left running behind us.
+                let (t, r) = proto::IF_RESET;
+                let reset = self.usb.control_out(t, r).is_ok();
+                PError::TimedOut { cmd, reset }
+            }
+            err => PError::Usb { cmd, err },
         }
     }
 

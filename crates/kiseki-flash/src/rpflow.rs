@@ -57,9 +57,51 @@ pub(crate) fn load(p: &FlashPlan, env: &mut dyn Env) -> Result<RpImage, Failure>
 /// The recovery for a board left in its ROM bootloader.
 fn recover(usb: &str) -> String {
     format!(
-        "The ROM bootloader cannot be damaged and the board waits in it: run the flash again with --usb-path {usb}. \
+        "The ROM bootloader cannot be damaged and the board waits in it: run the flash again with --usb-path {usb} (the board's identity is then not checked: it is asked on a terminal, \
+         and without one --yes is needed). \
          If it was unplugged or reset since, hold its BOOT button while plugging it in, then run again with --usb-path {usb}"
     )
+}
+
+/// Slice 1's rule for a board whose identity cannot be checked (flow.rs
+/// "IDENTITY NOT CHECKED"), for a board named by `--usb-path` or
+/// `--uf2-dir`: the notice says what was and was not verified; on a
+/// terminal the question is asked even with `--yes`; without a terminal
+/// the write goes ahead only with `--yes` (the naming flag is necessarily
+/// there: this is reached only through it), otherwise it is refused before
+/// anything is touched.
+fn confirm_unchecked(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    what: &str,
+    checked: &str,
+    via: &str,
+) -> Result<(), Failure> {
+    env.say(&format!(
+        "IDENTITY NOT CHECKED: only {checked} was verified; whichever RP2040 is {what} will be ERASED and written with {name}'s image \
+         (no Kiseki image is asked who it is). After the write the board must come back as `{}`",
+        p.new_id.as_deref().unwrap_or("?")
+    ));
+    let naming = if p.request.uf2_dir.is_some() {
+        "--uf2-dir"
+    } else {
+        "--usb-path"
+    };
+    if env.interactive() {
+        let q = format!(
+            "Erase and write whatever RP2040 is {what} with {name}'s image (identity not checked)?"
+        );
+        if !env.ask(&q) {
+            return Err(Failure::refused("not confirmed; nothing was touched"));
+        }
+    } else if !p.request.yes {
+        return Err(Failure::refused(format!(
+            "{name}: the identity of the board {via} is not checked and there is no terminal to ask: \
+             run it interactively, or name it with {naming} AND give --yes. Nothing was touched"
+        )));
+    }
+    Ok(())
 }
 
 /// The method's part after the common checks: the board runs Kiseki on
@@ -220,7 +262,7 @@ fn write_rom(
             permission_help(dev)
         )));
     }
-    let port = env.open_picoboot(usb).map_err(|e| {
+    let port = env.open_picoboot(dev).map_err(|e| {
         let help = if e.contains("ermission denied") {
             format!(" {}", permission_help(dev))
         } else {
@@ -356,7 +398,17 @@ pub(crate) fn already_in(
          It is written because --usb-path names it: which board this is can NOT be checked before the write; after it, the \
          board must come back as `{new_id}`"
     ));
-    confirm_via(p, env, &name, "the RP2040 ROM", &format!("USB {usb}"), &[])?;
+    confirm_unchecked(
+        p,
+        env,
+        &name,
+        &format!("in BOOTSEL on USB {usb}"),
+        &format!(
+            "the USB id {}:{} and the port path {usb}",
+            ROM_USB_ID.0, ROM_USB_ID.1
+        ),
+        &format!("on USB {usb}"),
+    )?;
     env.hold_interrupts(true);
     let r = (|| {
         write_rom(p, env, &name, &dev, img)?;
@@ -383,10 +435,7 @@ pub(crate) fn uf2_dir(
     let (info, mounted) = env
         .uf2_drive(dir)
         .map_err(|e| Failure::refused(format!("--uf2-dir: {e}. Nothing was touched")))?;
-    if !info
-        .lines()
-        .any(|l| l.trim() == crate::usb::RP2040_BOARD_ID)
-    {
+    if !crate::usb::names_rp2040(&info) {
         return Err(Failure::refused(format!(
             "--uf2-dir {shown}: its INFO_UF2.TXT has no line `{}`: not an RP2040 boot drive. Nothing was touched",
             crate::usb::RP2040_BOARD_ID
@@ -403,7 +452,16 @@ pub(crate) fn uf2_dir(
                 "{name}: {shown} is the boot drive of the RP2040 on USB {m}; which board this is can NOT be checked before \
                  the write; after it, the board must come back as `{new_id}`"
             ));
-            confirm_via(p, env, &name, "its UF2 drive", &format!("USB {m}"), &[])?;
+            confirm_unchecked(
+                p,
+                env,
+                &name,
+                &format!("behind the drive {shown} (USB {m})"),
+                &format!(
+                    "INFO_UF2.TXT (an RP2040 boot drive) and that the drive is on USB port {m}"
+                ),
+                &format!("behind {shown}"),
+            )?;
             Some(m.clone())
         }
         (None, _) => {
@@ -431,14 +489,37 @@ pub(crate) fn uf2_dir(
             img.uf2.len(),
             img.pages.len()
         ));
-        env.write_uf2(dir, &img.uf2).map_err(|e| {
-            in_bootloader(format!(
-                "{name}: writing the UF2 file failed ({e}): the flash may hold a PARTIAL image. The ROM bootloader cannot be \
-                 damaged: if the drive is still there, run again with --uf2-dir; otherwise hold BOOT while plugging the board \
-                 in, mount the drive and run again"
-            ))
-        })?;
-        come_back(p, env, &name, &new_id, usb.as_deref(), None)
+        let late = match env.write_uf2(dir, &img.uf2) {
+            Ok(()) => None,
+            Err(e) if e.all_written => {
+                env.say(&format!(
+                    "{name}: every byte of the UF2 file was handed over, then: {}. That is expected: the ROM reboots after the \
+                     last block and the drive disappears. The come-back check decides",
+                    e.message
+                ));
+                Some(e.message)
+            }
+            Err(e) => {
+                return Err(in_bootloader(format!(
+                    "{name}: writing the UF2 file failed before its last byte ({}): the flash may hold a PARTIAL image. \
+                     The ROM bootloader cannot be damaged: if the drive is still there, run again with --uf2-dir; otherwise \
+                     hold BOOT while plugging the board in, mount the drive and run again",
+                    e.message
+                )));
+            }
+        };
+        come_back(p, env, &name, &new_id, usb.as_deref(), None).map_err(|f| match late {
+            Some(m) => Failure {
+                kind: f.kind,
+                message: format!(
+                    "{name}: the UF2 file was written whole and the drive then disappeared ({m}), which is normal, \
+                     but the board did not come back. {} If the drive is mounted again the ROM is waiting: run again with \
+                     --uf2-dir; otherwise hold BOOT while plugging the board in, mount the drive and run again",
+                    f.message
+                ),
+            },
+            None => f,
+        })
     })();
     env.hold_interrupts(false);
     r

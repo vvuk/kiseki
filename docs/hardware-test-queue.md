@@ -6030,10 +6030,18 @@ the re-flash of #234 through the running image).
   # 2: hold BOOT while plugging the Eddy USB in
   grep -l 2e8a /sys/bus/usb/devices/*/idVendor                          # its port path, e.g. 1-1.3
   cargo build-fw btt-eddy-usb --board --device-id eddy --flash           # 3: expect refused: not named
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 4: no rule: expect the rule printed
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 4: no rule: answer y to the identity question; expect the rule printed
   # 5: install the rule (sudo cp ..., udevadm reload + trigger), replug with BOOT held
-  time cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 6
+  sudo dmesg -C; (dmesg -w > /tmp/eddy-dmesg.txt &)                     # 6a: kernel log of the whole run (stop it afterwards: kill %1)
+  time cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 6: answer y to the identity question
   ```
+
+  The identity question is slice 1's "identity not checked" rule: a board
+  named by `--usb-path` cannot be asked who it is. On a terminal it is asked
+  even with `--yes`; in 6 try the same once with the output piped
+  (`... --usb-path <port> --yes < /dev/null | cat`, no terminal): with
+  `--yes` it writes, without `--yes` it is refused before anything is
+  touched.
 
 - **Expected:** 1 prints `method        rp2040-rom` and the plan; 3: `no
   Kiseki USB device with id eddy`, exit 2, nothing opened; 4: `cannot be
@@ -6042,7 +6050,9 @@ the re-flash of #234 through the running image).
   --usb-path names it`, the write and read-back of about 410 pages in 26
   sectors, `rebooting into the application`, then `flashed ... came back
   as eddy`, exit 0. Record the time of step 6 (estimate: under 5 s for the
-  write). Then #210's checks.
+  write). Then #210's checks. 4 and 6 first print `IDENTITY NOT CHECKED:
+  only the USB id 2e8a:0003 and the port path <port> was verified ... will be
+  ERASED` and ask.
 - **Facts taken from documents this confirms:** the boot device's ids
   `2e8a:0003` (datasheet table 173); the PICOBOOT interface found by class
   0xff/0/0 and two bulk endpoints (tables 174, 2.8.5.3); the command layout
@@ -6051,6 +6061,29 @@ the re-flash of #234 through the running image).
   REBOOT with `pc` 0 (tables 176-181); that nusb can claim the PICOBOOT
   interface while the kernel's mass-storage driver holds the other one.
 
+- **Record (observations the code's choices rest on):**
+  - **`dmesg` and EXCLUSIVE mode 1** (the review's request; the code asks
+    for mode 1, mass-storage writes refused, the drive stays mounted): in
+    the log of step 6 note whether the kernel reports write-protect or I/O
+    errors on the `sd` device, a surprise removal, or nothing; whether the
+    `RPI-RP2` drive, if it was mounted, stayed mounted during the write; and
+    what the log shows at the REBOOT (the device disconnecting). Expected:
+    at most write-protect errors on the drive's own writes (none are made),
+    no removal until the reboot.
+  - **`GET_COMMAND_STATUS` as built:** the code sends `0xC1 0x42`,
+    `wValue` 0, `wIndex` the interface, `wLength` **16** and reads a 16-byte
+    reply (table 187). Table 186 (datasheet p. 150) prints `wLength` 0000h
+    for the same request, but a control read with `wLength` 0 has no data
+    stage and cannot return the 16 bytes table 187 describes; the code
+    reads 16 and treats table 186's 0 as a misprint (re-read for the fix
+    round: the doubt is about the table, not the code). The tool never
+    provokes a refusal, so a normal run does not exercise it. Confirm it
+    from a capture: `sudo modprobe usbmon`, then `sudo cat
+    /sys/kernel/debug/usb/usbmon/<bus>u > /tmp/eddy-usbmon.txt` during 6;
+    the control transfers in it (INTERFACE_RESET `41 41`, and GET_COMMAND_STATUS
+    `c1 42` only if the ROM ever stalls) show the request as sent. If a run
+    ever fails with `status unreadable` in a refusal message, this is the
+    suspect: report the capture. Until then the request is UNCONFIRMED.
 ## 234. Re-flash a running Eddy USB through its reboot request (ksk-gfgx) (needs the user)
 
 - **Energised:** nothing (as 233).
@@ -6090,13 +6123,25 @@ the re-flash of #234 through the running image).
   /dev/sdX1` or `sudo mount`); then
 
   ```sh
-  cat <mount>/INFO_UF2.TXT
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --uf2-dir <mount>
+  cat -A <mount>/INFO_UF2.TXT                                # the file as it is, line endings shown
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --uf2-dir <mount>   # answer y to the identity question
+  echo "exit code: $?"; dmesg | tail -30                    # the tool's exit code and the kernel log
   ```
 
-- **Expected:** `INFO_UF2.TXT` has the line `Board-ID: RPI-RP2` (if not:
-  report its contents; the tool refuses with `not an RP2040 boot drive`);
+- **Expected:** `INFO_UF2.TXT` has a `Board-ID:` line with `RPI-RP2`; the
+  code's expectation of the file is from memory (the datasheet only says the
+  file holds "a string description of the UF2 bootloader and version", p.
+  142), so the check is tolerant of the case, spacing, line endings and any
+  other lines (a version, a model) and strict only about that id. Paste the
+  file's whole contents into the report whatever happens (if the line is
+  absent the tool refuses with `not an RP2040 boot drive`);
   the tool names the drive's USB port (or says UNVERIFIED and asks), writes
   `kiseki.uf2`, and the board comes back as `eddy` with the build hash,
   exit 0.
-
+- **Record:** the tool's exit code and the kernel log of the write. Once the
+  last block is in, the ROM reboots and the drive disappears, so a sync or
+  close error right at the end is expected and must NOT make the tool report
+  a failed write (it says "every byte of the UF2 file was handed over, then:
+  ..." and the come-back check decides); exit 0 when the board comes back as
+  `eddy`. Note whether that message appeared. The drive's port is known, so
+  the identity question is asked even with `--yes`.

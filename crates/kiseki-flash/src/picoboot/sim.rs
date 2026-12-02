@@ -17,6 +17,10 @@ use super::client::{PicobootUsb, UsbError};
 use super::proto::{self, CmdStatus, Command, PAGE, SECTOR, Status};
 use std::collections::BTreeSet;
 
+/// What the UF2 path leaves in the pages of a written sector that the file
+/// does not hold (undefined per the datasheet).
+pub const UNDEFINED: u8 = 0xA5;
+
 /// What the bulk pipe expects next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
@@ -60,6 +64,8 @@ pub struct SimRom {
     pub vanish_after: Option<usize>,
     /// Fault: the n-th command of this id is never answered (timeout).
     pub timeout_on: Option<(u8, usize)>,
+    /// INTERFACE_RESET requests received.
+    pub resets: usize,
 }
 
 impl std::fmt::Debug for SimRom {
@@ -99,6 +105,7 @@ impl SimRom {
             short_read: 0,
             vanish_after: None,
             timeout_on: None,
+            resets: 0,
         }
     }
 
@@ -237,19 +244,33 @@ impl SimRom {
     /// the ROM reboots after the last block. `Err`: the file is not a
     /// valid RP2040 UF2 (nothing written).
     pub fn write_uf2(&mut self, uf2: &[u8]) -> Result<(), String> {
+        let n = uf2.len() / 512;
+        self.write_uf2_blocks(uf2, n)
+    }
+
+    /// Like [`SimRom::write_uf2`], but only the first `blocks` blocks of the
+    /// (valid) file reach the ROM and it does not reboot: a copy cut off
+    /// part-way.
+    pub fn write_uf2_blocks(&mut self, uf2: &[u8], blocks: usize) -> Result<(), String> {
         let pages = kiseki_uf2::uf2_pages(uf2, kiseki_uf2::FAMILY_RP2040)?;
         let mut seen = BTreeSet::new();
-        for (a, d) in &pages {
+        for (a, d) in pages.iter().take(blocks) {
             let Some(o) = self.offset(*a, PAGE) else {
                 return Err(format!("page {a:#010x} past the flash"));
             };
             let s = o / SECTOR as usize * SECTOR as usize;
             if seen.insert(s) {
                 self.erase(s);
+                // Datasheet 2.8.4.2 p. 143: the pages of a sector that the
+                // file does not hold are "erased but undefined": modelled
+                // as a pattern, so a test cannot lean on them being 0xFF.
+                self.flash[s..s + SECTOR as usize].fill(UNDEFINED);
             }
-            self.program(o, d);
+            self.flash[o..o + d.len()].copy_from_slice(d);
         }
-        self.rebooted = true;
+        if blocks >= pages.len() {
+            self.rebooted = true;
+        }
         Ok(())
     }
 }
@@ -324,6 +345,7 @@ impl PicobootUsb for SimRom {
             return Err(UsbError::Gone);
         }
         if (request_type, request) == proto::IF_RESET {
+            self.resets += 1;
             self.halted = false;
             self.exclusive = false;
             self.phase = Phase::Command;

@@ -219,8 +219,10 @@ pub fn rp2040_pages(elf: &[u8]) -> Result<Vec<Page>, String> {
 pub type BlockInfo = (u32, u32, u32, u32);
 
 /// Checks a UF2 file's structure (magics, flags, payload size, numbering,
-/// family, ascending 256-byte aligned addresses, erratum RP2040-E14: no
-/// partially filled sector but the last) and returns its blocks.
+/// family, ascending 256-byte aligned addresses) and returns its blocks.
+/// For a file of the RP2040 family (`FAMILY_RP2040`) also erratum
+/// RP2040-E14 (no partially filled sector but the last, in the flash
+/// window); other families are not subject to that bootrom erratum.
 pub fn check(uf2: &[u8], family: u32) -> Result<Vec<BlockInfo>, String> {
     if uf2.is_empty() || !uf2.len().is_multiple_of(BLOCK) {
         return Err(format!("{} bytes: not whole 512-byte blocks", uf2.len()));
@@ -250,8 +252,16 @@ pub fn check(uf2: &[u8], family: u32) -> Result<Vec<BlockInfo>, String> {
         prev = Some(addr);
         out.push((addr, no, count, w(7)?));
     }
-    let addrs: Vec<u32> = out.iter().map(|b| b.0).collect();
-    check_e14(&addrs)?;
+    // Erratum RP2040-E14 is the RP2040 bootrom's: it constrains only files
+    // of the RP2040 family, and only addresses in its flash window.
+    if family == FAMILY_RP2040 {
+        let addrs: Vec<u32> = out
+            .iter()
+            .map(|b| b.0)
+            .filter(|a| (RP2040_FLASH.0..RP2040_FLASH.0.saturating_add(RP2040_FLASH.1)).contains(a))
+            .collect();
+        check_e14(&addrs)?;
+    }
     Ok(out)
 }
 
@@ -369,6 +379,40 @@ mod tests {
         // the rule itself
         assert!(check_e14(&[base, base + 0x1000]).is_err());
         assert!(check_e14(&[base + 0x1000]).is_ok());
+    }
+
+    /// The E14 rule is the RP2040 bootrom's: a sparse file of another
+    /// family passes `check`, the same file of the RP2040 family does not.
+    #[test]
+    fn e14_applies_to_the_rp2040_family_only() {
+        let sparse = |family: u32| {
+            let mut out = Vec::new();
+            for (i, addr) in [0x1000_0000u32, 0x1000_2000, 0x1000_5000]
+                .into_iter()
+                .enumerate()
+            {
+                let mut blk = [0u8; BLOCK];
+                let words = [
+                    MAGIC_START0,
+                    MAGIC_START1,
+                    FLAG_FAMILY,
+                    addr,
+                    PAYLOAD as u32,
+                    i as u32,
+                    3,
+                    family,
+                ];
+                for (j, w) in words.iter().enumerate() {
+                    blk[j * 4..j * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                blk[BLOCK - 4..].copy_from_slice(&MAGIC_END.to_le_bytes());
+                out.extend_from_slice(&blk);
+            }
+            out
+        };
+        let e = check(&sparse(FAMILY_RP2040), FAMILY_RP2040).unwrap_err();
+        assert!(e.contains("E14"), "{e}");
+        assert_eq!(check(&sparse(0x1234_5678), 0x1234_5678).unwrap().len(), 3);
     }
 
     #[test]

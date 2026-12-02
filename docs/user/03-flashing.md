@@ -217,10 +217,14 @@ can be opened by a normal user only with a udev rule:
 ```sh
 sudo cp docs/user/examples/60-kiseki-rp2040.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
-# your user must be in the plugdev group (or be the logged-in seat user)
 ```
 
-Without it the flash stops before writing anything and prints the rule.
+The rule uses `TAG+="uaccess"`: access for the user logged in at the
+machine's seat (a desktop or console session). It does not assume a `plugdev`
+group: not every distribution has one, and udev ignores an unknown group. Over
+ssh without a seat there is no `uaccess`; replace the tag by a group your user
+is in (the commented alternative in the file). Without access the flash stops
+before writing anything and prints the rule.
 
 **First flash of a blank board.** Hold the board's BOOT button while
 plugging it in: it appears as the `RPI-RP2` drive and as `2e8a:0003`.
@@ -232,7 +236,12 @@ cargo build-fw btt-eddy-usb --board --device-id eddy --flash --print   # the pla
 cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path 1-1.3
 ```
 
-The tool never picks "the only RP2040 in BOOTSEL" by itself. It writes, reads
+The tool never picks "the only RP2040 in BOOTSEL" by itself. A board named
+this way cannot be asked who it is (no Kiseki image runs on it): the tool says
+what it did verify (the USB id and the port) and that whatever RP2040 is there
+will be **erased**. On a terminal it asks, even with `--yes`; without a
+terminal it writes only if you gave `--usb-path` **and** `--yes`, and refuses
+otherwise before touching anything. It writes, reads
 every page back, reboots the board and waits up to 15 s for it to come back
 as `eddy` with the build hash just built.
 
@@ -249,8 +258,14 @@ power cycle, hold BOOT while plugging it in first).
 (the tool never mounts anything), `--uf2-dir /media/you/RPI-RP2` writes the
 UF2 file there instead. The tool checks the drive's `INFO_UF2.TXT` and, if
 it can, which USB port the drive is on; if it cannot, it asks you on the
-terminal (`--yes` does not answer that). There is no read-back over the
-drive: the come-back check decides.
+terminal (`--yes` does not answer that). A drive whose port is known is a
+board whose identity cannot be checked either: the same rule as for
+`--usb-path` (asked on a terminal even with `--yes`; without one `--uf2-dir`
+and `--yes` together). There is no read-back over the drive: once the whole
+file has been written the ROM reboots and the drive disappears, which is
+normal (a sync error at that point is not a failure); the come-back check
+decides whether it worked. The `--uf2-dir` way is for a board already in
+BOOTSEL (it does not wait for a mount).
 
 ## With a debug probe (probe-rs)
 

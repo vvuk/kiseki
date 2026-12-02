@@ -121,6 +121,8 @@ or real file descriptors: the serial link over a pty
 | whole simulated printers | `crates/kiseki-machine/tests/` (bring-up, planner, lookahead, continuous motion, extruder, homing, probe, Z tilt, mesh, thermal, telemetry) |
 | G-code and jobs | `crates/kiseki-gcode/tests/` (`gcode.rs`, `print.rs`, `job.rs`, `safety.rs`, `mesh.rs`) |
 | config and board loaders | `crates/kiseki-config/tests/config.rs`, `crates/kiseki-board/src/tests.rs` |
+| the flash step (`cargo build-fw --flash`): flow, refusals, identity rules, faults at each stage, interrupts | `crates/kiseki-flash/src/tests.rs` (probe-rs), `tests_katapult.rs` (Katapult, over a simulated Katapult), `tests_rp2040.rs` (RP2040 ROM: a fake Eddy USB that re-enumerates as the simulated ROM on the same fake port path; the terminal x `--yes` matrix, the `--uf2-dir` drive that vanishes after the last byte, a replugged boot device), `picoboot/` (command vectors, client against `SimRom` with NOR semantics and faults, sysfs scan); all in virtual time; `tests/pty.rs`, `katapult_pty.rs`, `katapult_interrupt.rs` (the `realtime` group) and `dead_host.rs` run the tool end to end against fakes with private roots, never a real device; nothing constructs the real USB backend |
+| UF2 and ELF image handling | `crates/kiseki-uf2/src/lib.rs` (segments, E14 fill and check, hostile input) |
 | firmware support code | `fw/kiseki-fw-support/src/` (unit tests in each module) |
 
 ## Schedule and interleaving tests

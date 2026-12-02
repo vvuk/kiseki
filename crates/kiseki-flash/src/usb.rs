@@ -96,6 +96,18 @@ pub fn usb_path_of_block(sys: &Path, major: u64, minor: u64) -> Option<String> {
 /// p. 142); the file's exact contents are not: hardware test.
 pub const RP2040_BOARD_ID: &str = "Board-ID: RPI-RP2";
 
+/// Whether `info` (an `INFO_UF2.TXT`) names the RP2040 boot drive: some
+/// line is `Board-ID:` and `RPI-RP2`, whatever its case, spacing or line
+/// ending, and any other line (a bootloader version, a model) is ignored.
+/// The file's real contents are UNVERIFIED (hardware test 235).
+pub fn names_rp2040(info: &str) -> bool {
+    info.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("board-id") && v.trim().eq_ignore_ascii_case("rpi-rp2")
+        })
+    })
+}
+
 /// The RP2040 boot drive mounted at `dir`: its `INFO_UF2.TXT` and the USB
 /// port path of the block device the mount is on (`None` if sysfs does
 /// not show one).
@@ -113,9 +125,41 @@ pub fn uf2_drive(sys: &Path, dir: &Path) -> Result<(String, Option<String>), Str
     Ok((info, usb_path_of_block(sys, major, minor)))
 }
 
+/// Why [`write_uf2`] failed, and how far it got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uf2WriteError {
+    /// Every byte of the UF2 file had been handed to the kernel when this
+    /// happened (only the sync, the close or the directory failed). The
+    /// ROM reboots after the last block (datasheet 2.8.4.1 p. 142, 2.8.4.2
+    /// p. 143) and the drive disappears: such an error is expected and
+    /// proves nothing; the come-back check decides. `false`: the failure
+    /// came before the last byte, so the flash may hold a partial image.
+    pub all_written: bool,
+    /// What the system said.
+    pub message: String,
+}
+
+impl Uf2WriteError {
+    fn before(m: String) -> Self {
+        Uf2WriteError {
+            all_written: false,
+            message: m,
+        }
+    }
+    fn after(m: String) -> Self {
+        Uf2WriteError {
+            all_written: true,
+            message: m,
+        }
+    }
+}
+
 /// Writes `uf2` as `<dir>/kiseki.uf2` (a new file) and syncs it. The ROM
-/// writes flash as the blocks arrive and reboots after the last one.
-pub fn write_uf2(dir: &Path, uf2: &[u8]) -> Result<(), String> {
+/// writes flash as the blocks arrive and reboots after the last one, so
+/// the drive can vanish while the kernel is still flushing: an error after
+/// the last byte went to the kernel is reported as such
+/// ([`Uf2WriteError::all_written`]).
+pub fn write_uf2(dir: &Path, uf2: &[u8]) -> Result<(), Uf2WriteError> {
     use std::io::Write as _;
     let f = dir.join("kiseki.uf2");
     let mut h = std::fs::OpenOptions::new()
@@ -123,15 +167,17 @@ pub fn write_uf2(dir: &Path, uf2: &[u8]) -> Result<(), String> {
         .create(true)
         .truncate(true)
         .open(&f)
-        .map_err(|e| format!("{}: {e}", f.display()))?;
+        .map_err(|e| Uf2WriteError::before(format!("{}: {e}", f.display())))?;
     h.write_all(uf2)
-        .and_then(|()| h.sync_all())
-        .map_err(|e| format!("{}: {e}", f.display()))?;
+        .map_err(|e| Uf2WriteError::before(format!("{}: {e}", f.display())))?;
+    // From here every byte is with the kernel; the drive may be gone at
+    // any moment.
+    let synced = h
+        .sync_all()
+        .map_err(|e| Uf2WriteError::after(format!("{}: sync: {e}", f.display())));
     drop(h);
-    // The ROM may be rebooting already: a failed directory sync is not an
-    // error (the come-back check decides).
     let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
-    Ok(())
+    synced
 }
 
 /// Whether the USB device behind `node` has Katapult's USB ids.
@@ -267,7 +313,18 @@ mod tests {
         std::fs::write(mnt.join("INFO_UF2.TXT"), "Board-ID: RPI-RP2\n").unwrap();
         let (info, _) = uf2_drive(&d, &mnt).unwrap();
         assert!(info.contains(RP2040_BOARD_ID));
+        // tolerant of what is around the line, strict about the id
+        assert!(names_rp2040(&info));
+        assert!(names_rp2040(
+            "UF2 Bootloader v3.0\r\nModel: Raspberry Pi RP2\r\nBoard-ID : rpi-rp2 \r\nextra: line\r\n"
+        ));
+        assert!(!names_rp2040("Board-ID: RPI-RP2350\n"));
+        assert!(!names_rp2040("Model: Board-ID: RPI-RP2\n"));
+        assert!(!names_rp2040(""));
         write_uf2(&mnt, &[7; 1024]).unwrap();
+        // a directory that is not there: nothing was written
+        let e = write_uf2(&mnt.join("gone"), &[7; 1024]).unwrap_err();
+        assert!(!e.all_written, "{e:?}");
         assert_eq!(
             std::fs::read(mnt.join("kiseki.uf2")).unwrap(),
             vec![7; 1024]

@@ -692,7 +692,7 @@ pub(crate) fn come_back(
     if p.method == Method::Rp2040Rom {
         return Err(Failure::failed(format!(
             "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
-             The image was written and read back through the RP2040 ROM, then rebooted; it may not start (then the ROM \
+             The image was written through the RP2040 ROM (verified by read-back over PICOBOOT; not over a UF2 drive), then the board rebooted; it may not start (then the ROM \
              bootloader may appear again on its own). Check `kiseki-cli devices`; to flash again, hold BOOT while plugging it in \
              and run with --usb-path <its USB path>",
             p.timeouts.come_back.as_secs(),

@@ -27,6 +27,11 @@ pub struct BootDevice {
     pub serial: String,
     /// Its usbfs node (`/dev/bus/usb/001/007`).
     pub node: PathBuf,
+    /// Its bus number and device address (the node's `001`, `007`): the
+    /// device that was scanned, which [`open`] must find again.
+    pub bus: u32,
+    /// See `bus`.
+    pub address: u32,
     /// Whether this user may read and write the node (a udev rule).
     pub accessible: bool,
 }
@@ -69,6 +74,8 @@ pub fn boot_devices(sys: &Path, dev: &Path) -> Vec<BootDevice> {
                 usb_path: name,
                 serial: attr(&d, "serial"),
                 node,
+                bus,
+                address: num,
                 accessible,
             })
         })
@@ -77,10 +84,11 @@ pub fn boot_devices(sys: &Path, dev: &Path) -> Vec<BootDevice> {
     v
 }
 
-/// The udev rule that gives the logged-in user (and the `plugdev` group)
-/// access to the boot device; shipped as
-/// `docs/user/examples/60-kiseki-rp2040.rules`.
-pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess""#;
+/// The udev rule that gives the user logged in at the machine's seat
+/// access to the boot device (`uaccess`; no group is assumed to exist:
+/// the shipped file comments the group alternative for a login without a
+/// seat); shipped as `docs/user/examples/60-kiseki-rp2040.rules`.
+pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", TAG+="uaccess""#;
 
 /// Text for a boot device this user may not open.
 pub fn permission_help(d: &BootDevice) -> String {
@@ -88,8 +96,9 @@ pub fn permission_help(d: &BootDevice) -> String {
         "the RP2040 boot device on USB {} ({}) cannot be opened by this user: no udev rule gives access to it. \
          Install the rule (once, as root):\n\n  {UDEV_RULE}\n\n\
          as /etc/udev/rules.d/60-kiseki-rp2040.rules (docs/user/examples/60-kiseki-rp2040.rules), run \
-         `sudo udevadm control --reload-rules && sudo udevadm trigger`, make sure your user is in the `plugdev` group, \
-         and run this again. Running the tool as root also works but is not recommended",
+         `sudo udevadm control --reload-rules && sudo udevadm trigger`, and run this again. The rule covers the user logged in \
+         at the machine (a desktop or console session); over ssh without a seat use a group instead (see the comments in \
+         that file). Running the tool as root also works but is not recommended",
         d.usb_path,
         d.node.display()
     )
@@ -116,20 +125,83 @@ fn usb_error(e: nusb::transfer::TransferError) -> UsbError {
     }
 }
 
-/// Opens the boot device on `usb_path` and claims its PICOBOOT interface
-/// (vendor class 0xff, subclass 0, protocol 0, one bulk OUT and one bulk
-/// IN endpoint). `Err` says why; a permission error says so.
-pub fn open(usb_path: &str) -> Result<NusbPicoboot, String> {
+/// What a USB device found at open time must equal for it to be the one
+/// that was scanned: port path, ids, bus number, device address and (when
+/// the scan read one) the serial. `Err` says what differs.
+pub fn same_device(
+    want: &BootDevice,
+    path: &str,
+    ids: (u16, u16),
+    bus: u32,
+    address: u32,
+    serial: Option<&str>,
+) -> Result<(), String> {
+    let mut diff = Vec::new();
+    if path != want.usb_path {
+        diff.push(format!("port path {path}"));
+    }
+    if format!("{:04x}:{:04x}", ids.0, ids.1) != format!("{}:{}", ROM_USB_ID.0, ROM_USB_ID.1) {
+        diff.push(format!("ids {:04x}:{:04x}", ids.0, ids.1));
+    }
+    if bus != want.bus || address != want.address {
+        diff.push(format!("bus {bus} address {address}"));
+    }
+    if !want.serial.is_empty() && serial.is_some_and(|s| !s.eq_ignore_ascii_case(&want.serial)) {
+        diff.push(format!("serial {}", serial.unwrap_or("")));
+    }
+    if diff.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the device that was scanned (USB {}, bus {} address {}, serial {}) is not the one found now ({})",
+            want.usb_path,
+            want.bus,
+            want.address,
+            if want.serial.is_empty() {
+                "?"
+            } else {
+                &want.serial
+            },
+            diff.join(", ")
+        ))
+    }
+}
+
+/// Opens the boot device that was scanned (`want`) and claims its PICOBOOT
+/// interface (vendor class 0xff, subclass 0, protocol 0, one bulk OUT and
+/// one bulk IN endpoint). The device must be the same one: the same port
+/// path, ids, bus, address and serial, else it is refused (it was
+/// unplugged and another plugged in between the scan and now). `Err` says
+/// why; a permission error says so.
+pub fn open(want: &BootDevice) -> Result<NusbPicoboot, String> {
     use nusb::MaybeFuture;
+    let usb_path = want.usb_path.as_str();
+    let mut refused = None;
     let info = nusb::list_devices()
         .wait()
         .map_err(|e| format!("cannot list USB devices: {e}"))?
         .find(|d| {
-            d.sysfs_path().file_name().and_then(|n| n.to_str()) == Some(usb_path)
-                && format!("{:04x}:{:04x}", d.vendor_id(), d.product_id())
-                    == format!("{}:{}", ROM_USB_ID.0, ROM_USB_ID.1)
+            if d.sysfs_path().file_name().and_then(|n| n.to_str()) != Some(usb_path) {
+                return false;
+            }
+            match same_device(
+                want,
+                usb_path,
+                (d.vendor_id(), d.product_id()),
+                u32::from(d.busnum()),
+                u32::from(d.device_address()),
+                d.serial_number(),
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    refused = Some(e);
+                    false
+                }
+            }
         })
-        .ok_or_else(|| format!("no RP2040 boot device on USB {usb_path}"))?;
+        .ok_or_else(|| {
+            refused.unwrap_or_else(|| format!("no RP2040 boot device on USB {usb_path}"))
+        })?;
     let dev = info.open().wait().map_err(|e| {
         if e.kind() == nusb::ErrorKind::PermissionDenied {
             format!("permission denied opening the boot device on USB {usb_path}")
@@ -253,6 +325,28 @@ mod tests {
 
     /// The shipped rules file carries the rule the message prints.
     #[test]
+    fn a_changed_device_is_not_the_scanned_one() {
+        let want = BootDevice {
+            usb_path: "1-1.3".into(),
+            serial: "E667".into(),
+            node: "/dev/bus/usb/001/007".into(),
+            bus: 1,
+            address: 7,
+            accessible: true,
+        };
+        let id = (0x2e8a, 0x0003);
+        assert!(same_device(&want, "1-1.3", id, 1, 7, Some("e667")).is_ok());
+        assert!(same_device(&want, "1-1.3", id, 1, 7, None).is_ok());
+        // unplugged and replugged: a new address
+        let e = same_device(&want, "1-1.3", id, 1, 9, Some("E667")).unwrap_err();
+        assert!(e.contains("bus 1 address 9"), "{e}");
+        // another board on the same port
+        assert!(same_device(&want, "1-1.3", id, 1, 7, Some("E999")).is_err());
+        assert!(same_device(&want, "1-1.3", (0x1d50, 0x614e), 1, 7, None).is_err());
+        assert!(same_device(&want, "1-1.4", id, 1, 7, None).is_err());
+    }
+
+    #[test]
     fn shipped_udev_rule_matches() {
         let f = include_str!("../../../../docs/user/examples/60-kiseki-rp2040.rules");
         assert!(f.lines().any(|l| l == UDEV_RULE));
@@ -293,6 +387,7 @@ mod tests {
         assert!(v[0].accessible);
         assert_eq!(v[0].node, dev.join("bus/usb/001/007"));
         assert_eq!(v[0].serial, "E667");
+        assert_eq!((v[0].bus, v[0].address), (1, 7));
         // root can access anything; the check is meaningful for others
         if !nix::unistd::Uid::effective().is_root() {
             assert!(!v[1].accessible);

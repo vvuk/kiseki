@@ -576,11 +576,11 @@ cannot be established the write is UNVERIFIED and needs a terminal answer
 | USB library | `nusb` 0.2 (pure Rust, MIT/Apache-2.0, no C libusb), behind `PicobootUsb` | PROPOSED |
 | matching | USB port path + `2e8a:0003`; path unknown: refused before the reboot; several on the path: exit 3; a BOOTSEL board only by `--usb-path` | PROPOSED |
 | permission | usbfs node checked with `access(2)` before opening; missing: the udev rule printed (`docs/user/examples/60-kiseki-rp2040.rules`) | PROPOSED |
-| what is written | the pages of `kiseki_uf2::rp2040_pages`: byte-identical to the UF2 file's (tested on the simulated ROM for a contiguous and a sparse image); erase only the sectors holding a page; pages of a written sector outside the image left erased; flash past the last sector untouched (an older, longer image's tail stays, never executed) | PROPOSED |
-| erratum E14 | `kiseki-uf2` completes every touched sector but the last with zero pages; `check` refuses a file that breaks it. The Eddy USB image today is contiguous (410 pages from `0x1000_0000`), so its UF2 is unchanged | impl |
+| what is written | the pages of `kiseki_uf2::rp2040_pages`, the same pages as the UF2 file's: identical bytes over the image's pages (tested on the simulated ROM for a contiguous and a sparse image); NOT identical over the rest of the last sector, which PICOBOOT leaves at 0xFF (the sector is erased) and the ROM's UF2 path leaves "erased but undefined" (datasheet 2.8.4.2 p. 143, erratum RP2040-E14 p. 603; the simulator models it as a pattern; nothing executes there); erase only the sectors holding a page; flash past the last sector untouched (an older, longer image's tail stays, never executed) | PROPOSED |
+| erratum E14 | `kiseki-uf2` completes every touched sector but the last with zero pages; `check` refuses a file of the RP2040 family that breaks it (other families are not subject to this bootrom erratum). The Eddy USB image today is contiguous (410 pages from `0x1000_0000`), so its UF2 is unchanged | impl |
 | verify | READ of every page after all writes, compared; a difference: exit 3, "VERIFY FAILED", no REBOOT | PROPOSED |
 | interrupts | checked before every sector (write and read-back); before the first erase nothing is written; after it a PARTIAL image, no REBOOT, exit 3, recovery: run again with `--usb-path` (after a power cycle hold BOOT at plug-in); the ROM cannot be damaged | PROPOSED |
-| `--uf2-dir` | only for a board already in BOOTSEL; no read-back over mass storage (the come-back check decides) | PROPOSED |
+| `--uf2-dir` | only for a board already in BOOTSEL; no read-back over mass storage (the come-back check decides); a failing sync or a vanished drive after the last byte is not a failure; the board's identity cannot be checked: slice 1's rule (asked on a terminal even with `--yes`; without one `--uf2-dir` and `--yes`) | PROPOSED |
 | other schema | refused (no fallback to reach the ROM) | PROPOSED |
 
 Tests: command vectors byte by byte from tables 175-181 and 187
@@ -588,7 +588,7 @@ Tests: command vectors byte by byte from tables 175-181 and 187
 semantics, alignment refusals and pipe recovery, layout refused before any
 command, a random sparse-image property (every erase and write aligned,
 only the image's sectors erased, flash equals the image), UF2 and PICOBOOT
-leaving identical flash, every fault at its stage, interrupts between
+leaving the same bytes over the image's pages, every fault at its stage, interrupts between
 sectors (`picoboot/mod.rs`); the sysfs scan and the shipped udev rule
 (`picoboot/usb.rs`); the mount's block device to a port path and the UF2
 write (`usb.rs`); the whole flow on a fake Eddy USB that re-enumerates as
@@ -597,7 +597,12 @@ flash then holds (`tests_rp2040.rs`: success, wrong port, two on the path,
 path unknown, moving/heater/other schema, another bootloader, permission
 guidance, interrupt then a re-run by `--usb-path`, faults, a wrong image
 coming back, a blank board in BOOTSEL, `--uf2-dir` verified, wrong drive,
-wrong port, unverified with and without a terminal). All in virtual time;
+wrong port, unverified with and without a terminal); fix round: the
+terminal x `--yes` matrix for a named board (`--usb-path`, `--uf2-dir`), a
+drive that vanishes after the last byte (success through the come-back
+check, and its failure text) against a write that fails mid-way (PARTIAL), a
+timeout followed by INTERFACE_RESET, a boot device replugged between scan
+and open, `INFO_UF2.TXT` variants. All in virtual time;
 no real-time test was needed.
 
 Not shown without hardware (Eddy USB tests in `docs/hardware-test-queue.md`):

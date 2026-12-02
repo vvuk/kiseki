@@ -98,6 +98,7 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
+| firmware flash step (`cargo build-fw --flash`): probe-rs, Katapult over USB, RP2040 ROM bootloader (PICOBOOT and `--uf2-dir`); simulator and fakes only (hardware tests 231 to 235) | 11 | `docs/firmware-flash-proposal.md` |
 | host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
 | host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
 | host daemon slice 2b: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (simulator only; hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |

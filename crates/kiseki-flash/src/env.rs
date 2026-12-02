@@ -168,20 +168,25 @@ pub trait Env {
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
         Vec::new()
     }
-    /// Open the PICOBOOT interface of the boot device on `usb_path`.
+    /// Open the PICOBOOT interface of the boot device that was scanned
+    /// (`dev`): refused if the device found now is another one.
     fn open_picoboot(
         &mut self,
-        usb_path: &str,
+        dev: &crate::picoboot::usb::BootDevice,
     ) -> Result<Box<dyn crate::picoboot::PicobootUsb>, String> {
-        Err(format!("USB {usb_path}: PICOBOOT is not available here"))
+        Err(format!(
+            "USB {}: PICOBOOT is not available here",
+            dev.usb_path
+        ))
     }
     /// The RP2040 boot drive mounted at `dir`: its `INFO_UF2.TXT` and the
     /// USB port path of the device the mount belongs to, if sysfs shows it.
     fn uf2_drive(&self, dir: &Path) -> Result<(String, Option<String>), String> {
         crate::usb::uf2_drive(&kiseki_link::owner::identity_roots().sys, dir)
     }
-    /// Write `uf2` as a new file into the mounted drive `dir` and sync it.
-    fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), String> {
+    /// Write `uf2` as a new file into the mounted drive `dir` and sync it;
+    /// the error says whether every byte had been handed over.
+    fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), crate::usb::Uf2WriteError> {
         crate::usb::write_uf2(dir, uf2)
     }
     /// Read the image file.
@@ -599,9 +604,9 @@ impl Env for SystemEnv {
 
     fn open_picoboot(
         &mut self,
-        usb_path: &str,
+        dev: &crate::picoboot::usb::BootDevice,
     ) -> Result<Box<dyn crate::picoboot::PicobootUsb>, String> {
-        Ok(Box::new(crate::picoboot::usb::open(usb_path)?))
+        Ok(Box::new(crate::picoboot::usb::open(dev)?))
     }
 
     fn hold_interrupts(&mut self, on: bool) {

@@ -1,6 +1,12 @@
 # Access to the RP2040's ROM USB bootloader (BOOTSEL, USB id 2e8a:0003) for
 # `cargo build-fw ... --flash` (method rp2040-rom, PICOBOOT over USB) without
-# root: the logged-in user (uaccess) and the plugdev group may open it.
+# root. TAG+="uaccess" gives access to the user logged in at the machine's
+# seat (a desktop or console session; systemd-logind). It does NOT cover an
+# ssh login without a seat: for that, add a group your user is in, for
+# example by replacing the TAG with GROUP="plugdev" (not every distribution
+# has that group; udev logs an unknown group and ignores it) or any group
+# that exists on yours:
+#   SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="<your group>"
 # Install: sudo cp 60-kiseki-rp2040.rules /etc/udev/rules.d/
 #          sudo udevadm control --reload-rules && sudo udevadm trigger
-SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", TAG+="uaccess"
