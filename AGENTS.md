@@ -372,7 +372,7 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-eddy-usb --board --print >/dev/null
 # the same for every device of every config in configs/printers/ (add a line
 # when a config or device is added)
-for c in ender3-skr-mini ender3-hwtest ender3-eddy-hwtest; do \
+for c in ender3-skr-mini ender3-hwtest ender3-heat-hwtest ender3-eddy-hwtest; do \
   cargo build-fw configs/printers/$c.kdl --device main --print >/dev/null || break; done \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
