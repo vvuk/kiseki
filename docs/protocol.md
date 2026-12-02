@@ -554,7 +554,20 @@ in `kiseki-proto` (`Liveness`, `EndpointDecl::liveness`,
 `host_liveness_table_is_pinned` pins the table. fw-core applies it at the
 end of each message's dispatch (`link.rs`); the timer's writer is
 unchanged (L, `heard_now`), and a driver enable or heater command still
-restarts it before it takes effect.
+restarts it before it takes effect (once its body decoded). **A request
+that commanded nothing does not count**: a body that does not decode
+(`WireError::DeserFailed`, or a dropped undecodable topic) and a
+`driver/reg` write the device refuses (no such motor, bus busy, motor
+active) never restart the timer; a well-formed command does, even when
+the device then refuses its content (a `motor/enable` refused as
+unconfigured, a `heater/cfg` the thermal core rejects): it shows a live
+host and cannot energise anything the refusal let through. Fan, LED and
+pin-toggle commands are not restarted *before* they take effect (only
+enable and heater are: they can energise a driver or heater, which
+`HostLost` releases); they count at the end of dispatch like everything
+else, so none is lost, and `HostLost` does not gate fans or pins the way
+it gates enable and heater commands. Tests:
+`tests_host::undecodable_and_refused_requests_do_not_count`.
 
 | class | messages |
 |---|---|
@@ -598,6 +611,31 @@ restarts it before it takes effect.
   (`kiseki-machine/tests/liveness.rs`); a 12 s `G4` and a 12 s pause in
   a print at 1 s (`kiseki-gcode/tests/job.rs`); homing and dwell as
   before (`kiseki-machine/tests/host_loss.rs`).
+- **Tests that depend on the lifeline** (review of ksk-ah7s): heaters,
+  fans and LEDs send `heater/set`/`fan/set`/`led/write` periodically,
+  and those count, so a test on a config with them holds even with no
+  lifeline at all. The tests that prove the lifeline run on **bare
+  configs** (`common::bare`: no heaters, temperature sensors, fans, LEDs
+  or neopixels) and measure it on the device: the simulator logs the
+  device tick of every restart of the host-loss timer
+  (`SimConfig::record_host_heard`, `SimHandle::host_heard_max_gap`), and
+  each test asserts the longest gap between counting messages (also the
+  one from the last to the end of the run) at most 250 ms plus one 20 ms
+  service pass plus the link delays. Measured, ten virtual minutes idle:
+  106 to 163 ms (the 100 ms clock service); a Faulted machine 260 ms
+  (the 250 ms liveness on a 20 ms pass); a 3.3 s homing 251 ms on the device that moves and 296 ms on one outside the
+  move (the homing's setup and read-back are blocking boundaries that send it
+  nothing; under a third of the 1 s minimum timeout, not fixed: it would shift
+  every recorded stream); a
+  3 s streamer cruise 250 ms; a 12 s `G4` and pause in a print 251 ms.
+  Each test fails when the clients are not sessions, when the Faulted
+  service, the trigger wait, the streamer or the print run's sampler
+  sends `kiseki/clock` instead, and when the interval is stretched to
+  1 s (mutations listed in the fix round of the ksk-ah7s handoff). The
+  interactive `kiseki-cli --config F --sim machine` prompt blocks its
+  main thread on stdin and sends nothing: the `Machine`'s service thread
+  keeps the session alive meanwhile (`kiseki-cli/tests/interactive_liveness.rs`
+  runs the real binary on a bare config at 1 s for 3.5 s of real time).
 
 ## Driver register bus (protocol 7, PROPOSED)
 

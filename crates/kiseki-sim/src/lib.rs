@@ -271,6 +271,9 @@ pub struct SimConfig {
     /// Record every step sample with its tick ([`SimOutputs::step_log`];
     /// determinism tests).
     pub record_steps: bool,
+    /// Record the device tick of every message that restarted the
+    /// host-loss timer ([`SimOutputs::host_heard_log`]; liveness tests).
+    pub record_host_heard: bool,
     /// Device id reported at identify (default [`DEFAULT_SIM_ID`]).
     pub device_id: kiseki_proto::DeviceId,
     /// Simulated chip unique id (feeds the CAN discovery key; give two
@@ -393,6 +396,7 @@ impl Default for SimConfig {
             resources: SimResources::default(),
             max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
             record_steps: false,
+            record_host_heard: false,
             device_id: kiseki_proto::DeviceId::new(DEFAULT_SIM_ID).unwrap_or_default(),
             unique_id: Vec::new(),
             discovery_key: None,
@@ -503,6 +507,10 @@ pub struct SimOutputs {
     pub enabled: Vec<bool>,
     /// The driver was enabled at some point since boot, per motor.
     pub ever_enabled: Vec<bool>,
+    /// The device tick at which each message restarted the host-loss
+    /// timer, in order, when [`SimConfig::record_host_heard`] is on (what
+    /// the firmware's `heard` word held: a restart seen once per service).
+    pub host_heard_log: Vec<Tick>,
     /// Every step sample (device tick, motor, microsteps) when
     /// [`SimConfig::record_steps`] is on.
     pub step_log: Vec<(Tick, u8, i32)>,
@@ -534,6 +542,7 @@ impl SimOutputs {
             enabled: vec![false; motors],
             ever_enabled: vec![false; motors],
             step_log: Vec::new(),
+            host_heard_log: Vec::new(),
             segment_log: Vec::new(),
             timed_log: Vec::new(),
             sample_log: Vec::new(),
@@ -1161,6 +1170,33 @@ impl SimHandle {
         self.clock.time.clone()
     }
 
+    /// Entries of [`SimOutputs::host_heard_log`] so far.
+    pub fn host_heard_len(&self) -> usize {
+        self.outputs.lock().map_or(0, |o| o.host_heard_log.len())
+    }
+
+    /// The longest time the device ran without its host-loss timer being
+    /// restarted, measured on the device's own clock: between consecutive
+    /// log entries from entry `from` on (the one before `from` is the first
+    /// edge), and from the last entry to now. Needs
+    /// [`SimConfig::record_host_heard`]; `None` when the log is empty.
+    /// Also returns the entries counted from `from`.
+    pub fn host_heard_max_gap(&self, from: usize) -> Option<(Duration, usize)> {
+        let log = self.outputs.lock().ok()?.host_heard_log.clone();
+        let mut prev = *log.get(from.saturating_sub(1))?;
+        let mut worst = 0u32;
+        for t in log.iter().skip(from) {
+            worst = worst.max(t.wrapping_sub(prev));
+            prev = *t;
+        }
+        worst = worst.max(self.clock.now().wrapping_sub(prev));
+        let n = log.len().saturating_sub(from);
+        Some((
+            Duration::from_secs_f64(f64::from(worst) / self.clock.true_rate()),
+            n,
+        ))
+    }
+
     /// Snapshot of outputs.
     pub fn outputs(&self) -> SimOutputs {
         self.outputs.lock().map(|o| o.clone()).unwrap_or_default()
@@ -1398,6 +1434,8 @@ struct CoreN<const M: usize> {
     backlog: std::collections::VecDeque<Vec<u8>>,
     /// Device tick up to which the transmit queue's drain is accounted.
     tx_last: Tick,
+    /// The firmware's `heard` count last logged ([`SimConfig::record_host_heard`]).
+    heard_seen: u32,
     /// The overrun guard tripped (`tick_overrun`): as the firmware's
     /// motion interrupt, M and H no longer run. A lock-out raised by board
     /// code (`lock_out`) keeps them running.
@@ -1564,6 +1602,7 @@ impl<const M: usize> CoreN<M> {
             },
             backlog: std::collections::VecDeque::new(),
             tx_last: hooks.clock.now(),
+            heard_seen: 0,
             tripped: false,
             hooks,
             eddy_probe_last,
@@ -1700,6 +1739,15 @@ impl<const M: usize> Core for CoreN<M> {
             l.led_poll(hal, now);
         }
         hooks.host_alive.store(l.host_active(), Ordering::Relaxed);
+        if self.cfg.record_host_heard {
+            let (count, tick) = l.host_heard();
+            if count != self.heard_seen {
+                self.heard_seen = count;
+                if let Ok(mut o) = hal.outputs.lock() {
+                    o.host_heard_log.push(tick);
+                }
+            }
+        }
         // The driver bus runs outside `handle`, as on hardware; socket
         // jobs are taken as the firmware's socket task takes them.
         if let Some(job) = l.take_socket_job(out) {

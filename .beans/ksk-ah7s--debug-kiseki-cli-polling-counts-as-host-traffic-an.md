@@ -46,3 +46,23 @@ Found while fixing ksk-qung. Identify and describe no longer restart a device's 
 - Docs: protocol.md "Host liveness", host-architecture, daemon-proposal
   section 13 row, decisions, user guide pages 04 and 08, dev guide 03,
   AGENTS.md, hardware test #228.
+
+## Fix round (review REVIEW-ah7s)
+
+- The review found the liveness tests masked by heater/fan/LED traffic
+  (those count). Added bare-config tests (`common::bare`) with a
+  device-side observer (`SimConfig::record_host_heard`,
+  `SimHandle::host_heard_max_gap`): idle 10 minutes (USB, USB+CAN, shared
+  CAN bus, RP2040), Faulted holding Z 10 minutes, homing wait, probe
+  homing, a print with a 12 s G4 and pause, the streamer, and the real
+  interactive CLI binary. Each fails under the three mutations (clients
+  not sessions, Faulted service sending the clock, interval 1 s).
+- A request that commanded nothing no longer counts (undecodable body,
+  refused `driver/reg` write); fw-core test.
+- The device-side gap of a device outside a homing move reached 296 ms
+  (blocking boundaries around the move); not changed (a lifeline there
+  would shift every recorded stream), the test allows it and says why.
+- Hardware test renumbered #228, step (b) on a bare config, step (c) turns
+  the extruder only.
+- Superseded ksk-qung row repaired. Bug filed for the slow-up-link
+  bring-up underrun the review found: ksk-6kxy.

@@ -692,13 +692,20 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         let k = &hdr.key;
         let mut known = true;
-        // An `OnWrite` request that writes (set by its handler below).
+        // An `OnWrite` request that writes and was accepted (set by its
+        // handler below).
         let mut writes = false;
+        // False once the body failed to decode: a request that commanded
+        // nothing never restarts the timer (ksk-ah7s review 6).
+        let mut decoded = true;
         macro_rules! req {
             ($t:ty, |$r:ident| $e:expr) => {
                 match decode::<$t>(body) {
                     Ok($r) => $e,
-                    Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+                    Err(_) => {
+                        decoded = false;
+                        self.wire_error(out, &hdr, WireError::DeserFailed)
+                    }
                 }
             };
         }
@@ -706,12 +713,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             ($t:ty, |$r:ident| $e:expr) => {
                 match decode::<$t>(body) {
                     Ok($r) => $e,
-                    Err(_) => self.count_bad(),
+                    Err(_) => {
+                        decoded = false;
+                        self.count_bad()
+                    }
                 }
             };
         }
         // A message that energises an output (a driver enable, a heater
-        // command) restarts the host-loss timer BEFORE it takes effect, not
+        // command) restarts the host-loss timer BEFORE it takes effect (once
+        // its body decoded: see `restart_first` below), not
         // after: otherwise an enable that is the first counted message after
         // a long silence (pre-session identifies do not count) could be
         // applied by M and then, with H preempting L before the restart at
@@ -719,14 +730,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // at once as `HostLost` (review finding 3 of ksk-qung). Both keys are
         // in every image, so this never counts a key the image does not know.
         #[cfg(test)]
-        let energises_ok = !self.not_host;
+        let restart_first = !self.not_host;
         #[cfg(not(test))]
-        let energises_ok = true;
-        if energises_ok
-            && (key_matches(k, MotorEnableEp::REQ_ID) || key_matches(k, HeaterSetTopic::TOPIC_ID))
-        {
-            p.lw().heard_now(p.tok(), hal.now());
-        }
+        let restart_first = true;
         if key_matches(k, Identify::REQ_ID) {
             let id = self.identity(hal);
             self.reply(out, &hdr, Identify::RESP_ID, &id);
@@ -867,6 +873,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             });
         } else if key_matches(k, MotorEnableEp::REQ_ID) {
             req!(MotorEnable, |r| {
+                if restart_first {
+                    p.lw().heard_now(p.tok(), hal.now());
+                }
                 let gated = self.gated(hal, r.motor);
                 let writing = self.write_pending(r.motor);
                 self.forward_m(
@@ -888,10 +897,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             });
         } else if key_matches(k, DriverRegEp::REQ_ID) {
             req!(DriverReg, |r| {
-                writes = r.write.is_some();
+                let write = r.write.is_some();
                 if let Err(e) = self.driver_request(hal, p, hdr, r) {
+                    // Refused: it commanded nothing, so it does not count.
                     let res: DriverRegResult = Err(e);
                     self.reply(out, &hdr, DriverRegEp::RESP_ID, &res);
+                } else {
+                    writes = write;
                 }
             });
         } else if key_matches(k, DriverAttachEp::REQ_ID) {
@@ -954,12 +966,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 HouseCmd::FanConfig(hdr, r)
             ));
         } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
-            topic!(HeaterSet, |r| self.forward_h(
-                p,
-                out,
-                None,
-                HouseCmd::HeaterSet(r)
-            ));
+            topic!(HeaterSet, |r| {
+                if restart_first {
+                    p.lw().heard_now(p.tok(), hal.now());
+                }
+                self.forward_h(p, out, None, HouseCmd::HeaterSet(r))
+            });
         } else if key_matches(k, FanSetTopic::TOPIC_ID) {
             topic!(FanSet, |r| self.forward_h(
                 p,
@@ -1048,8 +1060,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // `kiseki/host/alive`. Every known message still marks a host as
         // seen (held faults go out to whoever talks to the board).
         let counts = match host_liveness(*k) {
-            Some(Liveness::Counts) => true,
-            Some(Liveness::OnWrite) => writes,
+            Some(Liveness::Counts) => decoded,
+            Some(Liveness::OnWrite) => writes && decoded,
             Some(Liveness::Never) | None => false,
         };
         if known {

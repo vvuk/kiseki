@@ -401,6 +401,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn host_active(&self) -> bool {
         self.l.host_seen() && !self.p.hw().host_expired()
     }
+    /// (count, device tick) of the last message that restarted the
+    /// host-loss timer (a test and simulator observer; read-only).
+    pub fn host_heard(&self) -> (u32, Tick) {
+        self.p.lw().heard()
+    }
     /// See [`Device::host_link_lost`] (heater pins forced off by L at once).
     pub fn host_link_lost<H: LinkHal>(&mut self, hal: &mut H) {
         self.l.host_link_lost(hal, &mut self.p);

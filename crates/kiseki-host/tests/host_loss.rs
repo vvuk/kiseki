@@ -28,7 +28,10 @@ fn setup() -> (Client<CanLink<VirtualCan>>, SimHandle) {
     d.link().delay_handle().set(DELAY);
     let sim = spawn_virtual(
         CanLink::with_clock(d, DEV_TX, HOST_TX, clock.clone()),
-        SimConfig::default(),
+        SimConfig {
+            record_host_heard: true,
+            ..SimConfig::default()
+        },
     );
     let mut c = Client::new(CanLink::with_clock(h, HOST_TX, DEV_TX, clock));
     let caps = c.identify().unwrap().caps;
@@ -253,6 +256,9 @@ fn streamer_keeps_the_device_alive_during_long_segments() {
         segment_from_poly(0.01, 0.0, 0.0, n),
         decel_to_rest(0.01, 100),
     ];
+    // Counting messages so far: the enables, the timeout set (the clock
+    // samples above are reads and do not count).
+    let from = sim.host_heard_len();
     let pos = c
         .request::<Position>(&GetPosition { motor: 0 })
         .unwrap()
@@ -265,4 +271,10 @@ fn streamer_keeps_the_device_alive_during_long_segments() {
     assert!(clk.elapsed(t0) > Duration::from_secs(3));
     assert!(sim.outputs().enabled.iter().all(|e| *e));
     assert_eq!(c.clear_fault().unwrap(), None);
+    // Measured on the device: the streamer's own lifeline (nothing else
+    // sends a counting message) left it at most 250 ms + the link without
+    // one (a literal: a stretched `HOST_ALIVE_INTERVAL` must fail this).
+    let (gap, n) = sim.host_heard_max_gap(from).unwrap();
+    println!("streamer: {n} restarts, longest gap {gap:?}");
+    assert!(gap <= Duration::from_millis(255), "{gap:?}");
 }

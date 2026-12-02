@@ -232,6 +232,45 @@ fn a_timeout_set_counts_a_query_does_not() {
     assert!(!d.motor_enabled(0));
 }
 
+/// ksk-ah7s review 6: a request that commanded nothing does not restart the
+/// timer: undecodable bodies of every counting endpoint (enable, heater,
+/// fan, driver register, timeout) and a refused driver-register write
+/// (no such motor), repeated every 4 s, leave the drivers to release at
+/// the timeout counted from the last accepted command.
+#[test]
+fn undecodable_and_refused_requests_do_not_count() {
+    let mut d = dev_at(0);
+    enable(&mut d, 0);
+    let mut released_at = None;
+    for i in 0..8u32 {
+        let mut o = out();
+        // Bodies that do not decode: empty for the structs, a bad `Option`
+        // tag for the timeout.
+        send(&mut d, &mut o, MotorEnableEp::REQ_ID, &());
+        send(&mut d, &mut o, HeaterSetTopic::TOPIC_ID, &());
+        send(&mut d, &mut o, FanSetTopic::TOPIC_ID, &());
+        send(&mut d, &mut o, DriverRegEp::REQ_ID, &());
+        send(&mut d, &mut o, HostTimeoutEp::REQ_ID, &9u8);
+        // A well-formed write the device refuses (no motor 7).
+        let w = DriverReg {
+            motor: 7,
+            reg: 0x10,
+            write: Some(1),
+        };
+        send(&mut d, &mut o, DriverRegEp::REQ_ID, &w);
+        let res = o.all::<DriverRegResult>(DriverRegEp::RESP_ID);
+        assert!(res.iter().any(|r| r.is_err()), "{res:?}");
+        let f = run(&mut d, 1_000, 100);
+        if released_at.is_none() && !d.motor_enabled(0) {
+            assert_eq!(f.len(), 1, "{f:?}");
+            assert_eq!(f[0].code, FaultCode::HostLost);
+            released_at = Some((i + 1) * 1_000);
+        }
+    }
+    // The default timeout is 5 s from the enable.
+    assert_eq!(released_at, Some(5_000));
+}
+
 /// The plain clock exchange is a read now; the lifeline counts.
 #[test]
 fn clock_is_a_read_host_alive_counts() {

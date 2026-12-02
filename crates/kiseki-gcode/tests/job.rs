@@ -581,3 +581,100 @@ fn long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
     });
     down(m, sim);
 }
+
+/// Review finding 1 (ksk-ah7s): the same 12 s dwell and 12 s pause on a
+/// BARE config: no heaters, temperature sensors, fans, LEDs or neopixels
+/// and no M104/M140/M106 in the program, so no periodic `heater/set` or
+/// `fan/set` (which COUNT as host traffic at the device) can hide a broken
+/// lifeline; only `kiseki/host/alive` (the idle service, and the print
+/// run's `sample_async` while moves are queued) restarts the 1 s timer.
+/// Asserted on the device: the longest time without a counting message
+/// over the whole run is at most 250 ms + the 20 ms service pass + link.
+#[test]
+fn bare_long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
+    let mut cfg = config_1s();
+    cfg.heaters.clear();
+    cfg.sensors.clear();
+    cfg.fans.clear();
+    cfg.leds.clear();
+    cfg.neopixels.clear();
+    // Extrusion needs a heater (cold-extrusion guard): XYZ moves only.
+    cfg.extruder = None;
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(9)),
+            start: Some([100.0, 100.0, 10.0]),
+            record_host_heard: true,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let from = sim.device(0).host_heard_len();
+    let program: String = generate(&TestPrint {
+        layers: 3,
+        centre: [110.0, 110.0],
+        radius: 8.0,
+        chord: 0.4,
+        heat: None,
+    })
+    .lines()
+    .filter(|l| *l != "M84" && !l.starts_with("M82") && !l.starts_with("M83"))
+    .map(|l| {
+        let w: Vec<&str> = l
+            .split_whitespace()
+            .filter(|t| !t.starts_with('E') || l.starts_with(';'))
+            .collect();
+        // A command left with no word (`G92 E0`, `G1 E-1 F...`) would act
+        // on every axis (`G92`) or only set the feed: drop it.
+        let had_e = l.split_whitespace().any(|t| t.starts_with('E'));
+        if had_e && (w.len() < 2 || w.iter().skip(1).all(|t| t.starts_with('F'))) {
+            String::new()
+        } else {
+            format!("{}\n", w.join(" "))
+        }
+    })
+    .collect();
+    assert!(!program.contains("M104") && !program.contains("M140") && !program.contains("M106"));
+    let half = program.lines().count() / 2;
+    let quarter = program.lines().count() / 4;
+    let text: String = program
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == quarter {
+                format!("G4 P12000\n{l}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    let on = sim.device(0).outputs().enabled;
+    assert!(on.iter().any(|e| *e));
+    let j = job(&text);
+    let h = j.handle();
+    let mut asked = false;
+    let r = j.run(&m, |s: &JobStatus| {
+        assert_eq!(sim.device(0).outputs().enabled, on, "a driver released");
+        if !asked && s.state == JobState::Running && s.read.lines > half {
+            asked = true;
+            h.pause();
+        }
+        if s.state == JobState::Paused && s.paused >= Duration::from_secs(12) {
+            h.resume();
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(r.status.paused >= Duration::from_secs(12));
+    assert_eq!(sim.device(0).outputs().enabled, on);
+    let (gap, n) = sim.device(0).host_heard_max_gap(from).unwrap();
+    println!("bare print: {n} restarts, longest gap {gap:?}");
+    // 250 ms lifeline period + one 20 ms service pass + the 200 us links.
+    assert!(gap <= Duration::from_millis(271), "{gap:?}");
+    m.with_devices(|devs, _| {
+        assert_eq!(devs[0].client.clear_fault().unwrap(), None);
+    });
+    down(m, sim);
+}

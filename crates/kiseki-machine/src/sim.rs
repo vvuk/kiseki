@@ -50,6 +50,9 @@ pub struct SimOptions {
     /// Record every device's step samples with ticks
     /// (`SimOutputs::step_log`).
     pub record_steps: bool,
+    /// Record when each device's host-loss timer was restarted
+    /// (`SimOutputs::host_heard_log`; liveness tests).
+    pub record_host_heard: bool,
     /// Record every segment each device is sent
     /// (`SimOutputs::segment_log`; the bench replay of a print).
     pub record_segments: bool,
@@ -260,6 +263,7 @@ impl Default for SimOptions {
             delay_up: Vec::new(),
             jitter: Vec::new(),
             record_steps: false,
+            record_host_heard: false,
             record_segments: false,
             start: None,
             pty: false,
@@ -478,6 +482,7 @@ impl SimPrinter {
                 resources: res,
                 max_steps_per_tick,
                 record_steps: opts.record_steps,
+                record_host_heard: opts.record_host_heard,
                 record_segments: opts.record_segments,
                 device_id: opts
                     .device_id

@@ -135,3 +135,81 @@ pub fn ender_z_switch() -> String {
         "home-trigger-height 2\n    calibration-xy 117.5 117.5",
     )
 }
+
+/// `cfg` with every source of periodic COUNTING traffic removed, and the
+/// shortest host-loss timeout (1 s) on every device (ksk-ah7s): no heaters,
+/// temperature sensors, fans or LEDs (the thermal pass sends `heater/set`
+/// and `fan/set` every cycle, LED writes go out on change, and all of them
+/// count as host traffic at the device), so the only thing that restarts a
+/// device's host-loss timer in an idle or waiting session is the lifeline
+/// (`kiseki/host/alive`). A test that holds drivers on such a config for
+/// longer than the timeout depends on the lifeline.
+pub fn bare(mut cfg: PrinterConfig) -> PrinterConfig {
+    cfg.heaters.clear();
+    cfg.sensors.clear();
+    cfg.fans.clear();
+    cfg.leds.clear();
+    cfg.neopixels.clear();
+    for d in &mut cfg.devices {
+        d.host_loss_timeout = kiseki_config::HostLossTimeout::Millis(1_000);
+    }
+    cfg
+}
+
+/// `so` recording, per device, every restart of the host-loss timer.
+pub fn recording(mut so: SimOptions) -> SimOptions {
+    so.record_host_heard = true;
+    so
+}
+
+/// The most a healthy session may leave a device without a counting
+/// message: the lifeline period (250 ms, a literal on purpose: it is the
+/// rule's number, a changed `LIFELINE_MAX_PERIOD` must not move it) plus what
+/// the links add on device `i` (both directions and the jitter), and one
+/// pass of the machine's 20 ms service loop (the periods are checked at
+/// its ticks, so the Faulted service's 250 ms lands at 260 ms).
+pub fn lifeline_bound(so: &SimOptions, i: usize) -> Duration {
+    let pick = |v: &Vec<Duration>| v.get(i % v.len().max(1)).copied().unwrap_or_default();
+    let down = pick(&so.delay);
+    let up = if so.delay_up.is_empty() {
+        down
+    } else {
+        pick(&so.delay_up)
+    };
+    Duration::from_millis(250) + Duration::from_millis(20) + down + up + 2 * pick(&so.jitter)
+}
+
+/// Assert, on the device side, that device `i` of `sim` was never left
+/// longer than [`lifeline_bound`] without a message that restarted its
+/// host-loss timer since log entry `from` (see
+/// `SimHandle::host_heard_max_gap`); returns the measured gap.
+pub fn assert_lifeline_gap(
+    what: &str,
+    sim: &SimPrinter,
+    so: &SimOptions,
+    i: usize,
+    from: usize,
+) -> Duration {
+    assert_lifeline_gap_within(what, sim, so, i, from, Duration::ZERO)
+}
+
+/// As [`assert_lifeline_gap`] with `extra` more allowed: for a run that
+/// has a blocking operation boundary (a homing's setup and read-back send
+/// the devices outside the move nothing).
+pub fn assert_lifeline_gap_within(
+    what: &str,
+    sim: &SimPrinter,
+    so: &SimOptions,
+    i: usize,
+    from: usize,
+    extra: Duration,
+) -> Duration {
+    let (gap, n) = sim
+        .device(i)
+        .host_heard_max_gap(from)
+        .unwrap_or_else(|| panic!("{what}: device {i}: nothing logged"));
+    let bound = lifeline_bound(so, i) + extra;
+    println!("{what}: device {i}: {n} restarts, longest gap {gap:?} (bound {bound:?})");
+    assert!(gap <= bound, "{what}: device {i}: gap {gap:?} > {bound:?}");
+    gap
+}
