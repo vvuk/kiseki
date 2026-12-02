@@ -67,7 +67,7 @@ application offsets per chip; CAN bit rate fixed at Katapult build time.
 | | USB serial | CAN |
 |---|---|---|
 | boards | SKR Mini E3 V3.0, Octopus V1.1 H723 (and F4 variants) | EBB36 CAN V1.2 |
-| unverified | the protocol against a real Katapult (CRC as stated by the user, NACK behaviour as stated by the user, `docs/katapult-interface.md` "NACK and resynchronisation"); manufacturer/product strings | **the CAN identifiers Katapult uses for its admin/query/set-id traffic and how a node gets a data id: not in `protocol.md`; must be read from the README or minimal source (interface facts only) before slice 4 (OPEN O1)**; whether Katapult's FDCAN on G0B1 works (test 88); "query lists nodes only with a single node waiting" (README) |
+| unverified | the protocol against a real Katapult (CRC as stated by the user, NACK behaviour as stated by the user, `docs/katapult-interface.md` "NACK and resynchronisation"); manufacturer/product strings | the CAN identifiers are now user-stated (`docs/katapult-interface.md` "CAN identifiers and node id assignment"); **formerly open: the CAN identifiers Katapult uses for its admin/query/set-id traffic and how a node gets a data id: not in `protocol.md`; must be read from the README or minimal source (interface facts only) before slice 4 (OPEN O1)**; whether Katapult's FDCAN on G0B1 works (test 88); "query lists nodes only with a single node waiting" (README) |
 | host needs | nothing beyond Kiseki (serial access as today) | SocketCAN interface up at the Katapult build's bit rate (as for Kiseki) |
 | failure leaves | see below | see below |
 

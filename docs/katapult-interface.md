@@ -171,7 +171,7 @@ Read 2026-11-27 (README, `src/Kconfig`, `src/stm32/Kconfig`,
 | Boot entry (RAM request word, empty application, button, double reset) has no transport-specific branch: the same RAM request works for a USB or a CAN build | `src/bootentry.c` | src |
 | Katapult on CAN uses its own protocol and addresses a node by a 6-byte UUID ("Get CANbus id" command) | `protocol.md` | doc |
 | CAN flashing: `flashtool.py -i can0 -q` lists nodes (only with a single node waiting, per the README), `flashtool.py -i can0 -f <bin> -u <uuid>` flashes; `-i` defaults to `can0` | README | doc |
-| The CAN identifiers Katapult uses | not read | **uncertain**; they are not Kiseki's discovery ids, so a node in Katapult is invisible to `kiseki-cli devices` |
+| The CAN identifiers Katapult uses | user-provided description 2026-12-01, section "CAN identifiers and node id assignment" below | user-stated, **not verified by us**; they are not Kiseki's discovery ids, so a node in Katapult is invisible to `kiseki-cli devices` |
 
 Kiseki enters Katapult on CAN with its own `kiseki/bootloader/enter`
 request over the node link (heaters and drivers off, reply, RAM request,
@@ -277,3 +277,87 @@ retry budget must allow for that (a too-long length waits for at most 128
 bytes in total), and a resend must never be counted as a second write (blocks
 are addressed, so writing a block twice is harmless). The simulated Katapult
 used in the tests behaves exactly as this table says.
+
+### CAN identifiers and node id assignment: user-provided description (2026-12-01)
+
+Source: the user's description of Katapult's external CAN interface, not
+verified by us on hardware (hardware test of flash slice 4). Standard 11-bit
+identifiers.
+
+Fixed identifiers:
+
+| CAN id | direction | purpose |
+|---|---|---|
+| `0x3F0` | host to all nodes | admin commands, broadcast |
+| `0x3F1` | node to host | admin replies |
+
+Another firmware's CAN admin scheme uses the same two identifiers with
+different command numbers, so each side ignores the other's assignments; a
+bus may carry both. Checked against Kiseki's identifier map
+(`docs/protocol.md` "CAN identifier map", 2026-12-01): `0x3F0`/`0x3F1` and
+`0x200` upwards (Katapult node ids from 128) lie in Kiseki's unassigned range
+`0x180..=0x6FF`, so there is no collision; Kiseki's own nodes use the same
+`0x100 + 2N` mapping for `N` in `0..=63` (`0x100..=0x17F`), so a Katapult node
+must never be given a node id below 128. Slice 4 marks these ranges in the
+identifier map.
+
+Admin commands on `0x3F0` (byte 0 is the command; other values are ignored):
+
+| cmd | name | payload | node behaviour |
+|---|---|---|---|
+| `0x00` | query unassigned | `[0x00]` | only a node without an assigned id replies, on `0x3F1` |
+| `0x11` | set node id | `[0x11, uuid0..uuid5, nodeid]` (8 bytes) | the node whose UUID matches takes `nodeid`; a node with another UUID that currently holds `nodeid` drops its id; ignored if shorter than 8 bytes |
+| `0x12` | clear node id | `[0x12]` | every Katapult node drops its id |
+
+Reply to a query, on `0x3F1`, 8 bytes: `[0x20, uuid0..uuid5, 0x11]`. `0x20`
+means "I need a node id". The last byte names the set-id command the node
+understands: `0x11` identifies a node in Katapult (a node of the other
+firmware answers with a different value there), so the host keeps only
+replies whose last byte is `0x11`.
+
+UUID: 6 bytes, the first 6 bytes of fasthash64 (seed `0xA16231A7`) of the
+chip's unique serial number, sent in the order shown. Kiseki does not need to
+compute it if it reads it from the query reply; matching the node to the
+board being flashed is then by "the one node that newly appeared as a
+bootloader" (flash proposal) or by a UUID the user gives; computing it from
+the chip UID Kiseki's own firmware knows would allow an exact match and needs
+the hash specified from a public description of fasthash64, not from
+Katapult's source (decide in slice 4).
+
+Per-node identifiers once assigned: CAN id = `0x100 + 2 * nodeid`.
+
+| CAN id | direction | carries |
+|---|---|---|
+| `0x100 + 2n` (even) | host to node | command frames, as a byte stream |
+| `0x100 + 2n + 1` (odd) | node to host | reply frames, as a byte stream |
+
+- Byte stream: the `01 88 ... 99 03` frames of the flash protocol are not
+  aligned with CAN messages; they are cut into pieces of up to 8 bytes in
+  each direction and joined on arrival.
+- Katapult's own flash tool starts at node id 128 (`0x200` host to node,
+  `0x201` node to host; a second node 129: `0x202`/`0x203`). Node ids below
+  128 are left to the other firmware's assignments, which use the same
+  mapping.
+- Conflict detection: a node that sees traffic it did not send on its own
+  reply identifier assumes a duplicate id and drops its own. With the set-id
+  rule above, two nodes cannot keep one id for long.
+- Before an id is assigned a node listens only on `0x3F0`; anything it would
+  have sent as a command reply is discarded.
+
+Flashing sequence as described (the first step of Katapult's own tool makes a
+node running the other firmware reboot into Katapult, with an admin command
+Katapult itself ignores; Kiseki does not use it: a Kiseki device enters the
+bootloader through Kiseki's own bootloader request):
+
+1. Kiseki's bootloader request to the device (over Kiseki's CAN link).
+2. On `0x3F0`: `[0x12]`, clearing the node ids of Katapult nodes already listening.
+3. Optionally on `0x3F0`: `[0x00]`; collect `0x20` replies on `0x3F1`, keeping those whose last byte is `0x11`.
+4. On `0x3F0`: `[0x11, uuid..., 128]`; the node now listens on `0x200` and replies on `0x201`.
+5. The framed protocol over `0x200`/`0x201`: connect, write blocks, EOF, complete. `CMD_GET_CANBUS_ID` (`0x16`) confirms the UUID of the node being talked to.
+
+Points for slice 4 that this raises: step 2 clears the ids of EVERY Katapult
+node on the bus (harmless to nodes not in Katapult; say so in the plan
+output); a bus shared with devices of another firmware must not be disturbed
+(Kiseki sends only `0x00`, `0x11`, `0x12` on `0x3F0`); the one-interface
+ownership lock (`can-<if>.lock`) already keeps a second Kiseki host off the
+bus during the flash.
