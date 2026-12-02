@@ -5776,71 +5776,108 @@ pull-ups off, 100 kHz).
 - **Output to keep:** time of the kill and of the release (stopwatch), the
   loop's output, the `clear-fault` and `move` outputs.
 
-## 229. First flash through the tool: probe-rs, drivers off (ksk-nku4) (needs the user)
+## 229. First flash through the tool: probe-rs, identity check, drivers off (ksk-nku4) (needs the user)
 
-- **Energised:** nothing. Before the test: no daemon or `kiseki-cli`
-  session running, every driver off (`kiseki-cli --config ... machine
-  status` shows none enabled, or the board freshly powered), no heater
-  configured. The board resets during the test: nothing may hold Z (the
-  belted Z of this Ender drops when its driver releases); if anything is
-  enabled, stop and support the carriage first.
+- **Energised:** only the board's logic (USB) and, during the write, the
+  probe; motor supply may be on but no driver is enabled and no heater is
+  configured. The user is present for the whole test. The board resets
+  during the test: **a held Z drops on reset** (the belted Z of this Ender,
+  "Z session rule" above), so before starting rest the carriage on the bed
+  or on a block and keep it supported throughout. Before the test: no
+  daemon or `kiseki-cli` session running, every driver off (the board
+  freshly powered, or `kiseki-cli --config ... machine status` shows none
+  enabled).
 - [ ] **Closes:** `cargo build-fw ... --flash` (flash slice 1) on a real
   board and a real J-Link (run on the simulator over ptys with a fake
   `probe-rs` only: `crates/kiseki-flash/tests/pty.rs`): `probe-rs list`
-  output parsed for the attached J-Link (probe-rs 0.31), `download
-  --verify` keeps Katapult at `0x0800_0000`, `reset` starts the new image,
-  the board re-enumerates under its id on the same USB path within 10 s and
-  reports the build hash just built.
+  output parsed for the attached J-Link (probe-rs 0.31), the UID read
+  through the probe (`probe-rs read ... b32 0x1fff7590 3`: does probe-rs
+  read the G0B1's system memory, and does the core keep running through
+  it) equal to the UID the board reports, the probe named in full on every
+  call, `download --verify` keeps Katapult at `0x0800_0000`, `reset` starts
+  the new image, the board re-enumerates under its id on the same USB path
+  within 10 s and reports the build hash just built.
 - **Equipment:** the SKR on USB in the Ender 3, the J-Link on its SWD
-  header (the only probe attached), `configs/printers/ender3-hwtest.kdl`.
+  header (the only probe attached), `configs/printers/ender3-hwtest.kdl`,
+  the image of this change on the board already (the schema changed: an
+  older image is "another schema", whose identity cannot be checked; flash
+  it once by hand per `fw/README.md`, or accept the IDENTITY NOT CHECKED
+  question in step 2 and repeat step 2).
 - **Do:**
 
   ```sh
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
       --flash --flash-method probe-rs --print          # the plan; touches nothing
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
-      --flash --flash-method probe-rs                  # answer y to "Flash main now?"
+      --flash --flash-method probe-rs                  # answer y to "Flash main through probe ...?"
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
-  # Then once more with a probe that is not the board's (unplug the J-Link):
+  # Then once more with no probe attached (unplug the J-Link):
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
   ```
 
-- **Expected:** the run prints `main: \`jv4d97r6md1r\` on
-  /dev/serial/by-id/... (USB 1-...), build hash 0x...`, the two
-  `running: probe-rs ...` lines with probe-rs's own progress, then
-  `flashed main: <elf> build hash 0x..., came back as jv4d97r6md1r`
-  (exit 0); `machine status` brings the board up (build hash accepted).
-  With the J-Link unplugged: `no debug probe found (`probe-rs list`) ...
-  Nothing was touched`, exit 2, the board still answers. Record the
-  run's duration and probe-rs's `list` line in ksk-nku4. Not testable
-  without hardware: the real `probe-rs list` format, `--verify` against
-  the G0B1, how long re-enumeration takes after `probe-rs reset`.
+- **Expected:** `--print` shows the plan with the `probe-rs read ... b32
+  0x1fff7590 3` identity line and exits without touching anything (no
+  `probe-rs` process runs). The flash run prints `main: \`<id>\` on
+  /dev/serial/by-id/... (USB 1-...), build hash 0x...`, `running: probe-rs
+  read --chip STM32G0B1RE --probe 1366:0101:<serial> --non-interactive b32
+  0x1fff7590 3`, `about to write and reset through debug probe
+  1366:0101:<serial> (...), chip STM32G0B1RE`, `board checked: main ...`,
+  `identity: the chip behind the probe has the unique ID main reported`,
+  the question, the two `running: probe-rs ...` lines (each with `--probe
+  1366:0101:<serial> --non-interactive`) with probe-rs's own progress, then
+  `flashed main: <elf> build hash 0x..., came back as <id>` (exit 0);
+  `machine status` brings the board up (build hash accepted). If the read
+  is refused by probe-rs (its help says it reads RAM only), the run says
+  `IDENTITY NOT CHECKED (`probe-rs read` of the UID failed ...)` and asks:
+  record that and answer n (then the identity check needs another read
+  method: bean). With the J-Link unplugged: `no debug probe found
+  (`probe-rs list`) ... Nothing was touched`, exit 2, the board still
+  answers. Record the run's duration, probe-rs's `list` line and the
+  `read` output in ksk-nku4. Not testable without hardware: the real
+  `probe-rs list` format, `read` of the UID and whether it halts the core,
+  `--verify` against the G0B1, how long re-enumeration takes after
+  `probe-rs reset`.
 
-## 230. Flash refused while a driver holds (ksk-nku4) (needs the user)
+## 230. Flash refused while a driver holds; a dead host's driver releases (ksk-nku4) (needs the user)
 
 - **Energised:** motor X's driver (enabled and holding, carriage at rest
-  mid-travel; X is belted and does not fall). Z stays off. No heater.
-  The user is present: step 3 releases X on purpose.
+  mid-travel; X is belted and does not fall). Z and E stay off; no heater
+  is configured. The user is present for the whole test: step 4 releases X
+  on purpose and resets the board. **A held Z drops on reset**: Z is never
+  enabled here, but rest the carriage on the bed or a block anyway and keep
+  it supported throughout.
 - [ ] **Closes:** the board-state check on hardware: `GetPosition.enabled`
-  read through the tool, the refusal before anything is reset, and
-  `--force-release` proceeding after the warning (simulator only:
-  `energised_board_refused_then_forced` in `crates/kiseki-flash/tests/pty.rs`).
-- **Equipment:** as 229, after it passed.
+  read through the tool, the refusal before anything is reset, the tool's
+  reads not restarting the host-loss timer (X releases at the timeout
+  although the tool is run again and again), and `--force-release`
+  proceeding after the warning (simulator only:
+  `energised_board_refused_then_forced` in `crates/kiseki-flash/tests/pty.rs`,
+  `crates/kiseki-flash/tests/dead_host.rs`).
+- **Equipment:** as 229, after it passed; a stopwatch.
 - **Do:**
 
   ```sh
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+      --flash --flash-method probe-rs --print          # the plan; touches nothing
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
-  #   enable x ; then quit the session (the driver stays enabled until the
-  #   board's host-loss timeout, if set, releases it: run step 2 at once)
+  #   > enable x ; then kill -KILL the kiseki-cli process from another
+  #   terminal (a dead host); start the stopwatch
+  # at once, and again every 2 s until 10 s after the kill:
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+  # then, after a new `machine` session enabled X and quit normally (the
+  # session's lifeline ends; X holds until the board's host-loss timeout):
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --force-release
   ```
 
-- **Expected:** step 2 exits 2 with `main: motor 0 is enabled and holding;
-  resetting releases it (an unbraked Z drops). ... --force-release.
-  Nothing was touched`; X still holds (the carriage resists by hand) and
-  `probe-rs` never ran. Step 3 prints the `WARNING: flashing resets main
-  ... Z axis DROPS ...` text, flashes, X releases at the reset, the run
-  ends with `flashed main: ...`. If the session's host-loss timeout
-  released X before step 2, the run proceeds without refusing: note it
-  and repeat with step 2 inside the timeout.
+- **Expected:** `--print` touches nothing. The repeated runs exit 2 with
+  `main: motor 0 is enabled and holding; resetting releases it ... Release
+  the drivers first ... this tool's reads do not count ... Nothing was
+  touched` and `probe-rs` never runs, until X releases: the X shaft turns
+  freely about 5 s after the kill (the default host-loss timeout) although
+  the runs continue; afterwards a run proceeds to `probe-rs list` and the
+  identity check (answer n at the question). Fail: X still holding 7 s
+  after the kill. The `--force-release` run (if X still holds; otherwise
+  repeat it within the timeout of a fresh `enable x`) prints `main: motor 0
+  is enabled and holding`, the `WARNING: flashing resets main ... Z axis
+  DROPS ...` text, the identity line, asks, flashes after y, X releases at
+  the reset, and the run ends with `flashed main: ...`.

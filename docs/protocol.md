@@ -187,7 +187,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | path | request | response |
 |---|---|---|
 | `kiseki/identify` (`0x01`, stable) | `()` | `Identity { protocol_version, schema_hash, build_hash, device_id, firmware }` |
-| `kiseki/describe` (`0x15`) | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
+| `kiseki/describe` (`0x15`) | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps, uid_hash }` |
 | `kiseki/clock` | `()` | `ClockSample { tick }` |
 | `kiseki/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
 | `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` (0 = off; at least 8 motion ticks, else `IntervalTooShort { min_ticks }`) | `Result<(), SensorError>` |
@@ -264,6 +264,12 @@ name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 "rebuild ... and flash"); `kiseki-cli identify` prints them.
+`DeviceInfo::uid_hash` is `identity::hash64` of the chip's unique id (the
+STM32's 96-bit UID in memory byte order; 0 for a chip without one): the
+flash step compares it with the UID it reads through the debug probe, so
+it writes only the board whose state it checked
+(`docs/firmware-flash-proposal.md` section 11). A read like the rest of
+Describe: it never restarts the host-loss timer.
 
 The hash is `BuildOptions::build_hash(base)` (`kiseki-board`): SHA-256 of a
 tag, the base hash (`Device::build_hash`: board file hash and link name)

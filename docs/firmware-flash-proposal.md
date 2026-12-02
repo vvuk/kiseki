@@ -386,13 +386,17 @@ As built, in order: identity locks (`Claim::UsbId` of `id` and
 `previous-id`) for the whole run; find under `id`, then `previous-id`, or
 `--port` (or a `path=` in the config); open (the serial node's lock while
 open), Identify (`identify_stable`, any schema), the device id must be
-`id` or `previous-id`; on this host's schema the state reads (Describe,
-`Position` per available motor, `ThermalInfo`, then the next
-`ThermalReport` when a heater is configured: at most two report periods,
-2 s; none arriving makes the state unknown); the port is closed; the
-refusals; `probe-rs list`; the confirmation on a terminal; `probe-rs
-download --verify --chip <mcu> [--probe P] <elf>`; `probe-rs reset --chip
-<mcu> [--probe P]`; poll the by-id directory every 100 ms for 10 s for the
+`id` or `previous-id`; on this host's schema the state reads (Describe with the
+chip UID's hash, `Position` per available motor, `ThermalInfo`, then the
+next `ThermalReport` when a heater is configured: at most two report
+periods, 2 s; none arriving makes the state unknown); the port is closed;
+the refusals; `probe-rs list`; the one probe chosen, named in full
+(`VID:PID:SERIAL`) with `--non-interactive` on every later call; the
+identity check (`probe-rs read ... b32 <UID address> 3`, compared with the
+UID hash the board reported); the notice naming probe, chip and the board
+checked; the confirmation; `probe-rs download --chip <mcu> --probe P
+--non-interactive --verify <elf>`; `probe-rs reset --chip <mcu> --probe P
+--non-interactive`; poll the by-id directory every 100 ms for 10 s for the
 new id (on the USB path recorded before, when both are known), Identify,
 compare id, schema hash and build hash.
 
@@ -401,12 +405,19 @@ Differences from sections 2 to 5:
 | item | as built | status |
 |---|---|---|
 | `download` | with `--verify` (probe-rs 0.31 reads the sections back) | impl |
-| heater on, probe-rs | refused also with `--force-release`: the probe halts the MCU with its outputs frozen, so section 4.3's "the bootloader entry cuts heaters first" does not hold for this method | PROPOSED |
+| heater on, probe-rs | refused also with `--force-release` when the state was read (armed, or a duty above 0): the probe halts the MCU with its outputs frozen, so section 4.3's "the bootloader entry cuts heaters first" does not hold for this method | PROPOSED |
 | no bootloader entry | the probe needs none; the state check is the only step before the probe halts the chip | impl |
-| board not answering | refused unless `--dead-board` (new flag); with it the state is unknown (prompt on a terminal, else `--force-release`) and success is the new id answering with the hash | PROPOSED |
+| board not answering | refused unless `--dead-board` (new flag); with it the state and the identity are unknown (see the two rows below) and success is the new id answering with the hash | PROPOSED |
+| probe bound to the board checked (review finding 1) | the chip's 96-bit UID is read through the chosen probe (`probe-rs read`, G0B1 at 0x1FFF 7590, RM0444 Rev 6 section 41.1 p. 1368; H723 at 0x1FF1 E800, RM0468 Rev 3 section 66.1 p. 3315; `ChipFamily::uid_address`) and its hash compared with `uid_hash`, a new read-only field of `kiseki/describe` (wire change: `SCHEMA_HASH` changes, `PROTOCOL_VERSION` not; Describe stays `Never` in the liveness table); a mismatch refuses before any write naming both. The read runs only after the state check passed (not moving, no heater on): probe-rs 0.31's help does not say whether `read` halts the core, so it is treated as a possible halt of milliseconds (outputs frozen, nothing reset; the G0 freezes its watchdog in debug halt). The chip name itself is not compared (probe-rs is told `--chip <mcu>`); a probe on another chip gives another UID (or a failed read) | PROPOSED |
+| identity not checked | a board on another schema or not answering (`--dead-board`), a chip without a memory-mapped UID (RP2040) or a failed UID read: the notice says IDENTITY NOT CHECKED and that the probe writes whatever board it is wired to; a confirmation naming probe and chip is required: asked on a terminal even with `--yes`; without one only `--probe ... --yes` answers it | PROPOSED |
+| state unknown (review finding 3) | asked on a terminal; without one refused before the probe is touched, unless `--accept-unknown-state` (new flag); `--force-release` and `--yes` never accept it. The warning says a heater MAY be on and would stay on, frozen, during the write. The heater refusal applies only to a state that was read | PROPOSED |
+| a dead host's board | every pre-flash request is a read (`PRE_FLASH_REQUESTS`, checked at compile time against the liveness table and on the wire in `tests/dead_host.rs`), so retrying a refused flash never restarts the host-loss timer; residual: after the timeout the board sends no thermal report, so a board with a configured heater reads as "state unknown" until a host session or a power cycle (then `--accept-unknown-state` or the terminal question) | impl / PROPOSED (residual) |
+| probe pinned (review finding 4) | `list` cannot take `--probe` (probe-rs 0.31); every later call takes the chosen entry's full selector and `--non-interactive`; a `list` line without a readable VID:PID refuses | impl |
+| a tool timed out | killed with its whole process group (`process_group(0)`, `killpg` SIGKILL), then reaped | impl |
 | CAN and UART links | refused in slice 1 ("finding a device on a CAN link is not built yet"); slice 4 | PROPOSED |
 | image without an id (generic board, config without `link id=`) | needs `--port`; afterwards the id it answered with before must come back | PROPOSED (smaller than "exactly one device answers") |
 | the Z warning | printed whenever a driver is enabled or the state is unknown, not only when the config maps a motor to Z | PROPOSED |
+| ownership window | the identity locks are held from before the first byte to the end of the come-back check, so another Kiseki process cannot open the board (by node or by-id path) while the tool's own session is closed and probe-rs runs (`tests/pty.rs`, a second process) | impl |
 | timeouts | download 300 s, `list`/`reset` 30 s, come-back 10 s polled at 100 ms | PROPOSED |
 | tool environment | cleared to `PATH HOME USER LANG LC_ALL TERM NO_COLOR` (a `PROBE_RS_*` preset cannot change the chip or probe); output inherited (streams to the terminal) | impl |
 | `--probe-board`, `--uuid`, `--usb-path`, `--device all` | not built (`--uuid`/`--usb-path` name their slice) | later slices |
@@ -416,4 +427,7 @@ Differences from sections 2 to 5:
 Not shown without hardware (tests 229, 230): the real `probe-rs list`
 format, `--verify` on the G0B1, the re-enumeration time after `reset`,
 that Katapult below the application survives, the state read on a real
-board.
+board, that `probe-rs read` of the UID works on the G0B1's system memory
+(its help says "only supports RAM addresses": if it refuses, the identity
+is "not checked" and the confirmation is required) and whether it halts
+the core.

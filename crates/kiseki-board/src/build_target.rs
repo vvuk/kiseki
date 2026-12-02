@@ -46,6 +46,25 @@ impl ChipFamily {
         }
     }
 
+    /// Address of the chip's 96-bit unique device ID in the debug port's
+    /// memory map (what the firmware reports as its UID, in memory byte
+    /// order), read by the flash step through the debug probe to check
+    /// that the probe is wired to the board it checked. `None`: no
+    /// memory-mapped UID (the RP2040's unique id is the external flash
+    /// chip's, read by a flash command).
+    ///
+    /// STM32G0B1: RM0444 Rev 6, section 41.1 "Unique device ID register
+    /// (96 bits)", p. 1368: base 0x1FFF 7590. STM32H723: RM0468 Rev 3,
+    /// section 66.1 "Unique device ID register (96 bits)", p. 3315: base
+    /// 0x1FF1 E800.
+    pub fn uid_address(self) -> Option<u32> {
+        match self {
+            ChipFamily::G0 => Some(0x1FFF_7590),
+            ChipFamily::H7 => Some(0x1FF1_E800),
+            ChipFamily::Rp2040 => None,
+        }
+    }
+
     /// The firmware crate that builds the family.
     pub fn crate_name(self) -> &'static str {
         match self {

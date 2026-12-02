@@ -61,7 +61,37 @@ pub struct BoardState {
     pub moving: Vec<u8>,
     /// Heaters armed or with a duty above 0: (heater, duty 0..=65535).
     pub heaters_on: Vec<(u8, u16)>,
+    /// `kiseki/describe`'s hash of the chip's unique id (`None`: the chip
+    /// has none).
+    pub uid_hash: Option<u64>,
 }
+
+/// Every request the flash step sends to a board before the flash
+/// (`Session::identify` and `read_state`). Each is a read: none restarts
+/// the board's host-loss timer, so retrying a refused flash can never keep
+/// a dead host's drivers or heaters on (ksk-nku4 review finding 2; the
+/// table is `kiseki_proto::ENDPOINTS`, checked below at compile time and
+/// against the wire in `tests/dead_host.rs`).
+pub const PRE_FLASH_REQUESTS: &[kiseki_proto::WireKey] = &[
+    <kiseki_proto::Identify as kiseki_proto::EndpointId>::REQ_ID,
+    <Describe as kiseki_proto::EndpointId>::REQ_ID,
+    <Position as kiseki_proto::EndpointId>::REQ_ID,
+    <kiseki_proto::ThermalInfoEp as kiseki_proto::EndpointId>::REQ_ID,
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < PRE_FLASH_REQUESTS.len() {
+        assert!(
+            matches!(
+                kiseki_proto::host_liveness(PRE_FLASH_REQUESTS[i]),
+                Some(kiseki_proto::Liveness::Never)
+            ),
+            "a pre-flash request restarts the host-loss timer"
+        );
+        i += 1;
+    }
+};
 
 /// An open session to a device on its link. Only Identify and the state
 /// reads exist here: the flash step never enables, moves, heats or switches
@@ -133,8 +163,14 @@ impl SystemEnv {
     }
 
     fn command(&self, cmd: &ExtCommand) -> Command {
+        use std::os::unix::process::CommandExt;
         let mut c = Command::new(&cmd.program);
-        c.args(&cmd.args).env_clear().stdin(Stdio::null());
+        // Its own process group, so a timeout stops whatever it started
+        // too (a wrapper script's children).
+        c.args(&cmd.args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .process_group(0);
         for k in KEEP_ENV {
             if let Some(v) = std::env::var_os(k) {
                 c.env(k, v);
@@ -160,6 +196,15 @@ impl SystemEnv {
                 Err(e) => return Err(format!("{}: {e}", cmd.program)),
             }
             if self.clock.now() >= end {
+                // The whole group (the child leads it: `process_group(0)`),
+                // then reap the child: no zombie is left. Grandchildren
+                // are reaped by their new parent (init or a subreaper).
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
@@ -273,7 +318,10 @@ where
         return Err("the image's schema differs from this host's".into());
     }
     let info = c.request::<Describe>(&()).map_err(|e| e.to_string())?;
-    let mut st = BoardState::default();
+    let mut st = BoardState {
+        uid_hash: (info.uid_hash != 0).then_some(info.uid_hash),
+        ..BoardState::default()
+    };
     for motor in 0..info.caps.motors {
         if info.caps.unavailable_motors & (1u8.checked_shl(u32::from(motor)).unwrap_or(0)) != 0 {
             continue;
@@ -298,11 +346,18 @@ where
         // A heater is armed only once configured.
         return Ok(st);
     }
-    // Reports come at `report_ticks` while a host is active (these
-    // requests made it so); wait for two periods, at most 2 s.
+    // Reports come at `report_ticks` while the last host's session has not
+    // timed out (these reads do not count as host traffic, so they do not
+    // make it so); wait for two periods, at most 2 s. No report: the state
+    // is unknown (after a host-loss timeout the heaters are off, but this
+    // cannot tell that from a lost report).
     let period = Duration::from_nanos(
         u64::from(ti.report_ticks) * 1_000_000_000 / u64::from(info.caps.tick_rate_hz.max(1)),
     );
+    // Only a report sent after this point counts: drop any taken in by
+    // earlier requests on this client.
+    c.pump(Duration::ZERO).map_err(|e| e.to_string())?;
+    let _ = c.take_thermal();
     let clock = c.clock().clone();
     let end = clock.now() + (period * 2 + Duration::from_millis(100)).min(Duration::from_secs(2));
     loop {

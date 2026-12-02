@@ -256,6 +256,7 @@ covers:
 | same file, `#[ignore]`d: `pty_relay_latency_distribution`, `pty_lost_first_stop_is_resent`, `pty_sensor_silent_stops_via_keepalive`, `pty_already_triggered_after_a_move`, `pty_error_path_stops_the_healthy_device_promptly` | real-time variants of logic covered in virtual time |
 | `kiseki-machine` `realtime.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
 | `kiseki-machine` `realtime.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
+| `kiseki-flash` `tests/pty.rs` (the `realtime` test group; about 8 s for the binary, no test over 10 s) | `--flash` end to end with a fake `probe-rs` and simulated boards on ptys: the identity check, refusals, the identity lock held against another process while the probe writes, a timeout killing the tool's process group |
 
 The real-time machine tests live in their own binary (`tests/realtime.rs`),
 run one at a time, so no heavy virtual test competes with them for the CPU,
@@ -362,8 +363,11 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 (`crates/kiseki-flash`, flash slice 1, simulator only) builds and flashes
 with the board-state checks and the build-hash check; its tests use a
 private lock directory, a fake by-id directory and a fake `probe-rs` on a
-test `PATH` (`crates/kiseki-flash/tests/pty.rs`), never a real board or
-probe. `docs/firmware-flash-proposal.md` section 11.
+test `PATH` (`crates/kiseki-flash/tests/pty.rs`, in the `realtime` test
+group), never a real board or probe; `crates/kiseki-flash/tests/dead_host.rs`
+retries a refused flash against a dead host's board in virtual time and
+checks every request it sends is a read. `docs/firmware-flash-proposal.md`
+section 11.
 
 ## Open follow-ups (beans)
 

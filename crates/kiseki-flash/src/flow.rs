@@ -50,8 +50,11 @@ enum Known {
     Unknown(String),
 }
 
-const WARNING_TAIL: &str = "Its stepper drivers release at the reset: an unbraked Z axis DROPS. Support the gantry/bed now. \
-A heater that is on stays on while the probe writes (the MCU is halted with its outputs frozen) and is cut at the reset.";
+const WARNING_TAIL: &str = "Its stepper drivers release at the reset: an unbraked Z axis DROPS. Support the gantry/bed now.";
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 fn motors(v: &[u8]) -> String {
     v.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")
@@ -99,7 +102,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                 return Err(Failure::refused(format!(
                     "{name}: no Kiseki USB device with id `{id}`{} (found: {}). Nothing was touched. \
                      If the board runs no Kiseki image (blank, crashed, another firmware) and the debug probe is wired to it, \
-                     --dead-board flashes it without the state check (its state is then unknown: --force-release or a prompt)",
+                     --dead-board flashes it without the state and identity checks (both unknown: a terminal confirmation, or --accept-unknown-state with --probe --yes)",
                     previous
                         .as_ref()
                         .map(|pr| format!(" or previous id `{pr}`"))
@@ -198,7 +201,9 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     };
 
     let warning = format!("WARNING: flashing resets {name}. {WARNING_TAIL}");
-    let mut asked = false;
+    // What must be confirmed before the write: (reason, how a flag answers it).
+    let mut confirm: Vec<String> = Vec::new();
+    let mut unknown_state = false;
     match &known {
         Known::State(st) => {
             if !st.moving.is_empty() {
@@ -213,15 +218,20 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                     .heaters_on
                     .iter()
                     .map(|(h, d)| {
-                        format!(
-                            "heater {h} is on (duty {:.0} %)",
-                            f64::from(*d) * 100.0 / 65535.0
-                        )
+                        if *d == 0 {
+                            format!("heater {h} is armed (a target is set; duty 0 % right now)")
+                        } else {
+                            format!(
+                                "heater {h} is on (duty {:.0} %)",
+                                f64::from(*d) * 100.0 / 65535.0
+                            )
+                        }
                     })
                     .collect();
                 return Err(Failure::refused(format!(
-                    "{name}: {}. The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written; \
-                     turn it off (or let the host-loss timeout cut it) and run this again. Nothing was touched",
+                    "{name}: {}. The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written. \
+                     Turn it off from the host that set it (M104 S0 / M140 S0, or stop that host: the heater's own deadline then cuts it \
+                     within seconds) and run this again; this tool only reads the board, so retrying never keeps a heater on. Nothing was touched",
                     hs.join(", ")
                 )));
             }
@@ -232,7 +242,9 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                 );
                 if !req.force_release {
                     return Err(Failure::refused(format!(
-                        "{name}: {what} (an unbraked Z drops). Release the drivers first, or support the axis and run again with --force-release. Nothing was touched"
+                        "{name}: {what} (an unbraked Z drops). Release the drivers first (they also release by themselves at the board's \
+                         host-loss timeout once no host talks to it; this tool's reads do not count), or support the axis and run again \
+                         with --force-release. Nothing was touched"
                     )));
                 }
                 env.say(&format!("{name}: {what}"));
@@ -240,20 +252,25 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             }
         }
         Known::Unknown(why) => {
+            unknown_state = true;
             env.say(&format!("{name}: state unknown: {why}"));
-            env.say(&warning);
-            if req.force_release {
-                env.say("--force-release: continuing");
-            } else if env.interactive() {
-                asked = true;
-                if !env.ask(&format!("Continue and flash {name}?")) {
-                    return Err(Failure::refused("not confirmed; nothing was touched"));
-                }
-            } else {
+            env.say(&format!(
+                "WARNING: flashing resets {name}. Its stepper drivers release at the reset: an unbraked Z axis DROPS; support it now. \
+                 Whether a heater is on is NOT known: if one is, it stays on, frozen, while the probe writes (the MCU is halted) and is cut at the reset."
+            ));
+            if req.accept_unknown_state {
+                env.say("--accept-unknown-state: continuing with the state unknown");
+            } else if !env.interactive() {
+                // Refused before the probe is touched at all.
                 return Err(Failure::refused(format!(
-                    "{name}: its state is unknown ({why}) and there is no terminal to ask: refused. \
-                     Run it interactively, or with --force-release after supporting the axes. Nothing was touched"
+                    "{name}: its state is unknown ({why}) and there is no terminal to ask: refused \
+                     (--force-release and --yes do not accept an unknown state). Run it interactively, or, \
+                     after supporting the axes, with --accept-unknown-state. Nothing was touched"
                 )));
+            } else {
+                confirm.push(format!(
+                    "the state of {name} is unknown ({why}): a heater may be on, drivers release (answered only here or by --accept-unknown-state)"
+                ));
             }
         }
     }
@@ -288,14 +305,14 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             .collect(),
         None => all.clone(),
     };
-    match (chosen.len(), &req.probe) {
-        (1, _) => {}
-        (0, None) => {
+    let entry = match (chosen.as_slice(), &req.probe) {
+        ([e], _) => *e,
+        ([], None) => {
             return Err(Failure::refused(
                 "no debug probe found (`probe-rs list`); connect the probe to the board's SWD header. Nothing was touched",
             ));
         }
-        (0, Some(sel)) => {
+        ([], Some(sel)) => {
             return Err(Failure::refused(format!(
                 "no debug probe matches --probe {sel}; probes:\n{}\nNothing was touched",
                 list(&all)
@@ -311,18 +328,129 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                 list(&chosen)
             )));
         }
+    };
+    // Every later call names this probe in full.
+    let Some(sel) = entry.selector.clone() else {
+        return Err(Failure::refused(format!(
+            "cannot tell the VID:PID of the probe `probe-rs list` shows ({}), so the later calls could not name it. Nothing was touched",
+            entry.line
+        )));
+    };
+
+    // The identity check: the chip behind the probe must be the board
+    // whose state was read.
+    let checked = match (&path, &answered_id) {
+        (Some(pth), Some(id)) => format!(
+            "{name} `{id}` on {}{}",
+            pth.display(),
+            usb_before
+                .as_ref()
+                .map(|u| format!(" (USB {u})"))
+                .unwrap_or_default()
+        ),
+        _ => format!("nothing: {name} did not answer on its link"),
+    };
+    let reported = match &known {
+        Known::State(st) => st.uid_hash,
+        Known::Unknown(_) => None,
+    };
+    let identity: Result<u64, String> = match (reported, p.uid_address()) {
+        (_, None) => Err(format!(
+            "{} has no memory-mapped unique ID the probe could read",
+            t.chip
+        )),
+        (None, _) if answered_id.is_none() => Err("the board did not answer on its link".into()),
+        (None, _) => Err(match &known {
+            Known::Unknown(_) => "the board's state (with its UID) could not be read".into(),
+            Known::State(_) => "the board reported no unique ID".into(),
+        }),
+        (Some(want), Some(addr)) => {
+            let rd = probe::read_uid_command(&t.chip, &sel, addr);
+            env.say(&format!("running: {}", rd.render()));
+            match env.capture(&rd, p.timeouts.short_tool) {
+                Ok((Some(0), out)) => match probe::parse_uid_words(&out) {
+                    Some(uid) => {
+                        let got = kiseki_proto::identity::hash64(&uid);
+                        if got != want {
+                            return Err(Failure::refused(format!(
+                                "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (hash {got:#018x}, \
+                                 default id `{}`), {name} reported UID hash {want:#018x} over its link. Wire the probe to {name}'s SWD \
+                                 header or name the right probe with --probe. Nothing was written",
+                                hex(&uid),
+                                kiseki_proto::identity::derive_device_id(&uid)
+                            )));
+                        }
+                        Ok(got)
+                    }
+                    None => Err(format!("`probe-rs read` gave no UID words: {}", out.trim())),
+                },
+                Ok((code, _)) => Err(format!(
+                    "`probe-rs read` of the UID failed ({})",
+                    code.map_or("killed".into(), |c| format!("exit {c}"))
+                )),
+                Err(e) => Err(e),
+            }
+        }
+    };
+
+    env.say(&format!(
+        "about to write and reset through debug probe {sel} ({}), chip {}",
+        entry.line, t.chip
+    ));
+    env.say(&format!("board checked: {checked}"));
+    match &identity {
+        Ok(h) => env.say(&format!(
+            "identity: the chip behind the probe has the unique ID {name} reported (hash {h:#018x}): same board"
+        )),
+        Err(why) => {
+            env.say(&format!(
+                "IDENTITY NOT CHECKED ({why}): the probe writes and resets the board it is WIRED to, whichever that is; \
+                 only {checked} was checked"
+            ));
+            if req.yes && req.probe.is_some() {
+                env.say("--yes with --probe: the probe is taken as the one wired to this board");
+            } else {
+                confirm.push(format!(
+                    "the identity is not checked: is probe {sel} ({}) wired to {name} ({})? (--yes answers this only with --probe)",
+                    t.chip, entry.line
+                ));
+            }
+        }
     }
 
-    if env.interactive()
+    if !confirm.is_empty() {
+        if !env.interactive() {
+            return Err(Failure::refused(format!(
+                "{name}: not confirmed and there is no terminal to ask:\n  {}\n{}Nothing was touched",
+                confirm.join("\n  "),
+                if unknown_state {
+                    "Run it interactively, or (after supporting the axes) with --accept-unknown-state. "
+                } else {
+                    "Run it interactively, or with --probe VID:PID:SERIAL --yes. "
+                }
+            )));
+        }
+        for c in &confirm {
+            env.say(&format!("  - {c}"));
+        }
+        if !env.ask(&format!(
+            "Flash {name} through probe {sel} ({}) now (it resets)?",
+            t.chip
+        )) {
+            return Err(Failure::refused("not confirmed; nothing was touched"));
+        }
+    } else if env.interactive()
         && !req.yes
-        && !asked
-        && !env.ask(&format!("Flash {name} now (it resets)?"))
+        && !env.ask(&format!(
+            "Flash {name} through probe {sel} ({}) now (it resets)?",
+            t.chip
+        ))
     {
         return Err(Failure::refused("not confirmed; nothing was touched"));
     }
 
     // Write and reset.
-    let dl = p.download_command();
+    let dl = p.download_command(&sel);
     env.say(&format!("running: {}", dl.render()));
     match env.run(&dl, p.timeouts.download) {
         Ok(Some(0)) => {}
@@ -340,7 +468,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             )));
         }
     }
-    let rs = p.reset_command();
+    let rs = p.reset_command(&sel);
     env.say(&format!("running: {}", rs.render()));
     match env.run(&rs, p.timeouts.short_tool) {
         Ok(Some(0)) => {}

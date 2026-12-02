@@ -12,10 +12,13 @@ kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std", "serial"] }
 kiseki-host.workspace = true
 kiseki-time.workspace = true
+kiseki-board.workspace = true
+nix = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
 kiseki-sim = { workspace = true, features = ["serial"] }
 serialport = { workspace = true }
+kiseki-thermal.workspace = true
 
 [lints]
 workspace = true

@@ -17,6 +17,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const HASH: u64 = 0x1234_5678_9abc_def0;
+/// The chip UID of the board in the fakes.
+const UID: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/// `probe-rs read b32 ... 3` output of a UID.
+fn words(uid: &[u8; 12]) -> String {
+    let w: Vec<String> = uid
+        .chunks(4)
+        .map(|c| format!("{:08x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect();
+    format!("{}\n", w.join(" "))
+}
 
 fn target(id: &str) -> Target {
     Target {
@@ -61,7 +72,10 @@ struct Dev {
 fn dev(id: &str, hash: u64) -> Dev {
     Dev {
         ident: Some(ident(id, hash, SCHEMA_HASH)),
-        state: Ok(BoardState::default()),
+        state: Ok(BoardState {
+            uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+            ..Default::default()
+        }),
         usb: Some("1-1.3".into()),
     }
 }
@@ -74,6 +88,8 @@ struct Fake {
     now: HashMap<String, (String, Dev)>,
     after: HashMap<String, (String, Dev)>,
     probes: String,
+    /// What the probe's UID read returns (`None`: it fails, exit 1).
+    probe_uid: Option<[u8; 12]>,
     download: i32,
     reset: i32,
     interactive: bool,
@@ -92,6 +108,7 @@ impl Fake {
             now,
             after,
             probes: "[0]: J-Link (J-Link) -- 1366:0101:000801 (J-Link)\n".into(),
+            probe_uid: Some(UID),
             download: 0,
             reset: 0,
             interactive: false,
@@ -186,6 +203,12 @@ impl Env for Fake {
         self.log
             .borrow_mut()
             .push(format!("capture {}", cmd.render()));
+        if cmd.args[0] == "read" {
+            return Ok(match self.probe_uid {
+                Some(u) => (Some(0), words(&u)),
+                None => (Some(1), String::new()),
+            });
+        }
         Ok((Some(0), self.probes.clone()))
     }
     fn interactive(&self) -> bool {
@@ -305,8 +328,10 @@ fn plan_refusals_and_finding() {
         "under its previous id `old`",
         "lock          device id `new` and `old` for the whole run",
         "probe-rs list",
-        "probe-rs download --verify --chip STM32G0B1RE /fw/kiseki-fw-stm32",
-        "probe-rs reset --chip STM32G0B1RE",
+        "probe-rs read --chip STM32G0B1RE --probe <chosen-probe> --non-interactive b32 0x1fff7590 3",
+        "probe-rs download --chip STM32G0B1RE --probe <chosen-probe> --non-interactive --verify /fw/kiseki-fw-stm32",
+        "probe-rs reset --chip STM32G0B1RE --probe <chosen-probe> --non-interactive",
+        "state unknown: asks on a terminal, else refused (--accept-unknown-state)",
         "nothing is touched",
     ] {
         assert!(d.contains(s), "{s} missing:\n{d}");
@@ -332,7 +357,21 @@ fn success_prints_only_after_the_hash_check() {
             .unwrap_or_else(|| panic!("{s} in {log:?}"))
     };
     assert!(i("identify /dev/ttyACM0") < i("state") && i("state") < i("capture probe-rs list"));
-    assert!(i("run probe-rs download --verify --chip STM32G0B1RE") < i("run probe-rs reset"));
+    assert!(
+        i("capture probe-rs list")
+            < i(
+                "capture probe-rs read --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive b32 0x1fff7590 3"
+            )
+    );
+    assert!(
+        i("say identity: the chip behind the probe has the unique ID mcu reported")
+            < i("run probe-rs download")
+    );
+    assert!(
+        i(
+            "run probe-rs download --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --verify"
+        ) < i("run probe-rs reset --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive")
+    );
     assert!(i("run probe-rs reset") < i("identify /dev/ttyACM1"));
 }
 
@@ -437,7 +476,7 @@ fn tool_failures_are_failures_with_recovery() {
             && e.message.contains("run this again"),
         "{e}"
     );
-    assert!(!f.log().iter().any(|l| l.contains("reset")));
+    assert!(!f.log().iter().any(|l| l.contains("run probe-rs reset")));
     let mut f = Fake::new("tf-8");
     f.reset = 2;
     let e = run(target("tf-8"), probe_req(), &mut f).unwrap_err();
@@ -457,6 +496,7 @@ fn refused_untouched(f: &Fake, e: &Failure) {
 fn moving_is_refused_even_forced() {
     let mut f = Fake::new("mv-9");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
         moving: vec![1],
         enabled: vec![1],
         ..Default::default()
@@ -481,6 +521,7 @@ fn moving_is_refused_even_forced() {
 fn heater_on_is_refused() {
     let mut f = Fake::new("ht-10");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
         heaters_on: vec![(0, 32768)],
         ..Default::default()
     });
@@ -501,6 +542,7 @@ fn heater_on_is_refused() {
 fn enabled_driver_refused_then_forced_with_the_warning() {
     let mut f = Fake::new("en-11");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
         enabled: vec![2],
         ..Default::default()
     });
@@ -514,6 +556,7 @@ fn enabled_driver_refused_then_forced_with_the_warning() {
     refused_untouched(&f, &e);
     let mut f = Fake::new("en-12");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
         enabled: vec![2],
         ..Default::default()
     });
@@ -545,7 +588,7 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
     assert!(
         e.message.contains("state is unknown")
             && e.message.contains("another schema")
-            && e.message.contains("--force-release"),
+            && e.message.contains("--accept-unknown-state"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -557,23 +600,64 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
     f.interactive = true;
     let e = run(target("us-14"), probe_req(), &mut f).unwrap_err();
     refused_untouched(&f, &e);
-    assert!(f.log().iter().any(|l| l.starts_with("ask Continue")));
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.starts_with("ask Flash mcu through probe"))
+    );
     let mut f = mk("us-15");
     f.interactive = true;
     f.answer = true;
     run(target("us-15"), probe_req(), &mut f).unwrap();
     // one question only
     assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    // Finding 3: --force-release and --yes never accept an unknown state.
     let mut f = mk("us-16");
-    run(
+    let e = run(
         target("us-16"),
         Request {
             force_release: true,
+            yes: true,
+            probe: Some("1366:0101".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("--accept-unknown-state"), "{e}");
+    refused_untouched(&f, &e);
+    // The explicit flag does; the identity (not readable on another
+    // schema) still needs --probe with --yes.
+    let mut f = mk("us-16b");
+    let e = run(
+        target("us-16b"),
+        Request {
+            accept_unknown_state: true,
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("identity is not checked"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = mk("us-16c");
+    run(
+        target("us-16c"),
+        Request {
+            accept_unknown_state: true,
+            yes: true,
+            probe: Some("1366:0101".into()),
             ..probe_req()
         },
         &mut f,
     )
     .unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("Whether a heater is on is NOT known"))
+    );
 }
 
 #[test]
@@ -626,11 +710,9 @@ fn probes_zero_two_and_selected() {
         &mut f,
     )
     .unwrap();
-    assert!(
-        f.log()
-            .iter()
-            .any(|l| l.contains("download --verify --chip STM32G0B1RE --probe 0483:3748"))
-    );
+    assert!(f.log().iter().any(|l| {
+        l.contains("download --chip STM32G0B1RE --probe 0483:3748:55FF --non-interactive")
+    }));
     let mut f = Fake::new("pr-22");
     let e = run(
         target("pr-22"),
@@ -697,16 +779,48 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
     f.now.clear();
     f.after
         .insert("/dev/ttyACM1".into(), ("db-26".into(), dev("db-26", HASH)));
-    run(
+    // Finding 3: not a quiet path any more.
+    let e = run(
         target("db-26"),
         Request {
             dead_board: true,
             force_release: true,
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("state is unknown")
+            && e.message
+                .contains("--force-release and --yes do not accept"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("x");
+    f.now.clear();
+    f.after
+        .insert("/dev/ttyACM1".into(), ("db-27".into(), dev("db-27", HASH)));
+    run(
+        target("db-27"),
+        Request {
+            dead_board: true,
+            accept_unknown_state: true,
+            yes: true,
+            probe: Some("1366:0101:000801".into()),
             ..probe_req()
         },
         &mut f,
     )
     .unwrap();
+    let log = f.log();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("IDENTITY NOT CHECKED (the board did not answer on its link)")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("probe-rs read")), "{log:?}");
 }
 
 #[test]
@@ -735,4 +849,136 @@ fn a_held_identity_lock_refuses_naming_the_owner() {
     );
     assert!(f.log().is_empty(), "{:?}", f.log());
     drop(file);
+}
+
+// ---- review finding 1: the probe is bound to the board checked ----
+
+#[test]
+fn a_probe_wired_to_another_board_is_refused_naming_both() {
+    let mut f = Fake::new("id-30");
+    let mut other = UID;
+    other[0] = 0x99;
+    f.probe_uid = Some(other);
+    let e = run(
+        target("id-30"),
+        Request {
+            force_release: true,
+            yes: true,
+            probe: Some("1366:0101".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    let want = kiseki_proto::identity::hash64(&UID);
+    let got = kiseki_proto::identity::hash64(&other);
+    assert!(
+        e.message
+            .contains("probe 1366:0101:000801 is NOT wired to mcu")
+            && e.message.contains("990203040506070809")
+            && e.message.contains(&format!("{got:#018x}"))
+            && e.message.contains(&format!("{want:#018x}")),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn identity_not_checked_needs_a_confirmation_yes_only_with_probe() {
+    // The UID read fails (probe-rs refuses it, or another chip).
+    let mk = |id: &str| {
+        let mut f = Fake::new(id);
+        f.probe_uid = None;
+        f
+    };
+    let mut f = mk("in-31");
+    let e = run(
+        target("in-31"),
+        Request {
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("identity is not checked")
+            && e.message
+                .contains("is probe 1366:0101:000801 (STM32G0B1RE)")
+            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    assert!(
+        f.log().iter().any(
+            |l| l.contains("IDENTITY NOT CHECKED (`probe-rs read` of the UID failed (exit 1))")
+        )
+    );
+    // On a terminal the question is asked even with --yes, naming probe
+    // and chip.
+    let mut f = mk("in-32");
+    f.interactive = true;
+    let e = run(
+        target("in-32"),
+        Request {
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    refused_untouched(&f, &e);
+    assert!(f.log().iter().any(
+        |l| l == "ask Flash mcu through probe 1366:0101:000801 (STM32G0B1RE) now (it resets)?"
+    ));
+    let mut f = mk("in-33");
+    run(
+        target("in-33"),
+        Request {
+            yes: true,
+            probe: Some("1366:0101:000801".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    // A board that reports no UID, and a chip without one.
+    let mut f = Fake::new("in-34");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState::default());
+    let e = run(target("in-34"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.contains("identity is not checked"), "{e}");
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("IDENTITY NOT CHECKED (the board reported no unique ID)"))
+    );
+    let mut f = Fake::new("in-35");
+    let mut t = target("in-35");
+    t.chip = "RP2040".into();
+    t.rp2040 = true;
+    let e = run(t, probe_req(), &mut f).unwrap_err();
+    assert!(e.message.contains("identity is not checked"), "{e}");
+    assert!(!f.log().iter().any(|l| l.contains("probe-rs read")));
+}
+
+#[test]
+fn the_notice_before_the_write_names_probe_chip_and_board() {
+    let mut f = Fake::new("nt-36");
+    f.interactive = true;
+    f.answer = true;
+    run(target("nt-36"), probe_req(), &mut f).unwrap();
+    let log = f.log();
+    let i = |s: &str| {
+        log.iter()
+            .position(|l| l.starts_with(s))
+            .unwrap_or_else(|| panic!("{s} in {log:?}"))
+    };
+    let notice =
+        i("say about to write and reset through debug probe 1366:0101:000801 ([0]: J-Link");
+    assert!(log[notice].contains("chip STM32G0B1RE"), "{}", log[notice]);
+    assert!(i("say board checked: mcu `nt-36` on /dev/ttyACM0 (USB 1-1.3)") > notice);
+    assert!(
+        i("ask Flash mcu through probe 1366:0101:000801 (STM32G0B1RE) now")
+            < i("run probe-rs download")
+    );
 }

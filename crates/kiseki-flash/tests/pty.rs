@@ -26,6 +26,8 @@ use std::time::Duration;
 
 const NEW: u64 = 0x0bad_cafe_0000_0001;
 const OLD: u64 = 0x0bad_cafe_0000_0002;
+/// The chip UID of the simulated boards, and what the fake probe reads.
+const UID: [u8; 12] = *b"kiseki-uid-1";
 const ONE_PROBE: &str =
     "The following debug probes were found:\n[0]: J-Link (J-Link) -- 1366:0101:000801 (J-Link)\n";
 
@@ -65,12 +67,24 @@ impl Bench {
     }
 
     /// The fake probe-rs: logs its arguments; `list` prints `probes`;
-    /// `download` exits `download`; `reset` runs `on_reset` (shell).
+    /// `read` prints [`UID`] as three words; `download` exits `download`;
+    /// `reset` runs `on_reset` (shell).
     fn tool(&self, probes: &str, download: i32, on_reset: &str) {
+        self.tool_with(
+            probes,
+            &uid_words(&UID),
+            &format!("exit {download}"),
+            on_reset,
+        );
+    }
+
+    /// The fake probe-rs with `read`'s output and `download`'s shell.
+    fn tool_with(&self, probes: &str, read: &str, download: &str, on_reset: &str) {
         let s = format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n\
              list) printf '%s' '{probes}' ;;\n\
-             download) echo 'fake probe-rs: Erasing ...'; exit {download} ;;\n\
+             read) echo '{read}' ;;\n\
+             download) echo 'fake probe-rs: Erasing ...'; {download} ;;\n\
              reset) {on_reset} ;;\nesac\nexit 0\n",
             log = self.log.display()
         );
@@ -115,6 +129,13 @@ impl Drop for Bench {
     }
 }
 
+fn uid_words(uid: &[u8; 12]) -> String {
+    uid.chunks(4)
+        .map(|c| format!("{:08x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn board_sim(id: &str, hash: u64) -> PtySim {
     let resources = SimResources {
         board_hash: hash,
@@ -122,6 +143,7 @@ fn board_sim(id: &str, hash: u64) -> PtySim {
     };
     spawn_pty(SimConfig {
         device_id: kiseki_proto::DeviceId::new(id).unwrap(),
+        unique_id: UID.to_vec(),
         resources,
         ..Default::default()
     })
@@ -177,7 +199,10 @@ fn flashes_and_checks_the_new_image() {
     let l = b.tool_log();
     assert_eq!(
         l,
-        "list\ndownload --verify --chip STM32G0B1RE /nonexistent/kiseki-fw-stm32\nreset --chip STM32G0B1RE\n"
+        "list\n\
+         read --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive b32 0x1fff7590 3\n\
+         download --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --verify /nonexistent/kiseki-fw-stm32\n\
+         reset --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive\n"
     );
     // The locks were released at the end.
     assert!(owner::claim_all(&[owner::Claim::UsbId("skr".into())]).is_ok());
@@ -390,4 +415,164 @@ fn silent_board_is_refused_non_interactive() {
         "{e}"
     );
     assert!(b.tool_log().is_empty(), "{}", b.tool_log());
+}
+
+/// Review finding 1 on the system path: a probe wired to another chip
+/// (its UID differs) is refused before anything is written.
+#[test]
+fn a_probe_on_another_board_is_refused_before_the_write() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let b = Bench::new("otherchip");
+    let old = board_sim("skr", OLD);
+    b.plug("skr", &old.path);
+    b.tool_with(ONE_PROBE, &uid_words(b"another-chip"), "exit 0", "true");
+    let e = b.run(target("skr"), req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message
+            .contains("probe 1366:0101:000801 is NOT wired to mcu"),
+        "{e}"
+    );
+    no_tool_write(&b);
+    assert!(b.tool_log().contains("read --chip"));
+}
+
+/// Review "not checked": while probe-rs runs (the tool's own session is
+/// closed), another Kiseki process opening the board by its node path or
+/// its by-id path is refused by the identity lock the run holds: it sends
+/// nothing, not even Identify.
+#[test]
+fn another_kiseki_process_cannot_open_the_board_while_the_probe_writes() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let b = Bench::new("window");
+    let old = board_sim("skr", OLD);
+    let new = board_sim("skr", NEW);
+    b.plug("skr", &old.path);
+    let started = b.dir.join("download-started");
+    let done = b.dir.join("download-may-end");
+    // download: say it started, then wait (bounded) for the test.
+    b.tool_with(
+        ONE_PROBE,
+        &uid_words(&UID),
+        &format!(
+            "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            started.display(),
+            done.display()
+        ),
+        &b.reboot_into("skr", "skr", &new.path),
+    );
+    let by_id = b.by_id.join(link_name("skr"));
+    let node = old.path.clone();
+    let (lock_dir, ids, sys) = (owner::lock_dir(), b.by_id.clone(), b.dir.join("sys"));
+    // Another process (this test binary, running `helper_open_board`):
+    // locks held in this process are shared with this process's own
+    // opens, so only a separate process shows what another Kiseki host
+    // would get.
+    let other = std::thread::spawn(move || {
+        let mut n = 0;
+        while !started.exists() {
+            n += 1;
+            assert!(n < 200, "download never started");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let open = |path: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "helper_open_board", "--ignored", "--nocapture"])
+                .env("KISEKI_FLASH_TEST_OPEN", path)
+                .env(owner::LOCK_DIR_ENV, &lock_dir)
+                .env(owner::TEST_BY_ID_ENV, &ids)
+                .env(owner::TEST_SYS_ENV, &sys)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        let r = (open(&node), open(by_id.to_str().unwrap()));
+        std::fs::write(&done, "").unwrap();
+        r
+    });
+    let r = b.run(target("skr"), req());
+    let (by_node, by_link) = other.join().unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    for (what, out) in [("node path", by_node), ("by-id path", by_link)] {
+        assert!(
+            out.contains("HELPER REFUSED") && out.contains("skr"),
+            "{what}: {out}"
+        );
+    }
+    // Nothing but the flash run's own requests reached the old board:
+    // its only host was the run (Identify and the reads).
+    assert!(!old.handle.outputs().enabled.iter().any(|e| *e));
+}
+
+/// Review finding 5 (4 in the brief): a timeout stops the tool's whole
+/// process group, a child it started included, and reaps the tool.
+#[test]
+fn a_timeout_kills_the_whole_process_group() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let b = Bench::new("pgroup");
+    let old = board_sim("skr", OLD);
+    b.plug("skr", &old.path);
+    let pidfile = b.dir.join("grandchild.pid");
+    b.tool_with(
+        ONE_PROBE,
+        &uid_words(&UID),
+        &format!("sleep 30 & echo $! > '{}'; wait; exit 0", pidfile.display()),
+        "true",
+    );
+    let mut p = plan(target("skr"), req()).unwrap();
+    p.timeouts.download = Duration::from_millis(800);
+    p.timeouts.short_tool = Duration::from_secs(10);
+    let e = flash(&p, &mut b.env()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.contains("did not finish within"), "{e}");
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The grandchild is gone (or a zombie of its new parent, never
+    // running): bounded wait for init to reap it.
+    let alive = |pid: i32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
+            .unwrap_or(false)
+    };
+    let mut n = 0;
+    while alive(pid) {
+        n += 1;
+        assert!(
+            n < 100,
+            "the tool's child {pid} still runs after the timeout"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // No zombie child of this process is left: every child was reaped.
+    let me = std::process::id().to_string();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        if let Ok(st) = std::fs::read_to_string(e.path().join("stat"))
+            && let Some((_, r)) = st.rsplit_once(") ")
+        {
+            let f: Vec<&str> = r.split(' ').collect();
+            assert!(
+                !(f.first() == Some(&"Z") && f.get(1) == Some(&me.as_str())),
+                "zombie child {:?}",
+                e.file_name()
+            );
+        }
+    }
+}
+
+/// Run by `another_kiseki_process_cannot_open_the_board_while_the_probe_writes`
+/// in a child process; does nothing on its own.
+#[test]
+#[ignore]
+fn helper_open_board() {
+    let Some(path) = std::env::var_os("KISEKI_FLASH_TEST_OPEN") else {
+        return;
+    };
+    match kiseki_link::serial::SerialLink::open(path.to_str().unwrap()) {
+        Ok(_) => println!("HELPER OPENED"),
+        Err(e) => println!("HELPER REFUSED: {e}"),
+    }
 }

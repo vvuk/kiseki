@@ -20,35 +20,64 @@ pub fn list_command() -> ExtCommand {
     ExtCommand::new(PROGRAM, ["list"])
 }
 
-fn with_probe(mut args: Vec<String>, probe: Option<&str>) -> Vec<String> {
-    if let Some(p) = probe {
-        args.push("--probe".into());
-        args.push(p.into());
-    }
-    args
+/// The probe and target options every probe-rs call of a run carries
+/// after `list`: the chip, the one probe chosen from `list` (its full
+/// `VID:PID[:SERIAL]`, so a probe plugged in later cannot be picked
+/// instead) and `--non-interactive` (probe-rs never asks which probe;
+/// probe-rs 0.31 `read`, `download` and `reset` take both, `list` neither).
+fn target_args(sub: &str, chip: &str, probe: &str) -> Vec<String> {
+    vec![
+        sub.into(),
+        "--chip".into(),
+        chip.into(),
+        "--probe".into(),
+        probe.into(),
+        "--non-interactive".into(),
+    ]
 }
 
-/// `probe-rs download --verify --chip C [--probe P] ELF`.
-pub fn download_command(chip: &str, probe: Option<&str>, elf: &Path) -> ExtCommand {
-    let mut args = with_probe(
-        vec![
-            "download".into(),
-            "--verify".into(),
-            "--chip".into(),
-            chip.into(),
-        ],
-        probe,
-    );
+/// `probe-rs download --chip C --probe P --non-interactive --verify ELF`.
+pub fn download_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
+    let mut args = target_args("download", chip, probe);
+    args.push("--verify".into());
     args.push(elf.display().to_string());
     ExtCommand::new(PROGRAM, args)
 }
 
-/// `probe-rs reset --chip C [--probe P]`.
-pub fn reset_command(chip: &str, probe: Option<&str>) -> ExtCommand {
-    ExtCommand::new(
-        PROGRAM,
-        with_probe(vec!["reset".into(), "--chip".into(), chip.into()], probe),
-    )
+/// `probe-rs reset --chip C --probe P --non-interactive`.
+pub fn reset_command(chip: &str, probe: &str) -> ExtCommand {
+    ExtCommand::new(PROGRAM, target_args("reset", chip, probe))
+}
+
+/// `probe-rs read --chip C --probe P --non-interactive b32 ADDR 3`: the
+/// chip's 96-bit unique ID as three 32-bit words. probe-rs attaches without
+/// a reset (no `--connect-under-reset`) and resumes the core when it ends;
+/// whether it halts the core for the read is not stated by its help, so the
+/// flash step treats it as a possible halt of a few milliseconds (outputs
+/// frozen, nothing reset) and runs it only after the state check passed.
+pub fn read_uid_command(chip: &str, probe: &str, addr: u32) -> ExtCommand {
+    let mut args = target_args("read", chip, probe);
+    args.extend(["b32".into(), format!("{addr:#010x}"), "3".into()]);
+    ExtCommand::new(PROGRAM, args)
+}
+
+/// The 12 UID bytes (memory order) from `probe-rs read b32 ... 3` output:
+/// the last line with exactly three 8-digit hex words, each little-endian
+/// in memory. `None` if no such line.
+pub fn parse_uid_words(out: &str) -> Option<[u8; 12]> {
+    out.lines().rev().find_map(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if w.len() != 3 || !w.iter().all(|x| x.len() == 8) {
+            return None;
+        }
+        let mut b = [0u8; 12];
+        for (i, x) in w.iter().enumerate() {
+            let v = u32::from_str_radix(x, 16).ok()?;
+            b.get_mut(4 * i..4 * i + 4)?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        Some(b)
+    })
 }
 
 /// One probe in `probe-rs list`'s output.
@@ -160,15 +189,25 @@ mod tests {
 
     #[test]
     fn commands_and_selectors() {
-        let d = download_command("STM32G0B1RE", Some("1366:0101"), Path::new("/x/fw.elf"));
+        let d = download_command("STM32G0B1RE", "1366:0101:12", Path::new("/x/fw.elf"));
         assert_eq!(
             d.render(),
-            "probe-rs download --verify --chip STM32G0B1RE --probe 1366:0101 /x/fw.elf"
+            "probe-rs download --chip STM32G0B1RE --probe 1366:0101:12 --non-interactive --verify /x/fw.elf"
         );
         assert_eq!(
-            reset_command("STM32G0B1RE", None).render(),
-            "probe-rs reset --chip STM32G0B1RE"
+            reset_command("STM32G0B1RE", "1366:0101:12").render(),
+            "probe-rs reset --chip STM32G0B1RE --probe 1366:0101:12 --non-interactive"
         );
+        assert_eq!(
+            read_uid_command("STM32G0B1RE", "1366:0101:12", 0x1FFF_7590).render(),
+            "probe-rs read --chip STM32G0B1RE --probe 1366:0101:12 --non-interactive b32 0x1fff7590 3"
+        );
+        assert_eq!(
+            parse_uid_words("05040302 09080706 0d0c0b0a\n"),
+            Some([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+        );
+        assert_eq!(parse_uid_words("Error: no probe\n"), None);
+        assert_eq!(parse_uid_words("05040302 09080706\n"), None);
         assert!(valid_selector("1366:0101"));
         assert!(valid_selector("1366:0101:abc"));
         assert!(!valid_selector("1366"));

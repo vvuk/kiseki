@@ -109,6 +109,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
                 max_steps_per_tick: 8,
                 unavailable_motors: 0,
             },
+            uid_hash: 0,
         };
         let n = encode(&mut buf, Describe::RESP_ID, seq, &bogus).unwrap();
         dev.send(&buf[..n]).unwrap();

@@ -763,6 +763,7 @@ mod tests {
                     max_steps_per_tick: 8,
                     unavailable_motors: 0,
                 },
+                uid_hash: 0,
             };
             let mut buf = [0u8; 255];
             let id = Identity {

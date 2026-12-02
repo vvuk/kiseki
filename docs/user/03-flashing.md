@@ -58,40 +58,61 @@ What it does, in order (and what stops it):
    `previous-id` (`found main under its previous id P; it will come back as
    I`), or on `--port TTY`. Not found: refused, with the ids seen.
 3. Identifies it and, when its image has this host's schema, reads every
-   motor's enable and stream state and the heaters' state. A moving board
-   is always refused. A heater that is on is refused (the probe halts the
-   chip with its outputs frozen). An enabled driver is refused unless
-   `--force-release`, which prints the warning below and goes on. An image
-   of another schema (state unknown) asks `Continue and flash main?` on a
-   terminal; with no terminal it is refused unless `--force-release`.
+   motor's enable and stream state, the heaters' state and the hash of the
+   chip's unique ID. These are reads only: they never restart the board's
+   host-loss timer, so running the tool again and again never keeps a
+   dead host's drivers or heaters on. A moving board is always refused. A
+   heater that is on (or armed) is refused (the probe halts the chip with
+   its outputs frozen). An enabled driver is refused unless
+   `--force-release`, which prints the warning below and goes on. When the
+   state cannot be read (another schema, `--dead-board`, no thermal report:
+   a board whose host timed out sends none while a heater is configured)
+   it says a heater MAY be on and asks on a terminal; with no terminal it
+   is refused unless `--accept-unknown-state` (`--force-release` and
+   `--yes` never accept an unknown state).
 4. Runs `probe-rs list`: exactly one probe must be attached, or name it
-   with `--probe VID:PID[:SERIAL]` (a probe says nothing about which board
-   it is wired to). On a terminal it asks `Flash main now (it resets)?`
-   (`--yes` answers it).
-5. Runs `probe-rs download --verify --chip <mcu> <elf>` and `probe-rs reset
-   --chip <mcu>` (the board file's `mcu` is the chip; output streams as it
-   comes; the tool's environment is cleaned to `PATH`, `HOME`, `USER`,
-   `LANG`, `LC_ALL`, `TERM`, `NO_COLOR`).
-6. Waits up to 10 s for the board under its new id (on the same USB path),
+   with `--probe VID:PID[:SERIAL]`. Every later probe-rs call names that
+   probe in full and runs with `--non-interactive`.
+5. Checks that the probe is wired to this board: reads the chip's unique ID
+   through the probe (`probe-rs read ... b32 0x1fff7590 3` on the G0B1)
+   and compares it with what the board reported over USB. A mismatch is
+   refused before anything is written (`the debug probe ... is NOT wired to
+   main`), naming both. It then prints which probe and chip it will use and
+   which board it checked. When the identity cannot be checked (the board
+   did not answer, another schema, an RP2040, the read failed) it says
+   `IDENTITY NOT CHECKED`: the probe writes whatever board it is wired to.
+   Then a confirmation naming probe and chip is required: asked on a
+   terminal even with `--yes`; without a terminal only `--probe ... --yes`
+   answers it. On a terminal with the identity checked it asks `Flash main
+   through probe <probe> (<chip>) now (it resets)?` (`--yes` answers it).
+6. Runs `probe-rs download --chip <mcu> --probe <probe> --non-interactive
+   --verify <elf>` and `probe-rs reset --chip <mcu> --probe <probe>
+   --non-interactive` (the board file's `mcu` is the chip; output streams
+   as it comes; the tool's environment is cleaned to `PATH`, `HOME`,
+   `USER`, `LANG`, `LC_ALL`, `TERM`, `NO_COLOR`; a tool that times out is
+   killed with everything it started).
+7. Waits up to 10 s for the board under its new id (on the same USB path),
    identifies it and compares the build hash with the one this run built.
    Only then: `flashed main: <elf> build hash 0x..., came back as <id>`.
 
 ```
 WARNING: flashing resets main. Its stepper drivers release at the reset: an
-unbraked Z axis DROPS. Support the gantry/bed now. A heater that is on stays
-on while the probe writes (the MCU is halted with its outputs frozen) and is
-cut at the reset.
+unbraked Z axis DROPS. Support the gantry/bed now.
 ```
+
+With the state unknown the warning adds that whether a heater is on is
+not known, and that one that is stays on, frozen, while the probe writes.
 
 | flag | meaning |
 |---|---|
 | `--flash` | build, then flash (always builds: the hash checked afterwards is this run's) |
 | `--flash-method probe-rs` | the method; the default comes from the board's bootloader and link, and only `probe-rs` is built yet (a Katapult board like the SKR needs this flag; without it the tool says Katapult is slice 2) |
 | `--port TTY` | the board's serial device instead of finding it by id |
-| `--probe VID:PID[:SN]` | the probe, when several are attached |
-| `--force-release` | reset although a driver is enabled or the state is unknown |
-| `--yes` | answer the confirmation |
-| `--dead-board` | the board need not answer (blank or crashed image); its state is then unknown |
+| `--probe VID:PID[:SN]` | the probe, when several are attached; with `--yes` it also answers the identity confirmation |
+| `--force-release` | reset although a driver is enabled (never covers an unknown state) |
+| `--accept-unknown-state` | flash although the board's state could not be read |
+| `--yes` | answer the confirmation (when the identity is not checked, only together with `--probe`) |
+| `--dead-board` | the board need not answer (blank or crashed image); its state and identity are then unknown |
 
 Exit status: 0 flashed and checked; 1 failed after the board was touched
 (the message says what state it is likely in: a failed download leaves a

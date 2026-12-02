@@ -120,6 +120,8 @@ pub struct FlashArgs {
     pub yes: bool,
     /// `--dead-board`.
     pub dead_board: bool,
+    /// `--accept-unknown-state`.
+    pub accept_unknown_state: bool,
 }
 
 /// The usage text.
@@ -163,16 +165,25 @@ common:
 flash (docs/user/03-flashing.md; slice 1: the probe-rs method only):
   --flash             build, then write the image to the device and check that it comes
                       back under its id with this build's hash. Refused while a daemon owns
-                      the device, while it moves, while a heater is on, and (without
-                      --force-release) while a driver is enabled or its state is unknown
+                      the device, while it moves, while a heater is on, while a driver is
+                      enabled (without --force-release) and while its state is unknown
+                      (without a confirmation or --accept-unknown-state). Before writing it
+                      reads the chip UID through the probe and compares it with the UID the
+                      board reported; a mismatch refuses
   --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
                       and link; only probe-rs is built yet)
   --port TTY          the board's serial device (instead of finding it by its id)
-  --probe VID:PID[:SN] the debug probe, when more than one is attached
-  --force-release     reset even though a driver is enabled or the state is unknown
-                      (drivers release: an unbraked Z drops; support it first)
-  --yes               answer the confirmation asked before the reset
-  --dead-board        the board need not answer on its link (blank or crashed image)
+  --probe VID:PID[:SN] the debug probe, when more than one is attached (every probe-rs
+                      call of the run names the probe chosen, in full)
+  --force-release     reset even though a driver is enabled (drivers release: an
+                      unbraked Z drops; support it first). Does not cover an unknown state
+  --accept-unknown-state flash although the board's state could not be read (a heater
+                      may be on and stays on while the probe writes; drivers release)
+  --yes               answer the confirmation asked before the reset; when the board's
+                      identity could not be checked through the probe, only together
+                      with --probe
+  --dead-board        the board need not answer on its link (blank or crashed image);
+                      its state and identity are then unknown
 
 No KISEKI_* variable may be set in the environment: the options are these
 flags (the variables are for building by hand in fw/).";
@@ -257,6 +268,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "dead-board" => {
                 no_value(name, &inline)?;
                 a.flash_mut().dead_board = true;
+            }
+            "accept-unknown-state" => {
+                no_value(name, &inline)?;
+                a.flash_mut().accept_unknown_state = true;
             }
             "uuid" | "usb-path" | "flash-only" => {
                 return Err(match name {
@@ -346,7 +361,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if a.flash.is_some() {
         if !a.flash_on {
             return Err(
-                "--flash-method, --port, --probe, --force-release, --yes and --dead-board belong to --flash".into(),
+                "--flash-method, --port, --probe, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash".into(),
             );
         }
         if a.clippy {

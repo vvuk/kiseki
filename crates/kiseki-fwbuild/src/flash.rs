@@ -39,6 +39,7 @@ pub fn request(a: &FlashArgs) -> Request {
         force_release: a.force_release,
         yes: a.yes,
         dead_board: a.dead_board,
+        accept_unknown_state: a.accept_unknown_state,
     }
 }
 

@@ -147,6 +147,13 @@ pub struct DeviceInfo {
     pub link: LinkKind,
     /// Capabilities.
     pub caps: Capabilities,
+    /// [`identity::hash64`] of the chip's unique id (STM32: the 96-bit UID
+    /// in memory byte order), 0 if the chip has none. Read-only: the flash
+    /// step compares it with the UID it reads through the debug probe, so
+    /// the probe is known to be wired to the board whose state it checked
+    /// (ksk-nku4 review finding 1). A hash, not the id itself: fixed size
+    /// whatever the chip.
+    pub uid_hash: u64,
 }
 
 pub mod identity;
@@ -2847,6 +2854,7 @@ mod tests {
                 max_steps_per_tick: u8::MAX,
                 unavailable_motors: u8::MAX,
             },
+            uid_hash: u64::MAX,
         };
         assert!(encode(&mut buf, Describe::RESP_ID, 0, &info).is_ok());
         let id = Identity {

@@ -743,6 +743,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 board_hash: self.cfg.board_hash,
                 link: self.cfg.link,
                 caps: self.capabilities(hal),
+                uid_hash: match hal.unique_id() {
+                    [] => 0,
+                    uid => kiseki_proto::identity::hash64(uid),
+                },
             };
             self.reply(out, &hdr, Describe::RESP_ID, &info);
         } else if key_matches(k, GetClock::REQ_ID) {

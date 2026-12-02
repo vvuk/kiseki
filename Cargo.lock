@@ -693,11 +693,14 @@ dependencies = [
 name = "kiseki-flash"
 version = "0.1.0"
 dependencies = [
+ "kiseki-board",
  "kiseki-host",
  "kiseki-link",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-thermal",
  "kiseki-time",
+ "nix 0.26.4",
  "serialport",
 ]
 

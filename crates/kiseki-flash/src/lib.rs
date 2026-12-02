@@ -157,14 +157,18 @@ pub struct Request {
     pub port: Option<String>,
     /// `--probe VID:PID[:SERIAL]`.
     pub probe: Option<String>,
-    /// `--force-release`: reset even with drivers enabled or the state
-    /// unknown, after the warning.
+    /// `--force-release`: reset even with drivers enabled, after the
+    /// warning. Does not cover an unknown state.
     pub force_release: bool,
-    /// `--yes`: answer the "flash D now?" confirmation.
+    /// `--yes`: answer the "flash D now?" confirmation. When the identity
+    /// check through the probe could not run, only together with `--probe`.
     pub yes: bool,
     /// `--dead-board`: the board need not answer on its link (blank,
     /// crashed, not Kiseki); its state is then unknown.
     pub dead_board: bool,
+    /// `--accept-unknown-state`: flash although the board's state could not
+    /// be read (`--yes` and `--force-release` never cover that).
+    pub accept_unknown_state: bool,
 }
 
 /// Timeouts of the run (PROPOSED values; tests shorten them).
@@ -241,18 +245,22 @@ impl FlashPlan {
         probe::list_command()
     }
 
-    /// The `probe-rs download` command.
-    pub fn download_command(&self) -> ExtCommand {
-        probe::download_command(
-            &self.target.chip,
-            self.request.probe.as_deref(),
-            &self.target.elf,
-        )
+    /// The `probe-rs download` command through the probe `probe` (the full
+    /// selector of the one chosen from `list`).
+    pub fn download_command(&self, probe: &str) -> ExtCommand {
+        probe::download_command(&self.target.chip, probe, &self.target.elf)
     }
 
-    /// The `probe-rs reset` command.
-    pub fn reset_command(&self) -> ExtCommand {
-        probe::reset_command(&self.target.chip, self.request.probe.as_deref())
+    /// The `probe-rs reset` command through `probe`.
+    pub fn reset_command(&self, probe: &str) -> ExtCommand {
+        probe::reset_command(&self.target.chip, probe)
+    }
+
+    /// The address of the chip's unique ID for the identity check, if the
+    /// family has one in the debug port's memory map.
+    pub fn uid_address(&self) -> Option<u32> {
+        kiseki_board::build_target::ChipFamily::of_chip(&self.target.chip)
+            .and_then(|f| f.uid_address())
     }
 
     /// The plan as text (`--print`): method, finding, checks, commands.
@@ -307,18 +315,32 @@ impl FlashPlan {
                 format!("device id {}", locks.join(" and "))
             }
         ));
-        line("  check         Identify; on a matching schema every motor's enable and stream state and the heaters' duty/armed state".into());
-        line("                moving: refused; heater on: refused (the probe halts the MCU with its outputs frozen)".into());
+        line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer):".into());
+        line("                every motor's enable and stream state, the heaters' duty/armed state, the chip UID's hash".into());
+        line("                moving: refused; a heater on: refused (the probe halts the MCU with its outputs frozen)".into());
         line(format!(
-            "                driver enabled or state unknown: {}",
+            "                driver enabled: {}",
             if self.request.force_release {
                 "proceed after the warning (--force-release)"
             } else {
-                "refused (interactive: unknown state asks; --force-release proceeds)"
+                "refused (--force-release proceeds after the warning)"
             }
         ));
         line(format!(
-            "  probe         exactly one debug probe{} (`{}`); chip {}",
+            "                state unknown: {}",
+            if self.request.accept_unknown_state {
+                "proceed after the warning (--accept-unknown-state)"
+            } else {
+                "asks on a terminal, else refused (--accept-unknown-state)"
+            }
+        ));
+        let sel = self
+            .request
+            .probe
+            .clone()
+            .unwrap_or_else(|| "<chosen-probe>".into());
+        line(format!(
+            "  probe         exactly one debug probe{} (`{}`); chip {}; every later call names it in full",
             self.request
                 .probe
                 .as_ref()
@@ -327,11 +349,25 @@ impl FlashPlan {
             self.list_command().render(),
             t.chip
         ));
+        match self.uid_address() {
+            Some(a) => line(format!(
+                "  identity      {}: the UID through the probe must equal the one the board reported; a mismatch refuses",
+                probe::read_uid_command(&t.chip, &sel, a).render()
+            )),
+            None => line(format!(
+                "  identity      {} has no memory-mapped UID: not checked; a confirmation naming probe and chip is required",
+                t.chip
+            )),
+        }
+        line("                (not checked: the confirmation is required; --yes answers it only with --probe)".into());
         line(format!(
             "  write         {}",
-            self.download_command().render()
+            self.download_command(&sel).render()
         ));
-        line(format!("  reset         {}", self.reset_command().render()));
+        line(format!(
+            "  reset         {}",
+            self.reset_command(&sel).render()
+        ));
         line(format!(
             "  verify        the device answers under id `{}` within {} s (on the same USB path when known), Identify, build hash {:#018x}",
             self.new_id

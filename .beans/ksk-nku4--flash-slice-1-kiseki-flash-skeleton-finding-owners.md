@@ -20,3 +20,12 @@ docs/firmware-flash-proposal.md section 8. Design accepted by the user 2026-12-0
 - Tests: 23 unit/flow tests in virtual time (fake Env), 9 pty end-to-end tests with a fake `probe-rs` on a test PATH and simulated boards (success, old hash, never back, old id, tool fails midway, two probes, energised with/without `--force-release`, owned by a daemon with zero bytes on the pty, silent board non-interactive), 2 fwbuild tests.
 - Docs: proposal section 11 (as built, differences), decisions rows (PROPOSED/impl), user guide 02/03, fw/README, development.md, dev guide ch. 11, AGENTS.md (status, repo map, check line), hardware tests 229 and 230 (renumbered from 228, 229 at rebase).
 - Deferred: `--probe-board`, Z-aware warning (new bean); slices 2-5 have their beans.
+
+## Fix round (review REVIEW-flash1)
+
+- Finding 1: the probe is bound to the board checked. `kiseki/describe` gains `uid_hash` (wire change, schema hash only); the tool reads the chip UID through the chosen probe (`probe-rs read`, `ChipFamily::uid_address`) and refuses a mismatch before any write; a notice names probe, chip and board checked; when the identity cannot be checked, a confirmation naming probe and chip is required (`--yes` only with `--probe`).
+- Finding 2: pre-flash requests are reads only (`PRE_FLASH_REQUESTS`, compile-time check); `tests/dead_host.rs` (virtual time, every 2 s for 60 s) shows the drivers release at the host-loss timeout and the heater at its deadline; stale thermal reports dropped; refusal advice corrected.
+- Finding 3: unknown state needs a terminal confirmation or `--accept-unknown-state` (new flag, PROPOSED); `--force-release`/`--yes` never cover it.
+- Findings 4/5: full probe selector and `--non-interactive` on every call after `list`; timeout kills the process group.
+- Hardware tests 229/230 rewritten (start with `--print`, identity check, dead-host release, Z support). TOCTOU window: identity lock shown to refuse another process (pty test).
+- Residual bean: ksk-10qt (heater state after a host-loss timeout).

@@ -101,7 +101,9 @@ Connecting to a device takes two requests:
    firmware built with a different schema.
 2. If the hash and version match, `kiseki/describe` returns `DeviceInfo`:
    the device build hash (field `board_hash`), link kind and `Capabilities` (tick rate, motion tick, motor
-   count, queue depth, inputs, stop-group slots, message limit, step limit).
+   count, queue depth, inputs, stop-group slots, message limit, step limit)
+   and a hash of the chip's unique id (`uid_hash`, checked by the flash step
+   against the UID read through the debug probe).
 
 A mismatch is `HostError::SchemaMismatch`, with a message naming the device
 and its firmware version and saying to reflash. In practice a schema-hash

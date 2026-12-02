@@ -538,7 +538,7 @@ fn flash_facts_and_plan_from_the_config() {
     assert_eq!(plan.flash.link_kind, "usb");
     let a = args::parse(
         &format!(
-            "{} --flash --flash-method probe-rs --probe 1366:0101 --force-release",
+            "{} --flash --flash-method probe-rs --probe 1366:0101 --force-release --accept-unknown-state",
             p.display()
         )
         .split_whitespace()
@@ -549,6 +549,16 @@ fn flash_facts_and_plan_from_the_config() {
     let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
     assert_eq!(fp.method, Method::ProbeRs);
     assert!(fp.request.force_release);
+    assert!(fp.request.accept_unknown_state);
+    assert!(
+        fp.describe()
+            .contains("state unknown: proceed after the warning (--accept-unknown-state)")
+    );
+    assert!(
+        fp.describe().contains("b32 0x1fff7590 3"),
+        "{}",
+        fp.describe()
+    );
     assert_eq!(
         fp.finding,
         Finding::ById {
