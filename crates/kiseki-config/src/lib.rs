@@ -28,6 +28,7 @@ pub mod mesh;
 pub mod neopixel;
 mod parse;
 pub mod probing;
+pub mod search;
 mod stall;
 pub mod thermal;
 pub mod ztilt;
@@ -496,6 +497,9 @@ pub struct DeviceConfig {
     pub board: Board,
     /// Where the board file was found.
     pub board_file: PathBuf,
+    /// Files with the same board id further down the search list, hidden
+    /// by `board_file` (a `--board-dir` copy shadowing the stock board).
+    pub shadowed_boards: Vec<PathBuf>,
     /// Link, bootloader, flash and jumper choices.
     pub choices: DeviceChoices,
     /// The chosen link.
@@ -970,11 +974,12 @@ pub struct PrinterConfig {
 /// Loader options.
 #[derive(Clone, Debug, Default)]
 pub struct LoadOptions {
-    /// Directories searched for `<board id>.board.kdl`, after the config
-    /// file's own directory (`configs/sim/` holds the simulator-only
-    /// boards next to the printers that need them; a printer in
-    /// `configs/printers/` finds only the boards named here).
+    /// The `--board-dir` directories, in the order given: searched before
+    /// the config file's own directory (module `search`).
     pub board_dirs: Vec<PathBuf>,
+    /// The `--include-dir` directories, in the order given: searched when an
+    /// `include` is not found beside the including file.
+    pub include_dirs: Vec<PathBuf>,
 }
 
 /// Longest include chain.
@@ -985,7 +990,7 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         let mut stack = Vec::new();
-        let items = resolve(path, &mut stack, parse::Mode::Full)?;
+        let items = resolve(path, &mut stack, parse::Mode::Full, &opts.include_dirs)?;
         build(path, items, opts)
     }
 
@@ -1002,7 +1007,7 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         let mut stack = Vec::new();
-        let items = resolve(path, &mut stack, parse::Mode::Firmware)?;
+        let items = resolve(path, &mut stack, parse::Mode::Firmware, &opts.include_dirs)?;
         build_firmware(path, items, opts)
     }
 
@@ -1062,6 +1067,20 @@ impl PrinterConfig {
                 d.host_loss_timeout,
                 self.expected_build(i).hash
             );
+            let _ = writeln!(s, "    board file: {}", d.board_file.display());
+            if !d.shadowed_boards.is_empty() {
+                let others: Vec<String> = d
+                    .shadowed_boards
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let _ = writeln!(
+                    s,
+                    "    note: board `{}` also exists in {} (not used: it is further down the search list)",
+                    d.board.id,
+                    others.join(", ")
+                );
+            }
         }
         for st in &self.steppers {
             let _ = writeln!(
@@ -1213,7 +1232,12 @@ impl PrinterConfig {
 
 // ------------------------------------------------------------------ includes
 
-fn resolve(path: &Path, stack: &mut Vec<PathBuf>, mode: parse::Mode) -> Result<Vec<Item>, Error> {
+fn resolve(
+    path: &Path,
+    stack: &mut Vec<PathBuf>,
+    mode: parse::Mode,
+    include_dirs: &[PathBuf],
+) -> Result<Vec<Item>, Error> {
     let src = std::fs::read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
@@ -1240,7 +1264,28 @@ fn resolve(path: &Path, stack: &mut Vec<PathBuf>, mode: parse::Mode) -> Result<V
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut result: Vec<Item> = Vec::new();
     for (inc, off) in &doc.includes {
-        let p = dir.join(inc);
+        let p = match search::include_file(inc, &dir, include_dirs) {
+            Ok(p) => p,
+            Err(search::NotFound::Absolute) => {
+                ctx.err_help(
+                    *off,
+                    format!("`include \"{inc}\"` is an absolute path"),
+                    Some("write the path relative to this file (or to an `--include-dir`): configs stay relocatable"),
+                );
+                return Err(Error(ctx.errors));
+            }
+            Err(search::NotFound::Places(places)) => {
+                ctx.err_help(
+                    *off,
+                    format!("included file `{inc}` not found"),
+                    Some(format!(
+                        "searched, in order: {}",
+                        search::show_files(&places)
+                    )),
+                );
+                return Err(Error(ctx.errors));
+            }
+        };
         let pc = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
         if pc == canon || stack.contains(&pc) {
             let mut chain: Vec<String> = stack.iter().map(|s| s.display().to_string()).collect();
@@ -1256,16 +1301,8 @@ fn resolve(path: &Path, stack: &mut Vec<PathBuf>, mode: parse::Mode) -> Result<V
             );
             return Err(Error(ctx.errors));
         }
-        if !p.is_file() {
-            ctx.err_help(
-                *off,
-                format!("included file `{}` not found", p.display()),
-                Some("include paths are relative to the including file"),
-            );
-            return Err(Error(ctx.errors));
-        }
         stack.push(canon.clone());
-        let below = resolve(&p, stack, mode);
+        let below = resolve(&p, stack, mode, include_dirs);
         stack.pop();
         let below = below?;
         // Each include is a layer on the earlier ones.
@@ -1345,7 +1382,7 @@ fn build_firmware(
     opts: &LoadOptions,
 ) -> Result<FirmwareView, Error> {
     let mut e = Errs(Vec::new());
-    let config_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let config_dir = search::dir_of(path);
     let file_origin = Origin {
         file: path.to_path_buf(),
         line: 1,
@@ -1437,14 +1474,12 @@ impl Errs {
     }
 }
 
-fn find_board(id: &str, config_dir: &Path, opts: &LoadOptions) -> Result<PathBuf, Vec<PathBuf>> {
-    let mut dirs = vec![config_dir.to_path_buf(), config_dir.join("configs/boards")];
-    dirs.extend(opts.board_dirs.iter().cloned());
-    let file = format!("{id}{}", kiseki_board::FILE_SUFFIX);
-    dirs.iter()
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file())
-        .ok_or(dirs)
+/// Where a board's `based-on` ids are looked for: the directory of the
+/// board file first, then the board search list.
+fn board_search(file: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    std::iter::once(search::dir_of(file))
+        .chain(dirs.iter().cloned())
+        .collect()
 }
 
 /// The `device` nodes against the board files: one [`DeviceConfig`] each, or
@@ -1516,36 +1551,38 @@ fn build_devices(
     }
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
-        let file = match find_board(bid, config_dir, opts) {
+        let dirs = search::board_dirs(config_dir, &opts.board_dirs);
+        if let Some(why) = search::bad_board_id(bid) {
+            e.at(
+                bo,
+                format!("board `{bid}` {why}: `board=` is a bare board id"),
+                Some(
+                    "write the id (the file name without `.board.kdl`), e.g. \
+                     `board=\"btt-skr-mini-e3-v3.0\"`; add directories with `--board-dir DIR`"
+                        .into(),
+                ),
+            );
+            continue;
+        }
+        let (file, shadowed) = match search::find_board(bid, &dirs) {
             Ok(f) => f,
             Err(dirs) => {
-                let shown: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-                let known: Vec<String> = dirs
-                    .iter()
-                    .filter_map(|d| std::fs::read_dir(d).ok())
-                    .flat_map(|rd| rd.flatten())
-                    .filter_map(|f| {
-                        f.file_name()
-                            .to_str()
-                            .and_then(|n| n.strip_suffix(kiseki_board::FILE_SUFFIX))
-                            .map(str::to_string)
-                    })
-                    .collect();
+                let known = search::board_ids(&dirs);
                 e.at(
                     bo,
                     format!(
-                        "board `{bid}` not found (looked for {bid}.board.kdl in {})",
-                        shown.join(", ")
+                        "board `{bid}` not found; directories searched, in order: {}",
+                        search::show_dirs(&dirs)
                     ),
                     Some(format!(
-                        "{}pass the boards directory with `--boards DIR`",
+                        "{}add a directory with `--board-dir DIR`",
                         kiseki_kdl::did_you_mean(bid, known.iter().map(String::as_str))
                     )),
                 );
                 continue;
             }
         };
-        let board = match Board::load(&file) {
+        let board = match Board::load_with_search_path(&file, &board_search(&file, &dirs)) {
             Ok(b) => b,
             Err(be) => {
                 e.at(
@@ -1736,6 +1773,7 @@ fn build_devices(
             name: d.name.clone(),
             board,
             board_file: file,
+            shadowed_boards: shadowed,
             choices,
             link,
             host_loss_timeout: d.host_loss_timeout.unwrap_or_default(),
@@ -1768,7 +1806,7 @@ fn build_devices(
 fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
     let mut e = Errs(Vec::new());
     let mut warnings = Vec::new();
-    let config_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let config_dir = search::dir_of(path);
     let file_origin = Origin {
         file: path.to_path_buf(),
         line: 1,

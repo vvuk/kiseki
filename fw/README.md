@@ -462,8 +462,8 @@ bring-up accepts only the hash `cargo build-fw <config> --device D` gives (no
 features), so `--features watchdog-test|panic-test|bench-stream|tick-profile` images
 are refused by a config. To run a config against such an image on purpose, use
 `kiseki-cli --config ... --allow-firmware-mismatch` (a WARNING with both hashes; the
-daemon has none). `cargo build-fw <config> --boards DIR` adds board directories as
-`kiseki-cli --boards` does. A direct `fw/` build matches a config only when its set
+daemon has none). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
+directories for boards and includes as `kiseki-cli` does. A direct `fw/` build matches a config only when its set
 options (and no extra features) equal the config's derived ones.
 
 **From a printer config** (slice 3): `cargo build-fw configs/printers/<x>.kdl --device <name>`

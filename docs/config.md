@@ -356,11 +356,30 @@ Rules (all PROPOSED unless noted):
   bring-up; the device boots with 5 s whatever the config says, so the
   setting is in force only while a host has set it since the last reset.
   Per motor (hold Z, release X/Y): not yet, bean blt-vpu7.
-* Board files are looked up as `<id>.board.kdl` in the config's
-  directory (`configs/sim/` holds the simulator-only boards beside the
-  printers that need them), then `--boards DIR` (the CLI adds
-  `./configs/boards`). A printer in `configs/printers/` therefore never
-  resolves a simulator-only board unless `--boards` names `configs/sim`.
+* Board and include search (user decision 2026-12-01). `board="<id>"` is a
+  bare board id, never a path (a `/`, `..` or `.board.kdl` in it is an
+  error); the id is the file stem of `<id>.board.kdl`. First match wins:
+  (1) each `--board-dir DIR`, in the order given; (2) the config file's own
+  directory; (3) `boards/` beside the config file; (4) `../boards/` from
+  the config file's directory. The defaults are relative to the config
+  file, never to the working directory; a directory that does not exist is
+  skipped. There is no other built-in directory (a config kept outside the
+  repository needs `--board-dir <repo>/configs/boards`). The board hash
+  does not depend on where the file was found. A board's `based-on "<id>"`
+  is looked for beside that board file, then in the same list. A board not
+  found lists the directories searched in order (missing ones marked) and
+  suggests ids found there; `kiseki-cli --config F config` prints the file
+  each board was loaded from and notes a board id that also exists further
+  down the list (a `--board-dir` copy shadowing the stock board; a note,
+  not an error). `include "<file>"` is a full file name, relative to the
+  file that contains it, then each `--include-dir DIR` in the order given;
+  absolute paths are refused (layering unchanged). The examples in
+  `configs/printers/` find boards through `../boards`; those in
+  `configs/sim/` find the simulator-only boards in their own directory and
+  real ones through `../boards`. A real-hardware config can still name a
+  simulator-only board: its `simulated #true` mark is what counts, the
+  host refuses to open real links for it ("use it only with the
+  simulator") and the firmware tool refuses to build it.
 * Checked against the board: device, board, link and jumper names (with
   did-you-mean), stepper and input resources, each MCU pin used once, an
   endstop sharing its pin with a driver DIAG through a fitted jumper

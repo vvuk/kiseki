@@ -97,7 +97,7 @@
 //! Whole printer from a printer config (see `machine_cmd.rs`):
 //!
 //! ```text
-//! kiseki-cli --config FILE [--boards DIR] config
+//! kiseki-cli --config FILE [--board-dir DIR]... [--include-dir DIR]... config
 //! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] [--force-can-reset] machine [CMD; CMD; ...]
 //! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
 //! kiseki-cli --config FILE [--sim] print FILE            print job: progress, p/r/c keys, Ctrl-C cancels

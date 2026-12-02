@@ -30,7 +30,8 @@ fn config() -> PrinterConfig {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

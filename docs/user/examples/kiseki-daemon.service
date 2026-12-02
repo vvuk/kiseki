@@ -17,6 +17,10 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=%h/kiseki
+# A config in configs/printers/ finds its boards through ../boards. A config
+# kept outside the repository needs the board directory (and, for includes
+# not beside it, --include-dir):
+#   ExecStart=... kiseki-daemon --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
 ExecStart=%h/kiseki/target/release/kiseki-daemon --config configs/printers/my-printer.kdl
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The

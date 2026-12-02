@@ -39,7 +39,10 @@ fn load(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .unwrap()
@@ -233,7 +236,10 @@ fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .unwrap()
@@ -383,7 +389,10 @@ fn queued_colour_follows_a_shaped_move() {
         let cfg = PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .unwrap();

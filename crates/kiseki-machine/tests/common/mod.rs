@@ -23,7 +23,9 @@ pub fn root() -> PathBuf {
 
 pub fn opts() -> LoadOptions {
     LoadOptions {
+        // Helper tests write temporary configs: bare ids found via `--board-dir`.
         board_dirs: vec![root().join("configs/boards")],
+        ..Default::default()
     }
 }
 

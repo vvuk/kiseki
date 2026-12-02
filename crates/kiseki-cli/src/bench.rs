@@ -108,8 +108,10 @@ pub struct Opts {
     pub config: String,
     /// G-code for the recorded profiles.
     pub gcode: String,
-    /// Boards directory for the config.
-    pub boards: String,
+    /// `--board-dir` directories for the config.
+    pub board_dirs: Vec<std::path::PathBuf>,
+    /// `--include-dir` directories for the config.
+    pub include_dirs: Vec<std::path::PathBuf>,
     /// Motor for profiles a and d.
     pub motor: Option<u8>,
     /// Send a whole addressable LED frame (the device's `max_bytes`) this
@@ -131,7 +133,7 @@ pub struct Opts {
 impl Opts {
     /// Parse `bench stream ...` (`args[0]` is `stream`).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
+        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--board-dir DIR]... [--include-dir DIR]... [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
         if args.first().map(String::as_str) != Some("stream") {
             return Err(usage.into());
         }
@@ -140,7 +142,8 @@ impl Opts {
             seconds: 20.0,
             config: "configs/printers/ender3-skr-mini.kdl".into(),
             gcode: "configs/printers/test-print.gcode".into(),
-            boards: "configs/boards".into(),
+            board_dirs: Vec::new(),
+            include_dirs: Vec::new(),
             motor: None,
             leds: None,
             steps: None,
@@ -178,7 +181,8 @@ impl Opts {
                 }
                 "--config" => o.config = val()?,
                 "--gcode" => o.gcode = val()?,
-                "--boards" => o.boards = val()?,
+                "--board-dir" => o.board_dirs.push(val()?.into()),
+                "--include-dir" => o.include_dirs.push(val()?.into()),
                 "--motor" => o.motor = Some(val()?.parse().map_err(|_| "--motor: a number")?),
                 "--steps" => {
                     o.steps = Some(
@@ -365,7 +369,8 @@ pub fn record(o: &Opts, caps: &Capabilities) -> Res<Recording> {
     let cfg = kiseki_machine::sim::with_model_calibration(PrinterConfig::load(
         &o.config,
         &LoadOptions {
-            board_dirs: vec![o.boards.clone().into()],
+            board_dirs: o.board_dirs.clone(),
+            include_dirs: o.include_dirs.clone(),
         },
     )?);
     let text = std::fs::read_to_string(&o.gcode).map_err(|e| format!("{}: {e}", o.gcode))?;
@@ -1385,7 +1390,7 @@ pub fn select_series(all: &[Series], names: &[String]) -> Result<Vec<Series>, St
 /// The command that continues the sweep with `rest` after a reset: the
 /// same seconds, `--from` and `--leds`, one `--series` per series. Only the
 /// options the sweep profile uses are carried (`--steps`, `--motor`,
-/// `--config` and `--boards` are not used by `--profile s`).
+/// `--config`, `--board-dir` and `--include-dir` are not used by `--profile s`).
 pub fn resume_command(o: &Opts, rest: &[Series]) -> String {
     let mut cmd = format!(
         "kiseki-cli --serial <PATH> bench stream --profile s --seconds {}",
@@ -1790,7 +1795,6 @@ mod tests {
         .unwrap();
         o.config = format!("{root}/configs/printers/ender3-skr-mini.kdl");
         o.gcode = format!("{root}/configs/printers/test-print.gcode");
-        o.boards = format!("{root}/configs/boards");
         o
     }
 

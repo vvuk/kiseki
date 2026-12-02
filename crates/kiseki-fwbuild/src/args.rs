@@ -85,10 +85,12 @@ pub struct Args {
     pub device: Option<String>,
     /// Options set by generic flags and `--set`, in the order given.
     pub options: Vec<(OptionKey, String)>,
-    /// `--boards DIR` (printer-config mode, repeatable): board directories
-    /// searched after the config's own directory and `configs/boards`,
-    /// the order `kiseki-cli` and the daemon use.
-    pub boards: Vec<String>,
+    /// `--board-dir DIR` (printer-config mode, repeatable): directories
+    /// searched for boards before the config's own, the order `kiseki-cli`
+    /// and the daemon use.
+    pub board_dirs: Vec<String>,
+    /// `--include-dir DIR` (printer-config mode, repeatable).
+    pub include_dirs: Vec<String>,
     /// Extra cargo features (`--features`).
     pub features: Vec<String>,
     /// `--out DIR`.
@@ -128,8 +130,10 @@ common:
   --set KEY=VALUE     a bench/test option, repeatable: test-fans, test-neopixel,
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
                       opt-level, size-budget-pct
-  --boards DIR        printer-config mode: one more board directory, searched after the
-                      config's own directory and configs/boards (as kiseki-cli --boards)
+  --board-dir DIR     printer-config mode: a directory searched for boards before the
+                      config's own, ./boards and ../boards (repeatable, as kiseki-cli)
+  --include-dir DIR   printer-config mode: a directory searched for `include` files not
+                      found beside the including file (repeatable, as kiseki-cli)
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --print             print the resolved options and the cargo command; build nothing
@@ -191,7 +195,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "device" => a.device = Some(value("a device name")?),
             "out" => a.out = Some(value("a directory")?),
-            "boards" => a.boards.push(value("a directory")?),
+            "board-dir" => a.board_dirs.push(value("a directory")?),
+            "include-dir" => a.include_dirs.push(value("a directory")?),
             "features" => {
                 let v = value("a comma-separated list")?;
                 for f in v.split(',').filter(|f| !f.is_empty()) {
@@ -276,9 +281,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--device belongs to printer-config mode; with --board there is no device".into(),
         );
     }
-    if a.board_mode && !a.boards.is_empty() {
+    if a.board_mode && !(a.board_dirs.is_empty() && a.include_dirs.is_empty()) {
         return Err(
-            "--boards belongs to printer-config mode; with --board give the board file itself"
+            "--board-dir and --include-dir belong to printer-config mode; with --board give the board file itself"
                 .into(),
         );
     }

@@ -23,7 +23,8 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
         PrinterConfig::load(
             root.join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root.join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

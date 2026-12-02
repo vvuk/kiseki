@@ -32,7 +32,8 @@ fn config(name: &str) -> PrinterConfig {
                 })
                 .join(name),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

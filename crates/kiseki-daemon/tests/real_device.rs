@@ -152,6 +152,7 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
         &cfg_path,
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -162,6 +163,8 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
         .current_dir(root())
         .arg("--config")
         .arg(&cfg_path)
+        .arg("--board-dir")
+        .arg(root().join("configs/boards"))
         .args(["--no-rt", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")

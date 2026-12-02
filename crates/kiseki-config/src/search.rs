@@ -1,0 +1,146 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Where boards and include files are looked for (user decision 2026-12-01).
+//!
+//! **Boards.** `board="<id>"` is a bare id, never a path; the id is the file
+//! stem of `<id>.board.kdl`. First match wins, in this order:
+//!
+//! 1. each `--board-dir DIR`, in the order given;
+//! 2. the directory of the config file;
+//! 3. `boards/` beside the config file;
+//! 4. `../boards/` relative to the config file's directory.
+//!
+//! The defaults are relative to the config file, never to the working
+//! directory. A board's `based-on` id is looked for beside that board file,
+//! then in the same list.
+//!
+//! **Includes.** `include "<file>"` is a relative file name, resolved
+//! against the including file's directory, then each `--include-dir DIR`.
+//! Absolute paths are refused.
+
+use std::path::{Path, PathBuf};
+
+/// The directory of a config file (`.` for a bare file name).
+pub fn dir_of(file: &Path) -> PathBuf {
+    match file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// The directories a board id is looked for in, in order: the `--board-dir`
+/// directories, then the config file's directory, `boards/` beside it and
+/// `../boards/` from it. Directories that do not exist are kept (they are
+/// shown in a not-found message and skipped when looking).
+pub fn board_dirs(config_dir: &Path, board_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = board_dirs.to_vec();
+    v.push(config_dir.to_path_buf());
+    v.push(config_dir.join("boards"));
+    v.push(config_dir.join("..").join("boards"));
+    v
+}
+
+/// Why a board reference is not an id, or `None` if it is one.
+pub fn bad_board_id(id: &str) -> Option<&'static str> {
+    if id.is_empty() {
+        Some("is empty")
+    } else if id.contains('/') || id.contains('\\') || id.contains("..") {
+        Some("is a path")
+    } else if id.ends_with(kiseki_board::FILE_SUFFIX) {
+        Some("has the `.board.kdl` suffix")
+    } else {
+        None
+    }
+}
+
+/// The board file of `id` in the first of `dirs` that has it, and the other
+/// files with the same id further down the list (a shadowed copy). `Err` is
+/// the directories looked at.
+pub fn find_board(id: &str, dirs: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), Vec<PathBuf>> {
+    let name = format!("{id}{}", kiseki_board::FILE_SUFFIX);
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        let p = d.join(&name);
+        if p.is_file() && !found.iter().any(|f| canon(f) == canon(&p)) {
+            found.push(p);
+        }
+    }
+    if found.is_empty() {
+        return Err(dirs.to_vec());
+    }
+    let first = found.remove(0);
+    Ok((first, found))
+}
+
+/// The directories as one list for a message, marking missing ones.
+pub fn show_dirs(dirs: &[PathBuf]) -> String {
+    dirs.iter()
+        .map(|d| {
+            if d.is_dir() {
+                d.display().to_string()
+            } else {
+                format!("{} (does not exist)", d.display())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The ids of the board files found in `dirs`.
+pub fn board_ids(dirs: &[PathBuf]) -> Vec<String> {
+    let mut ids: Vec<String> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten())
+        .filter_map(|f| {
+            f.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(kiseki_board::FILE_SUFFIX))
+                .map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Why an include was not found.
+#[derive(Debug)]
+pub enum NotFound {
+    /// The reference is an absolute path.
+    Absolute,
+    /// The candidate files looked at, in order.
+    Places(Vec<PathBuf>),
+}
+
+/// The file an `include` names: beside the including file (`from_dir`), then
+/// in each of `include_dirs`.
+pub fn include_file(
+    reference: &str,
+    from_dir: &Path,
+    include_dirs: &[PathBuf],
+) -> Result<PathBuf, NotFound> {
+    if Path::new(reference).is_absolute() {
+        return Err(NotFound::Absolute);
+    }
+    let places: Vec<PathBuf> = std::iter::once(from_dir)
+        .chain(include_dirs.iter().map(PathBuf::as_path))
+        .map(|d| d.join(reference))
+        .collect();
+    match places.iter().find(|p| p.is_file()) {
+        Some(p) => Ok(p.clone()),
+        None => Err(NotFound::Places(places)),
+    }
+}
+
+/// Candidate files as one list for a message.
+pub fn show_files(places: &[PathBuf]) -> String {
+    places
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}

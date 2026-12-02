@@ -602,10 +602,13 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   --allow-firmware-mismatch was given ...` line and bring-up continues; schema
   hash, id, previous id, link kind and the device's own refusals stay.
   Hardware tests that run a config against a test or mismatching image use it.
-* `cargo build-fw <printer.kdl> --boards DIR` (finding 9, repeatable): board
-  directories searched after the config's own directory and `configs/boards`,
-  the order of `kiseki-cli --boards`; the tool adds `configs/sim` last. Refused
-  with `--board` (give the board file).
+* `cargo build-fw <printer.kdl> --board-dir DIR --include-dir DIR` (finding 9,
+  repeatable; was `--boards`, replaced 2026-12-01): the host's board and include
+  search, one function (`kiseki_config::search`): `--board-dir` directories, the
+  config's own directory, `boards/` beside it, `../boards/`; the tool no longer adds
+  `configs/boards` or `configs/sim`. Refused with `--board` (give the board file).
+  Generic mode keeps a bare board id meaning `configs/boards/<id>.board.kdl` of this
+  repository (user decision 2026-12-01).
 * `<why>` texts (finding 10): a config that cannot be built at all names the
   derive error; an image with the base hash says it predates build-option
   checking and to flash it once; the empty-option hash is "built for the generic

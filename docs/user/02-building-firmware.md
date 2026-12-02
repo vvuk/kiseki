@@ -41,10 +41,13 @@ and `--print` work. A device on a simulator-only board, a `sim=#true` link, an
 unknown device name (with a suggestion) and a config that does not load are errors
 naming the file and line.
 
-`--boards DIR` (repeatable) adds board directories: the tool searches the
-config's own directory, `configs/boards`, each `--boards DIR` and last
-`configs/sim`, the order `kiseki-cli --boards` and the daemon use, so the board
-(and its base hash) is the one the host loads.
+`--board-dir DIR` and `--include-dir DIR` (repeatable) work as for `kiseki-cli`: the
+tool uses exactly the host's search (`--board-dir` directories, the config's own
+directory, `boards/` beside it, `../boards/`), so the board (and its base hash) is
+the one `kiseki-cli` and the daemon load. Simulator-only boards are refused for a
+build. In generic mode (`cargo build-fw <id> --board`) a bare board id is the file
+`configs/boards/<id>.board.kdl` of this repository, a convenience of the tool (user
+decision 2026-12-01); a path names any board file.
 
 The image reports a build hash over the board, the link, these options and the
 cargo features other than the chip's (`--features watchdog-test` gives an image no

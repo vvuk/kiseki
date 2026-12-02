@@ -29,7 +29,10 @@ fn config(test: &str, extra: &str) -> PrinterConfig {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .unwrap()
@@ -279,7 +282,10 @@ fn motor_fan_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .map(|_| ())
@@ -314,7 +320,10 @@ fn zero_max_power_and_too_many_outputs_are_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .map(|_| ())
@@ -374,7 +383,10 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> (Machine, SimPrinter)
     let cfg = PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -572,7 +584,10 @@ fn cooling_fan_and_sensor_config_errors() {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .map(|_| ())

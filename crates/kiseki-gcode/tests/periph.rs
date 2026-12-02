@@ -31,7 +31,10 @@ fn load(test: &str, extra: &str) -> Result<PrinterConfig, String> {
     PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .map_err(|e| format!("{e:?}"))
@@ -221,7 +224,10 @@ fn m106_numbering_skips_bound_fans_and_job_end_leaves_them() {
     let cfg = PrinterConfig::load(
         &p,
         &LoadOptions {
-            board_dirs: vec![root().join("configs/boards")],
+            board_dirs: vec![
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+            ],
+            ..Default::default()
         },
     )
     .unwrap();

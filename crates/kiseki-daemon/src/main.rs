@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]]
-//!               [--boards DIR]... [--no-rt]
+//!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
 //!               [--telemetry[=PATH|ADDR:PORT]]
@@ -65,7 +65,8 @@ const SIM_LINK_JITTER: Duration = Duration::from_micros(50);
 
 struct Opts {
     config: PathBuf,
-    boards: Vec<PathBuf>,
+    board_dirs: Vec<PathBuf>,
+    include_dirs: Vec<PathBuf>,
     sim: bool,
     seed: u64,
     pace: f64,
@@ -80,13 +81,14 @@ struct Opts {
 }
 
 const USAGE: &str = "usage: kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]] \
-[--boards DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
+[--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         config: PathBuf::new(),
-        boards: Vec::new(),
+        board_dirs: Vec::new(),
+        include_dirs: Vec::new(),
         sim: false,
         seed: 1,
         pace: 1.0,
@@ -108,7 +110,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         };
         match a.as_str() {
             "--config" => o.config = val("--config")?.into(),
-            "--boards" => o.boards.push(val("--boards")?.into()),
+            "--board-dir" => o.board_dirs.push(val("--board-dir")?.into()),
+            "--include-dir" => o.include_dirs.push(val("--include-dir")?.into()),
             "--sim" => o.sim = true,
             "--realtime" => o.realtime = true,
             "--no-rt" => o.no_rt = true,
@@ -172,13 +175,15 @@ fn default_data(printer: &str) -> PathBuf {
 /// `--sim`): the config, or its diagnostics one per line.
 fn load_config(
     path: &std::path::Path,
-    boards: &[PathBuf],
+    board_dirs: &[PathBuf],
+    include_dirs: &[PathBuf],
     sim: bool,
 ) -> Result<PrinterConfig, Vec<String>> {
     PrinterConfig::load(
         path,
         &LoadOptions {
-            board_dirs: boards.to_vec(),
+            board_dirs: board_dirs.to_vec(),
+            include_dirs: include_dirs.to_vec(),
         },
     )
     .map(|mut cfg| {
@@ -209,17 +214,13 @@ fn run(o: Opts) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .unwrap_or("printer")
         .to_string();
-    let mut boards = o.boards.clone();
-    if boards.is_empty() {
-        // As kiseki-cli: `configs/boards/` in the working directory.
-        boards.push("configs/boards".into());
-    }
+    let (boards, includes) = (o.board_dirs.clone(), o.include_dirs.clone());
     // A config that does not load leaves the daemon up in `config-error`
     // with the diagnostics in the state. The same loader serves
     // `config.reload` and SIGHUP.
     let load = {
         let (path, sim) = (o.config.clone(), o.sim);
-        move || load_config(&path, &boards, sim)
+        move || load_config(&path, &boards, &includes, sim)
     };
     let config = load();
     if let Err(e) = &config {

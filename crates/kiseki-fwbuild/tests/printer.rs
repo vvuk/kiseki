@@ -48,7 +48,12 @@ fn skr(test: &str, device: &str, rest: &str) -> PathBuf {
 }
 
 fn plan_file(p: &Path, extra: &str) -> Result<Plan, String> {
-    plan_of(&format!("{} {extra}", p.display()))
+    // The temporary configs name boards by bare id: found via `--board-dir`.
+    plan_of(&format!(
+        "{} {extra} --board-dir {}",
+        p.display(),
+        repo().join("configs/boards").display()
+    ))
 }
 
 fn opt(p: &Plan, k: OptionKey) -> Option<&str> {
@@ -288,7 +293,10 @@ fn every_device_of_every_example_printer_resolves() {
         let view = kiseki_config::PrinterConfig::load_firmware(
             &path,
             &kiseki_config::LoadOptions {
-                board_dirs: vec![repo().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -315,7 +323,10 @@ fn every_device_of_every_example_printer_resolves() {
 fn tool_build_hash_is_the_hash_the_host_expects() {
     let dir = repo().join("configs/printers");
     let opts = kiseki_config::LoadOptions {
-        board_dirs: vec![repo().join("configs/boards")],
+        board_dirs: vec![
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+        ],
+        ..Default::default()
     };
     let mut n = 0;
     let mut full = 0;
@@ -369,7 +380,8 @@ fn bench_options_stay_out_of_the_option_hash() {
     assert!(!plain.options.shaping_text().contains("link"));
 }
 
-/// `--boards DIR` finds a board the way `kiseki-cli --boards` does (finding 9).
+/// `--board-dir DIR` finds a board the way `kiseki-cli --board-dir` does
+/// (finding 9).
 #[test]
 fn boards_flag_adds_a_board_directory() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-boards-flag");
@@ -386,14 +398,19 @@ fn boards_flag_adds_a_board_directory() {
         "format-version 1\ndevice \"main\" board=\"my-skr\" {\n    link \"usb\" id=\"x\"\n}\n",
     )
     .unwrap();
-    let e = plan_file(&cfg, "").unwrap_err();
+    let e = plan_of(&cfg.display().to_string()).unwrap_err();
     assert!(e.contains("my-skr"), "{e}");
-    let p = plan_file(&cfg, &format!("--boards {}", dir.join("mine").display())).unwrap();
+    let p = plan_of(&format!(
+        "{} --board-dir {}",
+        cfg.display(),
+        dir.join("mine").display()
+    ))
+    .unwrap();
     assert!(
         p.board_file.ends_with("mine/my-skr.board.kdl"),
         "{:?}",
         p.board_file
     );
-    let e = plan_of("btt-skr-mini-e3-v3.0 --board --boards /x").unwrap_err();
-    assert!(e.contains("--boards"), "{e}");
+    let e = plan_of("btt-skr-mini-e3-v3.0 --board --board-dir /x").unwrap_err();
+    assert!(e.contains("--board-dir"), "{e}");
 }

@@ -33,8 +33,17 @@ printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity
   fan hotend-fan: main:FAN1 (fan 1), on with heater hotend above 50 °C
 ```
 
-Board files are looked for next to the config file and in `configs/boards/`; add
-directories with `--boards DIR`.
+A board is named by its bare id (`board="btt-skr-mini-e3-v3.0"`), never a path. It
+is looked for, first match wins, in each `--board-dir DIR` (repeatable, in the order
+given), then the config file's own directory, then `boards/` beside the config file,
+then `../boards/` from it (the examples in `configs/printers/` find their boards
+that way). The defaults are relative to the config file, not to the directory you
+run the command in. A config kept outside the repository needs
+`--board-dir <repo>/configs/boards`. `include "file"` is a relative file name,
+resolved beside the file that contains it, then in each `--include-dir DIR`;
+absolute paths are refused. `kiseki-cli --config FILE config` prints the file each
+board came from and notes a board id found in more than one directory (the first one
+is used).
 
 ## The examples
 
@@ -385,8 +394,8 @@ bad.kdl:88:13: error: endstop `main:HE0`: `HE0` is a heater, not an input
 bad.kdl:195:1: error: heater `hotend`: max-target 290 must be strictly below max-temp 275
   help: max-temp is the hard limit where the device shuts down; try `max-target 265`
 
-bad.kdl:20:15: error: board `btt-skr-mini-e3-v3` not found (looked for btt-skr-mini-e3-v3.board.kdl in ...)
-  help: did you mean `btt-skr-mini-e3-v3.0`? pass the boards directory with `--boards DIR`
+bad.kdl:20:15: error: board `btt-skr-mini-e3-v3` not found; directories searched, in order: /home/me/printer, /home/me/printer/boards (does not exist), /home/me/boards (does not exist)
+  help: did you mean `btt-skr-mini-e3-v3.0`? add a directory with `--board-dir DIR`
 ```
 
 Warnings do not stop the load. The example prints one:

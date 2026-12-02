@@ -92,6 +92,13 @@ The printer config instantiates a board under a device name. It then refers to t
 board's resources as `<device>:<resource>`, or to a sub-part as
 `<device>:<resource>.<part>`.
 
+Where the board file is (user decision 2026-12-01): `board=` is a bare id (never a
+path); it is looked for in each `--board-dir`, the config's directory, `boards/`
+beside the config and `../boards/` from it, first match wins. The id is the file
+stem, so the board hash is the same wherever the file was found. A board's `based-on`
+id is looked for beside the board file first, then in the same list. Details:
+`docs/config.md`.
+
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="q0eysk1s87ex"   // which physical board this is (device id)

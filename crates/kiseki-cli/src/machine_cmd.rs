@@ -5,8 +5,8 @@
 //! `kiseki-cli --config FILE ...`: drive a whole printer from its config.
 //!
 //! ```text
-//! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
-//! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--allow-firmware-mismatch] [--sim [--pty] [--realtime] [--seed N]
+//! kiseki-cli --config FILE [--board-dir DIR]... [--include-dir DIR]... config            load, check and summarise the config
+//! kiseki-cli --config FILE [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--allow-firmware-mismatch] [--sim [--pty] [--realtime] [--seed N]
 //!            [--sim-start X,Y,Z] [--sim-scale S] [--sim-bed-tilt C,BX,BY]
 //!            [--sim-bed-surface BOWL,TWIST,BUMPS]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
@@ -94,7 +94,8 @@ const SIM_LINK_JITTER: std::time::Duration = std::time::Duration::from_micros(50
 #[derive(Debug)]
 struct Opts {
     config: String,
-    boards: Vec<std::path::PathBuf>,
+    board_dirs: Vec<std::path::PathBuf>,
+    include_dirs: Vec<std::path::PathBuf>,
     sim: bool,
     pty: bool,
     sim_start: Option<[f64; 3]>,
@@ -117,7 +118,8 @@ struct Opts {
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         config: String::new(),
-        boards: vec!["configs/boards".into()],
+        board_dirs: Vec::new(),
+        include_dirs: Vec::new(),
         sim: false,
         pty: false,
         sim_start: None,
@@ -152,7 +154,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         let mut val = |k: &str| it.next().cloned().ok_or(format!("{k} needs a value"));
         match a.as_str() {
             "--config" => o.config = val("--config")?,
-            "--boards" => o.boards.push(val("--boards")?.into()),
+            "--board-dir" => o.board_dirs.push(val("--board-dir")?.into()),
+            "--include-dir" => o.include_dirs.push(val("--include-dir")?.into()),
             "--sim" => o.sim = true,
             "--pty" => o.pty = true,
             "--realtime" => o.realtime = true,
@@ -247,7 +250,8 @@ pub fn main(args: &[String]) -> Res {
     let cfg = PrinterConfig::load(
         &o.config,
         &LoadOptions {
-            board_dirs: o.boards.clone(),
+            board_dirs: o.board_dirs.clone(),
+            include_dirs: o.include_dirs.clone(),
         },
     )?;
     for w in &cfg.warnings {
@@ -1553,9 +1557,7 @@ mod tests {
         let cfg = kiseki_machine::sim::with_model_calibration(
             kiseki_config::PrinterConfig::load(
                 format!("{root}/configs/printers/ender3-skr-mini.kdl"),
-                &kiseki_config::LoadOptions {
-                    board_dirs: vec![format!("{root}/configs/boards").into()],
-                },
+                &kiseki_config::LoadOptions::default(),
             )
             .unwrap(),
         );
@@ -1594,8 +1596,6 @@ mod tests {
         let args: Vec<String> = [
             "--config",
             &format!("{root}/configs/sim/corexy-4z-ebb36.kdl"),
-            "--boards",
-            &format!("{root}/configs/boards"),
             "--sim",
             "machine",
             "home; status",

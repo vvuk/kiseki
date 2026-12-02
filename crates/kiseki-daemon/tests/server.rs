@@ -472,7 +472,8 @@ fn a_socket_client_drives_a_daemon_in_virtual_time() {
         PrinterConfig::load(
             root.join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root.join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

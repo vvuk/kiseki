@@ -15,7 +15,9 @@ fn root() -> PathBuf {
 
 fn opts() -> LoadOptions {
     LoadOptions {
+        // Temporary configs name boards by bare id: found via `--board-dir`.
         board_dirs: vec![root().join("configs/boards")],
+        ..Default::default()
     }
 }
 

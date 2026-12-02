@@ -30,7 +30,7 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 
 | option | meaning | default |
 |---|---|---|
-| `--config FILE`, `--boards DIR` | the printer config and board files, as `kiseki-cli` | `configs/boards/` in the working directory |
+| `--config FILE`, `--board-dir DIR`, `--include-dir DIR` (the last two repeatable) | the printer config, extra directories searched for its boards (before the config's own, `boards/` and `../boards/`) and for `include` files, as `kiseki-cli` | none: a config in `configs/printers/` finds its boards through `../boards` |
 | `--sim` | a simulated printer instead of the config's devices | off: real devices |
 | `--no-rt` | do not ask for real-time priority for the link threads (real devices) | asked, unless the config says `realtime-priority #false` |
 | `--pace N` (with `--sim`) | hold the simulated printer to N times real time | 1 |

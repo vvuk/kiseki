@@ -42,7 +42,8 @@ fn host_hash(config: &str, device: &str) -> u64 {
     let cfg = kiseki_config::PrinterConfig::load(
         &path,
         &kiseki_config::LoadOptions {
-            board_dirs: vec![repo().join("configs/boards")],
+            board_dirs: Vec::new(),
+            ..Default::default()
         },
     )
     .unwrap();

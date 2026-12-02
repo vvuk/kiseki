@@ -14,7 +14,10 @@ fn root() -> PathBuf {
 
 fn opts() -> LoadOptions {
     LoadOptions {
-        board_dirs: vec![root().join("configs/boards")],
+        board_dirs: vec![
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+        ],
+        ..Default::default()
     }
 }
 
@@ -26,7 +29,15 @@ fn load(test: &str, files: &[(&str, &str)]) -> Result<PrinterConfig, Error> {
     for (n, t) in files {
         std::fs::write(dir.join(n), t).unwrap();
     }
-    PrinterConfig::load(dir.join(files[0].0), &opts())
+    // The temporary configs name boards by bare id: found through
+    // `--board-dir`, as a user would pass the board directory.
+    PrinterConfig::load(
+        dir.join(files[0].0),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
 }
 
 fn errors(test: &str, files: &[(&str, &str)]) -> Vec<Diagnostic> {

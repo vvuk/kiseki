@@ -21,7 +21,8 @@ fn square_program_on_the_simulator() {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -126,7 +127,8 @@ fn long_program(n: usize) {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -175,7 +177,8 @@ fn heating_program_on_the_simulator() {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -244,7 +247,8 @@ fn small_slicer_style_print_with_extrusion() {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -310,7 +314,8 @@ fn e_modes_flow_and_resets() {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -360,7 +365,8 @@ fn generated_test_print_runs_with_the_default_policy() {
         PrinterConfig::load(
             root().join("configs/printers/ender3-skr-mini.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

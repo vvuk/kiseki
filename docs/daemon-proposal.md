@@ -297,7 +297,7 @@ shared crate, `kiseki-httpd`. One front door for both is slice 4.
 
 ## 6. Config
 
-* **Load.** `--config FILE [--boards DIR]`, read with
+* **Load.** `--config FILE [--board-dir DIR]... [--include-dir DIR]...`, read with
   `kiseki_config::PrinterConfig::load` at start. A config that does not
   load leaves the daemon up in `config-error`: the diagnostics (file,
   line, column, message, suggestion, as `kiseki-kdl` produces them) are

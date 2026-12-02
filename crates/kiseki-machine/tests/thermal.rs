@@ -31,7 +31,10 @@ fn config(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
         PrinterConfig::load(
             &p,
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -421,7 +424,10 @@ fn corexy_hotend_heats_on_the_simulated_can_toolhead() {
         PrinterConfig::load(
             root().join("configs/sim/corexy-4z-ebb36.kdl"),
             &LoadOptions {
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs: vec![
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/boards"),
+                ],
+                ..Default::default()
             },
         )
         .unwrap(),
