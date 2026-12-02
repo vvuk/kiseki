@@ -71,6 +71,11 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         Method::Katapult => Some(crate::katflow::load_image(p, env)?),
         _ => None,
     };
+    // RP2040: the flash pages (and the UF2 file) before anything is touched.
+    let rp = match p.method {
+        Method::Rp2040Rom => Some(crate::rpflow::load(p, env)?),
+        _ => None,
+    };
     if let Some(sel) = &req.probe
         && !probe::valid_selector(sel)
     {
@@ -81,6 +86,17 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
 
     // 4.2: the identity locks, old and new id, for the whole run.
     let _locks = owner::claim_all(&identity_claims(p)).map_err(|e| owned(&name, &e))?;
+
+    // An RP2040 already in its ROM bootloader, named by --usb-path or by
+    // its mounted drive (proposal 4.1 case 3).
+    if let Some(img) = &rp {
+        if let Some(dir) = &req.uf2_dir {
+            return crate::rpflow::uf2_dir(p, env, img, dir);
+        }
+        if let Some(u) = &req.usb_path {
+            return crate::rpflow::already_in(p, env, img, u);
+        }
+    }
 
     // A board already in Katapult, named by --port (proposal 4.1 case 3).
     if let (Some(img), Finding::Port(port)) = (&image, &p.finding)
@@ -227,7 +243,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                     motors(&st.moving)
                 )));
             }
-            if !st.heaters_on.is_empty() && (p.method != Method::Katapult || !req.force_release) {
+            if !st.heaters_on.is_empty() && (!enters_bootloader(p.method) || !req.force_release) {
                 let hs: Vec<String> = st
                     .heaters_on
                     .iter()
@@ -242,7 +258,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                         }
                     })
                     .collect();
-                let why = if p.method == Method::Katapult {
+                let why = if enters_bootloader(p.method) {
                     "The bootloader entry cuts it (heaters off before the reset); run again with --force-release to accept that, or"
                 } else {
                     "The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written."
@@ -281,7 +297,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             env.say(&format!(
                 "WARNING: flashing resets {name}. Its stepper drivers release at the reset: an unbraked Z axis DROPS; support it now. \
                  Whether a heater is on is NOT known: {}",
-                if p.method == Method::Katapult {
+                if enters_bootloader(p.method) {
                     "if one is, the bootloader entry (or the reset) cuts it."
                 } else {
                     "if one is, it stays on, frozen, while the probe writes (the MCU is halted) and is cut at the reset."
@@ -315,10 +331,17 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         unknown_state,
         schema_ok,
     };
-    match (p.method, image) {
-        (Method::Katapult, Some(img)) => crate::katflow::run(p, env, pre, &img),
+    match (p.method, image, rp) {
+        (Method::Katapult, Some(img), _) => crate::katflow::run(p, env, pre, &img),
+        (Method::Rp2040Rom, _, Some(img)) => crate::rpflow::run(p, env, pre, &img),
         _ => probe_rest(p, env, pre),
     }
+}
+
+/// Methods that reach the bootloader through the firmware's own request,
+/// which cuts the heaters before the reset.
+fn enters_bootloader(m: Method) -> bool {
+    matches!(m, Method::Katapult | Method::Rp2040Rom)
 }
 
 /// What the common part of the flow found out, for the method's part.
@@ -622,7 +645,7 @@ pub(crate) fn come_back(
                             ident.build_hash,
                             ident.schema_hash,
                             p.target.build_hash,
-                            if p.method == Method::Katapult {
+                            if enters_bootloader(p.method) {
                                 "the bootloader started an image other than the one written"
                             } else {
                                 "the write did not take, or the probe is wired to another board: check the probe wiring"
@@ -655,6 +678,20 @@ pub(crate) fn come_back(
         .filter(|o| *o != new_id && seen.iter().any(|s| s == o))
         .map(|o| format!(" It is still on USB under its old id `{o}`: the new image did not start, or the probe is wired to another board."))
         .unwrap_or_default();
+    if p.method == Method::Rp2040Rom {
+        return Err(Failure::failed(format!(
+            "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
+             The image was written and read back through the RP2040 ROM, then rebooted; it may not start (then the ROM \
+             bootloader may appear again on its own). Check `kiseki-cli devices`; to flash again, hold BOOT while plugging it in \
+             and run with --usb-path <its USB path>",
+            p.timeouts.come_back.as_secs(),
+            if seen.is_empty() {
+                "none".into()
+            } else {
+                seen.join(", ")
+            }
+        )));
+    }
     if p.method == Method::Katapult {
         return Err(Failure::failed(format!(
             "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \

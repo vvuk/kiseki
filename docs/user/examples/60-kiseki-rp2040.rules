@@ -1,0 +1,6 @@
+# Access to the RP2040's ROM USB bootloader (BOOTSEL, USB id 2e8a:0003) for
+# `cargo build-fw ... --flash` (method rp2040-rom, PICOBOOT over USB) without
+# root: the logged-in user (uaccess) and the plugdev group may open it.
+# Install: sudo cp 60-kiseki-rp2040.rules /etc/udev/rules.d/
+#          sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"

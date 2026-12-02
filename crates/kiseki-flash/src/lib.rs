@@ -34,6 +34,7 @@ pub mod katapult;
 mod katflow;
 pub mod picoboot;
 pub mod probe;
+mod rpflow;
 pub mod usb;
 
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
@@ -180,6 +181,12 @@ pub struct Request {
     /// `--accept-unknown-state`: flash although the board's state could not
     /// be read (`--yes` and `--force-release` never cover that).
     pub accept_unknown_state: bool,
+    /// `--usb-path 1-1.3`: an RP2040 already in its ROM bootloader on that
+    /// USB port path (proposal 4.1 case 3).
+    pub usb_path: Option<String>,
+    /// `--uf2-dir DIR`: the RP2040's boot drive, mounted by the user
+    /// there; the UF2 file is written to it (the `rp2040-rom` fallback).
+    pub uf2_dir: Option<PathBuf>,
 }
 
 /// Timeouts of the run (PROPOSED values; tests shorten them).
@@ -282,6 +289,9 @@ impl FlashPlan {
     pub fn describe(&self) -> String {
         if self.method == Method::Katapult {
             return self.describe_katapult();
+        }
+        if self.method == Method::Rp2040Rom {
+            return rpflow::describe(self);
         }
         let t = &self.target;
         let mut s = String::new();
@@ -503,7 +513,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     let built = match method {
         Method::ProbeRs => true,
         Method::Katapult => target.link == LinkClass::Usb,
-        Method::Rp2040Rom => false,
+        Method::Rp2040Rom => target.link == LinkClass::Usb && target.rp2040,
     };
     if !built {
         return Err(Failure::refused(not_built(method, &target)));
@@ -517,6 +527,22 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     if method == Method::Katapult && request.probe.is_some() {
         return Err(Failure::refused(
             "--probe names a debug probe, which the katapult method does not use (--flash-method probe-rs)",
+        ));
+    }
+    if method == Method::Rp2040Rom && (request.dead_board || request.probe.is_some()) {
+        return Err(Failure::refused(
+            "--dead-board and --probe are for the probe-rs method: an RP2040 that runs no Kiseki image is flashed from its ROM \
+             bootloader (hold BOOT while plugging it in, then name it with --usb-path)",
+        ));
+    }
+    if method != Method::Rp2040Rom && (request.usb_path.is_some() || request.uf2_dir.is_some()) {
+        return Err(Failure::refused(
+            "--usb-path and --uf2-dir are for the rp2040-rom method (an RP2040 in its ROM bootloader)",
+        ));
+    }
+    if request.usb_path.is_some() && request.port.is_some() {
+        return Err(Failure::refused(
+            "--usb-path names a board already in its ROM bootloader, --port a running one: give one of them",
         ));
     }
     if target.link != LinkClass::Usb {
@@ -546,6 +572,11 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         }
     };
     let new_id = target.id.clone();
+    let mut timeouts = Timeouts::default();
+    if method == Method::Rp2040Rom {
+        // proposal 4.4: 15 s for the RP2040 (PROPOSED)
+        timeouts.come_back = Duration::from_secs(15);
+    }
     Ok(FlashPlan {
         target,
         request,
@@ -553,7 +584,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         why,
         finding,
         new_id,
-        timeouts: Timeouts::default(),
+        timeouts,
     })
 }
 
@@ -622,3 +653,5 @@ fn not_built(m: Method, t: &Target) -> String {
 mod tests;
 #[cfg(test)]
 mod tests_katapult;
+#[cfg(test)]
+mod tests_rp2040;

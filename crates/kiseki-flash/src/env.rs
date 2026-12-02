@@ -164,6 +164,26 @@ pub trait Env {
     ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
         Err(format!("{}: cannot open", node.display()))
     }
+    /// Every RP2040 ROM boot device present (sysfs; nothing opened).
+    fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
+        Vec::new()
+    }
+    /// Open the PICOBOOT interface of the boot device on `usb_path`.
+    fn open_picoboot(
+        &mut self,
+        usb_path: &str,
+    ) -> Result<Box<dyn crate::picoboot::PicobootUsb>, String> {
+        Err(format!("USB {usb_path}: PICOBOOT is not available here"))
+    }
+    /// The RP2040 boot drive mounted at `dir`: its `INFO_UF2.TXT` and the
+    /// USB port path of the device the mount belongs to, if sysfs shows it.
+    fn uf2_drive(&self, dir: &Path) -> Result<(String, Option<String>), String> {
+        crate::usb::uf2_drive(&kiseki_link::owner::identity_roots().sys, dir)
+    }
+    /// Write `uf2` as a new file into the mounted drive `dir` and sync it.
+    fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), String> {
+        crate::usb::write_uf2(dir, uf2)
+    }
     /// Read the image file.
     fn read_image(&self, elf: &Path) -> Result<Vec<u8>, String> {
         std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))
@@ -568,6 +588,20 @@ impl Env for SystemEnv {
             .open_native()
             .map_err(|e| format!("{shown}: {e}"))?;
         Ok(Box::new(RawPort { port, _own: own }))
+    }
+
+    fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
+        crate::picoboot::usb::boot_devices(
+            &kiseki_link::owner::identity_roots().sys,
+            &self.dev_root,
+        )
+    }
+
+    fn open_picoboot(
+        &mut self,
+        usb_path: &str,
+    ) -> Result<Box<dyn crate::picoboot::PicobootUsb>, String> {
+        Ok(Box::new(crate::picoboot::usb::open(usb_path)?))
     }
 
     fn hold_interrupts(&mut self, on: bool) {

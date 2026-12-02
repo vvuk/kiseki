@@ -456,6 +456,9 @@ pub fn assemble(
             kiseki_board::model::LinkKind::Can { .. } => "can",
             kiseki_board::model::LinkKind::Uart(_) => "uart",
         },
+        // Board mode: a `--device-id` baked into the image is the id it
+        // comes back under (printer-config mode sets the config's id).
+        id: options.get(OptionKey::DeviceId).map(str::to_string),
         ..Default::default()
     };
     Ok(Plan {

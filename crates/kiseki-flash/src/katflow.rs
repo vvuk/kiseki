@@ -144,7 +144,19 @@ fn confirm(
     what: &str,
     reasons: &[String],
 ) -> Result<(), Failure> {
-    let q = format!("Flash {name} through Katapult ({what}) now (it resets)?");
+    confirm_via(p, env, name, "Katapult", what, reasons)
+}
+
+/// The confirmation before the reset (slice 1's rule), through `via`.
+pub(crate) fn confirm_via(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    via: &str,
+    what: &str,
+    reasons: &[String],
+) -> Result<(), Failure> {
+    let q = format!("Flash {name} through {via} ({what}) now (it resets)?");
     if !reasons.is_empty() {
         if !env.interactive() {
             return Err(Failure::refused(format!(

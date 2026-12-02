@@ -251,6 +251,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The shipped rules file carries the rule the message prints.
+    #[test]
+    fn shipped_udev_rule_matches() {
+        let f = include_str!("../../../../docs/user/examples/60-kiseki-rp2040.rules");
+        assert!(f.lines().any(|l| l == UDEV_RULE));
+    }
+
     /// A fake sysfs and /dev: two boot devices (one accessible), a Kiseki
     /// device, an interface entry; nothing real is opened.
     #[test]

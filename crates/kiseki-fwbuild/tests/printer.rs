@@ -622,7 +622,7 @@ fn flash_flags_are_checked() {
     assert!(e("--flash --clippy").contains("clippy builds no image"));
     assert!(e("--flash --flash-method dfu").contains("expected probe-rs, katapult or rp2040-rom"));
     assert!(e("--flash --uuid 1").contains("slice 4"));
-    assert!(e("--flash --usb-path 1-1").contains("slice 3"));
+    assert!(e("--usb-path 1-1").contains("belong to --flash"));
     assert!(e("--flash --flash-only x").contains("does not exist"));
     assert!(e("--flash --yes=1").contains("takes no value"));
 }

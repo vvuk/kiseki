@@ -84,6 +84,56 @@ pub fn usb_path_of_char(sys: &Path, major: u64, minor: u64) -> Option<String> {
     usb_dir_of_char(sys, major, minor).and_then(|d| name_of(&d))
 }
 
+/// The USB port path of the device behind the block device `major:minor`
+/// (`<sys>/dev/block/<major>:<minor>`, its first USB ancestor).
+pub fn usb_path_of_block(sys: &Path, major: u64, minor: u64) -> Option<String> {
+    let dev = std::fs::canonicalize(sys.join("dev/block").join(format!("{major}:{minor}"))).ok()?;
+    usb_ancestor(sys, &dev).and_then(|d| name_of(&d))
+}
+
+/// The line of `INFO_UF2.TXT` that names the RP2040's boot drive. The
+/// drive's volume name `RPI-RP2` is in the datasheet (section 2.8.4.1
+/// p. 142); the file's exact contents are not: hardware test.
+pub const RP2040_BOARD_ID: &str = "Board-ID: RPI-RP2";
+
+/// The RP2040 boot drive mounted at `dir`: its `INFO_UF2.TXT` and the USB
+/// port path of the block device the mount is on (`None` if sysfs does
+/// not show one).
+pub fn uf2_drive(sys: &Path, dir: &Path) -> Result<(String, Option<String>), String> {
+    let info = std::fs::read_to_string(dir.join("INFO_UF2.TXT")).map_err(|e| {
+        format!(
+            "{}: no readable INFO_UF2.TXT ({e}): not a mounted UF2 boot drive",
+            dir.display()
+        )
+    })?;
+    let m = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let r = std::os::unix::fs::MetadataExt::dev(&m);
+    let major = ((r >> 8) & 0xfff) | ((r >> 32) & !0xfff);
+    let minor = (r & 0xff) | ((r >> 12) & !0xff);
+    Ok((info, usb_path_of_block(sys, major, minor)))
+}
+
+/// Writes `uf2` as `<dir>/kiseki.uf2` (a new file) and syncs it. The ROM
+/// writes flash as the blocks arrive and reboots after the last one.
+pub fn write_uf2(dir: &Path, uf2: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let f = dir.join("kiseki.uf2");
+    let mut h = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&f)
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    h.write_all(uf2)
+        .and_then(|()| h.sync_all())
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    drop(h);
+    // The ROM may be rebooting already: a failed directory sync is not an
+    // error (the come-back check decides).
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    Ok(())
+}
+
 /// Whether the USB device behind `node` has Katapult's USB ids.
 pub fn is_katapult(sys: &Path, node: &Path) -> bool {
     usb_dir(sys, node).is_some_and(|d| {
@@ -197,5 +247,32 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].0, "skr-1");
         assert!(kiseki_devices(&d.join("missing")).is_empty());
+    }
+
+    /// A mount's block device resolves to its USB device's port path; the
+    /// UF2 file is written whole into the directory.
+    #[test]
+    fn block_device_path_and_uf2_write() {
+        let d = tmp("block");
+        let usbdev = d.join("devices/pci0/usb3/3-2");
+        let disk = usbdev.join("3-2:1.0/host4/target4/4:0:0:0/block/sdb/sdb1");
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::write(usbdev.join("idVendor"), "2e8a\n").unwrap();
+        std::fs::create_dir_all(d.join("dev/block")).unwrap();
+        std::os::unix::fs::symlink(&disk, d.join("dev/block/8:17")).unwrap();
+        assert_eq!(usb_path_of_block(&d, 8, 17).as_deref(), Some("3-2"));
+        assert_eq!(usb_path_of_block(&d, 8, 18), None);
+        let mnt = tmp("mnt");
+        assert!(uf2_drive(&d, &mnt).is_err(), "no INFO_UF2.TXT");
+        std::fs::write(mnt.join("INFO_UF2.TXT"), "Board-ID: RPI-RP2\n").unwrap();
+        let (info, _) = uf2_drive(&d, &mnt).unwrap();
+        assert!(info.contains(RP2040_BOARD_ID));
+        write_uf2(&mnt, &[7; 1024]).unwrap();
+        assert_eq!(
+            std::fs::read(mnt.join("kiseki.uf2")).unwrap(),
+            vec![7; 1024]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&mnt);
     }
 }

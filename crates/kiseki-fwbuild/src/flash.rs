@@ -42,6 +42,8 @@ pub fn request(a: &FlashArgs) -> Request {
         yes: a.yes,
         dead_board: a.dead_board,
         accept_unknown_state: a.accept_unknown_state,
+        usb_path: a.usb_path.clone(),
+        uf2_dir: a.uf2_dir.clone().map(std::path::PathBuf::from),
     }
 }
 
