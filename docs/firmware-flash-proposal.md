@@ -1,0 +1,372 @@
+# Firmware flash step (PROPOSAL)
+
+Status: PROPOSAL (bean ksk-qec4, 2026-12-01). Nothing here is built. It
+extends the firmware build tool (`docs/firmware-build-proposal.md`,
+`crates/kiseki-fwbuild`) with `--flash`. Decisions: section 10 and
+`docs/decisions.md` "Firmware flash step".
+
+## 1. What it is and is not
+
+| is | is not |
+|---|---|
+| `cargo build-fw <printer.kdl> --device D --flash`: build, find the board, check it is safe to reset, put it in its bootloader, write, verify, wait for the new image, identify it, compare the build hash | a way to install a bootloader (Katapult, or anything at `0x0800_0000`): that stays manual (`dfu-util`, `docs/user/03-flashing.md`) |
+| one library (`kiseki-flash`) that `kiseki-fwbuild`, later `kiseki-cli` and later the daemon call | a firmware updater inside the daemon (later slice, section 8 slice 6) |
+| a clean-room MPL-2.0 Katapult client and PICOBOOT client written from their published interfaces | a wrapper around Katapult's GPL `flashtool.py` |
+| a refusal to reset a board that is holding motors or heating, unless told so with a flag naming the consequence | a way to move, enable, heat or switch anything: the flash step never does |
+
+User decisions this design rests on (2026-12-01, DECIDED):
+
+| # | decision |
+|---|---|
+| U1 | The device id of a printer-config image is the config's `link id=`. |
+| U2 | `link previous-id=` is the id before a rename: never in the image; the host never uses a device under it and reports an ERROR (rebuild and flash). The flash step looks for the board under `id`, then under `previous-id`. |
+| U3 | Board search: bare ids; `--board-dir`, the config's directory, `configs/boards/`, `../boards/`. |
+| U4 | The host refuses firmware not built for the config (build hash); `kiseki-cli --allow-firmware-mismatch` for bench work. |
+| U5 | Flashing with drivers held off is allowed without asking while the printer is on; nothing may enable a driver, move, heat or switch a fan without the user's go-ahead. A flash resets the board: an unbraked Z drops when drivers release. "Is this board holding motors / heating / printing" is a first-class question. |
+| U6 | Exclusive device ownership (ksk-67fo) is assumed to exist. |
+
+## 2. Methods
+
+Method names (the `--flash-method` values): `probe-rs`, `katapult`
+(USB serial or CAN, from the link), `rp2040-rom`. STM32 ROM DFU is out.
+
+### 2.1 Debug probe (`probe-rs`)
+
+| | |
+|---|---|
+| known | works today on the bench SKR (J-Link): `probe-rs download --chip STM32G0B1RE <elf>`, `probe-rs reset` (`fw/README.md`). probe-rs knows the G0B1, H723, RP2040. Writes only the ELF's sections, so the bootloader below the app offset is kept |
+| unverified | probe-rs on the H723 and RP2040 here; an RP2040 over SWD needs a probe on the Eddy's SWD pads (not wired) |
+| host needs | the `probe-rs` binary on `PATH` (we shell out, section 7), a probe, udev rule for it |
+| board match | a probe says nothing about which Kiseki device it is wired to. Rule: exactly one probe attached (else `--probe VID:PID[:SERIAL]`), probe-rs's chip must equal the board file's `mcu`, and when the device answers on its link before the flash it is put in a safe state first (section 4). Success is judged only by the device answering under its id after the reset (section 4.4) |
+| failure leaves | the previous image partly overwritten; the probe can always rewrite. Nothing else needed |
+
+### 2.2 Katapult (USB serial, CAN)
+
+Interface facts, all from Katapult's own documentation (`protocol.md` at
+the repository root, read 2026-12-01; recorded in
+`docs/katapult-interface.md` "Flash protocol"):
+
+| item | fact |
+|---|---|
+| frame | `01 88` · command (1 B) · length in 4-byte words (1 B) · payload · CRC16 (2 B, little endian) · `99 03` |
+| CRC | over command, length, payload. The doc calls it "CRC16-CCITT" without parameters; its two example frames (`f1 00` -> `68 95`, `f2 00` -> `00 bf`) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor) and none of XMODEM, CCITT-FALSE, KERMIT (checked here by computation) |
+| integers | little endian; payloads a multiple of 4 bytes |
+| CONNECT `0x11` | reply: protocol version, application start address, block size (typically 64), MCU type string, NUL, software version string |
+| SEND_BLOCK `0x12` | address + one block (last block padded with `0xFF`); the first block must be at the start address; reply echoes the address |
+| EOF `0x13` | flush buffered data; reply: pages written |
+| REQUEST_BLOCK `0x14` | read back one block (verify) |
+| COMPLETE `0x15` | reply, then reset and start the application |
+| GET_CANBUS_ID `0x16` | reply: 6-byte UUID + 2 zero bytes |
+| ACK `0xA0` (payload starts with the command echo), NACK `0xF1` (retry), error `0xF2`, busy `0xF3` | |
+
+Already known (`docs/katapult-interface.md`): entry by Kiseki's
+`kiseki/bootloader/enter` or the 1200-baud touch (RAM request word +
+system reset); USB ids `1d50:6177`, serial from the chip id by default;
+application offsets per chip; CAN bit rate fixed at Katapult build time.
+
+| | USB serial | CAN |
+|---|---|---|
+| boards | SKR Mini E3 V3.0, Octopus V1.1 H723 (and F4 variants) | EBB36 CAN V1.2 |
+| unverified | the protocol against a real Katapult (the CRC inference above too); manufacturer/product strings | **the CAN identifiers Katapult uses for its admin/query/set-id traffic and how a node gets a data id: not in `protocol.md`; must be read from the README or minimal source (interface facts only) before slice 4 (OPEN O1)**; whether Katapult's FDCAN on G0B1 works (test 88); "query lists nodes only with a single node waiting" (README) |
+| host needs | nothing beyond Kiseki (serial access as today) | SocketCAN interface up at the Katapult build's bit rate (as for Kiseki) |
+| failure leaves | see below | see below |
+
+Partial write: Katapult validates the application only by its first word
+(`docs/katapult-interface.md`), and the first block must be sent first. A
+transfer cut after block 1 can therefore leave a broken application that
+Katapult starts. Whether Katapult erases the application area before or
+while writing is not documented (OPEN O2). Recovery in that case: the
+board does not answer as Kiseki; Katapult's double reset (if built with
+it), its button, a power cycle with a reset inside the double-reset
+window, or SWD/DFU. The tool prints these, per board, on any failure after
+the first SEND_BLOCK. A failure before the first SEND_BLOCK leaves the
+board in Katapult with the old image intact: `COMPLETE` (the tool sends it
+on a clean abort) or a reset starts it again.
+
+**Own client or `flashtool.py`.** Recommendation: our own client.
+
+| | own client (MPL-2.0, clean-room from `protocol.md`) | shell out to `flashtool.py` |
+|---|---|---|
+| licence | ours; facts only, no code read beyond the documented interface | running a GPL program as a separate process does not make Kiseki GPL (separate programs communicating at arm's length); Kiseki ships none of its code. Legal, but a runtime dependency on GPL software the user must install |
+| user installs | nothing | Python 3, a Katapult checkout (path to `flashtool.py`), `pyserial`; for CAN its own deps |
+| reboot into Katapult | ours (`kiseki/bootloader/enter`) | flashtool only touches Klipper devices; we still do the reboot ourselves |
+| board matching, verify, build-hash check | integrated: we know the USB port path, the expected MCU, read back every block | parse its text output; no read-back control |
+| testable | a simulated Katapult endpoint in virtual time (section 7) | only on the bench |
+| size | ~600 lines (frame, CRC, six commands, retry), plus CAN transport ~300 | ~150 lines of process handling |
+
+Fallback if our client fails on some Katapult version: the manual
+`flashtool.py` path stays documented in `docs/user/03-flashing.md`.
+
+### 2.3 RP2040 ROM (`rp2040-rom`): BTT Eddy USB
+
+Facts: RP2040 datasheet (`rp2040_datasheet_build-4c5ccacb2c2f.pdf`, build
+4c5ccacb2c2f), section 2.8.4 p. 142 and 2.8.5 p. 143 ff.
+
+| item | fact |
+|---|---|
+| entry | Kiseki's `kiseki/bootloader/enter` with `BootloaderKind::RomUsb` (built); the BOOTSEL button at power-on |
+| USB | `2e8a:0003`, two interfaces usable at once: mass storage (drive `RPI-RP2`, FAT16, files `INFO_UF2.TXT`, `INDEX.HTM`) and PICOBOOT (vendor bulk interface) |
+| UF2 rules | family id `0xe48bff56`, 256-byte payloads, flash at `0x1000_0000`; the device reboots after the last block; partially filled sectors other than the last may be written wrongly (erratum RP2040-E14); `kiseki-uf2` writes full sectors (check, OPEN O3) |
+| PICOBOOT | 32-byte commands, magic `0x431fd10b`; EXCLUSIVE_ACCESS `0x01`, REBOOT `0x02`, FLASH_ERASE `0x03` (4 KiB sectors), READ `0x84`, WRITE `0x05`, EXIT_XIP `0x06`, ENTER_XIP `0x07` |
+| not in the doc | how a write error is reported over mass storage ("not all operating systems notify you") |
+
+Options for writing:
+
+| option | needs on Linux | fragility |
+|---|---|---|
+| (a) copy to a mounted `RPI-RP2` | a desktop automount, or `udisksctl mount` (udisks2 + polkit; usually absent on a headless Pi), or root | depends on the host's desktop stack; no verify; a write error may go unnoticed |
+| (b) `--uf2-dir PATH`: the user mounted it | the user | works anywhere, manual, no verify |
+| (c) PICOBOOT over USB bulk (pure-Rust `nusb`, no libusb) | a udev rule giving the user access to `2e8a:0003` (we ship it, as for probes) | no mount at all, exclusive access stops the mass-storage side interfering, READ verifies every page, REBOOT at the end |
+
+Recommendation: (c) as the method, (b) as the documented fallback
+(`--uf2-dir`), no automount handling. Failure leaves the RP2040 in its ROM
+bootloader (it never leaves BOOTSEL until REBOOT or a full UF2), so
+re-running the command recovers; the ROM cannot be damaged.
+
+### 2.4 STM32 ROM DFU
+
+Out. It is the first-install and last-resort path (`dfu-util`, BOOT0),
+needs a jumper or button, and on these boards writes at `0x0800_0000`,
+where Katapult lives. It stays in `docs/user/03-flashing.md`.
+
+## 3. Choosing the method
+
+From the board file's `mcu { bootloader }` (resolved with the device's
+overrides) and the link kind, no new board-file facts and no printer-config
+keys:
+
+| bootloader | link | method |
+|---|---|---|
+| `katapult` | `usb` | `katapult` over the USB serial device |
+| `katapult` | `can` | `katapult` over SocketCAN (interface from the config's CAN link) |
+| `katapult` | `uart` | refused (Katapult on UART is possible but nothing here uses it; `--flash-method probe-rs`) |
+| `none`, mcu RP2040 | `usb` | `rp2040-rom` |
+| `none`, STM32 | any | `probe-rs` (the only way to write at `0x0800_0000` without DFU) |
+| `sd-card` | any | refused: "copy the image to the SD card as firmware.bin, power cycle" (or `--flash-method probe-rs`) |
+
+`--flash-method probe-rs` overrides any row (bench use: the SKR with the
+J-Link). `--flash-method katapult` on a `none` board is refused (the
+image is linked at the wrong offset). The image's offset must equal the
+bootloader's: Katapult's CONNECT reply gives its start address, the tool
+refuses a mismatch before the first block.
+
+## 4. Finding the board and the safety sequence
+
+### 4.1 Finding it
+
+Order (the first hit wins; never more than one candidate acted on):
+
+1. **Running Kiseki under `id`** (USB: serial number = device id, as the
+   host finds it today; CAN: Kiseki discovery). Identify only.
+2. **Running Kiseki under `previous-id`** (U2). The flash step is the one
+   place that uses it. Printed: `found D under its previous id P; it will
+   come back as I`.
+3. **Already in its bootloader.** Only with an explicit selector:
+   `--port /dev/serial/by-path/...` (Katapult USB), `--uuid` (Katapult
+   CAN), `--usb-path 1-1.3` (RP2040 ROM). Without one the tool lists every
+   bootloader device it sees (kind, USB path, serial, CAN UUID) and
+   refuses: a waiting bootloader carries no Kiseki id.
+4. **Brand-new board** (empty application: Katapult waits by itself) is
+   case 3.
+
+`--port` also overrides case 1 (a Kiseki device on a given tty; its
+Identify must still give `id` or `previous-id`, else refusal).
+
+Matching the bootloader device to the board just rebooted (cases 1, 2):
+
+| link | rule |
+|---|---|
+| USB | record the device's USB physical path (sysfs bus-port chain, e.g. `1-1.3`) before the reboot; afterwards exactly one bootloader device of the expected kind (`1d50:6177` or `2e8a:0003`) must appear on **that path**. Bootloader devices on other paths are ignored. None within the timeout, or anything else on that path: refuse, list what was seen |
+| CAN | before the reboot, ask the bus for waiting Katapult nodes: any present -> refuse (Katapult's query is reliable only with a single node waiting; flash or reset that one first, or `--uuid`). After the reboot exactly one new node must answer; its UUID is used for the session |
+| probe | section 2.1 |
+| every method | the bootloader's MCU (Katapult CONNECT string; RP2040 for PICOBOOT) must belong to the board file's chip family, else refuse before writing |
+
+Rule stated once: **the tool writes only to a bootloader it either
+watched the named board turn into, or that the user named explicitly; any
+ambiguity is a refusal that lists the candidates.**
+
+A config without `link id=` (chip-derived id): cases 1/2 find the device
+only if `--port` is given or exactly one Kiseki device of that board
+answers on the link; after the flash any id is accepted on the recorded
+USB path / CAN UUID and printed.
+
+### 4.2 Ownership (ksk-67fo)
+
+The flash step takes the device's ownership lock **for the whole run**,
+from before Identify to after the post-flash Identify, so a daemon
+retrying every 2 s cannot grab the board while it is in its bootloader or
+before it is verified. This needs the lock to be keyed by **device id**
+(a lock file per id), not only by tty: the tty changes three times during
+a flash. Requirement on ksk-67fo (stated there by a pointer).
+
+If the lock is held (a daemon or a `kiseki-cli machine` session):
+refuse, naming the holder: `device D is owned by kiseki-daemon (pid N).
+Stop it (systemctl stop kiseki-daemon) and run this again.` Flashing
+through a running daemon (an API method `firmware.update` that releases
+the device after its own idle check and calls this library) is slice 6,
+recommended later (Q4).
+
+### 4.3 Before entering the bootloader
+
+The device answers Identify (works across schema versions). Then:
+
+| board state | how known | default | with `--force-release` |
+|---|---|---|---|
+| schema matches, every driver disabled, no stream, every heater unarmed with duty 0 | `GetPosition.enabled` per motor, `ThermalReport.duty`/`armed` | proceed | proceed |
+| a stream running or queued | `GetPosition`; the firmware also refuses (`MotorsMoving`) | refuse | refuse (no flag overrides moving) |
+| a driver enabled (holding) | `GetPosition.enabled` | refuse: `motor M (Z) is enabled and holding; resetting releases it` | proceed after the warning below |
+| a heater armed or on | `ThermalReport` | refuse: `heater H is on (duty x %)` | proceed (the firmware's bootloader entry cuts heaters first) |
+| schema differs (old image: Identify only, ksk-qung) | Identify's schema hash | state unknown: interactive prompt with the warning (`y` to continue); non-interactive needs `--force-release` | proceed |
+| a print in progress | only a daemon knows; with the lock (4.2) a daemon-owned board never reaches this row | refuse via 4.2 | refuse via 4.2 |
+
+These reads are session traffic and restart the board's host-loss timer
+(ksk-qung: only Identify/Describe do not); harmless, since the tool holds
+the ownership lock and resets the board seconds later.
+
+Warning printed whenever a driver is enabled or the state is unknown, and
+the device drives a motor the config maps to Z (config knows; generic
+mode: always):
+
+```
+WARNING: flashing resets device D. Its stepper drivers release at the
+reset: an unbraked Z axis (motor M) DROPS. Support the gantry/bed now.
+Heaters on D are cut.
+```
+
+Bootloader entry itself is the existing endpoint (releases drivers,
+heaters safe, then resets; `kiseki-fw-core` `enter_bootloader`). On a
+schema-mismatched image the endpoint may not decode; then USB uses the
+1200-baud touch, CAN has no fallback (refuse: `flash D by probe or
+Katapult button`). A board with `sd-card` or `None` refuses entry
+(`NotSupported`): section 3.
+
+### 4.4 After writing
+
+1. Method-specific end: Katapult EOF + read-back of every block +
+   COMPLETE; PICOBOOT READ of every page + REBOOT; probe-rs `download` +
+   `reset`.
+2. Wait for the device under the **new** id (`link id=`; never under
+   `previous-id`) on the same USB path / the CAN bus; timeout 10 s USB,
+   10 s CAN, 15 s RP2040 (PROPOSED, generous; Katapult's double-reset wait
+   adds 0.5 s).
+3. Identify; compare schema hash and **build hash with the one just
+   built**. Only then: `flashed D: <image> build hash H, came back as I`.
+4. The tool does no clock exchange, enables nothing, clears no fault.
+
+| failure | board left in | printed recovery |
+|---|---|---|
+| no bootloader appeared | running its old image (entry refused or reset failed) or in an unknown bootloader | the candidates seen; `kiseki-cli devices` |
+| write/verify error, Katapult | Katapult with a partial image (or the partial image running) | re-run with `--port`/`--uuid` naming the bootloader; else double reset / button / power cycle in the window; SWD or DFU last |
+| write/verify error, RP2040 | ROM bootloader | re-run with `--usb-path`; BOOTSEL + power cycle |
+| probe-rs error | partial image | re-run |
+| new image did not come back, or wrong id / build hash | whatever booted | the observed id and hash; mismatch is a failure (exit 1), never "success with warning" |
+
+Exit codes: 0 success, 1 flash or verify failure, 2 refused before
+touching the board (safety, ambiguity, lock), 3 board left in its
+bootloader.
+
+## 5. Command grammar
+
+```
+cargo build-fw <printer.kdl> [--device D] --flash
+    [--flash-method probe-rs|katapult|rp2040-rom]
+    [--port TTY | --uuid UUID | --usb-path BUS-PORTS | --probe VID:PID[:SN]]
+    [--force-release] [--yes] [--print]
+cargo build-fw <board> --board [build flags] --flash --port TTY|--uuid U|--usb-path P ...
+```
+
+| question | proposal |
+|---|---|
+| build-then-flash only? | yes: `--flash` always builds first (cargo is a no-op when nothing changed); the hash compared after the flash is the one this run computed. No `--flash-only IMAGE` (an image without its options cannot be checked). PROPOSED |
+| generic board | allowed, but only with an explicit selector (no config id to look for); success = the board answers Identify on that path with the image's build hash |
+| several devices | one device per run until slice 5; then `--device all` (or a list): devices flashed **one at a time**, CAN nodes first, then USB, each verified before the next, stop at the first failure; the safety check runs for all of them before the first is touched (as bring-up does) |
+| dry run | `--print` with `--flash`: the build plan plus the flash plan (device, how it will be found, method, selector, what will be checked), touches nothing; with `--probe-board` it also runs Identify and the state reads, still no reset |
+| non-interactive | no TTY on stdin: never prompts; anything that would prompt is refused unless `--force-release`; `--yes` answers the "flash D now?" confirmation that is shown before any reset when interactive. Interactive default: one confirmation per device |
+
+## 6. Where the code lives, time, tests
+
+| piece | where |
+|---|---|
+| `kiseki-flash` (new library crate, std, host): plan, finding (USB sysfs scan behind a trait, CAN), state check, methods (`katapult` frame/CRC/session over a byte link or CAN, `picoboot` over a bulk-pipe trait, `probe-rs` subprocess), post-flash verify | `crates/kiseki-flash` |
+| CLI flags, printing | `crates/kiseki-fwbuild` (calls the library) |
+| later | `kiseki-cli flash` (an existing ELF for bench work, with its hash read from the ELF), daemon `firmware.update` |
+
+Host rules: every timeout and wait through `kiseki-time` (`Clock`), so
+the whole sequence runs in virtual time in tests; serial through
+`kiseki-link`'s `SerialLink`, CAN through its SocketCAN I/O; USB bulk via
+`nusb` behind a trait. probe-rs as a subprocess (its crate would add a
+large dependency tree to the build tool; the binary is already the bench
+tool).
+
+| test | where | CI |
+|---|---|---|
+| Katapult frames and CRC against the doc's example frames; a simulated Katapult (in-memory flash, block size, NACK/busy injection, cut-off mid-transfer) | `kiseki-flash` unit + a sim endpoint on `vlink` | yes |
+| whole flow on the simulator: `BootloaderKind::Simulated` device enters, a sim Katapult appears on the same link "path", flash, the sim device comes back with the new build hash; refusals (enabled driver, heater, moving, lock held, ambiguous candidates, wrong MCU, wrong offset, wrong hash after) | `kiseki-flash/tests`, virtual time | yes |
+| USB matching on a fake sysfs tree (`testdata/sysfs-*`: before/after snapshots, two boards, a stray bootloader) | unit | yes |
+| PICOBOOT command encoding; a sim ROM (erase/write/read/reboot) | unit | yes |
+| real Katapult USB, CAN; real PICOBOOT; probe-rs | bench only | no |
+
+## 7. Costs
+
+| | |
+|---|---|
+| firmware flash/RAM | none: no firmware change (entry endpoint and 1200-baud touch exist) |
+| wire | none; `SCHEMA_HASH` unchanged |
+| host | new crate ~1500 lines + tests; deps `nusb` (pure Rust) |
+| time, Katapult USB | ~100 KiB / 64 B = ~1600 blocks, one round trip each, plus read-back: estimated 5-10 s; unmeasured |
+| time, Katapult CAN | 64 B block ~10 frames at 1 Mbit/s: estimated 5-15 s with read-back; unmeasured |
+| time, PICOBOOT | erase + write + read of ~100-200 KiB: estimated under 5 s; unmeasured |
+
+## 8. Staged plan
+
+| slice | content | crates | size | hardware tests (added when built) |
+|---|---|---|---|---|
+| 1 | library skeleton, finding (id, previous-id, `--port`), ownership lock, state check and refusals, `--print` plan, **probe-rs method**, post-flash identify + build-hash check; sim flow with a sim "probe" | kiseki-flash (new), kiseki-fwbuild | ~700 | SKR on the Ender, J-Link: flash with drivers off (no one needed beyond the bench agent; nothing energised); refusal with X held (user present: needs a driver enabled) |
+| 2 | **Katapult over USB**: own client, USB path matching, read-back, recovery texts; sim Katapult | kiseki-flash, `docs/katapult-interface.md` | ~700 | SKR via Katapult USB, drivers off; a cut cable mid-transfer is NOT tested on hardware (sim only); Octopus H723 when it is on the bench |
+| 3 | **RP2040 ROM via PICOBOOT** (+ `--uf2-dir` fallback), udev rule | kiseki-flash | ~500 | Eddy USB: flash, verify, comes back (nothing energised on that board) |
+| 4 | **Katapult over CAN** (first: read the CAN ids, O1) | kiseki-flash | ~400 | EBB36 on can0: flash with drivers off; user present when the EBB drives E (an enabled extruder refuses) |
+| 5 | several devices per run (`--device all`, order, pre-check of all) | kiseki-fwbuild, kiseki-flash | ~200 | Ender (SKR + Eddy) in one run |
+| 6 | later, own design: `kiseki-cli flash`, daemon `firmware.update` | kiseki-cli, kiseki-daemon | — | — |
+
+## 9. Older text that disagrees
+
+* `docs/firmware-build-proposal.md` section 1 ("is not ... a flasher")
+  and 4.5 ("flash: out of scope"): this proposal adds the flash step;
+  pointer added there.
+* `docs/katapult-interface.md` intro ("Kiseki never speaks the Katapult
+  or Klipper protocol"): this proposal would speak Katapult's flash
+  protocol from its documented interface; pointer added, and the
+  protocol facts are recorded there.
+* `docs/user/03-flashing.md` describes today's manual path; unchanged
+  until a slice is built.
+
+## 10. Decisions needed from the user
+
+1. **Katapult client.** (a) own MPL-2.0 client from Katapult's `protocol.md`;
+   (b) shell out to the user's `flashtool.py`. Recommend (a): no Python or
+   Katapult checkout needed, verify and board matching integrated,
+   testable on the simulator.
+2. **Default when the board is energised** (driver enabled or heater on).
+   (a) refuse, `--force-release` to proceed with the Z warning; (b) prompt
+   interactively; (c) proceed with a warning. Recommend (a), with the
+   prompt only for the unknown-state case (old schema): the reset drops an
+   unbraked Z, so it must be deliberate.
+3. **RP2040 writing.** (a) PICOBOOT over USB (udev rule), `--uf2-dir` as
+   fallback; (b) automount via udisks; (c) only a user-given mount path.
+   Recommend (a): no mount stack, exclusive access, verified.
+4. **Flashing through a running daemon.** (a) out of scope now: the tool
+   refuses while the daemon owns the device and says to stop it; (b) in
+   scope: a daemon API method. Recommend (a) now, (b) as slice 6 with its
+   own design.
+5. **Several devices in one run.** (a) one device per run; (b) `--device
+   all`, one at a time, CAN first, stop on first failure. Recommend (b)
+   as slice 5, after single-device flashing is proven.
+6. **Build-then-flash only.** (a) `--flash` always builds; (b) also
+   `--flash-only IMAGE`. Recommend (a): the hash checked afterwards is the
+   one this run computed; a bench `kiseki-cli flash ELF` can come later.
+7. **First slice.** (a) probe-rs first (works today on the SKR + J-Link);
+   (b) Katapult USB first (the user-facing path). Recommend (a): the
+   framework, safety checks and verify land on a method already proven.
+8. **Ownership lock keyed by device id** (requirement on ksk-67fo).
+   (a) lock file per device id held across the whole flash; (b) tty lock
+   only, and the daemon may race the re-enumeration. Recommend (a).

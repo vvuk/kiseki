@@ -248,7 +248,7 @@ names `cargo build-fw` first and the `fw/` alias second.
 | copy | `--out DIR`: `<printer>-<device>.elf` or `<board>-<link>.elf` |
 | UF2 | RP2040: always written next to the ELF by `kiseki-uf2` as a library call (that crate gains a `lib.rs`; no subprocess) |
 | summary | crate, target, feature, profile, resolved options, image size vs budget, build hash (section 6) |
-| flash | out of scope. `--print` gives the `probe-rs`/Katapult command line text; flashing stays in `fw/README.md` and `kiseki-cli bootloader` |
+| flash | out of scope here; the flash step is proposed in `docs/firmware-flash-proposal.md` (ksk-qec4). Today: `--print` gives the `probe-rs`/Katapult command line text; flashing stays in `fw/README.md` and `kiseki-cli bootloader` |
 
 Process: the tool runs `cargo` (from `$CARGO`) with cwd `fw/`, so
 `fw/.cargo/config.toml` (rustc wrapper, target default, runner) applies.

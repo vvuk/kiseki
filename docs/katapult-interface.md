@@ -3,6 +3,9 @@
 Kiseki firmware can hand a board back to the Katapult bootloader so that
 Katapult's own flashtool can flash it (blt-0fv4). Kiseki never speaks the
 Katapult or Klipper protocol; it only needs the facts below.
+(PROPOSAL 2026-12-01, `docs/firmware-flash-proposal.md`: a Kiseki flash
+step would speak Katapult's documented flash protocol, section "Flash
+protocol" below; not built.)
 
 Katapult is GPL-3.0. By a narrow exception granted by the project owner
 (2026-11-26), its documentation and, where the documentation is silent, the
@@ -197,3 +200,25 @@ flashtool is pointed at the Katapult device.
    RAM and performs a system reset.
 3. Katapult then stays in the bootloader and enumerates with its own USB ids;
    the user flashes with Katapult's flashtool.
+
+## Flash protocol (for `docs/firmware-flash-proposal.md`, not built)
+
+Read 2026-12-01 from Katapult's `protocol.md` at the repository root
+(`raw.githubusercontent.com/Arksine/katapult/master/protocol.md`; commit
+not shown). Documentation only, no source.
+
+| fact | source | basis |
+|---|---|---|
+| Frame: `0x01 0x88`, command byte, payload length in 4-byte words, payload, CRC16 little endian, `0x99 0x03` | protocol.md | doc |
+| CRC covers command, length and payload; called "CRC16-CCITT", no parameters given | protocol.md | doc |
+| The example frames `01 88 f1 00 68 95 99 03` (NACK) and `01 88 f2 00 00 bf 99 03` (error) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor), not XMODEM, CCITT-FALSE or KERMIT | computed here from the doc's examples | inference; **uncertain** until a real Katapult answers. The doc's busy example (`f3`) repeats the error frame's CRC, apparently a typo |
+| Integers little endian; payloads multiples of 4 bytes | protocol.md | doc |
+| CONNECT `0x11` -> protocol version (3 low bytes), application start address, block size (bytes, "typically 64"), MCU type string, NUL, software version string | protocol.md | doc |
+| SEND_BLOCK `0x12`: address + block (short last block padded `0xFF`); first block at the start address; reply echoes the address | protocol.md | doc |
+| EOF `0x13`: flush; reply carries pages written | protocol.md | doc |
+| REQUEST_BLOCK `0x14`: address -> address + block data (read back) | protocol.md | doc |
+| COMPLETE `0x15`: reply, then reset into the application | protocol.md | doc |
+| GET_CANBUS_ID `0x16`: 6-byte UUID + 2 zero bytes | protocol.md | doc |
+| ACK `0xA0` (payload begins with the 4-byte command echo); NACK `0xF1` (malformed, retry); error `0xF2`; busy `0xF3`; the last three carry no payload | protocol.md | doc |
+| CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | **unknown**; to read from the README (or minimal source) before a CAN client is built |
+| Whether the application area is erased before writing | not in protocol.md | **unknown** |
