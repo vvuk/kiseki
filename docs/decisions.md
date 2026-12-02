@@ -959,7 +959,7 @@ Rows only; the work is tracked in the beans named.
 
 ## Firmware flash step (2026-12-01, ksk-qec4, accepted 2026-12-01)
 
-Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the user 2026-12-01 (all eight questions as recommended). Nothing built.
+Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the user 2026-12-01 (all eight questions as recommended). Slice 1 (probe-rs) built, simulator only (section 11).
 
 | decision | reason | status | doc |
 |---|---|---|---|
@@ -978,4 +978,10 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | Katapult's CAN identifiers and node id assignment: admin `0x3F0`/`0x3F1`, commands query `0x00`, set id `0x11`, clear `0x12`, query reply `0x20 ... 0x11`, per-node ids `0x100 + 2n` (+1 for replies), node ids from 128, frames carried as a byte stream in pieces of up to 8 bytes | user-provided description 2026-12-01 (`docs/katapult-interface.md`), not verified by us; the CAN slice's hardware test confirms it | user-stated | 2.2 |
 | Katapult does not erase the application area; it wipes one page/sector just before writing it. The client writes block by block with no separate erase; a cut-off transfer leaving a partial image is an accepted residual (flash again; the bootloader is intact) | user statement, not verified by us | DECIDED (user, 2026-12-01) | 2.2 |
 | Whether `kiseki-uf2` output satisfies erratum RP2040-E14 (full sectors except the last) | correctness of UF2/PICOBOOT writes | OPEN | 2.3 |
+| Slice 1, probe-rs: a heater that is on refuses the flash even with `--force-release` | the probe halts the MCU with its outputs frozen, so a heater would stay on during the write | PROPOSED | [firmware-flash-proposal](firmware-flash-proposal.md) 11 |
+| `--dead-board`: flash by probe a board that does not answer on its link; its state is then unknown (terminal prompt, else `--force-release`) | probe-rs can rewrite a blank or crashed board; never without asking | PROPOSED | 11 |
+| Slice 1 finds USB devices only; a CAN or UART device is refused; an image without an id needs `--port` | smallest safe finding | PROPOSED | 11 |
+| The Z warning is printed whenever a driver is enabled or the state is unknown (not only for a config-mapped Z) | simpler, errs on the side of the warning | PROPOSED | 11 |
+| Flash timeouts: `probe-rs download` 300 s, `list`/`reset` 30 s, come-back 10 s polled every 100 ms | generous; tests shorten them | PROPOSED | 11 |
+| probe-rs runs with `download --verify`, an environment cleared to `PATH HOME USER LANG LC_ALL TERM NO_COLOR`, output inherited | read-back by the tool; a shell preset cannot change chip or probe | impl | 11 |
 | Katapult frame CRC is CRC-16/MCRF4XX (check `0x6F91`); frames 8..128 bytes; the client resends on NACK and on reply timeout, accepts `0xF3` as busy | user-provided description 2026-12-01, consistent with the inference from protocol.md's examples; confirm in the slice 2 hardware test | DECIDED (user-stated fact, 2026-12-01) | [katapult-interface](katapult-interface.md) |

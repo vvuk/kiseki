@@ -31,6 +31,74 @@ A Katapult build of Kiseki reserves the last 8 bytes of RAM. To enter the
 bootloader on request, the firmware writes Katapult's request word there and
 resets; Katapult finds it and stays in the bootloader.
 
+## With the build tool: `cargo build-fw --flash` (debug probe)
+
+**Hardware status: run on the simulator only** (a fake `probe-rs` and
+simulated boards on ptys); the first real flash is hardware test 229.
+
+`--flash` builds the image of one device of a printer config and writes it
+with a debug probe through `probe-rs` (flash slice 1; Katapult and the
+RP2040 ROM come in later slices,
+[firmware-flash-proposal](../firmware-flash-proposal.md)):
+
+```sh
+cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+    --flash --flash-method probe-rs --print     # the plan only; nothing is touched
+cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+    --flash --flash-method probe-rs
+```
+
+What it does, in order (and what stops it):
+
+1. Takes the board's ownership lock by its id (and by its `previous-id`)
+   for the whole run. A running daemon or `kiseki-cli` session owns it:
+   `device main is owned by kiseki-daemon (pid N). Stop it (systemctl stop
+   kiseki-daemon, or end that kiseki-cli session) and run this again.`
+2. Finds the board under `/dev/serial/by-id` by its `link id=`, then by its
+   `previous-id` (`found main under its previous id P; it will come back as
+   I`), or on `--port TTY`. Not found: refused, with the ids seen.
+3. Identifies it and, when its image has this host's schema, reads every
+   motor's enable and stream state and the heaters' state. A moving board
+   is always refused. A heater that is on is refused (the probe halts the
+   chip with its outputs frozen). An enabled driver is refused unless
+   `--force-release`, which prints the warning below and goes on. An image
+   of another schema (state unknown) asks `Continue and flash main?` on a
+   terminal; with no terminal it is refused unless `--force-release`.
+4. Runs `probe-rs list`: exactly one probe must be attached, or name it
+   with `--probe VID:PID[:SERIAL]` (a probe says nothing about which board
+   it is wired to). On a terminal it asks `Flash main now (it resets)?`
+   (`--yes` answers it).
+5. Runs `probe-rs download --verify --chip <mcu> <elf>` and `probe-rs reset
+   --chip <mcu>` (the board file's `mcu` is the chip; output streams as it
+   comes; the tool's environment is cleaned to `PATH`, `HOME`, `USER`,
+   `LANG`, `LC_ALL`, `TERM`, `NO_COLOR`).
+6. Waits up to 10 s for the board under its new id (on the same USB path),
+   identifies it and compares the build hash with the one this run built.
+   Only then: `flashed main: <elf> build hash 0x..., came back as <id>`.
+
+```
+WARNING: flashing resets main. Its stepper drivers release at the reset: an
+unbraked Z axis DROPS. Support the gantry/bed now. A heater that is on stays
+on while the probe writes (the MCU is halted with its outputs frozen) and is
+cut at the reset.
+```
+
+| flag | meaning |
+|---|---|
+| `--flash` | build, then flash (always builds: the hash checked afterwards is this run's) |
+| `--flash-method probe-rs` | the method; the default comes from the board's bootloader and link, and only `probe-rs` is built yet (a Katapult board like the SKR needs this flag; without it the tool says Katapult is slice 2) |
+| `--port TTY` | the board's serial device instead of finding it by id |
+| `--probe VID:PID[:SN]` | the probe, when several are attached |
+| `--force-release` | reset although a driver is enabled or the state is unknown |
+| `--yes` | answer the confirmation |
+| `--dead-board` | the board need not answer (blank or crashed image); its state is then unknown |
+
+Exit status: 0 flashed and checked; 1 failed after the board was touched
+(the message says what state it is likely in: a failed download leaves a
+partly written image the probe can always rewrite, run it again); 2
+refused before anything was touched. One device per run; CAN boards are
+not found yet (slice 4).
+
 ## With a debug probe (probe-rs)
 
 Wire the probe to the board's SWD header (SWDIO PA13, SWCLK PA14, GND, and

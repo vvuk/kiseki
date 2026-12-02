@@ -1734,6 +1734,13 @@ unique id. defmt logs go over RTT (SWD debug probe only). Hardware tests
 
 ## Flash and run with a debug probe (probe-rs)
 
+To build a printer config's image and flash it with the board-state checks
+and the build-hash check afterwards, use the tool instead:
+`cargo build-fw <printer.kdl> --device NAME --flash --flash-method probe-rs`
+(`docs/user/03-flashing.md`, "With the build tool"; flash slice 1, run on
+the simulator only, hardware test 229). The commands below stay the
+development path (`probe-rs run` streams the log).
+
 Wire the probe to the SKR's SWD header (SWDIO PA13, SWCLK PA14, GND, and RST if
 available). Power the board (USB or 12/24 V). Then:
 

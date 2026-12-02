@@ -5775,3 +5775,72 @@ pull-ups off, 100 kHz).
   copy counts.
 - **Output to keep:** time of the kill and of the release (stopwatch), the
   loop's output, the `clear-fault` and `move` outputs.
+
+## 229. First flash through the tool: probe-rs, drivers off (ksk-nku4) (needs the user)
+
+- **Energised:** nothing. Before the test: no daemon or `kiseki-cli`
+  session running, every driver off (`kiseki-cli --config ... machine
+  status` shows none enabled, or the board freshly powered), no heater
+  configured. The board resets during the test: nothing may hold Z (the
+  belted Z of this Ender drops when its driver releases); if anything is
+  enabled, stop and support the carriage first.
+- [ ] **Closes:** `cargo build-fw ... --flash` (flash slice 1) on a real
+  board and a real J-Link (run on the simulator over ptys with a fake
+  `probe-rs` only: `crates/kiseki-flash/tests/pty.rs`): `probe-rs list`
+  output parsed for the attached J-Link (probe-rs 0.31), `download
+  --verify` keeps Katapult at `0x0800_0000`, `reset` starts the new image,
+  the board re-enumerates under its id on the same USB path within 10 s and
+  reports the build hash just built.
+- **Equipment:** the SKR on USB in the Ender 3, the J-Link on its SWD
+  header (the only probe attached), `configs/printers/ender3-hwtest.kdl`.
+- **Do:**
+
+  ```sh
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+      --flash --flash-method probe-rs --print          # the plan; touches nothing
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+      --flash --flash-method probe-rs                  # answer y to "Flash main now?"
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  # Then once more with a probe that is not the board's (unplug the J-Link):
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+  ```
+
+- **Expected:** the run prints `main: \`jv4d97r6md1r\` on
+  /dev/serial/by-id/... (USB 1-...), build hash 0x...`, the two
+  `running: probe-rs ...` lines with probe-rs's own progress, then
+  `flashed main: <elf> build hash 0x..., came back as jv4d97r6md1r`
+  (exit 0); `machine status` brings the board up (build hash accepted).
+  With the J-Link unplugged: `no debug probe found (`probe-rs list`) ...
+  Nothing was touched`, exit 2, the board still answers. Record the
+  run's duration and probe-rs's `list` line in ksk-nku4. Not testable
+  without hardware: the real `probe-rs list` format, `--verify` against
+  the G0B1, how long re-enumeration takes after `probe-rs reset`.
+
+## 230. Flash refused while a driver holds (ksk-nku4) (needs the user)
+
+- **Energised:** motor X's driver (enabled and holding, carriage at rest
+  mid-travel; X is belted and does not fall). Z stays off. No heater.
+  The user is present: step 3 releases X on purpose.
+- [ ] **Closes:** the board-state check on hardware: `GetPosition.enabled`
+  read through the tool, the refusal before anything is reset, and
+  `--force-release` proceeding after the warning (simulator only:
+  `energised_board_refused_then_forced` in `crates/kiseki-flash/tests/pty.rs`).
+- **Equipment:** as 229, after it passed.
+- **Do:**
+
+  ```sh
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
+  #   enable x ; then quit the session (the driver stays enabled until the
+  #   board's host-loss timeout, if set, releases it: run step 2 at once)
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --force-release
+  ```
+
+- **Expected:** step 2 exits 2 with `main: motor 0 is enabled and holding;
+  resetting releases it (an unbraked Z drops). ... --force-release.
+  Nothing was touched`; X still holds (the carriage resists by hand) and
+  `probe-rs` never ran. Step 3 prints the `WARNING: flashing resets main
+  ... Z axis DROPS ...` text, flashes, X releases at the reset, the run
+  ends with `flashed main: ...`. If the session's host-loss timeout
+  released X before step 2, the run proceeds without refusing: note it
+  and repeat with step 2 inside the timeout.

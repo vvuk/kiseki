@@ -71,6 +71,10 @@ tool image with its config id baked builds without options. A misspelt node name
 the node's values; `unused-motors` is not checked against the config's steppers (the
 host refuses a stepper on an unused motor when it connects).
 
+To build and then flash the device in one step (a debug probe; simulator-tested
+only): add `--flash --flash-method probe-rs` ([flashing](03-flashing.md), "With the
+build tool"). `--print` with `--flash` shows the flash plan too and touches nothing.
+
 ### A board with no printer config
 
 From the repository root:

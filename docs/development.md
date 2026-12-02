@@ -358,6 +358,13 @@ protocol endpoint. Flashing then uses Katapult's own flashtool. Kiseki never
 speaks Klipper's or Katapult's protocol. The bootloader may be replaced with
 our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 
+`cargo build-fw <printer.kdl> --device NAME --flash --flash-method probe-rs`
+(`crates/kiseki-flash`, flash slice 1, simulator only) builds and flashes
+with the board-state checks and the build-hash check; its tests use a
+private lock directory, a fake by-id directory and a fake `probe-rs` on a
+test `PATH` (`crates/kiseki-flash/tests/pty.rs`), never a real board or
+probe. `docs/firmware-flash-proposal.md` section 11.
+
 ## Open follow-ups (beans)
 
 | bean | topic |

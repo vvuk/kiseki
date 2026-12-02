@@ -1,6 +1,6 @@
 # Firmware flash step (ACCEPTED)
 
-Status: ACCEPTED by the user 2026-12-01 (all eight questions in section 10 as recommended; bean ksk-qec4). Nothing here is built. It
+Status: ACCEPTED by the user 2026-12-01 (all eight questions in section 10 as recommended; bean ksk-qec4). Slice 1 (probe-rs) is built and run on the simulator only (section 11, bean ksk-nku4; hardware tests 229, 230); slices 2 to 6 are not built. It
 extends the firmware build tool (`docs/firmware-build-proposal.md`,
 `crates/kiseki-fwbuild`) with `--flash`. Decisions: section 10 and
 `docs/decisions.md` "Firmware flash step".
@@ -369,3 +369,51 @@ tool).
 8. **Ownership lock keyed by device id** (requirement on ksk-67fo).
    (a) lock file per device id held across the whole flash; (b) tty lock
    only, and the daemon may race the re-enumeration. Recommend (a).
+
+## 11. Slice 1 as built (ksk-nku4, simulator only)
+
+`crates/kiseki-flash` (library, no CLI parsing): `plan(Target, Request)`
+resolves the method and the finding (pure; `FlashPlan::describe` is the
+`--print` text), `flash(&FlashPlan, &mut dyn Env)` runs it. `Env` is the
+machine (by-id listing, sysfs USB path, opening a session, running a tool,
+the terminal); `SystemEnv` is the real one (real clock, `SerialLink`,
+`kiseki-host` `Client`, subprocesses), the tests use a fake in virtual
+time (`src/tests.rs`) and the real one over ptys with a fake `probe-rs`
+(`tests/pty.rs`). `kiseki-fwbuild` gained `--flash` and its flags
+(`src/flash.rs`, `FlashFacts` in its `Plan`).
+
+As built, in order: identity locks (`Claim::UsbId` of `id` and
+`previous-id`) for the whole run; find under `id`, then `previous-id`, or
+`--port` (or a `path=` in the config); open (the serial node's lock while
+open), Identify (`identify_stable`, any schema), the device id must be
+`id` or `previous-id`; on this host's schema the state reads (Describe,
+`Position` per available motor, `ThermalInfo`, then the next
+`ThermalReport` when a heater is configured: at most two report periods,
+2 s; none arriving makes the state unknown); the port is closed; the
+refusals; `probe-rs list`; the confirmation on a terminal; `probe-rs
+download --verify --chip <mcu> [--probe P] <elf>`; `probe-rs reset --chip
+<mcu> [--probe P]`; poll the by-id directory every 100 ms for 10 s for the
+new id (on the USB path recorded before, when both are known), Identify,
+compare id, schema hash and build hash.
+
+Differences from sections 2 to 5:
+
+| item | as built | status |
+|---|---|---|
+| `download` | with `--verify` (probe-rs 0.31 reads the sections back) | impl |
+| heater on, probe-rs | refused also with `--force-release`: the probe halts the MCU with its outputs frozen, so section 4.3's "the bootloader entry cuts heaters first" does not hold for this method | PROPOSED |
+| no bootloader entry | the probe needs none; the state check is the only step before the probe halts the chip | impl |
+| board not answering | refused unless `--dead-board` (new flag); with it the state is unknown (prompt on a terminal, else `--force-release`) and success is the new id answering with the hash | PROPOSED |
+| CAN and UART links | refused in slice 1 ("finding a device on a CAN link is not built yet"); slice 4 | PROPOSED |
+| image without an id (generic board, config without `link id=`) | needs `--port`; afterwards the id it answered with before must come back | PROPOSED (smaller than "exactly one device answers") |
+| the Z warning | printed whenever a driver is enabled or the state is unknown, not only when the config maps a motor to Z | PROPOSED |
+| timeouts | download 300 s, `list`/`reset` 30 s, come-back 10 s polled at 100 ms | PROPOSED |
+| tool environment | cleared to `PATH HOME USER LANG LC_ALL TERM NO_COLOR` (a `PROBE_RS_*` preset cannot change the chip or probe); output inherited (streams to the terminal) | impl |
+| `--probe-board`, `--uuid`, `--usb-path`, `--device all` | not built (`--uuid`/`--usb-path` name their slice) | later slices |
+| exit codes | build errors 1; flash 1 / 2 as section 4.4; 3 unused in slice 1 | impl |
+| the "comes back" match | the new id on the recorded USB path (sysfs bus-port chain); a pty or a path that cannot be read is matched by id only | impl |
+
+Not shown without hardware (tests 229, 230): the real `probe-rs list`
+format, `--verify` on the G0B1, the re-enumeration time after `reset`,
+that Katapult below the application survives, the state read on a real
+board.
