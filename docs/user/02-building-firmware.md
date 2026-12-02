@@ -41,6 +41,20 @@ and `--print` work. A device on a simulator-only board, a `sim=#true` link, an
 unknown device name (with a suggestion) and a config that does not load are errors
 naming the file and line.
 
+`--boards DIR` (repeatable) adds board directories: the tool searches the
+config's own directory, `configs/boards`, each `--boards DIR` and last
+`configs/sim`, the order `kiseki-cli --boards` and the daemon use, so the board
+(and its base hash) is the one the host loads.
+
+The image reports a build hash over the board, the link, these options and the
+cargo features other than the chip's (`--features watchdog-test` gives an image no
+config accepts, on purpose). The hashed text is canonical: spacing in pin lists,
+a bootloader offset as `0x2000` or `8192`, and a value stated at its default
+(`eddy-probe-khz 400`, `step-output burst`, `fan-pwm board`, a 1 Mbit/s CAN
+rate) give the same hash as leaving it out. A config that you run with
+`kiseki-cli` against an image from another build can be forced with
+`--allow-firmware-mismatch` (`04-talking-to-a-device.md`).
+
 Only the parts of the config a firmware build needs are read, so a config that still
 has PLACEHOLDERs (`ender3-eddy-hwtest.kdl`, whose measured values need this very
 firmware) builds; the daemon and `kiseki-cli` still load the whole config.

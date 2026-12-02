@@ -219,7 +219,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   relay hub (`Hub`, reader + priority writer thread per link), identifies
   (stable identify: schema hash, protocol version, device id; then
   `kiseki/describe`: queue depth, capabilities), then checks against the
-  config: **device id** (when the config gives `id=`: `IdMismatch`),
+  config (every device is identified and checked, id, build hash and link kind, before any device gets a clock exchange, a fault clear or a host timeout): **device id** (when the config gives `id=`: `IdMismatch`),
   **build hash** (`DeviceInfo::board_hash` is the device build hash: the
   board hash plus the link name plus the firmware options the config asks
   for, `PrinterConfig::expected_build`; mismatch: `BoardMismatch`, "ERROR:
@@ -227,8 +227,10 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   differs>. Rebuild and flash the firmware for this device (`cargo build-fw
   <printer config> --device D`)"; the cause names a generic-board build
   or an image from before the options were hashed when the hash is that of
-  one, else both hashes; a bench image, which folds its own terms in, is
-  refused the same way), link kind (`LinkMismatch`), every used motor and input index exists
+  one, a config that cannot be built at all when `derive` refuses it, else
+  both hashes; a bench or test image (its terms and cargo features are in the
+  hash) is refused the same way; `MachineOptions::allow_firmware_mismatch`,
+  the CLI's `--allow-firmware-mismatch`, turns the refusal into a warning), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each
   stepper's driver (TMC2209 at the board file's address, or none:
   `DriverMismatch`). Clocks synced (24 samples). A device that does not

@@ -85,6 +85,10 @@ pub struct Args {
     pub device: Option<String>,
     /// Options set by generic flags and `--set`, in the order given.
     pub options: Vec<(OptionKey, String)>,
+    /// `--boards DIR` (printer-config mode, repeatable): board directories
+    /// searched after the config's own directory and `configs/boards`,
+    /// the order `kiseki-cli` and the daemon use.
+    pub boards: Vec<String>,
     /// Extra cargo features (`--features`).
     pub features: Vec<String>,
     /// `--out DIR`.
@@ -124,6 +128,8 @@ common:
   --set KEY=VALUE     a bench/test option, repeatable: test-fans, test-neopixel,
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
                       opt-level, size-budget-pct
+  --boards DIR        printer-config mode: one more board directory, searched after the
+                      config's own directory and configs/boards (as kiseki-cli --boards)
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --print             print the resolved options and the cargo command; build nothing
@@ -185,6 +191,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "device" => a.device = Some(value("a device name")?),
             "out" => a.out = Some(value("a directory")?),
+            "boards" => a.boards.push(value("a directory")?),
             "features" => {
                 let v = value("a comma-separated list")?;
                 for f in v.split(',').filter(|f| !f.is_empty()) {
@@ -267,6 +274,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if a.board_mode && a.device.is_some() {
         return Err(
             "--device belongs to printer-config mode; with --board there is no device".into(),
+        );
+    }
+    if a.board_mode && !a.boards.is_empty() {
+        return Err(
+            "--boards belongs to printer-config mode; with --board give the board file itself"
+                .into(),
         );
     }
     if !a.board_mode {

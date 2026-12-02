@@ -12,8 +12,9 @@
 //! unless `KISEKI_ALLOW_PLACEHOLDER=1` (a test build that is never to be
 //! flashed: its identify reports the firmware version with `-placeholder`).
 
-use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_options::{BuildOptions, OptionKey, extra_features};
 use kiseki_board::build_target::ChipFamily;
+use kiseki_board::build_target::chip_features;
 use kiseki_board::model::{BusKind, LinkKind, ResourceKind};
 use kiseki_board::{Board, DeviceChoices};
 use std::fmt::Write as _;
@@ -185,7 +186,11 @@ fn main() {
     let _ = writeln!(
         rs,
         "/// Device build hash (board hash + chosen link name + the firmware-shaping options), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
-        opts.build_hash(device.build_hash())
+        {
+            let chip_feats: Vec<&str> = chip_features("kiseki-fw-rp").collect();
+            let features = extra_features(std::env::vars(), &chip_feats);
+            opts.build_hash_with_features(device.build_hash(), &features)
+        }
     );
     let _ = writeln!(
         rs,

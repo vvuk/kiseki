@@ -280,6 +280,10 @@ pub struct ExpectedBuild {
     pub options: String,
     /// Whether the options could be derived (`false`: nothing to build).
     pub derived: bool,
+    /// Why the config cannot be built as firmware (`derive` refused it, for
+    /// instance an eddy probe on an STM32H723 device); `None` for a device
+    /// with nothing to build (simulated board, `sim` link) too.
+    pub error: Option<String>,
 }
 
 /// The expected build of device `index` of a view.
@@ -303,14 +307,16 @@ pub fn expected_build(view: &FirmwareView, index: usize) -> ExpectedBuild {
                 hash: opts.build_hash(base),
                 options: opts.shaping_text(),
                 derived: true,
+                error: None,
             }
         }
-        _ => ExpectedBuild {
+        r => ExpectedBuild {
             base,
             no_options,
             hash: base,
             options: String::new(),
             derived: false,
+            error: r.err().filter(|_| !unbuildable),
         },
     }
 }

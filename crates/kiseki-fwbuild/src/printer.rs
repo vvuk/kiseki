@@ -191,10 +191,16 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
 /// The load options of the tool: the repository's board directories (the
 /// simulator-only boards too, so a config that uses one loads and is then
 /// refused for what it is).
-fn load_options(repo: &Path) -> LoadOptions {
-    LoadOptions {
-        board_dirs: vec![repo.join("configs/boards"), repo.join("configs/sim")],
-    }
+///
+/// One rule with the host: `configs/boards`, then each `--boards DIR` (relative
+/// to the working directory), the order `kiseki-cli` and the daemon search
+/// (the config's own directory comes first in both); the tool adds the
+/// simulator boards last.
+fn load_options(repo: &Path, cwd: &Path, extra: &[String]) -> LoadOptions {
+    let mut board_dirs = vec![repo.join("configs/boards")];
+    board_dirs.extend(extra.iter().map(|d| cwd.join(d)));
+    board_dirs.push(repo.join("configs/sim"));
+    LoadOptions { board_dirs }
 }
 
 /// `cargo build-fw <printer.kdl> [--device NAME]`.
@@ -215,8 +221,9 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
     if !file.is_file() {
         return Err(format!("no printer config {}", file.display()));
     }
-    let view = PrinterConfig::load_firmware(&file, &load_options(&at_.repo))
-        .map_err(|e| format!("printer config {} does not load:\n{e}", file.display()))?;
+    let view =
+        PrinterConfig::load_firmware(&file, &load_options(&at_.repo, &at_.cwd, &args.boards))
+            .map_err(|e| format!("printer config {} does not load:\n{e}", file.display()))?;
     let names: Vec<&str> = view.devices.iter().map(|d| d.name.as_str()).collect();
     let index = match &args.device {
         Some(n) => view

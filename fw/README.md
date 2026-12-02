@@ -454,6 +454,18 @@ in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines
 
 ### The build tool (`cargo build-fw`)
 
+**Build hash, features and the config check** (slice 4 and its fix round): the
+`BOARD_HASH` a build script writes folds in the board, the link, the firmware
+options (canonical values: spacing, offsets, defaults stated or not) and the
+sorted names of the cargo features other than the chip's. A printer config's
+bring-up accepts only the hash `cargo build-fw <config> --device D` gives (no
+features), so `--features watchdog-test|panic-test|bench-stream|tick-profile` images
+are refused by a config. To run a config against such an image on purpose, use
+`kiseki-cli --config ... --allow-firmware-mismatch` (a WARNING with both hashes; the
+daemon has none). `cargo build-fw <config> --boards DIR` adds board directories as
+`kiseki-cli --boards` does. A direct `fw/` build matches a config only when its set
+options (and no extra features) equal the config's derived ones.
+
 **From a printer config** (slice 3): `cargo build-fw configs/printers/<x>.kdl --device <name>`
 derives every option from the config's device (board, link, bootloader, flash-kib, the
 `link id=` as the baked device id, CAN bit rate, the eddy probe bus, clock and pull-ups

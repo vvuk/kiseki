@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
-//! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
+//! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--allow-firmware-mismatch] [--sim [--pty] [--realtime] [--seed N]
 //!            [--sim-start X,Y,Z] [--sim-scale S] [--sim-bed-tilt C,BX,BY]
 //!            [--sim-bed-surface BOWL,TWIST,BUMPS]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
@@ -104,6 +104,7 @@ struct Opts {
     realtime: bool,
     seed: u64,
     no_rt: bool,
+    allow_firmware_mismatch: bool,
     unknown: kiseki_gcode::UnknownPolicy,
     stop_at_corners: bool,
     merge_tolerance: Option<f64>,
@@ -126,6 +127,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         realtime: false,
         seed: 1,
         no_rt: false,
+        allow_firmware_mismatch: false,
         unknown: kiseki_gcode::UnknownPolicy::Harmless,
         stop_at_corners: false,
         merge_tolerance: None,
@@ -161,6 +163,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .map_err(|_| "--seed: an integer".to_string())?;
             }
             "--no-rt" => o.no_rt = true,
+            "--allow-firmware-mismatch" => o.allow_firmware_mismatch = true,
             "--unknown" => o.unknown = kiseki_gcode::UnknownPolicy::parse(&val("--unknown")?)?,
             "--stop-at-corners" => o.stop_at_corners = true,
             "--merge-tolerance" => {
@@ -437,6 +440,7 @@ pub fn main(args: &[String]) -> Res {
     if cfg.machine.realtime_priority && !o.no_rt && !simulated {
         mopts.hub = kiseki_host::relay::HubConfig::realtime();
     }
+    mopts.allow_firmware_mismatch = o.allow_firmware_mismatch;
     mopts.queue.stop_at_corners = o.stop_at_corners;
     mopts.queue.merge_tolerance = o.merge_tolerance;
     // The cold-extrusion guard is the library's: the extruder's heater
@@ -483,7 +487,12 @@ pub fn main(args: &[String]) -> Res {
         eprintln!("warning: {f}");
     }
     for w in m.warnings() {
-        eprintln!("warning: {w}");
+        // The firmware-mismatch warning carries its own `WARNING:` lead.
+        if w.starts_with("WARNING:") {
+            eprintln!("{w}");
+        } else {
+            eprintln!("warning: {w}");
+        }
     }
     for w in m.thermal_notices() {
         eprintln!("{w}");

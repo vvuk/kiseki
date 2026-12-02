@@ -368,3 +368,32 @@ fn bench_options_stay_out_of_the_option_hash() {
     assert!(!plain.options.shaping_text().contains("device-id"));
     assert!(!plain.options.shaping_text().contains("link"));
 }
+
+/// `--boards DIR` finds a board the way `kiseki-cli --boards` does (finding 9).
+#[test]
+fn boards_flag_adds_a_board_directory() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-boards-flag");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("mine")).unwrap();
+    std::fs::copy(
+        repo().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl"),
+        dir.join("mine/my-skr.board.kdl"),
+    )
+    .unwrap();
+    let cfg = dir.join("p.kdl");
+    std::fs::write(
+        &cfg,
+        "format-version 1\ndevice \"main\" board=\"my-skr\" {\n    link \"usb\" id=\"x\"\n}\n",
+    )
+    .unwrap();
+    let e = plan_file(&cfg, "").unwrap_err();
+    assert!(e.contains("my-skr"), "{e}");
+    let p = plan_file(&cfg, &format!("--boards {}", dir.join("mine").display())).unwrap();
+    assert!(
+        p.board_file.ends_with("mine/my-skr.board.kdl"),
+        "{:?}",
+        p.board_file
+    );
+    let e = plan_of("btt-skr-mini-e3-v3.0 --board --boards /x").unwrap_err();
+    assert!(e.contains("--boards"), "{e}");
+}

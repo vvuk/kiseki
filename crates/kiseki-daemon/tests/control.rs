@@ -69,6 +69,17 @@ struct Rig {
 
 impl Rig {
     fn with(seed: u64, first: Result<PrinterConfig, Vec<String>>, files: &[(&str, &str)]) -> Rig {
+        Rig::with_image(seed, first, files, None)
+    }
+
+    /// `image`: the build hash the simulated device keeps reporting, whatever
+    /// config is loaded (an image flashed once; `None`: it follows the config).
+    fn with_image(
+        seed: u64,
+        first: Result<PrinterConfig, Vec<String>>,
+        files: &[(&str, &str)],
+        image: Option<u64>,
+    ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-daemon-control-{}-{}",
             std::process::id(),
@@ -84,6 +95,7 @@ impl Rig {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
+            board_hash: vec![image],
             ..SimOptions::default()
         });
         let fail = Arc::new(AtomicU32::new(0));
@@ -142,7 +154,11 @@ impl Rig {
 
     fn heaters_on(&self) -> Vec<bool> {
         let g = self.sim.lock().unwrap();
-        let th = g.as_ref().unwrap().device(0).thermal();
+        // No simulated printer (a refused bring-up ends it): nothing is on.
+        let Some(sim) = g.as_ref() else {
+            return Vec::new();
+        };
+        let th = sim.device(0).thermal();
         th.lock().unwrap().heater_on.to_vec()
     }
 }
@@ -281,6 +297,60 @@ fn reload_unchanged_invalid_and_changed() {
     let d = wait(&c, 5, |d| d.summary == Summary::Faulted);
     let rel = d.machine.unwrap().release_in_s.unwrap();
     assert!(rel <= 300.0 && rel > 290.0, "{rel}");
+}
+
+/// Review finding 6: a reload whose config implies another build hash than
+/// the image on the board (the image stays: the simulated device keeps the
+/// hash it was flashed with) ends the session and the new bring-up is
+/// refused: `no-device` with the refusal as `last_error`, retried every 2 s,
+/// nothing energised; reloading the config the image was built for brings
+/// the machine back.
+#[test]
+fn reload_to_a_config_the_image_was_not_built_for_is_no_device() {
+    let flashed = config().expected_build(0).hash;
+    let r = Rig::with_image(15, Ok(config()), &[], Some(flashed));
+    let c = r.client();
+    let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+    assert_eq!(d.summary, Summary::Idle, "{d:?}");
+    home(&c);
+    gcode(&c, "M104 S50").unwrap();
+
+    // The same printer, the eddy probe bus at 100 kHz: another image.
+    let mut other = config();
+    other.eddy_probe.as_mut().unwrap().i2c_khz = 100;
+    assert_ne!(other.expected_build(0).hash, flashed);
+    r.set_next(Ok(other));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    let d = wait(&c, 10, |d| d.summary == Summary::NoDevice);
+    assert!(d.machine.is_none());
+    let e = d.last_error.as_deref().unwrap();
+    assert!(
+        e.starts_with("ERROR: device `main` runs firmware that was not built for this config")
+            && e.contains(&format!("{flashed:#018x}"))
+            && e.ends_with("(`cargo build-fw <printer config> --device main`)"),
+        "{e}"
+    );
+    // Retried every 2 s with the same refusal; heaters stay off.
+    for _ in 0..12 {
+        r.sleep(500);
+        assert_eq!(c.state().unwrap().summary, Summary::NoDevice);
+        assert!(r.heaters_on().iter().all(|on| !on));
+    }
+    let failed = all_events(&c)
+        .iter()
+        .filter(|e| e.contains("bring-up failed"))
+        .count();
+    assert_eq!(failed, 1, "one error event for a constant refusal");
+
+    // Back to the config the image was built for.
+    r.set_next(Ok(config()));
+    let x = reload(&c).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
+    let d = wait(&c, 30, |d| {
+        d.summary == Summary::Idle && d.machine.is_some()
+    });
+    assert_eq!(d.machine.as_ref().unwrap().homed, [false; 3]);
 }
 
 #[test]

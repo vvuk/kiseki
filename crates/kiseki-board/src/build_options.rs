@@ -203,12 +203,15 @@ impl BuildOptions {
     }
 
     /// The canonical text of the options that enter the build hash
-    /// ([`OptionKey::in_build_hash`]; set ones, declaration order). The
-    /// same text whichever way the options were given (file or variables).
+    /// ([`OptionKey::in_build_hash`]; set ones, declaration order, values
+    /// canonicalised by [`canonical_value`]). The same text whichever way
+    /// the options were given (file or variables) and however the value
+    /// was spelled; an option stated at its context-free default is the
+    /// same as one left out.
     pub fn shaping_text(&self) -> String {
         let mut keep = BuildOptions::empty();
         for k in OptionKey::ALL.iter().filter(|k| k.in_build_hash()) {
-            if let Some(v) = self.get(*k) {
+            if let Some(v) = self.get(*k).and_then(|v| canonical_value(*k, v)) {
                 keep.set(*k, v);
             }
         }
@@ -216,15 +219,34 @@ impl BuildOptions {
     }
 
     /// The build hash of an image built with these options on top of the
-    /// base hash (`Device::build_hash`: board and link): what the firmware
-    /// build script reports and the host expects (slice 4 of
-    /// `docs/firmware-build-proposal.md`).
+    /// base hash (`Device::build_hash`: board and link) and no extra cargo
+    /// feature: what the firmware build script reports and the host
+    /// expects (slice 4 of `docs/firmware-build-proposal.md`).
     pub fn build_hash(&self, base: u64) -> u64 {
+        self.build_hash_with_features(base, &[])
+    }
+
+    /// [`build_hash`](Self::build_hash) for an image built with cargo
+    /// features beyond the chip feature (`watchdog-test`, `bench-stream`,
+    /// ...; see [`extra_features`]): the names are folded in, sorted, so
+    /// such an image never passes as the config's. No features: the hash
+    /// of a plain build, unchanged.
+    pub fn build_hash_with_features(&self, base: u64, features: &[String]) -> u64 {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(b"kiseki-build-options-v1\n");
         h.update(base.to_be_bytes());
         h.update(self.shaping_text().as_bytes());
+        let mut fs: Vec<&str> = features.iter().map(String::as_str).collect();
+        fs.sort_unstable();
+        fs.dedup();
+        if !fs.is_empty() {
+            h.update(b"\0features\n");
+            for f in fs {
+                h.update(f.as_bytes());
+                h.update(b"\n");
+            }
+        }
         let d = h.finalize();
         let mut b = [0u8; 8];
         b.copy_from_slice(&d[..8]);
@@ -376,5 +398,79 @@ impl BuildOptions {
             v.push(format!("cargo:rerun-if-changed={}", p.display()));
         }
         v
+    }
+}
+
+/// The cargo features of a firmware build that are not a chip feature and
+/// not `default`, from the `CARGO_FEATURE_*` variables a build script sees
+/// (`vars`: the process environment), as lower-case names with `-`
+/// (`WATCHDOG_TEST` is `watchdog-test`), sorted. They enter the build hash
+/// ([`BuildOptions::build_hash_with_features`]).
+pub fn extra_features(
+    vars: impl Iterator<Item = (String, String)>,
+    chip_features: &[&str],
+) -> Vec<String> {
+    let mut out: Vec<String> = vars
+        .filter_map(|(k, _)| k.strip_prefix("CARGO_FEATURE_").map(str::to_string))
+        .map(|f| f.to_ascii_lowercase().replace('_', "-"))
+        .filter(|f| f != "default" && !chip_features.iter().any(|c| c.replace('_', "-") == *f))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The value of a hashed option in its canonical spelling, or `None` when
+/// it is the same as leaving the option out. The one function for the
+/// tool, the host and both build scripts, so that equal firmware gets one
+/// hash: whitespace, list separators, numbers (`01000000`), the bootloader
+/// offset (`0x2000` or `8192`), and the context-free defaults (`eddy-probe-khz
+/// 400`, `eddy-probe-pullups external`, `step-output burst`, `fan-pwm
+/// board`, `can-bitrate 1000000`, `heat-without-watchdog 0`). The values
+/// the build scripts match are case-sensitive, so case is not folded. NOT
+/// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
+/// some boards) and `watchdog` (its default depends on the bootloader),
+/// which are kept as written.
+pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
+    let list = |v: &str| {
+        let items: Vec<&str> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!items.is_empty()).then(|| items.join(","))
+    };
+    let dflt = |v: &str, d: &str| (v != d).then(|| v.to_string());
+    match key {
+        OptionKey::Watchdog => Some(v.to_string()),
+        OptionKey::EddyProbe | OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
+        OptionKey::EddyProbeKhz => dflt(v.trim(), "400"),
+        OptionKey::EddyProbePullups => dflt(v.trim(), "external"),
+        OptionKey::StepOutput => dflt(v.trim(), "burst"),
+        OptionKey::FanPwm => dflt(v.trim(), "board"),
+        OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),
+        OptionKey::CanBitrate => match v.trim().parse::<u32>() {
+            Ok(1_000_000) => None,
+            Ok(n) => Some(n.to_string()),
+            Err(_) => Some(v.trim().to_string()),
+        },
+        OptionKey::FlashKib => Some(
+            v.trim()
+                .parse::<u32>()
+                .map_or_else(|_| v.trim().to_string(), |n| n.to_string()),
+        ),
+        OptionKey::Bootloader => {
+            let v = v.trim();
+            let parsed = v.split_once('@').and_then(|(kind, off)| {
+                let off = off.trim();
+                let n = match off.strip_prefix("0x") {
+                    Some(h) => u32::from_str_radix(h, 16).ok(),
+                    None => off.parse::<u32>().ok(),
+                }?;
+                Some(format!("{}@{n:#x}", kind.trim()))
+            });
+            Some(parsed.unwrap_or_else(|| v.to_string()))
+        }
+        _ => Some(v.trim().to_string()).filter(|s| !s.is_empty()),
     }
 }

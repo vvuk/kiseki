@@ -519,7 +519,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   scripts (STM32 and RP2040) call it on their resolved options, so an options
   file and the variables give the same value. Measured: the `BOARD_HASH`
   constants of the tool builds of `ender3-skr-mini` `main`
-  (`0x8233879b6a5c8f46`) and the Trident `tool` (`0x3f34fee8bcd6fc52`) are the
+  (`0x852116e1c09f0631`) and the Trident `tool` (`0x14ea11dda5a90e90`; both pinned as literals in `crates/kiseki-fwbuild/tests/pinned_hash.rs`, review fix round) are the
   values `PrinterConfig::expected_build` gives; tool and direct (variables)
   builds of both are byte-identical.
 * What enters the hash (every option with `OptionKey::in_build_hash`): the
@@ -562,6 +562,59 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   view and from the full load), `kiseki-machine` `bringup` (generic image, old image,
   other hash, burst-limit bench image, plain bring-up), `kiseki-daemon` `devices`
   (`no-device` with the refusal, no heater). Hardware test 223.
+
+### Slice 4 fix round (review of fwbuild4)
+
+* **Cargo features enter the hash** (finding 2): both build scripts fold the
+  sorted names of the enabled cargo features other than the chip feature and
+  `default` (`kiseki_board::build_options::extra_features`,
+  `BuildOptions::build_hash_with_features`). A plain build's hash is unchanged
+  (no features: no extra term); a `watchdog-test`, `panic-test`, `slow-tick-test`,
+  `bench-stream`, `tick-profile` image never has the config's hash. The host
+  expects "no features".
+* **Canonical values** (finding 4, `build_options::canonical_value`, the one
+  function of host, tool and both build scripts): whitespace and list separators
+  (`EXP1.4, EXP1.5` is `EXP1.4,EXP1.5`; spare and unused lists, order kept),
+  numbers (`01000000`), the bootloader offset (`katapult@8192` is
+  `katapult@0x2000`), and an option stated at its context-free default equals
+  leaving it out: `eddy-probe-khz 400`, `eddy-probe-pullups external`,
+  `step-output burst`, `fan-pwm board`, `can-bitrate 1000000`,
+  `heat-without-watchdog 0`. Not folded: `eddy-probe off` and `neopixel off`
+  (equal to unset on some boards only) and `watchdog` (its default depends on
+  the bootloader). Case is not folded: the build scripts match values
+  case-sensitively. The raw text of an options file is untouched; only the hashed
+  text is canonical.
+* **Literal pin** (finding 5): `crates/kiseki-fwbuild/tests/pinned_hash.rs`
+  computes the build-script side from hand-written options-file text and the
+  resolved board and pins the hash of the Ender 3 `main` and the Trident `tool`
+  against literals and against `PrinterConfig::expected_build`. The simulator
+  reports what the host computes, so it cannot show a derivation bug; these can.
+* **Every device checked before any is touched** (finding 7): bring-up first
+  identifies each device and checks id, previous id, build hash and link kind;
+  only then does any device get a clock exchange, a fault clear or a host
+  timeout. A refusal closes every session. Test: a two-device printer whose
+  second device is refused leaves a fault latched on the first untouched.
+* **Escape hatch, PROPOSED** (finding 8): `kiseki-cli --config ...
+  --allow-firmware-mismatch` (CLI only, `MachineOptions::allow_firmware_mismatch`;
+  not in the daemon, the API or the config). A build-hash mismatch is then a
+  `WARNING: device `D` runs firmware that was NOT built for this config (reports
+  build hash H, the config implies E: <why>); continuing because
+  --allow-firmware-mismatch was given ...` line and bring-up continues; schema
+  hash, id, previous id, link kind and the device's own refusals stay.
+  Hardware tests that run a config against a test or mismatching image use it.
+* `cargo build-fw <printer.kdl> --boards DIR` (finding 9, repeatable): board
+  directories searched after the config's own directory and `configs/boards`,
+  the order of `kiseki-cli --boards`; the tool adds `configs/sim` last. Refused
+  with `--board` (give the board file).
+* `<why>` texts (finding 10): a config that cannot be built at all names the
+  derive error; an image with the base hash says it predates build-option
+  checking and to flash it once; the empty-option hash is "built for the generic
+  board".
+* Daemon tests: a reload to a config whose hash differs from the image the
+  device keeps is `no-device` with the refusal, one error event, retried, and
+  recovers when the matching config is reloaded. `session.reconnect` cannot change
+  the config (only `config.reload` does), so the reload test covers both: the
+  reconnect with an unchanged config is the existing test.
 
 ### Slice 5 as built
 

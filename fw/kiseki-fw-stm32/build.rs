@@ -8,7 +8,7 @@
 //! file `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
-use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_options::{BuildOptions, OptionKey, extra_features};
 use kiseki_board::build_target::{chip_features, feature_fits};
 use kiseki_board::model::{Bootloader, LinkKind};
 use kiseki_board::{Board, DeviceChoices};
@@ -364,11 +364,15 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name + the firmware-shaping options, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
             // The base (board and link) with the firmware-shaping options
             // folded in (`BuildOptions::build_hash`), then the bench terms.
-            let base = opts.build_hash(device.build_hash());
+            // Cargo features other than the chip's (`watchdog-test`,
+            // `bench-stream`, ...) are folded in too: such an image is not
+            // the config's.
+            let features = extra_features(std::env::vars(), &chip_feats);
+            let base = opts.build_hash_with_features(device.build_hash(), &features);
             let h = opt(OptionKey::TestFans).map_or(base, |spec| {
                 kiseki_fw_support::tables::test_fans_hash(base, &spec)
             });

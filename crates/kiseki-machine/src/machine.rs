@@ -270,6 +270,11 @@ pub struct MachineOptions {
     pub max_segment_ticks: u32,
     /// Print-time queue (planner, horizon, streaming).
     pub queue: QueueOptions,
+    /// Bring up a device whose image reports another build hash than the
+    /// config implies, with a warning instead of the refusal (the CLI's
+    /// `--allow-firmware-mismatch`, a development escape hatch; never the
+    /// daemon). Every other check stays.
+    pub allow_firmware_mismatch: bool,
 }
 
 impl Default for MachineOptions {
@@ -284,6 +289,7 @@ impl Default for MachineOptions {
             connect_samples: 24,
             max_segment_ticks: kiseki_motion_eval::MAX_DURATION,
             queue: QueueOptions::default(),
+            allow_firmware_mismatch: false,
         }
     }
 }
@@ -792,29 +798,35 @@ impl Machine {
         let mut devs = Vec::new();
         let mut cleared_faults = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
+        let desc_of = |d: &DeviceConfig| match &d.link.transport {
+            Transport::Serial { path } => path.clone(),
+            Transport::UsbId { id } => format!("USB device `{id}`"),
+            Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
+            Transport::Sim => "the simulator".into(),
+        };
+        let map_err = |d: &DeviceConfig, e: HostError| match e {
+            HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
+                device: d.name.clone(),
+                link: desc_of(d),
+                source: e,
+            },
+            e => MachineError::Device {
+                device: d.name.clone(),
+                source: e,
+            },
+        };
+        // Pass 1, for EVERY device before anything is cleared, armed or
+        // enabled on any of them: identify, then the id, the build hash
+        // and the link kind. A device refused here (and so every device
+        // before it) has been sent nothing but the identify request; all
+        // sessions end with the refusal. A device found under its previous
+        // id (on a `path=` link the id is only known from this reply) is
+        // refused after the identify request and nothing more.
+        let mut identified = Vec::new();
         for (idx, (d, link)) in cfg.devices.iter().zip(hub_links).enumerate() {
-            let desc = match &d.link.transport {
-                Transport::Serial { path } => path.clone(),
-                Transport::UsbId { id } => format!("USB device `{id}`"),
-                Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
-                Transport::Sim => "the simulator".into(),
-            };
-            let map_err = |e: HostError| match e {
-                HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
-                    device: d.name.clone(),
-                    link: desc.clone(),
-                    source: e,
-                },
-                e => MachineError::Device {
-                    device: d.name.clone(),
-                    source: e,
-                },
-            };
-            // Identify, then the id check, before anything else is
-            // exchanged: a device found under its previous id (on a `path=`
-            // link the id is only known from this reply) is refused after
-            // the identify request and nothing more.
-            let (client, info) = Device::identified(Client::new(link)).map_err(map_err)?;
+            let desc = desc_of(d);
+            let (client, info) =
+                Device::identified(Client::new(link)).map_err(|e| map_err(d, e))?;
             if let Some(want) = &d.link.device_id
                 && let Some(got) = client.identity()
                 && got.device_id.as_str() != want
@@ -834,40 +846,56 @@ impl Machine {
                     got: got.device_id.to_string(),
                 });
             }
-            let dev = Device::start(client, info, opts.connect_samples).map_err(map_err)?;
             // The build hash: board, the exact link and the firmware
             // options the config derives (the function `cargo build-fw`
             // uses; `docs/firmware-build-proposal.md` section 6).
             let build = cfg.expected_build(idx);
-            if dev.info.board_hash != build.hash {
-                return Err(MachineError::BoardMismatch {
-                    device: d.name.clone(),
-                    board: d.board.id.clone(),
-                    file: d.board_file.display().to_string(),
-                    expected: build.hash,
-                    got: dev.info.board_hash,
-                    why: crate::devices::board_mismatch_why(
-                        &build,
-                        dev.info.board_hash,
-                        &d.board.id,
-                        &d.board_file.display().to_string(),
-                        &d.link.name,
-                    ),
-                });
+            if info.board_hash != build.hash {
+                let board_file = d.board_file.display().to_string();
+                let why = crate::devices::board_mismatch_why(
+                    &build,
+                    info.board_hash,
+                    &d.board.id,
+                    &board_file,
+                    &d.link.name,
+                );
+                if !opts.allow_firmware_mismatch {
+                    return Err(MachineError::BoardMismatch {
+                        device: d.name.clone(),
+                        board: d.board.id.clone(),
+                        file: board_file,
+                        expected: build.hash,
+                        got: info.board_hash,
+                        why,
+                    });
+                }
+                warnings.push(crate::devices::firmware_mismatch_warning(
+                    &d.name,
+                    info.board_hash,
+                    build.hash,
+                    &why,
+                ));
             }
             let want = match d.link.kind {
                 LinkClass::Usb => LinkKind::Usb,
                 LinkClass::Can => LinkKind::Can,
                 LinkClass::Uart => LinkKind::Uart,
             };
-            if dev.info.link != want {
+            if info.link != want {
                 return Err(MachineError::LinkMismatch {
                     device: d.name.clone(),
                     link: d.link.name.clone(),
                     expected: want,
-                    got: dev.info.link,
+                    got: info.link,
                 });
             }
+            identified.push((client, info));
+        }
+        // Pass 2: per device, the clock exchange, then what changes the
+        // device's state.
+        for (d, (client, info)) in cfg.devices.iter().zip(identified) {
+            let dev =
+                Device::start(client, info, opts.connect_samples).map_err(|e| map_err(d, e))?;
             let mut dev = dev;
             // A fault latched before this session (e.g. `HostLost` after the
             // previous host went away) would refuse every enable: report

@@ -1,0 +1,108 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The build-script side of the build hash pinned against the host side
+//! with literals (review finding 5): the options text is written by hand
+//! (what a build script reads from its options file), the board is
+//! resolved the way the build script resolves it, and the result must be
+//! both the literal and the hash the host expects for the real example
+//! config. The simulator reports whatever the host computes, so it cannot
+//! catch a derivation bug; these literals can. A change of the hash
+//! derivation, a board file or an example config changes them on purpose:
+//! update them together with the image notes in the docs.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use kiseki_board::build_options::BuildOptions;
+use kiseki_board::{Board, DeviceChoices};
+use std::path::{Path, PathBuf};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// What `fw/*/build.rs` computes: parse the options file, resolve the
+/// board with the file's link, hash.
+fn build_script_hash(board: &str, link: &str, options_file: &str) -> u64 {
+    let opts = BuildOptions::parse(Path::new("/options.kdl"), options_file).unwrap();
+    let board = Board::load(repo().join(format!("configs/boards/{board}.board.kdl"))).unwrap();
+    let device = board
+        .resolve(&DeviceChoices {
+            link: Some(link.to_string()),
+            bootloader: None,
+            flash_kib: None,
+            jumpers: Default::default(),
+        })
+        .unwrap();
+    opts.build_hash_with_features(device.build_hash(), &[])
+}
+
+fn host_hash(config: &str, device: &str) -> u64 {
+    let path = repo().join("configs/printers").join(config);
+    let cfg = kiseki_config::PrinterConfig::load(
+        &path,
+        &kiseki_config::LoadOptions {
+            board_dirs: vec![repo().join("configs/boards")],
+        },
+    )
+    .unwrap();
+    let i = cfg.devices.iter().position(|d| d.name == device).unwrap();
+    cfg.expected_build(i).hash
+}
+
+#[test]
+fn ender3_skr_mini_main_hash_is_pinned() {
+    let got = build_script_hash(
+        "btt-skr-mini-e3-v3.0",
+        "usb",
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"replace-with-your-id\"\n\
+         eddy-probe \"EXP1.4,EXP1.5\"\neddy-probe-khz \"400\"\neddy-probe-pullups \"external\"\n\
+         neopixel \"board\"\n",
+    );
+    assert_eq!(got, PIN_SKR, "{got:#018x}");
+    assert_eq!(host_hash("ender3-skr-mini.kdl", "main"), got);
+}
+
+#[test]
+fn trident_tool_hash_is_pinned() {
+    let got = build_script_hash(
+        "btt-ebb36-v1.2",
+        "can",
+        "board \"btt-ebb36-v1.2\"\nlink \"can\"\ndevice-id \"trident-ebb36\"\n\
+         can-bitrate \"1000000\"\neddy-probe \"off\"\nneopixel \"off\"\n",
+    );
+    assert_eq!(got, PIN_TOOL, "{got:#018x}");
+    assert_eq!(host_hash("trident-octopus-ebb36.kdl", "tool"), got);
+}
+
+const PIN_SKR: u64 = 0x8521_16e1_c09f_0631;
+const PIN_TOOL: u64 = 0x14ea_11dd_a5a9_0e90;
+
+/// `--print` shows the hash the image will report; a cargo feature changes it.
+#[test]
+fn print_shows_the_pinned_hash_and_features_change_it() {
+    let at = kiseki_fwbuild::plan::Where {
+        repo: std::fs::canonicalize(repo()).unwrap(),
+        cwd: std::fs::canonicalize(repo()).unwrap(),
+        target_dir: None,
+    };
+    let line = |extra: &[&str]| -> kiseki_fwbuild::plan::Plan {
+        let mut v: Vec<String> = vec![
+            repo()
+                .join("configs/printers/ender3-skr-mini.kdl")
+                .display()
+                .to_string(),
+            "--device".into(),
+            "main".into(),
+        ];
+        v.extend(extra.iter().map(|s| s.to_string()));
+        kiseki_fwbuild::plan::plan(&kiseki_fwbuild::args::parse(&v).unwrap(), &at).unwrap()
+    };
+    let plain = line(&[]);
+    assert_eq!(plain.build_hash, PIN_SKR);
+    assert!(plain.describe().contains("0x852116e1c09f0631"));
+    let wd = line(&["--features", "watchdog-test"]);
+    assert_ne!(wd.build_hash, PIN_SKR);
+    let bench = line(&["--features", "bench-stream,panic-test"]);
+    assert_ne!(bench.build_hash, wd.build_hash);
+}

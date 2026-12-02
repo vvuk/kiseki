@@ -37,6 +37,28 @@ config (`--serial`, `--can`, `devices`) take any image. Where an entry below
 says "the default image" and then runs a config, build the config's image
 instead (the hardware session of 2026-11-30 ran before this check existed).
 
+The image of a config is the image of its options, not of the printer: the three
+Ender 3 configs derive different options (`ender3-skr-mini.kdl`: eddy probe on
+EXP1.4/EXP1.5 at 400 kHz with external pull-ups and the LED driver;
+`ender3-hwtest.kdl`: no eddy probe and no LED driver; `ender3-eddy-hwtest.kdl`:
+EXP1.8/EXP1.6 at 100 kHz on the internal pull-ups, no LED driver), and a Trident
+has one image per device. **Switching between configs on the same board needs a
+reflash** with the other config's image. The image now on the bench board predates
+the build-option check (it reports only the board and link): the first
+`--config` bring-up with it is refused ("predates build-option checking"); build
+and flash the config's image once with `cargo build-fw`. Cargo features
+(`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
+the hash too, so a config always refuses a test or bench image.
+
+**Escape hatch for tests that deliberately run a config against another image**
+(a test or bench image, or an image built for other options, as test 91 does to
+reach the device-side `Bus` refusal): `kiseki-cli --config ... --allow-firmware-mismatch
+...` (CLI only; not the daemon, not the API, not the config). A hash mismatch is
+then a `WARNING: device ... runs firmware that was NOT built for this config`
+line naming both hashes and bring-up goes on; every other check (schema, id,
+previous-id, link kind, the device's own refusals) stays. The entries below say
+where it is used. Without it a mismatch is the refusal of #223.
+
 ```sh
 # Firmware (default board file). Add --spare-pins IO.1 for tests 11
 # and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
@@ -141,6 +163,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 5. Identify
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** identify answers: protocol 12, schema and board hash accepted (board hash bb5bd11e8919b447), link Usb, tick 8 MHz, motion tick 400, order 3, motors 4. This entry is OUT OF DATE: the device now reports `queue_depth: 64` (not 32), `inputs: 23` (not 6, every header pin is an input), `groups: 2`, `max_steps_per_tick: 25`.
 
 - [ ] **Closes:** blt-afx2 ("kiseki-cli identify ... work on hardware").
@@ -164,6 +188,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `position` 0 and `moving: false`; `{"Err":"NoSuchMotor"}` for motor 4.
 
 ## 7. Clock sync: rate and residual
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** five default `clock` runs: -41.39, -0.48, -5.75, -0.55, -16.04 ppm, max residual 7070, 679, 1918, 1569, 6845 ticks: |ppm| < 100 passes, but the runs do not agree within a few ppm and the residuals exceed "a few hundred" (FAILED as written). `clock --seconds 5` x3: -15.14, +10.24, -4.96 ppm, residual 374/226/245 ticks. Bean ksk-l02j.
 
@@ -530,6 +556,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 27. Driver bus: echo, IOIN and VERSION of all four TMC2209s
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** motors 0..3 at addresses 0, 2, 1, 3; IOIN 0x21000041/49/45/4d (VERSION 0x21, ENN 1). No BadEcho/BadCrc/NoReply. PASSED (no analyser on the bus; the power-up IFCNT = 1 check not done).
 
 - [ ] **Closes:** blt-7gto ("Hardware check: read back IFCNT/GSTAT").
@@ -576,6 +604,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 29. IFCNT increments on every accepted write
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** IFCNT 12 -> 13 -> 14 on motor 0, motor 1 unchanged at 12. PASSED.
 
 - [ ] **Closes:** blt-7gto (IFCNT check).
@@ -597,6 +627,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   it.
 
 ## 30. Set current and microsteps, read back, check status
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** (without enable) `driver setup --current 0.58` gives run 0.552 A, hold 0.276 A, vsense 0, IHOLD_IRUN 0x00080904, CHOPCONF 0x14010045 (0.58 A is just below the 0.581 A step: correct rounding down); 0.65 A gives 0.643 A, vsense 1, 0x00081409. GCONF/CHOPCONF read back equal; status ok, no flags. After enable at standstill CS_ACTUAL = IHOLD (4) at once (the drivers had been at standstill before enable). `--hold 1.0` gives IHOLD = IRUN, CS_ACTUAL 9.
 
@@ -637,6 +669,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   write-only (datasheet p. 28); only IFCNT and CS_ACTUAL confirm it.
 
 ## 31. Enable and move X slowly
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** X `move 0 400 2` / `move 0 -400 2`: bit-exact, final position 0.000, smooth and quiet (StealthChop), about 5 mm each way by eye (not measured). Positive microsteps (DIR active) move the head LEFT on this Ender (invert-direction #true for +X = right). Y the same: positive moves the bed to the BACK (invert-direction #true). Z was enabled first (belted Z needs holding). PASSED.
 
@@ -789,6 +823,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 36. Machine bring-up from the printer config
 
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** bring-up from `configs/printers/ender3-hwtest.kdl` (no heaters, no Z endstop): `machine configured (motors released)`; clock at the first status -145.1 ppm, uncertainty 290.9 us (outside the expected +-100 ppm / 250 us; settled to -15 ppm / 84 us with the background service). `endstops`: both open read `low -> open`, pressed `high -> TRIGGERED` for X and Y: `trigger="high"` is right. PASSED (clock first-sample note: ksk-l02j).
 
 - [ ] **Closes:** blt-a9bu (hardware check).
@@ -819,6 +855,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 37. Driver setup from the config
 
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** `enable` energises X, Y, Z, E together ("a bit of a noticeable clunk" as they energise), all hold; Y at hold current 0.276 A can be pushed by hand (bed mass), X cannot. Driver setup from the config confirmed via `driver setup` read-back (#30). PASSED.
 
 - [ ] **Closes:** blt-a9bu (driver settings from config).
@@ -840,6 +878,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 38. Jog every axis: direction and steps per mm
 
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** NOTE: this entry is WRONG where it says the machine refuses moves before homing because of limits: the machine has no knowledge of limits before homing; it refuses unhomed moves (`NotHomed`) and has no way to set an axis position without homing (bean ksk-z3v9). Directions were found with low-level moves instead (#31). Not run as written; Z is not moved in this setup (belted Z, eddy probe homing).
 
 - [ ] **Closes:** blt-65qw (hardware check).
@@ -860,6 +900,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   same microsteps the moves targeted.
 
 ## 39. Endstop homing from the config
+
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** `home x`, `home y` once each (10 mm/s, second 2 mm/s, retract 5): `reference shift +0.30 / -0.025 mm, overshoot 0, stop latency 0.00 ms`, end X 5 / Y 5; correct direction, smooth. PASSED once; the 5-repeat repeatability not done; Z not homed.
 
@@ -886,6 +928,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   this is the check. Record the right level in the example config.
 
 ## 40. Host process killed with motors enabled: release after the timeout
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** blt-pqc3 (hardware check: release on host loss).
 - **Needs:** test 31 (X motor configured and moving), 12/24 V on, stopwatch
@@ -955,6 +999,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   10 minutes; after a reset the timeout is 5 s again.
 
 ## 43. Ctrl-C (SIGINT) and SIGTERM mid-move
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** blt-qxvy review item 8 (exit paths).
 - **Needs:** tests 36-39. Head mid-travel, homed.
@@ -1063,6 +1109,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 47. Z probe on a header pin with the MCU pull
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** blt-hrs4 (header-pin trigger inputs, pull configuration).
 - **Needs:** tests 36-39. An NPN (open-collector) inductive probe or a
   plain switch to GND on the SKR `Z-PROBE` header, pin 2 (PC14).
@@ -1096,6 +1144,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   hash.
 
 ## 49. USB serial number is the device id; USB by id; stable identify
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-v79r (hardware check, USB part).
 - **Needs:** test 1 (flashing). Firmware from this change.
@@ -1182,6 +1232,8 @@ pass.
 
 ## 51. ADC reads a known resistor and room temperature
 
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
 
 - [ ] **Closes:** ksk-ps5w (ADC path).
@@ -1201,6 +1253,8 @@ pass.
 
 ## 52. Heater output polarity with a multimeter, BEFORE connecting a heater
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** ksk-ps5w (output polarity).
 - **Needs:** heater cartridge and bed DISCONNECTED (screw terminals
   empty), 24 V on, multimeter on the HE0 and HB terminals.
@@ -1217,6 +1271,8 @@ pass.
 
 ## 53. Sensor faults by unplugging
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done (the user declined unplugging; it also needs heat).
 
 - [ ] **Closes:** ksk-ps5w (range rules).
@@ -1232,6 +1288,8 @@ pass.
 
 ## 54. Heater deadline: kill the host while heating
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** ksk-ps5w (deadline).
 - **Needs:** 52.
 - **Do:** `$M "heat hotend 80; wait hotend; sleep 600"` and, while it holds
@@ -1243,6 +1301,8 @@ pass.
   next bring-up reports the latched `HostLost` fault and clears it.
 
 ## 55. First heat-up with a hand on the power switch
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-ps5w (first heat).
 - **Needs:** 51-54.
@@ -1259,6 +1319,8 @@ pass.
 
 ## 56. Runaway check by detaching the sensor at low temperature
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** ksk-ps5w (runaway rules).
 - **Needs:** 55. The hotend thermistor can be pulled out of its block
   (most Ender hotends: a screw clamp).
@@ -1273,6 +1335,8 @@ pass.
 
 ## 57. Max-temp shutdown
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** ksk-ps5w (hot limit).
 - **Do:** in a copy of the config set the hotend `max-temp 100` and run
   `$M "heat hotend 94"`; then raise the block temperature past 100 °C
@@ -1284,6 +1348,8 @@ pass.
 
 ## 58. ADC sampling does not disturb the motion tick
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** ksk-ps5w (timing).
 - **Do:** with both heaters holding temperature, run the square program
   (`kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode configs/printers/square.gcode`)
@@ -1293,6 +1359,8 @@ pass.
   interrupt is a few comparisons per tick plus 2 ADC loads every 15.6 ms).
 
 ## 59. Calibration and the model controller
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-ps5w (model controller).
 - **Do:** cold printer: `$M "calibrate hotend 220 part"` (about 4 min);
@@ -1305,6 +1373,8 @@ pass.
   2 °C. Record the numbers here.
 
 ## 60. Heater-linked fan and panic state
+
+**Image:** the heat-sink fan part runs the config's image (`cargo build-fw configs/printers/ender3-skr-mini.kdl --device main`). The `panic-test` and `watchdog-test` images are built from the same config with `--features panic-test` / `--features watchdog-test`; cargo features are part of the build hash, so a config refuses them unless `kiseki-cli` is given `--allow-firmware-mismatch` (Common setup), which is how these runs go.
 
 - [ ] **Closes:** ksk-ps5w (fans, panic).
 - **Do:** heat the hotend to 60 °C, then target 0 and watch the
@@ -1345,6 +1415,8 @@ pass.
 
 ## 62. First continuous multi-move run on real steppers
 
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** a 40 mm XY square at F1200 from G-code lines fed into one `machine` session (`configs/printers/hwtest-xy-square.gcode`, no Z, no E): ends at X117 Y117, no fault, quiet, no skipping (user). Not the 200-move zig-zag; no analyser.
 
 - [ ] **Closes:** continuous streaming (print-time queue) on hardware.
@@ -1363,6 +1435,8 @@ pass.
   few ms of short moves).
 
 ## 63. Extruder direction and steps per mm, cold, filament unloaded
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done: filament loaded and the hotend cold (no heat in the session). With no heater configured the machine refuses every E move (cold-extrusion guard); the low-level `kiseki-cli move 3` bypasses it.
 
@@ -1402,6 +1476,8 @@ pass.
 
 ## 65. First heated print with continuous motion
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** thermal control during queued runs and print-time
   thermal G-code on hardware.
 - **Needs:** #55 (first heat-up), #59 if the model controller is used, #62
@@ -1423,6 +1499,8 @@ pass.
   stops, the fan keeps running.
 
 ## 66. First print job through `print`
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** the job runner (bean ksk-gbpb) on hardware.
 - **Needs:** #65, never unattended, hand on the power switch.
@@ -1932,6 +2010,8 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 
 ## 89. Reflash an EBB36 over CAN without touching it
 
+**Image:** the config's image: `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` for `ender3-eddy-hwtest.kdl`, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl` (reflash when you switch).
+
 - [ ] **Closes:** the normal flashing path in `fw/README.md` ("Flash the
   EBB36").
 - **Do:** with the toolhead mounted and only the CAN cable connected:
@@ -2001,6 +2081,8 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 
 ## 90. Probe image, chip detect and ids (SKR Mini E3 V3.0)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** the STM32 LDC1612 driver's init (`fw/kiseki-fw-stm32/src/probe.rs`, ksk-g84e).
 - **Do:** after 195. The user's wiring (section header): EXP1.8 (PA9,
   SCL), EXP1.6 (PA10, SDA), 5 V from EXP1 pin 1 (the coil board
@@ -2026,16 +2108,26 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 - **Do:** the user's wiring (EXP1.8/EXP1.6), `eddy-probe "eddy"
   scl="main:EXP1.8" sda="main:EXP1.6"` with `i2c-khz 100` and
   `i2c-internal-pull-ups #true`, `machine "eddy-probe"`.
-- **Expected:** chip ids read, or a clear `Bus` refusal ("built for another
-  I2C bus than the config's") if the image was built for other pins; Z
-  homing then refuses with that message. Also build once without `--eddy-probe` (bus
-  PB6/PB7): configuration must be refused `Bus` with the host message
-  naming the eddy-probe option, and the device log must name the pins it was
-  built for (PB6/PB7).
-- **Also (bus clock and pull-ups, fix round):** with the correct image,
-  remove `i2c-khz 100` from a copy of the config (400 kHz): refused
-  `Bus`, the device log names "100 kHz, internal pull-ups true"; the same
-  with `i2c-internal-pull-ups #false`. No bus traffic on the analyser for
+- **Image:** `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main`
+  (the config's bus, clock and pull-ups).
+- **Expected:** chip ids read. A device-side `Bus` refusal ("built for another
+  I2C bus than the config's") is now reachable only with an image built for
+  OTHER options than the config, and the build-hash check refuses such an image
+  first, at bring-up, with the `runs firmware that was not built for this config`
+  text (the host never gets to configure the probe). So the `Bus` path
+  (defence in depth, `docs/eddy-probe.md`) is exercised by running the config
+  with `--allow-firmware-mismatch` against the other image: build once without
+  the probe options (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, bus
+  PB6/PB7), run `kiseki-cli --config ... --allow-firmware-mismatch machine
+  "eddy-probe"`: a WARNING line with both hashes, then configuration is refused
+  `Bus` with the host message naming the eddy-probe option, and the device log
+  names the pins it was built for (PB6/PB7); Z homing refuses with that message.
+  Without the flag the same image ends at bring-up with the build-hash refusal.
+- **Also (bus clock and pull-ups, fix round):** build with the right pins but
+  `--eddy-probe-khz 400` (and again with `--eddy-probe-pullups external`), run
+  the config with `--allow-firmware-mismatch`: refused `Bus`, the device log
+  names the image's clock and pull-ups ("... internal pull-ups ..."); without
+  the flag the hash refusal comes first. No bus traffic on the analyser for
   either refusal.
 
 ## 92. I2C waveform on the analyser
@@ -2308,6 +2400,8 @@ instead.)
 
 ## 190. First light: the eddy config on the real device, drivers off (needs the user)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** the host's probe bring-up against a real device
   (`EddyProbeRt::connect` has only run on the simulator) and the `eddy-probe`
   readout with nothing moving (ksk-qp36 prerequisites).
@@ -2330,6 +2424,8 @@ instead.)
   at any time.
 
 ## 191. Z direction and rotation distance (needs the user)
+
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` for `ender3-eddy-hwtest.kdl`, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`; they derive different options, so reflash when you switch (Common setup).
 
 - [ ] **Closes:** the PLACEHOLDER `invert-direction` of stepper "z" in
   `configs/printers/ender3-eddy-hwtest.kdl` and a check of the user-stated
@@ -2447,6 +2543,8 @@ instead.)
   (each attempt grants another 10 mm).
 
 ## 195. I2C bus with the internal pull-ups at 100 kHz, drivers off (needs the user)
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 > **User decision 2026-12-01: the analyser leads are not moved for this
 > test.** The first run judges the bus by its behaviour alone: the boot log
@@ -2821,6 +2919,13 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   socket 7 EN stays 3.3 V, each of MOTOR0..MOTOR6 moves the socket the
   config names (indices unchanged), the MOTOR7 config is refused at
   bring-up naming MOTOR7 and `unused-motors`.
+  The image of (b) is built with `--unused-motors MOTOR7`, so a config that
+  does not derive it (a `firmware { unused-motors "MOTOR7" }` node) is refused
+  by the build-hash check before the host sees the unavailable motor: for the
+  config that puts a stepper on MOTOR7, run `kiseki-cli --config ...
+  --allow-firmware-mismatch machine` (WARNING with both hashes, then the
+  `unused-motors` refusal naming MOTOR7); the configs for MOTOR0..MOTOR6 carry
+  the `unused-motors` in their `firmware` node and use the config's image.
 
 ## 121. H723: DIR setup across ports at the first move after boot
 
@@ -2938,6 +3043,8 @@ ksk-4jsr.
 
 ## 132. Trident: bring-up of the two-device example config
 
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+
 - [ ] **Closes:** `configs/printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
 - **Equipment:** Voron Trident with Octopus V1.1 H723 (USB) and EBB36 CAN V1.2
   on a USB-CAN adapter (`can0`, 1 Mbit/s), motor power on, heaters unplugged.
@@ -2951,6 +3058,8 @@ ksk-4jsr.
   the EBB36 TMC2209 answers; no config errors.
 
 ## 133. Trident: endstops, directions and cross-device X homing
+
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the VERIFY items for endstops, `invert-direction` and the A/B
   assignment; X homing on the toolhead switch stopping the Octopus's motors.
@@ -2968,6 +3077,8 @@ ksk-4jsr.
 
 ## 134. Trident: Z homing on the toolhead probe with three Z motors
 
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+
 - [ ] **Closes:** three Z motors moving and stopping together on a CAN-side probe.
 - **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); in the machine
   REPL `home x`, `home y`, `home z` at bed centre, 10 times; mark each lead
@@ -2978,6 +3089,8 @@ ksk-4jsr.
   below 0.02 mm; probe polarity as configured.
 
 ## 135. Trident: bed through the SSR, hotend on the EBB36
+
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the BED-OUT -> SSR wiring, the 1 s PWM period on mains, and
   the hotend/thermistor VERIFY items.
@@ -2997,6 +3110,8 @@ ksk-4jsr.
 
 ## 136. Trident at 32 microsteps: queued time on short arc moves
 
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+
 - [ ] **Closes:** the corner floor of the segment-rate limit (ksk-7dhw) on
   a real Octopus H723 over USB: the simulator showed 64 queued segments
   covering only 76 ms without it.
@@ -3011,6 +3126,8 @@ ksk-4jsr.
   segment joins).
 
 ## 137. Sensorless homing: DIAG jumpers and the DIAG input at rest
+
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the DIAG route of `endstop stall=` (blt-mupm, ksk-mted):
   the board files' `diag` pins and jumpers (Octopus J16/J17, SKR X-DIAG),
@@ -3402,12 +3519,15 @@ ksk-4jsr.
 - **Equipment:** as #150 (VM on, four drivers configured) for (a); for
   (b) a logic analyser on a fan output with **VM and the heater supply
   off** (only the fan pin's logic level is observed, no load).
-- **Build:** the profile image of #151.
+- **Build:** the profile image of #151. For (b), which runs a config,
+  build it from the config: `cargo build-fw configs/printers/ender3-skr-mini.kdl
+  --device main --features tick-profile`, and run (b) with
+  `--allow-firmware-mismatch` (a cargo feature is part of the build hash).
 - **Do:** (a) #150's stream at the step limit for 30 s with the host
   polling. (b) after (a), VM and the heater supply off, **no fan
   connected** unless the fan rail is off too (as #149): start a 3 s
   capture on FAN0 and run
-  `$CLI --config configs/printers/ender3-skr-mini.kdl machine "fan part 0.5; sleep 2"`
+  `$CLI --config configs/printers/ender3-skr-mini.kdl --allow-firmware-mismatch machine "fan part 0.5; sleep 2"`
   (`part` = `main:FAN0`, fan 0; bring-up configures the heaters but
   nothing heats them).
 - **Expected:** (a) no `TickOverrun`; `motion tick cost max` at most
@@ -3917,8 +4037,10 @@ fit. Results: (pending hardware run).
   `fw/README.md` "Tick from SRAM") on hardware.
 - **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log); later
   the EBB36 (CAN) with its normal image.
-- **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board` (tick from SRAM by
-  default); the fault path: `CARGO_TARGET_DIR=target-ramfail
+- **Build:** `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main`
+  (tick from SRAM by default; the config's image, which the config session
+  below needs; `cargo build-fw btt-skr-mini-e3-v3.0 --board` is the same code
+  and takes `--allow-firmware-mismatch` there); the fault path: `CARGO_TARGET_DIR=target-ramfail
   cargo build-fw btt-skr-mini-e3-v3.0 --board --features boot-ramtext-test`.
 - **Do:** flash the normal image; boot log; `kiseki-cli --serial $DEV
   identify`; a short `--config configs/printers/ender3-skr-mini.kdl machine`
@@ -4423,6 +4545,8 @@ the fan timers are set up and stays high.
 
 ## 175. G0 time driver on TIM4; SKR FAN0/FAN1 hardware PWM on TIM3 (ksk-8syf, OPEN)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** second item: no analyser on PC6/PC7/PB15; watched by ear: FAN0 (heat-break fan) and FAN2 (part cooling) spin at 50 %, 100 %, 25 % (audible speed difference) and stop at 0 %; the other fan stays still. Both warble audibly at 50 % and 25 % (100 Hz PWM, bean ksk-vr0m). FAN1 not connected. Boot log (first item): `fan PWM on TIM3: 100000 mHz ...` and `fan PWM on TIM15: ...` lines present. Frequency not measured.
 
 Embassy's time driver moved from TIM3 to TIM4 on the G0B1 (chip feature
@@ -4456,6 +4580,8 @@ every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM ha
   Record the measured frequency (expected 100 Hz within the HSE tolerance).
 
 ## 176. Input shaping and pressure advance: first motion on a real printer (ksk-flk6, OPEN)
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 Nothing of ksk-flk6 has run on hardware. Needs a printer that already
 prints unshaped (motors, homing, heaters verified by the earlier entries).
@@ -4537,6 +4663,8 @@ Equipment: the printer, filament. No tuning pattern generator exists
 
 ## 179. Fan tied to motor enable (ksk-lb6k)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 Host-side rule; nothing new in the firmware. Needs a board with drivers
 powered (motors may stay unplugged if the drivers tolerate it; otherwise
 motors connected and free to hold), a fan or a meter on the fan output,
@@ -4562,6 +4690,8 @@ fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
   controller 0.5` is refused ("set by its `with-motors` rule").
 
 ## 180. Temperature sensor and cooling fan (ksk-k4bt)
+
+**Image:** the config's image of the config that is run (for the Trident config: one per device as in #132; for the Ender, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` or an edited copy built the same way).
 
 Host-side law on existing device mechanisms (thermal reports, `fan/set`,
 `FanLink`). Needs a board with a spare thermistor input and fan output
@@ -4601,6 +4731,8 @@ output.
   fault within about 1.5 s naming the fan and `max-temp 60`.
 
 ## 181. LED on a switched output (ksk-qlgv part 1)
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 Host-side role on a fan output; nothing new in the firmware. Needs an LED
 strip (or a meter/analyser) on a free fan output and
@@ -4663,6 +4795,8 @@ kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds
 - [ ] Analyser on PB9 during the `--leds` run: frames whole, gaps at least 500 µs.
 
 ## 184. Neopixel strip on the board header (ksk-qlgv part 2; needs the user)
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 A real WS2812B or SK6812 strip (a few LEDs) on the SKR's Neopixel1
 header (PA8 through the 74LVC1G125 level shifter), header power by
@@ -4800,12 +4934,14 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 ## 187. X/Y motion and homing on the Ender 3 at 10 kHz (needs the user)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** that the 10 kHz G0 burst tick moves and homes the real
   printer as the 20 kHz build did (the hardware session of 2026-11-30 homed
   and moved X/Y at 20 kHz). Needs the user at the printer.
 - **Equipment:** the Ender 3 with the SKR Mini E3 V3.0, VM on, the
   hardware-session config `configs/printers/ender3-hwtest.kdl`.
-- **Do:** normal image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, flash), then the
+- **Do:** the config's image (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`, flash), then the
   same steps as the hardware session: `kiseki-cli --config
   configs/printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
   800`, `max_steps_per_tick 12` since ksk-dphk), home X and Y, then
@@ -4911,11 +5047,16 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 ## 196. Daemon on the SKR: bring-up, status, absent device (ksk-dbvq)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - [ ] **Closes:** `kiseki-daemon` without `--sim` owns the real device
   (slice 2, `docs/daemon-proposal.md` section 13): bring-up over USB,
   status with device presence, `no-device` and the 2 s retry.
-- **Equipment:** the Ender 3 with the SKR on USB, normal image; printer
-  config `configs/printers/ender3-hwtest.kdl` (its USB id).
+- **Equipment:** the Ender 3 with the SKR on USB, the config's image
+  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`; the
+  daemon has no escape hatch, a mismatching image is `no-device` with the
+  refusal as `last_error`); printer config `configs/printers/ender3-hwtest.kdl`
+  (its USB id). Stop the daemon before reflashing (`docs/user/09-daemon.md`).
 - **Do:**
 
   ```sh
@@ -4937,6 +5078,8 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Output to keep:** daemon stderr, both `status` outputs.
 
 ## 197. A move and a console line through the daemon (ksk-dbvq) (needs the user)
+
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - **Energised:** X and Y drivers enabled; X and Y home and move. No
   heater, no Z, no E.
@@ -5213,6 +5356,8 @@ pull-ups off, 100 kHz).
 
 ## 220. Config reload with the SKR attached (ksk-2j7t) (needs the user)
 
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
 - **Energised:** X and Y drivers enabled and homed before the reload
   (the reload releases them). No heater, no Z, no E.
 
@@ -5331,8 +5476,15 @@ pull-ups off, 100 kHz).
 
 - **Pass:** with the generic image `devices` and `kiseki-cli` without
   `--config` work, and `machine status` fails with `ERROR: device `main` runs
-  firmware that was not built for this config: its image was built with no
-  firmware options (...) Rebuild and flash the firmware for this device
+  firmware that was not built for this config: its image was built for the
+  generic board with no firmware options (...) Rebuild and flash the firmware for this device
   (`cargo build-fw <printer config> --device main`)`; with the config's image
   `machine status` connects.
-- **Output to keep:** both error/status outputs, the two build hashes from `devices`.
+- **Also:** flash `cargo build-fw configs/printers/ender3-hwtest.kdl --device
+  main --features bench-stream` (a bench image of the config): `machine status`
+  is refused with both hashes (cargo features are part of the hash); with
+  `kiseki-cli --config ... --allow-firmware-mismatch machine status` it prints
+  `WARNING: device `main` runs firmware that was NOT built for this config`
+  with both hashes and then connects (a bench image holds drivers off).
+  The daemon has no such flag.
+- **Output to keep:** both error/status outputs, the two build hashes from `devices`, the WARNING line.

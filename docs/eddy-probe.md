@@ -257,7 +257,11 @@ probe bus, 0 otherwise.
   bus it was built for (the board's `i2c-bus` number, and the two pin
   codes, so naming the board bus's own pins also matches) and answers
   `EddyProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
-  bring-up. Ender 3 example config: `scl="main:EXP1.4" sda="main:EXP1.5"`
+  bring-up. Since the build hash folds in the bus, clock and pull-ups
+  (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
+  refuses such an image earlier, on its hash, and this device-side check is
+  defence in depth; it is reached only with `kiseki-cli --config ...
+  --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `scl="main:EXP1.4" sda="main:EXP1.5"`
   and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
   `configs/printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
   sda="main:EXP1.6"` and `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`.

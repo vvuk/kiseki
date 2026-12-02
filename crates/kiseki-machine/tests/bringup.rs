@@ -178,8 +178,9 @@ fn generic_image_is_refused_with_what_differs() {
             println!("{msg}");
             assert!(msg.starts_with(
                 "ERROR: device `main` runs firmware that was not built for this config: its image \
-                 was built with no firmware options (a generic-board build, or a direct build \
-                 without the `KISEKI_*` variables), and the config asks for "
+                 was built for the generic board with no firmware options (`cargo build-fw \
+                 <board> --board`, or a direct build without the `KISEKI_*` variables), and \
+                 the config asks for "
             ));
             assert!(msg.contains("eddy-probe"), "{msg}");
             assert!(msg.ends_with(
@@ -202,7 +203,7 @@ fn image_from_before_the_option_hash_is_named() {
     match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
         Err(e @ MachineError::BoardMismatch { .. }) => {
             assert!(
-                e.to_string().contains("from before the firmware options"),
+                e.to_string().contains("predates build-option checking"),
                 "{e}"
             );
         }
@@ -224,7 +225,7 @@ fn other_options_name_both_hashes() {
             let m = e.to_string();
             assert!(m.contains("0x1111222233334444"), "{m}");
             assert!(m.contains(&format!("{:#018x}", b.hash)), "{m}");
-            assert!(m.contains("with other options"), "{m}");
+            assert!(m.contains("with other options or cargo features"), "{m}");
         }
         r => panic!("{r:?}"),
     }
@@ -238,5 +239,101 @@ fn simulated_devices_report_the_config_hash() {
     let cfg = config("corexy-4z-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 10.0]));
     drop(m);
+    sim.stop();
+}
+
+/// Review finding 7: every device is identified and checked before ANY
+/// device has a fault cleared or a host timeout armed. Device 0 holds a
+/// latched `HostLost`; device 1 (the toolhead) is refused: nothing was
+/// cleared on device 0 (`on_fault` is called for each cleared fault, right
+/// after the clear). The control case without the mismatch does clear it.
+#[test]
+fn a_refused_later_device_leaves_earlier_ones_untouched() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let latch = |bad: Option<u64>| {
+        let mut so = sim_opts([150.0, 150.0, 10.0]);
+        so.board_hash = vec![None, bad];
+        let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+        // Device 0 holds a latched fault (an injected tick overrun).
+        sim.device(0).inject_tick_overrun();
+        sim.clock().sleep(std::time::Duration::from_secs(1));
+        let mut cleared = Vec::new();
+        let r = Machine::connect_with(
+            cfg.clone(),
+            links,
+            MachineOptions::default(),
+            &mut |c: &ClearedFault| cleared.push((c.device.clone(), c.fault.code)),
+        );
+        let ok = r.is_ok();
+        let err = r.err();
+        sim.stop();
+        (ok, err, cleared)
+    };
+    let (ok, err, cleared) = latch(None);
+    assert!(
+        !ok && (cleared.iter().any(|(d, _)| d == "main")
+            || matches!(&err, Some(MachineError::LockedOut { device, .. }) if device == "main")),
+        "control: device main is touched at bring-up: {err:?} {cleared:?}"
+    );
+    let (ok, err, cleared) = latch(Some(0x0123_4567_89ab_cdef));
+    assert!(!ok);
+    match err {
+        Some(MachineError::BoardMismatch { device, .. }) => assert_eq!(device, "tool"),
+        e => panic!("{e:?}"),
+    }
+    assert!(
+        cleared.is_empty(),
+        "nothing cleared on any device: {cleared:?}"
+    );
+}
+
+/// The escape hatch (`MachineOptions::allow_firmware_mismatch`, the CLI's
+/// `--allow-firmware-mismatch`): a hash mismatch becomes a prominent
+/// warning naming the device and both hashes, and bring-up goes on.
+#[test]
+fn allow_firmware_mismatch_warns_and_continues() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let b = cfg.expected_build(0);
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(0x1111_2222_3333_4444)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let opts = MachineOptions {
+        allow_firmware_mismatch: true,
+        ..MachineOptions::default()
+    };
+    let m = Machine::connect(cfg.clone(), links, opts).unwrap();
+    let w = m
+        .warnings()
+        .iter()
+        .find(|w| {
+            w.starts_with("WARNING: device `main` runs firmware that was NOT built for this config")
+        })
+        .unwrap_or_else(|| panic!("{:?}", m.warnings()));
+    assert!(w.contains("0x1111222233334444"), "{w}");
+    assert!(w.contains(&format!("{:#018x}", b.hash)), "{w}");
+    assert!(w.contains("--allow-firmware-mismatch"), "{w}");
+    drop(m);
+    sim.stop();
+}
+
+/// The escape hatch is about the build hash only: the link kind check stays.
+#[test]
+fn allow_firmware_mismatch_keeps_the_other_checks() {
+    // A config whose device id is wrong still fails with the flag: the
+    // simulator names itself by the config, so rename the config's id.
+    let cfg = config("ender3-skr-mini.kdl");
+    let mut so = sim_opts([100.0, 100.0, 10.0]);
+    so.board_hash = vec![Some(0x1111_2222_3333_4444)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let mut other = cfg.clone();
+    other.devices[0].link.device_id = Some("someone-else".into());
+    let opts = MachineOptions {
+        allow_firmware_mismatch: true,
+        ..MachineOptions::default()
+    };
+    match Machine::connect(other, links, opts) {
+        Err(MachineError::IdMismatch { .. }) => {}
+        r => panic!("{r:?}"),
+    }
     sim.stop();
 }

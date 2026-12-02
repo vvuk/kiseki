@@ -44,6 +44,10 @@ pub struct Plan {
     pub copy_name: String,
     /// Printer-config mode: where each derived option came from (`--print`).
     pub sources: Vec<String>,
+    /// The build hash the image will report (`BOARD_HASH`): the board, the
+    /// link, the options and the cargo features beyond the chip's; what the
+    /// host expects of a config's image.
+    pub build_hash: u64,
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the
@@ -372,7 +376,14 @@ pub fn assemble(
         .join(target.crate_name());
     let uf2 = (target.family == kiseki_board::build_target::ChipFamily::Rp2040 && !args.clippy)
         .then(|| elf.with_extension("uf2"));
+    let extra: Vec<String> = args
+        .features
+        .iter()
+        .map(|f| f.to_ascii_lowercase().replace('_', "-"))
+        .collect();
+    let build_hash = options.build_hash_with_features(device.build_hash(), &extra);
     Ok(Plan {
+        build_hash,
         copy_name: copy_name.unwrap_or_else(|| format!("{}-{link}", board.id)),
         sources,
         board_id: board.id.clone(),
@@ -416,6 +427,10 @@ impl Plan {
         for l in self.options_text.lines() {
             s.push_str(&format!("    {l}\n"));
         }
+        s.push_str(&format!(
+            "hash:     {:#018x} (the build hash the image reports, `BOARD_HASH`)\n",
+            self.build_hash
+        ));
         if !self.sources.is_empty() {
             s.push_str("derived from the config:\n");
             for l in &self.sources {

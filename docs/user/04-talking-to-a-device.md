@@ -44,6 +44,35 @@ simulated CAN bus (passive scan, 86 ms bus time): 2 device(s)
 
 The `id` is what goes into a printer config's `link ... id="..."`.
 
+## A printer config and its firmware image
+
+`kiseki-cli --config <printer.kdl> machine|gcode|print` brings the printer up
+from its config and first checks every device in the config: identify, the device
+id, the build hash and the link, **before any device is cleared, armed or
+enabled**. An image is accepted when its build hash is the one the config implies:
+built by `cargo build-fw <printer.kdl> --device D` (the hash folds in the board,
+the link, the firmware options the config derives and the cargo features, so a
+bench or test image, an image of another config or an image from before this
+check is refused with `ERROR: device ... runs firmware that was not built for this
+config`; see `03-flashing.md`).
+
+For development and bench tests that deliberately run a config against another
+image, add `--allow-firmware-mismatch` (kiseki-cli only; the daemon has no such
+option):
+
+```sh
+kiseki-cli --config configs/printers/ender3-hwtest.kdl --allow-firmware-mismatch machine status
+# WARNING: device `main` runs firmware that was NOT built for this config (reports build hash
+#   0x..., the config implies 0x...: ...); continuing because --allow-firmware-mismatch was given. ...
+```
+
+The hash mismatch becomes that one WARNING line (naming the device and both
+hashes) and the machine comes up; every other check stays (schema hash, device
+id and previous id, link kind, and what the device itself refuses, for example an
+eddy probe bus built for other pins). The image may lack what the config relies
+on: use it for tests, not for printing. `kiseki-cli` without `--config` talks to any
+image.
+
 ## identify
 
 ```sh

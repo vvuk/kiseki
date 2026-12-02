@@ -76,6 +76,17 @@ pub fn board_mismatch_error(device: &str, why: &str) -> String {
     )
 }
 
+/// The warning of a bring-up that went on with an image not built for the
+/// config (`--allow-firmware-mismatch`): the one line the CLI prints.
+pub fn firmware_mismatch_warning(device: &str, got: u64, expected: u64, why: &str) -> String {
+    format!(
+        "WARNING: device `{device}` runs firmware that was NOT built for this config (reports \
+         build hash {got:#018x}, the config implies {expected:#018x}: {why}); continuing because \
+         --allow-firmware-mismatch was given. The image may not have the options this config \
+         relies on; every other check stays in force",
+    )
+}
+
 /// What differs between the hash a device reports and the build its config
 /// expects, as far as a hash can tell (it cannot say which option).
 pub fn board_mismatch_why(
@@ -85,6 +96,11 @@ pub fn board_mismatch_why(
     file: &str,
     link: &str,
 ) -> String {
+    if let Some(e) = &b.error {
+        return format!(
+            "the config cannot be built as firmware, so no image can match it ({e}); fix the config first"
+        );
+    }
     let asks = if b.derived {
         let t: Vec<&str> = b.options.lines().collect();
         if t.is_empty() {
@@ -97,17 +113,19 @@ pub fn board_mismatch_why(
     };
     if got == b.no_options && b.derived {
         format!(
-            "its image was built with no firmware options (a generic-board build, or a direct \
-             build without the `KISEKI_*` variables), and {asks}"
+            "its image was built for the generic board with no firmware options (`cargo build-fw \
+             <board> --board`, or a direct build without the `KISEKI_*` variables), and {asks}"
         )
     } else if got == b.base {
-        "its image is from before the firmware options were part of the build hash (old firmware)"
+        "its image predates build-option checking (it reports only the board and the link): \
+         flash it once with an image built by `cargo build-fw`"
             .to_string()
     } else {
         format!(
             "its build hash {got:#018x} is not the {:#018x} that board `{board}` ({file}) with link \
              `{link}` and the config's firmware options gives ({asks}): the image was built from \
-             another board file, for another link, with other options, or is a bench image",
+             another board file, for another link, with other options or cargo features, or is a \
+             bench or test image",
             b.hash
         )
     }

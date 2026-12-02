@@ -1050,16 +1050,17 @@ impl PrinterConfig {
                 "off"
             }
         );
-        for d in &self.devices {
+        for (i, d) in self.devices.iter().enumerate() {
             let _ = writeln!(
                 s,
-                "  device {}: board {} (hash {:016x}), link {} ({}), host-loss timeout {}",
+                "  device {}: board {} (hash {:016x}), link {} ({}), host-loss timeout {}, image build hash {:016x}",
                 d.name,
                 d.board.id,
                 d.board.hash(),
                 d.link.name,
                 d.link.transport,
-                d.host_loss_timeout
+                d.host_loss_timeout,
+                self.expected_build(i).hash
             );
         }
         for st in &self.steppers {

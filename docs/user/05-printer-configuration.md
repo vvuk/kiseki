@@ -23,7 +23,7 @@ understood. Nothing is connected. From the example:
 ```text
 printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
   machine: release drivers after 600 s Faulted, real-time relay priority requested
-  device main: board btt-skr-mini-e3-v3.0 (hash 2ae4bbb6a61d56e8), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s
+  device main: board btt-skr-mini-e3-v3.0 (hash c06a631a540f36f6), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 852116e1c09f0631
   stepper x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
   stepper z (z): main:Z (motor 2), 400.000 usteps/mm, inverted, TMC2209 0.58 A
   stepper extruder (e): main:E (motor 3), 93.023 usteps/mm, TMC2209 0.58 A

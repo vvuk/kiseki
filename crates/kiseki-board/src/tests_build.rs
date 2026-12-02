@@ -535,3 +535,137 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
     assert_eq!(a.build_hash(1), b.build_hash(1));
     assert_eq!(a.shaping_text(), "watchdog \"on\"\n");
 }
+
+fn text_of(pairs: &[(OptionKey, &str)]) -> String {
+    let mut o = BuildOptions::empty();
+    for (k, v) in pairs {
+        o.set(*k, *v);
+    }
+    o.shaping_text()
+}
+
+/// Spelling does not change the hash (finding 4): whitespace, list
+/// separators, numbers, the bootloader offset.
+#[test]
+fn shaping_text_canonicalises_spelling() {
+    use OptionKey::*;
+    assert_eq!(
+        text_of(&[(EddyProbe, "EXP1.4, EXP1.5")]),
+        text_of(&[(EddyProbe, "EXP1.4,EXP1.5")])
+    );
+    assert_eq!(
+        text_of(&[(EddyProbe, " EXP1.4 ,EXP1.5 ,")]),
+        "eddy-probe \"EXP1.4,EXP1.5\"\n"
+    );
+    assert_eq!(
+        text_of(&[(Bootloader, "katapult@8192")]),
+        "bootloader \"katapult@0x2000\"\n"
+    );
+    assert_eq!(
+        text_of(&[(Bootloader, "katapult@0x2000")]),
+        text_of(&[(Bootloader, "katapult@8192")])
+    );
+    assert_eq!(text_of(&[(Bootloader, "none")]), "bootloader \"none\"\n");
+    assert_eq!(text_of(&[(FlashKib, "0256")]), "flash-kib \"256\"\n");
+    assert_eq!(
+        text_of(&[(SparePins, "PA1 , PA2"), (UnusedMotors, "MOTOR7,  MOTOR6")]),
+        "spare-pins \"PA1,PA2\"\nunused-motors \"MOTOR7,MOTOR6\"\n"
+    );
+    // Order of a pin list is meaningful and kept.
+    assert_ne!(
+        text_of(&[(SparePins, "PA1,PA2")]),
+        text_of(&[(SparePins, "PA2,PA1")])
+    );
+}
+
+/// An option stated at its context-free default is the same as one left
+/// out; the board-dependent ones are not folded (finding 4, ruling D).
+#[test]
+fn shaping_text_equates_context_free_defaults_with_unset() {
+    use OptionKey::*;
+    for (k, v) in [
+        (EddyProbeKhz, "400"),
+        (EddyProbePullups, "external"),
+        (StepOutput, "burst"),
+        (FanPwm, "board"),
+        (CanBitrate, "1000000"),
+        (CanBitrate, "01000000"),
+        (HeatWithoutWatchdog, "0"),
+    ] {
+        assert_eq!(text_of(&[(k, v)]), "", "{k:?} {v}");
+        assert_eq!(
+            BuildOptions::empty().build_hash(5),
+            {
+                let mut o = BuildOptions::empty();
+                o.set(k, v);
+                o
+            }
+            .build_hash(5)
+        );
+    }
+    // Non-defaults stay.
+    for (k, v) in [
+        (EddyProbeKhz, "100"),
+        (EddyProbePullups, "internal"),
+        (StepOutput, "timed"),
+        (FanPwm, "software"),
+        (CanBitrate, "500000"),
+        (HeatWithoutWatchdog, "1"),
+    ] {
+        assert_ne!(text_of(&[(k, v)]), "", "{k:?} {v}");
+    }
+    // Board-dependent: `off` is not unset; the watchdog is kept as written.
+    assert_eq!(text_of(&[(EddyProbe, "off")]), "eddy-probe \"off\"\n");
+    assert_eq!(text_of(&[(Neopixel, "off")]), "neopixel \"off\"\n");
+    assert_eq!(text_of(&[(Neopixel, "board")]), "neopixel \"board\"\n");
+    assert_eq!(text_of(&[(Watchdog, "on")]), "watchdog \"on\"\n");
+    assert_eq!(text_of(&[(Watchdog, "off")]), "watchdog \"off\"\n");
+}
+
+/// The variables and an options file with differently spelled equal values
+/// agree on the hash (the one canonicaliser behind both paths).
+#[test]
+fn spelling_agrees_between_variables_and_file() {
+    let env = BuildOptions::from_env_with(
+        &env_of(&[
+            ("KISEKI_EDDY_PROBE", "EXP1.8, EXP1.6"),
+            ("KISEKI_BOOTLOADER", "katapult@8192"),
+            ("KISEKI_EDDY_PROBE_KHZ", "400"),
+        ]),
+        &no_file,
+    )
+    .unwrap();
+    let file = parse("eddy-probe \"EXP1.8,EXP1.6\"\nbootloader \"katapult@0x2000\"\n").unwrap();
+    assert_eq!(env.build_hash(3), file.build_hash(3));
+}
+
+/// Cargo features beyond the chip's enter the hash (finding 2); a plain
+/// build's hash is unchanged.
+#[test]
+fn extra_cargo_features_enter_the_hash() {
+    let vars = |names: &[&str]| {
+        names
+            .iter()
+            .map(|n| (format!("CARGO_FEATURE_{n}"), "1".to_string()))
+            .collect::<Vec<_>>()
+            .into_iter()
+    };
+    let chips = ["stm32g0b1re", "stm32h723ze"];
+    assert!(extra_features(vars(&["DEFAULT", "STM32G0B1RE"]), &chips).is_empty());
+    assert_eq!(
+        extra_features(vars(&["WATCHDOG_TEST", "BENCH_STREAM", "DEFAULT"]), &chips),
+        ["bench-stream", "watchdog-test"]
+    );
+    let o = BuildOptions::empty();
+    let plain = o.build_hash(9);
+    assert_eq!(plain, o.build_hash_with_features(9, &[]));
+    let wd = o.build_hash_with_features(9, &["watchdog-test".to_string()]);
+    assert_ne!(plain, wd);
+    let two = ["bench-stream".to_string(), "panic-test".to_string()];
+    let rev = ["panic-test".to_string(), "bench-stream".to_string()];
+    assert_eq!(
+        o.build_hash_with_features(9, &two),
+        o.build_hash_with_features(9, &rev)
+    );
+    assert_ne!(o.build_hash_with_features(9, &two), wd);
+}
