@@ -200,6 +200,16 @@ The setting is in RAM only; a device reset restores 5 s. Because the CLI
 exits after each command, a motor enabled with `motor enable` is released
 about 5 s later unless the next command arrives in time.
 
+Only commands count as "a host message" here (enable, a move, halt,
+`clear-fault`, heater, fan and LED commands, setting the timeout, a
+driver register write). Reads do not: `identify`, `describe`, `clock`,
+`position`, `inputs`, `driver status` and the other queries leave the
+timer running, so polling a board with them never keeps its motors
+energised. (Before 2026-12-01 every command but `identify` and
+`describe` counted; a loop of `clock` or `position` could hold a motor
+enabled indefinitely. It cannot any more.) A printer session
+(`--config`, the daemon) keeps its boards alive by itself.
+
 ## Drivers and motors
 
 A motor with a TMC2209 refuses to be enabled or to move until its driver has

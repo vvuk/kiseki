@@ -2226,6 +2226,8 @@ pub struct EndpointDecl {
     pub req_schema: Key,
     /// Schema key of the response type.
     pub resp_schema: Key,
+    /// Whether the request restarts the device's host-loss timer.
+    pub liveness: Liveness,
 }
 
 /// One declared topic.
@@ -2237,10 +2239,52 @@ pub struct TopicDecl {
     pub id: WireKey,
     /// Schema key of the message type.
     pub schema: Key,
+    /// Whether the message restarts the device's host-loss timer
+    /// ([`Liveness::Never`] for device -> host topics).
+    pub liveness: Liveness,
+}
+
+/// Whether a host -> device message restarts the device's host-loss timer
+/// (`docs/protocol.md` "Host liveness"). Every endpoint and host -> device
+/// topic declares one in its row of [`ENDPOINTS`] / [`TOPICS_IN`], so none
+/// can be added without deciding. The rule: a message that commands or
+/// configures the device counts; a read never does, so reading a board
+/// (identify, describe, the clock, position, inputs, status, statistics)
+/// can never keep a dead host's drivers or heaters energised. A session
+/// keeps the timer fed with [`HostAliveEp`] (a clock exchange that counts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// A command: restarts the timer.
+    Counts,
+    /// A read (or pre-session request): never restarts it.
+    Never,
+    /// A read-or-write request: restarts it when it writes (body `Some`:
+    /// a register write, a timeout set), not when it reads.
+    OnWrite,
+}
+
+/// The [`Liveness`] of a host -> device key; `None` for a key the host
+/// never sends.
+pub const fn host_liveness(key: WireKey) -> Option<Liveness> {
+    let mut i = 0;
+    while i < ENDPOINTS.len() {
+        if ENDPOINTS[i].id.0 == key.0 {
+            return Some(ENDPOINTS[i].liveness);
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < TOPICS_IN.len() {
+        if TOPICS_IN[i].id.0 == key.0 {
+            return Some(TOPICS_IN[i].liveness);
+        }
+        i += 1;
+    }
+    None
 }
 
 macro_rules! kiseki_endpoints {
-    ($list:ident; $( $id:literal $ep:ident : $req:ty => $resp:ty, $path:literal; )*) => {
+    ($list:ident; $( $id:literal $ep:ident : $req:ty => $resp:ty, $path:literal, $live:ident; )*) => {
         $(
             #[doc = concat!("Endpoint `", $path, "` (key ", stringify!($id), ").")]
             pub struct $ep;
@@ -2262,12 +2306,13 @@ macro_rules! kiseki_endpoints {
             id: WireKey($id),
             req_schema: <$ep as Endpoint>::REQ_KEY,
             resp_schema: <$ep as Endpoint>::RESP_KEY,
+            liveness: Liveness::$live,
         }),*];
     };
 }
 
 macro_rules! kiseki_topics {
-    ($list:ident, $dir:expr; $( $id:literal $tp:ident : $msg:ty, $path:literal; )*) => {
+    ($list:ident, $dir:expr; $( $id:literal $tp:ident : $msg:ty, $path:literal, $live:ident; )*) => {
         $(
             #[doc = concat!("Topic `", $path, "` (key ", stringify!($id), ").")]
             pub struct $tp;
@@ -2285,6 +2330,7 @@ macro_rules! kiseki_topics {
             path: $path,
             id: WireKey($id),
             schema: <$tp as Topic>::TOPIC_KEY,
+            liveness: Liveness::$live,
         }),*];
         const _: TopicDirection = $dir;
     };
@@ -2297,68 +2343,71 @@ kiseki_endpoints! {
     ENDPOINTS;
     // 0x01 is the stable identify (see `identity`): its key, request and
     // response layout never change, whatever the schema.
-    0x01 Identify: () => Identity, "kiseki/identify";
-    0x02 GetClock: () => ClockSample, "kiseki/clock";
-    0x03 ScheduleToggleEp: ScheduleToggle => ToggleResult, "kiseki/pin/toggle";
-    0x04 ConfigureSensor: SensorConfig => SensorResult, "kiseki/sensor/cfg";
-    0x05 StartStream: StreamStart => EnqueueResult, "kiseki/motion/start";
-    0x06 Enqueue: EnqueueSegment => EnqueueResult, "kiseki/motion/enq";
-    0x07 EnqueueEnd: EnqueueSegment => EnqueueResult, "kiseki/motion/end";
-    0x08 Position: GetPosition => PositionResult, "kiseki/motion/pos";
-    0x09 HaltEp: Halt => HaltAck, "kiseki/halt";
-    0x0a ClearFaultEp: ClearFault => ClearFaultAck, "kiseki/fault/clear";
-    0x0b GroupJoinEp: GroupJoin => JoinResult, "kiseki/group/join";
-    0x0c TriggerArmEp: TriggerArm => ArmResult, "kiseki/trigger/arm";
-    0x0d GroupDisarmEp: GroupRef => DisarmAck, "kiseki/group/disarm";
-    0x0e GroupListEp: () => GroupList, "kiseki/group/list";
-    0x0f InputReadEp: () => InputLevels, "kiseki/input/levels";
-    0x10 MotorEnableEp: MotorEnable => EnableResult, "kiseki/motor/enable";
-    0x11 DriverInfoEp: u8 => DriverInfoResult, "kiseki/driver/info";
-    0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg";
-    0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured";
-    0x16 DriverAttachEp: DriverAttach => ConfiguredResult, "kiseki/driver/attach";
-    0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout";
+    0x01 Identify: () => Identity, "kiseki/identify", Never;
+    0x02 GetClock: () => ClockSample, "kiseki/clock", Never;
+    // 0x17: the session's lifeline (ksk-ah7s): a clock exchange that
+    // restarts the host-loss timer; `kiseki/clock` is a read and does not.
+    0x17 HostAliveEp: () => ClockSample, "kiseki/host/alive", Counts;
+    0x03 ScheduleToggleEp: ScheduleToggle => ToggleResult, "kiseki/pin/toggle", Counts;
+    0x04 ConfigureSensor: SensorConfig => SensorResult, "kiseki/sensor/cfg", Counts;
+    0x05 StartStream: StreamStart => EnqueueResult, "kiseki/motion/start", Counts;
+    0x06 Enqueue: EnqueueSegment => EnqueueResult, "kiseki/motion/enq", Counts;
+    0x07 EnqueueEnd: EnqueueSegment => EnqueueResult, "kiseki/motion/end", Counts;
+    0x08 Position: GetPosition => PositionResult, "kiseki/motion/pos", Never;
+    0x09 HaltEp: Halt => HaltAck, "kiseki/halt", Counts;
+    0x0a ClearFaultEp: ClearFault => ClearFaultAck, "kiseki/fault/clear", Counts;
+    0x0b GroupJoinEp: GroupJoin => JoinResult, "kiseki/group/join", Counts;
+    0x0c TriggerArmEp: TriggerArm => ArmResult, "kiseki/trigger/arm", Counts;
+    0x0d GroupDisarmEp: GroupRef => DisarmAck, "kiseki/group/disarm", Counts;
+    0x0e GroupListEp: () => GroupList, "kiseki/group/list", Never;
+    0x0f InputReadEp: () => InputLevels, "kiseki/input/levels", Never;
+    0x10 MotorEnableEp: MotorEnable => EnableResult, "kiseki/motor/enable", Counts;
+    0x11 DriverInfoEp: u8 => DriverInfoResult, "kiseki/driver/info", Never;
+    0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg", OnWrite;
+    0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured", Counts;
+    0x16 DriverAttachEp: DriverAttach => ConfiguredResult, "kiseki/driver/attach", Counts;
+    0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout", OnWrite;
     // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
     // endpoints added in parallel work do not collide.
-    0x1e BootloaderEnterEp: BootloaderEnter => BootloaderResult, "kiseki/bootloader/enter";
-    0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
+    0x1e BootloaderEnterEp: BootloaderEnter => BootloaderResult, "kiseki/bootloader/enter", Counts;
+    0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info", Never;
     // 0x20: kept apart from the keys other work adds after 0x14.
-    0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg";
+    0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg", Counts;
     // 0x21: motion tick statistics (bench measurements, ksk-7h4j).
-    0x21 TimingEp: TimingReq => TimingResult, "kiseki/system/timing";
-    0x15 Describe: () => DeviceInfo, "kiseki/describe";
+    0x21 TimingEp: TimingReq => TimingResult, "kiseki/system/timing", Never;
+    0x15 Describe: () => DeviceInfo, "kiseki/describe", Never;
     // Thermal (0x28..; other ranges are taken by work in flight).
-    0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info";
-    0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg";
-    0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg";
-    0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release";
+    0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info", Never;
+    0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg", Counts;
+    0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg", Counts;
+    0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release", Counts;
     // Eddy-current probe (0x30..).
-    0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg";
-    0x31 EddyProbeStreamEp: EddyProbeStream => EddyProbeStreamResult, "kiseki/eddy-probe/stream";
-    0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats";
+    0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg", Counts;
+    0x31 EddyProbeStreamEp: EddyProbeStream => EddyProbeStreamResult, "kiseki/eddy-probe/stream", Counts;
+    0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats", Never;
     // Addressable LEDs (0x38..).
-    0x38 LedInfoEp: () => LedInfo, "kiseki/led/info";
+    0x38 LedInfoEp: () => LedInfo, "kiseki/led/info", Never;
 }
 
 kiseki_topics! {
     TOPICS_OUT, TopicDirection::ToClient;
-    0x40 FaultTopic: Fault, "kiseki/fault";
-    0x41 CreditTopic: Credit, "kiseki/motion/credit";
-    0x42 SensorTopic: SensorBatch, "kiseki/sensor/batch";
-    0x43 TriggeredTopic: Triggered, "kiseki/trigger/fired";
-    0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive";
-    0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped";
-    0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report";
-    0x4c EddyProbeTopic: EddyProbeBatch, "kiseki/eddy-probe/batch";
+    0x40 FaultTopic: Fault, "kiseki/fault", Never;
+    0x41 CreditTopic: Credit, "kiseki/motion/credit", Never;
+    0x42 SensorTopic: SensorBatch, "kiseki/sensor/batch", Never;
+    0x43 TriggeredTopic: Triggered, "kiseki/trigger/fired", Never;
+    0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive", Never;
+    0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped", Never;
+    0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report", Never;
+    0x4c EddyProbeTopic: EddyProbeBatch, "kiseki/eddy-probe/batch", Never;
 }
 
 kiseki_topics! {
     TOPICS_IN, TopicDirection::ToServer;
-    0x60 GroupStopTopic: GroupRef, "kiseki/group/stop";
-    0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive";
-    0x68 HeaterSetTopic: HeaterSet, "kiseki/heater/set";
-    0x69 FanSetTopic: FanSet, "kiseki/fan/set";
-    0x6c LedWriteTopic: LedWrite, "kiseki/led/write";
+    0x60 GroupStopTopic: GroupRef, "kiseki/group/stop", Counts;
+    0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive", Counts;
+    0x68 HeaterSetTopic: HeaterSet, "kiseki/heater/set", Counts;
+    0x69 FanSetTopic: FanSet, "kiseki/fan/set", Counts;
+    0x6c LedWriteTopic: LedWrite, "kiseki/led/write", Counts;
 }
 
 /// Key of the error reply (unknown key, undecodable request); body
@@ -2588,11 +2637,78 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    /// The host-liveness table, pinned (ksk-ah7s): a new endpoint or
+    /// host -> device topic fails here until its class is written down.
+    #[test]
+    fn host_liveness_table_is_pinned() {
+        use Liveness::*;
+        let want: &[(&str, Liveness)] = &[
+            ("kiseki/identify", Never),
+            ("kiseki/clock", Never),
+            ("kiseki/host/alive", Counts),
+            ("kiseki/pin/toggle", Counts),
+            ("kiseki/sensor/cfg", Counts),
+            ("kiseki/motion/start", Counts),
+            ("kiseki/motion/enq", Counts),
+            ("kiseki/motion/end", Counts),
+            ("kiseki/motion/pos", Never),
+            ("kiseki/halt", Counts),
+            ("kiseki/fault/clear", Counts),
+            ("kiseki/group/join", Counts),
+            ("kiseki/trigger/arm", Counts),
+            ("kiseki/group/disarm", Counts),
+            ("kiseki/group/list", Never),
+            ("kiseki/input/levels", Never),
+            ("kiseki/motor/enable", Counts),
+            ("kiseki/driver/info", Never),
+            ("kiseki/driver/reg", OnWrite),
+            ("kiseki/driver/configured", Counts),
+            ("kiseki/driver/attach", Counts),
+            ("kiseki/host/timeout", OnWrite),
+            ("kiseki/bootloader/enter", Counts),
+            ("kiseki/system/info", Never),
+            ("kiseki/input/cfg", Counts),
+            ("kiseki/system/timing", Never),
+            ("kiseki/describe", Never),
+            ("kiseki/thermal/info", Never),
+            ("kiseki/heater/cfg", Counts),
+            ("kiseki/fan/cfg", Counts),
+            ("kiseki/heater/release", Counts),
+            ("kiseki/eddy-probe/cfg", Counts),
+            ("kiseki/eddy-probe/stream", Counts),
+            ("kiseki/eddy-probe/stats", Never),
+            ("kiseki/led/info", Never),
+            ("kiseki/group/stop", Counts),
+            ("kiseki/group/alive", Counts),
+            ("kiseki/heater/set", Counts),
+            ("kiseki/fan/set", Counts),
+            ("kiseki/led/write", Counts),
+        ];
+        let mut got: Vec<(&str, Liveness)> = ENDPOINTS
+            .iter()
+            .map(|e| (e.path, e.liveness))
+            .chain(TOPICS_IN.iter().map(|t| (t.path, t.liveness)))
+            .collect();
+        let mut w = want.to_vec();
+        got.sort_by_key(|x| x.0);
+        w.sort_by_key(|x| x.0);
+        assert_eq!(got, w);
+        for e in ENDPOINTS {
+            assert_eq!(host_liveness(e.id), Some(e.liveness), "{}", e.path);
+        }
+        for t in TOPICS_IN {
+            assert_eq!(host_liveness(t.id), Some(t.liveness), "{}", t.path);
+        }
+        // Device -> host topics are never host traffic.
+        assert!(TOPICS_OUT.iter().all(|t| t.liveness == Never));
+        assert_eq!(host_liveness(ERROR_KEY), None);
+    }
+
     #[test]
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 34);
+        assert_eq!(ENDPOINTS.len(), 35);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),

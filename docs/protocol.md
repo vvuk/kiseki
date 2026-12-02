@@ -413,24 +413,26 @@ loss after a timeout; the timeout is configurable and can be turned off
 yet confirmed by the user).
 
 - **Detection on the device** (fw-core, so the simulator and the STM32
-  firmware behave the same): every message from the host whose header
-  parses and whose key is known (any request or host -> device topic)
-  restarts the timer, except the pre-session reads `kiseki/identify` and
-  `kiseki/describe` (PROPOSED, ksk-qung, 2026-12-01). Unknown keys and
-  unparseable datagrams do not count either. A host sends identify (and
-  describe when the schema hash matches) before it decides to adopt a
+  firmware behave the same): a host message whose header parses and whose
+  key is known restarts the timer only if the **host liveness table**
+  below says it counts (PROPOSED, ksk-ah7s, 2026-12-01; this replaces the
+  ksk-qung special case for identify and describe, which are rows of the
+  table now). Unknown keys and unparseable datagrams never count. CAN
+  discovery frames never counted (below).
+
+  Earlier (ksk-qung), identify and describe were the first reads made
+  exempt. A host sends identify (and describe when the schema hash
+  matches) before it decides to adopt a
   board, and a bring-up that refuses one in its first pass (id, previous
   id, schema hash, build hash, link kind) sends it nothing else; so a host
   that refuses a board that way, retries every 2 s or polls identify
   cannot keep a dead host's drivers enabled: they release at the timeout
   counted from the last session message. Identify still lets the device's
-  held faults go out (a lock-out reaches whoever identifies). CAN
-  discovery frames never counted (below). No wire change; `SCHEMA_HASH`
-  unchanged.
+  held faults go out (a lock-out reaches whoever identifies).
   - A bring-up that fails AFTER its first pass (a later device locked out,
     a missing resource, a driver mismatch, a TMC2209 that does not answer,
-    a thermal error, ...) has already sent counted traffic (clock exchange,
-    fault clear) to the devices it started. The host then makes every
+    a thermal error, ...) has already sent counted traffic (the session's
+    `host/alive` clock exchange, fault clear) to the devices it started. The host then makes every
     started device safe before it lets the links go (`Machine::connect_with`,
     `Machine::start_with`; PROPOSED, ksk-qung fix round): a halt, every
     heater off, every motor released, 200 ms per request at most, a device
@@ -446,9 +448,7 @@ yet confirmed by the user).
     dead host's `Off` that the cleanup cannot reach (it did not answer
     the halt) has no backstop and keeps its drivers until power-off;
     another daemon thread panicking (exit 70) or a process kill in the
-    middle of a bring-up leaves only the device timeout; a debug
-    `kiseki-cli` polling counted requests keeps a dead host's outputs
-    alive (ksk-ah7s); a second host process is refused by the host's
+    middle of a bring-up leaves only the device timeout; a second host process is refused by the host's
     device ownership lock before it sends anything (ksk-67fo), except a
     host on another machine on the same CAN bus. Measured on the
     simulator with a dead host's mainboard energised and heating and the
@@ -482,9 +482,10 @@ yet confirmed by the user).
     refusing bring-up every 2 s for 60 s, a schema-mismatched one, and an
     identify poll every 100 ms (`crates/kiseki-host/tests/refused_board.rs`);
     before the change the drivers stayed enabled for all 60 s.
-  - Not covered: any other request does count. A debug `kiseki-cli`
-    command (clock, position, status) is a host session by design, so a
-    tool polling those keeps the drivers on (bean ksk-ah7s). The host
+  - Reads no longer count at all (ksk-ah7s, "Host liveness" above): a
+    debug `kiseki-cli` polling clock, position or status cannot keep the
+    drivers on either. A tool sending COMMANDS (enable, halt, a fault
+    clear, an LED write, ...) to a board still counts as its host. The host
     sends nothing more to a board it refuses in the first pass (its
     schema may be unknown, its identity is wrong): the device rule above
     is the mechanism there (bean ksk-6c1g, scrapped).
@@ -537,6 +538,66 @@ host watch every 8th tick: 800 us and 400 us), so the release happens
   (`host-loss-timeout`, [config.md](config.md)); `Machine::connect` sets it
   on each device and checks the reply. Liveness while the host is healthy:
   see [host-architecture.md](host-architecture.md).
+
+### Host liveness
+
+Rule: **a message that commands or configures the device restarts the
+host-loss timer; a read never does.** So reading a board (identify,
+describe, the clock, position, inputs, status, statistics), however
+often, can never keep a dead host's drivers or heaters energised. A
+session feeds the timer with its own lifeline, `kiseki/host/alive`
+(key 0x17, `() -> ClockSample`: the same clock sample as `kiseki/clock`,
+which is a read). One source: every endpoint and host -> device topic
+declares its class in its row of `kiseki_endpoints!` / `kiseki_topics!`
+in `kiseki-proto` (`Liveness`, `EndpointDecl::liveness`,
+`host_liveness(key)`), so none can be added without deciding; the test
+`host_liveness_table_is_pinned` pins the table. fw-core applies it at the
+end of each message's dispatch (`link.rs`); the timer's writer is
+unchanged (L, `heard_now`), and a driver enable or heater command still
+restarts it before it takes effect.
+
+| class | messages |
+|---|---|
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `fan/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`; topics `group/stop`, `group/alive`, `heater/set`, `fan/set`, `led/write` |
+| never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
+| on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
+
+- **Who sends the lifeline.** A `kiseki_host::Client` made a session
+  (`Client::set_session(true)`) takes its clock samples as
+  `kiseki/host/alive`; the machine layer makes every device's client a
+  session, so each of its clock exchanges is the lifeline exactly where
+  the plain clock exchange was before: the background clock service
+  every 100 ms per device when idle (`MachineOptions::clock_interval`),
+  the run's own samples during prints, and the fire-and-forget request
+  every 250 ms (`HOST_ALIVE_INTERVAL`) in a triggered move's wait, a
+  stream's long segment and the Faulted liveness service
+  (`Client::send_alive`, a lifeline whatever the client). Same size, same
+  instants: only the key differs, so every recorded virtual-time result
+  is unchanged. A debug `kiseki-cli` without `--config` is not a session:
+  its `clock` command and other reads do not count; its streams and moves
+  count (they enqueue, and send `host/alive` in long waits).
+- **Lifeline rule**: every lifeline period is at most a quarter of the
+  shortest host-loss timeout a config or device accepts
+  (`HOST_TIMEOUT_MIN_MS`, 1 s): `kiseki_host::LIFELINE_MAX_PERIOD`
+  (250 ms), a compile-time check on `HOST_ALIVE_INTERVAL`, and the
+  machine uses at most that period for its clock samples whatever
+  `clock_interval` is set to. No config can break it (`host-loss-timeout`
+  below 1 s is refused).
+- **Cost**: none on the wire (the clock samples change key, nothing is
+  added); on CAN a session's idle traffic stays one single-frame request
+  and reply per device every 100 ms.
+- **Bounds measured on the simulator**: a dead host's drivers released at
+  5.00 s and its heater off at 2.0 s while a tool polled every read above
+  (and the read forms of `driver/reg` and `host/timeout`) ten times a
+  second for 60 s (`kiseki-host/tests/refused_board.rs`
+  `a_debug_tool_polling_every_read_does_not_keep_outputs_on`; before,
+  the drivers stayed on); a healthy idle session with drivers enabled at
+  a 1 s timeout held 10 minutes on a USB board, a USB mainboard with a
+  CAN toolhead (point to point and on a shared bus) and a mainboard with
+  a probe-only RP2040, with jitter and up-links up to 40 ms
+  (`kiseki-machine/tests/liveness.rs`); a 12 s `G4` and a 12 s pause in
+  a print at 1 s (`kiseki-gcode/tests/job.rs`); homing and dwell as
+  before (`kiseki-machine/tests/host_loss.rs`).
 
 ## Driver register bus (protocol 7, PROPOSED)
 

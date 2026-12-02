@@ -287,7 +287,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   `status` prints all of it. Timing uses the `kiseki-time` clock.
 * While faulted every motion command fails with `Faulted`. The host is
   still alive, so it keeps every device whose link works hearing from it
-  (liveness-only service: a fire-and-forget clock request every 250 ms,
+  (liveness-only service: a fire-and-forget `kiseki/host/alive` every 250 ms,
   events discarded); no device releases its drivers at its host-loss
   timeout while the user investigates. The host-loss release is for a
   lost host only.
@@ -415,11 +415,21 @@ watchdog"; default 5 s, minimum 1 s). The printer config sets it per
 device (`host-loss-timeout`, [config.md](config.md)); `Machine::connect`
 sets it on each device right after identify and checks the reply. A
 healthy host must keep **every** device fed, also those an operation does
-not involve. Sources of traffic, and the gaps found and fixed:
+not involve. Only commands and the session's lifeline restart a
+device's timer; reads never do (ksk-ah7s, PROPOSED; [protocol.md](protocol.md)
+"Host liveness"). The machine's clients are sessions
+(`Client::set_session`), so every clock exchange below goes out as
+`kiseki/host/alive`, the lifeline, at the same instants and size as the
+plain `kiseki/clock` read it replaced; every lifeline period is at most
+`LIFELINE_MAX_PERIOD` (250 ms, a quarter of the 1 s minimum timeout).
+Sources of traffic, and the gaps found and fixed:
 
-* Idle, `sleep`, G4 dwell, a blocked stdin read in the interactive CLI:
-  the background clock service (a clock request to every device every
+* Idle, `sleep`, G4 dwell, a paused print, a blocked stdin read in the
+  interactive CLI (`kiseki-cli --config ... machine` at its prompt, Z
+  held): the background clock service (a lifeline to every device every
   100 ms; it runs whenever the machine lock is free). Nothing to fix.
+  Held for 10 minutes at a 1 s timeout on the simulator
+  (`kiseki-machine/tests/liveness.rs`, USB, CAN, probe-only RP2040).
 * Moves (`execute`): the wait loop runs the service pass for all devices.
   Nothing to fix.
 * Driver setup (`Machine::configure`, holds the lock for the TMC setup of
@@ -429,11 +439,12 @@ not involve. Sources of traffic, and the gaps found and fixed:
   the whole approach): **gap**, the wait loop only received, so with a
   local trigger no device heard from the host for the whole move (a 3 s
   homing approach tripped a 1 s timeout on both devices in the machine
-  test). Fixed: a fire-and-forget clock request to every device every
-  `HOST_ALIVE_INTERVAL` (250 ms) during the wait.
+  test). Fixed: a fire-and-forget lifeline (`Client::send_alive`) to
+  every device every `HOST_ALIVE_INTERVAL` (250 ms) during the wait.
 * Streaming (`motion::Streamer`, also the raw CLI `move`/`stream`):
   **gap**, during a long segment nothing may be due for seconds. Fixed:
-  the same 250 ms fire-and-forget clock request.
+  the same 250 ms fire-and-forget lifeline (also from the raw CLI, which
+  is otherwise not a session).
 * `Machine::connect` itself: devices connected later delay the earlier
   ones only by their identify and clock sampling (well under 1 s).
   Identify and describe do not restart a device's timer (ksk-qung): pass 1
@@ -454,8 +465,7 @@ not involve. Sources of traffic, and the gaps found and fixed:
   Residuals, as in [protocol.md](protocol.md) "Host-loss watchdog": a
   dead host's `Off` survives and then has no backstop on a board the
   cleanup cannot reach; a panic elsewhere or a kill mid bring-up leaves
-  only the device timeout; a polling debug CLI keeps a dead host's
-  outputs alive (ksk-ah7s). A second process no longer reaches a board
+  only the device timeout. A second process no longer reaches a board
   another process owns: every device is claimed (an exclusive `flock` per
   device, `kiseki_link::owner`) before any is opened, and refused with
   the owner's pid and program. A serial node opened by any path also

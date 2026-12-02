@@ -202,7 +202,7 @@ fn disconnect_stops_motion_at_once_reconnect_keeps_drivers() {
     // The new host keeps talking: nothing is released, ever.
     let t0 = clk.now();
     while clk.elapsed(t0) < Duration::from_secs(15) {
-        c.request::<GetClock>(&()).unwrap();
+        c.request::<kiseki_proto::HostAliveEp>(&()).unwrap();
         clk.sleep(Duration::from_millis(500));
     }
     assert!(sim.outputs().enabled.iter().all(|e| *e));

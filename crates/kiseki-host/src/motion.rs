@@ -411,7 +411,7 @@ impl Streamer {
             if clk.elapsed(last_alive) >= crate::HOST_ALIVE_INTERVAL {
                 // Keep the device's host-loss timer fed during long
                 // segments (no enqueue or probe may be due for seconds).
-                c.send_request::<GetClock>(&())?;
+                c.send_alive()?;
                 last_alive = clk.now();
             }
             c.pump(if pending.is_some() {

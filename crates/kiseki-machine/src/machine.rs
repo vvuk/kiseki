@@ -343,7 +343,9 @@ pub struct MachineOptions {
     /// Clock sample interval of the background clock service (and during
     /// moves). PROPOSED 100 ms: with the 64-sample window that is 6.4 s of
     /// history, and a model is never older than the 1 s the triggered-move
-    /// policy asks for.
+    /// policy asks for. The samples are the session's lifeline
+    /// (`kiseki/host/alive`), so the interval used is at most
+    /// [`kiseki_host::LIFELINE_MAX_PERIOD`] (250 ms) whatever is set here.
     pub clock_interval: Duration,
     /// Re-sync when a model is older than this or worse than
     /// `max_uncertainty` before a move (normally the service keeps it
@@ -941,8 +943,12 @@ impl Machine {
         let mut identified = Vec::new();
         for (idx, (d, link)) in cfg.devices.iter().zip(hub_links).enumerate() {
             let desc = desc_of(d);
-            let (client, info) =
-                Device::identified(Client::new(link)).map_err(|e| map_err(d, e))?;
+            // A session from the start (ksk-ah7s): identify and describe
+            // never count whatever the client is; every clock exchange
+            // after them is the session's lifeline (`kiseki/host/alive`).
+            let mut c = Client::new(link);
+            c.set_session(true);
+            let (client, info) = Device::identified(c).map_err(|e| map_err(d, e))?;
             if let Some(want) = &d.link.device_id
                 && let Some(got) = client.identity()
                 && got.device_id.as_str() != want
@@ -3576,7 +3582,7 @@ impl Inner {
                     }
                 }
             }
-            if self.clock().elapsed(self.last_sample[i]) >= self.opts.clock_interval {
+            if self.clock().elapsed(self.last_sample[i]) >= self.lifeline_interval() {
                 self.sample(i)?;
             }
         }
@@ -3717,6 +3723,14 @@ impl Inner {
         thermal.motor_fans_idle(devs, &|i| hub.link_failed(i).is_some());
     }
 
+    /// The clock-sample interval as used: `clock_interval`, at most the
+    /// lifeline rule's period (the samples are the session's lifeline).
+    pub(crate) fn lifeline_interval(&self) -> Duration {
+        self.opts
+            .clock_interval
+            .min(kiseki_host::LIFELINE_MAX_PERIOD)
+    }
+
     /// Keep every reachable device's host-loss timer fed without waiting
     /// for answers (see [`Inner::service`] in Faulted).
     /// Returns the motor-enable replies found among the discarded events
@@ -3739,7 +3753,7 @@ impl Inner {
                 }
             }
             if clk.elapsed(self.last_alive[i]) >= kiseki_host::HOST_ALIVE_INTERVAL {
-                let _ = c.send_request::<GetClock>(&());
+                let _ = c.send_alive();
                 self.last_alive[i] = clk.now();
             }
         }

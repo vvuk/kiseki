@@ -504,3 +504,80 @@ fn a_file_with_non_utf8_bytes_prints() {
     );
     down(m, sim);
 }
+
+/// ksk-ah7s: the Ender 3 config with the shortest host-loss timeout (1 s).
+fn config_1s() -> PrinterConfig {
+    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl"))
+        .unwrap()
+        .replacen(
+            "    link \"usb\" id=\"replace-with-your-id\"\n",
+            "    link \"usb\" id=\"replace-with-your-id\"\n    host-loss-timeout 1\n",
+            1,
+        );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-liveness");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, text).unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &f,
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        cfg.devices[0].host_loss_timeout,
+        kiseki_config::HostLossTimeout::Millis(1_000)
+    );
+    cfg
+}
+
+/// ksk-ah7s: with a 1 s host-loss timeout, a `G4` dwell of 12 s and a
+/// pause held 12 s (drivers enabled, heaters at target) never release a
+/// driver: the session's lifeline (`kiseki/host/alive`) keeps going while
+/// the job waits; the print ends Done with no fault.
+#[test]
+fn long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
+    let cfg = config_1s();
+    let (m, sim) = up(&cfg, 7);
+    let mut text = program();
+    let half = text.lines().count() / 2;
+    // A 12 s dwell a quarter of the way in.
+    let quarter = text.lines().count() / 4;
+    text = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == quarter {
+                format!("G4 P12000\n{l}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    let on = sim.device(0).outputs().enabled;
+    assert!(on.iter().any(|e| *e));
+    let j = job(&text);
+    let h = j.handle();
+    let mut asked = false;
+    let r = j.run(&m, |s: &JobStatus| {
+        assert_eq!(sim.device(0).outputs().enabled, on, "a driver released");
+        if !asked && s.state == JobState::Running && s.read.lines > half {
+            asked = true;
+            h.pause();
+        }
+        if s.state == JobState::Paused && s.paused >= Duration::from_secs(12) {
+            h.resume();
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(r.status.paused >= Duration::from_secs(12));
+    assert_eq!(sim.device(0).outputs().enabled, on);
+    m.with_devices(|devs, _| {
+        assert_eq!(devs[0].client.clear_fault().unwrap(), None);
+    });
+    down(m, sim);
+}

@@ -149,3 +149,7 @@ required-features = ["sim"]
 [[test]]
 name = "periph"
 required-features = ["sim"]
+
+[[test]]
+name = "liveness"
+required-features = ["sim"]

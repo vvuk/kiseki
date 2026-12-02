@@ -692,6 +692,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         let k = &hdr.key;
         let mut known = true;
+        // An `OnWrite` request that writes (set by its handler below).
+        let mut writes = false;
         macro_rules! req {
             ($t:ty, |$r:ident| $e:expr) => {
                 match decode::<$t>(body) {
@@ -740,6 +742,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         } else if key_matches(k, GetClock::REQ_ID) {
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, GetClock::RESP_ID, &s);
+        } else if key_matches(k, HostAliveEp::REQ_ID) {
+            // The session's lifeline: the same sample, and it counts.
+            let s = ClockSample { tick: now };
+            self.reply(out, &hdr, HostAliveEp::RESP_ID, &s);
         } else if key_matches(k, ScheduleToggleEp::REQ_ID) {
             req!(ScheduleToggle, |r| self.forward_m(
                 p,
@@ -882,6 +888,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             });
         } else if key_matches(k, DriverRegEp::REQ_ID) {
             req!(DriverReg, |r| {
+                writes = r.write.is_some();
                 if let Err(e) = self.driver_request(hal, p, hdr, r) {
                     let res: DriverRegResult = Err(e);
                     self.reply(out, &hdr, DriverRegEp::RESP_ID, &res);
@@ -961,12 +968,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 HouseCmd::FanSet(r)
             ));
         } else if key_matches(k, HostTimeoutEp::REQ_ID) {
-            req!(HostTimeoutReq, |r| self.forward_h(
-                p,
-                out,
-                Some(&hdr),
-                HouseCmd::HostTimeout(hdr, r)
-            ));
+            req!(HostTimeoutReq, |r| {
+                writes = r.is_some();
+                self.forward_h(p, out, Some(&hdr), HouseCmd::HostTimeout(hdr, r))
+            });
         } else if key_matches(k, BootloaderEnterEp::REQ_ID) {
             req!(BootloaderEnter, |r| {
                 let res = self.enter_bootloader(hal, p, r);
@@ -1034,17 +1039,22 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if self.not_host {
             known = false;
         }
-        // Identify and Describe are pre-session reads: any host, including
-        // one that refuses this board at bring-up or a tool polling it,
-        // sends them before deciding to adopt it. They do not restart the
-        // host-loss timer, so a board whose host died releases its drivers
-        // at its timeout however often it is identified (ksk-qung,
-        // protocol.md "Host-loss watchdog"). They still let held faults go
-        // out (a lock-out reaches whoever identifies).
-        let pre_session = key_matches(k, Identify::REQ_ID) || key_matches(k, Describe::REQ_ID);
+        // Host liveness (ksk-ah7s, protocol.md "Host liveness"): only what
+        // the endpoint table in kiseki-proto marks as counting restarts the
+        // host-loss timer. Reads never do (identify, describe, the clock,
+        // position, inputs, status, statistics: ksk-qung folded into the
+        // table), so a tool polling a board whose host died cannot keep
+        // its drivers enabled; a session feeds the timer with
+        // `kiseki/host/alive`. Every known message still marks a host as
+        // seen (held faults go out to whoever talks to the board).
+        let counts = match host_liveness(*k) {
+            Some(Liveness::Counts) => true,
+            Some(Liveness::OnWrite) => writes,
+            Some(Liveness::Never) | None => false,
+        };
         if known {
             self.host_seen = true;
-            if !pre_session {
+            if counts {
                 p.lw().heard_now(p.tok(), hal.now());
             }
         }

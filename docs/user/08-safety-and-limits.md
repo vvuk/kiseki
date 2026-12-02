@@ -59,7 +59,9 @@ holding. Stops are immediate, without deceleration.
 * A released Z axis without a brake **drops**. After the host is gone for
   5 s, or after `disable`, nothing holds it.
 * Between two `kiseki-cli` commands a motor holds only if the next command
-  arrives within the timeout.
+  arrives within the timeout, and only a command that changes something
+  counts: reads (`clock`, `position`, `inputs`, `driver status`, ...)
+  never keep a motor energised, however often they run.
 * With `host-timeout off` (or `host-loss-timeout "off"` in the printer
   config) motors stay energised until told otherwise or until a reset,
   but only while no new host connects: a bring-up by a new host

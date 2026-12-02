@@ -1200,11 +1200,11 @@ impl Inner {
             if stale {
                 rd.sample = None;
             }
-            if rd.sample.is_some() || clk.elapsed(self.last_sample[d]) < self.opts.clock_interval {
+            if rd.sample.is_some() || clk.elapsed(self.last_sample[d]) < self.lifeline_interval() {
                 continue;
             }
             let t0 = clk.now();
-            if let Ok(seq) = self.devs[d].client.send_request::<GetClock>(&()) {
+            if let Ok(seq) = self.devs[d].client.send_clock() {
                 rd.sample = Some((seq, t0));
                 // The background pass does not sample this device meanwhile.
                 self.last_sample[d] = t0;
@@ -1890,7 +1890,8 @@ impl Inner {
                         }
                     }
                     Event::Response { key, seq, body, at }
-                        if key_matches(&key, GetClock::RESP_ID) =>
+                        if key_matches(&key, GetClock::RESP_ID)
+                            || key_matches(&key, HostAliveEp::RESP_ID) =>
                     {
                         if let (VarSeq::Seq1(s), Some((want, t0))) = (seq, rd.sample)
                             && s == want

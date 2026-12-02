@@ -138,9 +138,114 @@ fn enable(d: &mut Dev, motor: u8) {
     assert!(v[0].is_ok(), "{v:?}");
 }
 
+/// The session's lifeline (`kiseki/host/alive`).
 fn ping(d: &mut Dev) {
     let mut o = out();
+    send(d, &mut o, HostAliveEp::REQ_ID, &());
+    assert_eq!(o.all::<ClockSample>(HostAliveEp::RESP_ID).len(), 1);
+}
+
+/// Every host -> device message the table marks as never counting (and
+/// the read form of every `OnWrite` one), each answered as usual.
+fn read_poll(d: &mut Dev) {
+    let mut o = out();
+    send(d, &mut o, Identify::REQ_ID, &());
+    send(d, &mut o, Describe::REQ_ID, &());
     send(d, &mut o, GetClock::REQ_ID, &());
+    send(d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
+    send(d, &mut o, GroupListEp::REQ_ID, &());
+    send(d, &mut o, InputReadEp::REQ_ID, &());
+    send(d, &mut o, DriverInfoEp::REQ_ID, &0u8);
+    send(
+        d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        &DriverReg {
+            motor: 0,
+            reg: 0x6f,
+            write: None,
+        },
+    );
+    let q: HostTimeoutReq = None;
+    send(d, &mut o, HostTimeoutEp::REQ_ID, &q);
+    send(d, &mut o, SystemInfoEp::REQ_ID, &());
+    send(
+        d,
+        &mut o,
+        TimingEp::REQ_ID,
+        &TimingReq {
+            page: 0,
+            reset: false,
+        },
+    );
+    send(d, &mut o, ThermalInfoEp::REQ_ID, &());
+    send(d, &mut o, EddyProbeStatsEp::REQ_ID, &0u8);
+    send(d, &mut o, LedInfoEp::REQ_ID, &());
+    assert_eq!(o.all::<ClockSample>(GetClock::RESP_ID).len(), 1);
+    assert_eq!(o.all::<Identity>(Identify::RESP_ID).len(), 1);
+}
+
+/// ksk-ah7s: no read keeps a dead host's drivers: polled every 100 ms
+/// with every read the table lists, the drivers release at the timeout
+/// counted from the last counted message, never re-enabled.
+#[test]
+fn reads_never_keep_it_alive() {
+    // Every read key in the table is polled (pinned here so a new read
+    // endpoint gets added to `read_poll`).
+    let reads = ENDPOINTS
+        .iter()
+        .filter(|e| e.liveness == Liveness::Never)
+        .count();
+    assert_eq!(reads, 12, "add the new read endpoint to read_poll");
+    let mut d = dev_at(0xFFFF_0000);
+    enable(&mut d, 0);
+    let mut released_at = None;
+    for i in 0..600u32 {
+        read_poll(&mut d);
+        let f = run(&mut d, 100, 100);
+        if released_at.is_none() && !d.motor_enabled(0) {
+            assert_eq!(f.len(), 1);
+            assert_eq!(f[0].code, FaultCode::HostLost);
+            released_at = Some((i + 1) * 100);
+        }
+    }
+    assert_eq!(released_at, Some(5_000));
+    assert!(!d.motor_enabled(0));
+}
+
+/// The write forms of the `OnWrite` endpoints count (a timeout set here).
+#[test]
+fn a_timeout_set_counts_a_query_does_not() {
+    let mut d = dev_at(0);
+    enable(&mut d, 0);
+    for _ in 0..3 {
+        assert!(run(&mut d, 4_000, 100).is_empty());
+        let mut o = out();
+        let q: HostTimeoutReq = Some(HostTimeout::Millis(5_000));
+        send(&mut d, &mut o, HostTimeoutEp::REQ_ID, &q);
+    }
+    assert!(d.motor_enabled(0));
+    let mut o = out();
+    let q: HostTimeoutReq = None;
+    send(&mut d, &mut o, HostTimeoutEp::REQ_ID, &q);
+    assert_eq!(run(&mut d, 5_000, 100).len(), 1);
+    assert!(!d.motor_enabled(0));
+}
+
+/// The plain clock exchange is a read now; the lifeline counts.
+#[test]
+fn clock_is_a_read_host_alive_counts() {
+    let mut d = dev_at(0);
+    enable(&mut d, 0);
+    for _ in 0..3 {
+        assert!(run(&mut d, 4_000, 100).is_empty());
+        ping(&mut d);
+    }
+    assert!(d.motor_enabled(0));
+    let mut o = out();
+    send(&mut d, &mut o, GetClock::REQ_ID, &());
+    assert_eq!(run(&mut d, 5_000, 100).len(), 1);
+    assert!(!d.motor_enabled(0));
 }
 
 /// Advance `ms` of device time in steps of at most `step_ms`, polling after

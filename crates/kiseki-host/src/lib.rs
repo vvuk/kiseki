@@ -203,11 +203,24 @@ enum Recv {
 
 /// Longest gap between host messages to a device while a long host-side
 /// wait runs (the streamer waiting on a long segment, a triggered move
-/// waiting for its trigger): a fire-and-forget clock request is sent at
-/// this interval so the device's host-loss timeout (at least
-/// `HOST_TIMEOUT_MIN_MS`, 1 s) never expires under a healthy host. Its
-/// reply becomes an ignored [`Event::Response`]. PROPOSED.
+/// waiting for its trigger): a fire-and-forget `kiseki/host/alive`
+/// ([`Client::send_alive`]) is sent at this interval so the device's
+/// host-loss timeout (at least `HOST_TIMEOUT_MIN_MS`, 1 s) never expires
+/// under a healthy host. Its reply becomes an ignored [`Event::Response`].
+/// PROPOSED.
 pub const HOST_ALIVE_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The lifeline rule (ksk-ah7s, protocol.md "Host liveness"): every
+/// period at which a session sends `kiseki/host/alive` is at most a
+/// quarter of the shortest host-loss timeout a config or device accepts
+/// (`HOST_TIMEOUT_MIN_MS`, 1 s), so three lifelines in a row can be lost
+/// or late before a healthy host trips it.
+pub const LIFELINE_MAX_PERIOD: Duration =
+    Duration::from_millis(kiseki_proto::HOST_TIMEOUT_MIN_MS as u64 / 4);
+const _: () = assert!(
+    HOST_ALIVE_INTERVAL.as_millis() <= LIFELINE_MAX_PERIOD.as_millis(),
+    "HOST_ALIVE_INTERVAL breaks the lifeline rule"
+);
 
 /// Most events kept; older ones are dropped (counted in
 /// [`Client::events_dropped`]) when nobody drains the queue.
@@ -243,6 +256,9 @@ pub struct Client<L> {
     eddy_probe_dropped: u64,
     clock: Clock,
     identity: Option<Identity>,
+    /// A session: clock samples go out as `kiseki/host/alive` and restart
+    /// the device's host-loss timer ([`Client::set_session`]).
+    session: bool,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -266,6 +282,7 @@ where
             events: VecDeque::new(),
             events_dropped: 0,
             identity: None,
+            session: false,
             thermal: VecDeque::new(),
             eddy_probe: VecDeque::new(),
             eddy_probe_dropped: 0,
@@ -495,11 +512,50 @@ where
         Ok((r, sent, at))
     }
 
+    /// Make this client a session (or not). A session's clock samples
+    /// ([`Client::clock_sample`]) go out as `kiseki/host/alive`, which
+    /// restarts the device's host-loss timer; otherwise they are the plain
+    /// `kiseki/clock` read, which never does (ksk-ah7s, protocol.md "Host
+    /// liveness"). The machine layer's clients are sessions; a debug tool
+    /// that only reads a board is not, so polling it cannot keep a dead
+    /// host's drivers enabled.
+    pub fn set_session(&mut self, on: bool) {
+        self.session = on;
+    }
+
+    /// See [`Client::set_session`].
+    pub fn is_session(&self) -> bool {
+        self.session
+    }
+
     /// Take one clock sample: `(sent, tick, received)` for
-    /// [`clock::ClockModel::add`].
+    /// [`clock::ClockModel::add`]. A session's sample is also its
+    /// lifeline ([`Client::set_session`]).
     pub fn clock_sample(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
-        let (s, t0, t1) = self.request_timed::<GetClock>(&())?;
+        let (s, t0, t1) = if self.session {
+            self.request_timed::<HostAliveEp>(&())?
+        } else {
+            self.request_timed::<GetClock>(&())?
+        };
         Ok((t0, s.tick, t1))
+    }
+
+    /// Send a clock request without waiting for the reply (the sample
+    /// key of [`Client::clock_sample`]: `kiseki/host/alive` for a
+    /// session); returns its sequence number.
+    pub fn send_clock(&mut self) -> Result<u8, HostError> {
+        if self.session {
+            self.send_request::<HostAliveEp>(&())
+        } else {
+            self.send_request::<GetClock>(&())
+        }
+    }
+
+    /// Fire-and-forget `kiseki/host/alive`: restarts the device's
+    /// host-loss timer whatever the client is (an operation that keeps
+    /// outputs energised on purpose: a stream, a triggered move).
+    pub fn send_alive(&mut self) -> Result<u8, HostError> {
+        self.send_request::<HostAliveEp>(&())
     }
 
     /// Process whatever is waiting (up to `timeout` for the first message).

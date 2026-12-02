@@ -220,7 +220,7 @@ fn run(d: &mut Dev, ms: u32) -> (Vec<Fault>, Vec<ThermalReport>) {
     for i in 0..steps {
         d.hal_mut().now = d.hal().now.wrapping_add(50);
         if i % 2000 == 0 {
-            send(d, &mut o, GetClock::REQ_ID, &());
+            send(d, &mut o, HostAliveEp::REQ_ID, &());
         }
         d.tick(&mut o);
     }

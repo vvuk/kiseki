@@ -233,9 +233,78 @@ fn an_accepted_session_after_a_refusal_sees_host_lost_and_works() {
     let clk = c.clock().clone();
     let t0 = clk.now();
     while clk.elapsed(t0) < Duration::from_secs(15) {
-        c.request::<GetClock>(&()).unwrap();
+        c.request::<kiseki_proto::HostAliveEp>(&()).unwrap();
         clk.sleep(Duration::from_millis(100));
     }
     assert!(sim.outputs().enabled.iter().all(|e| *e));
     assert_eq!(c.clear_fault().unwrap(), None);
+}
+
+/// ksk-ah7s: a debug tool polling every read the device has, ten times a
+/// second for 60 s (identify, describe, the plain clock exchange,
+/// position, stop groups, inputs, driver info and a register read, the
+/// host-timeout query, system info, timing, thermal info, probe stats,
+/// LED info): none of them restarts the timer (`docs/protocol.md` "Host
+/// liveness"), so the dead host's drivers release at its timeout and the
+/// heater command lapses at its deadline.
+#[test]
+fn a_debug_tool_polling_every_read_does_not_keep_outputs_on() {
+    let (mut c, sim, last) = dead_host_session();
+    let (r, h) = watch(
+        &mut c,
+        &sim,
+        last,
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        &mut |c| {
+            // The table pins which keys are reads; poll each of them.
+            for e in ENDPOINTS.iter().filter(|e| e.liveness == Liveness::Never) {
+                let id = e.id;
+                if id == Identify::REQ_ID {
+                    c.send_request::<Identify>(&()).unwrap();
+                } else if id == Describe::REQ_ID {
+                    c.send_request::<Describe>(&()).unwrap();
+                } else if id == GetClock::REQ_ID {
+                    // Also what a non-session client's sample sends.
+                    c.clock_sample().unwrap();
+                } else if id == Position::REQ_ID {
+                    c.send_request::<Position>(&GetPosition { motor: 0 })
+                        .unwrap();
+                } else if id == GroupListEp::REQ_ID {
+                    c.send_request::<GroupListEp>(&()).unwrap();
+                } else if id == InputReadEp::REQ_ID {
+                    c.send_request::<InputReadEp>(&()).unwrap();
+                } else if id == DriverInfoEp::REQ_ID {
+                    c.send_request::<DriverInfoEp>(&0).unwrap();
+                } else if id == SystemInfoEp::REQ_ID {
+                    c.send_request::<SystemInfoEp>(&()).unwrap();
+                } else if id == TimingEp::REQ_ID {
+                    c.send_request::<TimingEp>(&TimingReq {
+                        page: 0,
+                        reset: false,
+                    })
+                    .unwrap();
+                } else if id == ThermalInfoEp::REQ_ID {
+                    c.send_request::<ThermalInfoEp>(&()).unwrap();
+                } else if id == EddyProbeStatsEp::REQ_ID {
+                    c.send_request::<EddyProbeStatsEp>(&0).unwrap();
+                } else if id == LedInfoEp::REQ_ID {
+                    c.send_request::<LedInfoEp>(&()).unwrap();
+                } else {
+                    panic!("read endpoint {} not polled", e.path);
+                }
+            }
+            // The read forms of the read-or-write endpoints.
+            c.send_request::<DriverRegEp>(&DriverReg {
+                motor: 0,
+                reg: 0x6f,
+                write: None,
+            })
+            .unwrap();
+            c.send_request::<HostTimeoutEp>(&None).unwrap();
+            c.pump(Duration::from_millis(5)).unwrap();
+            c.drain_events();
+        },
+    );
+    assert_bounds(r, h);
 }

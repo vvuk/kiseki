@@ -573,7 +573,14 @@ where
         r.map_err(|e| format!("segment {i}: {e:?}"))?;
     }
     let (mut ok, mut errors) = (0u32, Vec::new());
+    let mut last_alive = c.clock().now();
     loop {
+        // Register and position reads do not restart the device's
+        // host-loss timer (ksk-ah7s): keep it fed through a long move.
+        if c.clock().elapsed(last_alive) >= kiseki_host::HOST_ALIVE_INTERVAL {
+            c.send_alive()?;
+            last_alive = c.clock().now();
+        }
         match tmc2209::status(&mut MotorBus::new(c, poll)?) {
             Ok(_) => ok += 1,
             Err(e) => errors.push(e.to_string()),

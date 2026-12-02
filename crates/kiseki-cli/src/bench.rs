@@ -694,7 +694,7 @@ where
             }
         }
         if clk.elapsed(last_alive) >= kiseki_host::HOST_ALIVE_INTERVAL {
-            c.send_request::<GetClock>(&())?;
+            c.send_alive()?;
             last_alive = clk.now();
         }
         if let Some(every) = leds

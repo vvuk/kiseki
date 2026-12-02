@@ -97,7 +97,10 @@ and while paused are handed to the job runner and run between job lines
 at the planning point under an allow-list (`M104`/`M140`/`M106`/`M107`
 at once, `M105`, `M114`, `M220`/`M221`, `SET_LED`; moves, homing, modal
 changes and waits refused; proposal section 16). Tokens and extensions
-are not built (slices 4 and 5).
+are not built (slices 4 and 5). Host liveness (ksk-ah7s,
+simulator only, hardware test #228): reads never restart a device's
+host-loss timer (a table next to the endpoint keys in `kiseki-proto`);
+a session keeps its devices alive with `kiseki/host/alive`.
 Extensions and the object
 model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested

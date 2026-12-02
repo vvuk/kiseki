@@ -74,6 +74,7 @@ impl SchemaFile {
             endpoints: vec![
                 ep::<Identify>(),
                 ep::<GetClock>(),
+                ep::<HostAliveEp>(),
                 ep::<ScheduleToggleEp>(),
                 ep::<ConfigureSensor>(),
                 ep::<StartStream>(),

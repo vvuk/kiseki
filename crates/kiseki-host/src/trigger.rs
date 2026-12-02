@@ -859,7 +859,7 @@ where
             // event): a device that stopped answering must not delay or
             // abort the wait, its loss is handled by the keepalive.
             for d in devs.iter_mut() {
-                let _ = d.client.send_request::<GetClock>(&());
+                let _ = d.client.send_alive();
             }
             last_alive = clk.now();
         }

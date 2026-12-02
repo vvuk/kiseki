@@ -250,12 +250,18 @@ tick, detail }` on the `kiseki/fault` topic.
 
 ## Host-loss watchdog
 
-Every request or topic with a known key restarts the device's host-loss
+Every command or configuration message restarts the device's host-loss
 timer (`kiseki/host/timeout`; default `HOST_TIMEOUT_DEFAULT_MS` = 5 s,
-settable from 1 s to 24 h, or off). When it expires the device halts and
+settable from 1 s to 24 h, or off); reads never do (identify, describe,
+`kiseki/clock`, position, status, statistics). Each endpoint and topic
+declares which in its row in `kiseki-proto` (`Liveness`; the table is in
+`docs/protocol.md` "Host liveness"). When it expires the device halts and
 releases every driver, latching `HostLost` (`Shutdown`) if anything was
-moving or enabled. The host sends something at least every
-`HOST_ALIVE_INTERVAL` (250 ms). A link-level disconnect (USB port closed)
+moving or enabled. A session's lifeline is `kiseki/host/alive`, a clock
+exchange that counts: the machine layer's clients send it for every clock
+sample (100 ms idle) and as a fire-and-forget request every
+`HOST_ALIVE_INTERVAL` (250 ms) in long waits; every lifeline period is at
+most a quarter of the 1 s minimum timeout (`LIFELINE_MAX_PERIOD`). A link-level disconnect (USB port closed)
 stops motion at once but leaves the drivers enabled until the timeout, so a
 quick reconnect does not drop an unbraked axis.
 

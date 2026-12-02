@@ -5703,3 +5703,55 @@ pull-ups off, 100 kHz).
   CDC-ACM tty at the instant it appears (the unit test reads this
   machine's sysfs for plugged boards; the ownership tests use ptys behind
   a fake by-id directory).
+
+## 228. Reads never keep a dead host's drivers; a session's lifeline does (ksk-ah7s) (needs the user)
+
+- **Energised:** every driver of the SKR (X, Y, Z and E, enabled by the
+  `machine` session's `enable`), holding, never moved, motor supply on; no
+  heater. Needs the user present because drivers are enabled. **Z drops**
+  when its driver releases (belted Z, "Z session rule" above), which part
+  (a) makes happen on purpose: before `enable`, rest the carriage on the
+  bed or on a block and keep it resting there for the whole test.
+
+- [ ] **Closes:** the host liveness table (`docs/protocol.md` "Host
+  liveness"): (a) a tool polling reads (clock, position, driver status,
+  info) does not keep a dead host's drivers enabled; (b) an idle `machine`
+  session at its prompt keeps them enabled indefinitely through its
+  lifeline (`kiseki/host/alive` every 100 ms), at the shortest timeout
+  too; (c) `move ... --poll-driver` longer than the timeout is not cut
+  off. Run on the simulator only so far (`crates/kiseki-host/tests/refused_board.rs`
+  `a_debug_tool_polling_every_read_does_not_keep_outputs_on`: released at
+  5.0 s; `crates/kiseki-machine/tests/liveness.rs`: 10 minutes held at 1 s).
+- **Equipment:** the SKR on USB with the image of this change
+  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`; the
+  schema hash changed, an older image is refused),
+  a copy of `configs/printers/ender3-hwtest.kdl`, never committed,
+  `/tmp/ender3-1s.kdl`, with `host-loss-timeout 1` added to the device
+  block (the shortest timeout; `kiseki-cli --config /tmp/ender3-1s.kdl
+  --board-dir configs/boards config` shows "host-loss timeout 1 s"), a
+  stopwatch; `$DEV` the board's `/dev/serial/by-id/...` path.
+- **Do** (carriage resting on the bed or a block throughout):
+
+  ```sh
+  # (b) idle session holds at the shortest timeout
+  kiseki-cli --config /tmp/ender3-1s.kdl --board-dir configs/boards machine
+  #   > enable       (X, Y, Z and E hold); wait 4 minutes at the prompt
+  # (a) kill the session, then poll reads only
+  # from another terminal: kill -KILL the kiseki-cli process; note the time
+  while true; do kiseki-cli --serial $DEV clock; kiseki-cli --serial $DEV \
+    driver status 0; kiseki-cli --serial $DEV identify; done
+  #   stop the loop after 30 s
+  kiseki-cli --serial $DEV clear-fault
+  # (c) a 10 s move with driver polling (X; the carriage moves 10 mm)
+  kiseki-cli --serial $DEV move 0 800 10 --poll-driver 0
+  ```
+
+- **Pass:** (b) holding torque on every shaft for the whole 4 minutes
+  (and no `HostLost` reported when the session ends normally). (a) the X
+  shaft turns freely (and Z settles onto its support) about 1 s after the
+  kill (the timeout set in (b)) although the read loop keeps running;
+  `clear-fault` reports `HostLost`. (c) the move completes ("motor 0
+  moved; N driver status reads ... ok"), no `HostLost`. Fail: torque still
+  there 5 s after the kill in (a), or a release during (b) or (c).
+- **Output to keep:** time of the kill and of the release (stopwatch), the
+  loop's output, the `clear-fault` and `move` outputs.
