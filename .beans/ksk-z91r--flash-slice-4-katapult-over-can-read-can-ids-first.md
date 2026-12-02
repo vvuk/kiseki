@@ -1,10 +1,11 @@
 ---
 # ksk-z91r
 title: 'flash slice 4: Katapult over CAN (CAN ids user-stated 2026-12-01)'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-02T05:27:17Z
-updated_at: 2026-12-02T05:27:17Z
+updated_at: 2026-12-02T19:11:10Z
 parent: ksk-qec4
 ---
 

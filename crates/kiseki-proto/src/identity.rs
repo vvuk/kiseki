@@ -216,8 +216,79 @@ pub const fn hash64(bytes: &[u8]) -> u64 {
     h ^ (h >> 31)
 }
 
+/// Seed of [`fasthash64`] for the chip-id hash ([`uid_hash`]): the one
+/// Katapult uses for its CAN UUID (user-provided description,
+/// 2026-12-02, `docs/katapult-interface.md` "fasthash64").
+pub const UID_HASH_SEED: u64 = 0xA162_31A7;
+
+/// fasthash64 (Zilong Tan's fast-hash) of `buf` with `seed`, written from
+/// the user-provided description of 2026-12-02 (`docs/katapult-interface.md`
+/// "fasthash64"): each complete 8-byte chunk read little-endian, a 1..7
+/// byte tail zero-extended little-endian, the length folded into the start
+/// value. All arithmetic wraps modulo 2^64.
+pub const fn fasthash64(buf: &[u8], seed: u64) -> u64 {
+    const M: u64 = 0x8803_55F2_1E6D_1965;
+    const fn mix(mut h: u64) -> u64 {
+        h ^= h >> 23;
+        h = h.wrapping_mul(0x2127_599B_F432_5C37);
+        h ^ (h >> 47)
+    }
+    let len = buf.len();
+    let mut h = seed ^ (len as u64).wrapping_mul(M);
+    let mut i = 0;
+    while i + 8 <= len {
+        let mut v: u64 = 0;
+        let mut k = 0;
+        while k < 8 {
+            v |= (buf[i + k] as u64) << (8 * k);
+            k += 1;
+        }
+        h ^= mix(v);
+        h = h.wrapping_mul(M);
+        i += 8;
+    }
+    if i < len {
+        let mut v: u64 = 0;
+        let mut k = 0;
+        while i + k < len {
+            v |= (buf[i + k] as u64) << (8 * k);
+            k += 1;
+        }
+        h ^= mix(v);
+        h = h.wrapping_mul(M);
+    }
+    mix(h)
+}
+
+/// `kiseki/describe`'s `uid_hash` of a chip with raw unique id `uid`
+/// (STM32: the 12 UID bytes in memory order; RP2040: the 8-byte unique id
+/// of its flash chip): [`fasthash64`] with [`UID_HASH_SEED`] (user
+/// decision 2026-12-02); 0 for a chip without one (empty `uid`), meaning
+/// "not known". Its low 6 bytes are the chip's Katapult CAN UUID
+/// ([`katapult_can_uuid`]). Device ids and discovery keys keep [`hash64`].
+pub const fn uid_hash(uid: &[u8]) -> u64 {
+    if uid.is_empty() {
+        0
+    } else {
+        fasthash64(uid, UID_HASH_SEED)
+    }
+}
+
+/// The Katapult CAN UUID of a chip whose [`uid_hash`] is `h`: its low 6
+/// bytes, least significant first, in the order they travel in Katapult's
+/// CAN messages (`uuid[i] = (h >> 8 i) & 0xFF`; user decision 2026-12-02).
+pub const fn katapult_can_uuid(h: u64) -> [u8; 6] {
+    let mut u = [0u8; 6];
+    let mut i = 0;
+    while i < 6 {
+        u[i] = (h >> (8 * i)) as u8;
+        i += 1;
+    }
+    u
+}
+
 /// Shared test vector tying the UID hash's byte and word order between the
-/// firmware (`DeviceInfo::uid_hash` = [`hash64`] over the UID bytes in
+/// firmware (`DeviceInfo::uid_hash` = [`uid_hash`] over the UID bytes in
 /// memory order from the UID base, as `embassy_stm32::uid::uid()` gives
 /// them) and the flash step (`probe-rs read b32 <base> 3`: three 32-bit
 /// words, each little-endian in memory). Used by this crate's tests and by
@@ -228,8 +299,8 @@ pub mod uid_vector {
     pub const WORDS: [u32; 3] = [0x0031_0045, 0x3532_5104, 0x2036_3746];
     /// The same UID as the firmware's bytes (memory order).
     pub const BYTES: [u8; 12] = [69, 0, 49, 0, 4, 81, 50, 53, 70, 55, 54, 32];
-    /// [`super::hash64`] of [`BYTES`]: the `uid_hash` both sides must get.
-    pub const HASH: u64 = 0x6c2a_c3ee_7265_621b;
+    /// [`super::uid_hash`] of [`BYTES`]: the `uid_hash` both sides must get.
+    pub const HASH: u64 = super::uid_hash(&BYTES);
 }
 
 /// The default device id of a chip with unique id `uid`: the top 60 bits of
@@ -355,7 +426,28 @@ mod tests {
             c.copy_from_slice(&w.to_le_bytes());
         }
         assert_eq!(b, BYTES);
-        assert_eq!(super::hash64(&BYTES), HASH);
+        assert_eq!(super::uid_hash(&BYTES), HASH);
+        assert_eq!(super::uid_hash(&[]), 0);
+    }
+
+    /// The user's three vectors (2026-12-02): input 00 01 02 ..., seed
+    /// 0xA16231A7; the 12-byte one has body and tail, the 8-byte one a body
+    /// chunk and no tail.
+    #[test]
+    fn fasthash64_user_vectors() {
+        let b: [u8; 12] = core::array::from_fn(|i| i as u8);
+        let cases: [(usize, u64, [u8; 6]); 3] = [
+            (12, 0x3682_FC2D_02AE_A490, [0x90, 0xa4, 0xae, 0x02, 0x2d, 0xfc]),
+            (8, 0x7B6C_5DF6_4CAA_EF65, [0x65, 0xef, 0xaa, 0x4c, 0xf6, 0x5d]),
+            (0, 0x6B47_8D90_C664_1BBC, [0xbc, 0x1b, 0x64, 0xc6, 0x90, 0x8d]),
+        ];
+        for (n, h, uuid) in cases {
+            assert_eq!(super::fasthash64(&b[..n], super::UID_HASH_SEED), h, "{n} bytes");
+            assert_eq!(super::katapult_can_uuid(h), uuid, "{n} bytes");
+        }
+        // uid_hash keeps 0 for "no unique id" (fasthash64 of nothing is not 0).
+        assert_eq!(super::uid_hash(&b[..12]), 0x3682_FC2D_02AE_A490);
+        assert_eq!(super::uid_hash(&b[..8]), 0x7B6C_5DF6_4CAA_EF65);
     }
 
     extern crate std;

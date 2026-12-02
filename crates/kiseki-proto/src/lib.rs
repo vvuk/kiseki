@@ -48,6 +48,13 @@ pub mod schema_file;
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
 pub const PROTOCOL_VERSION: u16 = 12;
 
+/// Revision of meanings the type schema cannot show, folded into
+/// [`SCHEMA_HASH`] while [`PROTOCOL_VERSION`] stays frozen (user decision:
+/// no protocol bump before a test version is tagged). 1: `DeviceInfo::uid_hash`
+/// is fasthash64 of the chip id (was FNV-1a + SplitMix64), user decision
+/// 2026-12-02. A firmware with another revision has another schema hash.
+pub const SEMANTIC_REVISION: u16 = 1;
+
 /// Smallest message size (header + body) every Kiseki link and device must
 /// accept. Every fixed-size protocol message fits in it (unit-tested); the
 /// actual limit is a property of the link (`Link::mtu`, 255 bytes for the CAN
@@ -147,7 +154,9 @@ pub struct DeviceInfo {
     pub link: LinkKind,
     /// Capabilities.
     pub caps: Capabilities,
-    /// [`identity::hash64`] of the MCU's unique id as the firmware knows it
+    /// [`identity::uid_hash`] (fasthash64, seed `0xA16231A7`; since
+    /// [`SEMANTIC_REVISION`] 1, user decision 2026-12-02; its low 6 bytes
+    /// are the chip's Katapult CAN UUID) of the MCU's unique id as the firmware knows it
     /// (STM32: the 96-bit UID in memory byte order; RP2040: the 8-byte
     /// unique id of its flash chip, which the debug port's memory map does
     /// not show, so the flash step cannot check it); 0 only when the HAL
@@ -2499,8 +2508,18 @@ const fn fnv_msg(h: u64, path: &str, id: WireKey, schema: Key) -> u64 {
 }
 
 const fn compute_schema_hash() -> u64 {
+    compute_schema_hash_rev(SEMANTIC_REVISION)
+}
+
+const fn compute_schema_hash_rev(rev: u16) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     h = fnv_update(h, &PROTOCOL_VERSION.to_le_bytes());
+    // Revision 0 adds nothing, so the hash of every schema before
+    // SEMANTIC_REVISION existed is unchanged by this line.
+    if rev != 0 {
+        h = fnv_update(h, b"semantic-revision");
+        h = fnv_update(h, &rev.to_le_bytes());
+    }
     let mut i = 0;
     while i < ENDPOINTS.len() {
         let e = &ENDPOINTS[i];
@@ -3297,5 +3316,9 @@ mod tests {
     fn hash_is_stable_nonzero() {
         assert_ne!(SCHEMA_HASH, 0);
         assert_eq!(SCHEMA_HASH, compute_schema_hash());
+        // The meaning change of `uid_hash` (revision 1) changes the hash
+        // although no type changed.
+        assert_ne!(SCHEMA_HASH, compute_schema_hash_rev(0));
+        assert_ne!(SCHEMA_HASH, compute_schema_hash_rev(SEMANTIC_REVISION + 1));
     }
 }

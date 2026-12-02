@@ -477,7 +477,7 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
             match env.capture(&rd, p.timeouts.short_tool) {
                 Ok((Some(0), out)) => match probe::parse_uid_words(&out) {
                     Some(uid) => {
-                        let got = kiseki_proto::identity::hash64(&uid);
+                        let got = kiseki_proto::identity::uid_hash(&uid);
                         if got != want {
                             return Err(Failure::refused(format!(
                                 "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (hash {got:#018x}, \
