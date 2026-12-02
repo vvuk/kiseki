@@ -4,11 +4,14 @@
 
 //! The G-code directory: one flat directory, names are single path
 //! components, nothing outside it is ever opened
-//! (`docs/daemon-proposal.md`, section 5). Slice 1 only lists and opens;
-//! files get there by copying.
+//! (`docs/daemon-proposal.md`, section 5). Slice 1 lists and opens;
+//! slice 3a adds [`store`] (the upload: a temporary name, then a rename)
+//! and [`delete`].
 
-use kiseki_api::{ApiError, ErrorCode, FileInfo};
+use kiseki_api::{ApiError, ErrorCode, FileInfo, MAX_UPLOAD, UploadResult};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// File name extensions listed (lower case).
 pub const EXTENSIONS: [&str; 3] = ["gcode", "gco", "g"];
@@ -20,6 +23,165 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0'])
         && matches!((c.next(), c.next()), (Some(Component::Normal(_)), None))
+}
+
+/// Whether `name` has one of the listed G-code [`EXTENSIONS`].
+pub fn gcode_ext(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
+}
+
+fn bad_name(name: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::BadRequest,
+        format!("`{name}`: a file name without a path (no separators, no leading dot)"),
+    )
+}
+
+/// A name an upload or a delete may use: [`valid_name`] with a G-code
+/// extension (anything else would never be listed).
+pub fn check_writable_name(name: &str) -> Result<(), ApiError> {
+    if !valid_name(name) {
+        return Err(bad_name(name));
+    }
+    if !gcode_ext(name) {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!(
+                "`{name}`: not a G-code file name (extensions: {})",
+                EXTENSIONS.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal for the running (or starting) job's file.
+pub fn in_use_error(name: &str, summary: kiseki_api::Summary) -> ApiError {
+    ApiError::state(
+        summary,
+        format!("`{name}` is the file of the running job (cancel it or wait for its end)"),
+    )
+}
+
+/// Decode a percent-encoded path segment (`%20` and the like; `+` stays a
+/// plus). `None`: a malformed escape or not UTF-8.
+pub fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Write an upload: `len` bytes of `body` go to a temporary file in `dir`
+/// (a leading-dot name, never listed or opened as a job), which is synced
+/// and then renamed over `name`. A reader that ends early, a failed write
+/// or `in_use(name)` at the moment of the rename leaves `dir` as it was.
+/// `dir` is created when missing.
+///
+/// A job that already opened an earlier file of that name keeps reading
+/// the file it opened (a rename never changes an open file), but `in_use`
+/// refuses the upload while the job runs anyway, so that the name always
+/// means what the running job prints.
+pub fn store(
+    dir: &Path,
+    name: &str,
+    body: &mut dyn Read,
+    len: u64,
+    in_use: &dyn Fn(&str) -> Option<ApiError>,
+) -> Result<UploadResult, ApiError> {
+    check_writable_name(name)?;
+    if len > MAX_UPLOAD {
+        return Err(too_large(len));
+    }
+    if let Some(e) = in_use(name) {
+        return Err(e);
+    }
+    let io = |what: &str, e: std::io::Error| ApiError::new(ErrorCode::Io, format!("{what}: {e}"));
+    std::fs::create_dir_all(dir).map_err(|e| io(&dir.display().to_string(), e))?;
+    static N: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        ".upload-{}-{}.part",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let r = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| io(&tmp.display().to_string(), e))?;
+        let n = std::io::copy(&mut body.take(len), &mut f).map_err(|e| io("upload", e))?;
+        if n != len {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("upload ended after {n} of {len} bytes"),
+            ));
+        }
+        f.flush().map_err(|e| io(name, e))?;
+        f.sync_all().map_err(|e| io(name, e))?;
+        drop(f);
+        if let Some(e) = in_use(name) {
+            return Err(e);
+        }
+        let target = dir.join(name);
+        let replaced = match std::fs::symlink_metadata(&target) {
+            Ok(md) if md.is_file() => true,
+            Ok(_) => {
+                return Err(ApiError::new(
+                    ErrorCode::Io,
+                    format!("`{name}` exists and is not a regular file (left untouched)"),
+                ));
+            }
+            Err(_) => false,
+        };
+        std::fs::rename(&tmp, &target).map_err(|e| io(name, e))?;
+        Ok(UploadResult {
+            name: name.to_string(),
+            size: len,
+            replaced,
+        })
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// The refusal of an upload of `len` bytes.
+pub fn too_large(len: u64) -> ApiError {
+    ApiError::new(
+        ErrorCode::TooLarge,
+        format!("{len} bytes: uploads are limited to {MAX_UPLOAD} bytes"),
+    )
+}
+
+/// Remove `name` from `dir` (a regular file with a G-code extension; a
+/// symbolic link or a directory is refused). `in_use` is asked right
+/// before the removal.
+pub fn delete(
+    dir: &Path,
+    name: &str,
+    in_use: &dyn Fn(&str) -> Option<ApiError>,
+) -> Result<(), ApiError> {
+    check_writable_name(name)?;
+    let p = resolve(dir, name)?;
+    if let Some(e) = in_use(name) {
+        return Err(e);
+    }
+    std::fs::remove_file(&p).map_err(|e| ApiError::new(ErrorCode::Io, format!("{name}: {e}")))
 }
 
 /// The regular files of `dir` with a G-code extension, by name. A missing
@@ -36,11 +198,7 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<FileInfo>> {
         let Some(name) = e.file_name().to_str().map(String::from) else {
             continue;
         };
-        let ext = Path::new(&name)
-            .extension()
-            .and_then(|x| x.to_str())
-            .map(str::to_ascii_lowercase);
-        if !valid_name(&name) || !ext.is_some_and(|x| EXTENSIONS.contains(&x.as_str())) {
+        if !valid_name(&name) || !gcode_ext(&name) {
             continue;
         }
         // Not followed: a symbolic link could point outside the directory.
@@ -60,10 +218,7 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<FileInfo>> {
 /// (not a symbolic link).
 pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, ApiError> {
     if !valid_name(name) {
-        return Err(ApiError::new(
-            ErrorCode::BadRequest,
-            format!("`{name}`: a file name without a path (no separators, no leading dot)"),
-        ));
+        return Err(bad_name(name));
     }
     let p = dir.join(name);
     match std::fs::symlink_metadata(&p) {
@@ -136,5 +291,97 @@ mod tests {
         );
         assert_eq!(list(&d.join("missing")).unwrap(), Vec::new());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn dir(tag: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("kiseki-daemon-files-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn free(_: &str) -> Option<ApiError> {
+        None
+    }
+
+    #[test]
+    fn store_writes_renames_and_refuses() {
+        let d = dir("store");
+        // The directory is created; a new file, then a replacement.
+        let r = store(&d, "a b.gcode", &mut &b"G28\n"[..], 4, &free).unwrap();
+        assert_eq!((r.size, r.replaced), (4, false));
+        let r = store(&d, "a b.gcode", &mut &b"G28\nG1 X1\n"[..], 10, &free).unwrap();
+        assert!(r.replaced);
+        assert_eq!(
+            std::fs::read_to_string(d.join("a b.gcode")).unwrap(),
+            "G28\nG1 X1\n"
+        );
+        // A body shorter than announced, a bad name, a wrong extension, a
+        // file in use, too large: nothing changes and no temporary is left.
+        let e = store(&d, "a b.gcode", &mut &b"G2"[..], 4, &free).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest);
+        for n in ["../x.gcode", ".x.gcode", "x.txt", ""] {
+            let e = store(&d, n, &mut &b"x"[..], 1, &free).unwrap_err();
+            assert_eq!(e.code, ErrorCode::BadRequest, "{n}");
+        }
+        let busy = |n: &str| Some(in_use_error(n, kiseki_api::Summary::Printing));
+        let e = store(&d, "a b.gcode", &mut &b"M84\n"[..], 4, &busy).unwrap_err();
+        assert_eq!(e.code, ErrorCode::State);
+        let e = store(&d, "big.gcode", &mut &b""[..], MAX_UPLOAD + 1, &free).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TooLarge);
+        assert_eq!(
+            std::fs::read_to_string(d.join("a b.gcode")).unwrap(),
+            "G28\nG1 X1\n"
+        );
+        let names: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a b.gcode"]);
+        // A directory in the way is left alone.
+        std::fs::create_dir(d.join("sub.gcode")).unwrap();
+        let e = store(&d, "sub.gcode", &mut &b"x"[..], 1, &free).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Io);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn delete_only_regular_files_not_in_use() {
+        let d = dir("delete");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.gcode"), "G28\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", d.join("link.gcode")).unwrap();
+        let busy = |n: &str| Some(in_use_error(n, kiseki_api::Summary::Printing));
+        assert_eq!(
+            delete(&d, "a.gcode", &busy).unwrap_err().code,
+            ErrorCode::State
+        );
+        assert!(d.join("a.gcode").exists());
+        delete(&d, "a.gcode", &free).unwrap();
+        assert!(!d.join("a.gcode").exists());
+        assert_eq!(
+            delete(&d, "a.gcode", &free).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            delete(&d, "link.gcode", &free).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            delete(&d, "../a.gcode", &free).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert!(std::fs::symlink_metadata(d.join("link.gcode")).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("a%20b.gcode").as_deref(), Some("a b.gcode"));
+        assert_eq!(percent_decode("a+b").as_deref(), Some("a+b"));
+        assert_eq!(percent_decode("%2e%2E%2fx").as_deref(), Some("../x"));
+        assert_eq!(percent_decode("%zz"), None);
+        assert_eq!(percent_decode("%2"), None);
+        assert_eq!(percent_decode("%ff"), None);
     }
 }

@@ -142,6 +142,7 @@ fn enums() -> Value {
         ErrorCode::Cancelled,
         ErrorCode::NotFound,
         ErrorCode::Io,
+        ErrorCode::TooLarge,
     ];
     for v in &error_code {
         match v {
@@ -153,7 +154,8 @@ fn enums() -> Value {
             | ErrorCode::Busy
             | ErrorCode::Cancelled
             | ErrorCode::NotFound
-            | ErrorCode::Io => {}
+            | ErrorCode::Io
+            | ErrorCode::TooLarge => {}
         }
     }
     for v in &TOPICS {
@@ -243,6 +245,9 @@ fn fixture() -> Value {
             after: Some(2),
             limit: Some(50),
         }),
+        Call::FilesDelete(FilesDeleteParams {
+            name: "benchy.gcode".into(),
+        }),
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -304,6 +309,9 @@ fn fixture() -> Value {
                 more: true,
                 first_seq: 1,
             }),
+            Call::FilesDelete(_) => serde_json::to_value(FilesDeleteResult {
+                name: "benchy.gcode".into(),
+            }),
         }
         .unwrap();
         requests.insert(
@@ -325,6 +333,11 @@ fn fixture() -> Value {
             methods: METHODS.iter().map(|(n, _)| (*n).to_string()).collect(),
         }),
         "requests": requests,
+        "upload": UploadResult {
+            name: "benchy.gcode".into(),
+            size: 300_000,
+            replaced: true,
+        },
         "results": results,
         "response": ServerMessage::Response(Response {
             id: Some(7),

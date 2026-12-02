@@ -40,11 +40,16 @@
   const axes = ['X', 'Y', 'Z'];
 
   let line = $state('');
-  let file = $state('');
   let log = $state<HTMLOListElement | null>(null);
-  $effect(() => {
-    if (!file && view.files.length) file = view.files[0].name;
-  });
+  let picker = $state<HTMLInputElement | null>(null);
+
+  function pick() {
+    const f = picker?.files?.[0];
+    if (!f) return;
+    const exists = view.files.some((x) => x.name === f.name);
+    if (!exists || confirm(`Replace ${f.name} in the daemon's G-code directory?`)) void view.upload(f, f.name);
+    if (picker) picker.value = '';
+  }
   $effect(() => {
     void view.console.length;
     if (log) log.scrollTop = log.scrollHeight;
@@ -141,7 +146,6 @@
   </Panel>
 
   <Panel title="Job" span={7}>
-    {#snippet aside()}{#if view.filesDir}<span title="Copy G-code files here">{view.filesDir}</span>{/if}{/snippet}
     {#if job}
       <p class="jobline"><b>{job.name}</b> <span class="chip">{job.state}</span>{#if job.waiting} waiting for {job.waiting}{/if}</p>
       <progress max="1" value={job.progress ?? 0} aria-label="Job progress"></progress>
@@ -153,23 +157,14 @@
         <span>left {clock(job.remaining_s)}</span>
       </p>
     {:else}
-      <div class="row">
-        <label class="grow">
-          <span class="sr-only">G-code file</span>
-          <select bind:value={file} disabled={!view.files.length}>
-            {#each view.files as f (f.name)}<option value={f.name}>{f.name} ({(f.size / 1024).toFixed(0)} KiB)</option>{/each}
-            {#if !view.files.length}<option value="">no G-code files</option>{/if}
-          </select>
-        </label>
-        <button onclick={() => view.loadFiles()} disabled={!open}>Refresh</button>
-        <button class="primary" disabled={!idle || !file || view.isBusy('job.start')} onclick={() => view.run('job.start', { file })}>Start</button>
-      </div>
+      <p class="muted">No job. Start one from the files below.</p>
       {#if d?.last_job}
         {@const l = d.last_job.status}
         <p class="jobline">
-          Last: <b>{l.name}</b> <span class="chip" class:fault={l.state === 'failed'} class:warn={l.state === 'cancelled'}>{l.state}</span>
-          <span class="num">line {l.line} of {l.total_lines ?? dash}, {clock(l.elapsed_s)}</span>
+          Last: <b>{l.name}</b> <span class="chip" class:fault={l.state === 'failed'} class:warn={l.state === 'cancelled' || l.state === 'interrupted'}>{l.state}</span>
+          <span class="num">line {l.line} of {l.total_lines ?? dash}{#if l.layer != null}, layer {l.layer}{/if}{#if l.z_mm != null}, Z {fmt(l.z_mm, 2)}{/if}, {clock(l.elapsed_s)}</span>
         </p>
+        {#if l.state === 'interrupted'}<p class="reason">The daemon stopped during this job. It is not resumed; the machine came up with motors released and heaters off.</p>{/if}
         {#if l.reason}<p class="reason">{l.reason}</p>{/if}
       {/if}
     {/if}
@@ -177,6 +172,33 @@
       <button disabled={!open || job?.state !== 'running'} onclick={() => view.run('job.pause', {})}>Pause</button>
       <button disabled={!open || (job?.state !== 'paused' && job?.state !== 'pausing')} onclick={() => view.run('job.resume', {})}>Resume</button>
       <button disabled={!open || !job} onclick={() => view.run('job.cancel', {})}>Cancel</button>
+    </div>
+  </Panel>
+
+  <Panel title="Files" span={12}>
+    {#snippet aside()}{#if view.filesDir}<span title="The daemon's G-code directory">{view.filesDir}</span>{/if}{/snippet}
+    {#if view.files.length}
+      <ul class="files">
+        {#each view.files as f (f.name)}
+          {@const running = view.jobFile === f.name}
+          <li>
+            <span class="name">{f.name}</span>
+            <span class="num size">{(f.size / 1024).toFixed(0)} KiB</span>
+            <button class="primary" disabled={!idle || view.isBusy('job.start')} onclick={() => view.run('job.start', { file: f.name })}>Print</button>
+            <button disabled={!open || running || view.isBusy('files.delete')} title={running ? 'The running job prints this file' : 'Remove it from the daemon'} onclick={() => confirm(`Delete ${f.name}?`) && view.deleteFile(f.name)}>Delete</button>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="muted">No G-code files. Upload one, or copy it into the directory above.</p>
+    {/if}
+    <div class="row">
+      <label class="grow">
+        <span class="sr-only">Upload a G-code file</span>
+        <input type="file" accept=".gcode,.gco,.g" bind:this={picker} onchange={pick} disabled={!open || view.uploading !== null} />
+      </label>
+      {#if view.uploading}<span class="muted">uploading {view.uploading}…</span>{/if}
+      <button onclick={() => view.loadFiles()} disabled={!open}>Refresh</button>
     </div>
   </Panel>
 
@@ -291,7 +313,6 @@
     align-items: start;
   }
   button,
-  select,
   input {
     font: inherit;
     color: var(--text);
@@ -411,8 +432,34 @@
     font-size: var(--f-sm);
     overflow-wrap: anywhere;
   }
-  .empty {
+  .empty,
+  .muted {
     color: var(--text-3);
+    font-size: var(--f-sm);
+  }
+  .muted {
+    margin: 0;
+  }
+  .files {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 16rem;
+    overflow-y: auto;
+  }
+  .files li {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: var(--s1) 0;
+    border-bottom: 1px solid var(--line, transparent);
+  }
+  .files .name {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  .files .size {
+    color: var(--text-2);
     font-size: var(--f-sm);
   }
   .console,

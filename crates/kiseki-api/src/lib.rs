@@ -40,6 +40,13 @@ pub const API_VERSION: u32 = 0;
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
 /// Path of the WebSocket on the TCP port.
 pub const WS_PATH: &str = "/api/ws";
+/// Prefix of the upload path on the TCP port: `PUT /api/files/NAME` with
+/// the file as the body (the name percent-encoded) answers an
+/// [`UploadResult`], or an [`ApiError`] with an HTTP error status.
+pub const FILES_PATH: &str = "/api/files/";
+/// Largest upload accepted, bytes (256 MiB; a bigger body is refused
+/// `too-large` before any of it is written).
+pub const MAX_UPLOAD: u64 = 256 << 20;
 
 /// The default Unix socket: `$XDG_RUNTIME_DIR/kiseki.sock`. `None`
 /// without `XDG_RUNTIME_DIR`: there is no fallback to a fixed name in a
@@ -90,8 +97,10 @@ pub enum ErrorCode {
     Cancelled,
     /// No such file.
     NotFound,
-    /// Reading a file failed.
+    /// Reading or writing a file failed.
     Io,
+    /// An upload larger than [`MAX_UPLOAD`].
+    TooLarge,
 }
 
 /// The client-facing summary of the daemon state (section 2).
@@ -224,6 +233,13 @@ pub struct JobStartParams {
     pub file: String,
 }
 
+/// `files.delete` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDeleteParams {
+    /// A file name in the daemon's G-code directory (one path component).
+    pub name: String,
+}
+
 /// `log.get` parameters: one page of the event log, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LogGetParams {
@@ -250,8 +266,13 @@ pub enum Call {
     Subscribe(TopicsParams),
     /// `unsubscribe` -> [`TopicsResult`].
     Unsubscribe(TopicsParams),
-    /// `files.list` -> [`FilesResult`].
+    /// `files.list` -> [`FilesResult`]. Served off the intake thread
+    /// (directory I/O never delays an `estop`).
     FilesList,
+    /// `files.delete` -> [`FilesDeleteResult`]: remove one file of the
+    /// G-code directory. Refused (`state`) for the file of the job that is
+    /// running or starting. Served off the intake thread.
+    FilesDelete(FilesDeleteParams),
     /// `gcode.run` -> [`OutputResult`]: one console line, answered when
     /// its motion has finished.
     GcodeRun(GcodeRunParams),
@@ -298,7 +319,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 19] = [
+pub const METHODS: [(&str, Class); 20] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -318,6 +339,7 @@ pub const METHODS: [(&str, Class); 19] = [
     ("machine.abort", Class::Immediate),
     ("queue.clear", Class::Immediate),
     ("log.get", Class::Read),
+    ("files.delete", Class::Immediate),
 ];
 
 impl Call {
@@ -343,6 +365,7 @@ impl Call {
             Self::MachineAbort => "machine.abort",
             Self::QueueClear => "queue.clear",
             Self::LogGet(_) => "log.get",
+            Self::FilesDelete(_) => "files.delete",
         }
     }
 
@@ -363,6 +386,7 @@ impl Call {
             Self::MachineHome(p) => serde_json::to_value(p),
             Self::JobStart(p) => serde_json::to_value(p),
             Self::LogGet(p) => serde_json::to_value(p),
+            Self::FilesDelete(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -401,6 +425,7 @@ impl Call {
             "machine.abort" => Self::MachineAbort,
             "queue.clear" => Self::QueueClear,
             "log.get" => Self::LogGet(p(method, params)?),
+            "files.delete" => Self::FilesDelete(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -683,6 +708,25 @@ pub struct FilesResult {
     pub files: Vec<FileInfo>,
 }
 
+/// Result of `files.delete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDeleteResult {
+    /// The file removed.
+    pub name: String,
+}
+
+/// The answer to a successful upload (`PUT /api/files/NAME`, an HTTP
+/// `201 Created`, or `200 OK` when it replaced a file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadResult {
+    /// The file's name.
+    pub name: String,
+    /// Bytes written.
+    pub size: u64,
+    /// A file of that name was replaced.
+    pub replaced: bool,
+}
+
 /// Result of `job.start`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobStartResult {
@@ -784,7 +828,9 @@ pub struct JobStatus {
     /// File name.
     pub name: String,
     /// `idle`, `running`, `pausing`, `paused`, `cancelling`, `done`,
-    /// `cancelled`, `failed`.
+    /// `cancelled`, `failed`; in `last_job` also `interrupted` (the daemon
+    /// stopped while the job ran: restored from the job journal at start,
+    /// never resumed).
     pub state: String,
     /// Why, when `failed`.
     pub reason: Option<String>,
@@ -817,7 +863,7 @@ pub struct JobStatus {
 /// What a finished job left (`last_job`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobReport {
-    /// Final status (`done`, `cancelled` or `failed`).
+    /// Final status (`done`, `cancelled`, `failed` or `interrupted`).
     pub status: JobStatus,
     /// Its last output lines (200 at most).
     pub output: Vec<String>,
@@ -980,6 +1026,9 @@ mod tests {
             Call::LogGet(LogGetParams {
                 after: Some(3),
                 limit: Some(10),
+            }),
+            Call::FilesDelete(FilesDeleteParams {
+                name: "a.gcode".into(),
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

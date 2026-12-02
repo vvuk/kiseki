@@ -12,6 +12,10 @@
 //! kiseki-cli --daemon [SOCK] home [x] [y] [z]  home (all axes without arguments)
 //! kiseki-cli --daemon [SOCK] enable | disable | recover | reconnect
 //! kiseki-cli --daemon [SOCK] files             the daemon's G-code directory
+//! kiseki-cli --daemon [SOCK] upload LOCAL [NAME] [--http ADDR:PORT]
+//!                                              put a file in that directory (PUT /api/files/NAME
+//!                                              on the daemon's TCP port, default 127.0.0.1:8780)
+//! kiseki-cli --daemon [SOCK] delete NAME       remove a file from it (not the running job's)
 //! kiseki-cli --daemon [SOCK] print FILE [--no-wait]
 //!                                              start a job from that directory and follow it
 //! kiseki-cli --daemon [SOCK] pause | resume | cancel
@@ -28,9 +32,10 @@
 //! `--config ... print`); interrupting the client leaves the job running.
 
 use kiseki_api::{
-    AbortEffect, AbortResult, ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams,
-    JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, Notification, OutputResult,
-    QueueClearResult, ReloadOutcome, ReloadResult, ServerMessage, StateDoc, Topic, TopicsParams,
+    AbortEffect, AbortResult, ApiError, Call, EstopResult, FilesDeleteParams, FilesDeleteResult,
+    FilesResult, GcodeRunParams, HomeParams, JobStartParams, JobStartResult, JobStatus,
+    LogGetParams, LogResult, Notification, OutputResult, QueueClearResult, ReloadOutcome,
+    ReloadResult, ServerMessage, StateDoc, Topic, TopicsParams, UploadResult,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -38,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 19] = [
     "status",
     "gcode",
     "home",
@@ -56,10 +61,12 @@ const COMMANDS: [&str; 17] = [
     "abort",
     "clear-queue",
     "log",
+    "upload",
+    "delete",
 ];
 
 const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
-enable | disable | recover | reconnect | files | print FILE [--no-wait] | pause | resume | cancel | estop | \
+enable | disable | recover | reconnect | files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME | print FILE [--no-wait] | pause | resume | cancel | estop | \
 reload | abort | clear-queue | log [--after SEQ] [--limit N]";
 
 /// A connection to the daemon.
@@ -168,6 +175,10 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
         _ => kiseki_api::default_socket().ok_or(kiseki_api::NO_DEFAULT_SOCKET)?,
     };
     let (cmd, rest) = rest.split_first().ok_or(USAGE)?;
+    if *cmd == "upload" {
+        // Over the TCP port, not the socket.
+        return upload(rest, out).map(|()| 0);
+    }
     let mut c = Conn::open(&sock)?;
     let ignore = |_: Notification| {};
     let output = |out: &mut dyn Write, o: OutputResult| -> Res {
@@ -207,6 +218,20 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
             for x in &f.files {
                 writeln!(out, "  {:>10}  {}", x.size, x.name)?;
             }
+        }
+        "delete" => {
+            let [name] = rest else {
+                return Err(
+                    "delete NAME (a file in the daemon's G-code directory: `files`)".into(),
+                );
+            };
+            let r: FilesDeleteResult = c.call(
+                &Call::FilesDelete(FilesDeleteParams {
+                    name: (*name).into(),
+                }),
+                ignore,
+            )?;
+            writeln!(out, "deleted {}", r.name)?;
         }
         "print" => {
             let wait = !rest.contains(&"--no-wait");
@@ -554,5 +579,101 @@ mod tests {
             "a.gcode running: 10.0 %, line 10 of 100, layer 2, 30 s elapsed, about 270 s left, waiting for hotend"
         );
         assert!(is_final("failed") && !is_final("paused"));
+    }
+}
+
+/// Percent-encode a file name for the upload path (everything but the
+/// unreserved characters).
+fn encode_name(name: &str) -> String {
+    let mut o = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+/// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`.
+fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
+    use std::io::Read;
+    let mut addr = kiseki_api::DEFAULT_ADDR.to_string();
+    let mut pos = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if *a == "--http" {
+            addr = it.next().ok_or("--http ADDR:PORT")?.to_string();
+        } else {
+            pos.push(*a);
+        }
+    }
+    let (local, name) = match pos[..] {
+        [l] => (
+            Path::new(l),
+            Path::new(l)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("upload LOCAL: not a file name")?
+                .to_string(),
+        ),
+        [l, n] => (Path::new(l), n.to_string()),
+        _ => return Err("upload LOCAL [NAME] [--http ADDR:PORT]".into()),
+    };
+    let mut f = std::fs::File::open(local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let len = f.metadata()?.len();
+    let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
+        format!("{addr}: {e} (the daemon's TCP port: --listen of kiseki-daemon; --http here)")
+    })?;
+    write!(
+        s,
+        "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        kiseki_api::FILES_PATH,
+        encode_name(&name)
+    )?;
+    // A refusal can come before the body is all sent: read the answer
+    // whatever the copy did.
+    let sent = std::io::copy(&mut f, &mut s);
+    let mut answer = Vec::new();
+    let _ = s.read_to_end(&mut answer);
+    let text = String::from_utf8_lossy(&answer);
+    let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
+    let ok = text
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|c| c == "200" || c == "201");
+    if ok {
+        let u: UploadResult = serde_json::from_str(body)?;
+        writeln!(
+            out,
+            "uploaded {} ({} bytes{})",
+            u.name,
+            u.size,
+            if u.replaced { ", replaced" } else { "" }
+        )?;
+        return Ok(());
+    }
+    match serde_json::from_str::<ApiError>(body) {
+        Ok(e) => Err(api_error(e)),
+        Err(_) => match sent {
+            Err(e) => Err(format!("upload: {e}").into()),
+            Ok(_) => Err(format!(
+                "upload: unexpected answer: {}",
+                text.lines().next().unwrap_or("")
+            )
+            .into()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn names_are_percent_encoded() {
+        assert_eq!(encode_name("a b/c.gcode"), "a%20b%2Fc.gcode");
+        assert_eq!(encode_name("Benchy_v2-x.gcode"), "Benchy_v2-x.gcode");
     }
 }

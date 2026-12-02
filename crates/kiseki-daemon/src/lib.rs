@@ -25,6 +25,7 @@
 mod convert;
 pub mod core;
 pub mod files;
+pub mod journal;
 pub mod server;
 
 pub use crate::core::{

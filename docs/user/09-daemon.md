@@ -4,7 +4,7 @@
 > the daemon opens the devices of the config (USB, serial, CAN) exactly as
 > `kiseki-cli --config` does, but that path has been tested only against
 > the simulated printer behind a pty, not on the SKR; the hardware tests
-> are #196 to #201, #220 and #221 in `docs/hardware-test-queue.md`. Everything else on
+> are #196 to #201, #220, #221 and #224 in `docs/hardware-test-queue.md`. Everything else on
 > this page was run on the simulator (`--sim`).
 
 `kiseki-daemon` is one long-running process per printer. It owns the
@@ -170,15 +170,41 @@ more follow it prints the `--after` value for the next page.
 
 ## Files
 
-A print starts from a file in the daemon's G-code directory. There is no
-upload yet: copy files there.
+A print starts from a file in the daemon's G-code directory
+(`<data>/gcode/`). Put files there by uploading them, from the web page's
+Files panel, `kiseki-cli --daemon upload`, or any HTTP client:
 
 ```sh
-cp configs/printers/small-print.gcode ~/.local/share/kiseki/ender3-skr-mini/gcode/
+kiseki-cli --daemon upload configs/printers/small-print.gcode
+curl -T configs/printers/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
 ```
 
-Only plain files with the extensions `.gcode`, `.gco` and `.g` are listed;
-names with a path are refused.
+or by copying them in (`cp ... ~/.local/share/kiseki/ender3-skr-mini/gcode/`).
+
+* Only plain files with the extensions `.gcode`, `.gco` and `.g` are
+  listed, uploaded or deleted; names with a path or a leading dot are
+  refused.
+* An upload goes to the daemon's TCP port (`--listen`, default
+  `127.0.0.1:8780`), with the same access rule as the web page: a
+  browser page from another site is refused; there is no password yet.
+* At most 256 MiB per file. An upload is written under a temporary name
+  and renamed when complete: an interrupted upload leaves nothing, and an
+  existing file of that name is replaced only by a complete one.
+* The file of the running job cannot be replaced or deleted until the job
+  has ended (`state` error, HTTP 409).
+* `kiseki-cli --daemon delete NAME` (or the page's Delete button) removes
+  a file.
+
+## After a restart
+
+The daemon keeps a journal of the current job, `job.json` in the data
+directory (`job-sim.json` with `--sim`). If the daemon stops during a
+print (a crash, a power cut, a `kill -9`), the next start shows that job
+as the last job with state **`interrupted`**, the line, layer and Z it
+had reached, and a warning in the event log. The job is **not resumed**:
+the machine comes up as after every start, motors released and heaters
+off. A journal that cannot be read is a warning; the daemon starts
+anyway.
 
 ## The command-line client
 
@@ -217,6 +243,8 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
 | `reconnect` | end the session (motors released, heaters off) and bring the devices up again |
 | `files` | the G-code directory |
+| `upload LOCAL [NAME] [--http ADDR:PORT]` | put a file there (over the TCP port, default `127.0.0.1:8780`) |
+| `delete NAME` | remove a file (not the running job's) |
 | `print FILE [--no-wait]` | start a job and follow it; exit code 0 done, 1 failed, 2 cancelled. Interrupting the client leaves the job running |
 | `pause`, `resume`, `cancel` | job control (from another terminal) |
 | `estop` | emergency stop |
@@ -282,7 +310,8 @@ error: state: gcode.run: not while faulted
 With `web/dist` built, open `http://127.0.0.1:8780/#/control`: state and
 position, heaters and fans, enable / home / release / recover /
 reconnect, abort (of the running command) and reload config, the shared
-console, a file list with start, pause, resume and cancel, the event log,
+console, a Files panel (list, upload, print, delete), the job with pause,
+resume and cancel and the last job (also an `interrupted` one), the event log,
 and the emergency stop button. The page reconnects by itself when the
 daemon restarts.
 

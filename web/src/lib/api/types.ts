@@ -11,6 +11,10 @@
 export const API_VERSION = 0;
 /** The WebSocket's path on the daemon's port (`kiseki_api::WS_PATH`). */
 export const WS_PATH = '/api/ws';
+/** Upload path prefix: `PUT /api/files/NAME` (`kiseki_api::FILES_PATH`). */
+export const FILES_PATH = '/api/files/';
+/** Largest upload, bytes (`kiseki_api::MAX_UPLOAD`). */
+export const MAX_UPLOAD = 256 * 1024 * 1024;
 
 type N = number | null;
 type S = string | null;
@@ -39,6 +43,7 @@ export const ERROR_CODES = [
   'cancelled',
   'not-found',
   'io',
+  'too-large',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['state', 'event', 'console', 'job'] as const;
@@ -112,7 +117,8 @@ export interface FanState {
 
 export interface JobStatus {
   name: string;
-  /** idle, running, pausing, paused, cancelling, done, cancelled, failed */
+  /** idle, running, pausing, paused, cancelling, done, cancelled, failed;
+   *  in last_job also interrupted (the daemon stopped during the job; never resumed) */
   state: string;
   reason: S;
   line: number;
@@ -207,6 +213,15 @@ export interface FilesResult {
   dir: string;
   files: FileInfo[];
 }
+export interface FilesDeleteResult {
+  name: string;
+}
+/** The answer to an upload (`PUT /api/files/NAME`), not a method. */
+export interface UploadResult {
+  name: string;
+  size: number;
+  replaced: boolean;
+}
 export interface ReloadResult {
   outcome: ReloadOutcome;
   /** Diagnostics when invalid, the new config's warnings when reloaded. */
@@ -255,6 +270,7 @@ export interface Methods {
   'machine.abort': { params: Empty; result: AbortResult };
   'queue.clear': { params: Empty; result: QueueClearResult };
   'log.get': { params: { after: N; limit: N }; result: LogResult };
+  'files.delete': { params: { name: string }; result: FilesDeleteResult };
 }
 export type Method = keyof Methods;
 

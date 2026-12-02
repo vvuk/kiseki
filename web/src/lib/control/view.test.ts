@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../api/fixture.json';
 import { ApiClient, type SocketLike } from '../api/client';
-import { ControlView } from './view.svelte';
+import { ControlView, type Put } from './view.svelte';
 
 class FakeSocket implements SocketLike {
   onopen: (() => void) | null = null;
@@ -28,9 +28,9 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function rig() {
+function rig(putFile?: Put) {
   const s = new FakeSocket();
-  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
+  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s), putFile);
   view.start();
   s.onopen?.();
   s.push(fixture.hello);
@@ -113,6 +113,40 @@ describe('control view', () => {
     expect(view.failure).toBeNull();
     s.push({ ...fixture.hello, api: 5 });
     expect(view.problem).toMatch(/version 5/);
+    view.stop();
+  });
+
+  it('uploads, deletes and lists again', async () => {
+    const puts: string[] = [];
+    let answer = { ok: true, status: 201, body: JSON.stringify(fixture.upload) };
+    const { view, s } = rig(async (url) => {
+      puts.push(url);
+      return { ok: answer.ok, status: answer.status, text: async () => answer.body };
+    });
+    const lists = () => s.sent.filter((r) => r.method === 'files.list').length;
+    const before = lists();
+    const up = view.upload(new Blob(['G28\n']), 'my part.gcode');
+    await tick();
+    expect(puts).toEqual(['/api/files/my%20part.gcode']);
+    expect(lists()).toBe(before + 1);
+    s.push({ id: s.last('files.list').id, result: fixture.results['files.list'] });
+    expect((await up)?.replaced).toBe(true);
+    // A refusal: the API error body is shown.
+    answer = { ok: false, status: 409, body: JSON.stringify({ code: 'state', message: 'in use', summary: 'printing' }) };
+    expect(await view.upload(new Blob(['x']), 'benchy.gcode')).toBeNull();
+    expect(view.failure).toBe('upload benchy.gcode: state: in use');
+    // Delete: the method, then the list again.
+    const del = view.deleteFile('benchy.gcode');
+    expect(s.last('files.delete').params).toEqual({ name: 'benchy.gcode' });
+    s.push({ id: s.last('files.delete').id, result: fixture.results['files.delete'] });
+    await tick();
+    s.push({ id: s.last('files.list').id, result: { dir: '/d', files: [] } });
+    expect(await del).toBe(true);
+    expect(view.files).toEqual([]);
+    // Another client's upload (an event) lists again.
+    const n = lists();
+    s.push({ topic: 'event', data: { seq: 50, t_s: 1, level: 'info', message: 'file x.gcode uploaded (4 bytes)' } });
+    expect(lists()).toBe(n + 1);
     view.stop();
   });
 });

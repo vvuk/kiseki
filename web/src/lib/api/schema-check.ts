@@ -12,7 +12,7 @@
 // compared: `StateDoc.ext` (untyped by design) and `Response.result`
 // (typed per method, checked through `Methods`).
 import type fixture from './fixture.json';
-import type { ApiError, Hello, Methods, Notification, Request, StateDoc } from './types';
+import type { ApiError, Hello, Methods, Notification, Request, StateDoc, UploadResult } from './types';
 
 type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T extends boolean ? 'boolean' : never;
 type Shape<T> = T extends readonly (infer U)[]
@@ -32,6 +32,7 @@ type NoteShape<N extends { data: unknown }> = Shape<{ topic: string; data: NoExt
 
 export type Checks = [
   Assert<Equal<Shape<F['hello']>, Shape<Hello>>>,
+  Assert<Equal<Shape<F['upload']>, Shape<UploadResult>>>,
   // The same methods on both sides.
   Assert<Equal<keyof F['requests'], keyof Methods>>,
   Assert<Equal<keyof F['results'], keyof Methods>>,

@@ -14,7 +14,8 @@
       "busy",
       "cancelled",
       "not-found",
-      "io"
+      "io",
+      "too-large"
     ],
     "level": [
       "info",
@@ -72,7 +73,8 @@
       "config.reload",
       "machine.abort",
       "queue.clear",
-      "log.get"
+      "log.get",
+      "files.delete"
     ],
     "printer": "trident",
     "type": "hello"
@@ -235,6 +237,13 @@
       "method": "estop",
       "params": {}
     },
+    "files.delete": {
+      "id": 20,
+      "method": "files.delete",
+      "params": {
+        "name": "benchy.gcode"
+      }
+    },
     "files.list": {
       "id": 4,
       "method": "files.list",
@@ -373,6 +382,9 @@
       "dropped": 2,
       "halted": true,
       "pending": false
+    },
+    "files.delete": {
+      "name": "benchy.gcode"
     },
     "files.list": {
       "dir": "/var/lib/kiseki/trident/gcode",
@@ -558,5 +570,10 @@
         "job"
       ]
     }
+  },
+  "upload": {
+    "name": "benchy.gcode",
+    "replaced": true,
+    "size": 300000
   }
 }

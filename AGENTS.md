@@ -84,8 +84,15 @@ a pty, NOT run on hardware (hardware tests #196 to #201). Slice 2b
 (ksk-2j7t, simulator only, hardware tests #220, #221): `config.reload`
 and SIGHUP (a changed config ends the session as a reconnect and brings
 it up again; the latch survives), `machine.abort` (ends the running
-console command, no latch), `queue.clear`, `log.get`. Upload, tokens and
-extensions are not built (slices 3 to 5).
+console command, no latch), `queue.clear`, `log.get`. Slice 3a
+(ksk-12l3 first half, simulator and real sockets only, hardware test
+#225): upload (`PUT /api/files/NAME` on the TCP port, Origin rule, 256 MiB
+cap, temporary name then rename), `files.delete`, both refused for the
+running job's file; a job journal (`job.json` in the data directory) so a
+restart mid-print reports the last job `interrupted`, never resumed; file
+requests on their own thread (never in front of an estop); server
+threads joined at shutdown; web Files panel. Console lines during a
+print (slice 3b), tokens and extensions are not built (slices 3b to 5).
 Extensions and the object
 model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
@@ -167,7 +174,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
-| `crates/kiseki-daemon` | host daemon, slices 1 and 2 (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
+| `crates/kiseki-daemon` | host daemon, slices 1 to 3a (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
 | `configs/printers/` | printer configs for real hardware (they also run under `--sim`; boards named by bare id and found through `../boards`; search order `--board-dir`, the config's directory, `boards/`, `../boards/`) and the test G-code files |
 | `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need one (CoreXY 4Z, Sovol Zero), flat; a printer here finds sim boards beside it and real ones through `../boards` |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
@@ -189,7 +196,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); older daemon design text (DESIGN; `docs/daemon-proposal.md` wins where they differ) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED; the first API is `docs/daemon-proposal.md`) |
-| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware); in section 14, slice 2b (reload, abort, queue clear, log; abort vs cancel vs estop) |
+| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware); in section 14, slice 2b (reload, abort, queue clear, log; abort vs cancel vs estop); in section 15, slice 3a (upload, delete, job journal) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/rp2040.md` | RP2040 port stage 1: crate structure, device tick (1 MHz), the probe-only device (fw-core with no motors), relayed-trigger latency chain, BTT Eddy USB board facts |

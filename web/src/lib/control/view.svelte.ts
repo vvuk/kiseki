@@ -5,7 +5,13 @@
 // State of the control page: the daemon's state document, the shared
 // console, the event log and the job, fed by the API client.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
-import type { ConsoleEntry, Event, FileInfo, Hello, Method, Methods, Notification, StateDoc } from '../api/types';
+import { FILES_PATH, MAX_UPLOAD } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FileInfo, Hello, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
+
+/** What an upload sends: `fetch` in the page, a fake in tests. */
+export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+
+const put: Put = (url, body) => fetch(url, { method: 'PUT', body });
 
 /** Console lines and events kept on the page. */
 export const KEPT = 200;
@@ -36,11 +42,16 @@ export class ControlView {
   busy = $state<string[]>([]);
   /** The last refusal or failure of a button, shown until the next action. */
   failure = $state<string | null>(null);
+  /** The file being uploaded, if any. */
+  uploading = $state<string | null>(null);
   private local = 0;
   /** Lines this page sent whose console entry has not arrived yet. */
   private sent: string[] = [];
 
-  constructor(make: (h: Handlers) => ApiClient = (h) => new ApiClient(h)) {
+  constructor(
+    make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
+    private putFile: Put = put,
+  ) {
     this.client = make({
       hello: (h) => this.onHello(h),
       note: (n) => this.onNote(n),
@@ -78,7 +89,11 @@ export class ControlView {
         this.state = n.data;
         break;
       case 'event':
-        if (!this.events.some((e) => e.seq === n.data.seq)) this.events = [...this.events, n.data].slice(-KEPT);
+        if (!this.events.some((e) => e.seq === n.data.seq)) {
+          this.events = [...this.events, n.data].slice(-KEPT);
+          // Another client uploaded or deleted a file: list again.
+          if (/^file .* (uploaded|deleted)/.test(n.data.message) && this.hello) void this.loadFiles();
+        }
         break;
       case 'console':
         this.addConsole(n.data);
@@ -147,6 +162,52 @@ export class ControlView {
     } catch {
       // Shown as an empty list; the next hello or a click loads again.
     }
+  }
+
+  /** Upload `file` as `name` (`PUT /api/files/NAME` on the daemon's
+   *  port); the list follows. A refusal lands in `failure`. */
+  async upload(file: Blob, name: string): Promise<UploadResult | null> {
+    this.failure = null;
+    if (file.size > MAX_UPLOAD) {
+      this.failure = `upload ${name}: too-large: ${file.size} bytes (at most ${MAX_UPLOAD})`;
+      return null;
+    }
+    this.uploading = name;
+    try {
+      const r = await this.putFile(FILES_PATH + encodeURIComponent(name), file);
+      const text = await r.text();
+      if (!r.ok) {
+        let why = `HTTP ${r.status}`;
+        try {
+          const e = JSON.parse(text) as ApiError;
+          why = `${e.code}: ${e.message}`;
+        } catch {
+          // Not an API error body.
+        }
+        this.failure = `upload ${name}: ${why}`;
+        return null;
+      }
+      const u = JSON.parse(text) as UploadResult;
+      await this.loadFiles();
+      return u;
+    } catch (e) {
+      this.failure = `upload ${name}: ${describe(e)}`;
+      return null;
+    } finally {
+      this.uploading = null;
+    }
+  }
+
+  /** Delete `name` from the daemon's G-code directory; the list follows. */
+  async deleteFile(name: string): Promise<boolean> {
+    const r = await this.run('files.delete', { name });
+    if (r) await this.loadFiles();
+    return r !== null;
+  }
+
+  /** The running (or queued) job's file: not deletable, not replaceable. */
+  get jobFile(): string | null {
+    return this.state?.job?.name ?? null;
   }
 
   private forget(line: string): boolean {

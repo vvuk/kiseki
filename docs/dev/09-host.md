@@ -262,8 +262,9 @@ flowchart LR
 ```
 
 * **Core and server.** The core (`core.rs`) takes time and blocks only
-  through `kiseki-time`: a command thread, an intake thread and a
-  publisher. The server (`server.rs`) is the one module on real sockets;
+  through `kiseki-time`: a command thread, an intake thread, a files
+  thread (`files.list`, `files.delete`: directory I/O never sits in
+  front of an emergency stop) and a publisher. The server (`server.rs`) is the one module on real sockets;
   its threads never touch the machine and never wake a virtual world: they
   push into an inbox the intake polls every 10 ms (on a real clock the
   push wakes it at once).
@@ -303,13 +304,26 @@ flowchart LR
   console command (no latch, the queue is kept; refused during a job; the result's `effect` says whether it was passed on: a reload, reconnect or recover is `not-abortable`);
   `queue.clear` drops what waits; `log.get` pages the kept event log
   (`docs/daemon-proposal.md` section 14).
+* **Files and the job journal (slice 3a).** Uploads (`PUT
+  /api/files/NAME` on the TCP port, `files::store`: a temporary name,
+  `fsync`, rename) run on the server's connection threads; they and
+  `files.delete` are refused for the running job's file
+  (`DaemonHandle::file_in_use`). The command thread writes `job.json`
+  (`journal.rs`, atomically) at the job's start, on state and layer
+  changes and at its end; at start an unfinished journal becomes the
+  `interrupted` `last_job`, never resumed. `Server::shutdown` joins every
+  server thread (`docs/daemon-proposal.md` section 15).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
   ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs);
   device absence, loss and return in
   [`tests/devices.rs`](../../crates/kiseki-daemon/tests/devices.rs);
   reload, abort, clear and log in
-  [`tests/control.rs`](../../crates/kiseki-daemon/tests/control.rs)); one
+  [`tests/control.rs`](../../crates/kiseki-daemon/tests/control.rs);
+  files and the journal in
+  [`tests/files.rs`](../../crates/kiseki-daemon/tests/files.rs), uploads
+  and the server's shutdown on real sockets in
+  [`tests/upload.rs`](../../crates/kiseki-daemon/tests/upload.rs)); one
   real-time test runs the binary without `--sim` against the simulated
   printer on a pty
   ([`tests/real_device.rs`](../../crates/kiseki-daemon/tests/real_device.rs)).

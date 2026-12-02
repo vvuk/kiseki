@@ -34,7 +34,11 @@
 //!   from (the Vite dev server: `http://localhost:5173`; a host name the
 //!   daemon is reached by).
 //! * `--data DIR`: the data directory (default
-//!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`.
+//!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`
+//!   (uploads: `PUT /api/files/NAME` on the TCP port), the job journal is
+//!   `DIR/job.json` (`job-sim.json` with `--sim`): a job the daemon was
+//!   stopped in is reported `interrupted` at the next start, never
+//!   resumed.
 //! * `--telemetry`: the telemetry tap, as `kiseki-cli print --telemetry`.
 //!
 //! SIGINT or SIGTERM: a running job is cancelled, the machine is shut down
@@ -303,6 +307,8 @@ fn run(o: Opts) -> Result<(), String> {
     }));
     // The emergency-stop latch outlives the process.
     dopts.latch_file = Some(latch_file(&data, o.sim));
+    // The last job outlives the process too (reported, never resumed).
+    dopts.journal_file = Some(journal_file(&data, o.sim));
     // A failed thread anywhere in the process (the daemon's own through
     // their guards, any other through the panic hook): the main loop
     // below halts the machine and exits non-zero, so a supervisor restarts
@@ -457,7 +463,7 @@ fn run(o: Opts) -> Result<(), String> {
     if let Some(t) = failed.get() {
         fail_exit(&handle, t);
     }
-    drop(srv);
+    srv.shutdown();
     pace_stop.store(true, Ordering::SeqCst);
     if let Some(p) = pacer {
         let _ = p.join();
@@ -506,6 +512,12 @@ fn latch_file(data: &std::path::Path, sim: bool) -> PathBuf {
     })
 }
 
+/// The job journal in the data directory (the simulator's own, as the
+/// latch).
+fn journal_file(data: &std::path::Path, sim: bool) -> PathBuf {
+    data.join(if sim { "job-sim.json" } else { "job.json" })
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args).and_then(run) {
@@ -526,6 +538,8 @@ mod tests {
         let d = std::path::Path::new("/data");
         assert_ne!(latch_file(d, true), latch_file(d, false));
         assert_eq!(latch_file(d, false), d.join("estop-latched"));
+        assert_ne!(journal_file(d, true), journal_file(d, false));
+        assert_eq!(journal_file(d, false), d.join("job.json"));
     }
 
     /// A `--board-dir` that is not a directory fails the load (start and

@@ -1001,3 +1001,61 @@ does not end a dwell (ksk-3qge); `files.list` on the intake thread,
 server threads not joined and no CAN test (ksk-2j7t's other items, now
 bean ksk-e8bj).
 
+
+## 15. Slice 3a as built (2026-12-01, ksk-12l3 first half, ksk-e8bj)
+
+The files half of slice 3 and the job journal, on the simulator and
+with real sockets; nothing has run against a board (hardware test #225).
+Not built here (the second half of ksk-12l3): console G-code lines during
+a print (job line injection, decision 7) and immediate heater and fan
+changes during a print. User guide: [user/09-daemon.md](user/09-daemon.md),
+"Files" and "After a restart". No wire, `kiseki-machine` or `kiseki-gcode`
+change; `kiseki-api` gains `files.delete`, `ErrorCode::TooLarge`,
+`UploadResult`, `FILES_PATH`, `MAX_UPLOAD` (fixture and `web/` types
+updated).
+
+| what | where | behaviour |
+|---|---|---|
+| `PUT /api/files/NAME` | the TCP port, `server::upload` on the connection's thread | `Origin` rule as the WebSocket (`403` + `refused` for another site's page; no `Origin`: not a browser, taken); name percent-decoded, one component, no leading dot, a G-code extension (`400`); `Content-Length` required, no chunked body (`400`); above 256 MiB `413` `too-large` before anything is written; the running job's file `409` `state`; `Expect: 100-continue` answered. `files::store` writes `.upload-<pid>-<n>.part` in the G-code directory (never listed: leading dot), `fsync`s it, asks the in-use check again and renames it over `NAME`; a short body or any error removes the temporary. `201` new / `200` replaced, body `{name, size, replaced}`; an `info` event "file NAME uploaded (N bytes)" |
+| `files.delete {name}` | immediate, on the `daemon-files` thread | the same name rule; a regular file only (a link or a directory: `not-found`); refused `state` for the job's file; answer `{name}`; an `info` event |
+| `files.list` | read, now on the `daemon-files` thread | unchanged answer |
+| job journal | `DaemonOptions::journal_file` (`kiseki-daemon`: `<data>/job.json`, `job-sim.json` with `--sim`), `journal.rs` | `{version: 1, status: JobStatus, output}` written by the command thread at the job's start, on every state change and layer change and at the end (with the kept output); temporary + `fsync` + rename. At `Daemon::spawn`: none -> nothing; a final state -> that `last_job`; any other -> `last_job` `interrupted` with the line, byte, layer and Z last written, `waiting`/`remaining_s` cleared, a `warn` event, written back as `interrupted`; unreadable -> a `warn` event, no `last_job`. The machine comes up as after every start (motors released, heaters off); nothing is resumed |
+| the running job's file | `Live::job_file` | set when `job.start` is queued, cleared when it is dropped, refused, fails to open or the job ends |
+| `Server::shutdown` | `server.rs` | acceptors stop (woken by a connection to themselves), every connection's socket shut down and outbox closed, every acceptor and connection thread joined; `kiseki-daemon` calls it after `Daemon::shutdown` |
+
+**Estop and file I/O** (hazard -> mechanism -> bound):
+
+| hazard | mechanism | bound |
+|---|---|---|
+| a slow or hung file system delays an `estop` | `files.list`/`files.delete` leave the intake for `daemon-files` (bounded queue, 64); uploads run on server connection threads | `estop` answered and halted within 100 ms of virtual time (the test's bound) while both file requests hang (`estop_is_served_while_a_file_request_hangs`) |
+| an upload or delete changes what the running job prints | the in-use check before the body and again before the rename/removal; an open file is never changed by a rename or unlink anyway | none |
+| a journal write fails or is slow during a print | written by the command thread between status callbacks (a few hundred bytes, state and layer changes only); a failure is an event, the job goes on | one `fsync` per layer |
+| a corrupt journal keeps the daemon down | read errors and parse errors are events | none |
+
+In a virtual-time world (`--sim` paced) a real file system call on a
+participant stops the world for its length; on the real clock (real
+devices) the threads are independent.
+
+**Tests.** `crates/kiseki-daemon/tests/files.rs` (virtual time,
+simulated Ender 3): estop served while the files thread is held (a hung
+file system); delete refused for the running job's file, allowed for
+others and after the job; a restart mid-print (the journal as a killed
+daemon leaves it) reported `interrupted` with layer and reason, an event,
+the machine `configured`, a further restart the same; a corrupt journal
+and a directory in its place do not stop the start, the next job writes a
+good one. `tests/upload.rs` (real sockets): new, replaced, percent-encoded
+name, `Expect`, another origin, bad names, too large, no length,
+chunked, another method, a short body (nothing left behind);
+`Server::shutdown` with an idle Unix client, an idle WebSocket and a
+stalled upload returns within 2 s, the socket gone, the port closed.
+Unit tests: `files::store`/`delete`/`percent_decode`, `journal`.
+`tests/server.rs`: the half-closed client now takes the `files.list`
+answer in either order. Web: the view's upload, delete and re-list.
+
+**Known and left**: the second half of slice 3 (ksk-12l3); an automated
+CAN test for `real_source` (needs SocketCAN, which the test environment
+does not have: ksk-e8bj stays open for it); `job.start` racing an upload
+of the same name between the upload's second check and the rename opens
+whichever file it finds (both complete: the rename is atomic); no free
+space check before an upload (the write fails with `io` and leaves
+nothing).

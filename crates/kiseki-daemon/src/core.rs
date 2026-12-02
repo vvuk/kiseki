@@ -18,6 +18,10 @@
 //!   (`estop`, `machine.abort`, `queue.clear`, job pause/resume/cancel);
 //!   puts queued commands (`config.reload` among them) on the command
 //!   queue.
+//! * **files** (participant): `files.list` and `files.delete`, so that
+//!   directory I/O never sits on the intake in front of an `estop`
+//!   (slice 3a). Uploads are written by the server's connection threads
+//!   ([`crate::files::store`]), which ask [`DaemonHandle::file_in_use`].
 //! * **publisher** (daemon participant): every [`STATE_INTERVAL`] and on a
 //!   kick, one look at the machine if its lock is free (it never waits for
 //!   it); builds the state document, derives events, hands both to the
@@ -31,12 +35,13 @@
 
 use crate::convert;
 use crate::files;
+use crate::journal::{self, Journal};
 use kiseki_api::{
     AbortEffect, AbortResult, Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode,
-    EstopResult, Event, FilesResult, Hello, JobReport, JobStartResult, LOG_PAGE_DEFAULT,
-    LOG_PAGE_MAX, Level, LogGetParams, LogResult, METHODS, Notification, OutputResult,
-    QueueClearResult, QueueState, ReloadOutcome, ReloadResult, Response, ServerMessage, Session,
-    StateDoc, Summary, Topic, TopicsResult,
+    EstopResult, Event, FilesDeleteResult, FilesResult, Hello, JobReport, JobStartResult,
+    LOG_PAGE_DEFAULT, LOG_PAGE_MAX, Level, LogGetParams, LogResult, METHODS, Notification,
+    OutputResult, QueueClearResult, QueueState, ReloadOutcome, ReloadResult, Response,
+    ServerMessage, Session, StateDoc, Summary, Topic, TopicsResult,
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
@@ -158,6 +163,11 @@ pub struct DaemonOptions {
     /// How `config.reload` (and `SIGHUP`) loads the config again. `None`:
     /// `config.reload` is refused.
     pub reload: Option<ConfigLoader>,
+    /// The job journal (`kiseki-daemon`: `job.json` in the data
+    /// directory): read at start (an unfinished job becomes the
+    /// `interrupted` `last_job`), rewritten on every job state and layer
+    /// change. `None`: no journal.
+    pub journal_file: Option<PathBuf>,
 }
 
 impl DaemonOptions {
@@ -183,6 +193,7 @@ impl DaemonOptions {
             latch_file: None,
             on_fatal: None,
             reload: None,
+            journal_file: None,
         }
     }
 }
@@ -212,7 +223,24 @@ enum Incoming {
     /// A `config.reload` from outside the API (SIGHUP:
     /// [`DaemonHandle::reload_from_signal`]); nobody to answer.
     SignalReload,
+    /// An event from a thread outside the core (an upload finished on a
+    /// server connection): logged by the intake.
+    Note(Level, String),
 }
+
+/// Requests for the files thread.
+#[derive(Default)]
+struct FilesQueue {
+    items: VecDeque<(ClientId, u64, Call)>,
+    /// Test hook ([`DaemonHandle::hold_files`]): the files thread takes
+    /// nothing while set (a slow file system).
+    hold: bool,
+    stop: bool,
+}
+
+/// File requests that may wait for the files thread; one more is refused
+/// `busy`.
+pub const FILES_BOUND: usize = 64;
 
 struct Queued {
     client: ClientId,
@@ -267,6 +295,9 @@ struct Live {
     want_paused: bool,
     cancelling: bool,
     last_job: Option<JobReport>,
+    /// The file of the job that is queued, starting or running (uploads
+    /// over it and `files.delete` of it are refused).
+    job_file: Option<String>,
     last_error: Option<String>,
     /// Emergency stops so far.
     estop_seq: u64,
@@ -323,6 +354,9 @@ struct Shared {
     inbox: Monitor<Inbox>,
     queue: Monitor<CmdQueue>,
     pubsig: Monitor<PubSignal>,
+    files: Monitor<FilesQueue>,
+    /// The job journal ([`DaemonOptions::journal_file`]).
+    journal_file: Option<PathBuf>,
     live: Mutex<Live>,
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
@@ -504,6 +538,13 @@ impl Shared {
         }
         l.latch_file_error = None;
         Ok(())
+    }
+
+    /// The refusal for `name` when it is the file of the job that is
+    /// queued, starting or running.
+    fn file_in_use(&self, name: &str) -> Option<ApiError> {
+        let busy = lock(&self.live).job_file.as_deref() == Some(name);
+        busy.then(|| files::in_use_error(name, self.quick_summary()))
     }
 
     fn t_s(&self) -> f64 {
@@ -790,6 +831,7 @@ pub struct Daemon {
     shared: Arc<Shared>,
     command: Option<Joiner<()>>,
     intake: Option<Joiner<()>>,
+    files: Option<Joiner<()>>,
     publisher: Option<Joiner<()>>,
 }
 
@@ -821,7 +863,12 @@ impl Daemon {
             latch_file,
             on_fatal,
             reload,
+            journal_file,
         } = opts;
+        // The last job of an earlier run: an unfinished one is reported
+        // `interrupted` (never resumed). An unreadable journal is an
+        // event, never a reason not to start.
+        let restored_job = journal_file.as_ref().map(|p| journal::restore(p));
         // A latch kept by an earlier run of the daemon.
         // Not found: no latch. Any other error (no permission, an I/O
         // error, a directory at the path) fails safe: latched, with the
@@ -914,6 +961,8 @@ impl Daemon {
             inbox: Monitor::new(clock, Inbox::default()),
             queue: Monitor::new(clock, CmdQueue::default()),
             pubsig: Monitor::new(clock, PubSignal::default()),
+            files: Monitor::new(clock, FilesQueue::default()),
+            journal_file,
             live: Mutex::new(Live {
                 session: first.session,
                 machine: None,
@@ -921,7 +970,8 @@ impl Daemon {
                 starting: false,
                 want_paused: false,
                 cancelling: false,
-                last_job: None,
+                last_job: restored_job.clone().and_then(Result::ok).flatten(),
+                job_file: None,
                 last_error: None,
                 estop_seq: 0,
                 latched: restored.is_some(),
@@ -955,6 +1005,40 @@ impl Daemon {
             on_fatal,
             inject: Mutex::new(None),
         });
+        match &restored_job {
+            Some(Ok(Some(r))) if r.status.state == journal::INTERRUPTED => {
+                shared.event(
+                    Level::Warn,
+                    format!(
+                        "job {}: interrupted (the daemon stopped during it at line {}, layer {}); not resumed",
+                        r.status.name,
+                        r.status.line,
+                        r.status.layer.map_or("-".into(), |l| l.to_string())
+                    ),
+                );
+                // Kept as final, so that a later start reports it the same.
+                if let Some(p) = &shared.journal_file
+                    && let Err(e) = journal::write(
+                        p,
+                        &Journal {
+                            version: journal::VERSION,
+                            status: r.status.clone(),
+                            output: r.output.clone(),
+                        },
+                    )
+                {
+                    shared.event(
+                        Level::Warn,
+                        format!("job journal {}: not written ({e})", p.display()),
+                    );
+                }
+            }
+            Some(Err(e)) => shared.event(
+                Level::Warn,
+                format!("job journal unreadable, ignored ({e})"),
+            ),
+            _ => {}
+        }
         if let Some(r) = &restored {
             shared.event(
                 Level::Error,
@@ -995,6 +1079,16 @@ impl Daemon {
                 intake_loop(&s);
             })?
         };
+        let files = {
+            let s = shared.clone();
+            clock.spawn("daemon-files", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-files",
+                };
+                files_loop(&s);
+            })?
+        };
         let publisher = {
             let s = shared.clone();
             clock.spawn_daemon("daemon-publisher", move || {
@@ -1009,6 +1103,7 @@ impl Daemon {
             shared,
             command: Some(command),
             intake: Some(intake),
+            files: Some(files),
             publisher: Some(publisher),
         })
     }
@@ -1069,10 +1164,12 @@ impl Daemon {
         s.inbox.notify_all();
         s.pubsig.lock().stop = true;
         s.pubsig.notify_all();
+        s.files.lock().stop = true;
+        s.files.notify_all();
         // The command thread drops the machine last: the others, which may
         // hold a reference to it for the length of a look or a halt, have
         // ended before it is told to close the session.
-        for j in [self.intake.take(), self.publisher.take()]
+        for j in [self.intake.take(), self.files.take(), self.publisher.take()]
             .into_iter()
             .flatten()
         {
@@ -1184,6 +1281,37 @@ impl DaemonHandle {
         self.push(Incoming::Text(c, text));
     }
 
+    /// The G-code directory.
+    pub fn gcode_dir(&self) -> &std::path::Path {
+        &self.shared.gcode_dir
+    }
+
+    /// `Some(refusal)` when `name` is the file of the job that is queued,
+    /// starting or running (an upload over it is refused, as is
+    /// `files.delete`). Any thread; never blocks on the clock.
+    pub fn file_in_use(&self, name: &str) -> Option<ApiError> {
+        self.shared.file_in_use(name)
+    }
+
+    /// Log an event from a thread outside the core (the intake writes it).
+    /// Any thread; never blocks.
+    pub fn note(&self, level: Level, text: String) {
+        let s = &self.shared;
+        s.inbox.lock().items.push_back(Incoming::Note(level, text));
+        if s.clock.can_block() {
+            s.inbox.notify_all();
+        }
+    }
+
+    /// Test hook: while `on`, the files thread takes no request (a file
+    /// system that does not answer). Shows that the intake, and so an
+    /// `estop`, never waits for file I/O.
+    #[doc(hidden)]
+    pub fn hold_files(&self, on: bool) {
+        self.shared.files.lock().hold = on;
+        self.shared.files.notify_all();
+    }
+
     /// Hand a typed request to the intake. Any thread; never blocks.
     pub fn submit(&self, c: ClientId, id: u64, call: Call) {
         self.push(Incoming::Call(c, id, call));
@@ -1228,6 +1356,7 @@ impl DaemonHandle {
         let (c, estop) = match &i {
             Incoming::SignalEstop => return self.estop_from_signal(),
             Incoming::SignalReload => return self.reload_from_signal(),
+            Incoming::Note(..) => return,
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
@@ -1248,7 +1377,7 @@ impl DaemonHandle {
         if let Some(i) = refused {
             let id = match i {
                 Incoming::Call(_, id, _) => Some(id),
-                Incoming::SignalEstop | Incoming::SignalReload => None,
+                Incoming::SignalEstop | Incoming::SignalReload | Incoming::Note(..) => None,
                 Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
                     Ok((id, _)) => Some(id),
                     Err((id, _)) => id,
@@ -1453,6 +1582,56 @@ fn publisher_loop(s: &Shared) {
     }
 }
 
+/// The files thread: `files.list` and `files.delete`, one at a time.
+fn files_loop(s: &Arc<Shared>) {
+    loop {
+        let item = s.files.wait_until(None, |q| {
+            if q.stop {
+                Some(None)
+            } else if q.hold {
+                None
+            } else {
+                q.items.pop_front().map(Some)
+            }
+        });
+        let Some(Some((c, id, call))) = item else {
+            return;
+        };
+        if s.injected("daemon-files") {
+            #[allow(clippy::panic)]
+            {
+                panic!("injected panic (daemon-files)");
+            }
+        }
+        let dir = &s.gcode_dir;
+        let r = match call {
+            Call::FilesList => files::list(dir)
+                .map_err(|e| ApiError::new(ErrorCode::Io, format!("{}: {e}", dir.display())))
+                .and_then(|files| {
+                    to_value(&FilesResult {
+                        dir: dir.display().to_string(),
+                        files,
+                    })
+                }),
+            Call::FilesDelete(p) => {
+                let r = files::delete(dir, &p.name, &|n| s.file_in_use(n));
+                if r.is_ok() {
+                    s.event(
+                        Level::Info,
+                        format!("file {} deleted by client {}", p.name, c.0),
+                    );
+                }
+                r.and_then(|()| to_value(&FilesDeleteResult { name: p.name }))
+            }
+            other => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("{}: not a file request", other.method()),
+            )),
+        };
+        s.respond(c, Some(id), r);
+    }
+}
+
 fn intake_loop(s: &Arc<Shared>) {
     loop {
         let batch = s.inbox.wait_timeout(INTAKE_POLL, |i| {
@@ -1488,6 +1667,7 @@ fn intake_loop(s: &Arc<Shared>) {
                     s.signal_reload.store(false, Ordering::SeqCst);
                     intake(s, SIGNAL_CLIENT, 0, Call::ConfigReload);
                 }
+                Incoming::Note(level, text) => s.event(level, text),
             }
         }
     }
@@ -1582,7 +1762,9 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
 fn drop_queued(s: &Shared, why: &str) -> u32 {
     let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
     if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
-        lock(&s.live).starting = false;
+        let mut l = lock(&s.live);
+        l.starting = false;
+        l.job_file = None;
     }
     for q in &dropped {
         let e = ApiError::new(ErrorCode::Cancelled, format!("{}: {why}", q.call.method()));
@@ -1747,18 +1929,26 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             };
             s.respond_ok(c, id, &TopicsResult { topics });
         }
-        Call::FilesList => {
-            let r = files::list(&s.gcode_dir)
-                .map_err(|e| {
-                    ApiError::new(ErrorCode::Io, format!("{}: {e}", s.gcode_dir.display()))
-                })
-                .and_then(|files| {
-                    to_value(&FilesResult {
-                        dir: s.gcode_dir.display().to_string(),
-                        files,
-                    })
-                });
-            s.respond(c, Some(id), r);
+        // Directory I/O goes to the files thread: a slow file system never
+        // holds the intake (and so an `estop`) up.
+        call @ (Call::FilesList | Call::FilesDelete(_)) => {
+            let full = {
+                let mut q = s.files.lock();
+                if q.items.len() >= FILES_BOUND {
+                    true
+                } else {
+                    q.items.push_back((c, id, call));
+                    false
+                }
+            };
+            if full {
+                let e = ApiError::new(
+                    ErrorCode::Busy,
+                    format!("too many file requests waiting ({FILES_BOUND})"),
+                );
+                return s.respond(c, Some(id), Err(e));
+            }
+            s.files.notify_all();
         }
         Call::JobPause | Call::JobResume | Call::JobCancel => {
             // Answered from what was asked of the job so far, not from the
@@ -1949,9 +2139,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 if q.items.len() >= QUEUE_BOUND {
                     true
                 } else {
-                    if matches!(call, Call::JobStart(_)) {
+                    if let Call::JobStart(p) = &call {
                         // From here on nothing else queues (decision 7).
-                        lock(&s.live).starting = true;
+                        let mut l = lock(&s.live);
+                        l.starting = true;
+                        l.job_file = Some(p.file.clone());
                     }
                     q.items.push_back(Queued {
                         client: c,
@@ -2554,7 +2746,11 @@ impl CommandThread {
 
     fn clear_starting(&self, call: &Call) {
         if matches!(call, Call::JobStart(_)) {
-            lock(&self.s.live).starting = false;
+            let mut l = lock(&self.s.live);
+            l.starting = false;
+            if l.job.is_none() {
+                l.job_file = None;
+            }
         }
     }
 
@@ -2627,12 +2823,41 @@ impl CommandThread {
         let (job, h) = match opened {
             Ok(j) => j,
             Err(e) => {
-                lock(&s.live).starting = false;
+                {
+                    let mut l = lock(&s.live);
+                    l.starting = false;
+                    l.job_file = None;
+                }
                 s.refresh(true);
                 return s.respond(client, Some(id), Err(e));
             }
         };
         let first = h.status();
+        // The journal: written at the start, on every state and layer
+        // change and at the end. A write that fails is an event (once per
+        // job), never a reason to stop the job.
+        let mut journal_failed = false;
+        let mut write_journal = |st: kiseki_api::JobStatus, output: Vec<String>| {
+            let Some(p) = &s.journal_file else { return };
+            let j = Journal {
+                version: journal::VERSION,
+                status: st,
+                output,
+            };
+            if let Err(e) = journal::write(p, &j)
+                && !journal_failed
+            {
+                journal_failed = true;
+                s.event(
+                    Level::Warn,
+                    format!(
+                        "job journal {}: not written ({e}); a restart would not report this job",
+                        p.display()
+                    ),
+                );
+            }
+        };
+        write_journal(convert::job_status(&first), Vec::new());
         if s.stopping.load(Ordering::SeqCst) {
             // `Daemon::shutdown` may have looked before the job existed.
             h.cancel();
@@ -2654,7 +2879,13 @@ impl CommandThread {
             },
         );
         let mut last = JobState::Idle;
+        let mut last_layer = first.done.layer;
         let report = job.run(m, |st| {
+            let changed = st.state != last || st.done.layer != last_layer;
+            if changed && !st.state.is_final() {
+                last_layer = st.done.layer;
+                write_journal(convert::job_status(st), Vec::new());
+            }
             if st.state != last {
                 if last != JobState::Idle || st.state != JobState::Running {
                     let level = match st.state {
@@ -2673,15 +2904,18 @@ impl CommandThread {
             t.set_job(None);
         }
         let from = report.output.len().saturating_sub(JOB_OUTPUT_KEPT);
+        let last_job = JobReport {
+            status: convert::job_status(&report.status),
+            output: report.output[from..].to_vec(),
+        };
+        write_journal(last_job.status.clone(), last_job.output.clone());
         {
             let mut l = lock(&s.live);
             l.job = None;
+            l.job_file = None;
             l.want_paused = false;
             l.cancelling = false;
-            l.last_job = Some(JobReport {
-                status: convert::job_status(&report.status),
-                output: report.output[from..].to_vec(),
-            });
+            l.last_job = Some(last_job);
         }
         // The console goes on from where the job left the modal state.
         self.it = report.interpreter;

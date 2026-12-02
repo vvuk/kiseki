@@ -22,6 +22,15 @@
 //! page open in a browser on the same machine could drive the printer
 //! through the loopback port.
 //!
+//! Uploads (slice 3a): `PUT /api/files/NAME` on the TCP port, under the
+//! same `Origin` rule as the WebSocket, with a `Content-Length` of at most
+//! [`kiseki_api::MAX_UPLOAD`]; written by [`crate::files::store`] on the
+//! connection's thread (never on a core thread). Refused while `NAME` is
+//! the running job's file.
+//!
+//! [`Server::shutdown`] (and a drop) stops the acceptors, closes every
+//! connection and joins every thread this module started.
+//!
 //! Bounds: [`MAX_CONNECTIONS`] connections at once over both listeners
 //! (one more is refused: a `busy` error line on the Unix socket, `503` on
 //! the TCP port), [`MAX_REQUEST`] bytes per request (checked before the
@@ -31,14 +40,16 @@
 #![allow(clippy::disallowed_methods)]
 
 use crate::core::{ClientId, DaemonHandle, Sink};
-use kiseki_api::{Notification, ServerMessage, WS_PATH};
+use kiseki_api::{ApiError, ErrorCode, FILES_PATH, Level, Notification, ServerMessage, WS_PATH};
 use kiseki_httpd::tungstenite::{self, Message};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Bytes a connection may have queued before it is disconnected.
@@ -199,8 +210,9 @@ pub struct ServerOptions {
     pub static_dir: Option<PathBuf>,
 }
 
-/// The running server. Dropping it removes the Unix socket if it is still
-/// the one this server bound (the threads end with the process).
+/// The running server. [`Server::shutdown`] or a drop stops it: no new
+/// connection is taken, every open one is closed, every thread joined, and
+/// the Unix socket removed if it is still the one this server bound.
 #[derive(Debug)]
 pub struct Server {
     unix: Option<PathBuf>,
@@ -208,6 +220,91 @@ pub struct Server {
     unix_id: Option<(u64, u64)>,
     tcp: Option<SocketAddr>,
     limit: Arc<kiseki_httpd::Limit>,
+    ctl: Arc<Ctl>,
+    acceptors: Vec<JoinHandle<()>>,
+}
+
+type Closer = Box<dyn Fn() + Send>;
+
+#[derive(Default)]
+struct CtlState {
+    threads: Vec<JoinHandle<()>>,
+    closers: std::collections::BTreeMap<u64, Closer>,
+    next: u64,
+}
+
+/// The threads and open connections of a server, for its shutdown.
+#[derive(Default)]
+struct Ctl {
+    stop: AtomicBool,
+    st: Mutex<CtlState>,
+}
+
+impl std::fmt::Debug for Ctl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ctl")
+            .field("stop", &self.stop.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ctl {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CtlState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Spawn a connection thread; kept to be joined at shutdown (finished
+    /// ones are let go here).
+    fn spawn(&self, name: &str, f: impl FnOnce() + Send + 'static) {
+        if let Ok(j) = std::thread::Builder::new().name(name.into()).spawn(f) {
+            let mut g = self.lock();
+            g.threads.retain(|t| !t.is_finished());
+            g.threads.push(j);
+        }
+    }
+
+    /// Register how to close a connection (its socket shut down, its
+    /// outbox closed) until the returned guard drops. Registered after
+    /// the shutdown began: closed at once.
+    fn register(self: &Arc<Self>, close: Closer) -> Reg {
+        let mut g = self.lock();
+        if self.stopping() {
+            drop(g);
+            close();
+            return Reg(self.clone(), None);
+        }
+        let id = g.next;
+        g.next += 1;
+        g.closers.insert(id, close);
+        Reg(self.clone(), Some(id))
+    }
+}
+
+struct Reg(Arc<Ctl>, Option<u64>);
+
+impl Drop for Reg {
+    fn drop(&mut self) {
+        if let Some(id) = self.1 {
+            self.0.lock().closers.remove(&id);
+        }
+    }
+}
+
+/// A closer for a socket that can be cloned, and an optional outbox.
+fn closer_tcp(s: &TcpStream, out: Option<Arc<Outbox>>) -> Closer {
+    let c = s.try_clone().ok();
+    Box::new(move || {
+        if let Some(c) = &c {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(o) = &out {
+            o.close();
+        }
+    })
 }
 
 impl Server {
@@ -225,7 +322,58 @@ impl Server {
     pub fn connections(&self) -> usize {
         self.limit.live()
     }
+
+    /// Stop serving: the acceptors end, every open connection is closed
+    /// (its socket shut down, its outbox closed) and every thread of this
+    /// server is joined. Bounded by the connections' own timeouts (a
+    /// static file write: [`kiseki_httpd::WRITE_TIMEOUT`]).
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        if self.ctl.stop.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Wake the acceptors (each looks at `stop` after every accept).
+        if let Some(p) = &self.unix {
+            let _ = UnixStream::connect(p);
+        }
+        if let Some(a) = self.tcp {
+            let ip = match a.ip() {
+                std::net::IpAddr::V4(v) if v.is_unspecified() => {
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                }
+                std::net::IpAddr::V6(v) if v.is_unspecified() => {
+                    std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                }
+                ip => ip,
+            };
+            let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, a.port()), WAKE_TIMEOUT);
+        }
+        for j in self.acceptors.drain(..) {
+            let _ = j.join();
+        }
+        let (closers, threads) = {
+            let mut g = self.ctl.lock();
+            (
+                std::mem::take(&mut g.closers),
+                std::mem::take(&mut g.threads),
+            )
+        };
+        for c in closers.values() {
+            c();
+        }
+        drop(closers);
+        for j in threads {
+            let _ = j.join();
+        }
+    }
 }
+
+/// How long the shutdown's wake-up connection to the TCP acceptor may
+/// take.
+const WAKE_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn file_id(p: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -236,6 +384,7 @@ fn file_id(p: &Path) -> Option<(u64, u64)> {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.stop();
         if let Some(p) = self.unix.take()
             && self.unix_id.is_some()
             && file_id(&p) == self.unix_id
@@ -295,11 +444,14 @@ pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
 /// path that is not a stale socket).
 pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Server> {
     let limit = kiseki_httpd::Limit::new(MAX_CONNECTIONS);
+    let ctl = Arc::new(Ctl::default());
     let mut server = Server {
         unix: None,
         unix_id: None,
         tcp: None,
         limit: limit.clone(),
+        ctl: ctl.clone(),
+        acceptors: Vec::new(),
     };
     if let Some(p) = &opts.unix {
         let l = bind_unix(p)?;
@@ -307,11 +459,15 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         server.unix_id = file_id(p);
         let h = handle.clone();
         let limit = limit.clone();
-        std::thread::Builder::new()
+        let ctl = ctl.clone();
+        let j = std::thread::Builder::new()
             .name("api-unix".into())
             .spawn(move || {
                 let _guard = h.fatal_guard("api-unix");
                 for s in l.incoming().map_while(Result::ok) {
+                    if ctl.stopping() {
+                        break;
+                    }
                     let Some(permit) = limit.admit() else {
                         // Served by the accept thread, short and bounded:
                         // an emergency stop is honoured, anything else
@@ -320,26 +476,59 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
                         continue;
                     };
                     let h = h.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("api-unix-conn".into())
-                        .spawn(move || {
-                            let _guard = h.fatal_guard("api-unix-conn");
-                            let _permit = permit;
-                            unix_conn(&h, s);
-                        });
+                    let c = ctl.clone();
+                    ctl.spawn("api-unix-conn", move || {
+                        let _guard = h.fatal_guard("api-unix-conn");
+                        let _permit = permit;
+                        unix_conn(&h, &c, s);
+                    });
                 }
             })?;
+        server.acceptors.push(j);
     }
     if let Some(addr) = &opts.tcp {
-        let (h, dir) = (handle.clone(), opts.static_dir.clone());
-        let extra = opts.allow_origins.clone();
         // On an error `server` is dropped: the socket bound above is
-        // removed.
-        let bound = kiseki_httpd::serve_limited(addr, "api-http", Some(limit), move |s| {
-            let _guard = h.fatal_guard("api-http-conn");
-            http_conn(&h, s, &extra, dir.as_deref())
-        })?;
-        server.tcp = Some(bound);
+        // removed and its acceptor joined.
+        let l = TcpListener::bind(addr)?;
+        server.tcp = Some(l.local_addr()?);
+        let (h, dir) = (handle.clone(), opts.static_dir.clone());
+        let extra = Arc::new(opts.allow_origins.clone());
+        let ctl = ctl.clone();
+        let j = std::thread::Builder::new()
+            .name("api-http".into())
+            .spawn(move || {
+                let _guard = h.fatal_guard("api-http");
+                for mut s in l.incoming().map_while(Result::ok) {
+                    if ctl.stopping() {
+                        break;
+                    }
+                    let Some(permit) = limit.admit() else {
+                        // Short and bounded: this is the accept thread.
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
+                        let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
+                        kiseki_httpd::consume_request(&mut s);
+                        let body = format!("too many connections ({})\n", limit.max());
+                        let _ = kiseki_httpd::reply(
+                            &mut s,
+                            "GET",
+                            "503 Service Unavailable",
+                            "text/plain",
+                            body.as_bytes(),
+                        );
+                        continue;
+                    };
+                    let (h, dir, extra, c) = (h.clone(), dir.clone(), extra.clone(), ctl.clone());
+                    ctl.spawn("api-http-conn", move || {
+                        let _guard = h.fatal_guard("api-http-conn");
+                        let _permit = permit;
+                        let _ = s
+                            .set_read_timeout(Some(kiseki_httpd::REQUEST_TIMEOUT))
+                            .and_then(|()| s.set_write_timeout(Some(kiseki_httpd::WRITE_TIMEOUT)))
+                            .and_then(|()| http_conn(&h, &c, s, &extra, dir.as_deref()));
+                    });
+                }
+            })?;
+        server.acceptors.push(j);
     }
     Ok(server)
 }
@@ -512,8 +701,17 @@ fn bind_unix(p: &Path) -> std::io::Result<UnixListener> {
     r
 }
 
-fn unix_conn(h: &DaemonHandle, s: UnixStream) {
+fn unix_conn(h: &DaemonHandle, ctl: &Arc<Ctl>, s: UnixStream) {
     let out = Arc::new(Outbox::default());
+    let _reg = {
+        let (c, o) = (s.try_clone().ok(), out.clone());
+        ctl.register(Box::new(move || {
+            if let Some(c) = &c {
+                let _ = c.shutdown(std::net::Shutdown::Both);
+            }
+            o.close();
+        }))
+    };
     let id = h.connect(out.clone());
     let writer = s.try_clone().and_then(|mut w| {
         let _ = w.set_write_timeout(Some(kiseki_httpd::WRITE_TIMEOUT));
@@ -589,23 +787,29 @@ fn read_lines(h: &DaemonHandle, id: ClientId, s: &UnixStream) -> Option<u64> {
 
 fn http_conn(
     h: &DaemonHandle,
+    ctl: &Arc<Ctl>,
     s: TcpStream,
     extra_origins: &[String],
     dir: Option<&Path>,
 ) -> std::io::Result<()> {
+    let _reg = ctl.register(closer_tcp(&s, None));
     let req = kiseki_httpd::Request::peek(&s)?;
-    if req.path != WS_PATH {
-        return kiseki_httpd::static_file(s, &req.method, &req.path, dir, PLACEHOLDER);
-    }
     // The page this daemon serves has the origin of the address the
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
+    if let Some(name) = req.path.strip_prefix(FILES_PATH) {
+        return upload(h, s, &req.method, name, &allowed);
+    }
+    if req.path != WS_PATH {
+        return kiseki_httpd::static_file(s, &req.method, &req.path, dir, PLACEHOLDER);
+    }
     let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_REQUEST, |o| {
         origin_allowed(o, &allowed)
     })?;
     s.set_read_timeout(Some(WS_READ_POLL))?;
     let out = Arc::new(Outbox::default());
+    let _reg_out = ctl.register(closer_tcp(&s, Some(out.clone())));
     let id = h.connect(out.clone());
     let r = ws_loop(h, id, &mut ws, &out);
     h.disconnect(id);
@@ -643,10 +847,163 @@ fn ws_loop(
     }
 }
 
+/// Longest request head of an upload, bytes.
+pub const MAX_UPLOAD_HEAD: usize = 16 * 1024;
+
+/// A request head: method, path and the headers (names lower case).
+struct Head {
+    headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Read the head (up to the blank line) of a request, at most
+/// [`MAX_UPLOAD_HEAD`] bytes; the body stays in `r`.
+fn read_head(r: &mut impl BufRead) -> Result<Head, ApiError> {
+    let bad = |m: &str| ApiError::new(ErrorCode::BadRequest, m.to_string());
+    let mut total = 0;
+    let mut headers = Vec::new();
+    let mut first = true;
+    loop {
+        let mut line = Vec::new();
+        let n = r
+            .by_ref()
+            .take((MAX_UPLOAD_HEAD - total) as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| ApiError::new(ErrorCode::Io, format!("request: {e}")))?;
+        total += n;
+        if n == 0 || total > MAX_UPLOAD_HEAD || !line.ends_with(b"\n") {
+            return Err(bad("incomplete or oversized request head"));
+        }
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end_matches(['\r', '\n']);
+        if first {
+            first = false;
+            continue;
+        }
+        if line.is_empty() {
+            return Ok(Head { headers });
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(bad("malformed header"));
+        };
+        headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+    }
+}
+
+/// The HTTP status of an API error code.
+fn http_status(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::BadRequest | ErrorCode::UnknownMethod => "400 Bad Request",
+        ErrorCode::State | ErrorCode::Busy => "409 Conflict",
+        ErrorCode::NotFound => "404 Not Found",
+        ErrorCode::TooLarge => "413 Content Too Large",
+        ErrorCode::Refused => "403 Forbidden",
+        ErrorCode::Fault | ErrorCode::Cancelled | ErrorCode::Io => "500 Internal Server Error",
+    }
+}
+
+fn reply_error(s: &mut TcpStream, method: &str, e: &ApiError) -> std::io::Result<()> {
+    let body = serde_json::to_vec(e).unwrap_or_default();
+    kiseki_httpd::reply(s, method, http_status(e.code), "application/json", &body)
+}
+
+/// `PUT /api/files/NAME`: the body (exactly `Content-Length` bytes, no
+/// chunked encoding) becomes `NAME` in the G-code directory. The same
+/// `Origin` rule as the WebSocket; refused while `NAME` is the running
+/// job's file. Answers `201 Created` (`200 OK` for a replaced file) with
+/// an [`kiseki_api::UploadResult`], or an error status with an
+/// [`ApiError`] body.
+fn upload(
+    h: &DaemonHandle,
+    mut s: TcpStream,
+    method: &str,
+    raw_name: &str,
+    allowed: &[String],
+) -> std::io::Result<()> {
+    let mut r = BufReader::new(s.try_clone()?);
+    let head = match read_head(&mut r) {
+        Ok(hd) => hd,
+        Err(e) => return reply_error(&mut s, "PUT", &e),
+    };
+    let result = (|| {
+        if !origin_allowed(head.get("origin"), allowed) {
+            return Err(ApiError::new(ErrorCode::Refused, "origin not allowed"));
+        }
+        if method != "PUT" {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("{method}: uploads are PUT {FILES_PATH}NAME"),
+            ));
+        }
+        let name = crate::files::percent_decode(raw_name).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                "malformed percent-encoding in the name",
+            )
+        })?;
+        crate::files::check_writable_name(&name)?;
+        if head.get("transfer-encoding").is_some() {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "chunked uploads are not taken: send a Content-Length",
+            ));
+        }
+        let len: u64 = head
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "a Content-Length is needed"))?;
+        if len > kiseki_api::MAX_UPLOAD {
+            return Err(crate::files::too_large(len));
+        }
+        if let Some(e) = h.file_in_use(&name) {
+            return Err(e);
+        }
+        if head
+            .get("expect")
+            .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+        {
+            s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+        }
+        crate::files::store(h.gcode_dir(), &name, &mut r, len, &|n| h.file_in_use(n))
+    })();
+    match result {
+        Ok(u) => {
+            h.note(
+                Level::Info,
+                format!(
+                    "file {} uploaded ({} bytes{})",
+                    u.name,
+                    u.size,
+                    if u.replaced { ", replaced" } else { "" }
+                ),
+            );
+            let body = serde_json::to_vec(&u).unwrap_or_default();
+            let code = if u.replaced { "200 OK" } else { "201 Created" };
+            kiseki_httpd::reply(&mut s, "PUT", code, "application/json", &body)
+        }
+        Err(e) => {
+            let r = reply_error(&mut s, "PUT", &e);
+            // The unread body: end the sending side so the client sees the
+            // answer rather than a reset.
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            r
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiseki_api::{Event, Level, Response, StateDoc};
+    use kiseki_api::{Event, Response, StateDoc};
 
     fn state(t: f64) -> Arc<ServerMessage> {
         let doc: StateDoc = serde_json::from_value(serde_json::json!({

@@ -439,8 +439,12 @@ fn a_half_closed_unix_client_gets_its_answers() {
         (r["id"].clone(), r["result"]["summary"].clone()),
         (json!(1), json!("config-error"))
     );
-    assert_eq!(c.read()["id"], 2);
-    assert_eq!(c.read()["error"]["code"], "bad-request");
+    // `files.list` is answered by the files thread: in either order with
+    // the refusal.
+    let (x, y) = (c.read(), c.read());
+    let (list, bad) = if x["id"] == 2 { (x, y) } else { (y, x) };
+    assert_eq!(list["id"], 2);
+    assert_eq!(bad["error"]["code"], "bad-request");
     // Then the daemon closes its side.
     let mut l = String::new();
     assert_eq!(c.r.read_line(&mut l).unwrap(), 0, "{l}");
