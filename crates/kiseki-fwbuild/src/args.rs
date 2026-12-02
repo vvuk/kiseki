@@ -145,10 +145,24 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             None => (flag, None),
         };
         let mut value = |what: &str| -> Result<String, String> {
-            match inline.clone().or_else(|| it.next().cloned()) {
-                Some(v) => Ok(v),
-                None => Err(format!("--{name} needs a value ({what})")),
+            let (v, inline_value) = match inline.clone() {
+                Some(v) => (v, true),
+                None => match it.next() {
+                    Some(v) => (v.clone(), false),
+                    None => return Err(format!("--{name} needs a value ({what})")),
+                },
+            };
+            if v.is_empty() {
+                return Err(format!(
+                    "--{name}: the value is empty ({what} expected); leave the flag out to use the default"
+                ));
             }
+            if !inline_value && v.starts_with("--") {
+                return Err(format!(
+                    "--{name} needs a value ({what}), but the next argument is the flag `{v}`"
+                ));
+            }
+            Ok(v)
         };
         match name {
             "board" => {
@@ -174,6 +188,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                     {
                         return Err(format!("--features: `{f}` is not a feature name"));
                     }
+                    if is_chip_feature(f) {
+                        return Err(format!(
+                            "--features {f}: chip features are chosen from the board's mcu; \
+                             to build another part give a board file for it (by hand: fw/README.md)"
+                        ));
+                    }
                     a.features.push(f.to_string());
                 }
             }
@@ -192,6 +212,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 if !key.is_bench() {
                     return Err(format!(
                         "--set {k}: `{k}` is a firmware option, not a bench option; use --{k}"
+                    ));
+                }
+                if val.is_empty() {
+                    return Err(format!(
+                        "--set {k}=: the value is empty; leave the option out to use the default"
                     ));
                 }
                 a.add(*key, val.to_string(), &format!("--set {k}"))?;
@@ -261,6 +286,15 @@ impl Args {
         self.options.push((key, value));
         Ok(())
     }
+}
+
+/// A chip feature of a firmware crate (the tool selects it from the board).
+fn is_chip_feature(f: &str) -> bool {
+    f.starts_with("stm32")
+        || f == "rp2040"
+        || kiseki_board::build_target::BUILD_TARGETS
+            .iter()
+            .any(|t| t.feature == f)
 }
 
 fn bench_keys() -> impl Iterator<Item = OptionKey> {

@@ -18,7 +18,7 @@ fn at() -> Where {
     Where {
         repo: repo(),
         cwd: repo(),
-        cargo_target_dir: None,
+        target_dir: None,
     }
 }
 
@@ -231,19 +231,21 @@ fn the_options_file_is_a_function_of_its_content() {
 }
 
 #[test]
-fn cargo_target_dir_moves_outputs_and_is_passed_on() {
+fn target_directory_moves_outputs() {
     let mut w = at();
-    w.cargo_target_dir = Some("/somewhere/target".into());
+    w.target_dir = Some("/somewhere/target".into());
     let p = plan::plan(&parse("btt-skr-mini-e3-v3.0 --board").unwrap(), &w).unwrap();
     assert!(
         p.elf
             .starts_with("/somewhere/target/thumbv6m-none-eabi/release")
     );
     assert!(p.options_path.starts_with("/somewhere/target/kiseki-build"));
-    assert!(
-        p.env_set
-            .contains(&("CARGO_TARGET_DIR".into(), "/somewhere/target".into()))
+    assert!(p.env_set.iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
+    assert_eq!(
+        plan::target_directory(r#"{"packages":[],"target_directory":"/a \"b\"/t","x":1}"#),
+        Some("/a \"b\"/t".to_string())
     );
+    assert_eq!(plan::target_directory("{}"), None);
 }
 
 #[test]
@@ -322,6 +324,7 @@ fn environment_rules() {
         "CARGO_CRATE_NAME",
         "CARGO_HOME",
         "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
         "CARGO",
     ];
     let gone = plan::env_to_remove(names.iter().map(|s| s.to_string()));
@@ -337,4 +340,92 @@ fn environment_rules() {
             "KISEKI_LINK"
         ]
     );
+}
+
+#[test]
+fn build_shaping_variables_are_removed_from_the_child() {
+    let shaping = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC",
+        "RUSTDOCFLAGS",
+        "CARGO_ENCODED_RUSTDOCFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_JOBS",
+        "CARGO_TARGET_THUMBV6M_NONE_EABI_RUSTFLAGS",
+        "CARGO_TARGET_THUMBV6M_NONE_EABI_RUNNER",
+        "CARGO_TARGET_THUMBV6M_NONE_EABI_LINKER",
+        "CARGO_PROFILE_RELEASE_DEBUG",
+        "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+        "CARGO_INCREMENTAL",
+    ];
+    let gone = plan::env_to_remove(shaping.iter().map(|s| s.to_string()));
+    for k in shaping {
+        assert!(gone.iter().any(|g| g == k), "{k} not removed");
+    }
+    // kept: where cargo lives and where it puts things
+    let kept = [
+        "PATH",
+        "HOME",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO",
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+    ];
+    assert!(plan::env_to_remove(kept.iter().map(|s| s.to_string())).is_empty());
+    let v = |k: &str| (k.to_string(), "x".to_string());
+    assert_eq!(
+        plan::shaping_removed([
+            v("PATH"),
+            v("RUSTFLAGS"),
+            v("CARGO_PROFILE_DEV_LTO"),
+            v("KISEKI_X")
+        ]),
+        ["CARGO_PROFILE_DEV_LTO", "RUSTFLAGS"]
+    );
+}
+
+#[test]
+fn flag_values_are_checked() {
+    let e = parse("btt-skr-mini-e3-v3.0 --board --out --print").unwrap_err();
+    assert!(
+        e.contains("--out needs a value") && e.contains("--print"),
+        "{e}"
+    );
+    let e = parse("btt-skr-mini-e3-v3.0 --board --link --print").unwrap_err();
+    assert!(e.contains("--link needs a value"), "{e}");
+    let e = parse("btt-skr-mini-e3-v3.0 --board --link=").unwrap_err();
+    assert!(e.contains("--link: the value is empty"), "{e}");
+    let v: Vec<String> = ["b", "--board", "--device-id", ""]
+        .map(String::from)
+        .to_vec();
+    let e = args::parse(&v).unwrap_err();
+    assert!(e.contains("--device-id: the value is empty"), "{e}");
+    let e = parse("b --board --set boot-marker=").unwrap_err();
+    assert!(e.contains("--set boot-marker=: the value is empty"), "{e}");
+    // an inline value may start with dashes
+    assert!(parse("b --board --out=--odd").is_ok());
+}
+
+#[test]
+fn chip_features_are_refused() {
+    for f in [
+        "stm32h723ze",
+        "stm32g0b1re",
+        "rp2040",
+        "bench-stream,stm32g0b1cb",
+    ] {
+        let e = parse(&format!("btt-skr-mini-e3-v3.0 --board --features {f}")).unwrap_err();
+        assert!(
+            e.contains("chip features are chosen from the board"),
+            "{f}: {e}"
+        );
+    }
+    assert!(parse("btt-skr-mini-e3-v3.0 --board --features bench-stream").is_ok());
 }

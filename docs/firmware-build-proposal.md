@@ -404,6 +404,14 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   flag order and caller directory, target directory, board/mcu/link
   diagnostics, simulated boards refused, environment rules), 3 more in
   `kiseki-board`; no firmware build in `cargo test`.
+* Fix round (review of slice 2): build-shaping environment variables removed
+  from the child cargo (note printed); target directory from `cargo metadata`;
+  empty and flag-like flag values rejected; chip features in `--features`
+  rejected; running from `fw/` cannot reach the tool (documented); stale
+  options files in `<target>/kiseki-build/` are NOT deleted (another running
+  build may use one; they are tiny, `cargo clean` removes them); two
+  concurrent builds of the same crate and profile must not run (documented, no
+  lock file). `--print` says the options file is not written by it.
 * Measured: nine images byte-identical to the direct commands (table in
   `fw/README.md`); an unchanged repeat is not rebuilt.
 

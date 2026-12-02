@@ -34,16 +34,17 @@ fn go(argv: &[String]) -> Result<(), String> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-    let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|v| {
-            let p = PathBuf::from(v);
-            if p.is_absolute() { p } else { cwd.join(p) }
-        });
+    let removed = plan::shaping_removed(std::env::vars());
+    if !removed.is_empty() {
+        eprintln!(
+            "note: removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
+            removed.join(", ")
+        );
+    }
     let at = plan::Where {
         repo: repo.clone(),
         cwd: cwd.clone(),
-        cargo_target_dir,
+        target_dir: Some(run::target_dir(&repo)?),
     };
     let p = plan::plan(&a, &at)?;
     if a.print {

@@ -4,8 +4,8 @@
 
 //! Running the plan: write the options file, run cargo in `fw/`, make the UF2.
 
-use crate::plan::{Plan, env_to_remove};
-use std::path::Path;
+use crate::plan::{Plan, env_to_remove, target_directory};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Write the options file unless it already holds exactly this text (so an
@@ -21,15 +21,43 @@ pub fn write_options(plan: &Plan) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", plan.options_path.display()))
 }
 
-/// Build (or clippy) and write the UF2; `out` copies the results.
-pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
-    write_options(plan)?;
+/// A cargo command run in `fw/` with the caller's build-shaping variables, the
+/// `KISEKI_*` ones and the outer `cargo run`'s removed (one source for the
+/// build: `fw/.cargo/config.toml`).
+pub fn cargo_command(repo: &Path) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
-    cmd.current_dir(repo.join("fw")).args(&plan.cargo_args);
+    cmd.current_dir(repo.join("fw"));
     for k in env_to_remove(std::env::vars().map(|(k, _)| k)) {
         cmd.env_remove(k);
     }
+    cmd
+}
+
+/// Where cargo puts the build of `fw/`: asked of cargo, so that
+/// `CARGO_TARGET_DIR` and a `build.target-dir` in any config are honoured.
+pub fn target_dir(repo: &Path) -> Result<PathBuf, String> {
+    let out = cargo_command(repo)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo metadata failed in fw/: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    target_directory(&text)
+        .map(PathBuf::from)
+        .ok_or_else(|| "cargo metadata gave no target_directory".to_string())
+}
+
+/// Build (or clippy) and write the UF2; `out` copies the results.
+pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
+    write_options(plan)?;
+    let mut cmd = cargo_command(repo);
+    cmd.args(&plan.cargo_args);
     for (k, v) in &plan.env_set {
         cmd.env(k, v);
     }

@@ -36,7 +36,7 @@ option below has a flag of the same name (`KISEKI_EDDY_PROBE_KHZ` is
 `--features bench-stream`; `cargo build-fw --help` lists them. A
 `KISEKI_*` variable in the environment is refused (the flags are the options).
 It refuses a simulator-only board. Run it from the top directory or any
-directory below it (not from `fw/`). The images are byte-identical to those of
+directory below it; from inside `fw/` cargo cannot find the tool (go up one directory). The caller's `RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_BUILD_*` and the like are removed from the build (the tool says so), so the images do not depend on them. Do not run two `cargo build-fw` of the same board family at the same time. The images are byte-identical to those of
 the commands below (measured at one checkout path: `fw/README.md`, "The build
 tool"). Building from a printer config (`--device`) is not built yet.
 

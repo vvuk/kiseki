@@ -45,15 +45,16 @@ pub struct Plan {
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the
-/// cargo target directory when the caller set `CARGO_TARGET_DIR`.
+/// cargo target directory as cargo reports it (`None`: `fw/target`).
 #[derive(Clone, Debug)]
 pub struct Where {
     /// Repository root (holds `fw/` and `configs/`).
     pub repo: PathBuf,
     /// The caller's working directory (relative paths start here).
     pub cwd: PathBuf,
-    /// `CARGO_TARGET_DIR` as the caller set it, if it did.
-    pub cargo_target_dir: Option<PathBuf>,
+    /// `target_directory` of `cargo metadata` in `fw/` (honours
+    /// `CARGO_TARGET_DIR`, `build.target-dir`); `None`: `fw/target`.
+    pub target_dir: Option<PathBuf>,
 }
 
 /// A `KISEKI_*` variable in the caller's environment is an error: the options
@@ -79,14 +80,43 @@ pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(),
     ))
 }
 
-/// The environment variables to remove from cargo's: every `KISEKI_*` and
-/// the ones the outer `cargo run` sets for this tool, which would otherwise
-/// leak into the build scripts of the inner cargo.
+/// Whether a variable shapes the build (flags, wrapper, profile, target,
+/// runner, linker) and so would make the image depend on the caller's
+/// environment. `fw/.cargo/config.toml` is the one source for these.
+/// `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` are kept: the tool asks
+/// cargo where the target directory is (`Where::target_dir`).
+pub fn shapes_build(k: &str) -> bool {
+    if matches!(k, "CARGO_TARGET_DIR" | "CARGO_BUILD_TARGET_DIR") {
+        return false;
+    }
+    matches!(
+        k,
+        "RUSTFLAGS"
+            | "RUSTDOCFLAGS"
+            | "RUSTC"
+            | "RUSTDOC"
+            | "RUSTC_WRAPPER"
+            | "RUSTC_WORKSPACE_WRAPPER"
+            | "CARGO_INCREMENTAL"
+    ) || k.starts_with("CARGO_ENCODED_")
+        || k.starts_with("CARGO_BUILD_")
+        || k.starts_with("CARGO_TARGET_")
+        || k.starts_with("CARGO_PROFILE_")
+        || k.starts_with("CARGO_UNSTABLE_")
+        || k.starts_with("CARGO_PATCH_")
+        || k.starts_with("CARGO_HOST_")
+}
+
+/// The environment variables to remove from cargo's: every `KISEKI_*`, the
+/// build-shaping ones (`shapes_build`) and the ones the outer `cargo run`
+/// sets for this tool, which would otherwise leak into the build scripts of
+/// the inner cargo.
 pub fn env_to_remove(vars: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = vars
         .into_iter()
         .filter(|k| {
             k.starts_with("KISEKI_")
+                || shapes_build(k)
                 || k.starts_with("CARGO_PKG_")
                 || k.starts_with("CARGO_BIN_EXE_")
                 || matches!(
@@ -101,6 +131,31 @@ pub fn env_to_remove(vars: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect();
     v.sort();
     v
+}
+
+/// The build-shaping variables among those set (for the note the tool prints).
+pub fn shaping_removed(vars: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    let mut v: Vec<String> = vars
+        .into_iter()
+        .filter(|(k, _)| shapes_build(k))
+        .map(|(k, _)| k)
+        .collect();
+    v.sort();
+    v
+}
+
+/// `target_directory` out of the text of `cargo metadata --format-version 1`.
+pub fn target_directory(metadata: &str) -> Option<String> {
+    let rest = metadata.split("\"target_directory\":\"").nth(1)?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
 }
 
 /// The ids of the board files in `configs/boards`.
@@ -220,7 +275,7 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
 
     let options_text = options.render();
     let target_dir = at
-        .cargo_target_dir
+        .target_dir
         .clone()
         .unwrap_or_else(|| at.repo.join("fw/target"));
     let options_path = target_dir
@@ -261,13 +316,10 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
         cargo_args.push("--features".into());
         cargo_args.push(features.join(","));
     }
-    let mut env_set = vec![(
+    let env_set = vec![(
         BUILD_OPTIONS_VAR.to_string(),
         options_path.display().to_string(),
     )];
-    if let Some(d) = &at.cargo_target_dir {
-        env_set.push(("CARGO_TARGET_DIR".into(), d.display().to_string()));
-    }
     let elf = target_dir
         .join(target.target())
         .join(profile)
@@ -310,7 +362,10 @@ impl Plan {
             self.target.build_feature(),
             self.profile
         ));
-        s.push_str(&format!("options:  {}\n", self.options_path.display()));
+        s.push_str(&format!(
+            "options:  {} (written by a build, not by --print)\n",
+            self.options_path.display()
+        ));
         for l in self.options_text.lines() {
             s.push_str(&format!("    {l}\n"));
         }

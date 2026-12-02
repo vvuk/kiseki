@@ -475,7 +475,22 @@ cargo target directory: `fw/target`, or `CARGO_TARGET_DIR`), and runs cargo in
 `fw/` with `KISEKI_BUILD_OPTIONS` set and every `KISEKI_*` and the
 `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, `CARGO_PRIMARY_PACKAGE`,
 `CARGO_BIN_NAME`, `CARGO_CRATE_NAME` variables of the outer `cargo run`
-removed from cargo's environment. A non-empty `KISEKI_*` variable in the tool's
+removed from cargo's environment, and so is every variable that shapes the
+build: `RUSTFLAGS`, `CARGO_ENCODED_*`, `RUSTC`, `RUSTC_WRAPPER`,
+`RUSTC_WORKSPACE_WRAPPER`, `RUSTDOCFLAGS`, `CARGO_BUILD_*` (not
+`CARGO_BUILD_TARGET_DIR`), `CARGO_TARGET_<triple>_*`, `CARGO_PROFILE_*`,
+`CARGO_INCREMENTAL` (the tool says so in one line when it removed any), so
+the image does not depend on the caller's environment: `fw/.cargo/config.toml`
+is the one source of flags. Settings in a user `~/.cargo/config.toml`
+(`build.rustflags`, ...) still apply, as to a direct build. The target
+directory is asked of cargo (`cargo metadata`), so `CARGO_TARGET_DIR` and a
+`build.target-dir` are honoured and the printed ELF path is right. Options
+files of other option sets stay in `<target dir>/kiseki-build/` (tiny, harmless,
+removed by `cargo clean`). Do not run two `cargo build-fw` of the same
+crate and profile at the same time (the EBB36 CAN and USB builds, say): cargo
+serialises the compile, but the ELF is copied (`--out`) after cargo returns and
+the other build may have replaced it by then; build them one after the other.
+A non-empty `KISEKI_*` variable in the tool's
 own environment is an error (naming it): the tool takes its options from its
 flags only. It prints the ELF path (and, for the RP2040, writes
 `kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). Flags are the
@@ -485,7 +500,9 @@ build options by name (`--link`, `--bootloader`, `--flash-kib`,
 `--tick-in-ram`, `--step-output`, `--status-pin`, `--spare-pins`,
 `--unused-motors`, `--fan-pwm`, `--neopixel`), `--set KEY=VALUE` for the
 bench options, `--features F,..` for cargo features (bench-stream, ...),
-`--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`.
+`--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`. A flag's value may
+not be empty or another flag; `--features` may not name a chip feature (the
+chip comes from the board's mcu).
 
 The tool builds what the plain commands above build: the crate's default
 chip feature with the default features whenever it fits the part (the EBB36's
