@@ -54,6 +54,7 @@ is used).
 | `configs/printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
 | `configs/printers/ender3-hwtest.kdl` | the config of the 2026-11-30 hardware session on that Ender 3: X/Y endstops, thermistors as `temperature-sensor`s, **no heater**, Z enabled but never homed |
 | `configs/printers/ender3-heat-hwtest.kdl` | the same machine with heaters (a layer over `ender3-hwtest.kdl`): hotend and bed as `heater`s, FAN0 bound to the hotend, first-run targets at most 220 / 70, bang-bang; the default Katapult image refuses to heat until the watchdog test (45) passes; not run on hardware (hardware tests 51-61, 63) |
+| `configs/printers/ender3-eddy-usb-hwtest.kdl` | the `ender3-hwtest.kdl` machine plus the BTT Eddy USB as a second device on its own USB cable (probe and coil thermistor read only, the probe not mounted, no Z homing); brought up on hardware 2026-12-02 (hardware tests 213, 214, 217, 218) |
 | `configs/printers/ender3-eddy-hwtest.kdl` | first-run config for the eddy probe on that Ender 3; **does not load as committed** until its `PLACEHOLDER` values are measured (hardware tests 190 to 195) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
 | `configs/printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |

@@ -1,0 +1,37 @@
+// Bench config for the BTT Eddy USB as a second device (hardware session
+// of 2026-12-02; hardware tests 213, 214, 217, 218): the machine of
+// `ender3-hwtest.kdl` included unchanged (no heater, Z enabled but never
+// homed), plus the Eddy USB on its own USB cable with its LDC1612 and its
+// coil thermistor. The probe is NOT mounted on the toolhead in this
+// session and Z has no homing block, so nothing here moves Z by the probe:
+// the probe is only configured and read.
+//
+// The Eddy USB image must be this config's (`cargo build-fw
+// configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`): 400 kHz on
+// the board's own pull-ups (test 217, 2026-12-02: the chip answers with
+// the RP2040's internal pull-ups off, at 100 and at 400 kHz).
+include "ender3-hwtest.kdl"
+format-version 1
+
+device "eddy" board="btt-eddy-usb" {
+    link "usb" id="eddy"
+}
+
+temperature-sensor "coil" sensor="eddy:TH0" {
+    sensor-type "ntc-100k-3950"
+}
+
+eddy-probe "eddy" sensor="eddy:LDC" {
+    chip "ldc1612" address=0x2a channel=0  // answers at 0x2A (test 213)
+    i2c-khz 400               // external pull-ups on the board (test 217)
+    reference-clock "external" hz=12_000_000  // user-stated: the board's 12 MHz oscillator
+    fin-divider 2
+    fref-divider 1
+    drive-current 15        // as ender3-eddy-hwtest.kdl; VERIFY (test 94)
+    sample-rate 250
+    deglitch "10mhz"
+    offset x=0 y=0          // not mounted
+    calibration-xy 117.5 117.5
+    home-trigger-height 2
+    far-flags "amplitude-high"
+}

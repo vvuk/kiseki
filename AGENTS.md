@@ -384,6 +384,8 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
 for c in ender3-skr-mini ender3-hwtest ender3-heat-hwtest ender3-eddy-hwtest; do \
   cargo build-fw configs/printers/$c.kdl --device main --print >/dev/null || break; done \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
 # the flash plan (dry run: touches no board, runs no probe-rs)
 cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --print >/dev/null \

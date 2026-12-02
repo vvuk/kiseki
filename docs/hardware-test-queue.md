@@ -5287,12 +5287,16 @@ internal pull-ups).
   3 000 µs (as #195: the bus is too slow for the latency budget).
 - [ ] With a scope (optional): SCL at 100 kHz, rise time.
 
+**Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** the device reports the LDC1612 ids 0x5449 0x3055 at address 0x2A on GPIO20/GPIO21 (address and pins confirmed). Coil in air, not moved: 3134.5 kHz (DATA about 35059400), spread +-10..17 Hz over 25 samples; about 250 polls with data per second (2537 in 10 s, 15036 in 60 s); no bus error in runs of 10 to 60 s. Poll timing, steady windows: 100 kHz internal pull-ups 1698..2981 us (typical 1860), longest interval 3656 us; 400 kHz external 523..2366 us (typical 753; another window 540..2935), longest interval 2773 us. The first window after bring-up is longer every time (maximum 3692..4143 us, interval up to 5079 us): above the 3 000 us bound, start-up only. The maximum near 2.9 ms does not depend on the bus clock, so it is not the bus (not investigated). One first reading showed `+- 0.0 Hz` over 25 samples (not investigated). Not done: readings against distance (5, 2, 0.5 mm), the 10 min stream, the refusal of a config without the bus lines, a scope.
+
 ## 214. Two devices: SKR Mini E3 + BTT Eddy USB bring-up
 
 - [ ] A printer config with `device "main"` (SKR) and `device "eddy"`
   (Eddy USB), the probe on `eddy:LDC`, Z homing by the probe: `machine`
   brings up both devices, both clock models settle, `eddy-probe` reads a height
   after calibration (`docs/eddy-probe.md`, "User procedure").
+
+**Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** both devices come up from one config (`machine configured`), `main` flashed with the config's image first; clock models after about 30 s: main -14.3 ppm, uncertainty 75 us; eddy +36.6 ppm, 191 us (at the first status: +69 ppm / 387 us and -298 ppm / 617 us). The probe is read through the session (#213). Not done: Z homing by the probe, calibration (the probe is not mounted).
 
 ## 215. Relayed-trigger latency, Eddy USB to the SKR (drivers off first)
 
@@ -5349,6 +5353,8 @@ the re-flash of #234 through the running image).
   kHz needs it under 300 ns, which 50-80 kOhm (datasheet 5.5.3.4) cannot
   give with any real bus capacitance.
 
+**Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** EXTERNAL PULL-UPS EXIST. Image with `--eddy-probe-pullups external` at 100 kHz and a config without `i2c-internal-pull-ups`: chip ids read, readings as with the internal pull-ups, poll 1711..2908 us (typical 1845), the same as with them on (so the 1 840 us typical against the estimated 1 410 us is not the pull-ups). Then 400 kHz external: ids read, typical poll 690..750 us, 15036 polls in 60 s without a bus error. The bench config now says `i2c-khz 400` with no internal pull-ups and the board runs that image. The idle-level log line was not read (no SWD probe), no scope.
+
 ## 218. BTT Eddy USB: coil thermistor at room temperature
 
 - [ ] Printer config with `temperature-sensor "coil" sensor="eddy:TH0" {
@@ -5358,6 +5364,8 @@ the re-flash of #234 through the running image).
   assumed 4.7 kOhm: measure it (power off, resistance from GPIO26's net to
   3.3 V) and fix `pullup-ohm` in the board file. Warming the coil board by
   hand raises the reading.
+
+**Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** coil 34.8..35.8 °C while the SKR's two thermistors in the same room read 23.5 and 24.4 °C: about 11 °C high, powered and running (not after 10 min unpowered). UNDECIDED between self-heating of the small board and another pull-up than 4.7 kOhm (the reading at a true 24 °C would fit about 7.7 kOhm): needs the resistance measurement or a reading right after a cold plug-in.
 
 ## 219. BTT Eddy USB: reboot into the ROM bootloader by software (ksk-cmut)
 
@@ -5996,6 +6004,8 @@ the re-flash of #234 through the running image).
   first and the last block of the application with `probe-rs read` and
   compare them with the image: equal confirms independently of
   REQUEST_BLOCK that the write took (open question 4).
+
+**Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** not run as written, but the first Katapult flash of the SKR on hardware happened here: `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device main --flash`, the old image on another schema. Without a terminal: refused, state unknown, nothing touched (exit 2). With `--accept-unknown-state`: the 1200-baud touch was reported as FAILED (`Broken pipe`, `Nothing was reset`, exit 2) although the board had entered Katapult (1d50:6177 on the same port 7-1.4): bean ksk-pkgs. Then `--port <the Katapult node> --yes`: written, verified, came back as `jv4d97r6md1r` with build hash 792dbebae1725e3b, exit 0, 5.9 s (132312 bytes).
 
 ## 232. Katapult flash: refusals and a board already in Katapult (ksk-ymwh) (needs the user)
 
