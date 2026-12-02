@@ -476,13 +476,17 @@ same CONNECT ... COMPLETE and the come-back check on that node's USB path.
 |---|---|---|
 | method | `katapult` + USB is the default for a Katapult board (the SKR needs no `--flash-method`); CAN still refused (slice 4); `--dead-board`, `--probe` refused with it | PROPOSED |
 | matching | USB port path + USB id `1d50:6177` (Katapult's default; a Katapult built with other ids is not recognised); path unknown: refused before the reset; several on the path: refused (exit 3) | PROPOSED |
-| CONNECT checks | application start, block size (multiple of 4, at most 116), MCU string containing the chip name to its line; the format of the MCU string is not in the recorded facts | PROPOSED |
+| CONNECT checks | application start, block size (multiple of 4, at most 112: REQUEST_BLOCK's reply, echo + address + block, must fit one frame), MCU string containing the chip name to its line; the format of the MCU string is not in the recorded facts | PROPOSED |
 | heater on | refused unless `--force-release` (the entry cuts heaters first) | PROPOSED |
 | lost replies | a link error or timeout on the bootloader request, and a missing COMPLETE acknowledgement, are not failures by themselves: the later checks decide (a real board resets right after replying) | PROPOSED |
-| retry | resend on NACK, busy (50 ms pause), timeout (500 ms); 8 sends per command; replies matched by command echo and block address | PROPOSED |
+| read-back check before writing | after CONNECT's checks and before the first SEND_BLOCK, REQUEST_BLOCK of the first block and of the last block the image will occupy, every assumed reply property checked (echo, address, exactly one block); anything unexpected: COMPLETE, nothing written, the assumption named; the first block is described (vector table, erased, or neither: a diagnostic for question 4) | PROPOSED |
+| retry | resend on NACK, busy (50 ms pause), timeout (500 ms; a 128-byte filler without `0x01` before the resend); 8 sends per command; acknowledgements matched by command echo and block address (an address sent earlier: a late reply, skipped; one never sent: the layout is wrong, failure at once); one error reply is waited past and answered by one resend, a second after that refuses | PROPOSED |
+| layout failures | every unconfirmed layout is kept in `katapult/assumed.rs` and named in the message when contradicted; SEND_BLOCK's reply can only be checked on the first block, after its page was erased: the message says so (no runnable application, bootloader intact, COMPLETE not sent); EOF's reply is accepted with or without a page count; a wrong assumption after the write never ends in COMPLETE | PROPOSED |
+| recoveries | every message after Katapult is reached names both: the same run with `--port <node>`, and the debug probe (`--flash-method probe-rs --dead-board`, test 229), which depends on none of the assumptions | PROPOSED |
+| Katapult's own end | the image must also end within Katapult's default flash size where it is smaller than the chip's (STM32H723: 256 KiB from the flash start), else refused before anything is touched | PROPOSED |
 | erase | none: blocks only (DECIDED); the simulated Katapult erases a page just before writing it, so the old image behind the new one's last page is kept and bytes of a written page not in the image are erased | DECIDED / impl |
-| verify | every block read back after EOF and compared (DECIDED); a difference: exit 3, "VERIFY FAILED", no COMPLETE | DECIDED |
-| signals | from the bootloader request to the end: counted, the transfer stops before the next block, no COMPLETE (before the first block: COMPLETE, the old image starts); locks held until the run returns; exit 3 with the recovery (`--port <node>`) | PROPOSED |
+| verify | every block read back after EOF and compared (DECIDED); a difference: exit 3, "VERIFY FAILED", no COMPLETE. The read-back is an early diagnostic: whether REQUEST_BLOCK reads the flash (not a buffer) is unconfirmed (question 4), so what proves the write is the come-back check (the new image boots and reports the build hash just built) | DECIDED |
+| signals | from the bootloader request to the end: counted, the transfer stops before the next block, no COMPLETE (before the first block: COMPLETE, the old image should start); the come-back wait ends at a signal (written and started, not checked); a command in flight is not cut (at most 8 x 500 ms); SIGKILL is the only hard stop; locks held until the run returns; exit 3 with the recoveries; output after a hangup never panics | PROPOSED |
 | exit codes | 3 for every failure with the board left in Katapult | impl |
 | `--usb-path` | stays slice 3 (RP2040); `--port` is the Katapult selector, as section 4.1 says | impl |
 | progress | not printed per block (a line before and after) | impl |
@@ -501,6 +505,19 @@ fake machine in virtual time, refusals included (`tests_katapult.rs`);
 end to end on the system environment over ptys with a private sysfs, by-id
 and `/dev` tree (`tests/katapult_pty.rs`, `tests/katapult_interrupt.rs`,
 `realtime` group, each binary under 10 s).
+
+Residual risk (review fix round): one assumption can only be checked by a
+command that changes the flash: SEND_BLOCK's reply layout. If it is wrong,
+the first block's page is already erased when the reply shows it; the board
+then has no runnable application, waits in Katapult with the bootloader
+intact, every rerun with `--port` fails the same way, and the way back is
+the debug probe (hardware test 229) until the interface description is
+corrected (`docs/katapult-interface.md` "Assumptions not yet confirmed").
+Every other assumed layout is exercised by CONNECT or by REQUEST_BLOCK
+before anything is written. Whether REQUEST_BLOCK reads the flash cannot be
+shown by the tool; the read-back check describes the first block before the
+write (the old image's vector table shows the flash), and the come-back
+check proves the write either way.
 
 Not shown without hardware (tests 231, 232): every interface fact in
 `docs/katapult-interface.md` "What the flash client relies on": the CRC on

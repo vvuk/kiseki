@@ -11,7 +11,8 @@
 
 use crate::env::Env;
 use crate::flow::{Pre, come_back};
-use crate::katapult::client::{Client, Port, Stage, transfer};
+use crate::katapult::assumed::Assumption;
+use crate::katapult::client::{Client, KError, Port, Stage, transfer};
 use crate::katapult::proto::ConnectInfo;
 use crate::{ExitKind, Failure, FlashPlan};
 use std::path::{Path, PathBuf};
@@ -29,20 +30,56 @@ pub(crate) fn load_image(p: &FlashPlan, env: &mut dyn Env) -> Result<Vec<u8>, Fa
     let elf = env.read_image(&t.elf).map_err(|e| {
         Failure::refused(format!("cannot read the image: {e}. Nothing was touched"))
     })?;
-    let img = crate::image::flat_binary(&elf, t.app_start, t.flash_end)
-        .map_err(|e| Failure::refused(format!("{}: {e}. Nothing was touched", t.elf.display())))?;
+    let end = katapult_end(&t.chip, t.flash_end);
+    let img = crate::image::flat_binary(&elf, t.app_start, end).map_err(|e| {
+        let why = if end < t.flash_end {
+            format!(
+                " (Katapult on {} writes only up to {end:#010x}, short of the chip's flash end {:#010x}: \
+                 docs/katapult-interface.md \"STM32H723\")",
+                t.chip, t.flash_end
+            )
+        } else {
+            String::new()
+        };
+        Failure::refused(format!(
+            "{}: {e}{why}. Nothing was touched",
+            t.elf.display()
+        ))
+    })?;
     Ok(img)
 }
 
-/// The largest block a frame can carry with its address (N <= 30 words).
-pub const MAX_BLOCK: u32 = 116;
+/// Where Katapult stops writing on this chip: the chip's flash end, or less
+/// where Katapult's own default flash size is smaller (STM32H723:
+/// `FLASH_SIZE` 256 KiB from 0x0800_0000, so at most 128 KiB behind its
+/// 128 KiB offset, `docs/katapult-interface.md` "STM32H723"). An image
+/// past it is refused before anything is touched: what Katapult does with
+/// such an address is not known (open question 6).
+pub fn katapult_end(chip: &str, flash_end: u32) -> u32 {
+    let c = chip.to_ascii_lowercase();
+    if c.starts_with("stm32h723") {
+        flash_end.min(0x0800_0000 + 256 * 1024)
+    } else {
+        flash_end
+    }
+}
+
+/// The largest block this client handles: REQUEST_BLOCK's reply carries
+/// the command echo and the address before the block, and a frame holds at
+/// most 30 words, so 28 words (SEND_BLOCK's frame, address and block, would
+/// allow 29; the reply is the tighter bound).
+pub const MAX_BLOCK: u32 = 112;
 
 /// Whether Katapult's MCU string names the board file's chip family: the
 /// chip name up to its family and line (`STM32G0B1RE` -> `stm32g0b1`),
 /// lower case, must occur in the string with everything but letters and
 /// digits removed.
 pub fn mcu_matches(chip: &str, reported: &str) -> bool {
-    let want: String = chip.to_ascii_lowercase().chars().take(9).collect();
+    let want: String = chip
+        .to_ascii_lowercase()
+        .chars()
+        .take(crate::katapult::assumed::MCU_FAMILY_CHARS)
+        .collect();
     let got: String = reported
         .to_ascii_lowercase()
         .chars()
@@ -192,9 +229,9 @@ pub(crate) fn run(
         let port = env.open_katapult(&node).map_err(|e| {
             in_bootloader(format!(
                 "{name} is in Katapult on {} (USB {usb}) but it cannot be opened ({e}); its old image is intact. \
-                 Recover: run the flash again with --port {}, or power-cycle the board to start the old image",
+                 Power-cycle the board to start the old image. {}",
                 node.display(),
-                node.display()
+                recover(&node)
             ))
         })?;
         write(p, env, &name, port, img, &node, &usb)?;
@@ -221,8 +258,10 @@ pub(crate) fn already_in(
     let usb = env.usb_path(&node);
     env.say(&format!(
         "{name}: {port} is a Katapult bootloader{} (no Kiseki image is running: nothing to check or release). \
-         It is written because --port names it",
-        usb.as_deref().map(|u| format!(" on USB {u}")).unwrap_or_default()
+         It is written because --port names it: which board this is can NOT be checked, only its chip family ({}) \
+         and application start, after CONNECT",
+        usb.as_deref().map(|u| format!(" on USB {u}")).unwrap_or_default(),
+        p.target.chip
     ));
     confirm(p, env, &name, port, &[])?;
     env.hold_interrupts(true);
@@ -304,7 +343,65 @@ fn wait_for_katapult(
     }
 }
 
-/// CONNECT, check, write, verify, COMPLETE.
+/// Both recoveries for a board left in Katapult: the same run again on the
+/// waiting node, and the debug probe, which does not depend on any
+/// assumption about Katapult's replies.
+fn recover(node: &Path) -> String {
+    format!(
+        "Recover: run the flash again with --port {} while it waits (after a reset or power cycle reach Katapult by its \
+         double reset or button); if that fails the same way, flash with the debug probe: the same `cargo build-fw ... --flash` \
+         command with `--flash-method probe-rs --dead-board` (hardware test 229), which does not depend on Katapult's replies",
+        node.display()
+    )
+}
+
+/// The note added when a reply contradicted an assumed layout.
+fn layout_note(a: Option<Assumption>) -> String {
+    a.map(|a| {
+        format!(
+            " The reply contradicts {a}: the interface description needs correcting (report this message); \
+             until then this Katapult cannot be flashed by this tool"
+        )
+    })
+    .unwrap_or_default()
+}
+
+/// What the block at the application start holds before the write, as a
+/// diagnostic for open question 4 (does REQUEST_BLOCK read the flash): an
+/// image's vector table (stack pointer in RAM, reset vector in the
+/// application area, odd for Thumb) shows the flash's current contents.
+pub fn describe_first_block(b: &[u8], app_start: u32, flash_end: u32) -> String {
+    let w = |i: usize| crate::katapult::proto::word(b, i).unwrap_or(0);
+    let (sp, reset) = (w(0), w(1));
+    if b.iter().all(|&x| x == 0xFF) {
+        "erased (no application): REQUEST_BLOCK reads erased flash or an erased buffer".into()
+    } else if (0x2000_0000..0x4000_0000).contains(&sp)
+        && reset & 1 == 1
+        && (app_start..flash_end).contains(&(reset & !1))
+    {
+        format!(
+            "a vector table (stack {sp:#010x}, reset {reset:#010x}): the current image, so REQUEST_BLOCK reads the flash"
+        )
+    } else {
+        format!(
+            "neither erased nor a vector table (first words {sp:#010x} {reset:#010x}): if the board held an image, \
+             REQUEST_BLOCK may not read the flash (open question 4); the come-back check decides"
+        )
+    }
+}
+
+/// CONNECT, check, the non-destructive read-back check, write, verify,
+/// COMPLETE.
+///
+/// Every unconfirmed reply layout is first exercised by a command that
+/// changes nothing (CONNECT, then REQUEST_BLOCK of the first and the last
+/// block the image will occupy); if one is not as assumed, COMPLETE is sent
+/// and nothing is written. SEND_BLOCK's reply can only be seen by sending
+/// one: its layout is checked on the first block (which may already have
+/// erased the first page). A wrong assumption after the write never ends
+/// in COMPLETE. The read-back after the write is an early diagnostic; what
+/// proves the write is the come-back check (the new image boots and
+/// reports the build hash just built).
 fn write(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -316,22 +413,28 @@ fn write(
 ) -> Result<(), Failure> {
     let at = format!("{} (USB {usb})", node.display());
     let mut c = Client::new(port, env.clock());
-    let again = format!(
-        "Recover: run the flash again with --port {} while it waits (after a reset or power cycle reach Katapult by its double reset or button)",
-        node.display()
-    );
+    let again = recover(node);
     let info = c.connect().map_err(|e| {
+        let note = layout_note(match &e {
+            KError::Layout { assumption, .. } => Some(*assumption),
+            _ => None,
+        });
         in_bootloader(format!(
-            "Katapult on {at} does not answer CONNECT ({e}); nothing was written, {name}'s old image is intact. {again}, \
-             or power-cycle to start the old image"
+            "Katapult on {at} does not answer CONNECT as expected ({e}); nothing was written, {name}'s old image is intact. \
+             Power-cycle to start the old image.{note} {again}"
         ))
     })?;
     env.say(&format!(
         "Katapult on {at}: MCU `{}`, application at {:#010x}, block {} bytes, version `{}`",
         info.mcu, info.app_start, info.block_size, info.version
     ));
+    // Assumed (not confirmed): Katapult accepts COMPLETE in a session with
+    // nothing written and starts the application.
     let abort = |c: &mut Client<Box<dyn Port>>| match c.complete() {
-        Ok(()) => "COMPLETE was sent: the old image starts again".to_string(),
+        Ok(()) => {
+            "COMPLETE was sent: the old image should start again (if it does not, power-cycle)"
+                .to_string()
+        }
         Err(e) => format!(
             "COMPLETE failed ({e}): it waits in Katapult; power-cycle to start the old image"
         ),
@@ -344,6 +447,26 @@ fn write(
     }
     let block = info.block_size as usize;
     let total = img.len().div_ceil(block);
+    let last = info.app_start + ((total.max(1) - 1) * block) as u32;
+    match c.preflight(info.app_start, last, block) {
+        Ok((first, _)) => env.say(&format!(
+            "read-back check before writing: blocks at {:#010x} and {last:#010x} read as assumed; the first holds {}",
+            info.app_start,
+            describe_first_block(&first, info.app_start, p.target.flash_end)
+        )),
+        Err(e) => {
+            let note = layout_note(match &e {
+                KError::Layout { assumption, .. } => Some(*assumption),
+                _ => None,
+            });
+            let r = abort(&mut c);
+            return Err(Failure::failed(format!(
+                "refused before writing: the read-back check of the blocks at {:#010x} and {last:#010x} failed ({e}). \
+                 Nothing was written; {r}.{note} {again}",
+                info.app_start
+            )));
+        }
+    }
     env.say(&format!(
         "writing {} bytes ({total} blocks of {block}) to {:#010x}, then reading every block back",
         img.len(),
@@ -364,7 +487,8 @@ fn write(
     match r {
         Ok(()) => {
             env.say(&format!(
-                "written and verified {total} blocks ({} resends, {} NACKs); COMPLETE acknowledged: the new image starts",
+                "written and read back {total} blocks ({} resends, {} NACKs); COMPLETE acknowledged: the new image starts \
+                 (the come-back check proves the write)",
                 st.resends, st.nacks
             ));
             Ok(())
@@ -376,6 +500,7 @@ fn write(
             } else {
                 "flash failed"
             };
+            let note = layout_note(e.assumption());
             Err(match e.stage {
                 Stage::BeforeWrite => {
                     let r = abort(&mut c);
@@ -383,28 +508,37 @@ fn write(
                         "{head} before the first block: nothing was written, {name}'s old image is intact; {r}"
                     ))
                 }
+                Stage::Writing { done: 0, .. } if e.assumption().is_some() => {
+                    in_bootloader(format!(
+                        "{head} at the first block ({}): Katapult took the block and erased the first page at {:#010x} \
+                     (and may have written it), so {name} has NO runnable application and waits in Katapult on {at}; \
+                     the bootloader itself is intact. COMPLETE was not sent.{note} Running the flash again will fail the \
+                     same way until then. {again}",
+                        e.why, info.app_start
+                    ))
+                }
                 Stage::Writing { done, total } => in_bootloader(format!(
                     "{head} at block {} of {total} ({}): {name} holds a PARTIAL image and waits in Katapult on {at}; \
-                     the bootloader itself is intact. It will not run a usable image until flashed again. {again}",
+                     the bootloader itself is intact. It will not run a usable image until flashed again.{note} {again}",
                     done + 1,
                     e.why
                 )),
                 Stage::Verifying => in_bootloader(format!(
                     "{head} while reading the image back ({}): every block was written but not every block was checked; \
-                     {name} waits in Katapult on {at}, not started. {again}",
+                     {name} waits in Katapult on {at}, not started (COMPLETE was not sent).{note} {again}",
                     e.why
                 )),
                 Stage::Mismatch { addr } => in_bootloader(format!(
                     "VERIFY FAILED: the block at {addr:#010x} reads back different from the image. {name} holds a damaged image \
-                     and waits in Katapult on {at}, not started. {again}; if it fails the same way, the flash may be worn or \
-                     the bootloader is not the one expected"
+                     and waits in Katapult on {at}, not started; if it fails the same way, the flash may be worn or \
+                     the bootloader is not the one expected. {again}"
                 )),
                 Stage::Completing => {
                     // The bootloader resets right after its reply, so the
                     // reply can be lost with the USB device; whether the
                     // new image started is what the come-back check sees.
                     env.say(&format!(
-                        "written and verified {total} blocks; COMPLETE was not acknowledged ({}): checking whether the new image started",
+                        "written and read back {total} blocks; COMPLETE was not acknowledged ({}): checking whether the new image started",
                         e.why
                     ));
                     return Ok(());

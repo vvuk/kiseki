@@ -113,12 +113,24 @@ pub enum Scan {
 #[derive(Clone, Debug, Default)]
 pub struct Scanner {
     buf: std::collections::VecDeque<u8>,
+    discard: bool,
 }
 
 impl Scanner {
     /// An empty scanner.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A scanner that, after a bad frame whose length's bytes have all
+    /// arrived, discards all of them instead of rescanning them (the other
+    /// reading of the user's "drop bytes up to the next 0x01"; which one
+    /// Katapult does is not confirmed). For the simulated bootloader.
+    pub fn discarding() -> Self {
+        Scanner {
+            buf: std::collections::VecDeque::new(),
+            discard: true,
+        }
     }
 
     /// Take in received bytes.
@@ -163,7 +175,11 @@ impl Scanner {
         let f: Vec<u8> = self.buf.iter().take(len).copied().collect();
         let crc = u16::from_le_bytes([f[len - 4], f[len - 3]]);
         if f[len - 2] != END0 || f[len - 1] != END1 || crc16(&f[2..len - 4]) != crc {
-            self.buf.pop_front();
+            if self.discard {
+                self.buf.drain(..len);
+            } else {
+                self.buf.pop_front();
+            }
             return Some(Scan::Bad);
         }
         self.buf.drain(..len);
@@ -182,7 +198,9 @@ pub fn word(p: &[u8], i: usize) -> Option<u32> {
 
 /// The bootloader's facts from CONNECT's reply (after the command echo):
 /// protocol version (the low 3 bytes), application start address, block
-/// size, then the MCU type string, a NUL, the software version string.
+/// size, then the MCU type string, a NUL, the software version string. The
+/// layout is an unconfirmed assumption (open question 2): its positions are
+/// in [`super::assumed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectInfo {
     /// Protocol version (low 3 bytes of the word).
@@ -200,11 +218,12 @@ pub struct ConnectInfo {
 impl ConnectInfo {
     /// Parse CONNECT's results (the ACK payload after the echo word).
     pub fn parse(r: &[u8]) -> Result<ConnectInfo, String> {
+        use super::assumed as a;
         let short = || "CONNECT reply shorter than three words".to_string();
-        let protocol = word(r, 0).ok_or_else(short)? & 0x00FF_FFFF;
-        let app_start = word(r, 1).ok_or_else(short)?;
-        let block_size = word(r, 2).ok_or_else(short)?;
-        let rest = &r[12..];
+        let protocol = word(r, a::CONNECT_PROTOCOL_WORD).ok_or_else(short)? & 0x00FF_FFFF;
+        let app_start = word(r, a::CONNECT_APP_START_WORD).ok_or_else(short)?;
+        let block_size = word(r, a::CONNECT_BLOCK_SIZE_WORD).ok_or_else(short)?;
+        let rest = r.get(a::CONNECT_STRINGS_AT..).unwrap_or_default();
         let text = |b: &[u8]| {
             String::from_utf8_lossy(b)
                 .trim_end_matches('\0')

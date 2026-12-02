@@ -35,6 +35,20 @@ pub struct SimKatapult {
     pub wrong_read_back: Option<u32>,
     /// Fault: the next this many commands get BUSY.
     pub busy: u32,
+    /// Reply layouts (the assumed ones by default; others to test what
+    /// the client does when an assumption is wrong).
+    pub layout: SimLayout,
+    /// SEND_BLOCK of a block already written in this session gets the
+    /// error reply (open question 5's unfavourable answer).
+    pub refuse_rewrite: bool,
+    /// REQUEST_BLOCK returns a RAM copy of the blocks received in this
+    /// session (zeros elsewhere) instead of the flash (open question 4's
+    /// unfavourable answer).
+    pub read_buffer: bool,
+    /// Every SEND_BLOCK address received well formed, in order.
+    pub block_addrs: Vec<u32>,
+    received: BTreeSet<u32>,
+    ram: std::collections::BTreeMap<u32, Vec<u8>>,
     scanner: Scanner,
     nack_armed: bool,
     /// The page being gathered: (page index, its bytes).
@@ -66,6 +80,12 @@ impl SimKatapult {
             page,
             wrong_read_back: None,
             busy: 0,
+            layout: SimLayout::default(),
+            refuse_rewrite: false,
+            read_buffer: false,
+            block_addrs: Vec::new(),
+            received: BTreeSet::new(),
+            ram: std::collections::BTreeMap::new(),
             scanner: Scanner::new(),
             nack_armed: true,
             page_buf: None,
@@ -94,6 +114,12 @@ impl SimKatapult {
             2048,
             old,
         )
+    }
+
+    /// Resynchronise as the discarding reading of the rule does (see
+    /// [`Scanner::discarding`]).
+    pub fn discard_swallowed(&mut self) {
+        self.scanner = Scanner::discarding();
     }
 
     fn flush(&mut self) {
@@ -142,6 +168,11 @@ impl SimKatapult {
                 if data.len() != bs || (!self.started && addr != start) {
                     return Self::error();
                 }
+                self.block_addrs.push(addr);
+                if !self.received.insert(addr) && self.refuse_rewrite {
+                    return Self::error();
+                }
+                self.ram.insert(addr, data.to_vec());
                 self.started = true;
                 let p = o / self.page;
                 if self.page_buf.as_ref().is_some_and(|(q, _)| *q != p) {
@@ -159,11 +190,19 @@ impl SimKatapult {
                     (p, b)
                 });
                 buf[o - at..o - at + bs].copy_from_slice(data);
-                Self::ack(proto::SEND_BLOCK, &addr.to_le_bytes())
+                if self.layout.send_ack_addr {
+                    Self::ack(proto::SEND_BLOCK, &addr.to_le_bytes())
+                } else {
+                    Self::ack(proto::SEND_BLOCK, &[])
+                }
             }
             proto::EOF => {
                 self.flush();
-                Self::ack(proto::EOF, &self.pages_written.to_le_bytes())
+                if self.layout.eof_count {
+                    Self::ack(proto::EOF, &self.pages_written.to_le_bytes())
+                } else {
+                    Self::ack(proto::EOF, &[])
+                }
             }
             proto::REQUEST_BLOCK => {
                 let Some(addr) = proto::word(&f.payload, 0) else {
@@ -172,12 +211,21 @@ impl SimKatapult {
                 let Some(o) = offset(addr) else {
                     return Self::error();
                 };
-                let mut r = addr.to_le_bytes().to_vec();
-                let mut d = self.flash[o..o + bs].to_vec();
+                let mut r = if self.layout.request_ack_addr {
+                    addr.to_le_bytes().to_vec()
+                } else {
+                    Vec::new()
+                };
+                let mut d = if self.read_buffer {
+                    self.ram.get(&addr).cloned().unwrap_or_else(|| vec![0; bs])
+                } else {
+                    self.flash[o..o + bs].to_vec()
+                };
                 if self.wrong_read_back == Some(addr) {
                     d[0] ^= 0x5A;
                 }
                 r.extend_from_slice(&d);
+                r.resize(r.len() + self.layout.request_extra, 0);
                 Self::ack(proto::REQUEST_BLOCK, &r)
             }
             proto::COMPLETE => {
@@ -225,6 +273,30 @@ impl SimKatapult {
     }
 }
 
+/// Reply layouts of the simulated bootloader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimLayout {
+    /// SEND_BLOCK's ACK carries the address after the echo.
+    pub send_ack_addr: bool,
+    /// REQUEST_BLOCK's ACK carries the address before the data.
+    pub request_ack_addr: bool,
+    /// Extra bytes after REQUEST_BLOCK's data (a multiple of 4).
+    pub request_extra: usize,
+    /// EOF's ACK carries the page count.
+    pub eof_count: bool,
+}
+
+impl Default for SimLayout {
+    fn default() -> Self {
+        SimLayout {
+            send_ack_addr: true,
+            request_ack_addr: true,
+            request_extra: 0,
+            eof_count: true,
+        }
+    }
+}
+
 /// A fault on the link, keyed by the index of the host's frame (0-based:
 /// every `send`, resends included) or of the bootloader's reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +316,8 @@ pub enum Fault {
     CorruptReply(u32),
     /// The reply to the host's frame `n` arrives after this delay.
     DelayReply(u32, Duration),
+    /// The reply to the host's frame `n` arrives twice.
+    DuplicateReply(u32),
     /// From the host's frame `n` on, nothing arrives either way (a cut
     /// cable).
     CutOff(u32),
@@ -324,8 +398,11 @@ impl Port for SimPort {
                 _ => None,
             })
             .unwrap_or(Duration::ZERO);
-        self.inbox
-            .push((self.clock.now() + self.latency + delay, reply));
+        let at = self.clock.now() + self.latency + delay;
+        if self.has(&Fault::DuplicateReply(n)) {
+            self.inbox.push((at + self.latency, reply.clone()));
+        }
+        self.inbox.push((at, reply));
         Ok(())
     }
 

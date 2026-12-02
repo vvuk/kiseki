@@ -437,3 +437,18 @@ fn chip_features_are_refused() {
     }
     assert!(parse("btt-skr-mini-e3-v3.0 --board --features bench-stream").is_ok());
 }
+
+/// `--bootloader katapult@<offset>`: a parsable offset moves the application
+/// start; a malformed one is an error naming it, never a silent fall-back
+/// to the board file's offset (flash2 review finding 17).
+#[test]
+fn bootloader_offset_is_parsed_or_refused() {
+    let p = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@0x1000").unwrap();
+    assert_eq!(p.flash.app_start, 0x0800_1000);
+    let p = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@8192").unwrap();
+    assert_eq!(p.flash.app_start, 0x0800_2000);
+    let e = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@0x2g00")
+        .err()
+        .unwrap();
+    assert!(e.contains("`0x2g00` cannot be parsed"), "{e}");
+}

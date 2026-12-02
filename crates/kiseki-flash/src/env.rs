@@ -350,6 +350,7 @@ pub const STOP_GRACE: Duration = Duration::from_secs(2);
 ///   few seconds finish leaves a whole one) and the flow then stops
 ///   before the reset; a second one stops the write at once.
 pub mod interrupt {
+    use std::io::Write as _;
     use std::sync::Arc;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -429,17 +430,22 @@ pub mod interrupt {
                         SIGTERM => "SIGTERM",
                         _ => "SIGHUP",
                     };
+                    // Writes ignore errors: after a hangup the terminal
+                    // returns EIO, and `eprintln!` would panic.
+                    let mut e = std::io::stderr();
                     if s.transfer.load(Ordering::SeqCst) {
-                        eprintln!(
+                        let _ = writeln!(
+                            e,
                             "\n{name}: stopping after the current Katapult block (the bootloader stays waiting; locks are held until then)"
                         );
                     } else if n == 1 && s.download.load(Ordering::SeqCst) {
-                        eprintln!(
+                        let _ = writeln!(
+                            e,
                             "\n{name}: interrupt held until `probe-rs download` ends (a cut-off write leaves a partial image); \
                              the board will NOT be reset afterwards. Interrupt again to stop the write now."
                         );
                     } else {
-                        eprintln!("\n{name}: stopping the running probe-rs");
+                        let _ = writeln!(e, "\n{name}: stopping the running probe-rs");
                     }
                 }
             })
@@ -508,7 +514,7 @@ impl Env for SystemEnv {
         if !self.interactive() {
             return false;
         }
-        print!("{prompt} [y/N] ");
+        let _ = write!(std::io::stdout(), "{prompt} [y/N] ");
         let _ = std::io::stdout().flush();
         let mut l = String::new();
         if std::io::stdin().lock().read_line(&mut l).is_err() {
@@ -518,7 +524,10 @@ impl Env for SystemEnv {
     }
 
     fn say(&mut self, line: &str) {
-        println!("{line}");
+        // Not `println!`: after a hangup (SIGHUP, a closed terminal) the
+        // write fails with EIO and `println!` would panic (exit 101
+        // instead of the flash's own code).
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
 
     fn interrupted(&self) -> bool {

@@ -5,6 +5,7 @@
 //! `cargo build-fw` (alias of `run -q -p kiseki-fwbuild --`): see the crate docs.
 
 use kiseki_fwbuild::{args, flash, plan, run};
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,7 +22,9 @@ fn main() -> ExitCode {
     match go(&argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, e)) => {
-            eprintln!("error: {e}");
+            // A closed terminal (SIGHUP) must not turn the exit code into a
+            // panic's 101: the write's error is ignored.
+            let _ = writeln!(std::io::stderr(), "error: {e}");
             ExitCode::from(code)
         }
     }
@@ -34,7 +37,7 @@ fn go(argv: &[String]) -> Result<(), (u8, String)> {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
         match kiseki_flash::flash(&fp, &mut env) {
             Ok(line) => {
-                println!("{line}");
+                let _ = writeln!(std::io::stdout(), "{line}");
                 Ok(())
             }
             Err(f) => Err((f.kind as u8, f.message)),

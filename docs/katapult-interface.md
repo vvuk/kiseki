@@ -217,13 +217,52 @@ depends on. None is verified on hardware yet (hardware tests 231, 232).
 | first bad frame one NACK, then silence until a valid frame; a corrupted length waits for that many bytes | user statement 2026-12-01 | no |
 | CONNECT `0x11` (no payload) -> version, application start, block size, MCU string, NUL, version string | protocol.md | no; that CONNECT takes no payload is our reading |
 | SEND_BLOCK `0x12` payload = address word + one block; reply echoes the address as word 1; first block at the application start | protocol.md | no |
-| EOF `0x13` flushes; reply word 1 = pages written (not checked by the client) | protocol.md | no |
-| REQUEST_BLOCK `0x14` payload = address word; reply = address word + block | protocol.md | no |
+| EOF `0x13` flushes; reply word 1 = pages written (informational: a reply with the echo only is accepted) | protocol.md | no |
+| REQUEST_BLOCK `0x14` payload = address word; reply = address word + exactly one block | protocol.md | no |
 | COMPLETE `0x15`: reply, then the application starts | protocol.md | no |
+| COMPLETE in a session with nothing written (after a CONNECT mismatch, a failed read-back check or an interrupt before the first block) is accepted and starts the old application | **assumption**; the messages say "should start" | no |
+| REQUEST_BLOCK returns the flash's contents (not a buffer of what was sent) | **assumption** (question 4); the read-back is an early diagnostic only, the come-back check proves the write | no |
+| bytes that are not `0x01` outside a frame are dropped without a reply (the filler before a resend relies on it) | our reading of "drop bytes up to the next `0x01`" | no |
 | no whole-area erase; each page erased just before it is written | user statement 2026-12-01 | no |
 | USB id `1d50:6177` (default; configurable at Katapult build time), CDC-ACM | `src/Kconfig`, README (section "USB enumeration") | no |
 | the USB device appears on the same port path after the reset, within 10 s | assumption (same physical port) | no |
 | the MCU string contains the chip name to its line (`stm32g0b1`) | **not in the recorded facts**: guess, question to the user | no |
+
+## Assumptions not yet confirmed
+
+The interface facts above leave six questions open (put to the user
+2026-12-01, flash slice 2 handoff). The client keeps every assumed answer
+in one place, `crates/kiseki-flash/src/katapult/assumed.rs` (one item per
+question; a reply that contradicts one is reported naming it), so an answer
+is a small change there and in the simulated bootloader's defaults
+(`katapult/sim.rs`).
+
+The order of the session is built so that each assumption is exercised as
+early and as harmlessly as it can be: CONNECT and its checks, then a
+read-back check of the first block and of the last block the image will
+occupy (REQUEST_BLOCK, which changes nothing) before the first SEND_BLOCK.
+Anything unexpected up to that point sends COMPLETE and writes nothing.
+SEND_BLOCK's reply can only be seen by sending one; it is checked on the
+first block. Every message after Katapult is reached names both
+recoveries: the same run again with `--port <node>`, and, if that fails
+the same way, the debug probe (`--flash-method probe-rs --dead-board`,
+hardware test 229), which does not depend on any of these assumptions.
+
+| # | assumption | where the client relies on it | if it is wrong | revealed by |
+|---|---|---|---|---|
+| 1 | CONNECT's MCU type string contains the chip family (`stm32g0b1`, letters and digits, any case) | `assumed::MCU_FAMILY_CHARS`, `katflow::mcu_matches` | the check refuses after CONNECT, COMPLETE is sent, nothing is written: **safe** (the flash is refused until the rule is corrected) | 231 (the CONNECT line shows the string) |
+| 2 | CONNECT takes no payload; its reply is [echo][version][application start][block size][MCU NUL version] | `assumed::CONNECT_*`, `proto::ConnectInfo::parse` | no ACK, an error reply, or misparsed facts: the CONNECT checks refuse, COMPLETE, nothing written: **safe** (unless a shifted word happens to equal the application start and a valid block size) | 231 |
+| 3 | REQUEST_BLOCK's reply is [echo][address][exactly one block]; SEND_BLOCK's is [echo][address]; EOF's is [echo] with or without a page count | `assumed::BLOCK_ADDR_WORD`, `REQUEST_DATA_AT`, `EOF_PAGES_WORD`; `client::match_ack`, `request_block`, `eof` | REQUEST_BLOCK: found by the read-back check before any write, COMPLETE, nothing written: **safe**. EOF: any layout is accepted. SEND_BLOCK: found at the first block, at once (an acknowledgement carrying an address never sent): the first page is already erased, so the board has **no runnable application** and waits in Katapult, bootloader intact, COMPLETE not sent; `--port` fails the same way; recover with the debug probe | 231 (by its first lines) |
+| 4 | REQUEST_BLOCK reads the flash, not a buffer, and is answered before EOF as well as after it | `assumed::READ_BACK_AFTER_EOF`; the read-back check before writing; the read-back after EOF | a buffer: the read-back after the write proves nothing (the come-back check, which requires the new image to boot and report the build hash just built, is what proves the write and still catches a write that did not take); REQUEST_BLOCK refused before EOF: the read-back check fails, nothing written, **safe** | 231 step "first block" (the read-back check describes the first block: the old image's vector table means it reads flash) |
+| 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
+| 6 | Katapult rejects an address past its flash; it reports no flash size | `katflow::katapult_end` (the board file's flash end, or less where Katapult's default `FLASH_SIZE` is smaller: STM32H723, 256 KiB from `0x0800_0000`) | the client never sends such an address: an image past the end is refused before anything is touched | — |
+
+Two more readings the client depends on, not among the six questions:
+
+| reading | where | if wrong |
+|---|---|---|
+| after a bad frame the bootloader rescans the swallowed bytes, or discards them (either works) | the filler of 128 bytes without `0x01` sent before a resend after a timeout (`assumed::FILLER`) | — both are handled; tested with a simulated bootloader of each kind |
+| COMPLETE with nothing written starts the old application | the refusals after CONNECT | the board waits in Katapult: power-cycle (messages say "should start") |
 
 ## Flash protocol (facts used by flash slice 2)
 
@@ -295,12 +334,18 @@ NACK and resynchronisation (user statement 2026-12-01, not verified by us):
 
 Consequences for our client: a NACK and a missing reply both mean "resend";
 after a timeout the frame may still be half-consumed on the bootloader's side
-(a corrupted length), so a resend can itself be swallowed as the tail of the
-bad frame and several resends may go unanswered before one is accepted: the
-retry budget must allow for that (a too-long length waits for at most 128
-bytes in total), and a resend must never be counted as a second write (blocks
-are addressed, so writing a block twice is harmless). The simulated Katapult
-used in the tests behaves exactly as this table says.
+(a corrupted length), so a resend could itself be swallowed as the tail of
+the bad frame. Whether the bootloader then rescans the swallowed bytes or
+discards them is not stated ("drop bytes up to the next `0x01`" reads
+either way); if it discards them, a block whose data holds a frame start
+with a long length could capture every identical resend. The client
+therefore sends 128 bytes without `0x01` before each resend after a
+timeout: a frame that waits completes inside them and fails, and the
+resend's own start is found under either reading. A resend must never be
+counted as a second write (blocks are addressed, so writing a block twice
+writes the same bytes; whether Katapult accepts it is question 5 above).
+The simulated Katapult used in the tests behaves as this table says, with
+either reading.
 
 ### CAN identifiers and node id assignment: user-provided description (2026-12-01)
 

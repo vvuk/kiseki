@@ -641,6 +641,14 @@ pub(crate) fn come_back(
         if clock.now() >= end {
             break;
         }
+        if env.interrupted() {
+            // Nothing is left to protect: the image is written and the
+            // board was started; only the check is skipped.
+            return Err(Failure::failed(format!(
+                "interrupted while waiting for {name} to come back: the image was written and the board started; \
+                 it was NOT checked that the new image runs. Check with `kiseki-cli devices`"
+            )));
+        }
         clock.sleep(p.timeouts.poll);
     }
     let old = old_id

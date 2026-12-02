@@ -72,6 +72,8 @@ struct KFake {
     back_hash: u64,
     image_elf: Vec<u8>,
     interactive: bool,
+    /// The new image appears on USB after COMPLETE.
+    comes_back: bool,
 }
 
 impl KFake {
@@ -95,6 +97,7 @@ impl KFake {
             back_hash: HASH,
             image_elf: crate::image::tests::elf(&[(START, &image())]),
             interactive: false,
+            comes_back: true,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -177,7 +180,8 @@ impl Env for KFake {
         match self.s.borrow().phase {
             Phase::App => vec![("a".into(), "/dev/ttyACM0".into())],
             Phase::Boot => vec![],
-            Phase::New => vec![("a".into(), "/dev/ttyACM2".into())],
+            Phase::New if self.comes_back => vec![("a".into(), "/dev/ttyACM2".into())],
+            Phase::New => vec![],
         }
     }
     fn usb_path(&self, path: &Path) -> Option<String> {
@@ -302,10 +306,13 @@ fn flashes_verifies_and_comes_back() {
     let dev = f.dev();
     assert_eq!(dev.image(3000), image().as_slice());
     assert!(dev.completed);
-    // every block written then read back: 47 blocks of 64
+    // every block written then read back: 47 blocks of 64; two blocks read
+    // before the first write (the first and the last)
     let n = |k| dev.commands.iter().filter(|&&c| c == k).count();
     assert_eq!(n(0x12), 47);
-    assert_eq!(n(0x14), 47);
+    assert_eq!(n(0x14), 2 + 47);
+    let cmds: Vec<u8> = dev.commands.clone();
+    assert_eq!(&cmds[..4], &[0x11, 0x14, 0x14, 0x12], "{cmds:x?}");
     assert_eq!(n(0x13), 1);
     let log = f.log();
     let pos = |p: &str| log.iter().position(|l| l.starts_with(p)).unwrap();
@@ -519,7 +526,8 @@ fn verify_mismatch_is_a_loud_failure() {
 #[test]
 fn interrupt_stops_between_blocks() {
     let mut f = KFake::new();
-    f.s.borrow_mut().interrupt_after = Some(10);
+    // CONNECT, two read-back checks, then blocks
+    f.s.borrow_mut().interrupt_after = Some(12);
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
     assert!(
@@ -565,4 +573,178 @@ fn interactive_asks_once() {
     f.interactive = true;
     run(&mut f).unwrap();
     assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+}
+
+fn both_recoveries(m: &str) {
+    assert!(m.contains("--port /dev/ttyACM1"), "{m}");
+    assert!(
+        m.contains("--flash-method probe-rs --dead-board") && m.contains("does not depend"),
+        "{m}"
+    );
+}
+
+/// A REQUEST_BLOCK reply laid out other than assumed is found by the
+/// read-back check before the first write: COMPLETE, nothing written, the
+/// assumption named, both recoveries (review finding 1).
+#[test]
+fn a_wrong_request_block_layout_refuses_before_any_write() {
+    for (what, tweak) in [
+        (
+            "no address",
+            Box::new(|d: &mut SimKatapult| d.layout.request_ack_addr = false)
+                as Box<dyn Fn(&mut SimKatapult)>,
+        ),
+        (
+            "extra bytes",
+            Box::new(|d: &mut SimKatapult| d.layout.request_extra = 4),
+        ),
+    ] {
+        let mut f = KFake::new();
+        tweak(&mut f.s.borrow_mut().port.as_mut().unwrap().dev);
+        let t0 = f.clock.now();
+        let e = run(&mut f).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Failed, "{what}: {e}");
+        assert!(e.message.contains("refused before writing"), "{what}: {e}");
+        assert!(e.message.contains("Nothing was written"), "{what}: {e}");
+        assert!(e.message.contains("open question 3"), "{what}: {e}");
+        assert!(e.message.contains("REQUEST_BLOCK"), "{what}: {e}");
+        assert!(e.message.contains("needs correcting"), "{what}: {e}");
+        both_recoveries(&e.message);
+        let dev = f.dev();
+        assert!(dev.block_addrs.is_empty(), "{what}: a block was sent");
+        assert!(dev.erased.is_empty(), "{what}: a page was erased");
+        assert_eq!(dev.image(4096), &[0x11; 4096][..], "{what}");
+        assert!(dev.completed, "{what}: COMPLETE starts the old image");
+        // recognised at the first reply, not after every attempt
+        assert!(f.clock.now() - t0 < Duration::from_secs(1), "{what}");
+    }
+}
+
+/// A SEND_BLOCK reply without the address is recognised at the first
+/// block: the message says the first page is erased, the bootloader is
+/// intact, COMPLETE was not sent, and gives both recoveries (finding 1).
+#[test]
+fn a_wrong_send_block_layout_is_diagnosed_at_the_first_block() {
+    let mut f = KFake::new();
+    f.s.borrow_mut()
+        .port
+        .as_mut()
+        .unwrap()
+        .dev
+        .layout
+        .send_ack_addr = false;
+    let t0 = f.clock.now();
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader, "{e}");
+    assert!(e.message.contains("at the first block"), "{e}");
+    assert!(
+        e.message.contains("erased the first page at 0x08002000"),
+        "{e}"
+    );
+    assert!(e.message.contains("NO runnable application"), "{e}");
+    assert!(e.message.contains("bootloader itself is intact"), "{e}");
+    assert!(e.message.contains("COMPLETE was not sent"), "{e}");
+    assert!(e.message.contains("SEND_BLOCK"), "{e}");
+    both_recoveries(&e.message);
+    let dev = f.dev();
+    assert_eq!(dev.block_addrs, vec![START], "one block, not resent");
+    assert!(!dev.completed);
+    assert!(f.clock.now() - t0 < Duration::from_secs(1));
+}
+
+/// EOF acknowledged without a page count: accepted (finding 1).
+#[test]
+fn eof_without_a_page_count_is_accepted() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.layout.eof_count = false;
+    run(&mut f).unwrap();
+    assert!(f.dev().completed);
+}
+
+/// The read-back check reports what the first block holds (open question
+/// 4's diagnostic): the old image's vector table here.
+#[test]
+fn the_first_block_is_described_before_the_write() {
+    let mut f = KFake::new();
+    let mut old = vec![0u8; 64];
+    old[0..4].copy_from_slice(&0x2002_0000u32.to_le_bytes());
+    old[4..8].copy_from_slice(&0x0800_2101u32.to_le_bytes());
+    f.s.borrow_mut().port.as_mut().unwrap().dev.flash[..64].copy_from_slice(&old);
+    run(&mut f).unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("read-back check before writing") && l.contains("a vector table")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// A bootloader whose read-back is a buffer passes the read-back after the
+/// write (it proves nothing); the first block before the write shows it,
+/// and the come-back check is what proves the write (finding 10).
+#[test]
+fn a_buffer_read_back_is_shown_by_the_first_block() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.read_buffer = true;
+    run(&mut f).unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("neither erased nor a vector table")),
+        "{:?}",
+        f.log()
+    );
+    // a wrong build hash coming back still fails: that is the proof
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.read_buffer = true;
+    f.back_hash = 0x99;
+    let e = run(&mut f).unwrap_err();
+    assert!(e.message.contains("not the one this run built"), "{e}");
+}
+
+/// An interrupt after COMPLETE ends the come-back wait: written and
+/// started, not checked (finding 6).
+#[test]
+fn an_interrupt_during_the_come_back_wait_ends_it() {
+    let mut f = KFake::new();
+    // never comes back: without the interrupt this waits 2 s
+    f.comes_back = false;
+    // CONNECT, 2 checks, 47 blocks, EOF, 47 read-backs, COMPLETE
+    f.s.borrow_mut().interrupt_after = Some(1 + 2 + 47 + 1 + 47 + 1);
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message
+            .starts_with("interrupted while waiting for mcu to come back"),
+        "{e}"
+    );
+    assert!(f.dev().completed);
+}
+
+/// The H723's Katapult writes at most 128 KiB behind its offset: a larger
+/// image is refused before anything is touched (finding 13).
+#[test]
+fn an_image_past_katapults_end_is_refused_on_the_h723() {
+    assert_eq!(
+        crate::katflow::katapult_end("STM32H723ZG", 0x0810_0000),
+        0x0804_0000
+    );
+    assert_eq!(
+        crate::katflow::katapult_end("STM32G0B1RE", 0x0808_0000),
+        0x0808_0000
+    );
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::elf(&[(0x0802_0000, &vec![0x5A; 130 * 1024])]);
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut t = target();
+    t.chip = "STM32H723ZG".into();
+    t.board = "btt-octopus-v1.1-h723".into();
+    t.app_start = 0x0802_0000;
+    t.flash_end = 0x0810_0000;
+    let p = plan(t, Request::default()).unwrap();
+    let e = flash(&p, &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused, "{e}");
+    assert!(e.message.contains("writes only up to 0x08040000"), "{e}");
+    assert!(!f.logged("enter"), "{:?}", f.log());
 }

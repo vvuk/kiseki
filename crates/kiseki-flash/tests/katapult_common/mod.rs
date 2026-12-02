@@ -149,6 +149,20 @@ fn katapult_pty(
                     if k != 0 && total >= k {
                         RAISE_SIGINT_AFTER.store(0, Ordering::SeqCst);
                         nix::sys::signal::raise(nix::sys::signal::Signal::SIGINT).unwrap();
+                        // Hold the reply until the flash's signal thread has
+                        // counted the signal (bounded): the transfer then
+                        // stops before its next block whatever the load,
+                        // instead of racing the counting thread.
+                        let t0 = Instant::now();
+                        while !kiseki_flash::env::interrupt::install()
+                            .is_some_and(kiseki_flash::env::interrupt::Interrupts::ever)
+                        {
+                            assert!(
+                                t0.elapsed() < Duration::from_secs(20),
+                                "the SIGINT was never counted"
+                            );
+                            std::thread::yield_now();
+                        }
                     }
                     let mut d = dev.lock().unwrap();
                     let out = d.feed(&buf[..n]);

@@ -418,17 +418,26 @@ pub fn assemble(
             kiseki_board::model::Bootloader::Kind { kind, .. } => kind.clone(),
         },
     };
-    let offset = options
+    let offset = match options
         .get(OptionKey::Bootloader)
         .and_then(|v| v.split_once('@'))
-        .and_then(|(_, o)| {
+    {
+        Some((_, o)) => {
             let o = o.trim();
-            match o.strip_prefix("0x").or_else(|| o.strip_prefix("0X")) {
+            let parsed = match o.strip_prefix("0x").or_else(|| o.strip_prefix("0X")) {
                 Some(h) => u32::from_str_radix(&h.replace('_', ""), 16).ok(),
                 None => o.parse().ok(),
-            }
-        })
-        .unwrap_or_else(|| device.mcu.app_offset());
+            };
+            // A malformed offset must not fall back to the board file's
+            // offset in silence (review finding 17 of flash2).
+            parsed.ok_or_else(|| {
+                format!(
+                    "the bootloader option's offset `{o}` cannot be parsed: write it as hex (`@0x2000`) or decimal (`@8192`)"
+                )
+            })?
+        }
+        None => device.mcu.app_offset(),
+    };
     // Flash start: STM32 0x0800_0000 (RM0444 / RM0468 memory map), RP2040's
     // XIP window 0x1000_0000.
     let flash_base: u32 = if target.family == kiseki_board::build_target::ChipFamily::Rp2040 {

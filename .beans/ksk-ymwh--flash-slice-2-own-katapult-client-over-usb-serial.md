@@ -33,3 +33,23 @@ Flash slice 2 built (simulator and ptys only, NOT on hardware; hardware tests 23
 - Tests: protocol and client unit tests, the flow in virtual time (`src/tests_katapult.rs`), pty end to end (`tests/katapult_pty.rs`, `tests/katapult_interrupt.rs`, realtime group).
 - Docs: proposal section 12, katapult-interface "What the flash client relies on", decisions rows (PROPOSED/impl), user guide 03, fw/README, AGENTS.md, development.md, hardware tests 231, 232.
 - Deferred: non-default Katapult USB ids (new bean).
+
+## Fix round (review of flash2, 2026-12-02)
+
+- Unconfirmed reply layouts kept in `katapult/assumed.rs` (one item per open
+  question) and exercised before anything is written: REQUEST_BLOCK of the
+  first and last block after CONNECT's checks (COMPLETE and nothing written
+  if unexpected, the assumption named); SEND_BLOCK's reply checked on the
+  first block with a message that says the first page is erased; EOF with
+  or without a page count; both recoveries (`--port`, debug probe) in every
+  message after Katapult is reached.
+- Retry: a late error reply is waited past and answered by one resend;
+  acknowledgements carrying an address never sent fail at once as a layout
+  error; a 128-byte filler before each resend after a timeout.
+- MAX_BLOCK 112 (REQUEST_BLOCK's reply must fit a frame), H723 Katapult end
+  checked, malformed `@offset` refused, come-back wait ends on a signal,
+  output never panics after a hangup, notice for `--port` on a Katapult
+  node, deterministic interrupt test, no leftover process in the held-node
+  test, property test of addresses. Docs: katapult-interface.md
+  "Assumptions not yet confirmed", proposal section 12, decisions, user
+  page, hardware tests 231 and 232.

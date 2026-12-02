@@ -27,8 +27,10 @@ fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
     let _g = lock();
     let b = Bench::new("intr");
     let (node, w) = b.katapult_only("1-1.3");
-    // CONNECT (8) + ten 76-byte SEND_BLOCK frames
-    RAISE_SIGINT_AFTER.store(8 + 76 * 10, Ordering::SeqCst);
+    // CONNECT (8), the two read-back checks before writing (12 each), ten
+    // 76-byte SEND_BLOCK frames: the signal is raised on the tenth block,
+    // whose reply waits until the signal is counted.
+    RAISE_SIGINT_AFTER.store(8 + 2 * 12 + 76 * 10, Ordering::SeqCst);
     let e = b
         .run(Request {
             port: Some(node.display().to_string()),
@@ -44,7 +46,12 @@ fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
         "{e}"
     );
     assert!(!out.completed, "COMPLETE was sent");
-    // stopped within a few blocks of the signal, far from the end (40 blocks)
-    let frames = (out.received - 8) / 76;
-    assert!((10..20).contains(&frames), "{frames} blocks sent");
+    // stopped right after the block during which the signal was counted:
+    // no block was sent after it (40 in the image)
+    let frames = (out.received - 8 - 2 * 12) / 76;
+    assert_eq!(frames, 10, "{frames} blocks sent");
+    assert!(
+        e.message.starts_with("flash interrupted at block 11 of 40"),
+        "{e}"
+    );
 }

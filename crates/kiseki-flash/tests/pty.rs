@@ -930,3 +930,77 @@ fn helper_open_board() {
         Err(e) => println!("HELPER REFUSED: {e}"),
     }
 }
+
+/// After a hangup (the terminal closed: writes fail with EIO) the tool's
+/// output lines must not panic: the run ends with its own exit code, not
+/// 101 (flash2 review finding 5). Shown with a closed pipe (EPIPE), which
+/// makes `println!` panic the same way and, unlike a pty here, cannot be
+/// kept open by a descriptor the child inherited.
+#[test]
+fn output_after_a_hangup_does_not_panic() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-hup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let go = dir.join("go");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "helper_say_after_hangup",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("KISEKI_FLASH_TEST_HUP_GO", &go)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Once the helper runs (the test harness has printed its lines), the
+    // reader goes away: every later write fails.
+    let ready = dir.join("go.ready");
+    let mut n = 0;
+    while !ready.exists() {
+        n += 1;
+        assert!(n < 1500, "the helper never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(child.stdout.take());
+    drop(child.stderr.take());
+    std::fs::write(&go, "").unwrap();
+    let t0 = std::time::Instant::now();
+    let code = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st.code();
+        }
+        if t0.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the helper did not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(3), "a write after the reader went away panicked");
+}
+
+/// Run by `output_after_a_hangup_does_not_panic`; does nothing on its own.
+#[test]
+#[ignore]
+fn helper_say_after_hangup() {
+    let Some(go) = std::env::var_os("KISEKI_FLASH_TEST_HUP_GO") else {
+        return;
+    };
+    let go = std::path::PathBuf::from(go);
+    std::fs::write(go.with_extension("ready"), "").unwrap();
+    for _ in 0..1500 {
+        if go.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut env = SystemEnv::new(kiseki_time::Clock::real());
+    for i in 0..3 {
+        kiseki_flash::env::Env::say(&mut env, &format!("line {i} after the hangup"));
+    }
+    std::process::exit(3);
+}

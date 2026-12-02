@@ -6,6 +6,7 @@
 //! ([`proto`], pure), the session with its retry rule and read-back
 //! ([`client`]), and a simulated bootloader for tests ([`sim`]).
 
+pub mod assumed;
 pub mod client;
 pub mod proto;
 pub mod sim;
@@ -209,5 +210,198 @@ mod tests {
         c.connect().unwrap();
         let e = c.send_block(START + 64, &[0; 64]).unwrap_err();
         assert!(matches!(e, super::client::KError::Refused { .. }));
+    }
+
+    /// A reply delayed past the timeout makes the client resend; a
+    /// bootloader that refuses the rewritten block answers the resend with
+    /// its error reply, which arrives while the client waits for the next
+    /// block. It must not be taken as a refusal of that block (review
+    /// finding 3).
+    #[test]
+    fn a_late_error_reply_is_not_a_refusal_of_the_next_block() {
+        use std::time::Duration;
+        let img = image(2000);
+        for k in [1, 2, 5, 20] {
+            let (c, r) = run(
+                &img,
+                vec![Fault::DelayReply(k, Duration::from_millis(700))],
+                |d| d.refuse_rewrite = true,
+            );
+            r.unwrap_or_else(|e| panic!("block frame {k}: {e:?}"));
+            assert!(c.stats.errors >= 1, "{k}: {:?}", c.stats);
+            let (got, dev) = written(c, img.len());
+            assert_eq!(got, img, "{k}");
+            assert!(dev.completed);
+        }
+    }
+
+    /// Replies that arrive twice (and late copies of earlier ones) are
+    /// matched on their command and address: a stale acknowledgement is
+    /// never taken for another block's (finding 3).
+    #[test]
+    fn duplicated_replies_are_matched_by_address() {
+        use std::time::Duration;
+        let img = image(2000);
+        let faults = vec![
+            Fault::DuplicateReply(1),
+            Fault::DuplicateReply(2),
+            Fault::DelayReply(3, Duration::from_millis(520)),
+            Fault::DuplicateReply(7),
+            Fault::DelayReply(9, Duration::from_millis(1200)),
+            Fault::DuplicateReply(40),
+        ];
+        let (c, r) = run(&img, faults, |_| {});
+        r.unwrap();
+        assert!(c.stats.skipped >= 3, "{:?}", c.stats);
+        let (got, dev) = written(c, img.len());
+        assert_eq!(got, img);
+        // every block was sent at least once, in order of first sending
+        let mut first: Vec<u32> = Vec::new();
+        for a in &dev.block_addrs {
+            if !first.contains(a) {
+                first.push(*a);
+            }
+        }
+        let want: Vec<u32> = (0..32).map(|i| START + 64 * i).collect();
+        assert_eq!(first, want);
+    }
+
+    /// A genuine error reply, repeated after the resend, is a refusal.
+    #[test]
+    fn an_error_reply_twice_is_a_refusal() {
+        let clock = World::new(1);
+        let mut c = Client::new(SimPort::new(SimKatapult::skr(&[]), clock.clone()), clock);
+        c.connect().unwrap();
+        let e = c.send_block(START + 64, &[0; 64]).unwrap_err();
+        assert!(matches!(e, super::client::KError::Refused { .. }), "{e:?}");
+        assert_eq!(c.stats.errors, 2);
+        assert_eq!(c.stats.sent, 3, "CONNECT, the block, one resend");
+    }
+
+    /// A corrupted length byte while the bootloader discards (rather than
+    /// rescans) the bytes it swallowed: a block whose data holds a frame
+    /// start with the longest length would capture every identical resend;
+    /// the filler before each resend after a timeout prevents that (review
+    /// finding 4).
+    #[test]
+    fn a_resend_after_a_corrupted_length_is_not_swallowed_again() {
+        // the pattern 01 88 xx 1e (a start with 30 words) in every block at
+        // every offset that matters
+        let mut img = Vec::new();
+        for off in [16usize, 24, 36, 48, 56, 60] {
+            let mut b = vec![0x33u8; 64];
+            b[off - 4..off].copy_from_slice(&[0x01, 0x88, 0x12, 0x1E]);
+            img.extend_from_slice(&b);
+        }
+        for model in ["rescan", "discard"] {
+            for k in 1..=6 {
+                let (c, r) = run(&img, vec![Fault::LongLength(k)], |d| {
+                    if model == "discard" {
+                        d.discard_swallowed();
+                    }
+                });
+                r.unwrap_or_else(|e| panic!("{model}, frame {k}: {e:?}"));
+                assert!(c.stats.resends <= 3, "{model} {k}: {:?}", c.stats);
+                assert!(c.stats.fillers >= 1, "{model} {k}");
+                let (got, _) = written(c, img.len());
+                assert_eq!(got, img, "{model} {k}");
+            }
+        }
+    }
+
+    /// Property: for images of random segments and every block size, every
+    /// SEND_BLOCK and REQUEST_BLOCK address lies in [application start,
+    /// flash end) and the bootloader's area is never addressed (review
+    /// note 12).
+    #[test]
+    fn every_address_lies_in_the_application_area() {
+        let flash_end: u32 = START + 504 * 1024;
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for case in 0..60 {
+            let mut segs: Vec<(u32, Vec<u8>)> = Vec::new();
+            let mut at = START;
+            for _ in 0..1 + rnd(4) {
+                let len = 1 + rnd(3000) as usize;
+                segs.push((at, vec![rnd(256) as u8; len]));
+                at += len as u32 + rnd(700) as u32;
+            }
+            let refs: Vec<(u32, &[u8])> = segs.iter().map(|(a, d)| (*a, d.as_slice())).collect();
+            let elf = crate::image::tests::elf(&refs);
+            let img = crate::image::flat_binary(&elf, START, flash_end).unwrap();
+            // block sizes that divide the simulated 2 KiB page
+            let bs = [4u32, 8, 16, 32, 64][rnd(5) as usize];
+            let clock = World::new(case);
+            let mut dev = SimKatapult::skr(&[]);
+            dev.info.block_size = bs;
+            let mut c = Client::new(SimPort::new(dev, clock.clone()), clock);
+            let info = c.connect().unwrap();
+            transfer(
+                &mut c,
+                info.app_start,
+                bs as usize,
+                &img,
+                &mut || false,
+                &mut |_, _| {},
+            )
+            .unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+            let dev = c.into_port().dev;
+            assert!(dev.completed);
+            assert!(!dev.block_addrs.is_empty());
+            for a in &dev.block_addrs {
+                assert!(
+                    (START..flash_end).contains(a) && (a - START).is_multiple_of(bs),
+                    "case {case}: {a:#x}"
+                );
+                assert!(a + bs <= flash_end, "case {case}: {a:#x}");
+            }
+            assert_eq!(dev.image(img.len()), img.as_slice(), "case {case}");
+        }
+    }
+
+    /// The largest block accepted can be read back: its REQUEST_BLOCK reply
+    /// (echo, address, block) fits a frame; one word more would not.
+    #[test]
+    fn the_largest_block_can_be_read_back() {
+        use super::proto::{ACK, encode};
+        let m = crate::katflow::MAX_BLOCK as usize;
+        assert!(encode(ACK, &vec![0; 8 + m]).is_some());
+        assert!(encode(ACK, &vec![0; 8 + m + 4]).is_none());
+    }
+
+    /// The pre-flight reads two blocks and writes nothing.
+    #[test]
+    fn preflight_reads_and_writes_nothing() {
+        let clock = World::new(1);
+        let mut c = Client::new(
+            SimPort::new(SimKatapult::skr(&[0x42; 4096]), clock.clone()),
+            clock,
+        );
+        c.connect().unwrap();
+        let (a, b) = c.preflight(START, START + 64 * 40, 64).unwrap();
+        assert_eq!(a, vec![0x42; 64]);
+        assert_eq!(b, vec![0x42; 64]);
+        let dev = c.into_port().dev;
+        assert!(dev.block_addrs.is_empty() && dev.erased.is_empty());
+    }
+
+    /// The first block's description.
+    #[test]
+    fn first_block_description() {
+        use crate::katflow::describe_first_block as d;
+        let end = START + 504 * 1024;
+        assert!(d(&[0xFF; 64], START, end).starts_with("erased"));
+        let mut v = vec![0u8; 64];
+        v[0..4].copy_from_slice(&0x2002_4000u32.to_le_bytes());
+        v[4..8].copy_from_slice(&0x0800_31c5u32.to_le_bytes());
+        assert!(d(&v, START, end).starts_with("a vector table"));
+        v[4..8].copy_from_slice(&0x0800_31c4u32.to_le_bytes());
+        assert!(d(&v, START, end).starts_with("neither"));
+        assert!(d(&[0; 64], START, end).starts_with("neither"));
     }
 }

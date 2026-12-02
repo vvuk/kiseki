@@ -80,28 +80,27 @@ fn a_held_katapult_node_is_not_opened_twice() {
     let _g = lock();
     let b = Bench::new("held");
     let (node, w) = b.katapult_only("1-1.3");
-    // another process holds the node's serial lock
+    // Another holder of the node's serial lock: a descriptor of our own
+    // (flock locks of two open files conflict even in one process). No
+    // child process: an earlier `flock ... sleep 30` left its `sleep`
+    // running past the test (review note 16).
     let lockfile = kiseki_link::owner::lock_dir()
         .join(kiseki_link::owner::serial_lock_name(&node.display().to_string()).unwrap());
-    let mut held = std::process::Command::new("flock")
-        .args(["-x", "-n"])
-        .arg(&lockfile)
-        .args(["sleep", "30"])
-        .spawn()
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lockfile)
         .unwrap();
-    let t0 = std::time::Instant::now();
-    while !lockfile.exists() && t0.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    held.try_lock().unwrap();
     let e = b
         .run(Request {
             port: Some(node.display().to_string()),
             ..Default::default()
         })
         .unwrap_err();
-    let _ = held.kill();
-    let _ = held.wait();
+    drop(held);
     let out = w.finish();
     assert_eq!(e.kind, ExitKind::Refused);
     assert_eq!(out.received, 0);

@@ -5936,19 +5936,45 @@ pull-ups off, 100 kHz).
   (record the time and `lsusb`'s id: expected `1d50:6177`), `Katapult on
   ...: MCU \`...\`, application at 0x08002000, block 64 bytes, version
   \`...\`` (record the MCU string and block size exactly: the MCU check is
-  a guess until now), `writing N bytes (...)`, `written and verified ...
-  (0 resends, 0 NACKs)`, then `flashed main: <elf> build hash 0x..., came
-  back as <id>`, exit 0, in total about 5 to 15 s (record it).
-  `machine status` brings the board up. If CONNECT is refused for the MCU
-  string, the board is back on its old image (COMPLETE): record the
-  string, change nothing, report. If anything fails after the first block,
-  the message names the Katapult node: rerun with `--port <node>`; the
-  J-Link (test 229) is the last resort.
+  a guess until now), then `read-back check before writing: blocks at
+  0x08002000 and 0x... read as assumed; the first holds a vector table
+  (stack 0x200..., reset 0x0800...)` (record the line: a vector table of
+  the old image shows that REQUEST_BLOCK reads the flash, open question 4;
+  `neither erased nor a vector table` with an image on the board means it
+  reads something else: report it; the flash still proceeds and the
+  come-back check decides), `writing N bytes (...)`, `written and read
+  back ... (0 resends, 0 NACKs)`, then `flashed main: <elf> build hash
+  0x..., came back as <id>`, exit 0, in total about 5 to 15 s (record it).
+  The come-back line (the new build hash reported by the board) is what
+  proves the write; the read-back is an early diagnostic.
+  `machine status` brings the board up.
+  Failures and what they mean (each message names the assumption that
+  failed, `docs/katapult-interface.md` "Assumptions not yet confirmed"):
+  - CONNECT refused (MCU string, application start, block size) or the
+    read-back check refused (`refused before writing`, REQUEST_BLOCK's
+    reply layout): COMPLETE was sent and nothing was written; the board
+    should be back on its old image (if not, power-cycle). Record the
+    message, change nothing, report.
+  - `flash failed at the first block ... SEND_BLOCK ... does not hold`:
+    SEND_BLOCK's reply layout is not the assumed one. The first page is
+    erased: the board has **no runnable application** and waits in
+    Katapult; the bootloader is intact. Rerunning with `--port` fails the
+    same way. Recover with the J-Link: test 229's command (drivers off,
+    i.e. `cargo build-fw ... --flash --flash-method probe-rs
+    --dead-board`), then report the message.
+  - Anything else after the first block: the message names the Katapult
+    node: rerun with `--port <node>`; if that fails the same way, the
+    J-Link as above.
   Optional, user's choice (risky only in that the image is partial until
   flashed again): press Ctrl-C during `writing ...`. Expected: `SIGINT:
   stopping after the current Katapult block`, exit 3, `flash interrupted
   at block K of N ... PARTIAL image ... --port <node>`; then rerun with
   `--port <node>` (the board still waits in Katapult) and expect success.
+  Optional, only with the user's consent and by the bench agent (a J-Link
+  read halts nothing but touches the target): after the flash, read the
+  first and the last block of the application with `probe-rs read` and
+  compare them with the image: equal confirms independently of
+  REQUEST_BLOCK that the write took (open question 4).
 
 ## 232. Katapult flash: refusals and a board already in Katapult (ksk-ymwh) (needs the user)
 
@@ -5969,7 +5995,12 @@ pull-ups off, 100 kHz).
   ```
 
 - **Expected:** step 1 `motor 0 is enabled and holding ... Nothing was
-  touched`, exit 2, X still holds. With Katapult waiting and no `--port`:
+  touched`, exit 2, X still holds. Unverified: once no host talks to the
+  board its host-loss timer may release the drivers before the flash runs
+  (then the flash is not refused for X: check that X still holds right
+  before the flash command, and report what happened either way). With Katapult waiting and no `--port`:
   `no Kiseki USB device with id ...`, exit 2, nothing sent. With `--port`
   naming it: `... is a Katapult bootloader on USB 1-... It is written
-  because --port names it`, then as 231, exit 0.
+  because --port names it: which board this is can NOT be checked, only
+  its chip family (STM32G0B1RE) and application start, after CONNECT`,
+  then as 231, exit 0.

@@ -54,10 +54,24 @@ touch), waits up to 10 s for exactly one Katapult device (USB id
 `1d50:6177`) on the **same USB port** the board was on (Katapults on other
 ports are never used; a board whose USB port cannot be read is refused
 before the reset), checks what Katapult reports (application start, MCU,
-block size; a mismatch writes nothing and restarts the old image), writes
-every block (Katapult erases each page just before writing it), reads every
-block back and compares, sends COMPLETE, and succeeds only when the board
-answers under its id with the build hash just built.
+block size; a mismatch writes nothing and restarts the old image), reads
+the first and the last block the image will occupy back to check that
+Katapult answers as expected (if not: nothing is written, the old image is
+restarted, and the message names what did not match), writes every block
+(Katapult erases each page just before writing it), reads every block back
+and compares, sends COMPLETE, and succeeds only when the board answers
+under its id with the build hash just built. That last check is what
+proves the write; the read-back is an early warning.
+
+Not yet confirmed (no real Katapult has been flashed by this tool; open
+questions in [katapult-interface](../katapult-interface.md) "Assumptions
+not yet confirmed"): the exact layout of Katapult's replies. Every layout
+but one is checked before anything is written. The exception is
+SEND_BLOCK's reply, which only the first block shows: if that is not as
+assumed, the first page is already erased, the board waits in Katapult
+with no runnable application, and running the flash again fails the same
+way. The bootloader is intact; flash with the debug probe then
+(`--flash-method probe-rs --dead-board`, below) and report the message.
 
 A board already waiting in Katapult (double reset, button, empty
 application): name its node, `--port /dev/serial/by-path/...` (or the
@@ -65,13 +79,21 @@ application): name its node, `--port /dev/serial/by-path/...` (or the
 carries Katapult's USB id.
 
 Exit status 3 means the board was left in Katapult: the message says
-whether the image is partial and gives the `--port <node>` command to
-flash again. The bootloader itself is never written, so flashing again
-always recovers (after a power cycle reach Katapult by its double reset
-or button). Ctrl-C (also SIGTERM, SIGHUP) once the board was asked to
-enter Katapult stops the transfer before the next block, leaves Katapult
-waiting (exit 3, partial image, rerun with `--port`); before the first
-block the old image is started again.
+whether the image is partial and gives both ways back: the `--port <node>`
+command to flash again (after a power cycle reach Katapult by its double
+reset or button), and, if that fails the same way, the debug probe
+(`--flash-method probe-rs --dead-board`), which does not depend on how
+Katapult answers. The bootloader itself is never written. Ctrl-C (also
+SIGTERM, SIGHUP) once the board was asked to enter Katapult stops the
+transfer before the next block, leaves Katapult waiting (exit 3, partial
+image, rerun with `--port`); before the first block the old image should
+start again. A command in flight is finished first (at most about 4 s);
+after COMPLETE a signal ends the wait for the board (written and started,
+not checked). SIGKILL is the only hard stop.
+
+On the Octopus V1.1 H723, Katapult as built by default writes at most
+128 KiB behind its 128 KiB offset: a larger image is refused before
+anything is touched.
 
 ## With the build tool: `cargo build-fw --flash` (debug probe)
 
