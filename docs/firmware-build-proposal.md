@@ -429,7 +429,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   [--out DIR] [--clippy] [--print]`; the generic flags are refused here with the config
   node that carries the option; `<board> --board ...` unchanged. A board id or board file
   without `--board` says to add it. `--device` may be left out when the config has exactly
-  one device (PROPOSED).
+  one device (user decision 2026-12-01).
 * `kiseki-config`: `device { firmware { watchdog tick-in-ram step-output status-pin
   spare-pins unused-motors fan-pwm } }` (`FirmwareConfig`, each value with the origin of its
   node; strict, each once, did-you-mean; words, booleans and non-empty name lists checked on
@@ -594,7 +594,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   only then does any device get a clock exchange, a fault clear or a host
   timeout. A refusal closes every session. Test: a two-device printer whose
   second device is refused leaves a fault latched on the first untouched.
-* **Escape hatch, PROPOSED** (finding 8): `kiseki-cli --config ...
+* **Escape hatch, accepted by the user 2026-12-01** (finding 8): `kiseki-cli --config ...
   --allow-firmware-mismatch` (CLI only, `MachineOptions::allow_firmware_mismatch`;
   not in the daemon, the API or the config). A build-hash mismatch is then a
   `WARNING: device `D` runs firmware that was NOT built for this config (reports

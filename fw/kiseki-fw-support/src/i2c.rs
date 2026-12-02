@@ -163,7 +163,7 @@ pub const HALF_BIT_US: u32 = 5;
 /// one loop pass more): the internal pull-ups (STM32G0 25-55 kOhm, RP2040
 /// 50-80 kOhm, against up to 100 pF: about 6.6 µs and 9.6 µs to 0.7 VDD)
 /// are well inside it; a line still low after it is held by something
-/// else. PROPOSED.
+/// else. Kept by the user 2026-12-01.
 pub const RISE_WAIT_US: u32 = 50;
 
 /// Wait (at least [`RISE_WAIT_US`] before giving up) for a released line

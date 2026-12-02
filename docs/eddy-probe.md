@@ -303,7 +303,7 @@ probe bus, 0 otherwise.
   | RP_OVERRIDE_EN | AUTO_AMP_DIS | REF_CLK_SRC (external) | INTB_DIS |
   0x0001 with sleep cleared (starts conversions). Ids are read before the
   reset, so nothing is written to a chip that is not an LDC161x.
-* **Poll rule** (ksk-yr89, PROPOSED): the period (1 ms at 400 kHz,
+* **Poll rule** (ksk-yr89; user decision 2026-12-01): the period (1 ms at 400 kHz,
   2 ms at 100 kHz) counts from the previous poll's scheduled start, but
   the next poll starts at least a quarter period (`ldc1612::poll_gap_us`:
   250 µs, 500 µs) after the previous one ended (`ldc1612_task::next_poll`).
@@ -319,7 +319,7 @@ probe bus, 0 otherwise.
   answers `kiseki/eddy-probe/stats` (0x32, `EddyProbeStats`; each read
   starts a new window, so one reader at a time: a second reader takes
   the first one's window; the window is not reset on reconfiguration or
-  a new link session). Only images with the eddy probe have the
+  a new link session). Shape confirmed by the user 2026-12-01 (a general extra-stats feature is future work, ksk-13jx). Only images with the eddy probe have the
   endpoint (fw-core `EddyProbes::EDDY_PROBE`); the others answer it as an
   unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing. `kiseki-cli --config ... machine`, command
   `eddy-probe`, prints it after the reading. A poll with DATA is three 47-bit
@@ -357,7 +357,7 @@ probe bus, 0 otherwise.
   then clears the bus with them (up to 9 SCL clocks at
   100 kHz until SDA is released, then a STOP: `i2c::recover`; each SCL
   release waits for the line to read high, giving up only after at
-  least 50 µs (`i2c::RISE_WAIT_US`, ksk-yr89), before its high half of
+  least 50 µs (`i2c::RISE_WAIT_US`, ksk-yr89; kept by the user 2026-12-01), before its high half of
   at least 5 µs is counted, so the clocks register on slow internal
   pull-ups; every wait is a deadline on the 1 MHz embassy-time clock
   plus one count, a lower bound in time; about 0.15-0.2 ms on a healthy

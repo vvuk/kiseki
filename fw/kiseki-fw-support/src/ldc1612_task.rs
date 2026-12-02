@@ -50,7 +50,7 @@
 //! session; the GPIO clear in between finishes any byte a slave was
 //! still sending (`docs/eddy-probe.md` "Bus recovery").
 //!
-//! Poll rule (ksk-yr89, PROPOSED): the poll period is
+//! Poll rule (ksk-yr89; user decision 2026-12-01): the poll period is
 //! `ldc1612::poll_us` (1 ms at 400 kHz, 2 ms at 100 kHz), counted from
 //! the scheduled start of the previous poll, but never less than
 //! `ldc1612::poll_gap_us` (a quarter period) after the previous poll
