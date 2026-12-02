@@ -1,5 +1,7 @@
 # 2. Building firmware
 
+> Proposed replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md` (not built).
+
 > **Hardware status:** every build command on this page was run while writing
 > it and produces an image. Of those images only the SKR Mini E3 V3.0 ones
 > (default and bench) have ever run on a board. The EBB36 and Octopus H723

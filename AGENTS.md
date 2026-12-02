@@ -198,6 +198,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
+| `docs/firmware-build-proposal.md` | firmware build tool (PROPOSAL): build options from the printer config or a board via `cargo build-fw`, inventory of every `KISEKI_*` option, seam to `build.rs`, migration slices, user decisions |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |

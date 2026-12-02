@@ -1,0 +1,346 @@
+# Firmware build tool (PROPOSAL)
+
+Status: design only (epic ksk-2fxf, first slice ksk-r7vy). Nothing here is built. User decisions of 2026-12-01 are marked
+DECIDED in `docs/decisions.md`; everything else is PROPOSED or OPEN.
+
+## 1. What it is and is not
+
+One host tool, run from the repository root, that builds the firmware
+image for **one device of a printer config** (primary) or for **a board
+with no printer config** (generic). It reads KDL, resolves every build
+option, picks crate, target, chip feature and profile from the board's
+`mcu`, and runs cargo inside `fw/`.
+
+| is | is not |
+|---|---|
+| a thin driver: resolve options, run `cargo build` in `fw/`, report the ELF (and UF2 for RP2040) | a replacement for `build.rs` checks (they stay the last word on pins, timers, budgets) |
+| the documented way to build an image for a printer | the only way: `cd fw && cargo build --release` keeps working for development |
+| one crate, one binary | a plugin system, a flasher, a firmware updater over the daemon |
+
+User decisions (2026-12-01): options come from KDL, not env vars; the tool
+derives family, target, feature, profile and crate from `mcu`; it is a
+cargo command of the root workspace that invokes cargo in `fw/`; the
+printer config is the primary source; a generic-board mode exists.
+
+## 2. Inventory: today's options and where they go
+
+Destination codes: **(a)** already a board-file fact, **(b)** printer
+config device, **(c)** tool flag for generic builds, **(d)** bench/test
+only, **(e)** derived by the tool.
+
+### 2.1 `KISEKI_*` variables
+
+| variable | crates | does | default | goes to |
+|---|---|---|---|---|
+| `KISEKI_BOARD` | stm32, rp | board id or path | stm32: none (fails); rp: `btt-eddy-usb` | (b) `device board=` (exists); (c) positional board path |
+| `KISEKI_LINK` | stm32 | which board `link` is built | first link in the board file | (b) `device { link "<name>" }` (exists); (c) `--link` |
+| `KISEKI_BOOTLOADER` | stm32 | `none` or `<kind>@<offset>` | board file's | (a) default; (b) `device { bootloader }` (exists); (c) `--bootloader` |
+| `KISEKI_FLASH_KIB` | stm32 | flash size override | board file's | (a) default; (b) `device { flash-kib }` (exists); (c) `--flash-kib` |
+| `KISEKI_DEVICE_ID` | stm32, rp | fixed device id | from MCU UID | (b) `link ... id=` (exists; but see 4.3: not used by default) ; (c) `--device-id` |
+| `KISEKI_CAN_BITRATE` | stm32 | CAN bit rate | 1000000 | (b) `link "can" bitrate=` (exists); (c) `--can-bitrate` |
+| `KISEKI_EDDY_PROBE` | stm32 | eddy probe I2C pins: `off`, bus name, `<scl>,<sda>` | board's first `i2c-bus` (G0) | (b) top-level `eddy-probe scl="dev:PIN" sda="dev:PIN"` (exists): the device gets the bus iff a probe names it; (c) `--eddy-probe` |
+| `KISEKI_EDDY_PROBE_KHZ` | stm32, rp | probe bus clock 100/400 | stm32 400, rp 100 | (b) `eddy-probe { i2c-khz }` (exists); (c) `--eddy-probe-khz` |
+| `KISEKI_EDDY_PROBE_PULLUPS` | stm32, rp | internal/external pull-ups | stm32 external, rp internal | (b) `eddy-probe { i2c-internal-pull-ups }` (exists); (c) `--eddy-probe-pullups` |
+| `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on; off with Katapult | (b) new `firmware { watchdog }`; (c) `--watchdog` |
+| `KISEKI_HEAT_WITHOUT_WATCHDOG` | stm32 | let an image without watchdog heat | 0 | (b) `device { heat-without-watchdog }` (exists; today the config must repeat the env var: one source after) |
+| `KISEKI_TICK_IN_RAM` | stm32 | motion tick code in RAM | board `tick-in-ram`, else G0 on, H7 off | (a) default; (b) new `firmware { tick-in-ram }`; (c) `--tick-in-ram` |
+| `KISEKI_STEP_OUTPUT` | stm32 | `burst`/`timed` (EXPERIMENTAL) | burst | (b) new `firmware { step-output }`; (c) `--step-output` |
+| `KISEKI_STATUS_PIN` | stm32 | status LED pin | board's first `led` | (b) new `firmware { status-pin }`; (c) `--status-pin` |
+| `KISEKI_SPARE_PINS` | stm32 | header pins as host toggle pins | none | (b) new `firmware { spare-pins }`; (c) `--spare-pins` |
+| `KISEKI_UNUSED_MOTORS` | stm32 | steppers kept inert | none | (b) new `firmware { unused-motors }`; (c) `--unused-motors` |
+| `KISEKI_FAN_PWM` | stm32 | `board`/`software` fan PWM | board | (b) new `firmware { fan-pwm }`; (c) `--fan-pwm` |
+| `KISEKI_NEOPIXEL` | stm32 | `board`/`off` LED chain driver | board; off at <= 128 KiB | (b) derived: on iff the config has a `neopixel` on this device (Decision 5); (c) `--neopixel` |
+| `KISEKI_TEST_FANS` | stm32 | bench: free pins as fans | none | (d) |
+| `KISEKI_TEST_NEOPIXEL` | stm32 | bench: LED data on a free pin | none | (d) |
+| `KISEKI_BOOT_MARKER` | stm32 | bench: pin toggled at boot stages | none | (d) |
+| `KISEKI_STEP_MIRROR` | stm32 | bench: analyser mirror pins | none | (d) |
+| `KISEKI_BURST_LIMIT` | stm32 | bench: advertised steps/tick | cost model | (d) |
+| `KISEKI_ALLOW_PLACEHOLDER` | rp | build a board file with placeholders | 0 | (d) |
+| `KISEKI_OPT_LEVEL` | stm32 (rp reads `OPT_LEVEL`) | expected opt level for an experiment | profile's | (d) |
+| `KISEKI_SIZE_BUDGET_PCT` | stm32 | size budget override | 85 % (exceptions in `build.rs`) | (d); default stays (e) in `build.rs` |
+
+26 variables; 19 have a printer-config home, 7 are bench/test only.
+
+### 2.2 Cargo features, aliases, profiles
+
+| item | today | goes to |
+|---|---|---|
+| chip features `stm32g0b1re` (default), `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`; rp `rp2040` | picked by hand or alias; `build.rs` checks against `mcu` | (e) from `mcu` (table, section 5.3) |
+| target `thumbv6m-none-eabi` (fw default) / `thumbv7em-none-eabihf` | alias `build-h7` | (e) |
+| profile `release` / `release-small` (flash-kib <= 128) | alias `build-small`; `build.rs` refuses the wrong one | (e) |
+| crate `kiseki-fw-stm32` / `kiseki-fw-rp` | alias `build-rp` (`-p`) | (e) |
+| aliases `build-small`, `build-h7`, `build-rp`, `clippy-*`, `run-*` | `fw/.cargo/config.toml` | kept for direct `fw/` development |
+| `bench-stream`, `bench-lean`, `bench-timed-lean`, `tick-profile` | features | (d) `--features` pass-through |
+| `panic-test`, `watchdog-test`, `slow-tick-test`, `refused-tick-test`, `boot-*-test`, `log-flood-test`, rp `boot-ramtext-test` | features | (d) `--features` pass-through |
+| size budget (85 %, rp 512 KiB) | `build.rs` constants | stays in `build.rs` (the link fails); the tool only reports size |
+| `rustc-remap.sh` wrapper, runners | `fw/.cargo/config.toml` | unchanged; the tool runs cargo with `fw/` as cwd so they apply |
+
+## 3. Directives in the printer config
+
+Existing facts are reused; one new child node `firmware` on `device`
+carries the rest. Every property is optional; strict KDL through
+`kiseki-kdl` (unknown property: error with did-you-mean; each child once).
+
+```kdl
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="jv4d97r6md1r"          // exists: link choice, device id
+    bootloader "katapult" offset=0x2000   // exists (as today's syntax)
+    flash-kib 256                         // exists
+    heat-without-watchdog #false          // exists
+    firmware {                            // NEW, all children optional
+        watchdog #true                    // default: board/bootloader rule as today
+        tick-in-ram #true                 // default: board file, then family
+        step-output "burst"               // "burst" | "timed" (EXPERIMENTAL, G0 only)
+        status-pin "PB9"                  // MCU pin or header pin
+        spare-pins "IO.1" "EXP1.3"        // host toggle pins 0, 1, ...
+        unused-motors "MOTOR7"
+        fan-pwm "board"                   // "board" | "software"
+    }
+}
+
+eddy-probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {  // exists
+    i2c-khz 100
+    i2c-internal-pull-ups #true
+}
+```
+
+Derived without a directive:
+
+| fact | from |
+|---|---|
+| eddy probe bus on device D | an `eddy-probe` whose `scl`/`sda` name D (pins, khz, pull-ups) ; none: bus off. This **differs from today's STM32 default** (board's first `i2c-bus` is built in): see Decision 5 |
+| neopixel driver | a `neopixel` node on this device: on; none: off (Decision 5) |
+| CAN bit rate | `link "can" bitrate=` |
+| link | the `link` child's name |
+
+**A device with nothing special** (`device "main" board="..." { link "usb" }`)
+builds exactly today's default image for that board and link, except the
+two derived "off" cases in Decision 5.
+
+`firmware` is the name because these are image properties no other part
+of the config reads (eddy-specific facts stay in `eddy-probe`). The config
+loader validates pins against the board file as it does today; the host
+ignores `firmware` at run time except for the consistency hash (section 6).
+
+## 4. The tool
+
+### 4.1 Name, crate, invocation
+
+| item | proposal |
+|---|---|
+| crate | `crates/kiseki-fwbuild` (root workspace, binary `kiseki-fwbuild`) |
+| command | `cargo build-fw` (Decision 1) |
+| how cargo finds it | root `.cargo/config.toml` (new file): `[alias] build-fw = "run -q --release -p kiseki-fwbuild --"` |
+
+Alias vs `cargo-build-fw` binary on `PATH`:
+
+| | alias to `run -p` | `cargo-<name>` binary |
+|---|---|---|
+| install step | none; works in any checkout | `cargo install --path` and re-install after every change |
+| version skew | none: always this checkout's tool | stale binary vs newer board/config format |
+| works outside the repo | no (fine: it needs `fw/`) | yes |
+| cost | first run compiles the tool (small, `kiseki-config` already built by tests) | none at run time |
+
+Recommend the alias. Root `.cargo/config.toml` must not set `build.target`
+or a rustc wrapper (it would affect the host workspace); only `[alias]`.
+
+### 4.2 Grammar
+
+```text
+cargo build-fw <printer.kdl> --device <name> [common]
+cargo build-fw <board.board.kdl | board-id> --board [generic] [common]
+
+generic:  --link <name>  --bootloader none|<kind>@<off>  --flash-kib N
+          --device-id ID  --can-bitrate N
+          --eddy-probe off|<bus>|<scl>,<sda>  --eddy-probe-khz 100|400
+          --eddy-probe-pullups internal|external
+          --watchdog on|off  --heat-without-watchdog
+          --tick-in-ram on|off  --step-output burst|timed
+          --status-pin P  --spare-pins P,..  --unused-motors M,..
+          --fan-pwm board|software  --neopixel board|off
+common:   --features F,..           (test/bench cargo features, passed through)
+          --set key=value           (bench/test options, repeatable: test-fans,
+                                     test-neopixel, boot-marker, step-mirror,
+                                     burst-limit, allow-placeholder, opt-level,
+                                     size-budget-pct)
+          --out DIR                 (copy ELF/UF2 there; default fw/target/...)
+          --clippy                  (run clippy instead of build, same options)
+          --print                   (resolve and print options + cargo command; build nothing)
+```
+
+Rules: `--device` is required when the config has more than one device;
+generic flags are refused in config mode (the config is the one source;
+override by editing it or an `include`/`replace` layer). With `--board`,
+generic defaults are the board file's and today's build defaults. A
+`KISEKI_*` variable set in the caller's environment is an error in tool
+mode (names it; avoids a silent second source), see Decision 4.
+
+### 4.3 Device id
+
+Today the default image derives its id from the MCU UID, and the config's
+`link id=` holds that UID-derived id. Baking `id=` into the image is
+possible but changes the USB serial of a board already in use. Proposal:
+the tool does **not** set the device id from `id=` unless the `firmware`
+node says `device-id-from-config #true` (or `--device-id` in generic mode).
+OPEN in decisions; not in the user list because it is a default only.
+
+### 4.4 `mcu` table
+
+One table maps chip to everything cargo needs. It moves from
+`fw/kiseki-fw-support/src/chip.rs` (`Family`) into **`crates/kiseki-board`**
+(new module `build_target`), which both the tool and every `build.rs`
+already depend on; fw-support re-exports or keeps only the per-family
+code-generation bits (RAM, ADC channels, reserved timers).
+
+| `mcu` prefix | family | crate | target | chip feature | profile |
+|---|---|---|---|---|---|
+| `STM32G0B1RE` | g0 | kiseki-fw-stm32 | thumbv6m-none-eabi | `stm32g0b1re` | `release` (`release-small` if resolved flash-kib <= 128) |
+| `STM32G0B1RC` | g0 | kiseki-fw-stm32 | thumbv6m-none-eabi | `stm32g0b1rc` | as above |
+| `STM32G0B1CB` | g0 | kiseki-fw-stm32 | thumbv6m-none-eabi | `stm32g0b1cb` | `release-small` |
+| `STM32H723ZE` | h7 | kiseki-fw-stm32 | thumbv7em-none-eabihf | `stm32h723ze` | `release` |
+| `RP2040` | rp2040 | kiseki-fw-rp | thumbv6m-none-eabi | `rp2040` | `release` |
+
+The tool passes `--no-default-features --features <chip>[,extra]`. That
+makes the EBB36 build use `stm32g0b1cb` where today's alias uses the
+default `stm32g0b1re` ("same die" warning): one recorded behaviour change
+(impl; image size to be compared in slice 2). `build.rs` keeps its checks
+but reads the same table, so the two cannot disagree; its error message
+names `cargo build-fw` first and the `fw/` alias second.
+
+### 4.5 Outputs
+
+| | |
+|---|---|
+| ELF | `fw/target/<target>/<profile>/<crate>` (cargo's path, printed) |
+| copy | `--out DIR`: `<printer>-<device>.elf` or `<board>-<link>.elf` |
+| UF2 | RP2040: always written next to the ELF by `kiseki-uf2` as a library call (that crate gains a `lib.rs`; no subprocess) |
+| summary | crate, target, feature, profile, resolved options, image size vs budget, build hash (section 6) |
+| flash | out of scope. `--print` gives the `probe-rs`/Katapult command line text; flashing stays in `fw/README.md` and `kiseki-cli bootloader` |
+
+Process: the tool runs `cargo` (from `$CARGO`) with cwd `fw/`, so
+`fw/.cargo/config.toml` (rustc wrapper, target default, runner) applies.
+It removes from the child environment the variables the outer
+`cargo run` sets for itself (`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`,
+`CARGO_PRIMARY_PACKAGE`, `CARGO_BIN_NAME`, `CARGO_CRATE_NAME`) and every
+`KISEKI_*` other than the one it sets. `CARGO_TARGET_DIR` is passed through
+if the user set it.
+
+## 5. The seam between tool and `build.rs`
+
+| | (1) tool sets today's env vars | (2) one resolved-options file, path in `KISEKI_BUILD_OPTIONS` | (3) `build.rs` parses the printer config |
+|---|---|---|---|
+| rebuild correctness | good (`rerun-if-env-changed` exists) | good: `rerun-if-env-changed=KISEKI_BUILD_OPTIONS` + `rerun-if-changed=<file>`; tool rewrites only when content changes | must track the config, its includes, board files, calibration-free subset: fragile |
+| direct `fw/` dev builds | unchanged | unchanged (env vars stay as overrides when the variable is unset) | needs a config for every dev build, or both paths |
+| one place for parsing | no: 26 string parsers stay in two `build.rs` | yes: one typed struct in `kiseki-board`, written and read by the same code | yes, but heavy |
+| what the build saw | only in cargo's env, not inspectable | a file next to the ELF (`fw/target/.../build-options.kdl`), attachable to a bug report | the config |
+| reproducibility, board hash | same as today | same; file contents are canonical (sorted, no paths), so the image does not depend on the file's location; `rustc-remap.sh` untouched | config path and unrelated config edits retrigger builds |
+| build-script deps | `kiseki-board` | `kiseki-board` only | `kiseki-config` + `kiseki-thermal` in every firmware build script |
+| bench options | env | same file (`--set`) | env |
+
+**Recommend (2).** The file is KDL, written by `kiseki-board`'s new
+`BuildOptions` (typed: link, bootloader, flash-kib, device-id, can-bitrate,
+eddy-probe pins/khz/pull-ups, watchdog, heat-without-watchdog, tick-in-ram,
+step-output, status-pin, spare-pins, unused-motors, fan-pwm, neopixel, and
+the bench keys). `build.rs` resolution order: options file if
+`KISEKI_BUILD_OPTIONS` is set, else the individual `KISEKI_*` variables
+(mapped into the same struct by one function in `kiseki-board`); setting
+both is a build error. So every check in `build.rs` runs against one
+struct, whichever way the build started.
+
+## 6. Consistency: what the image says it was built for
+
+Today (`crates/kiseki-machine/src/machine.rs`, bring-up): the host compares
+`device_id` (if `id=` given), `board_hash` (board file hash + link name,
++ test fans/test chain/burst limit in bench images; `kiseki-board`
+`build_hash`), the link kind, and for an eddy probe the `bus_mode`
+(khz, pull-ups) reported on the wire. `heat-without-watchdog` is checked
+against the image's flag.
+
+Proposal: fold the canonical text of the resolved **firmware-shaping**
+options (everything in `BuildOptions` except bench keys, which keep their
+own existing hash terms) into `build_hash`. The host computes the same
+value from the config through the same `kiseki-board` function and
+refuses a mismatch with `BoardMismatch`, whose message gains "rebuild with
+`cargo build-fw <config> --device <d>`". No new wire field, no
+`SCHEMA_HASH` change (the field's meaning widens; the value is opaque),
+no `PROTOCOL_VERSION` bump. The `bus_mode` check stays (it is a live
+fact). Cost: an image built by hand with env vars must match the config
+exactly or it is refused: that is the point, but it is user-visible
+(Decision 6).
+
+## 7. Testing
+
+Host only, no hardware: unit tests in `kiseki-board` (options round trip,
+env-to-struct mapping equal to today's parsing, `mcu` table), in
+`kiseki-config` (`firmware` node diagnostics), and in `kiseki-fwbuild`
+(`--print` golden output for every `printers/*.kdl` device and every
+board, no cargo run). One end-to-end check: `cargo build-fw` for each image
+in the AGENTS.md block produces a byte-identical ELF to the env-var build
+(slice 2; with `rustc-remap.sh` the images are reproducible).
+
+## 8. Migration (slices)
+
+| slice | content | crates | checks | size |
+|---|---|---|---|---|
+| 1 | `mcu` table into `kiseki-board`; `BuildOptions` struct + KDL file + env mapping; both `build.rs` read through it (`KISEKI_BUILD_OPTIONS` honoured); no behaviour change | kiseki-board, fw-support, fw-stm32/rp `build.rs` | full fw block; ELFs byte-identical to `main` | ~600 lines |
+| 2 | `kiseki-fwbuild` generic mode (`--board`), root `.cargo/config.toml` alias, UF2 via `kiseki-uf2` lib, `--print`, `--features`, `--set` | kiseki-fwbuild, kiseki-uf2 | root tests + clippy; each fw block image via the tool, byte-compared | ~700 |
+| 3 | printer-config mode: `firmware` node, derivations (eddy, neopixel, bit rate), refusal of generic flags | kiseki-config, kiseki-fwbuild | config tests, golden `--print` for every printer | ~500 |
+| 4 | consistency hash (section 6) in `build_hash`, host message | kiseki-board, kiseki-machine | machine tests; sim bring-up unchanged | ~150 |
+| 5 | docs and check block switch to `cargo build-fw`; env vars kept as dev overrides (Decision 4) | AGENTS.md, fw/README.md, docs/user/02, docs/hardware-test-queue.md, docs/dev, `.claude/agents/*.md` | docs build | docs |
+
+Places that name the variables and change in slice 5: the AGENTS.md check
+block and status text, `fw/README.md` (options table, Size), 
+`docs/user/02-building-firmware.md` (option tables, examples),
+`docs/user/03-*` flashing examples, `docs/hardware-test-queue.md` (every
+build command), `docs/dev/` build-system chapter, `docs/eddy-probe.md` and
+`docs/rp2040.md` "Firmware", `.claude/agents/bench.md` and
+`implementer.md`, `build.rs` error messages.
+
+The check block itself may keep direct `fw/` builds (it tests the dev
+path) and add one `cargo build-fw --print` per printer; Decision 7.
+
+## 9. Costs
+
+Flash/RAM/wire: none (slice 4 changes a hash value only). CPU: the tool's
+first compile (seconds); `build.rs` gains a KDL parse of a small file.
+Unmeasured: none relevant.
+
+## 10. Older text that disagrees
+
+- `fw/README.md`, `docs/user/02-building-firmware.md`: env vars are "the"
+  build interface; after slice 5 they are the development override.
+- `fw/kiseki-fw-support/src/chip.rs` header: "Adding a family: an alias in
+  `fw/.cargo/config.toml`..." becomes "a row in the `kiseki-board` table".
+- STM32 default "board's first `i2c-bus` is the eddy probe bus" and
+  "neopixel on by default": in config mode both follow the config
+  (Decision 5). Pointers added in those docs at slice 3, not now.
+
+## Decisions needed from the user
+
+1. **Command name.** (a) `cargo build-fw`; (b) `cargo build-firmware`;
+   (c) both, one an alias. Recommend (a) plus `build-firmware` as a second
+   alias line: short to type, the long one costs one line and matches the
+   other spelling.
+2. **How cargo finds it.** (a) root `.cargo/config.toml` alias to
+   `run -p kiseki-fwbuild`; (b) installed `cargo-build-fw` binary.
+   Recommend (a): no install step, never stale.
+3. **Seam.** (a) env vars; (b) one resolved-options KDL file via
+   `KISEKI_BUILD_OPTIONS`; (c) `build.rs` parses the config. Recommend (b):
+   one typed struct, inspectable, no `kiseki-config` in build scripts.
+4. **Fate of the `KISEKI_*` variables.** (a) keep all as overrides for
+   direct `fw/` builds, tool refuses them in its environment; (b) keep only
+   bench/test ones; (c) remove all. Recommend (a): dev builds and the
+   existing hardware-test commands keep working; one mapping function.
+5. **Config-derived defaults.** In config mode, eddy probe bus and neopixel
+   driver only when the config uses them (a), or today's board defaults
+   (b). Recommend (a): the image holds what the printer uses, saves flash
+   (EBB36 budget).
+6. **Consistency check.** Fold the resolved firmware options into
+   `build_hash` so the host refuses an image built with other options
+   (a), or keep today's checks only (b). Recommend (a): catches a stale
+   image at connect, no wire change.
+7. **Check block.** (a) keep direct `fw/` builds and add `cargo build-fw
+   --print` for every printer; (b) switch the block to `cargo build-fw`.
+   Recommend (a): both paths stay tested, `--print` is cheap.
+8. **Bench options in the tool.** (a) `--set key=value` plus `--features`;
+   (b) only via env vars. Recommend (a): the bench agent uses one command.

@@ -1,5 +1,7 @@
 # Kiseki device firmware
 
+> Proposed replacement of the `KISEKI_*` build interface: `docs/firmware-build-proposal.md` (not built).
+
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
 alias per further chip family), so the host
