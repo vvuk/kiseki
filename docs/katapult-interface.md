@@ -221,4 +221,4 @@ not shown). Documentation only, no source.
 | GET_CANBUS_ID `0x16`: 6-byte UUID + 2 zero bytes | protocol.md | doc |
 | ACK `0xA0` (payload begins with the 4-byte command echo); NACK `0xF1` (malformed, retry); error `0xF2`; busy `0xF3`; the last three carry no payload | protocol.md | doc |
 | CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | **unknown**; to read from the README (or minimal source) before a CAN client is built |
-| Whether the application area is erased before writing | not in protocol.md | **unknown** |
+| Katapult does not erase the application area; it wipes one page/sector just before it writes it | user statement 2026-12-01 | user-stated, **not verified by us** |

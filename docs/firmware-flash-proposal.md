@@ -1,6 +1,6 @@
-# Firmware flash step (PROPOSAL)
+# Firmware flash step (ACCEPTED)
 
-Status: PROPOSAL (bean ksk-qec4, 2026-12-01). Nothing here is built. It
+Status: ACCEPTED by the user 2026-12-01 (all eight questions in section 10 as recommended; bean ksk-qec4). Nothing here is built. It
 extends the firmware build tool (`docs/firmware-build-proposal.md`,
 `crates/kiseki-fwbuild`) with `--flash`. Decisions: section 10 and
 `docs/decisions.md` "Firmware flash step".
@@ -71,17 +71,16 @@ application offsets per chip; CAN bit rate fixed at Katapult build time.
 | host needs | nothing beyond Kiseki (serial access as today) | SocketCAN interface up at the Katapult build's bit rate (as for Kiseki) |
 | failure leaves | see below | see below |
 
-Partial write: Katapult validates the application only by its first word
-(`docs/katapult-interface.md`), and the first block must be sent first. A
-transfer cut after block 1 can therefore leave a broken application that
-Katapult starts. Whether Katapult erases the application area before or
-while writing is not documented (OPEN O2). Recovery in that case: the
-board does not answer as Kiseki; Katapult's double reset (if built with
-it), its button, a power cycle with a reset inside the double-reset
-window, or SWD/DFU. The tool prints these, per board, on any failure after
-the first SEND_BLOCK. A failure before the first SEND_BLOCK leaves the
-board in Katapult with the old image intact: `COMPLETE` (the tool sends it
-on a clean abort) or a reset starts it again.
+Partial write (user statement 2026-12-01, not verified by us; DECIDED):
+Katapult does not erase the application area; it wipes one page/sector
+just before writing it. The client follows that: block by block, no
+separate erase. A transfer cut off midway leaves a partial image (accepted
+residual, no extra mechanism). What the user sees: the board does not come
+back as Kiseki, or comes back with the wrong build hash; the tool says so.
+Recovery: flash again (the bootloader is intact; reach it with `--port` /
+`--uuid`, or Katapult's double reset / button / power cycle in the window).
+A failure before the first SEND_BLOCK leaves the old image intact;
+`COMPLETE` (sent on a clean abort) or a reset starts it.
 
 **Own client or `flashtool.py`.** Recommendation: our own client.
 
@@ -256,7 +255,7 @@ Katapult button`). A board with `sd-card` or `None` refuses entry
 | failure | board left in | printed recovery |
 |---|---|---|
 | no bootloader appeared | running its old image (entry refused or reset failed) or in an unknown bootloader | the candidates seen; `kiseki-cli devices` |
-| write/verify error, Katapult | Katapult with a partial image (or the partial image running) | re-run with `--port`/`--uuid` naming the bootloader; else double reset / button / power cycle in the window; SWD or DFU last |
+| write/verify error, Katapult | Katapult with a partial image (or the partial image running); accepted residual | flash again: re-run with `--port`/`--uuid` naming the bootloader (double reset / button / power cycle in the window to reach it); the bootloader is intact |
 | write/verify error, RP2040 | ROM bootloader | re-run with `--usb-path`; BOOTSEL + power cycle |
 | probe-rs error | partial image | re-run |
 | new image did not come back, or wrong id / build hash | whatever booted | the observed id and hash; mismatch is a failure (exit 1), never "success with warning" |
@@ -340,7 +339,7 @@ tool).
 * `docs/user/03-flashing.md` describes today's manual path; unchanged
   until a slice is built.
 
-## 10. Decisions needed from the user
+## 10. Decisions (DECIDED by the user 2026-12-01: every recommendation below accepted)
 
 1. **Katapult client.** (a) own MPL-2.0 client from Katapult's `protocol.md`;
    (b) shell out to the user's `flashtool.py`. Recommend (a): no Python or

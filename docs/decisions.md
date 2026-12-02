@@ -946,24 +946,24 @@ Rows only; the work is tracked in the beans named.
 | `cargo build-fw <board id> --board` keeps resolving a bare id to `configs/boards/<id>.board.kdl` of the repository (a convenience of the in-repo tool; a path names any board file) | the tool lives in this repository | DECIDED 2026-12-01 (user) | [firmware-build](firmware-build-proposal.md) |
 | Board lookup after the move (ksk-4poa): SUPERSEDED by the search row above (a config's board id was looked for in the config file's own directory, then in the `--boards DIR` directories, default `configs/boards`); the former implicit `<config dir>/boards/` subdirectory is dropped. So a printer in `configs/sim/` finds the simulator-only boards beside it and the real ones in `configs/boards/`, and a printer in `configs/printers/` finds only real boards. Firmware build scripts take board files only from `configs/boards/` by id (a path may point anywhere) and refuse a board marked `simulated #true` (existing check) | a real-hardware printer must not resolve a simulator-only board | PROPOSED, impl | [config](config.md) |
 
-## Firmware flash step (2026-12-01, ksk-qec4, design only)
+## Firmware flash step (2026-12-01, ksk-qec4, accepted 2026-12-01)
 
-Details: [firmware-flash-proposal](firmware-flash-proposal.md). Nothing built.
+Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the user 2026-12-01 (all eight questions as recommended). Nothing built.
 
 | decision | reason | status | doc |
 |---|---|---|---|
 | A printer-config image's device id is the config's `link id=`; `link previous-id=` is never in the image, the host never uses a device under it (ERROR: rebuild and flash); the flash step looks for the board under `id`, then `previous-id` | one id, renames recoverable by the flash step only | DECIDED (user, 2026-12-01) | [firmware-flash-proposal](firmware-flash-proposal.md) 1, 4.1 |
 | Flashing an image with drivers held off is allowed without asking while the printer is on; nothing may enable, move, heat or switch a fan without the user's go-ahead; a reset releases drivers (an unbraked Z drops), so board state is a first-class check | bench safety | DECIDED (user, 2026-12-01) | 4.3 |
-| Own MPL-2.0 Katapult flash client written from Katapult's documented `protocol.md`, not `flashtool.py` | no Python/GPL runtime dependency; integrated matching and verify; testable in virtual time | PROPOSED | 2.2 |
-| Energised board (driver enabled, heater armed/on): refuse; `--force-release` proceeds after the Z warning; moving: always refused; old schema (state unknown): interactive prompt, non-interactive needs `--force-release` | a reset drops an unbraked Z | PROPOSED | 4.3 |
-| RP2040: PICOBOOT over USB bulk (`nusb`, shipped udev rule), `--uf2-dir` fallback; no automount | no mount stack, exclusive, verified by read-back | PROPOSED | 2.3 |
-| Method from the board file's `bootloader` + link (katapult+usb/can -> katapult, none+RP2040 -> rp2040-rom, none+STM32 -> probe-rs, sd-card refused), `--flash-method` override; no new board or config keys | facts already present | PROPOSED | 3 |
-| A bootloader is written only if the tool watched the named board turn into it (same USB path; the one new CAN node) or the user named it (`--port`/`--uuid`/`--usb-path`); ambiguity refuses and lists candidates; bootloader MCU and start address must match the board | never flash the wrong board | PROPOSED | 4.1 |
-| Success only when the device answers Identify under the new id with the build hash just built | a flash is proven by the image, not the transfer | PROPOSED | 4.4 |
-| The flash step holds the ownership lock (ksk-67fo), keyed by device id, for the whole run; a lock held by a daemon refuses ("stop it"); flashing through the daemon is a later slice | the daemon's 2 s retry must not grab a board mid-flash | PROPOSED | 4.2 |
-| `--flash` always builds first; no `--flash-only`; one device per run until a later `--device all` (one at a time, CAN first, stop on failure) | the checked hash is this run's | PROPOSED | 5 |
-| STM32 ROM DFU stays a manual recovery path, out of the tool | needs BOOT0; would overwrite Katapult | PROPOSED | 2.4 |
+| Own MPL-2.0 Katapult flash client written from Katapult's documented `protocol.md`, not `flashtool.py` | no Python/GPL runtime dependency; integrated matching and verify; testable in virtual time | DECIDED (user, 2026-12-01) | 2.2 |
+| Energised board (driver enabled, heater armed/on): refuse; `--force-release` proceeds after the Z warning; moving: always refused; old schema (state unknown): interactive prompt, non-interactive needs `--force-release` | a reset drops an unbraked Z | DECIDED (user, 2026-12-01) | 4.3 |
+| RP2040: PICOBOOT over USB bulk (`nusb`, shipped udev rule), `--uf2-dir` fallback; no automount | no mount stack, exclusive, verified by read-back | DECIDED (user, 2026-12-01) | 2.3 |
+| Method from the board file's `bootloader` + link (katapult+usb/can -> katapult, none+RP2040 -> rp2040-rom, none+STM32 -> probe-rs, sd-card refused), `--flash-method` override; no new board or config keys | facts already present | DECIDED (user, 2026-12-01) | 3 |
+| A bootloader is written only if the tool watched the named board turn into it (same USB path; the one new CAN node) or the user named it (`--port`/`--uuid`/`--usb-path`); ambiguity refuses and lists candidates; bootloader MCU and start address must match the board | never flash the wrong board | DECIDED (user, 2026-12-01) | 4.1 |
+| Success only when the device answers Identify under the new id with the build hash just built | a flash is proven by the image, not the transfer | DECIDED (user, 2026-12-01) | 4.4 |
+| The flash step holds the ownership lock (ksk-67fo), keyed by device id, for the whole run; a lock held by a daemon refuses ("stop it"); flashing through the daemon is a later slice | the daemon's 2 s retry must not grab a board mid-flash | DECIDED (user, 2026-12-01) | 4.2 |
+| `--flash` always builds first; no `--flash-only`; one device per run until a later `--device all` (one at a time, CAN first, stop on failure) | the checked hash is this run's | DECIDED (user, 2026-12-01) | 5 |
+| STM32 ROM DFU stays a manual recovery path, out of the tool | needs BOOT0; would overwrite Katapult | DECIDED (user, 2026-12-01) | 2.4 |
 | Library crate `kiseki-flash` (used by `kiseki-fwbuild`, later `kiseki-cli`/daemon); timeouts via `kiseki-time`; probe-rs as a subprocess | reuse, virtual-time tests, small dependency tree | impl | 6 |
 | Katapult's CAN identifiers and node id assignment | not in `protocol.md`; needed before the CAN slice | OPEN | 2.2 |
-| Whether Katapult erases the application area before writing (partial-write behaviour) | decides the recovery text | OPEN | 2.2 |
+| Katapult does not erase the application area; it wipes one page/sector just before writing it. The client writes block by block with no separate erase; a cut-off transfer leaving a partial image is an accepted residual (flash again; the bootloader is intact) | user statement, not verified by us | DECIDED (user, 2026-12-01) | 2.2 |
 | Whether `kiseki-uf2` output satisfies erratum RP2040-E14 (full sectors except the last) | correctness of UF2/PICOBOOT writes | OPEN | 2.3 |
