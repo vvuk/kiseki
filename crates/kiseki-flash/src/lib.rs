@@ -32,6 +32,7 @@ mod flow;
 pub mod image;
 pub mod katapult;
 mod katflow;
+pub mod picoboot;
 pub mod probe;
 pub mod usb;
 

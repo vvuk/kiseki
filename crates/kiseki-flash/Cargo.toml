@@ -20,6 +20,9 @@ nix = { workspace = true, features = ["signal"] }
 # SIGINT/SIGTERM/SIGHUP while probe-rs runs (env.rs `interrupt`), the
 # daemon's mechanism; no `unsafe` here.
 signal-hook = "0.3.18"
+# PICOBOOT to the RP2040 ROM bootloader (picoboot/usb.rs): pure Rust over
+# Linux usbfs, no C libusb (docs/decisions.md).
+nusb = { version = "0.2.9", default-features = false }
 
 [dev-dependencies]
 nix = { workspace = true, features = ["signal"] }
