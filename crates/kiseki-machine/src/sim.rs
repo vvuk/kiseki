@@ -63,6 +63,10 @@ pub struct SimOptions {
     /// `KISEKI_UNUSED_MOTORS`), as board stepper names, per device
     /// (missing entries: none).
     pub unused_motors: Vec<Vec<String>>,
+    /// The device id each simulated device reports instead of the config's
+    /// (per device; missing or `None`: the config's), as a board that still
+    /// has old firmware after a rename in the config.
+    pub device_id: Vec<Option<String>>,
     /// Step limit per motor per motion tick (default the simulator's 8).
     pub max_steps_per_tick: Option<u8>,
     /// Per device (missing entries: none): latched at boot as the firmware
@@ -278,6 +282,7 @@ impl Default for SimOptions {
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
             boot_lock_out: Vec::new(),
+            device_id: Vec::new(),
             boot_fault: Vec::new(),
         }
     }
@@ -471,7 +476,12 @@ impl SimPrinter {
                 max_steps_per_tick,
                 record_steps: opts.record_steps,
                 record_segments: opts.record_segments,
-                device_id: sim_device_id(d),
+                device_id: opts
+                    .device_id
+                    .get(i)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|s| kiseki_proto::identity::parse_device_id(s).ok())
+                    .unwrap_or_else(|| sim_device_id(d)),
                 // Deterministic per device position: distinct discovery keys.
                 unique_id: format!("sim-uid-{i}").into_bytes(),
                 thermal: thermal_spec(cfg, i, opts),
@@ -530,7 +540,8 @@ impl SimPrinter {
             let delay = cycle(&opts.delay).unwrap_or(Duration::ZERO);
             let delay_up = cycle(&opts.delay_up).unwrap_or(delay);
             if let (Some(bus), LinkClass::Can) = (&bus, d.link.kind) {
-                on_bus.push((i, d.name.as_str(), sc.device_id.to_string()));
+                // The id the config wants (the device may report another).
+                on_bus.push((i, d.name.as_str(), sim_device_id(d).to_string()));
                 sims.push(kiseki_sim::spawn_can_virtual(bus.endpoint(), &clock, sc));
                 slots.push(None);
                 delays.push(None);

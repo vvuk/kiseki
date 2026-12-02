@@ -20,4 +20,4 @@ Printer-config mode of `cargo build-fw` (`<printer.kdl> --device <name>`), built
 - Images byte-identical to the direct builds for six images (table in `docs/firmware-build-proposal.md` "Slice 3 as built").
 - Docs, decisions, AGENTS.md check block (a `--print` per printer device), hardware-test queue #222.
 
-Deferred: `--flash` (ksk-qec4), EBB36 baked-id budget (ksk-sjg2), `build_hash` folding (slice 4), queue/agent switch (slice 5).
+Deferred: `--flash` (ksk-qec4), `build_hash` folding (slice 4), queue/agent switch (slice 5).

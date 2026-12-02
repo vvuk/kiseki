@@ -71,7 +71,7 @@ fn configured_id_must_match_the_reported_id() {
 /// device under a previous id) and says why, with the rebuild command. The
 /// simulator is the device, in virtual time.
 #[test]
-fn a_device_under_its_previous_id_is_refused_with_a_warning() {
+fn a_device_under_its_previous_id_is_refused_with_an_error() {
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     // The config renames the USB device; the simulated board still says `corexy-main`.
@@ -86,17 +86,16 @@ fn a_device_under_its_previous_id_is_refused_with_a_warning() {
         Err(e @ MachineError::PreviousId { .. }) => {
             let msg = e.to_string();
             println!("{msg}");
-            assert!(msg.contains("device `main`"), "{msg}");
-            assert!(msg.contains("reports id `corexy-main`"), "{msg}");
-            assert!(msg.contains("config says `renamed-main`"), "{msg}");
+            assert!(msg.starts_with("ERROR: "), "{msg}");
             assert!(
                 msg.contains(
-                    "WARNING: a device with the previous id `corexy-main` is present, and device `main` is `renamed-main` now"
+                    "ERROR: a device with the previous id `corexy-main` is present, and device `main` is `renamed-main` now"
                 ),
                 "{msg}"
             );
             assert!(
-                msg.contains("cargo build-fw <printer config> --device main"),
+                msg.contains("this board has old firmware")
+                    && msg.contains("cargo build-fw <printer config> --device main"),
                 "{msg}"
             );
         }
@@ -125,7 +124,7 @@ fn a_device_under_its_previous_id_is_refused_with_a_warning() {
 /// On a CAN bus: the configured id is absent, a device under the previous id
 /// is on the bus: the error names the previous id.
 #[test]
-fn absent_can_device_with_its_previous_id_on_the_bus_warns() {
+fn absent_can_device_with_its_previous_id_on_the_bus_is_an_error() {
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &bus_opts()).unwrap();
     drop(links);
@@ -154,12 +153,55 @@ fn absent_can_device_with_its_previous_id_on_the_bus_warns() {
     .unwrap();
     let msg = e.to_string();
     println!("{msg}");
-    assert!(msg.contains("no device with id `renamed-tool`"), "{msg}");
     assert!(
-        msg.contains("a device with the previous id `corexy-tool` is present"),
+        msg.starts_with("ERROR: a device with the previous id `corexy-tool` is present, and device `tool` is `renamed-tool` now"),
         "{msg}"
     );
+    assert!(!msg.contains("cannot open"), "{msg}");
     sim.stop();
+}
+
+/// The same through the real callers: `SimPrinter::spawn` (its own
+/// `previous` list) when the simulated EBB36 still reports the old id, and
+/// `devices::can_previous` on a config with a CAN `previous-id=`.
+#[test]
+fn can_previous_ids_reach_the_bus_open_through_the_callers() {
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "id=\"corexy-tool\"",
+            "id=\"renamed-tool\" previous-id=\"corexy-tool\"",
+        );
+    let cfg = config_text("can-previous", &text);
+    assert_eq!(devices::can_previous(&cfg, "can0"), [(1, "corexy-tool")]);
+    assert!(devices::can_previous(&cfg, "can1").is_empty());
+    let opts = SimOptions {
+        device_id: vec![None, Some("corexy-tool".into())],
+        ..bus_opts()
+    };
+    let e = match SimPrinter::spawn(&cfg, &opts) {
+        Ok(_) => panic!("spawn accepted a bus without the configured id"),
+        Err(e) => e,
+    };
+    println!("{e}");
+    assert!(
+        e.contains("ERROR: a device with the previous id `corexy-tool` is present")
+            && e.contains("this board has old firmware"),
+        "{e}"
+    );
+    // Without the previous id in the config: the plain not-found text.
+    let plain = config_text(
+        "can-no-previous",
+        &text.replace(" previous-id=\"corexy-tool\"", ""),
+    );
+    let e = match SimPrinter::spawn(&plain, &opts) {
+        Ok(_) => panic!("spawn accepted a bus without the configured id"),
+        Err(e) => e,
+    };
+    assert!(
+        e.contains("no device with id `renamed-tool`") && !e.contains("ERROR"),
+        "{e}"
+    );
 }
 
 #[test]

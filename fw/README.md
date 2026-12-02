@@ -466,7 +466,8 @@ config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent chec
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
 byte-identical to the direct builds with the equivalent variables (same checkout path and
 target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"). The
-EBB36 CAN image with a baked id is about 20 bytes over its 85 % budget (bean ksk-sjg2).
+EBB36 CAN image with a baked id is 104 040 bytes text (104 144 without an id) and builds
+inside the EBB36's 90 % budget.
 
 **For a board** (generic mode):
 
@@ -611,8 +612,9 @@ load; their tick code is unchanged).
 **Size budget.** The link fails when an image uses more than 85 % of its
 FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
-exceptions (`SIZE_BUDGET_EXCEPTIONS`, each with a bean that removes it):
-EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
+exceptions (`SIZE_BUDGET_EXCEPTIONS`): the EBB36 (`btt-ebb36-v1.2`) without
+the probe has 90 % (user decision 2026-12-01; the other boards stay at 85 %).
+Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
 after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg).
@@ -1312,8 +1314,8 @@ only, with no motor driven (`docs/hardware-test-queue.md` #172,
 * the step lead (1 us) is shorter than Embassy's interrupt-masked
   sections, so about 5 % of steps come out late by fixed amounts (about
   2.7 to 4.3 us);
-* the EBB36 timed image is over its 85 % flash budget: build it with
-  `KISEKI_SIZE_BUDGET_PCT=90` (no check builds it).
+* the EBB36 timed image (106 884 bytes) is over the 85 % of the other boards but inside
+  the EBB36's 90 % budget (no check builds it).
 
 Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
 per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
@@ -1324,7 +1326,7 @@ both).
 
 ```sh
 KISEKI_STEP_OUTPUT=timed cargo build --release            # SKR, normal image
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed KISEKI_SIZE_BUDGET_PCT=90 cargo build-small   # over budget, see Size below
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed cargo build-small   # 87 % of flash: inside the EBB36's 90 %, see Size below
 ```
 
 `KISEKI_STEP_OUTPUT=burst|timed` (default `burst`). `timed` is refused for
@@ -1452,9 +1454,8 @@ CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release -
 **Size** (text + data, 2026-11-29, interval mechanism; before it, the
 slot table): SKR normal burst 147 772 (147 168; +604: segment staging and
 bounded catch-up in fw-core), timed 152 932 (157 980). EBB36 (no probe)
-burst 103 712 (103 076), timed 106 884 (109 876): still above its 85 %
-budget (104 448 of 122 880; 87.0 %), so the timed EBB36 image builds only
-with `KISEKI_SIZE_BUDGET_PCT=90` for now (OPEN in `docs/decisions.md`).
+burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
+122 880; 87.0 %) but inside the EBB36's 90 % budget since 2026-12-01.
 
 ## Eddy probe (LDC1612 coil board)
 

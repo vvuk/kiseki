@@ -338,6 +338,9 @@ for c in ender3-skr-mini ender3-hwtest ender3-eddy-hwtest; do \
   cargo build-fw configs/printers/$c.kdl --device main --print >/dev/null || break; done \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
+# and one real image through the tool, the tightest (EBB36 CAN with its config id
+# baked, inside the EBB36's 90 % budget), from the top directory
+cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
 # every firmware image (each link fails above its flash size budget,
 # fw/README.md "Size"; check-tick-code.sh: no wide arithmetic in the
 # SKR motion tick, fw/README.md "Tick code guard"; again on the timed

@@ -20,8 +20,10 @@
 // 100 kHz on the STM32's internal pull-ups (about 40 kOhm: slow edges,
 // outside the I2C specification, checked first by test 195). Firmware
 // built for exactly that (normal image, never a bench image):
-//     (cd fw && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 \
-//         KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release)
+//     cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main
+// (bus, 100 kHz and the internal pull-ups come from the eddy-probe node;
+// the variables are the development path: KISEKI_EDDY_PROBE=EXP1.8,EXP1.6
+// KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal)
 //
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
 // energised. The motors are released by: the end of every `kiseki-cli

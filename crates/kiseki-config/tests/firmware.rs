@@ -166,6 +166,69 @@ device "tool" board="btt-ebb36-v1.2" {
         .unwrap_err()
         .to_string();
     assert!(e.contains("the current id of device `tool`"), "{e}");
+    // two devices with one previous id
+    let text = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="a" previous-id="old"
+}
+device "tool" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" id="b" previous-id="old"
+}
+"#;
+    let e = PrinterConfig::load_firmware(write("dupprev", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("already the previous id of device `main`"),
+        "{e}"
+    );
+    assert!(e.contains("p.kdl:6"), "{e}");
+    let e = PrinterConfig::load(write("dupprev-full", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("already the previous id of device `main`"),
+        "{e}"
+    );
+}
+
+/// A typo in a node name the firmware view skips (or in an `eddy-probe`
+/// child it does not read) is still found, with file:line; the values stay
+/// unread.
+#[test]
+fn typos_in_skipped_names_are_refused() {
+    let head = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n}\n";
+    for (name, tail, needle, line) in [
+        (
+            "eddyprob",
+            "eddy-prob \"e\" sensor=\"main:I2C1\"\n",
+            "unknown node `eddy-prob`",
+            "p.kdl:5",
+        ),
+        (
+            "neopixle",
+            "neopixle \"s\" output=\"main:EXP1.1\"\n",
+            "unknown node `neopixle`",
+            "p.kdl:5",
+        ),
+        (
+            "khtz",
+            "eddy-probe \"e\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {\n    drive-current \"PLACEHOLDER\"\n    i2c-khtz 100\n}\n",
+            "i2c-khtz",
+            "p.kdl:7",
+        ),
+    ] {
+        let text = format!("{head}{tail}");
+        let e = PrinterConfig::load_firmware(write(name, &[("p.kdl", &text)]), &opts())
+            .unwrap_err()
+            .to_string();
+        println!("{e}");
+        assert!(e.contains(needle), "{e}");
+        assert!(e.contains(line), "{e}");
+    }
+    // a known skipped node with a placeholder value is still fine
+    let text = format!("{head}stepper \"x\" motor=\"main:X\" rotation-distance=\"PLACEHOLDER\"\n");
+    PrinterConfig::load_firmware(write("known", &[("p.kdl", &text)]), &opts()).unwrap();
 }
 
 #[test]

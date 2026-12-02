@@ -91,8 +91,10 @@ The `id=` is also the id `cargo build-fw` bakes into the firmware image built fo
 this device (see [Building firmware](02-building-firmware.md)); change it and flash
 the new image to rename a board. After a rename add `previous-id="<the old id>"`:
 the host never uses a device under the old id, but when the board is not found
-under the new one and one answering to the old one is plugged in, it says so (and
-that the board needs flashing) instead of only "not found". A device node may also
+under the new one and one answering to the old one is plugged in, it reports an
+error that this board has old firmware and must be rebuilt and flashed for this
+device, instead of only "not found" (on a `path=` link the host sends Identify to
+find that out, and nothing else). A device node may also
 have a `firmware { }` child with the options of its image (`watchdog`,
 `tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
 `fan-pwm`; all optional): see [Building firmware](02-building-firmware.md). Not run

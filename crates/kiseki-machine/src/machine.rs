@@ -200,19 +200,20 @@ pub fn open_links_with(
                 }),
             Transport::UsbId { id } => crate::devices::find_usb_for(
                 Path::new(crate::devices::USB_BY_ID_DIR),
+                &d.name,
                 id,
-                d.link.previous_id.as_deref().map(|p| (d.name.as_str(), p)),
+                d.link.previous_id.as_deref(),
             )
             .and_then(|p| {
-                kiseki_link::serial::SerialLink::open(&p.to_string_lossy())
-                    .map_err(|e| format!("{}: {e}", p.display()))
+                kiseki_link::serial::SerialLink::open(&p.to_string_lossy()).map_err(|e| {
+                    MachineError::Open {
+                        device: d.name.clone(),
+                        link: format!("USB device `{id}`"),
+                        msg: format!("{}: {e}", p.display()),
+                    }
+                })
             })
-            .map(MachineLink::Serial)
-            .map_err(|msg| MachineError::Open {
-                device: d.name.clone(),
-                link: format!("USB device `{id}`"),
-                msg,
-            }),
+            .map(MachineLink::Serial),
             #[cfg(feature = "socketcan")]
             Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
                 device: d.name.clone(),
@@ -798,20 +799,24 @@ impl Machine {
                 Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
                 Transport::Sim => "the simulator".into(),
             };
-            let dev =
-                Device::connect(Client::new(link), opts.connect_samples).map_err(|e| match e {
-                    HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
-                        device: d.name.clone(),
-                        link: desc.clone(),
-                        source: e,
-                    },
-                    e => MachineError::Device {
-                        device: d.name.clone(),
-                        source: e,
-                    },
-                })?;
+            let map_err = |e: HostError| match e {
+                HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
+                    device: d.name.clone(),
+                    link: desc.clone(),
+                    source: e,
+                },
+                e => MachineError::Device {
+                    device: d.name.clone(),
+                    source: e,
+                },
+            };
+            // Identify, then the id check, before anything else is
+            // exchanged: a device found under its previous id (on a `path=`
+            // link the id is only known from this reply) is refused after
+            // the identify request and nothing more.
+            let (client, info) = Device::identified(Client::new(link)).map_err(map_err)?;
             if let Some(want) = &d.link.device_id
-                && let Some(got) = dev.client.identity()
+                && let Some(got) = client.identity()
                 && got.device_id.as_str() != want
             {
                 if d.link.previous_id.as_deref() == Some(got.device_id.as_str()) {
@@ -829,6 +834,7 @@ impl Machine {
                     got: got.device_id.to_string(),
                 });
             }
+            let dev = Device::start(client, info, opts.connect_samples).map_err(map_err)?;
             // Board hash plus the exact link the image was built for.
             let expected = d
                 .board
@@ -967,7 +973,7 @@ impl Machine {
                 return Err(MachineError::MissingResource {
                     device: dname.clone(),
                     what: format!(
-                        "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (built with KISEKI_UNUSED_MOTORS naming {}): rebuild without it there, or move the stepper to another socket",
+                        "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
                         s.name, s.motor.name, s.motor.index, s.motor.name
                     ),
                 });

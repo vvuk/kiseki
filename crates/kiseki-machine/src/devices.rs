@@ -53,32 +53,61 @@ pub fn try_list_usb_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(v)
 }
 
-/// What the host says when a configured device is missing but a device with
-/// its `previous-id` is present (user decision 2026-12-01: the host never
-/// connects to a device found under a previous id, it only warns). One text
-/// for every link kind and for the bring-up check.
-pub fn previous_id_warning(device: &str, id: &str, previous: &str) -> String {
+/// What the host reports when a configured device is missing but a device
+/// with its `previous-id` is present (user decision 2026-12-01: the host never
+/// connects to or uses a device found under a previous id). An error: the
+/// whole message of the `MachineError::PreviousId` it is carried by, for every
+/// link kind and for the bring-up check.
+pub fn previous_id_error(device: &str, id: &str, previous: &str) -> String {
     format!(
-        "WARNING: a device with the previous id `{previous}` is present, and device `{device}` is `{id}` now: \
-         the board still runs the image with its old id. The host does not use a device under a previous id: \
-         build the image for the new id (`cargo build-fw <printer config> --device {device}`) and flash the board with it"
+        "ERROR: a device with the previous id `{previous}` is present, and device `{device}` is `{id}` now: \
+         this board has old firmware. Rebuild and flash the firmware for this device \
+         (`cargo build-fw <printer config> --device {device}`)"
     )
 }
 
 /// The path of the Kiseki USB device with id `id` in `dir`.
 pub fn find_usb_in(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    find_usb_for(dir, id, None)
+    match usb_lookup(dir, id, None) {
+        Ok(p) => Ok(p),
+        Err(Lookup::Plain(m)) => Err(m),
+        Err(Lookup::Previous(p)) => Err(format!("previous id `{p}`")),
+    }
 }
 
-/// [`find_usb_in`] for a configured device: `previous` is (device name,
-/// `previous-id`); when `id` is absent and the previous id is present, the
-/// error carries [`previous_id_warning`].
+/// Why a by-id lookup failed.
+enum Lookup {
+    Plain(String),
+    /// The configured previous id is present.
+    Previous(String),
+}
+
+/// [`find_usb_in`] for the configured device `device`: `previous` is its
+/// `previous-id`; when `id` is absent and the previous id is present, the
+/// error is [`MachineError::PreviousId`] (not a generic not-found).
 pub fn find_usb_for(
     dir: &Path,
+    device: &str,
     id: &str,
-    previous: Option<(&str, &str)>,
-) -> Result<PathBuf, String> {
-    let all = try_list_usb_in(dir)?;
+    previous: Option<&str>,
+) -> Result<PathBuf, MachineError> {
+    usb_lookup(dir, id, previous).map_err(|e| match e {
+        Lookup::Plain(msg) => MachineError::Open {
+            device: device.into(),
+            link: format!("USB device `{id}`"),
+            msg,
+        },
+        Lookup::Previous(p) => MachineError::PreviousId {
+            device: device.into(),
+            link: format!("USB device `{id}`"),
+            expected: id.into(),
+            got: p,
+        },
+    })
+}
+
+fn usb_lookup(dir: &Path, id: &str, previous: Option<&str>) -> Result<PathBuf, Lookup> {
+    let all = try_list_usb_in(dir).map_err(Lookup::Plain)?;
     let hits: Vec<&PathBuf> = all
         .iter()
         .filter(|(i, _)| i == id)
@@ -88,21 +117,23 @@ pub fn find_usb_for(
         [p] => Ok((*p).clone()),
         [] => {
             let found: Vec<&str> = all.iter().map(|(i, _)| i.as_str()).collect();
-            let warn = previous
-                .filter(|(_, p)| all.iter().any(|(i, _)| i == p))
-                .map(|(d, p)| format!("; {}", previous_id_warning(d, id, p)))
-                .unwrap_or_default();
-            Err(format!(
-                "no Kiseki USB device with id `{id}` in {} (found: {}); is it plugged in and flashed?{warn}",
+            if let Some(p) = previous.filter(|p| all.iter().any(|(i, _)| i == p)) {
+                return Err(Lookup::Previous(p.into()));
+            }
+            Err(Lookup::Plain(format!(
+                "no Kiseki USB device with id `{id}` in {} (found: {}); is it plugged in and flashed?",
                 dir.display(),
                 if found.is_empty() {
                     "none".into()
                 } else {
                     found.join(", ")
                 }
-            ))
+            )))
         }
-        _ => Err(format!("{} USB devices have id `{id}`", hits.len())),
+        _ => Err(Lookup::Plain(format!(
+            "{} USB devices have id `{id}`",
+            hits.len()
+        ))),
     }
 }
 
@@ -195,7 +226,7 @@ pub fn resolve_can(
             link: format!("CAN {interface}"),
             msg: format!(
                 "{} discovery key(s) are held by more than one device ({}); these devices were not assigned a node id. \
-                 Two boards with the same chip UID (clones) or the same KISEKI_DEVICE_ID on a chip without a usable UID: \
+                 Two boards with the same chip UID (clones) or the same `id=` on a chip without a usable UID: \
                  give them distinct ids, or remove one",
                 s.collisions.len(),
                 s.collisions
@@ -220,16 +251,22 @@ pub fn resolve_can(
                 }
             },
             [] => {
-                let warn = previous
+                if let Some((_, p)) = previous
                     .iter()
                     .find(|(pi, p)| *pi == i && !s.with_id(p).is_empty())
-                    .map(|(_, p)| format!("; {}", previous_id_warning(name, id, p)))
-                    .unwrap_or_default();
+                {
+                    return Err(MachineError::PreviousId {
+                        device: name.into(),
+                        link: format!("CAN {interface}"),
+                        expected: id.into(),
+                        got: (*p).into(),
+                    });
+                }
                 return Err(MachineError::Open {
                     device: name.into(),
                     link: format!("CAN {interface}"),
                     msg: format!(
-                        "no device with id `{id}` on the bus (found: {}); is it powered, flashed and wired?{warn}",
+                        "no device with id `{id}` on the bus (found: {}); is it powered, flashed and wired?",
                         s.id_list()
                     ),
                 });
@@ -239,7 +276,7 @@ pub fn resolve_can(
                     device: name.into(),
                     link: format!("CAN {interface}"),
                     msg: format!(
-                        "{} devices on the bus have id `{id}`: give each a unique id (KISEKI_DEVICE_ID) and reflash",
+                        "{} devices on the bus have id `{id}`: give each a unique `id=` in the printer config and rebuild and flash it (`cargo build-fw <printer config> --device <name>`)",
                         many.len()
                     ),
                 });
@@ -362,16 +399,24 @@ mod tests {
         );
         // A configured device that is absent while one under its previous id is
         // present: the warning (and no connection).
-        let e = find_usb_for(&dir, "tool-3", Some(("tool", "tool-2"))).unwrap_err();
+        let e = find_usb_for(&dir, "tool", "tool-3", Some("tool-2"))
+            .unwrap_err()
+            .to_string();
         assert!(
-            e.contains("no Kiseki USB device with id `tool-3`")
-                && e.contains("previous id `tool-2` is present")
-                && e.contains("cargo build-fw <printer config> --device tool"),
+            e.starts_with("ERROR: a device with the previous id `tool-2` is present")
+                && e.contains("this board has old firmware")
+                && e.contains("cargo build-fw <printer config> --device tool")
+                && !e.contains("cannot open"),
             "{e}"
         );
         // Previous id absent too: the plain message.
-        let e = find_usb_for(&dir, "tool-3", Some(("tool", "tool-1"))).unwrap_err();
-        assert!(!e.contains("WARNING"), "{e}");
+        let e = find_usb_for(&dir, "tool", "tool-3", Some("tool-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !e.contains("ERROR") && e.contains("no Kiseki USB device"),
+            "{e}"
+        );
         let e = find_usb_in(&dir, "nope").unwrap_err();
         assert!(
             e.contains("no Kiseki USB device with id `nope`") && e.contains("found: main, tool-2"),

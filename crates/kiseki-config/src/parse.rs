@@ -167,7 +167,11 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
                     out.removes.push(r);
                 }
             }
-            _ if mode == Mode::Firmware && !FIRMWARE_TYPES.contains(&ty) => {}
+            // Every other top-level node is skipped unread, but its NAME is
+            // checked against the full set (a typo is still found).
+            _ if mode == Mode::Firmware
+                && !FIRMWARE_TYPES.contains(&ty)
+                && TOP_TYPES.split(", ").any(|t| t == ty) => {}
             _ => {
                 if let Some(item) = parse_top(ctx, node, mode) {
                     out.items.push(item);

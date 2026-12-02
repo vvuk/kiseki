@@ -28,7 +28,7 @@
 // docs/config.md, "Voron Trident example"):
 //   * The Octopus RGB header and the Stealthburner LEDs: `neopixel` has
 //     no H723 driver yet (ksk-zp13), and the EBB36 image leaves it out
-//     by default (KISEKI_NEOPIXEL=board, fw/README.md). PS-ON is ksk-jlm3 / blt-c07b.
+//     unless the config has a `neopixel` on the tool device (`cargo build-fw`, fw/README.md). PS-ON is ksk-jlm3 / blt-c07b.
 //   * CAN through the Octopus (USB-CAN bridge, ksk-pg52, or the H723's own
 //     FDCAN link, ksk-no9u): not built; use a USB-CAN adapter.
 //   * An eddy probe on the EBB36 (ksk-b255): not built; this config uses a

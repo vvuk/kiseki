@@ -1023,6 +1023,11 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // it; user decision 2026-11-29: leave its size alone for now, even to
     // the point of not fitting; sorted out later, bean ksk-01vg).
     ("btt-ebb36-v1.2", true, 100),
+    // EBB36 without the probe: 90 % (user decision 2026-12-01: the 128 KiB
+    // board gets a larger budget than the others). 104 144 + 272 of
+    // 122 880 bytes (85.0 %) before the baked device id and the CAN
+    // image carrying one (ksk-sjg2).
+    ("btt-ebb36-v1.2", false, 90),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link

@@ -133,7 +133,7 @@ On 128 KiB boards the device state lives in a zero-initialised static
 
 ## Size budget
 
-The link fails when an image uses more than 85 % of its flash region
+The link fails when an image uses more than 85 % of its flash region (90 % on the EBB36)
 (`SIZE_BUDGET_PCT`; an `ASSERT` in the generated `size_budget.x`). The point
 is that growth is noticed when it happens and not when the image stops
 fitting.

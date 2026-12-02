@@ -147,7 +147,9 @@ axis "z" {
 // SDA on pin 5 (PB9), the I2C1 pins at alternate function 6. The firmware
 // must be built for the same pins (the bus is chosen at build time and
 // the device refuses a different one when the probe is configured):
-//     (cd fw && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release)
+//     cargo build-fw configs/printers/ender3-skr-mini.kdl --device main
+// (it takes the bus from this node; the variables are the development
+// path: KISEKI_EDDY_PROBE=EXP1.4,EXP1.5)
 // VERIFY the wiring: SCL on EXP1 pin 4, SDA on EXP1 pin 5, GND on EXP1
 //   pin 2; no Ender display on that header at the same time.
 // VERIFY the supply: 3.3 V (SKR SPI1 pin 7). EXP1 pin 1 is 5 V: use it

@@ -38,8 +38,22 @@ where
     L::Error: std::fmt::Debug,
 {
     /// Identify and take `samples` clock samples.
-    pub fn connect(mut client: Client<L>, samples: usize) -> Result<Self, HostError> {
+    pub fn connect(client: Client<L>, samples: usize) -> Result<Self, HostError> {
+        let (client, info) = Self::identified(client)?;
+        Self::start(client, info, samples)
+    }
+
+    /// The first half of [`Device::connect`]: identify only. A caller that
+    /// must refuse a device by its identity (the id in the reply) checks it
+    /// here, before any clock sample is exchanged.
+    pub fn identified(mut client: Client<L>) -> Result<(Client<L>, DeviceInfo), HostError> {
         let info = client.identify()?;
+        Ok((client, info))
+    }
+
+    /// The second half of [`Device::connect`]: take `samples` clock samples
+    /// from a client that [`Device::identified`] returned.
+    pub fn start(client: Client<L>, info: DeviceInfo, samples: usize) -> Result<Self, HostError> {
         let clock = ClockModel::new(info.caps.tick_rate_hz, client.clock());
         let mut d = Self {
             client,

@@ -64,13 +64,10 @@ pub enum MachineError {
         got: String,
     },
     /// The device on a link reports the config's `previous-id=`: the board was
-    /// renamed in the config but still runs an image with its old id. The host
-    /// never connects to it (user decision 2026-12-01); the text is
-    /// [`crate::devices::previous_id_warning`].
-    #[error(
-        "device `{device}`: the device on {link} reports id `{got}`, the config says `{expected}`; {}",
-        crate::devices::previous_id_warning(.device, .expected, .got)
-    )]
+    /// renamed in the config but still has old firmware. The host
+    /// never uses it (user decision 2026-12-01); the whole text is
+    /// [`crate::devices::previous_id_error`].
+    #[error("{}", crate::devices::previous_id_error(.device, .expected, .got))]
     PreviousId {
         /// Device name.
         device: String,

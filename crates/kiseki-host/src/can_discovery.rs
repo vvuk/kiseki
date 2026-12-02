@@ -184,7 +184,7 @@ impl BusScan {
                 .map(|d| format!("{:012x}", d.key))
                 .collect();
             self.warnings.push(format!(
-                "device id `{id}` is used by {} devices (keys {}): give each a unique id (KISEKI_DEVICE_ID)",
+                "device id `{id}` is used by {} devices (keys {}): give each a unique `id=` in the printer config (`cargo build-fw <printer config> --device <name>`)",
                 keys.len(),
                 keys.join(", ")
             ));

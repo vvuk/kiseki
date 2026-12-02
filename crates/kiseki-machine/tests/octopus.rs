@@ -191,7 +191,7 @@ fn a_stepper_on_an_unused_socket_is_refused_at_bring_up() {
         Err(e) => e.to_string(),
     };
     assert!(
-        e.contains("z0") && e.contains("MOTOR2") && e.contains("KISEKI_UNUSED_MOTORS"),
+        e.contains("z0") && e.contains("MOTOR2") && e.contains("unused-motors"),
         "{e}"
     );
     sim.stop();

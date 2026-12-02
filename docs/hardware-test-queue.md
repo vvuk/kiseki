@@ -5251,7 +5251,7 @@ pull-ups off, 100 kHz).
   succeeds without anything else.
 - **Output to keep:** the `time` value, `status` after the abort.
 
-## 222. A board renamed through the config: baked id, previous-id warning (ksk-i0s8)
+## 222. A board renamed through the config: baked id, previous-id error (ksk-i0s8)
 
 - **Energised:** nothing (no motor supply, no heater); the board is flashed.
 
@@ -5276,8 +5276,8 @@ pull-ups off, 100 kHz).
   kiseki-cli --config /tmp/ender3-renamed.kdl machine status      # connects
   ```
 
-- **Pass:** before flashing, the error ends with `WARNING: a device with the
+- **Pass:** before flashing, the error reads `ERROR: a device with the
   previous id `jv4d97r6md1r` is present, and device `main` is `renamed-skr`
-  now ...` and nothing connects; after flashing, `devices` lists
+  now: this board has old firmware. Rebuild and flash ...` and nothing connects; after flashing, `devices` lists
   `renamed-skr` and the connect succeeds.
 - **Output to keep:** the error text, `ls /dev/serial/by-id/` before and after.

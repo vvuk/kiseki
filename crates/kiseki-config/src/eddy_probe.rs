@@ -898,6 +898,15 @@ fn eddy_probe_node(
             continue;
         }
         if bus_only && !matches!(c.name().value(), "i2c-khz" | "i2c-internal-pull-ups") {
+            // Values stay unread (they may be PLACEHOLDERs), but the NAME is
+            // checked against the node's full set, so `i2c-khtz` is refused.
+            if !EDDY_PROBE_CHILDREN
+                .split(", ")
+                .any(|k| k == c.name().value())
+            {
+                unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
+                ok = false;
+            }
             continue;
         }
         let r: Option<()> = (|| {

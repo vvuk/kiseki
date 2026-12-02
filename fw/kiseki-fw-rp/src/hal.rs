@@ -109,9 +109,10 @@ impl DeviceIdentity for Hal {
     }
 
     fn device_id(&self) -> kiseki_proto::DeviceId {
-        // The build script validated the override.
-        match crate::board::DEVICE_ID_OVERRIDE.and_then(kiseki_proto::DeviceId::new) {
-            Some(id) => id,
+        // The build script validated the override; matching the const
+        // directly drops the derivation from an image with a baked id.
+        match crate::board::DEVICE_ID_OVERRIDE {
+            Some(s) => kiseki_proto::DeviceId::new(s).unwrap_or_default(),
             None => kiseki_proto::identity::derive_device_id(&self.uid),
         }
     }

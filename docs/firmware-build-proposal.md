@@ -206,9 +206,9 @@ Rule:
 * **`previous-id`** (DECIDED 2026-12-01): an optional `previous-id="..."` on
   the link: the id the board had before a rename. Never part of an image; the
   host never connects to or uses a device found under it ("if you changed the id,
-  you've technically changed the firmware"). The host only warns when the device
-  is not found under `id` but one under `previous-id` is present, that the board
-  needs flashing with the image built for the new id. A later flash step (bean
+  you've technically changed the firmware"). The host reports an error when the device
+  is not found under `id` but one under `previous-id` is present: this board has old
+  firmware, rebuild and flash it for this device. A later flash step (bean
   ksk-qec4, not built) finds the board by id and then by `previous-id`.
 
 Consequence to state: rebuilding and flashing a board whose config `id=`
@@ -465,15 +465,17 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   `previous-id` is not an option. Refusals: a device on a `simulated` board, a `sim` link, an
   unknown device (did-you-mean), no `--device` with several devices, a config that does not load
   (file:line). A malformed `id=` is an error of the config load (file:line).
-* The previous-id warning (the host side; `kiseki-machine`): `devices::previous_id_warning`,
+* The previous-id error (the host side; `kiseki-machine`): `devices::previous_id_error`,
   `find_usb_for` (USB by id), `resolve_can`/`open_can_bus` take the previous ids
-  (`can_previous`), and bring-up refuses a device that answers with its `previous-id` as
-  `MachineError::PreviousId`. Text: `WARNING: a device with the previous id `P` is present, and
-  device `D` is `ID` now: the board still runs the image with its old id. The host does not use
-  a device under a previous id: build the image for the new id (`cargo build-fw <printer config>
-  --device D`) and flash the board with it`. It reaches `kiseki-cli --config` as the error and
-  the daemon as `last_error` / the log in `no-device`; no API shape changed. A device found by
-  `path=` has no id lookup: only the check at connect applies.
+  (`can_previous`), and bring-up refuses a device that answers Identify with its `previous-id`
+  as `MachineError::PreviousId`, always the same whole message: `ERROR: a device with the
+  previous id `P` is present, and device `D` is `ID` now: this board has old firmware. Rebuild
+  and flash the firmware for this device (`cargo build-fw <printer config> --device D`)`. It
+  replaces the generic not-found text (no `cannot open ...` prefix). In `kiseki-cli --config`
+  it is the printed error; in the daemon it is `last_error` and one log line of `no-device`
+  (the text is constant, so the retry logs it once); no API shape changed. On a `path=` link
+  there is no id lookup: the host opens the port, sends Identify (and nothing else: the id
+  check comes directly after it, before any clock sample), and refuses the device.
 * Measured: images built by the tool and by the direct commands with the equivalent variables
   are byte-identical (same checkout path and target directory):
 
@@ -483,11 +485,20 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   | ender3-hwtest, main | `ender3-hwtest.kdl --device main` | `... KISEKI_DEVICE_ID=jv4d97r6md1r KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off` | identical |
   | ender3-eddy-hwtest, main | `ender3-eddy-hwtest.kdl --device main` | `... KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal KISEKI_NEOPIXEL=off` | identical |
   | trident, main (H723) | `trident-octopus-ebb36.kdl --device main` | `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_LINK=usb KISEKI_DEVICE_ID=trident-octopus KISEKI_NEOPIXEL=off cargo build-h7` | identical |
-  | trident, tool (EBB36 CAN) | `... --device tool --set size-budget-pct=90` | `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_DEVICE_ID=trident-ebb36 KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off KISEKI_SIZE_BUDGET_PCT=90 cargo build-small` | identical |
+  | trident, tool (EBB36 CAN) | `... --device tool` | `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_DEVICE_ID=trident-ebb36 KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off cargo build-small` | identical |
   | Eddy USB (a scratch config; no example config has one) | `eddy-usb.kdl` (`device "eddy" board="btt-eddy-usb"`, `link "usb" id="eddy-usb-1"`, `eddy-probe sensor="eddy:LDC"`) | `KISEKI_BOARD=btt-eddy-usb KISEKI_DEVICE_ID=eddy-usb-1 KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` | identical |
 
-  The EBB36 image with the baked id does not link inside the 85 % budget (20 bytes over; bean
-  ksk-sjg2): the build above needs the bench option `size-budget-pct`.
+  The EBB36 image with the baked id was 52 bytes bigger than without one (the id string, the
+  validation loop and the UID derivation all linked); `device_id()` now matches the baked const
+  without a fallback arm, so with an id the EBB36 CAN image is 104 040 bytes text (104 144
+  without an id, 104 196 before the fix), and the EBB36 budget is 90 % (user decision
+  2026-12-01), so it builds with no option (bean ksk-sjg2, closed).
+* Review fix round: in firmware mode every top-level node name and every `eddy-probe` child
+  name is still checked (`eddy-prob`, `neopixle`, `i2c-khtz` are refused with file:line); only
+  the values the tool does not read stay uninterpreted. The `unused-motors` names are not
+  cross-checked against the config's steppers (that needs the stepper nodes; the host
+  refuses at bring-up). Two devices with one `previous-id`, or a `previous-id` equal to
+  another device's `id`, are refused. `build-fw x.gcode` says it is not a printer config.
 * Tests: 12 in `crates/kiseki-fwbuild/tests/printer.rs` (derivation with probe used and not
   used, neopixel, firmware keys, id baked or not, CAN, refusals, the PLACEHOLDER config, bench
   options, every device of every example printer), 9 in `crates/kiseki-config/tests/firmware.rs`

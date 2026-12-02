@@ -604,7 +604,7 @@ impl Thermal {
                 missing(
                     dev,
                     format!(
-                        "neopixel `{}`: the firmware has no addressable LED support ({e}); build it with KISEKI_NEOPIXEL=board (fw/README.md)",
+                        "neopixel `{}`: the firmware has no addressable LED support ({e}); rebuild with `cargo build-fw <printer config> --device <name>`, which builds the LED driver when the config has a `neopixel` on the device (fw/README.md)",
                         n.name
                     ),
                 )

@@ -83,6 +83,12 @@ fn argument_errors_say_what_is_wrong() {
     // printer-config mode: a board id or board file needs --board
     assert!(e("btt-skr-mini-e3-v3.0").contains("add `--board`"));
     assert!(e("x.board.kdl --device main").contains("add `--board`"));
+    let g = e("heat.gcode");
+    assert!(
+        g.contains("not a printer config") && g.contains(".kdl"),
+        "{g}"
+    );
+    assert!(!g.contains("is a board"), "{g}");
     assert!(e("a --board --device main").contains("printer-config mode"));
     assert!(parse("p.kdl --device main").is_ok());
     assert!(parse("p.kdl").is_ok());

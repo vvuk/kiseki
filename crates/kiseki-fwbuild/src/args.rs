@@ -271,6 +271,19 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     }
     if !a.board_mode {
         let is_board_file = a.input.ends_with(kiseki_board::FILE_SUFFIX);
+        // A file with a letters-only extension that is not `.kdl` (`.gcode`):
+        // not a board id like `btt-skr-mini-e3-v3.0` either.
+        let other_file = std::path::Path::new(&a.input)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphabetic()))
+            && !is_board_file;
+        if other_file && !a.input.ends_with(".kdl") {
+            return Err(format!(
+                "`{}` is not a printer config (expected a `.kdl` file: `cargo build-fw configs/printers/<x>.kdl --device <name>`)",
+                a.input
+            ));
+        }
         if is_board_file || !a.input.ends_with(".kdl") {
             return Err(format!(
                 "`{}` is a board, not a printer config: add `--board` to build the board itself, \

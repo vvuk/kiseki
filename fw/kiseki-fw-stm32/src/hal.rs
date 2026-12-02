@@ -1977,9 +1977,12 @@ impl DeviceIdentity for BoardLink {
         &self.uid
     }
     fn device_id(&self) -> DeviceId {
-        // The build script validated the override.
-        match board::DEVICE_ID_OVERRIDE.and_then(DeviceId::new) {
-            Some(id) => id,
+        // The build script validated the override; matching the const
+        // directly (no fallback after a failed parse) lets a baked id
+        // drop both the derivation and the validation from the image
+        // (ksk-i0s8 review finding 1).
+        match board::DEVICE_ID_OVERRIDE {
+            Some(s) => DeviceId::new(s).unwrap_or_default(),
             None => kiseki_proto::identity::derive_device_id(&self.uid),
         }
     }

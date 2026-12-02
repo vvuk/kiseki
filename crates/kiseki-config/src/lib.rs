@@ -1479,7 +1479,24 @@ fn build_devices(
         // A previous id names a board that is no longer a device of this
         // config under that id: another device's current id would make the
         // host-side warning ambiguous.
+        let mut prevs: Vec<(&str, &str)> = Vec::new();
         for (d, _) in &raw_devices {
+            if let Some(l) = &d.link
+                && let Some(prev) = &l.previous_id
+            {
+                if let Some((_, other)) = prevs.iter().find(|(i, _)| i == prev) {
+                    e.at(
+                        &l.origin,
+                        format!(
+                            "device `{}` has `previous-id=\"{prev}\"`, already the previous id of device `{other}`",
+                            d.name
+                        ),
+                        Some("one old id names one board; the host warning would be ambiguous".into()),
+                    );
+                } else {
+                    prevs.push((prev.as_str(), d.name.as_str()));
+                }
+            }
             if let Some(l) = &d.link
                 && let Some(prev) = &l.previous_id
                 && let Some((_, other)) = seen.iter().find(|(i, n)| i == prev && *n != d.name)

@@ -48,8 +48,11 @@ firmware) builds; the daemon and `kiseki-cli` still load the whole config.
 An image whose id you changed is a renamed board: put the old id in `previous-id=` of
 the link so the host can tell you to flash it ([printer configuration](05-printer-configuration.md)).
 
-Known: the Trident's EBB36 image with its config id baked is about 20 bytes over
-the 85 % flash budget (bean ksk-sjg2); `--set size-budget-pct=90` builds it.
+The EBB36 has a flash budget of 90 % (the other boards 85 %), so the Trident's
+tool image with its config id baked builds without options. A misspelt node name
+(`eddy-prob`, `neopixle`, `i2c-khtz`) is an error even where the tool does not read
+the node's values; `unused-motors` is not checked against the config's steppers (the
+host refuses a stepper on an unused motor when it connects).
 
 ### A board with no printer config
 

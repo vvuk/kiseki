@@ -415,11 +415,13 @@ therefore changing `id=` and flashing the new image.
 
 `previous-id="..."` (same form as `id=`, needs `id=`, not the same, not another
 device's id) names the id the board had before a rename. It is never part of the
-image and the host never connects to a device found under it; when the device is
+image and the host never connects to or uses a device found under it; when the device is
 not found under `id=` but one under `previous-id=` is present (USB by id, CAN
-discovery) or answers a connect with it, the error carries a warning that the board
-still runs the old image and needs flashing with the one built for the new id
-(text in `docs/firmware-build-proposal.md`, "Slice 3 as built").
+discovery) or answers Identify with it, the host reports an error that this board has old
+firmware and must be rebuilt and flashed for this device (text in
+`docs/firmware-build-proposal.md`, "Slice 3 as built"). On a `path=` link the id is only
+known from the Identify reply, so the host opens the port and sends Identify, and nothing
+more, before refusing it. Two devices may not share a `previous-id`.
 
 `firmware { ... }` holds the properties of the device's image that nothing else in
 the config says (every key optional, each once; strict like the rest: an unknown key

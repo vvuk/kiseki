@@ -690,7 +690,7 @@ where
                 c.eddy_probe,
                 match e {
                     EddyProbeError::NoSuchEddyProbe =>
-                        "this firmware image has no eddy-probe bus (or not this one)".to_string(),
+                        "this firmware image has no eddy-probe bus (or not this one): rebuild with `cargo build-fw <printer config> --device <name>`".to_string(),
                     EddyProbeError::NoChip => format!(
                         "no chip answers at 0x{:02x}: wiring, power or address",
                         c.address
@@ -699,10 +699,9 @@ where
                         format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
                     EddyProbeError::Bus =>
                         "I2C bus error, or this firmware image was built for another I2C bus \
-                         than the config's (rebuild it with `KISEKI_EDDY_PROBE=<the config's SCL,SDA \
-                         header pins>`, e.g. `EXP1.4,EXP1.5`, and `KISEKI_EDDY_PROBE_KHZ` / \
-                         `KISEKI_EDDY_PROBE_PULLUPS` matching the config's `i2c-khz` / \
-                         `i2c-internal-pull-ups`; the device log names what it was built for)"
+                         than the config's (rebuild it with `cargo build-fw <printer config> --device <name>`, \
+                         which takes the bus, `i2c-khz` and `i2c-internal-pull-ups` from the config; \
+                         the device log names what it was built for)"
                             .to_string(),
                     e => format!("{e:?}"),
                 }
