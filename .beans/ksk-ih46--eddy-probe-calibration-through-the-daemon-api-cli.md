@@ -11,8 +11,10 @@ parent: ksk-a7ay
 User request 2026-12-02: eddy calibration must be drivable through kiseki-daemon; in production it will be driven by a web page. Today `eddy-probe`, `eddy-probe-calibrate start|accept|abort|reset-jog` and `zjog` exist only in `kiseki-cli machine` (crates/kiseki-cli/src/machine_cmd.rs) over `Machine::eddy_probe_*` (crates/kiseki-machine).
 
 - [x] design proposal with staged plan and user decisions (designer): docs/eddy-calibration-daemon-proposal.md; slices ksk-ffhm, ksk-z7rn
-- [ ] user decisions recorded in docs/decisions.md
-- [ ] slice 1: kiseki-api methods and state, daemon, `kiseki-cli --daemon` client, virtual-time tests
+- [x] user decisions recorded in docs/decisions.md
+- [x] slice 1: kiseki-api methods and state, daemon, `kiseki-cli --daemon` client, virtual-time tests
 - [x] slice 2: web calibration page (ksk-z7rn)
-- [ ] review and fix round (safety-critical: blind Z jog)
-- [ ] hardware-test-queue entries
+- [x] review and fix round (safety-critical: blind Z jog)
+- [x] hardware-test-queue entries (239-244)
+- [ ] hardware tests 239-244 on the Ender 3 (needs the user; 239 needs the PLACEHOLDERs of ender3-eddy-hwtest.kdl filled first)
+- [ ] user confirmation of the PROPOSED rows of slice 2 (confirmation kept per tab, "No" sends eddy.abort, the jog button set, result age) and of slice 1 (no other daemon-side refusals, `calibrating` sub-state)
