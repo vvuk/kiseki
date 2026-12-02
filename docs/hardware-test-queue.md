@@ -5696,7 +5696,10 @@ the re-flash of #234 through the running image).
 
 - **Expected:** each refusal prints `... is in use by another Kiseki
   process (pid N, kiseki-daemon); stop that process ...` and the first
-  daemon's log shows no session error; `ls /run/lock/kiseki` lists
+  daemon's log shows no session error (neither process prints the
+  per-user fallback line `kiseki: lock directory ... unusable`; if one
+  does, install `docs/user/examples/kiseki-tmpfiles.conf` first);
+  `ls /run/lock/kiseki` lists
   `dev-166-*.lock` and `usb-*.lock`. While the board is unplugged or
   between replug and retry no `kiseki-cli` reaches it under any name (the
   firmware's link statistics, if read later, show no stray Identify), and

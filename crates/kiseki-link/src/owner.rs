@@ -46,7 +46,8 @@
 //! same lock, and the lock is released when the last handle drops.
 //!
 //! The lock directory is the override set by [`set_lock_dir`] (tests),
-//! else `$KISEKI_LOCK_DIR` if set, else [`DEFAULT_LOCK_DIR`]. Threat model
+//! else `$KISEKI_LOCK_DIR` if set, else [`DEFAULT_LOCK_DIR`] if usable,
+//! else the per-user `$XDG_RUNTIME_DIR/kiseki` ([`resolve_lock_dir`]). Threat model
 //! (PROPOSED): local users of a shared machine. Kiseki never damages a file
 //! through the lock directory: the directory must be a real directory
 //! (not a symbolic link) owned by root or the current user, sticky if it is group- or
@@ -128,7 +129,7 @@ pub enum OwnershipError {
     },
     /// The lock directory or file cannot be used.
     #[error(
-        "cannot lock {device}: lock file {}: {err} (the lock directory must be a directory owned by root or this user, sticky if group- or world-writable, and writable by every Kiseki process; set {LOCK_DIR_ENV} to another directory for all of them)",
+        "cannot lock {device}: lock file {}: {err} (the lock directory must be a directory owned by root or this user, sticky if group- or world-writable, and writable by every Kiseki process; set {LOCK_DIR_ENV} to another directory for all of them; see docs/user/examples/kiseki-tmpfiles.conf)",
         lock.display()
     )]
     LockDir {
@@ -171,6 +172,9 @@ struct Held {
     // Holding the file holds the flock; dropping it closes the descriptor
     // and the kernel releases the lock.
     _file: File,
+    // The read-only lock on the same name in the system directory, when
+    // this lock is in the per-user fallback.
+    _shadow: Option<File>,
 }
 
 /// Locks this process holds, by lock file.
@@ -206,7 +210,9 @@ pub fn private_lock_dir_for_tests() -> PathBuf {
     d
 }
 
-/// The lock directory in effect.
+/// The lock directory in effect: the test override ([`set_lock_dir`]),
+/// else [`resolve_lock_dir`] of `$KISEKI_LOCK_DIR`, [`DEFAULT_LOCK_DIR`]
+/// and `$XDG_RUNTIME_DIR`.
 pub fn lock_dir() -> PathBuf {
     if let Some(d) = DIR_OVERRIDE
         .lock()
@@ -215,10 +221,168 @@ pub fn lock_dir() -> PathBuf {
     {
         return d;
     }
-    std::env::var_os(LOCK_DIR_ENV)
+    let env = std::env::var_os(LOCK_DIR_ENV);
+    let runtime = std::env::var_os(RUNTIME_DIR_ENV);
+    resolve_lock_dir(
+        env.as_deref(),
+        Path::new(DEFAULT_LOCK_DIR),
+        runtime.as_deref(),
+    )
+}
+
+/// The per-user base directory of the fallback ([`resolve_lock_dir`]).
+pub const RUNTIME_DIR_ENV: &str = "XDG_RUNTIME_DIR";
+
+/// Name of the per-user lock directory inside `$XDG_RUNTIME_DIR`.
+pub const RUNTIME_LOCK_SUBDIR: &str = "kiseki";
+
+/// What a claim in a resolved directory must also do.
+#[derive(Debug, Clone)]
+enum DirInfo {
+    /// The per-user fallback: also lock the same names that already exist
+    /// in `shadow` (the system directory), opened read-only.
+    Fallback { shadow: Option<PathBuf> },
+    /// No usable directory: refuse with this text.
+    Refuse(String),
+}
+
+/// Directories [`resolve_lock_dir`] returned with something a claim there
+/// must also do, by directory (the latest resolution wins).
+static DIR_INFO: Mutex<Vec<(PathBuf, DirInfo)>> = Mutex::new(Vec::new());
+
+fn set_dir_info(dir: &Path, info: Option<DirInfo>) {
+    let mut v = DIR_INFO.lock().unwrap_or_else(|p| p.into_inner());
+    v.retain(|(d, _)| d != dir);
+    if let Some(i) = info {
+        v.push((dir.to_path_buf(), i));
+    }
+}
+
+fn dir_info(dir: &Path) -> Option<DirInfo> {
+    DIR_INFO
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(d, _)| d == dir)
+        .map(|(_, i)| i.clone())
+}
+
+/// Whether the fallback note was printed (once per process).
+static FALLBACK_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Resolve the lock directory (user decision 2026-12-02), with the two
+/// base paths given (tests pass temporary ones):
+///
+/// 1. `env` (`$KISEKI_LOCK_DIR`) if set and not empty, as it is: an
+///    unusable one is refused at the claim, never replaced;
+/// 2. `system` if usable: created if missing, passes the directory rule
+///    ([`check_dir`]) and this user can write and search it;
+/// 3. else `runtime/kiseki` (`$XDG_RUNTIME_DIR/kiseki`): `runtime` must be
+///    absolute and a real directory owned by this user; `kiseki` is
+///    created `0700` if missing and must pass the directory rule. A note
+///    goes to stderr once per process. Claims there also take, read-only,
+///    the locks of the same names that already exist in `system`, if
+///    `system` is a real directory (PROPOSED);
+/// 4. else `system` is returned and every claim there is refused with a
+///    text naming both places.
+///
+/// A `system` directory that exists but fails the directory rule (another
+/// user's, group- or world-writable without the sticky bit, a symbolic
+/// link) falls back like a missing one (PROPOSED): nothing is written into
+/// it either way.
+pub fn resolve_lock_dir(
+    env: Option<&std::ffi::OsStr>,
+    system: &Path,
+    runtime: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(e) = env.filter(|v| !v.is_empty()) {
+        let d = PathBuf::from(e);
+        set_dir_info(&d, None);
+        return d;
+    }
+    let me = nix::unistd::geteuid();
+    let sys_why = match ensure_dir(system) {
+        Ok(()) => match nix::unistd::access(
+            system,
+            nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
+        ) {
+            Ok(()) => {
+                set_dir_info(system, None);
+                return system.to_path_buf();
+            }
+            Err(e) => format!("not writable by this user ({e})"),
+        },
+        Err(e) => e.to_string(),
+    };
+    let user = runtime_lock_dir(runtime, me.as_raw());
+    match user {
+        Ok(d) => {
+            // Safe to read: a real directory (we only open regular files
+            // in it read-only, never create or write).
+            let shadow = std::fs::symlink_metadata(system)
+                .is_ok_and(|m| m.is_dir())
+                .then(|| system.to_path_buf());
+            if !FALLBACK_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "kiseki: lock directory {} unusable ({sys_why}); using the per-user {} instead: only this user's Kiseki processes see these locks{}",
+                    system.display(),
+                    d.display(),
+                    if shadow.is_some() {
+                        format!(
+                            " (locks already in {} are honoured read-only)",
+                            system.display()
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+            set_dir_info(&d, Some(DirInfo::Fallback { shadow }));
+            d
+        }
+        Err(user_why) => {
+            set_dir_info(
+                system,
+                Some(DirInfo::Refuse(format!(
+                    "no usable lock directory: {}: {sys_why}; ${RUNTIME_DIR_ENV}/{RUNTIME_LOCK_SUBDIR}: {user_why}; have root create {} (docs/user/examples/kiseki-tmpfiles.conf)",
+                    system.display(),
+                    system.display()
+                ))),
+            );
+            system.to_path_buf()
+        }
+    }
+}
+
+/// `runtime/kiseki`, created `0700` if missing, checked.
+fn runtime_lock_dir(runtime: Option<&std::ffi::OsStr>, me: u32) -> Result<PathBuf, String> {
+    let base = runtime
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_LOCK_DIR))
+        .ok_or_else(|| format!("${RUNTIME_DIR_ENV} is not set"))?;
+    if !base.is_absolute() {
+        return Err(format!(
+            "${RUNTIME_DIR_ENV} ({}) is not absolute",
+            base.display()
+        ));
+    }
+    let m = std::fs::symlink_metadata(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    if !m.is_dir() || m.uid() != me {
+        return Err(format!(
+            "{} is not a directory owned by this user",
+            base.display()
+        ));
+    }
+    let d = base.join(RUNTIME_LOCK_SUBDIR);
+    match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+        Ok(()) => {
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("{}: {e}", d.display())),
+    }
+    check_dir(&d, me).map_err(|e| e.to_string())?;
+    Ok(d)
 }
 
 /// Linux `major()`/`minor()` of a 64-bit dev_t.
@@ -529,9 +693,21 @@ fn claim_kind(device: &str, lock: &Path, persistent: bool) -> Result<Ownership, 
             persistent,
         });
     }
+    let mut shadow_dir = None;
     if let Some(dir) = lock.parent() {
+        match dir_info(dir) {
+            Some(DirInfo::Refuse(why)) => return Err(lock_err(device, dir, refused(why))),
+            Some(DirInfo::Fallback { shadow }) => shadow_dir = shadow,
+            None => {}
+        }
         ensure_dir(dir).map_err(|e| lock_err(device, dir, e))?;
     }
+    // The system directory's lock of the same name first (read-only, only
+    // if it exists): refused there means refused.
+    let shadow = match (&shadow_dir, lock.file_name()) {
+        (Some(s), Some(n)) => shadow_lock(device, &s.join(n))?,
+        _ => None,
+    };
     for _ in 0..REPLACED_RETRIES {
         let file = open_lock_file(lock).map_err(|e| lock_err(device, lock, e))?;
         match file.try_lock() {
@@ -561,6 +737,7 @@ fn claim_kind(device: &str, lock: &Path, persistent: bool) -> Result<Ownership, 
         let h = Arc::new(Held {
             path: lock.to_path_buf(),
             _file: file,
+            _shadow: shadow,
         });
         held.push((lock.to_path_buf(), Arc::downgrade(&h)));
         return Ok(Ownership {
@@ -689,6 +866,48 @@ fn open_lock_file(lock: &Path) -> std::io::Result<File> {
         return Err(refused(format!("has {} hard links", m.nlink())));
     }
     Ok(f)
+}
+
+/// The read-only lock of the fallback on `lock` in the system directory
+/// (PROPOSED): only a file that already exists, opened without creating,
+/// without following a symbolic link and without blocking (a FIFO), must
+/// be a regular file with one link; never written. A file that is missing
+/// or cannot be opened for reading is skipped (`None`); one held by
+/// another process refuses.
+fn shadow_lock(device: &str, lock: &Path) -> Result<Option<File>, OwnershipError> {
+    for _ in 0..REPLACED_RETRIES {
+        let Ok(f) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(lock)
+        else {
+            return Ok(None);
+        };
+        let Ok(mine) = f.metadata() else {
+            return Ok(None);
+        };
+        if !mine.file_type().is_file() || mine.nlink() != 1 {
+            return Ok(None);
+        }
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(OwnershipError::InUse {
+                    device: device.to_string(),
+                    owner: read_owner(&f),
+                    lock: lock.to_path_buf(),
+                });
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+        }
+        let now = std::fs::symlink_metadata(lock);
+        if now.is_ok_and(|m| {
+            m.file_type().is_file() && m.dev() == mine.dev() && m.ino() == mine.ino()
+        }) {
+            return Ok(Some(f));
+        }
+    }
+    Ok(None)
 }
 
 /// Record this process as the owner (best effort: the lock, not the text,
@@ -1571,5 +1790,159 @@ mod tests {
                 assert_eq!(ids, [id], "{name}");
             }
         }
+    }
+
+    /// Two base directories for `resolve_lock_dir`: a system one (not
+    /// created) and a runtime one (created, ours, 0700).
+    fn bases(name: &str) -> (PathBuf, PathBuf) {
+        let d = tmp(name);
+        let run = d.join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (d.join("sys"), run)
+    }
+
+    fn os(p: &Path) -> Option<&std::ffi::OsStr> {
+        Some(p.as_os_str())
+    }
+
+    #[test]
+    fn resolution_order_env_then_system_then_runtime() {
+        let (sys, run) = bases("resolve");
+        // (a) the environment wins and is never checked or replaced.
+        let env = Path::new("/proc/kiseki-no-such-dir");
+        assert_eq!(resolve_lock_dir(os(env), &sys, os(&run)), env);
+        let e = claim("dev", &env.join("x.lock")).unwrap_err();
+        assert!(matches!(e, OwnershipError::LockDir { .. }), "{e}");
+        assert!(!sys.exists());
+        // (b) a missing system directory is created and used.
+        assert_eq!(resolve_lock_dir(None, &sys, os(&run)), sys);
+        assert!(sys.is_dir());
+        drop(claim("dev", &sys.join("x.lock")).unwrap());
+        // (c) an unsafe system directory falls back to runtime/kiseki,
+        // created 0700.
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let d = resolve_lock_dir(None, &sys, os(&run));
+        assert_eq!(d, run.join(RUNTIME_LOCK_SUBDIR));
+        let m = std::fs::symlink_metadata(&d).unwrap();
+        assert_eq!(m.mode() & 0o7777, 0o700);
+        drop(claim("dev", &d.join("x.lock")).unwrap());
+        // (d) neither: refused, naming both places and the example.
+        let file = run.with_file_name("file");
+        std::fs::write(&file, b"").unwrap();
+        for bad in [None, Some(Path::new("relative")), Some(file.as_path())] {
+            let d = resolve_lock_dir(None, &sys, bad.map(|p| p.as_os_str()));
+            assert_eq!(d, sys);
+            let e = claim("dev", &d.join("y.lock")).unwrap_err().to_string();
+            assert!(e.contains("no usable lock directory"), "{e}");
+            assert!(
+                e.contains(RUNTIME_DIR_ENV) && e.contains("kiseki-tmpfiles.conf"),
+                "{e}"
+            );
+            assert!(!sys.join("y.lock").exists());
+        }
+        // A safe system directory again: used, the refusal gone.
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_lock_dir(None, &sys, os(&run)), sys);
+        drop(claim("dev", &sys.join("y.lock")).unwrap());
+    }
+
+    #[test]
+    fn an_unwritable_system_dir_falls_back() {
+        if nix::unistd::geteuid().is_root() {
+            return; // root writes anywhere
+        }
+        let (sys, run) = bases("unwritable");
+        std::fs::create_dir(&sys).unwrap();
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(
+            resolve_lock_dir(None, &sys, os(&run)),
+            run.join(RUNTIME_LOCK_SUBDIR)
+        );
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn an_unsafe_runtime_dir_is_refused() {
+        let (sys, run) = bases("unsafe-run");
+        std::fs::create_dir(&sys).unwrap();
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o777)).unwrap();
+        // runtime/kiseki group-writable without sticky.
+        let k = run.join(RUNTIME_LOCK_SUBDIR);
+        std::fs::create_dir(&k).unwrap();
+        std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let d = resolve_lock_dir(None, &sys, os(&run));
+        assert_eq!(d, sys);
+        let e = claim("dev", &d.join("x.lock")).unwrap_err().to_string();
+        assert!(e.contains("without the sticky bit"), "{e}");
+        // runtime/kiseki a symbolic link.
+        std::fs::remove_dir(&k).unwrap();
+        std::os::unix::fs::symlink(&sys, &k).unwrap();
+        let d = resolve_lock_dir(None, &sys, os(&run));
+        let e = claim("dev", &d.join("x.lock")).unwrap_err().to_string();
+        assert!(e.contains("symbolic link"), "{e}");
+        // The runtime base itself a symbolic link to our directory.
+        let (sys2, run2) = bases("unsafe-run2");
+        std::fs::create_dir(&sys2).unwrap();
+        std::fs::set_permissions(&sys2, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = run2.with_file_name("runlink");
+        std::os::unix::fs::symlink(&run2, &link).unwrap();
+        let d = resolve_lock_dir(None, &sys2, os(&link));
+        assert_eq!(d, sys2);
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&sys2, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A process that falls back still honours a lock held in the system
+    /// directory (read-only cross lock), and releases it on drop.
+    #[test]
+    fn a_fallback_claimer_is_refused_by_a_system_owner() {
+        let _g = no_fork();
+        let (sys, run) = bases("cross");
+        assert_eq!(resolve_lock_dir(None, &sys, os(&run)), sys);
+        let held = foreign(&sys.join("x.lock"));
+        write_owner(&held);
+        // The system directory becomes unusable for the second claimer.
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let d = resolve_lock_dir(None, &sys, os(&run));
+        assert_eq!(d, run.join(RUNTIME_LOCK_SUBDIR));
+        let before = std::fs::read(sys.join("x.lock")).unwrap();
+        let e = claim("dev", &d.join("x.lock")).unwrap_err();
+        assert!(matches!(e, OwnershipError::InUse { .. }), "{e}");
+        assert!(e.to_string().contains("pid"), "{e}");
+        assert!(!d.join("x.lock").exists(), "no lock taken on refusal");
+        drop(held);
+        let own = claim("dev", &d.join("x.lock")).unwrap();
+        // While held, the system file is locked too, and never written.
+        let other = open_lock_file(&sys.join("x.lock")).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        assert_eq!(std::fs::read(sys.join("x.lock")).unwrap(), before);
+        // Names with no file in the system directory: none created there.
+        drop(claim("dev", &d.join("z.lock")).unwrap());
+        assert!(!sys.join("z.lock").exists());
+        drop(own);
+        drop(other);
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// What stays uncovered: a fallback claimer that holds a device whose
+    /// lock file does not exist in the system directory is not seen by a
+    /// process that later claims it there.
+    #[test]
+    fn uncovered_a_system_claimer_does_not_see_per_user_locks() {
+        let _g = no_fork();
+        let (sys, run) = bases("uncovered");
+        std::fs::create_dir(&sys).unwrap();
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let d = resolve_lock_dir(None, &sys, os(&run));
+        assert_eq!(d, run.join(RUNTIME_LOCK_SUBDIR));
+        let user = claim("dev", &d.join("x.lock")).unwrap();
+        // The system directory's owner (stands in: a foreign descriptor).
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sys_owner = foreign(&sys.join("x.lock"));
+        drop((user, sys_owner));
     }
 }

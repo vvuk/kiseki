@@ -81,8 +81,13 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   before it sends anything; a second daemon stays in `no-device` with
   `last_error` naming the owner (`... is in use by another Kiseki process
   (pid N, kiseki-daemon) ...`) and takes the board when the first exits.
-  If `/run/lock/kiseki` cannot be used, every start is refused with the
-  reason. It must be a real directory owned by root or by you (sticky if
+  Locks live in `/run/lock/kiseki`. If that cannot be used (missing and
+  not creatable, not writable by you, or unsafe), Kiseki uses your own
+  `$XDG_RUNTIME_DIR/kiseki` instead and says so in one line on stderr:
+  those locks are seen only by your own Kiseki programs (locks already
+  in `/run/lock/kiseki` are still honoured, read-only, but a program
+  using `/run/lock/kiseki` does not see yours). If neither works, every
+  start is refused with the reason. `/run/lock/kiseki` must be a real directory owned by root or by you (sticky if
   your group or everyone may write it), and every directory above it
   writable only by root or you. Kiseki creates it if missing; one you create is
   yours alone, so when Kiseki programs run as several users (the daemon as
@@ -90,7 +95,8 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   `docs/user/examples/kiseki-tmpfiles.conf` as
   `/etc/tmpfiles.d/kiseki.conf` (or once: `sudo install -d -m 1777
   /run/lock/kiseki`). Or set `KISEKI_LOCK_DIR` to the same directory for
-  every Kiseki program. Another local user can block a board by holding
+  every Kiseki program (an unusable `KISEKI_LOCK_DIR` is refused, never
+  replaced). Another local user can block a board by holding
   its lock file (denial of service), or by creating a lock file before
   you lock it and removing it later, but cannot make Kiseki damage a file
   through the lock directory. A board in its bootloader has no Kiseki
