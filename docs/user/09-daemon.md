@@ -84,7 +84,12 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   Locks live in your own `$XDG_RUNTIME_DIR/kiseki` (created `0700`); a
   program run as root uses `/run/lock/kiseki` instead. Programs of
   different users (root included) do not see each other's locks: run the
-  daemon and the CLI as the same user. Without `XDG_RUNTIME_DIR` (a
+  daemon and the CLI as the same user. That includes `sudo`: a Kiseki
+  program under `sudo` runs as root, uses `/run/lock/kiseki` and does
+  not see your daemon's locks, so do not use `sudo` for a board your
+  daemon owns (and with `sudo -E` a kept `KISEKI_LOCK_DIR` that does not
+  exist yet is created owned by root, after which your own programs are
+  refused there until it is removed). Without `XDG_RUNTIME_DIR` (a
   system service with a non-root `User=`, some `su` shells) every start
   is refused with the reason: set `KISEKI_LOCK_DIR` to a directory of
   yours, the same for every Kiseki program that must contend (an unusable

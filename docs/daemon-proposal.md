@@ -1045,6 +1045,12 @@ directory is checked again at each claim (a directory that became unsafe
 after the resolution is refused, not used). Not covered, accepted (user,
 2026-12-02: printers are not shared between users): a root process and a
 non-root process, or two different users, do not see each other's locks.
+The same holds for one user through `sudo`: by default it drops
+`XDG_RUNTIME_DIR` and `KISEKI_LOCK_DIR`, so the program runs as root on
+`/run/lock/kiseki`; with `sudo -E` root uses the kept `KISEKI_LOCK_DIR`
+and, if that directory does not exist yet, creates it owned by root, so
+the user's own claims there are refused (the refusal names the
+directory) until it is removed.
 A daemon run as a systemd user unit has the user manager's
 `$XDG_RUNTIME_DIR` (`/run/user/<uid>`, also with lingering), the same as
 that user's login shells, so its CLI sees its locks. A daemon run as a
