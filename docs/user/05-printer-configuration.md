@@ -93,7 +93,9 @@ matters. Here the endstop inputs share pins with the drivers' stall outputs
 through jumpers that must be removed for mechanical switches.
 
 Optional device settings: `host-loss-timeout` (seconds, or `"off"`; default
-5), `heat-without-watchdog #true`, `merge-tolerance`, and overrides of the
+5; `"off"` holds the drivers only while no host connects: every later
+bring-up, successful or failed after it started the board, releases them,
+an unbraked Z drops), `heat-without-watchdog #true`, `merge-tolerance`, and overrides of the
 board file's `bootloader` and `flash-kib`.
 
 The `id=` is also the id `cargo build-fw` bakes into the firmware image built for

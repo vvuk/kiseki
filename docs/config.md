@@ -356,6 +356,12 @@ Rules (all PROPOSED unless noted):
   bring-up; the device boots with 5 s whatever the config says, so the
   setting is in force only while a host has set it since the last reset.
   Per motor (hold Z, release X/Y): not yet, bean blt-vpu7.
+  A bring-up by a new host, successful or failed after its first pass,
+  releases every driver: a successful one releases the configured
+  steppers during setup, a failed one halts and releases every motor on
+  every board it had started (the whole image, also motors the config
+  does not name). So an unbraked Z drops either way, and `"off"` holds
+  only while no host connects (ksk-qung).
 * Board and include search (user decision 2026-12-01). `board="<id>"` is a
   bare board id, never a path (a `/`, `..` or `.board.kdl` in it is an
   error); the id is the file stem of `<id>.board.kdl`. First match wins:

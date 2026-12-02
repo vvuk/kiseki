@@ -5517,9 +5517,14 @@ pull-ups off, 100 kHz).
   `configs/printers/ender3-hwtest.kdl`, and two copies of it, never
   committed: `/tmp/wrong-id.kdl` with `id=` on the device's link changed to
   another valid id (refused with `IdMismatch` after identify only), and
-  `/tmp/wrong-endstop.kdl` with the X endstop moved to an input number the
-  board does not have (refused with `MissingResource` after pass 2 has
-  started the board).
+  `/tmp/too-fast.kdl` with the kinematics `max-velocity` raised from 50 to
+  5000 mm/s (loads as a config: `kiseki-cli --config /tmp/too-fast.kdl
+  config` prints it; the SKR's 80 usteps/mm at 5000 mm/s is 400 k steps/s,
+  above the image's step limit of about 120 k, so the bring-up is refused
+  with `StepRate`, a check made after pass 2 has started the board: clock
+  exchange, fault clear, endstop input set-up and position reads).
+  Check that the config loads before the run; an unknown input name or a
+  bad pin is a config error that sends nothing and would not test (b).
 - **Do** (carriage resting on the bed or a block throughout):
 
   ```sh
@@ -5530,11 +5535,12 @@ pull-ups off, 100 kHz).
   for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl machine status; sleep 2; done
   # (a second variant: `while true; do kiseki-cli identify; sleep 0.2; done`)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
-  # (b) refused after pass 1
+  # (b) refused after pass 1 (start the second command at once after the kill)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
   #   > enable
   # from another terminal: kill -KILL the kiseki-cli process
-  kiseki-cli --config /tmp/wrong-endstop.kdl machine status
+  # (note the time of the kill: the shaft holds)
+  kiseki-cli --config /tmp/too-fast.kdl machine status
   ```
 
 - **Pass:** (a) every refusing run prints the `IdMismatch` error; the X
@@ -5542,8 +5548,11 @@ pull-ups off, 100 kHz).
   kill although the refusals continue (by hand, or the TMC's enable LED
   where visible); the last command connects and reports `HostLost` held
   from a previous session, cleared (not a lock-out). (b) the run prints the
-  `MissingResource` error and the drivers release as it exits, well under
-  5 s after the kill (it starts at once). Fail: holding torque still there
-  10 s after the kill in (a), or after the error in (b).
-- **Output to keep:** time of the kill and of the release (stopwatch), the
+  `StepRate` error within about 1 s of the kill, and the drivers release
+  as it exits: the X shaft turns freely (and Z settles) within 1 s of the
+  error, at most about 3 s after the kill, that is before the 5 s timeout
+  that would release them anyway. Fail: holding torque still there 3.5 s
+  after the kill in (b) (only the timeout, at 5 s, then frees it), or 10 s
+  after the kill in (a).
+- **Output to keep:** time of the kill, of the error print and of the release (stopwatch), the
   outputs of the refusing runs and of the last command.

@@ -60,8 +60,19 @@ holding. Stops are immediate, without deceleration.
   5 s, or after `disable`, nothing holds it.
 * Between two `kiseki-cli` commands a motor holds only if the next command
   arrives within the timeout.
-* With `host-timeout off` motors stay energised until told otherwise or
-  until a reset.
+* With `host-timeout off` (or `host-loss-timeout "off"` in the printer
+  config) motors stay energised until told otherwise or until a reset,
+  but only while no new host connects: a bring-up by a new host
+  (`kiseki-cli --config`, a daemon start or retry) releases every driver,
+  and so does one that fails after it has started a board. A successful
+  one releases the configured steppers during setup; a failed one halts
+  every board it had started and releases every motor on that board's
+  image, also motors the config does not name. An unbraked Z drops either
+  way.
+* Two programs must not drive the same board: no port is opened
+  exclusively, so a second program (another daemon, a `kiseki-cli
+  --config` run) whose bring-up fails halts and releases a board that a
+  running print owns (bean ksk-67fo).
 * A machine left in the faulted state releases its drivers after 10 minutes
   (`faulted-release-timeout`).
 

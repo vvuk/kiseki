@@ -438,10 +438,19 @@ yet confirmed by the user).
     (`MachineError::BringUpCleanup`). It also sets the config's
     `host-loss-timeout` on the devices only once the whole bring-up has
     passed on every device, so a failed bring-up never leaves a device with
-    another timeout than it had (in particular never `Off`). The device's
-    timeout, unchanged, is the backstop for a device the cleanup cannot
-    reach and for a host process that dies mid bring-up (a panic on the
-    bring-up's own thread unwinds through the cleanup). Measured on the
+    another timeout than it had (it never sets `Off`; a timeout of `Off`
+    that a dead host left on the board stays). The device's timeout,
+    unchanged, is the backstop for a device the cleanup cannot reach and
+    for a host process that dies mid bring-up (a panic on the bring-up's
+    own thread unwinds through the cleanup). Residuals: a board holding a
+    dead host's `Off` that the cleanup cannot reach (it did not answer
+    the halt) has no backstop and keeps its drivers until power-off;
+    another daemon thread panicking (exit 70) or a process kill in the
+    middle of a bring-up leaves only the device timeout; a debug
+    `kiseki-cli` polling counted requests keeps a dead host's outputs
+    alive (ksk-ah7s); no port is opened exclusively, so a second process
+    whose bring-up fails halts and releases a board a running print owns
+    (ksk-67fo). Measured on the
     simulator with a dead host's mainboard energised and heating and the
     toolhead locked out, retried every 2 s for 60 s: released and heater
     off by the end of the first failed attempt (0.18 to 0.31 s after the

@@ -451,6 +451,12 @@ not involve. Sources of traffic, and the gaps found and fixed:
   stack unwinds). The config's host-loss timeouts are set last, after
   the driver configuration in `start_with`, so a failed bring-up leaves
   every device's timeout as it was (ksk-qung fix round; PROPOSED).
+  Residuals, as in [protocol.md](protocol.md) "Host-loss watchdog": a
+  dead host's `Off` survives and then has no backstop on a board the
+  cleanup cannot reach; a panic elsewhere or a kill mid bring-up leaves
+  only the device timeout; a polling debug CLI keeps a dead host's
+  outputs alive (ksk-ah7s); the cleanup of a second process halts a board
+  another process owns, since no port is exclusive (ksk-67fo).
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request
