@@ -943,3 +943,48 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     let b = plan_nodes("btt-eddy-usb", &[r#"link "usb" id="eddy""#], &[]).unwrap();
     assert_eq!(b.build_hash, expected.hash);
 }
+
+/// Review of ksk-m73k, finding 2: a same-named `--config-node` probe without
+/// `from=` is refused, and the refusal names the board's probe and the
+/// `from=` form.
+#[test]
+fn board_mode_same_named_probe_without_from_says_how() {
+    let e = plan_nodes(
+        "btt-eddy-usb",
+        &[r#"eddy-probe "LDC" { i2c-khz 100 }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("needs its I2C bus"), "{e}");
+    assert!(
+        e.contains(r#"from=\"main:LDC\""#) || e.contains(r#"from="main:LDC""#),
+        "{e}"
+    );
+    assert!(e.contains("board mode drops the generated probe"), "{e}");
+}
+
+/// Review of ksk-m73k, finding 4: the `--print` source of a bus option is
+/// the line that wrote it (the board file for a child the printer did not
+/// write), not the printer node.
+#[test]
+fn board_probe_option_sources_name_the_side_that_wrote_them() {
+    let p = plan_nodes(
+        "btt-eddy-usb",
+        &[r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100 }"#],
+        &[],
+    )
+    .unwrap();
+    let from = |key: &str| {
+        p.sources
+            .iter()
+            .find(|l| l.contains(key))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (khz, pull) = (from("i2c-khz"), from("i2c-internal-pull-ups"));
+    assert!(khz.contains("--config-node #1"), "{khz}");
+    assert!(
+        pull.contains("btt-eddy-usb.board.kdl") && !pull.contains("--config-node"),
+        "{pull}"
+    );
+}

@@ -322,9 +322,12 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   for `kiseki-cli board check`.
 * `kiseki-fwbuild` (`board.rs`): the base layer gains
   `eddy-probe "<N>" from="main:<N>" { }` per board probe, unless a
-  `--config-node` value has an `eddy-probe` node of its own (it replaces or
-  supplies the probe; `remove "eddy-probe" "<N>"` still removes the
-  generated one). PROPOSED row in `docs/decisions.md`.
+  `--config-node` value has an `eddy-probe` node of its own (it supplies
+  the probe, or overrides the board's children only when it is written
+  `from="main:<N>"`: a same-named node without `from=` replaces the
+  generated one and is refused for want of a bus, the refusal naming the
+  `from=` form; `remove "eddy-probe" "<N>"` still removes the generated
+  one). PROPOSED row in `docs/decisions.md`.
 * `kiseki-cli board check` prints the probe and fails on a bad value.
 * `btt-eddy-usb.board.kdl`: `eddy-probe "LDC" bus="LDC"` with `chip`
   (0x2A, #213), `reference-clock` (user-stated), `i2c-khz 400` and
@@ -332,7 +335,11 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   `cargo build-fw btt-eddy-usb --board` now builds 400 kHz / external (it
   built the RP2040 image's default 100 kHz / internal before).
   `ender3-eddy-usb-hwtest.kdl` uses `from="eddy:LDC"` and overrides the bus
-  mode to 100 kHz / internal (unchanged image) until ksk-ekpa is fixed.
+  mode to 100 kHz / internal until ksk-ekpa is fixed (same options as the
+  image flashed before, but a new build hash: the board hash folds in the
+  probe node, `0x6292c50c8b8ecf28` -> `0xbc3f0b21d5f5e158`, so the bench
+  board needs one reflash, test 245; the SKR, EBB36 and H723 hashes did not
+  move).
 * Not fixed here: ksk-ekpa. The hash still folds 400 / external as
   defaults, so the board-mode Eddy USB image (400 / external) reports the
   same hash as a direct `fw/` build with no options (100 / internal) and as

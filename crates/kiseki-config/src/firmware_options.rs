@@ -158,7 +158,10 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         out.set(
             OptionKey::EddyProbeKhz,
             p.i2c_khz.to_string(),
-            format!("i2c-khz of {from} (default 400)"),
+            match &p.i2c_khz_origin {
+                Some(o) => format!("i2c-khz of eddy-probe \"{}\" ({})", p.name, at(o)),
+                None => format!("i2c-khz of {from} (default 400)"),
+            },
         );
         out.set(
             OptionKey::EddyProbePullups,
@@ -167,7 +170,14 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             } else {
                 "external"
             },
-            format!("i2c-internal-pull-ups of {from} (default #false)"),
+            match &p.i2c_internal_pull_ups_origin {
+                Some(o) => format!(
+                    "i2c-internal-pull-ups of eddy-probe \"{}\" ({})",
+                    p.name,
+                    at(o)
+                ),
+                None => format!("i2c-internal-pull-ups of {from} (default #false)"),
+            },
         );
     }
 
@@ -336,6 +346,8 @@ impl crate::PrinterConfig {
                 pin_refs: p.pin_refs.clone(),
                 i2c_khz: p.i2c_khz,
                 i2c_internal_pull_ups: p.i2c_internal_pull_ups,
+                i2c_khz_origin: p.i2c_khz_origin.clone(),
+                i2c_internal_pull_ups_origin: p.i2c_internal_pull_ups_origin.clone(),
                 origin: p.origin.clone(),
             }),
             neopixels: self

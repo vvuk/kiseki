@@ -14,7 +14,11 @@
 // replaces those two children with 100 kHz / internal until ksk-ekpa is
 // fixed, because the image for 400 kHz / external reports the same build
 // hash as an image built with no options, which the host could not tell
-// apart.
+// apart. The options are those of the image flashed on 2026-12-02, but the
+// build hash is not: it folds in the board file, which now has the probe
+// node (0x6292c50c8b8ecf28 before ksk-m73k, 0xbc3f0b21d5f5e158 after), so
+// the bench board must be reflashed once with this config's image (hardware
+// test 245, prerequisites) or the host refuses it at connect.
 include "ender3-hwtest.kdl"
 format-version 1
 

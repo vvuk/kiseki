@@ -23,7 +23,7 @@
   `i2c-internal-pull-ups #false` (test 217: external pull-ups exist, 400 kHz
   ran 60 s clean). Header note 1 marked settled.
 * `configs/printers/ender3-eddy-usb-hwtest.kdl`: `from="eddy:LDC"`, bus mode
-  overridden to 100 / internal (the image it runs is unchanged) until ekpa.
+  overridden to 100 / internal until ekpa (same options as the flashed image, but NOT the same build hash: see Fix round, finding 1).
 * Sim tests `kiseki-machine` `eddy_probe` and `liveness` Eddy USB configs
   switched to `from=`.
 
@@ -79,3 +79,13 @@ built with explicit 400 / external). Recommend fixing ekpa before test 245.
 * Nothing on hardware: hardware test 245 queued (board-mode image at 400 / external).
 * ksk-ekpa open (above). Byte-identical image comparison board mode vs printer
   file not repeated for the Eddy (hash/options equality tested only).
+
+## Fix round
+
+* 1 (major, bench image hash): confirmed (`cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --print`: `0xbc3f0b21d5f5e158` on the branch, `0x6292c50c8b8ecf28` before, same options). The "image unchanged" claim is corrected here, in the proposal's slice 2 text and in the bench config header (options unchanged, build hash not: the board hash folds in the probe node). Hardware test 245 prerequisites now carry the reflash of the bench image once after landing, with the `--flash --print` plan shown first. The decisions row records the hash change. SKR, EBB36 and H723 hashes unchanged (reviewer's measurement).
+* 2 (minor, override wording): decisions row and proposal now say the override is only by `from="main:<N>"`. The "needs its I2C bus" refusal's help now names the board's probe, the `from="main:LDC"` form and that board mode drops the generated probe when a same-named node is written. Semantics unchanged. Test `board_mode_same_named_probe_without_from_says_how`.
+* 3 (minor, 0x2A assumed): board file header note 3 and the node comment, and test 213's preamble, now say the address was confirmed by #213; ADDR level and SD/INTB stay open.
+* 4 (minor, `--print` source): `RawEddyProbe`, `EddyProbeConfig` and `FirmwareProbe` record the origin of `i2c-khz` and `i2c-internal-pull-ups` (`*_origin`, `None` when defaulted); `firmware_options` prints that line (board file line for a board child, `--config-node #N:L` for the printer's). Test `board_probe_option_sources_name_the_side_that_wrote_them`.
+* 5, 6, 7 (notes): no change (5 is ksk-ekpa, already in 245; 6 and 7 as the reviewer concluded).
+* New PROPOSED choices: none beyond the existing row. Outside the branch area: none (kiseki-config's own eddy_probe/lib/firmware_options, which this branch already touches).
+* Checks: `cargo test-quick` 1401 passed, 19 skipped; `cargo test --workspace --doc` ok; clippy clean; fmt clean; the build-fw `--print` block (4 boards, every printer device, the Eddy USB bench device) ok. No `--flash` run, no fw/ block, no web, no Miri.

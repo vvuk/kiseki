@@ -13,8 +13,9 @@
 //      2026-12-02); the board's `eddy-probe` node below says so. The SDA/
 //      SCL idle level and the pull-up value were not measured.
 //   2. Status LED: GPIO and polarity, if there is one (none declared).
-//   3. LDC1612 ADDR level (0x2A assumed) and whether SD or INTB reach
-//      RP2040 GPIOs.
+//   3. The LDC1612 address 0x2A was confirmed by hardware test #213
+//      (2026-12-02); still open: the ADDR pin level and whether SD or INTB
+//      reach RP2040 GPIOs.
 //   4. The thermistor's pull-up value (4.7 kOhm ASSUMED; test #218).
 // User-stated 2026-12-01: 12 MHz crystal; generic 03h QSPI flash, 2 MB;
 // LDC1612 CLKIN from its own 12 MHz oscillator; ROM bootloader (BOOTSEL,
@@ -51,7 +52,7 @@ link "usb" {
 // ---------------------------------------------------------------- On-board buses
 
 // The LDC1612's I2C bus: the RP2040's I2C0 (user-stated 2026-12-01).
-// LDC1612 address 0x2A assumed (ADDR low), unverified for this board.
+// LDC1612 address 0x2A (ADDR low), confirmed by hardware test #213.
 // The LDC1612's CLKIN has its own 12 MHz oscillator on the board
 // (user-stated 2026-12-01): no `clock-out` here; the printer config says
 // `reference-clock "external" hz=12_000_000`.

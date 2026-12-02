@@ -5267,7 +5267,7 @@ Nothing else connected to the Eddy USB but the host's USB.
 ## 213. BTT Eddy USB: LDC1612 chip id and raw readings on GPIO20/GPIO21
 
 The pins (I2C0, GPIO20 SDA, GPIO21 SCL) are user-stated, the address 0x2A
-assumed. After #217; the image and config as #217 decided (default 100 kHz,
+confirmed by this test. After #217; the image and config as #217 decided (default 100 kHz,
 internal pull-ups).
 
 - [ ] `eddy-probe` configuration from a printer config with
@@ -6385,7 +6385,15 @@ does not show which of the two runs.
   `eddy-probe "LDC"` of `configs/boards/btt-eddy-usb.board.kdl` (400 kHz,
   the RP2040's internal pull-ups off), and a printer config with
   `eddy-probe ... from="eddy:LDC"` and no bus override reads it.
-- **Prerequisites:** 217 passed (it did, 2026-12-02). Note ksk-ekpa: this
+- **Prerequisites:** 217 passed (it did, 2026-12-02). After this branch
+  landed, the Eddy USB on the bench still runs the image built before the
+  board file had a probe node; the board file is folded into the build
+  hash (bench image `0x6292c50c8b8ecf28` before, `0xbc3f0b21d5f5e158`
+  after, same options), so the host refuses that board at connect until it
+  is reflashed once with the bench config's image. Show the plan first:
+  `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy
+  --flash --print` (hash `0xbc3f0b21d5f5e158`), then the same without
+  `--print` (the user or the bench agent only). Note ksk-ekpa: this
   image reports the same build hash as a no-option image (100 kHz /
   internal), so the host's hash check cannot tell them apart here; only
   the device's `Bus` refusal can. Run after ksk-ekpa if the hash must

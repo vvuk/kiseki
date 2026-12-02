@@ -1406,6 +1406,10 @@ pub struct FirmwareProbe {
     pub i2c_khz: u16,
     /// `i2c-internal-pull-ups`.
     pub i2c_internal_pull_ups: bool,
+    /// Where `i2c-khz` was written (printer or board file); `None` when defaulted.
+    pub i2c_khz_origin: Option<Origin>,
+    /// Where `i2c-internal-pull-ups` was written; `None` when defaulted.
+    pub i2c_internal_pull_ups_origin: Option<Origin>,
     /// Where the `eddy-probe` node is.
     pub origin: Origin,
 }
@@ -1519,6 +1523,8 @@ fn build_firmware(
                 pin_refs: r.pin_refs(),
                 i2c_khz: r.i2c_khz(),
                 i2c_internal_pull_ups: r.i2c_internal_pull_ups(),
+                i2c_khz_origin: r.bus_origins().0,
+                i2c_internal_pull_ups_origin: r.bus_origins().1,
                 origin: r.origin.clone(),
             });
         }

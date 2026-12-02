@@ -187,6 +187,11 @@ pub struct EddyProbeConfig {
     /// `i2c-internal-pull-ups`: the MCU's pull-ups on SCL and SDA (default
     /// off; the image must be built with `KISEKI_EDDY_PROBE_PULLUPS=internal`).
     pub i2c_internal_pull_ups: bool,
+    /// Where `i2c-khz` was written (the printer's or the board file's line);
+    /// `None` when defaulted.
+    pub i2c_khz_origin: Option<Origin>,
+    /// Where `i2c-internal-pull-ups` was written; `None` when defaulted.
+    pub i2c_internal_pull_ups_origin: Option<Origin>,
     /// `scl=` and `sda=` as written (resource part), when the bus is given
     /// by pins (the firmware options record them).
     pub pin_refs: Option<(String, String)>,
@@ -759,6 +764,8 @@ pub(crate) struct RawEddyProbe {
     max_approach: f64,
     i2c_khz: u16,
     i2c_internal_pull_ups: bool,
+    i2c_khz_origin: Option<Origin>,
+    i2c_internal_pull_ups_origin: Option<Origin>,
     calibration_xy: Option<(f64, f64)>,
     calibration: Option<String>,
     calibrate: CalibrateConfig,
@@ -818,6 +825,8 @@ impl RawEddyProbe {
             max_approach: EDDY_PROBE_DEFAULT_MAX_APPROACH,
             i2c_khz: kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
             i2c_internal_pull_ups: false,
+            i2c_khz_origin: None,
+            i2c_internal_pull_ups_origin: None,
             calibration_xy: None,
             calibration: None,
             calibrate: CalibrateConfig::default(),
@@ -839,6 +848,12 @@ impl RawEddyProbe {
     }
     pub(crate) fn i2c_internal_pull_ups(&self) -> bool {
         self.i2c_internal_pull_ups
+    }
+    pub(crate) fn bus_origins(&self) -> (Option<Origin>, Option<Origin>) {
+        (
+            self.i2c_khz_origin.clone(),
+            self.i2c_internal_pull_ups_origin.clone(),
+        )
     }
 }
 
@@ -918,7 +933,7 @@ fn eddy_probe_node(
                 ctx.err_help(
                     off,
                     format!("eddy probe `{name}` needs its I2C bus: `sensor=\"<device>:<i2c-bus>\"`, or both `scl=` and `sda=` pins, or a board's probe by `from=\"<device>:<board eddy-probe>\"`"),
-                    Some("e.g. `sensor=\"main:I2C1\"` (a board `i2c-bus`) or `scl=\"main:EXP1.5\" sda=\"main:EXP1.4\"`"),
+                    Some("e.g. `sensor=\"main:I2C1\"` (a board `i2c-bus`) or `scl=\"main:EXP1.5\" sda=\"main:EXP1.4\"`; a board's own probe (board mode: the one the board file declares) is `from=\"main:LDC\"`, which a `--config-node` eddy-probe of the same name needs to override its children (board mode drops the generated probe when you write one)"),
                 );
                 ok = false;
             }
@@ -1067,8 +1082,14 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
             }
             "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
             "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
-            "i2c-khz" => p.i2c_khz = parse_khz(ctx, c)?,
-            "i2c-internal-pull-ups" => p.i2c_internal_pull_ups = parse_pull_ups(ctx, c)?,
+            "i2c-khz" => {
+                p.i2c_khz = parse_khz(ctx, c)?;
+                p.i2c_khz_origin = Some(ctx.origin(c.span().offset()));
+            }
+            "i2c-internal-pull-ups" => {
+                p.i2c_internal_pull_ups = parse_pull_ups(ctx, c)?;
+                p.i2c_internal_pull_ups_origin = Some(ctx.origin(c.span().offset()));
+            }
             "calibration-xy" => {
                 shape(ctx, c, 2, &[], false);
                 let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
@@ -1430,6 +1451,8 @@ pub(crate) fn resolve(
             max_approach: r.max_approach,
             i2c_khz: r.i2c_khz,
             i2c_internal_pull_ups: r.i2c_internal_pull_ups,
+            i2c_khz_origin: r.i2c_khz_origin.clone(),
+            i2c_internal_pull_ups_origin: r.i2c_internal_pull_ups_origin.clone(),
             pin_refs: r.pin_refs(),
             calibration_xy: r.calibration_xy.unwrap_or((f64::NAN, f64::NAN)),
             calibration_file: dir.join(&cal_name),
