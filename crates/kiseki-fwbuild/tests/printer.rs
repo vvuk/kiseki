@@ -198,6 +198,67 @@ fn can_devices_get_the_bit_rate_and_previous_id_is_never_in_the_image() {
     assert_eq!(p.profile, "release-small");
 }
 
+/// Katapult over CAN (slice 4): the method, interface, bit rate, locks and
+/// the bus-wide commands in the plan; --katapult-uuid; refusals.
+#[test]
+fn can_flash_plan() {
+    use kiseki_flash::{ExitKind, Finding, Method};
+    let f = write(
+        "canflash",
+        "format-version 1\ndevice \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"new-tool\" previous-id=\"old-tool\" bitrate=500000\n}\n",
+    );
+    let plan = plan_file(&f, "--flash").unwrap();
+    let fp = |rest: &str| {
+        let mut v = vec![f.display().to_string(), "--flash".into()];
+        v.extend(rest.split_whitespace().map(str::to_string));
+        let a = args::parse(&v).unwrap();
+        kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap())
+    };
+    let p = fp("").unwrap();
+    assert_eq!(p.method, Method::Katapult);
+    assert_eq!(p.target.can_interface.as_deref(), Some("can0"));
+    assert_eq!(p.target.can_bitrate, Some(500_000));
+    assert_eq!(
+        p.finding,
+        Finding::Can {
+            interface: "can0".into(),
+            id: "new-tool".into(),
+            previous: Some("old-tool".into())
+        }
+    );
+    let d = p.describe();
+    for want in [
+        "method        katapult over CAN (bootloader katapult, CAN link)",
+        "interface     can0",
+        "interface `can0`, device id `new-tool`, device id `old-tool`",
+        "resets the node ids of EVERY Kiseki device on can0",
+        "NEVER clear [0x12]",
+        "0x200 host->node, 0x201 node->host",
+        "low 6 bytes of uid_hash",
+    ] {
+        assert!(d.contains(want), "{want}:\n{d}");
+    }
+    let p = fp("--katapult-uuid 90A4AE022DFC").unwrap();
+    assert_eq!(
+        p.finding,
+        Finding::KatapultUuid {
+            interface: "can0".into(),
+            uuid: [0x90, 0xa4, 0xae, 0x02, 0x2d, 0xfc]
+        }
+    );
+    assert!(p.describe().contains("ALREADY waiting in Katapult"));
+    for (flags, want) in [
+        ("--port /dev/ttyACM0", "do not apply to Katapult on CAN"),
+        ("--dead-board", "do not apply to Katapult on CAN"),
+        ("--can-interface can1", "the config puts"),
+    ] {
+        let e = fp(flags).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused);
+        assert!(e.message.contains(want), "{flags}: {}", e.message);
+    }
+    assert!(fp("--can-interface can0").is_ok());
+}
+
 #[test]
 fn refusals() {
     // an unknown device, with a suggestion
@@ -621,7 +682,9 @@ fn flash_flags_are_checked() {
     assert!(e("--port /dev/ttyACM0").contains("belong to --flash"));
     assert!(e("--flash --clippy").contains("clippy builds no image"));
     assert!(e("--flash --flash-method dfu").contains("expected probe-rs, katapult or rp2040-rom"));
-    assert!(e("--flash --uuid 1").contains("slice 4"));
+    assert!(e("--flash --uuid 1").contains("--katapult-uuid"));
+    assert!(e("--flash --katapult-uuid 12345").contains("12 hex digits"));
+    assert!(e("--katapult-uuid 90a4ae022dfc").contains("belong to --flash"));
     assert!(e("--usb-path 1-1").contains("belong to --flash"));
     assert!(e("--flash --flash-only x").contains("does not exist"));
     assert!(e("--flash --yes=1").contains("takes no value"));

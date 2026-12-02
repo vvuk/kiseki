@@ -66,6 +66,9 @@ pub struct SimKatapult {
     pub bad_frames: u32,
     /// NACKs sent.
     pub nacks: u32,
+    /// GET_CANBUS_ID's UUID (Katapult on CAN); `None`: the command gets
+    /// the error reply (a USB build).
+    pub canbus_id: Option<[u8; 6]>,
 }
 
 impl SimKatapult {
@@ -96,6 +99,7 @@ impl SimKatapult {
             commands: Vec::new(),
             bad_frames: 0,
             nacks: 0,
+            canbus_id: None,
         }
     }
 
@@ -232,6 +236,14 @@ impl SimKatapult {
                 r.resize(r.len() + self.layout.request_extra, 0);
                 Self::ack(proto::REQUEST_BLOCK, &r)
             }
+            proto::GET_CANBUS_ID => match self.canbus_id {
+                Some(u) => {
+                    let mut r = u.to_vec();
+                    r.extend([0, 0]);
+                    Self::ack(proto::GET_CANBUS_ID, &r)
+                }
+                None => Self::error(),
+            },
             proto::COMPLETE => {
                 self.flush();
                 self.completed = true;

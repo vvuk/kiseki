@@ -42,6 +42,8 @@ fn target(id: &str) -> Target {
         bootloader: "katapult".into(),
         elf: PathBuf::from("/fw/kiseki-fw-stm32"),
         build_hash: HASH,
+        can_interface: None,
+        can_bitrate: None,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,
     }
@@ -75,7 +77,7 @@ fn dev(id: &str, hash: u64) -> Dev {
     Dev {
         ident: Some(ident(id, hash, SCHEMA_HASH)),
         state: Ok(BoardState {
-            uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+            uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
             ..Default::default()
         }),
         usb: Some("1-1.3".into()),
@@ -243,12 +245,18 @@ fn method_table() {
         Method::Katapult
     );
     t.link = LinkClass::Can;
+    // Katapult on CAN: built (slice 4); the interface must be known.
     assert!(
         plan(t.clone(), Request::default())
             .unwrap_err()
             .message
-            .contains("slice 4")
+            .contains("--can-interface")
     );
+    let mut tc = t.clone();
+    tc.can_interface = Some("can0".into());
+    let pc = plan(tc, Request::default()).unwrap();
+    assert_eq!(pc.method, Method::Katapult);
+    assert!(matches!(pc.finding, Finding::Can { .. }));
     t.link = LinkClass::Uart;
     assert!(
         plan(t.clone(), Request::default())
@@ -493,7 +501,7 @@ fn refused_untouched(f: &Fake, e: &Failure) {
 fn moving_is_refused_even_forced() {
     let mut f = Fake::new("mv-9");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
-        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
         moving: vec![1],
         enabled: vec![1],
         ..Default::default()
@@ -518,7 +526,7 @@ fn moving_is_refused_even_forced() {
 fn heater_on_is_refused() {
     let mut f = Fake::new("ht-10");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
-        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
         heaters_on: vec![(0, 32768)],
         ..Default::default()
     });
@@ -539,7 +547,7 @@ fn heater_on_is_refused() {
 fn enabled_driver_refused_then_forced_with_the_warning() {
     let mut f = Fake::new("en-11");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
-        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
         enabled: vec![2],
         ..Default::default()
     });
@@ -553,7 +561,7 @@ fn enabled_driver_refused_then_forced_with_the_warning() {
     refused_untouched(&f, &e);
     let mut f = Fake::new("en-12");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
-        uid_hash: Some(kiseki_proto::identity::hash64(&UID)),
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
         enabled: vec![2],
         ..Default::default()
     });
@@ -867,8 +875,8 @@ fn a_probe_wired_to_another_board_is_refused_naming_both() {
         &mut f,
     )
     .unwrap_err();
-    let want = kiseki_proto::identity::hash64(&UID);
-    let got = kiseki_proto::identity::hash64(&other);
+    let want = kiseki_proto::identity::uid_hash(&UID);
+    let got = kiseki_proto::identity::uid_hash(&other);
     assert!(
         e.message
             .contains("probe 1366:0101:000801 is NOT wired to mcu")
@@ -989,7 +997,7 @@ fn uid_vector_through_the_probe_read_path() {
     let out = format!("{:08x} {:08x} {:08x}\n", WORDS[0], WORDS[1], WORDS[2]);
     let uid = crate::probe::parse_uid_words(&out).unwrap();
     assert_eq!(uid, BYTES);
-    assert_eq!(kiseki_proto::identity::hash64(&uid), HASH);
+    assert_eq!(kiseki_proto::identity::uid_hash(&uid), HASH);
 }
 
 /// The shared rule for an unchecked identity (user decision 2026-12-02)

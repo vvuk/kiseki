@@ -387,6 +387,21 @@ impl<P: Port> Client<P> {
         self.transact(proto::COMPLETE, &[], None).map(|_| ())
     }
 
+    /// GET_CANBUS_ID (Katapult on CAN): the node's 6-byte UUID
+    /// ([`assumed::CANBUS_ID_AT`], open question 8).
+    pub fn get_canbus_id(&mut self) -> Result<[u8; 6], KError> {
+        let r = self.transact(proto::GET_CANBUS_ID, &[], None)?;
+        let at = assumed::CANBUS_ID_AT;
+        match r.get(at..at + 6).and_then(|u| <[u8; 6]>::try_from(u).ok()) {
+            Some(u) if r.len() == at + 8 && r[at + 6..] == [0, 0] => Ok(u),
+            _ => Err(KError::Layout {
+                command: proto::GET_CANBUS_ID,
+                assumption: Assumption::CanbusIdReply,
+                detail: format!("results {}", crate::flow::hex(&r)),
+            }),
+        }
+    }
+
     /// The non-destructive check before anything is written: read back
     /// the block at `first` (the application start) and the block at
     /// `last` (the last one the image will occupy), and check every

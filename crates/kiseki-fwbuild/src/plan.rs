@@ -72,6 +72,10 @@ pub struct FlashFacts {
     pub previous_id: Option<String>,
     /// A serial path the config names for the device.
     pub config_path: Option<String>,
+    /// The config's CAN interface (`link "can" interface=`).
+    pub can_interface: Option<String>,
+    /// The config's CAN bit rate (`link "can" bitrate=`).
+    pub can_bitrate: Option<u32>,
     /// Absolute address the image starts at (flash start + bootloader
     /// offset, the `bootloader` option's `@offset` when given).
     pub app_start: u32,

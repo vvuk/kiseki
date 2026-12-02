@@ -231,6 +231,8 @@ impl Bench {
             bootloader: "katapult".into(),
             elf: self.dir.join("fw.elf"),
             build_hash: NEW,
+            can_interface: None,
+            can_bitrate: None,
             app_start: START,
             flash_end: 0x0808_0000,
         }

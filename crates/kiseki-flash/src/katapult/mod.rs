@@ -2,11 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Katapult over USB serial (flash slice 2): the frame protocol
-//! ([`proto`], pure), the session with its retry rule and read-back
-//! ([`client`]), and a simulated bootloader for tests ([`sim`]).
+//! Katapult over USB serial (flash slice 2) and CAN (slice 4): the frame
+//! protocol ([`proto`], pure), the session with its retry rule and
+//! read-back ([`client`]) over any byte [`client::Port`], the CAN admin
+//! messages and the node byte stream ([`can`]), and simulated bootloaders
+//! for tests ([`sim`]; on CAN [`cansim`]).
 
 pub mod assumed;
+pub mod can;
+pub mod cansim;
 pub mod client;
 pub mod proto;
 pub mod sim;

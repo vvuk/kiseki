@@ -14,8 +14,23 @@ use std::path::{Path, PathBuf};
 /// The identity locks of a run: the new id and the previous one.
 pub(crate) fn identity_claims(p: &FlashPlan) -> Vec<Claim> {
     let mut v = Vec::new();
+    let can = match (p.target.link, p.can_interface()) {
+        (crate::LinkClass::Can, Some(i)) => {
+            // The interface for the whole run: no other Kiseki host on
+            // the bus while its devices are brought up, reset and flashed.
+            v.push(Claim::Can(i.to_string()));
+            Some(i.to_string())
+        }
+        _ => None,
+    };
     for id in [&p.target.id, &p.target.previous_id].into_iter().flatten() {
-        let c = Claim::UsbId(id.clone());
+        let c = match &can {
+            Some(i) => Claim::CanDevice {
+                interface: i.clone(),
+                id: id.clone(),
+            },
+            None => Claim::UsbId(id.clone()),
+        };
         if !v.contains(&c) {
             v.push(c);
         }
@@ -34,7 +49,7 @@ fn holder(owner: &Option<String>) -> String {
     }
 }
 
-fn owned(name: &str, e: &OwnershipError) -> Failure {
+pub(crate) fn owned(name: &str, e: &OwnershipError) -> Failure {
     match e {
         OwnershipError::InUse { owner, .. } => Failure::refused(format!(
             "device {name} is owned by {}. Stop it (systemctl stop kiseki-daemon, or end that kiseki-cli session) and run this again. Nothing was sent to the board.",
@@ -76,6 +91,9 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         Method::Rp2040Rom => Some(crate::rpflow::load(p, env)?),
         _ => None,
     };
+    if let (Method::Katapult, crate::LinkClass::Can, Some(img)) = (p.method, t.link, &image) {
+        return crate::canflow::flash(p, env, img);
+    }
     if let Some(sel) = &req.probe
         && !probe::valid_selector(sel)
     {
@@ -107,6 +125,11 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
 
     // 4.1: find it.
     let path: Option<PathBuf> = match &p.finding {
+        Finding::Can { .. } | Finding::KatapultUuid { .. } => {
+            return Err(Failure::refused(format!(
+                "{name}: a CAN device is flashed only by the katapult method"
+            )));
+        }
         Finding::Port(port) => Some(PathBuf::from(port)),
         Finding::ById { id, previous } => {
             let devs = env.usb_devices();
@@ -241,11 +264,41 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         }
     };
 
+    let (confirm, unknown_state) = check_known(p, env, &name, &known)?;
+
+    let pre = Pre {
+        name,
+        path,
+        usb_before,
+        answered_id,
+        new_id,
+        known,
+        confirm,
+        unknown_state,
+        schema_ok,
+    };
+    match (p.method, image, rp) {
+        (Method::Katapult, Some(img), _) => crate::katflow::run(p, env, pre, &img),
+        (Method::Rp2040Rom, _, Some(img)) => crate::rpflow::run(p, env, pre, &img),
+        _ => probe_rest(p, env, pre),
+    }
+}
+
+/// The common state checks before the bootloader request or the write
+/// (proposal 4.3): refusals, warnings, and what must still be confirmed
+/// (with whether the state is unknown).
+pub(crate) fn check_known(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    known: &Known,
+) -> Result<(Vec<String>, bool), Failure> {
+    let req = &p.request;
     let warning = format!("WARNING: flashing resets {name}. {WARNING_TAIL}");
     // What must be confirmed before the write: (reason, how a flag answers it).
     let mut confirm: Vec<String> = Vec::new();
     let mut unknown_state = false;
-    match &known {
+    match known {
         Known::State(st) => {
             if !st.moving.is_empty() {
                 return Err(Failure::refused(format!(
@@ -317,11 +370,20 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             if req.accept_unknown_state {
                 env.say("--accept-unknown-state: continuing with the state unknown");
             } else if !env.interactive() {
-                // Refused before the probe is touched at all.
+                // Refused before the probe is touched at all. With the
+                // state unknown the UID was not read either, so the
+                // probe's identity cannot be checked: name every flag the
+                // run needs, not one per refusal.
+                let identity = if p.method == Method::ProbeRs && !(req.yes && req.probe.is_some()) {
+                    " and, since the board's identity cannot be checked through the probe either, \
+                     --probe VID:PID:SERIAL --yes"
+                } else {
+                    ""
+                };
                 return Err(Failure::refused(format!(
                     "{name}: its state is unknown ({why}) and there is no terminal to ask: refused \
                      (--force-release and --yes do not accept an unknown state). Run it interactively, or, \
-                     after supporting the axes, with --accept-unknown-state. Nothing was touched"
+                     after supporting the axes, with --accept-unknown-state{identity}. Nothing was touched"
                 )));
             } else {
                 confirm.push(format!(
@@ -331,22 +393,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         }
     }
 
-    let pre = Pre {
-        name,
-        path,
-        usb_before,
-        answered_id,
-        new_id,
-        known,
-        confirm,
-        unknown_state,
-        schema_ok,
-    };
-    match (p.method, image, rp) {
-        (Method::Katapult, Some(img), _) => crate::katflow::run(p, env, pre, &img),
-        (Method::Rp2040Rom, _, Some(img)) => crate::rpflow::run(p, env, pre, &img),
-        _ => probe_rest(p, env, pre),
-    }
+    Ok((confirm, unknown_state))
 }
 
 /// Methods that reach the bootloader through the firmware's own request,

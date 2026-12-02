@@ -36,6 +36,18 @@ pub enum Assumption {
     /// Q6: Katapult rejects an address past its flash (the client never
     /// sends one past the board file's flash or the chip's Katapult limit).
     Range,
+    /// Q7 (CAN): the bytes of one command frame may be sent as CAN frames
+    /// [`CAN_FRAME_GAP`] apart; Katapult's receive buffering is not stated.
+    CanPacing,
+    /// Q8 (CAN): GET_CANBUS_ID's results are the 6 UUID bytes in the order
+    /// of the query reply, then 2 zero bytes.
+    CanbusIdReply,
+    /// Q9 (CAN): a board that just reset into Katapult has no node id and
+    /// answers the query within [`CAN_QUERY_WAIT`].
+    CanUnassignedAfterReset,
+    /// Q10 (CAN): set node id has no reply; the node listens on its new
+    /// ids as soon as it has taken it.
+    CanSetIdSilent,
 }
 
 impl Assumption {
@@ -48,6 +60,10 @@ impl Assumption {
             Assumption::ReadBackIsFlash => 4,
             Assumption::Rewrite => 5,
             Assumption::Range => 6,
+            Assumption::CanPacing => 7,
+            Assumption::CanbusIdReply => 8,
+            Assumption::CanUnassignedAfterReset => 9,
+            Assumption::CanSetIdSilent => 10,
         }
     }
 
@@ -68,6 +84,18 @@ impl Assumption {
             Assumption::ReadBackIsFlash => "REQUEST_BLOCK reads the flash, not a buffer",
             Assumption::Rewrite => "a block may be sent again in the same session",
             Assumption::Range => "an address past Katapult's flash is rejected",
+            Assumption::CanPacing => {
+                "Katapult on CAN takes a command's CAN frames sent a fixed gap apart"
+            }
+            Assumption::CanbusIdReply => {
+                "GET_CANBUS_ID's reply is [command echo][UUID as in the query reply][0 0]"
+            }
+            Assumption::CanUnassignedAfterReset => {
+                "a board that just reset into Katapult has no node id and answers the query"
+            }
+            Assumption::CanSetIdSilent => {
+                "set node id has no reply and takes effect at once"
+            }
         }
     }
 }
@@ -131,3 +159,18 @@ pub const REQUEST_BLOCK_BEFORE_SEND: bool = true;
 /// rescans the swallowed bytes or discards them, so the resend's own start
 /// byte is found. Noise outside a frame is dropped by the receiver.
 pub const FILLER: [u8; super::proto::MAX_FRAME] = [0; super::proto::MAX_FRAME];
+
+/// Q7 (CAN): pause between two CAN frames of one command frame. Katapult's
+/// receive buffering on CAN is not in the recorded facts; one classic
+/// 8-byte frame takes about 135 us at 1 Mbit/s, so this leaves the node at
+/// least one frame time of idle bus between two of ours. A 64-byte block
+/// (a 76-byte frame, 10 CAN frames) then costs about 2 ms to send.
+pub const CAN_FRAME_GAP: std::time::Duration = std::time::Duration::from_micros(200);
+
+/// Q9 (CAN): how long the replies to one query are collected (each node
+/// answers with one frame; the user's description gives no deadline).
+pub const CAN_QUERY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Q8 (CAN): GET_CANBUS_ID results, byte offset of the UUID (6 bytes, in
+/// the order of the query reply); 2 zero bytes follow.
+pub const CANBUS_ID_AT: usize = 0;

@@ -364,6 +364,8 @@ fn target() -> Target {
         bootloader: "none".into(),
         elf: PathBuf::from("/fw/kiseki-fw-rp"),
         build_hash: HASH,
+        can_interface: None,
+        can_bitrate: None,
         app_start: BASE,
         flash_end: BASE + FLASH as u32,
     }

@@ -126,6 +126,10 @@ pub struct FlashArgs {
     pub usb_path: Option<String>,
     /// `--uf2-dir DIR`.
     pub uf2_dir: Option<String>,
+    /// `--katapult-uuid UUID` (parsed: wire order).
+    pub katapult_uuid: Option<[u8; 6]>,
+    /// `--can-interface IF`.
+    pub can_interface: Option<String>,
 }
 
 /// The usage text.
@@ -166,7 +170,7 @@ common:
   --print             print the resolved options and the cargo command; build nothing
                       (with --flash also the flash plan; nothing is touched)
 
-flash (docs/user/03-flashing.md; probe-rs, katapult over USB, rp2040-rom):
+flash (docs/user/03-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
   --flash             build, then write the image to the device and check that it comes
                       back under its id with this build's hash. Refused while a daemon owns
                       the device, while it moves, while a heater is on, while a driver is
@@ -175,13 +179,19 @@ flash (docs/user/03-flashing.md; probe-rs, katapult over USB, rp2040-rom):
                       reads the chip UID through the probe and compares it with the UID the
                       board reported; a mismatch refuses
   --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
-                      and link; katapult over CAN is not built yet)
+                      and link)
   --port TTY          the board's serial device (instead of finding it by its id)
   --usb-path PATH     rp2040-rom: an RP2040 already in its ROM bootloader (BOOT held at
                       plug-in) on this USB port path (1-1.3); written without an identity
                       check, which the come-back check makes afterwards
   --uf2-dir DIR       rp2040-rom fallback: write the UF2 file to the RP2040's boot drive
                       that you mounted at DIR (no read-back; the come-back check decides)
+  --katapult-uuid U   katapult on CAN: a board already waiting in Katapult (blank or stuck),
+                      named by its CAN UUID (12 hex digits, wire order); written without
+                      an identity check, which the come-back check makes afterwards. Without
+                      it the UUID is computed from the chip id the running image reports
+  --can-interface IF  katapult on CAN: the interface (a board without a printer config;
+                      with one it must be the config's)
   --probe VID:PID[:SN] the debug probe, when more than one is attached (every probe-rs
                       call of the run names the probe chosen, in full)
   --force-release     reset even though a driver is enabled (drivers release: an
@@ -189,8 +199,8 @@ flash (docs/user/03-flashing.md; probe-rs, katapult over USB, rp2040-rom):
   --accept-unknown-state flash although the board's state could not be read (a heater
                       may be on and stays on while the probe writes; drivers release)
   --yes               answer the confirmation asked before the reset; when the board's
-                      identity could not be checked through the probe, only together
-                      with --probe
+                      identity is not checked, only together with the flag that named
+                      the target (--probe, --port, --usb-path, --uf2-dir, --katapult-uuid)
   --dead-board        the board need not answer on its link (blank or crashed image);
                       its state and identity are then unknown
 
@@ -284,9 +294,14 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "usb-path" => a.flash_mut().usb_path = Some(value("a USB port path (1-1.3)")?),
             "uf2-dir" => a.flash_mut().uf2_dir = Some(value("a directory")?),
+            "katapult-uuid" => {
+                let v = value("12 hex digits")?;
+                a.flash_mut().katapult_uuid = Some(kiseki_flash::katapult::can::parse_uuid(&v)?);
+            }
+            "can-interface" => a.flash_mut().can_interface = Some(value("a CAN interface (can0)")?),
             "uuid" | "flash-only" => {
                 return Err(match name {
-                    "uuid" => "--uuid (a Katapult CAN node) belongs to flash slice 4, not built yet".into(),
+                    "uuid" => "--uuid does not exist: a board waiting in Katapult on CAN is named by --katapult-uuid".into(),
                     _ => "--flash-only does not exist: --flash always builds first, so the hash checked afterwards is this run's (user decision 2026-12-01)".to_string(),
                 });
             }
@@ -371,7 +386,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if a.flash.is_some() {
         if !a.flash_on {
             return Err(
-                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash".into(),
+                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --katapult-uuid, --can-interface, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash".into(),
             );
         }
         if a.clippy {

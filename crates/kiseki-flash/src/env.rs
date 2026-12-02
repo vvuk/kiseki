@@ -189,6 +189,16 @@ pub trait Env {
     fn write_uf2(&mut self, dir: &Path, uf2: &[u8]) -> Result<(), crate::usb::Uf2WriteError> {
         crate::usb::write_uf2(dir, uf2)
     }
+    /// Raw frame access to CAN interface `iface`, receiving the standard
+    /// frames that match one of `filters` (`(id, mask)`; empty: every
+    /// frame). The interface's lock is the run's (held by [`crate::flash`]).
+    fn can_port(
+        &mut self,
+        iface: &str,
+        _filters: &[(u32, u32)],
+    ) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
+        Err(format!("CAN interface {iface}: not available here"))
+    }
     /// Read the image file.
     fn read_image(&self, elf: &Path) -> Result<Vec<u8>, String> {
         std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))
@@ -595,6 +605,21 @@ impl Env for SystemEnv {
         Ok(Box::new(RawPort { port, _own: own }))
     }
 
+    fn can_port(
+        &mut self,
+        iface: &str,
+        filters: &[(u32, u32)],
+    ) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
+        use kiseki_link::socketcan_io::SocketCanIo;
+        let io = if filters.is_empty() {
+            SocketCanIo::open(iface)
+        } else {
+            SocketCanIo::open_filtered(iface, filters)
+        }
+        .map_err(|e| format!("CAN interface {iface}: {e:?}"))?;
+        Ok(Box::new(SockPort(io)))
+    }
+
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
         crate::picoboot::usb::boot_devices(
             &kiseki_link::owner::identity_roots().sys,
@@ -644,12 +669,69 @@ impl crate::katapult::client::Port for RawPort {
     }
 }
 
-/// A session over a serial link.
-struct SerialSession {
-    client: Client<SerialLink>,
+/// A SocketCAN socket as a [`crate::katapult::can::CanPort`].
+struct SockPort(kiseki_link::socketcan_io::SocketCanIo);
+
+impl crate::katapult::can::CanPort for SockPort {
+    fn send(&mut self, f: &kiseki_link::can::CanFrame) -> Result<(), String> {
+        // The kernel's transmit queue can be full for a moment at 1 Mbit/s:
+        // retry for up to the link's own send timeout.
+        let clock = kiseki_time::current();
+        let end = clock.now() + kiseki_link::canlink::SEND_TIMEOUT;
+        loop {
+            match kiseki_link::can::CanFrameIo::try_send_frame(&mut self.0, f) {
+                Ok(()) => return Ok(()),
+                Err(kiseki_link::can::TrySendError::Full) if clock.now() < end => {
+                    clock.sleep(kiseki_link::canlink::FULL_RETRY);
+                }
+                Err(e) => return Err(format!("{e:?}")),
+            }
+        }
+    }
+    fn recv(&mut self, wait: Duration) -> Result<Option<kiseki_link::can::CanFrame>, String> {
+        kiseki_link::mem::BlockingCanIo::recv_frame_timeout(&mut self.0, wait)
+            .map_err(|e| format!("{e:?}"))
+    }
 }
 
-impl Session for SerialSession {
+/// A [`crate::katapult::can::CanPort`] as kiseki-link's frame I/O, for
+/// discovery and node links (`CanLink`).
+pub struct DynCan(pub Box<dyn crate::katapult::can::CanPort>);
+
+impl kiseki_link::can::CanFrameIo for DynCan {
+    type Error = String;
+    fn try_send_frame(
+        &mut self,
+        f: &kiseki_link::can::CanFrame,
+    ) -> Result<(), kiseki_link::can::TrySendError<String>> {
+        self.0.send(f).map_err(kiseki_link::can::TrySendError::Io)
+    }
+    fn try_recv_frame(&mut self) -> Result<Option<kiseki_link::can::CanFrame>, String> {
+        self.0.recv(Duration::ZERO)
+    }
+}
+
+impl kiseki_link::mem::BlockingCanIo for DynCan {
+    fn recv_frame_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<kiseki_link::can::CanFrame>, String> {
+        self.0.recv(timeout)
+    }
+}
+
+/// A session over a serial link.
+type SerialSession = LinkSession<SerialLink>;
+
+/// A session over any link (serial, or a CAN node link).
+pub(crate) struct LinkSession<L: kiseki_link::BlockingLink> {
+    pub(crate) client: Client<L>,
+}
+
+impl<L: kiseki_link::BlockingLink> Session for LinkSession<L>
+where
+    L::Error: std::fmt::Debug,
+{
     fn identify(&mut self) -> Result<Identity, String> {
         self.client.identify_stable().map_err(|e| e.to_string())
     }

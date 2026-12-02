@@ -29,6 +29,8 @@ pub fn target(p: &Plan) -> Target {
         app_start: f.app_start,
         flash_end: f.flash_end,
         build_hash: p.build_hash,
+        can_interface: f.can_interface.clone(),
+        can_bitrate: f.can_bitrate,
     }
 }
 
@@ -44,6 +46,8 @@ pub fn request(a: &FlashArgs) -> Request {
         accept_unknown_state: a.accept_unknown_state,
         usb_path: a.usb_path.clone(),
         uf2_dir: a.uf2_dir.clone().map(std::path::PathBuf::from),
+        katapult_uuid: a.katapult_uuid,
+        can_interface: a.can_interface.clone(),
     }
 }
 

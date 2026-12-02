@@ -9,7 +9,8 @@ license.workspace = true
 
 [dependencies]
 kiseki-proto = { workspace = true, features = ["std"] }
-kiseki-link = { workspace = true, features = ["std", "serial"] }
+# socketcan: Katapult over CAN (flash slice 4)
+kiseki-link = { workspace = true, features = ["std", "serial", "socketcan"] }
 kiseki-host.workspace = true
 kiseki-time.workspace = true
 kiseki-board.workspace = true

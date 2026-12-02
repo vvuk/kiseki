@@ -302,5 +302,12 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         Transport::Serial { path } => Some(path.clone()),
         _ => None,
     };
+    if let Transport::Can {
+        interface, bitrate, ..
+    } = &d.link.transport
+    {
+        plan.flash.can_interface = Some(interface.clone());
+        plan.flash.can_bitrate = Some(*bitrate);
+    }
     Ok(plan)
 }

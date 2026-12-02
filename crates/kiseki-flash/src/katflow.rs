@@ -17,7 +17,7 @@ use crate::katapult::proto::ConnectInfo;
 use crate::{ExitKind, Failure, FlashPlan};
 use std::path::{Path, PathBuf};
 
-fn in_bootloader(m: impl Into<String>) -> Failure {
+pub(crate) fn in_bootloader(m: impl Into<String>) -> Failure {
     Failure {
         kind: ExitKind::InBootloader,
         message: m.into(),
@@ -400,7 +400,7 @@ fn recover(node: &Path) -> String {
 }
 
 /// The note added when a reply contradicted an assumed layout.
-fn layout_note(a: Option<Assumption>) -> String {
+pub(crate) fn layout_note(a: Option<Assumption>) -> String {
     a.map(|a| {
         format!(
             " The reply contradicts {a}: the interface description needs correcting (report this message); \
@@ -456,8 +456,21 @@ fn write(
     usb: &str,
 ) -> Result<(), Failure> {
     let at = format!("{} (USB {usb})", node.display());
-    let mut c = Client::new(port, env.clock());
-    let again = recover(node);
+    let c = Client::new(port, env.clock());
+    write_session(p, env, name, c, img, &at, &recover(node))
+}
+
+/// [`write`] on a session already open: `at` names where the bootloader
+/// is (for messages), `again` is the recovery text.
+pub(crate) fn write_session(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    mut c: Client<Box<dyn Port>>,
+    img: &[u8],
+    at: &str,
+    again: &str,
+) -> Result<(), Failure> {
     let info = c.connect().map_err(|e| {
         let note = layout_note(match &e {
             KError::Layout { assumption, .. } => Some(*assumption),

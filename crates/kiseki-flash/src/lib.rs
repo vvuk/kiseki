@@ -27,6 +27,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod canflow;
 mod confirm;
 pub mod env;
 mod flow;
@@ -159,6 +160,11 @@ pub struct Target {
     pub flash_end: u32,
     /// The build hash the image reports (this run's).
     pub build_hash: u64,
+    /// The config's CAN interface (`link "can" interface=`), for a CAN
+    /// device.
+    pub can_interface: Option<String>,
+    /// The config's CAN bit rate (`bitrate=`), for discovery timeouts.
+    pub can_bitrate: Option<u32>,
 }
 
 /// What the user asked for (the flags of the flash step).
@@ -190,6 +196,12 @@ pub struct Request {
     /// `--uf2-dir DIR`: the RP2040's boot drive, mounted by the user
     /// there; the UF2 file is written to it (the `rp2040-rom` fallback).
     pub uf2_dir: Option<PathBuf>,
+    /// `--katapult-uuid UUID`: a board already waiting in Katapult on CAN,
+    /// named by its CAN UUID (wire order); its identity is not checked.
+    pub katapult_uuid: Option<[u8; 6]>,
+    /// `--can-interface IF`: the CAN interface (a board without a printer
+    /// config; with one it must equal the config's).
+    pub can_interface: Option<String>,
 }
 
 /// Timeouts of the run (PROPOSED values; tests shorten them).
@@ -234,6 +246,24 @@ pub enum Finding {
     /// On the serial device the user (or the config) named; Identify must
     /// give `id` or `previous-id` when the image has one.
     Port(String),
+    /// On a CAN interface by Kiseki discovery under its id, then its
+    /// previous id (slice 4).
+    Can {
+        /// Interface.
+        interface: String,
+        /// The id.
+        id: String,
+        /// The previous id.
+        previous: Option<String>,
+    },
+    /// A board already waiting in Katapult on a CAN interface, named by
+    /// `--katapult-uuid` (slice 4).
+    KatapultUuid {
+        /// Interface.
+        interface: String,
+        /// Its CAN UUID, wire order.
+        uuid: [u8; 6],
+    },
 }
 
 /// The resolved flash step: what [`flash`] will do. Printed by `--print`.
@@ -288,8 +318,20 @@ impl FlashPlan {
             .and_then(|f| f.uid_address())
     }
 
+    /// The CAN interface of a CAN target (`--can-interface`, else the
+    /// config's).
+    pub fn can_interface(&self) -> Option<&str> {
+        self.request
+            .can_interface
+            .as_deref()
+            .or(self.target.can_interface.as_deref())
+    }
+
     /// The plan as text (`--print`): method, finding, checks, commands.
     pub fn describe(&self) -> String {
+        if self.method == Method::Katapult && self.target.link == LinkClass::Can {
+            return canflow::describe(self);
+        }
         if self.method == Method::Katapult {
             return self.describe_katapult();
         }
@@ -324,6 +366,8 @@ impl FlashPlan {
                 ));
             }
             Finding::Port(p) => line(format!("  find          the Kiseki device on {p}")),
+            // Never planned for probe-rs.
+            Finding::Can { .. } | Finding::KatapultUuid { .. } => {}
         }
         if self.request.dead_board {
             line(
@@ -442,6 +486,8 @@ impl FlashPlan {
                 usb::KATAPULT_USB_ID.0,
                 usb::KATAPULT_USB_ID.1
             )),
+            // CAN plans are described by canflow.
+            Finding::Can { .. } | Finding::KatapultUuid { .. } => {}
         }
         let locks: Vec<String> = flow::identity_claims(self)
             .iter()
@@ -515,11 +561,21 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     let (method, why) = choose_method(&target, request.method)?;
     let built = match method {
         Method::ProbeRs => true,
-        Method::Katapult => target.link == LinkClass::Usb,
+        Method::Katapult => matches!(target.link, LinkClass::Usb | LinkClass::Can),
         Method::Rp2040Rom => target.link == LinkClass::Usb && target.rp2040,
     };
     if !built {
         return Err(Failure::refused(not_built(method, &target)));
+    }
+    if (request.katapult_uuid.is_some() || request.can_interface.is_some())
+        && !(method == Method::Katapult && target.link == LinkClass::Can)
+    {
+        return Err(Failure::refused(
+            "--katapult-uuid and --can-interface are for the katapult method on a CAN link",
+        ));
+    }
+    if method == Method::Katapult && target.link == LinkClass::Can {
+        return canflow::plan(target, request, method, why);
     }
     if method == Method::Katapult && request.dead_board {
         return Err(Failure::refused(
