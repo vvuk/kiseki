@@ -104,7 +104,12 @@ count, empty queue, 1 s pickup, new error code `stale`), the `eddy`
 object in the state document, `kiseki-cli --daemon eddy ...`; X/Y motion
 refused during a session in the machine layer; disable, reload and
 reconnect end a session; no web page yet (`#/calibration`, slice 2). Tokens and extensions
-are not built (slices 4 and 5). Host liveness (ksk-ah7s,
+are not built (slices 4 and 5). Eddy-probe calibration through the daemon
+(`docs/eddy-calibration-daemon-proposal.md`): typed `eddy.*` methods and
+`kiseki-cli --daemon eddy` (slice 1, ksk-ffhm) and the web page
+`#/calibration` (slice 2, ksk-z7rn: steps from the state document, one
+request per click, never re-sent), simulator only, hardware tests 239 to
+244. Host liveness (ksk-ah7s,
 simulator only, hardware test #228): reads never restart a device's
 host-loss timer (a table next to the endpoint keys in `kiseki-proto`);
 a session keeps its devices alive with `kiseki/host/alive`.
@@ -193,7 +198,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-daemon` | host daemon, slices 1 to 3b and eddy calibration slice 1 (`eddy.rs`) (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
 | `configs/printers/` | printer configs for real hardware (they also run under `--sim`; boards named by bare id and found through `../boards`; search order `--board-dir`, the config's directory, `boards/`, `../boards/`) and the test G-code files |
 | `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need one (CoreXY 4Z, Sovol Zero), flat; a printer here finds sim boards beside it and real ones through `../boards` |
-| `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
+| `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`), the control page (`#/control`, fed by `kiseki-daemon`) and the calibration page (`#/calibration`, eddy probe first, `src/lib/calibration/`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
 | `fw/kiseki-fw-rp` | RP2040 firmware (in the `fw/` workspace, `cargo build-rp`): stage 1, a probe-only device (BTT Eddy USB: fw-core with no motors, USB CDC-ACM, LDC1612 on I2C0); `docs/rp2040.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler; `ldc1612_task`: the LDC1612 driver task shared by the STM32 and RP2040 crates, over `embedded_hal_async::i2c::I2c`); `fw/README.md` |
 | `configs/boards/` | real board definition files `<id>.board.kdl` (the only boards firmware builds use) |

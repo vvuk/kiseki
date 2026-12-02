@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Component } from 'svelte';
+import Calibration from './routes/Calibration.svelte';
 import Control from './routes/Control.svelte';
 import Monitor from './routes/Monitor.svelte';
 
@@ -18,4 +19,5 @@ export interface Route {
 export const routes: Route[] = [
   { path: '/monitor', label: 'Monitor', component: Monitor },
   { path: '/control', label: 'Control', component: Control },
+  { path: '/calibration', label: 'Calibration', component: Calibration },
 ];

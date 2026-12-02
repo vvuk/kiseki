@@ -24,7 +24,7 @@
       {/each}
     </ul>
     <button class="scheme" onclick={() => theme.cycle()} title="Colour scheme: system, light, dark">
-      Theme: {schemeLabel}
+      <span class="wide-only">Theme: </span>{schemeLabel}
     </button>
   </nav>
   <main>
@@ -93,7 +93,10 @@
     main {
       padding: var(--s3);
     }
-    /* Two sections and the theme button on a phone. */
+    /* Three sections and the theme button on a phone. */
+    .wide-only {
+      display: none;
+    }
     .bar {
       gap: var(--s2);
       padding: 0 var(--s3);

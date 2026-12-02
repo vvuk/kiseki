@@ -376,6 +376,26 @@ a session X/Y moves and homing are refused; `disable`/M84, `reload` and
 `reconnect` run and end the session (`eddy status` says why). Details:
 `docs/eddy-probe.md` "User procedure".
 
+**From the browser** (simulator only, hardware tests 243 and 244): open
+`http://127.0.0.1:8780/#/calibration` (the "Calibration" section; the eddy
+probe is its first procedure). The page walks the same steps: "Check the
+probe" (chip ids, calibration, a reading), "Enable motors", "Home X Y",
+"Start calibration", then only "Up 1 mm" and the question "Did it go up?"
+("No" is an emergency stop), then the jog buttons (Down 5, 2, 1, 0.1,
+0.02 mm, Up 0.1 mm) with the reading after each jog and the jog budget
+used and left, "The paper just drags: accept" with the sweep's progress
+("Stop the sweep" ends it), and the result (points, range, RMS, largest
+residual, warnings, the file) with "Home Z". Each click sends one request;
+the buttons stay grey until the answer and the new reading are in. Each
+jog goes down by what you click: nothing stops it at the bed. A click on
+an out-of-date page moves nothing ("The page was out of date"): look
+again and press again; the page never repeats a request by itself, also
+not after the connection comes back. The step comes from the daemon, so a
+reloaded page or a second browser shows the same step and may continue;
+when the session ends any other way (disable, reload, reconnect, a fault,
+an emergency stop, Abort on another page) the page goes back to the first
+step and says why. "Reset jog budget..." asks for a confirmation first.
+
 ## Rules to know
 
 * **One console.** Every client's lines go through one interpreter in one
@@ -430,7 +450,7 @@ reconnect, abort (of the running command) and reload config, the shared
 console, a Files panel (list, upload, print, delete), the job with pause,
 resume and cancel and the last job (also an `interrupted` one), the event log,
 and the emergency stop button. The page reconnects by itself when the
-daemon restarts.
+daemon restarts. `#/calibration` is the eddy-probe calibration (above).
 
 The `Monitor` section of the same app is fed by `kiseki-monitor --web`,
 not by the daemon: opened from the daemon's port it shows "monitor away".

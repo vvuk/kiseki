@@ -13,6 +13,6 @@ User request 2026-12-02: eddy calibration must be drivable through kiseki-daemon
 - [x] design proposal with staged plan and user decisions (designer): docs/eddy-calibration-daemon-proposal.md; slices ksk-ffhm, ksk-z7rn
 - [ ] user decisions recorded in docs/decisions.md
 - [ ] slice 1: kiseki-api methods and state, daemon, `kiseki-cli --daemon` client, virtual-time tests
-- [ ] slice 2: web calibration page
+- [x] slice 2: web calibration page (ksk-z7rn)
 - [ ] review and fix round (safety-critical: blind Z jog)
 - [ ] hardware-test-queue entries

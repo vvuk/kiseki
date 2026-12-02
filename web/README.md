@@ -1,9 +1,12 @@
 # Kiseki web front end
 
-Svelte 5 + TypeScript + Vite; charts with uPlot. Two sections
+Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 (`src/routes.ts`): the live monitor (`#/monitor`, fed by
-`kiseki-monitor --web`; `docs/monitor.md`, "Web UI") and the control page
-(`#/control`, fed by `kiseki-daemon`; `docs/user/09-daemon.md`). Each page
+`kiseki-monitor --web`; `docs/monitor.md`, "Web UI"), the control page
+(`#/control`, fed by `kiseki-daemon`; `docs/user/09-daemon.md`) and the
+calibration page (`#/calibration`, fed by `kiseki-daemon`: one section per
+procedure in `src/lib/calibration/procedures.ts`, the eddy probe first;
+`docs/eddy-calibration-daemon-proposal.md` section 15). Each page
 talks to the server that served it: open the monitor on the monitor's
 port and the control page on the daemon's. A configuration front end is
 meant to grow here as a further route.
@@ -61,8 +64,10 @@ method, the response envelope and a notification per topic, and
 `src/lib/api/schema-check.ts` fails `npm run check` when the shapes or the
 set of methods differ. After a Rust change:
 `KISEKI_UPDATE_FIXTURE=1 cargo test -p kiseki-api --test fixture`.
-`npm test` also runs the API client and the control page's state against
-a fake socket.
+`npm test` also runs the API client, the control page's state and the
+eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
+one request per click, `stale` re-reads, nothing re-sent after a
+reconnect) against a fake socket.
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

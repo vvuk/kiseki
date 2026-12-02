@@ -1062,6 +1062,8 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | New API error code `stale` (API_VERSION stays 0) | the page re-reads instead of showing an error | DECIDED 2026-12-02, impl | same, 3.2 |
 | Web calibration on its own page, route `#/calibration`: one calibration page whose first section is the eddy probe (heater, input-shaper, pressure-advance calibration expected to join later) | modal procedure | DECIDED 2026-12-02 (slice 2) | same, 9 |
 | Jog budget across a new `Machine` (reconnect, reload, daemon restart): reset today | left to ksk-p09v | OPEN | same, 2 F4 |
+| Web page `#/calibration` (slice 2, ksk-z7rn): the step comes from the state document; after a successful or failed accept the result stays the page's step (also on a reloaded or second page) until "Done" on that page or the next `eddy.start`; "Did it go up?" is asked only on the page that sent the up jog (another page goes on to lowering); "No" sends the emergency stop; "Reset jog budget..." is offered on the check step too (the budget counts since Z was homed) behind a confirm dialog; jog buttons Down 5, 2, 1, 0.1, 0.02 mm and Up 0.1 mm | follows section 9 and the decisions of 2026-12-02 with the smallest local state; the budget can stop a later session before it starts | PROPOSED | [eddy-calibration-daemon-proposal](eddy-calibration-daemon-proposal.md) 15 |
+| The page disables every session button from a click until the answer and a fresh `state.get` are in; `stale`, `busy` and a lost connection are notes, never re-sent; estop and "Stop the sweep" are outside that gate | decision 2 (no client retry) and the brief's "one request per click" | impl | same, 15 |
 
 ## Board mode as config, board eddy probe (2026-12-02, ksk-g6xe)
 

@@ -2,7 +2,8 @@
 
 Status: user decisions of 2026-12-02 taken (section 13); slice 1 built on
 the simulator (section 14, ksk-ffhm), NOT run on hardware; slice 2 (web
-page) not built. Rows in `docs/decisions.md` ("Eddy calibration through the
+page `#/calibration`, ksk-z7rn) built against the simulator (section 15),
+NOT run on hardware. Rows in `docs/decisions.md` ("Eddy calibration through the
 daemon"). Builds on [daemon-proposal.md](daemon-proposal.md) (sections
 2 to 4, 12, 14, 16) and [eddy-probe.md](eddy-probe.md) ("Calibration",
 "Z homing", "User procedure").
@@ -373,3 +374,54 @@ Tests: `crates/kiseki-daemon/tests/eddy.rs` (16, virtual time),
 Measured in virtual time: `machine.abort` and `estop` mid-sweep answer the
 accept within 500 ms. Hardware tests: `docs/hardware-test-queue.md` 239 to
 242.
+
+## 15. Slice 2 as built (ksk-z7rn; simulator only)
+
+The page `#/calibration` (nav entry "Calibration") holds a list of
+procedures (`web/src/lib/calibration/procedures.ts`); the eddy probe is the
+only entry. A further procedure is one more entry with its own component:
+tabs appear once there are two. The eddy section is
+`web/src/lib/calibration/EddyProbe.svelte` over the view model
+`eddy.svelte.ts` (`EddyCalView`: its own `ApiClient`, subscribed to
+`state`). No API change: every method and field it uses is slice 1's.
+
+| step (`eddyStep`) | from the state | page |
+|---|---|---|
+| `none` | no `eddy` object | no probe / no machine |
+| `check` | no session, no `last_result` (or dismissed) | probe facts, "Check the probe"/"Read again" (`eddy.status`: chip ids, reading error), "Enable motors", "Home X Y", "Start calibration"; the budget used and "Reset jog budget..."; `closed` shown as the reason when the last session ended without an accept |
+| `direction` | session `open`, `jogs` 0 | only "Up 1 mm" |
+| `confirm` | this page's up jog ran and the state still shows its count | "Did it go up?": yes, or "No: emergency stop" |
+| `lower` | session `open`, `jogs` > 0 | Down 5, 2, 1, 0.1, 0.02 mm, Up 0.1 mm; the blind-jog warning; budget meter (used, left, up); the reading after the last jog; accept; Abort session; Reset jog budget... |
+| `sweeping` | session `sweeping` | progress bar from `sweep` (point, total, Z); "Stop the sweep" (`machine.abort`); the emergency stop |
+| `result` | no session, `last_result` set, until "Done" or the next session | points, range, RMS, largest residual; from this page's own accept also warnings, file and output; a failed accept's message; "Home Z" |
+
+Request rules (section 4, decisions of 2026-12-02): one request per click;
+all session buttons disabled from the click until the answer and a fresh
+`state.get` are in; `eddy.jog`/`eddy.accept` carry the `session`/`jogs` of
+the state on screen, `eddy.reset-jog` also the budget (and null/null
+without a session); nothing is ever re-sent. `stale`: the state is read
+again, the buttons come back, a short note says the page was out of date.
+`busy`: a note that something else runs. A lost connection: the pending
+request fails, a note says it was not sent again; the new connection's
+hello reads the state. Estop and "Stop the sweep" are outside that gate
+(sent even while an accept is in flight).
+
+Differences from section 9 (impl unless marked):
+
+- The step bar names five steps; "Did it go up?" is local to the page
+  that sent the up jog (a reloaded or second page goes on to `lower`).
+- "Reset jog budget..." also on the check step (the budget counts across
+  sessions since Z was homed); behind a `confirm()` dialog.
+- No Z-drop banner (decision 6: Z drop not significant on this printer).
+- "Start calibration" needs X/Y homed (the page reads `machine.homed`) and
+  the daemon idle; "Enable motors" shows while the machine is not ready.
+
+Tests: `web/src/lib/calibration/eddy.test.ts` (vitest, fake socket, the
+fixture): the step for each `step` value and a closed session, a jog
+carrying the state's session and count, buttons disabled between click
+and reply (a second click sends nothing), `stale` re-reads and does not
+re-send, `busy`, no re-send after a reconnect, the direction question and
+its estop, the reset's view and budget, sweep progress and the result,
+a fresh page on a session another client drives. Walked in headless
+Chromium against `kiseki-daemon --sim` (report of ksk-z7rn). Hardware
+tests: `docs/hardware-test-queue.md` 243, 244.

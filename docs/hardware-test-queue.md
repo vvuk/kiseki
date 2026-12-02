@@ -6331,3 +6331,38 @@ the re-flash of #234 through the running image).
   each (support the carriage).
 - **Expected:** the refusals move nothing; each release path runs and
   `eddy status` names it as why the session ended.
+
+## 243. Eddy calibration from the web page on the Ender 3 (ksk-z7rn) (needs the user)
+
+- **Energised:** as 239.
+- [ ] **Closes:** slice 2 of `docs/eddy-calibration-daemon-proposal.md`
+  (the `#/calibration` page) on hardware.
+- **Prerequisites:** as 239 (tests 195 and 190 to 194 first); `web/dist`
+  built (`cd web && npm ci && npm run build`).
+- **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
+  open `http://127.0.0.1:8780/#/calibration` (or the printer's address
+  with `--listen` and `--allow-origin`); Check the probe, Enable motors,
+  Home X Y, Start calibration, "Up 1 mm" (watch: the nozzle must go UP;
+  answer the question), lower with the Down buttons onto paper, "The paper
+  just drags: accept", then Home Z on the result.
+- **Expected:** one click moves once (buttons greyed until the answer and
+  the reading are in); the budget line counts down; the sweep's progress
+  advances; the result shows points, range, RMS, largest residual and the
+  file; Home Z succeeds at once.
+
+## 244. Page reload and a second browser during a web calibration (ksk-z7rn) (needs the user)
+
+- **Energised:** as 239.
+- [ ] **Closes:** the page takes its step from the daemon's state; nothing
+  is sent again after a reconnect.
+- **Do:** during an open session of 243 (after a few jogs): reload the
+  page; open `#/calibration` on a phone or a second computer; jog once
+  from each; then, on one page, stop the daemon's network (or restart the
+  browser's connection by suspending the laptop briefly) and bring it
+  back; finally `kiseki-cli --daemon disable` with the carriage supported.
+- **Expected:** both pages show "Lower to the paper" with the same budget
+  and reading; a click on the page that has not yet seen the other's jog
+  answers "The page was out of date, so nothing moved" and moves nothing;
+  after the connection comes back nothing moves until a button is
+  pressed; after `disable` both pages return to step 1 with the reason
+  (`machine.disable: ...`).
