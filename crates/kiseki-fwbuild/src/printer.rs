@@ -260,6 +260,12 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         d.name,
         at(&d.origin)
     )];
+    if !d.shadowed_boards.is_empty() {
+        sources.push(format!(
+            "note: {}",
+            kiseki_config::search::shadow_note(&d.board.id, &d.board_file, &d.shadowed_boards)
+        ));
+    }
     for (k, v, from) in &derived.options {
         options.set(*k, v.clone());
         sources.push(format!("{:<14} <- {from}", k.file_name()));

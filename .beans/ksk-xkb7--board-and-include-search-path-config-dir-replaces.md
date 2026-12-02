@@ -20,7 +20,7 @@ default; `--boards` removed.
   notes a board id present in more than one searched directory.
 - Bare-id check (a path or suffix is an error), not-found message lists the
   directories in order (missing ones marked) with did-you-mean, absolute
-  includes refused, `based-on` beside the board file then the same list.
+  includes refused, `based-on` beside the board file only (fix round: as the firmware build script).
 - `--board-dir`/`--include-dir` on `kiseki-cli`, `kiseki-daemon`,
   `cargo build-fw` (printer mode) and `kiseki-cli bench`; `--boards` gone.
 - Example configs use bare ids and find boards through `../boards`.

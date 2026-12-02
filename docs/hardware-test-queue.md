@@ -5436,11 +5436,13 @@ pull-ups off, 100 kHz).
   ```sh
   cp configs/printers/ender3-hwtest.kdl /tmp/ender3-renamed.kdl
   # edit /tmp/ender3-renamed.kdl: link "usb" id="renamed-skr" previous-id="jv4d97r6md1r"
-  cargo build-fw /tmp/ender3-renamed.kdl --device main --print    # id and its source line
-  kiseki-cli --config /tmp/ender3-renamed.kdl machine status      # board still has the old image
-  cargo build-fw /tmp/ender3-renamed.kdl --device main            # build, flash it (README.md)
+  # run from the repository top; the copy is outside configs/, so it needs the board directory
+  B="--board-dir $PWD/configs/boards"
+  cargo build-fw /tmp/ender3-renamed.kdl --device main $B --print # id and its source line
+  kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # board still has the old image
+  cargo build-fw /tmp/ender3-renamed.kdl --device main $B         # build, flash it (README.md)
   ls /dev/serial/by-id/ ; kiseki-cli devices                      # the new id
-  kiseki-cli --config /tmp/ender3-renamed.kdl machine status      # connects
+  kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # connects
   ```
 
 - **Pass:** before flashing, the error reads `ERROR: a device with the

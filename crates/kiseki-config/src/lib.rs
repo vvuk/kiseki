@@ -989,6 +989,7 @@ impl PrinterConfig {
     /// Load and validate a printer config.
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
+        check_dirs(path, opts)?;
         let mut stack = Vec::new();
         let items = resolve(path, &mut stack, parse::Mode::Full, &opts.include_dirs)?;
         build(path, items, opts)
@@ -1006,6 +1007,7 @@ impl PrinterConfig {
         opts: &LoadOptions,
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
+        check_dirs(path, opts)?;
         let mut stack = Vec::new();
         let items = resolve(path, &mut stack, parse::Mode::Firmware, &opts.include_dirs)?;
         build_firmware(path, items, opts)
@@ -1068,19 +1070,6 @@ impl PrinterConfig {
                 self.expected_build(i).hash
             );
             let _ = writeln!(s, "    board file: {}", d.board_file.display());
-            if !d.shadowed_boards.is_empty() {
-                let others: Vec<String> = d
-                    .shadowed_boards
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect();
-                let _ = writeln!(
-                    s,
-                    "    note: board `{}` also exists in {} (not used: it is further down the search list)",
-                    d.board.id,
-                    others.join(", ")
-                );
-            }
         }
         for st in &self.steppers {
             let _ = writeln!(
@@ -1228,6 +1217,26 @@ impl PrinterConfig {
         }
         s
     }
+}
+
+/// A `--board-dir` or `--include-dir` that is not a readable directory is an
+/// error: it was given explicitly (the built-in defaults may be absent).
+fn check_dirs(path: &Path, opts: &LoadOptions) -> Result<(), Error> {
+    let bad = search::bad_dirs(&opts.board_dirs, &opts.include_dirs);
+    if bad.is_empty() {
+        return Ok(());
+    }
+    Err(Error(
+        bad.into_iter()
+            .map(|m| {
+                Diagnostic::file(
+                    path,
+                    m,
+                    Some("give an existing directory, or remove the option".into()),
+                )
+            })
+            .collect(),
+    ))
 }
 
 // ------------------------------------------------------------------ includes
@@ -1474,14 +1483,6 @@ impl Errs {
     }
 }
 
-/// Where a board's `based-on` ids are looked for: the directory of the
-/// board file first, then the board search list.
-fn board_search(file: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
-    std::iter::once(search::dir_of(file))
-        .chain(dirs.iter().cloned())
-        .collect()
-}
-
 /// The `device` nodes against the board files: one [`DeviceConfig`] each, or
 /// the problems found in `e`.
 fn build_devices(
@@ -1582,7 +1583,7 @@ fn build_devices(
                 continue;
             }
         };
-        let board = match Board::load_with_search_path(&file, &board_search(&file, &dirs)) {
+        let board = match Board::load(&file) {
             Ok(b) => b,
             Err(be) => {
                 e.at(
@@ -1859,6 +1860,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // their references do not cascade into "no device named" errors.
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
     let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, &mut e);
+    for d in &devices {
+        if !d.shadowed_boards.is_empty() {
+            warnings.push(d.origin.diag(
+                format!(
+                    "device `{}`: {}",
+                    d.name,
+                    search::shadow_note(&d.board.id, &d.board_file, &d.shadowed_boards)
+                ),
+                None,
+            ));
+        }
+    }
+    // A device whose board did not load: errors that are only consequences
+    // of it (an endstop or probe that lived on it) are not repeated.
+    let board_failed = devices.len() < failed_devices.len();
     let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
     let find_dev = |e: &mut Errs, r: &Ref| -> Option<usize> {
         let i = devices.iter().position(|d| d.name == r.device);
@@ -2649,7 +2665,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 )),
             ),
             Some(a) => {
-                if a.homing.is_some() && a.endstop.is_none() && a.eddy_probe.is_none() {
+                if a.homing.is_some()
+                    && a.endstop.is_none()
+                    && a.eddy_probe.is_none()
+                    && !board_failed
+                {
                     e.at(
                         &file_origin,
                         format!("axis {ax} has `homing` but no `endstop`"),
@@ -2748,6 +2768,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     }
                 }
             }
+            // A device whose board did not load may have carried the probe.
+            _ if board_failed => {}
             _ => e.at(
                 &file_origin,
                 format!("axis Z: `endstop eddy-probe=\"{pn}\"`: no eddy-probe named `{pn}`"),

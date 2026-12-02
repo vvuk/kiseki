@@ -13,8 +13,9 @@
 //! 4. `../boards/` relative to the config file's directory.
 //!
 //! The defaults are relative to the config file, never to the working
-//! directory. A board's `based-on` id is looked for beside that board file,
-//! then in the same list.
+//! directory. A board's `based-on` id is looked for beside that board file
+//! only (`Board::load`, the same function the firmware build script runs),
+//! so host, tool and build script resolve a derived board identically.
 //!
 //! **Includes.** `include "<file>"` is a relative file name, resolved
 //! against the including file's directory, then each `--include-dir DIR`.
@@ -143,4 +144,38 @@ pub fn show_files(places: &[PathBuf]) -> String {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The note for a board id that exists in more than one searched directory:
+/// the stray copy beside the config (or a `--board-dir` one) silently beats
+/// the stock board, which matters where hardware is driven.
+pub fn shadow_note(id: &str, used: &Path, others: &[PathBuf]) -> String {
+    let others: Vec<String> = others.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        "board `{id}` also exists in {}; using {}",
+        others.join(", "),
+        used.display()
+    )
+}
+
+/// An explicitly given `--board-dir` / `--include-dir` that is not a
+/// readable directory, as messages (the built-in default directories are
+/// skipped when absent; one given by the user is an error).
+pub fn bad_dirs(board_dirs: &[PathBuf], include_dirs: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (flag, dirs) in [("--board-dir", board_dirs), ("--include-dir", include_dirs)] {
+        for d in dirs {
+            let why = match std::fs::metadata(d) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => "does not exist".to_string(),
+                Err(e) => format!("cannot be read: {e}"),
+                Ok(m) if !m.is_dir() => "is not a directory".to_string(),
+                Ok(_) => match std::fs::read_dir(d) {
+                    Ok(_) => continue,
+                    Err(e) => format!("cannot be read: {e}"),
+                },
+            };
+            out.push(format!("{flag} {} {why}", d.display()));
+        }
+    }
+    out
 }

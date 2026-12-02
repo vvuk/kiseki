@@ -96,7 +96,7 @@ Where the board file is (user decision 2026-12-01): `board=` is a bare id (never
 path); it is looked for in each `--board-dir`, the config's directory, `boards/`
 beside the config and `../boards/` from it, first match wins. The id is the file
 stem, so the board hash is the same wherever the file was found. A board's `based-on`
-id is looked for beside the board file first, then in the same list. Details:
+id is looked for beside the board file only. Details:
 `docs/config.md`.
 
 ```kdl
@@ -431,8 +431,16 @@ remove "fan" "FAN2"
   property order do not matter). See the `kiseki-board` crate docs.
 * Resolved order: base nodes in base order, a replaced node keeps its base
   position, new nodes are appended in file order.
-* `based-on "<id>"` is looked up as `<id>.board.kdl` in the search path (by
-  default the directory of the file being loaded).
+* `based-on "<id>"` is looked up as `<id>.board.kdl` beside the board file
+  being loaded, and nowhere else (`Board::load`). The host loader, `cargo
+  build-fw` and the firmware build script all call that one function on the
+  resolved board file, so they cannot disagree. A derived board and its base
+  therefore live in one directory; where the derived file itself is found
+  (`--board-dir`, the config's directory, `boards/`, `../boards/`) is the
+  printer config's search rule (`docs/config.md`). The build option `board`
+  carries the resolved file's path to the build script; the path is not part
+  of the build hash or of the image (impl, DECIDED-consistent with the search
+  decision of 2026-12-01).
 * The same mechanism covers user board mods: a user file based on the vendor
   board, kept beside the printer config.
 

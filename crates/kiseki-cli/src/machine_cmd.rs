@@ -1605,4 +1605,24 @@ mod tests {
         .collect();
         super::main(&args).unwrap();
     }
+
+    /// A bad `--board-dir` is an error even though the board is found
+    /// elsewhere; a shadowed board is a load warning (shown for every command).
+    #[test]
+    fn a_bad_board_dir_is_an_error() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let args: Vec<String> = [
+            "--config",
+            &format!("{root}/configs/printers/ender3-skr-mini.kdl"),
+            "--board-dir",
+            "/nonexistent-board-dir",
+            "--sim",
+            "config",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let e = super::main(&args).unwrap_err().to_string();
+        assert!(e.contains("--board-dir /nonexistent-board-dir"), "{e}");
+    }
 }

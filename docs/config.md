@@ -363,10 +363,17 @@ Rules (all PROPOSED unless noted):
   directory; (3) `boards/` beside the config file; (4) `../boards/` from
   the config file's directory. The defaults are relative to the config
   file, never to the working directory; a directory that does not exist is
-  skipped. There is no other built-in directory (a config kept outside the
+  skipped (a `--board-dir` or `--include-dir` given on the command line that
+  is not a readable directory is an error). The config file's directory is
+  that of the path as given: a config reached through a symbolic link to the
+  file is searched beside the link, not beside its target. Boards are
+  searched relative to the top config file, also for a device declared in
+  an included file in another directory (use `--board-dir`). There is no other built-in directory (a config kept outside the
   repository needs `--board-dir <repo>/configs/boards`). The board hash
   does not depend on where the file was found. A board's `based-on "<id>"`
-  is looked for beside that board file, then in the same list. A board not
+  is looked for beside that board file only (so a derived board and its
+  base share a directory, and the firmware build script, which loads the
+  resolved file, finds the same base as the host). A board not
   found lists the directories searched in order (missing ones marked) and
   suggests ids found there; `kiseki-cli --config F config` prints the file
   each board was loaded from and notes a board id that also exists further

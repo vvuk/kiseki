@@ -527,4 +527,24 @@ mod tests {
         assert_ne!(latch_file(d, true), latch_file(d, false));
         assert_eq!(latch_file(d, false), d.join("estop-latched"));
     }
+
+    /// A `--board-dir` that is not a directory fails the load (start and
+    /// reload share this function): the daemon stays in `config-error`.
+    #[test]
+    fn a_missing_board_dir_is_a_config_error_even_when_the_board_is_found() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cfg = root.join("configs/printers/ender3-skr-mini.kdl");
+        assert!(load_config(&cfg, &[], &[], true).is_ok());
+        let e = load_config(&cfg, &[PathBuf::from("/nonexistent-board-dir")], &[], true)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            e.join("\n").contains("--board-dir /nonexistent-board-dir"),
+            "{e:?}"
+        );
+        let e = load_config(&cfg, &[], &[PathBuf::from("/nonexistent-inc")], true)
+            .err()
+            .unwrap_or_default();
+        assert!(e.join("\n").contains("--include-dir"), "{e:?}");
+    }
 }

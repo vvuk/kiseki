@@ -158,6 +158,7 @@ fn not_found_lists_the_directories_in_order_marking_missing_ones() {
     let d = dir("notfound");
     std::fs::create_dir_all(d.join("cfg")).unwrap();
     put_board(&d.join("b"), SKR);
+    std::fs::create_dir_all(d.join("nope")).unwrap();
     std::fs::write(d.join("cfg/p.kdl"), config("btt-skr-mini-e3-v3", "")).unwrap();
     let e = first_error(load(
         &d.join("cfg/p.kdl"),
@@ -216,21 +217,119 @@ fn includes_try_the_including_file_then_include_dirs_and_refuse_absolute() {
 }
 
 #[test]
-fn based_on_is_found_beside_the_board_then_in_the_search_list() {
+fn based_on_is_found_beside_the_board_only_as_the_build_script_does() {
     let d = dir("basedon");
     std::fs::create_dir_all(d.join("cfg")).unwrap();
     put_board(&d.join("lib"), SKR);
-    std::fs::write(
-        d.join("cfg/mine.board.kdl"),
-        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n vendor \"V\"\n revision \"1\"\n}\n",
-    )
-    .unwrap();
+    let derived = "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n vendor \"V\"\n revision \"1\"\n}\n";
+    std::fs::write(d.join("cfg/mine.board.kdl"), derived).unwrap();
     std::fs::write(d.join("cfg/p.kdl"), config("mine", "")).unwrap();
-    let e = first_error(load(&d.join("cfg/p.kdl"), vec![]));
-    assert!(e.contains("base board"), "{e}");
-    load(&d.join("cfg/p.kdl"), vec![d.join("lib")])
+    // The base is in another searched directory: not enough (the firmware
+    // build script, `Board::load`, would not find it either).
+    let e = first_error(load(&d.join("cfg/p.kdl"), vec![d.join("lib")]));
+    assert!(e.contains("base board") && e.contains("cfg"), "{e}");
+    assert!(kiseki_board::Board::load(d.join("cfg/mine.board.kdl")).is_err());
+    // Beside the derived file it works, and host and `Board::load` agree.
+    put_board(&d.join("cfg"), SKR);
+    let c = load(&d.join("cfg/p.kdl"), vec![])
         .map_err(|e| e.to_string())
         .unwrap();
+    let direct = kiseki_board::Board::load(d.join("cfg/mine.board.kdl")).unwrap();
+    assert_eq!(c.devices[0].board.hash(), direct.hash());
+    // Derived and base together in a `--board-dir`: found, same hash.
+    std::fs::create_dir_all(d.join("lib2")).unwrap();
+    put_board(&d.join("lib2"), SKR);
+    std::fs::write(d.join("lib2/mine2.board.kdl"), derived).unwrap();
+    std::fs::write(d.join("cfg/q.kdl"), config("mine2", "")).unwrap();
+    let c2 = load(&d.join("cfg/q.kdl"), vec![d.join("lib2")])
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(c2.devices[0].board_file, d.join("lib2/mine2.board.kdl"));
+    assert_eq!(
+        c2.devices[0].board.hash(),
+        kiseki_board::Board::load(d.join("lib2/mine2.board.kdl"))
+            .unwrap()
+            .hash()
+    );
+}
+
+#[test]
+fn an_explicit_board_or_include_dir_that_is_not_a_directory_is_an_error() {
+    let d = dir("baddirs");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    put_board(&d.join("cfg"), SKR);
+    std::fs::write(d.join("cfg/p.kdl"), config(SKR, "")).unwrap();
+    std::fs::write(d.join("afile"), "x").unwrap();
+    // The board is found beside the config, yet a bad explicit directory fails.
+    for bad in [d.join("nonexistent"), d.join("afile")] {
+        let e = first_error(load(&d.join("cfg/p.kdl"), vec![bad.clone()]));
+        assert!(
+            e.contains("--board-dir") && e.contains(&bad.display().to_string()),
+            "{e}"
+        );
+        let r = PrinterConfig::load(
+            d.join("cfg/p.kdl"),
+            &LoadOptions {
+                include_dirs: vec![bad.clone()],
+                ..Default::default()
+            },
+        );
+        assert!(first_error(r).contains("--include-dir"));
+        let r = PrinterConfig::load_firmware(
+            d.join("cfg/p.kdl"),
+            &LoadOptions {
+                board_dirs: vec![bad],
+                ..Default::default()
+            },
+        );
+        assert!(r.err().unwrap().to_string().contains("--board-dir"));
+    }
+    // The built-in defaults may be absent (no `boards/` here).
+    load(&d.join("cfg/p.kdl"), vec![])
+        .map_err(|e| e.to_string())
+        .unwrap();
+}
+
+#[test]
+fn a_shadowed_board_is_a_load_warning() {
+    let d = dir("shadowwarn");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    put_board(&d.join("cfg"), SKR);
+    put_board(&d.join("one"), SKR);
+    std::fs::write(d.join("cfg/p.kdl"), config(SKR, "")).unwrap();
+    let c = load(&d.join("cfg/p.kdl"), vec![d.join("one")])
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let w: Vec<String> = c.warnings.iter().map(|w| w.to_string()).collect();
+    assert!(
+        w.iter()
+            .any(|w| w.contains("also exists in") && w.contains("using")),
+        "{w:?}"
+    );
+    // No shadow, no warning.
+    let c = load(&d.join("cfg/p.kdl"), vec![])
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert!(
+        c.warnings
+            .iter()
+            .all(|w| !w.to_string().contains("also exists"))
+    );
+}
+
+#[test]
+fn a_missing_board_does_not_cascade_into_homing_errors() {
+    let d = dir("cascade");
+    std::fs::create_dir_all(&d).unwrap();
+    let extra = "axis \"x\" {\n position-min 0\n position-max 200\n homing {\n  direction \"min\"\n  speed 20\n  second-speed 5\n  retract 5\n }\n}\naxis \"y\" {\n position-min 0\n position-max 200\n}\naxis \"z\" {\n position-min 0\n position-max 200\n}\n";
+    let text = config("nope", "").replace(AXES, extra);
+    std::fs::write(d.join("p.kdl"), text).unwrap();
+    let e = first_error(load(&d.join("p.kdl"), vec![]));
+    assert!(e.contains("board `nope` not found"), "{e}");
+    assert!(
+        !e.contains("but no `endstop`") && !e.contains("no eddy-probe"),
+        "{e}"
+    );
 }
 
 #[test]

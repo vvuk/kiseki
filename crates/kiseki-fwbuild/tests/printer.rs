@@ -414,3 +414,107 @@ fn boards_flag_adds_a_board_directory() {
     let e = plan_of("btt-skr-mini-e3-v3.0 --board --board-dir /x").unwrap_err();
     assert!(e.contains("--board-dir"), "{e}");
 }
+
+/// A derived board found through `--board-dir` (finding 1): the tool and
+/// `Board::load` (what the firmware build script runs) resolve it alike, the
+/// plan hands the build script the resolved board FILE, and where the file
+/// was found changes neither the build hash nor the options that shape the
+/// image (the `board` option is outside the hash).
+#[test]
+fn a_derived_board_found_by_board_dir_builds_and_its_location_is_not_in_the_hash() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-derived");
+    let _ = std::fs::remove_dir_all(&dir);
+    let base = repo().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl");
+    let derived = "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n vendor \"V\"\n revision \"1\"\n}\n";
+    for sub in ["one", "two", "lonely"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    for sub in ["one", "two"] {
+        std::fs::copy(&base, dir.join(sub).join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+        std::fs::write(dir.join(sub).join("mine.board.kdl"), derived).unwrap();
+    }
+    // A derived board whose base is NOT beside it.
+    std::fs::write(dir.join("lonely/mine.board.kdl"), derived).unwrap();
+    let cfg = dir.join("p.kdl");
+    std::fs::write(
+        &cfg,
+        "format-version 1\ndevice \"main\" board=\"mine\" {\n    link \"usb\" id=\"x\"\n}\n",
+    )
+    .unwrap();
+    let plan = |sub: &str| {
+        plan_of(&format!(
+            "{} --board-dir {}",
+            cfg.display(),
+            dir.join(sub).display()
+        ))
+    };
+    let (a, b) = (plan("one").unwrap(), plan("two").unwrap());
+    // The build script gets the resolved file, which `Board::load` loads.
+    for (p, sub) in [(&a, "one"), (&b, "two")] {
+        assert_eq!(p.board_file, dir.join(sub).join("mine.board.kdl"));
+        assert_eq!(
+            opt(p, OptionKey::Board).unwrap(),
+            std::fs::canonicalize(&p.board_file)
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        let b = kiseki_board::Board::load(&p.board_file).unwrap();
+        assert_eq!(b.id, p.board_id);
+    }
+    // Same content, other place: same hash and same hash-relevant options.
+    assert_eq!(a.build_hash, b.build_hash);
+    assert_eq!(a.options.shaping_text(), b.options.shaping_text());
+    // The base is not beside the derived file: the tool refuses as the build
+    // script would, naming the directory looked in.
+    let e = plan("lonely").unwrap_err();
+    assert!(e.contains("base board") && e.contains("lonely"), "{e}");
+    assert!(kiseki_board::Board::load(dir.join("lonely/mine.board.kdl")).is_err());
+}
+
+/// A board id present in two searched directories: `--print` says which file
+/// is used and which one is shadowed (finding 4).
+#[test]
+fn print_notes_a_shadowed_board() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-shadow");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("mine")).unwrap();
+    let skr = repo().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl");
+    std::fs::copy(&skr, dir.join("mine/btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    std::fs::copy(&skr, dir.join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let cfg = dir.join("p.kdl");
+    std::fs::write(
+        &cfg,
+        "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"x\"\n}\n",
+    )
+    .unwrap();
+    let p = plan_of(&format!(
+        "{} --board-dir {}",
+        cfg.display(),
+        dir.join("mine").display()
+    ))
+    .unwrap();
+    let t = p.describe();
+    assert!(t.contains("also exists in") && t.contains("using"), "{t}");
+    // Explicit directories that are not directories are refused (finding 3).
+    let e = plan_of(&format!(
+        "{} --board-dir {}",
+        cfg.display(),
+        dir.join("missing").display()
+    ))
+    .unwrap_err();
+    assert!(
+        e.contains("--board-dir") && e.contains("does not exist"),
+        "{e}"
+    );
+    let e = plan_of(&format!(
+        "{} --include-dir {}",
+        cfg.display(),
+        cfg.display()
+    ))
+    .unwrap_err();
+    assert!(
+        e.contains("--include-dir") && e.contains("not a directory"),
+        "{e}"
+    );
+}
