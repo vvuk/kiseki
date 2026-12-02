@@ -257,6 +257,7 @@ covers:
 | `kiseki-machine` `realtime.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
 | `kiseki-machine` `realtime.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
 | `kiseki-flash` `tests/pty.rs` (the `realtime` test group; about 8 s for the binary, no test over 10 s) | `--flash` end to end with a fake `probe-rs` and simulated boards on ptys: the identity check, refusals, the identity lock held against another process while the probe writes, a timeout killing the tool's process group |
+| `kiseki-flash` `tests/katapult_pty.rs`, `tests/katapult_interrupt.rs` (the `realtime` test group; about 6 s together, no test over 10 s) | the `katapult` method end to end over ptys with a private sysfs, by-id and `/dev` tree: a simulated board re-enumerating as a simulated Katapult on its USB port path and coming back with the new build hash, a Katapult on another path refused, an energised board never reset, a board already in Katapult by `--port`, a held node, Ctrl-C between blocks |
 
 The real-time machine tests live in their own binary (`tests/realtime.rs`),
 run one at a time, so no heavy virtual test competes with them for the CPU,

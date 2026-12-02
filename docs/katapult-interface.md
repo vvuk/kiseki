@@ -3,9 +3,10 @@
 Kiseki firmware can hand a board back to the Katapult bootloader so that
 Katapult's own flashtool can flash it (blt-0fv4). Kiseki never speaks the
 Katapult or Klipper protocol; it only needs the facts below.
-(PROPOSAL 2026-12-01, `docs/firmware-flash-proposal.md`: a Kiseki flash
-step would speak Katapult's documented flash protocol, section "Flash
-protocol" below; not built.)
+(Since flash slice 2, ksk-ymwh: `cargo build-fw ... --flash` speaks
+Katapult's documented flash protocol over USB serial with its own client,
+section "Flash protocol" below and "What the flash client relies on";
+built and tested on the simulator only.)
 
 Katapult is GPL-3.0. By a narrow exception granted by the project owner
 (2026-11-26), its documentation and, where the documentation is silent, the
@@ -199,9 +200,32 @@ flashtool is pointed at the Katapult device.
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of
    RAM and performs a system reset.
 3. Katapult then stays in the bootloader and enumerates with its own USB ids;
-   the user flashes with Katapult's flashtool.
+   the user flashes with Kiseki's own client (`cargo build-fw ... --flash`,
+   flash slice 2, facts in "What the flash client relies on") or with
+   Katapult's flashtool.
 
-## Flash protocol (for `docs/firmware-flash-proposal.md`, not built)
+## What the flash client relies on (slice 2)
+
+Every Katapult fact `crates/kiseki-flash` (`katapult/`, `katflow.rs`)
+depends on. None is verified on hardware yet (hardware tests 231, 232).
+
+| fact the client uses | source | verified on hardware |
+|---|---|---|
+| frame layout `01 88` cmd N payload CRC `99 03`, 8..128 bytes | protocol.md; user description 2026-12-01 | no |
+| CRC-16/MCRF4XX over cmd, N, payload, low byte first | user description; consistent with protocol.md's examples | no |
+| ACK `0xA0` with word 0 = the command; NACK `0xF1`; error `0xF2`; busy `0xF3` | protocol.md; user description | no |
+| first bad frame one NACK, then silence until a valid frame; a corrupted length waits for that many bytes | user statement 2026-12-01 | no |
+| CONNECT `0x11` (no payload) -> version, application start, block size, MCU string, NUL, version string | protocol.md | no; that CONNECT takes no payload is our reading |
+| SEND_BLOCK `0x12` payload = address word + one block; reply echoes the address as word 1; first block at the application start | protocol.md | no |
+| EOF `0x13` flushes; reply word 1 = pages written (not checked by the client) | protocol.md | no |
+| REQUEST_BLOCK `0x14` payload = address word; reply = address word + block | protocol.md | no |
+| COMPLETE `0x15`: reply, then the application starts | protocol.md | no |
+| no whole-area erase; each page erased just before it is written | user statement 2026-12-01 | no |
+| USB id `1d50:6177` (default; configurable at Katapult build time), CDC-ACM | `src/Kconfig`, README (section "USB enumeration") | no |
+| the USB device appears on the same port path after the reset, within 10 s | assumption (same physical port) | no |
+| the MCU string contains the chip name to its line (`stm32g0b1`) | **not in the recorded facts**: guess, question to the user | no |
+
+## Flash protocol (facts used by flash slice 2)
 
 Read 2026-12-01 from Katapult's `protocol.md` at the repository root
 (`raw.githubusercontent.com/Arksine/katapult/master/protocol.md`; commit

@@ -5889,3 +5889,87 @@ pull-ups off, 100 kHz).
   is enabled and holding`, the `WARNING: flashing resets main ... Z axis
   DROPS ...` text, the identity line, asks, flashes after y, X releases at
   the reset, and the run ends with `flashed main: ...`.
+
+## 231. First flash through Katapult over USB, drivers off (ksk-ymwh) (needs the user)
+
+- **Energised:** only the board's logic (USB); motor supply may be on but
+  no driver is enabled and no heater is configured or on. The user is
+  present for the whole test. The board resets twice (into Katapult, then
+  into the new image): **a held Z drops on reset** (the belted Z of this
+  Ender, "Z session rule" above), so before starting rest the carriage on
+  the bed or on a block and keep it supported throughout. Before the test:
+  no daemon or `kiseki-cli` session running, every driver off (freshly
+  powered, or `kiseki-cli --config ... machine status` shows none enabled).
+  The J-Link stays attached as the way back (test 229's command) but is
+  not used.
+- [ ] **Closes:** `cargo build-fw ... --flash` with the `katapult` method
+  (flash slice 2; run on the simulator and over ptys only:
+  `crates/kiseki-flash/src/tests_katapult.rs`, `tests/katapult_pty.rs`) on
+  the real SKR with its real Katapult, and with it every interface fact in
+  `docs/katapult-interface.md` "What the flash client relies on": the CRC
+  (any accepted frame confirms it), CONNECT's layout and MCU string, the
+  block size, SEND_BLOCK/REQUEST_BLOCK reply layouts (the read-back
+  compares every block), page-wise erase (the old image's tail beyond the
+  new image is not wiped: not visible from the tool, see the optional step),
+  the USB id Katapult enumerates with, the time it takes to appear on the
+  same USB port path, the new image starting after COMPLETE.
+- **Equipment:** the SKR on USB in the Ender 3 with Katapult at
+  `0x0800_0000` (application at `0x0800_2000`), `configs/printers/ender3-hwtest.kdl`,
+  a Kiseki image of this schema on the board (else the run uses the
+  1200-baud touch and asks about the unknown state: answer only after
+  checking the drivers are off).
+- **Do:**
+
+  ```sh
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print   # the plan; touches nothing
+  ls -l /dev/serial/by-id/; lsusb                                                   # before
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash           # answer y
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  ```
+
+- **Expected:** `--print` says `method katapult (bootloader katapult, USB
+  link)`, the image `from 0x08002000`, the `match ... SAME USB port path`
+  line, and touches nothing. The run prints `main: \`<id>\` on ... (USB
+  1-...)`, `about to reset main ... into Katapult`, the question, `entering
+  Katapult` (or `no reply to the bootloader request ... waiting`),
+  `Katapult appeared on USB 1-...: /dev/ttyACM...` within a few seconds
+  (record the time and `lsusb`'s id: expected `1d50:6177`), `Katapult on
+  ...: MCU \`...\`, application at 0x08002000, block 64 bytes, version
+  \`...\`` (record the MCU string and block size exactly: the MCU check is
+  a guess until now), `writing N bytes (...)`, `written and verified ...
+  (0 resends, 0 NACKs)`, then `flashed main: <elf> build hash 0x..., came
+  back as <id>`, exit 0, in total about 5 to 15 s (record it).
+  `machine status` brings the board up. If CONNECT is refused for the MCU
+  string, the board is back on its old image (COMPLETE): record the
+  string, change nothing, report. If anything fails after the first block,
+  the message names the Katapult node: rerun with `--port <node>`; the
+  J-Link (test 229) is the last resort.
+  Optional, user's choice (risky only in that the image is partial until
+  flashed again): press Ctrl-C during `writing ...`. Expected: `SIGINT:
+  stopping after the current Katapult block`, exit 3, `flash interrupted
+  at block K of N ... PARTIAL image ... --port <node>`; then rerun with
+  `--port <node>` (the board still waits in Katapult) and expect success.
+
+## 232. Katapult flash: refusals and a board already in Katapult (ksk-ymwh) (needs the user)
+
+- **Energised:** as 231 (logic only; the X driver enabled in step 1, so the
+  user is present and the carriage supported).
+- [ ] **Closes:** on hardware, the refusals before the reset and the
+  explicit `--port` path for a waiting Katapult (simulator and ptys only so
+  far): an enabled driver refuses with nothing reset; a Katapult reached by
+  double reset is written only when `--port` names it.
+- **Do:**
+
+  ```sh
+  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine   # enable x, then quit (X holds)
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect the refusal
+  # power-cycle, then double-press reset within 0.5 s: Katapult waits
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect: not found, refused
+  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --port /dev/serial/by-path/<katapult node>
+  ```
+
+- **Expected:** step 1 `motor 0 is enabled and holding ... Nothing was
+  touched`, exit 2, X still holds. With Katapult waiting and no `--port`:
+  `no Kiseki USB device with id ...`, exit 2, nothing sent. With `--port`
+  naming it: `... is a Katapult bootloader on USB 1-... It is written
+  because --port names it`, then as 231, exit 0.

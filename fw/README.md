@@ -1938,6 +1938,15 @@ ksk-sta8) and did not enumerate (fixed); the other commands in this section
 are untested on hardware. Katapult interface facts and their sources:
 `docs/katapult-interface.md`.
 
+**With the build tool (flash slice 2, simulator and ptys only; first real
+run is hardware test 231):** `cargo build-fw <printer.kdl> --device NAME
+--flash` flashes a Katapult USB board through Kiseki's own Katapult client
+(bootloader request, Katapult matched on the same USB port path, every
+block read back, build hash checked after); a board already waiting in
+Katapult with `--port <node>`. `docs/user/03-flashing.md` and
+`docs/firmware-flash-proposal.md` section 12. The manual flashtool path
+below stays the fallback.
+
 Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,
 with the same application offset, `0x2000` here), and Katapult's
 `scripts/flashtool.py` is on the host (below as `flashtool.py`).

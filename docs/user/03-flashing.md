@@ -31,6 +31,48 @@ A Katapult build of Kiseki reserves the last 8 bytes of RAM. To enter the
 bootloader on request, the firmware writes Katapult's request word there and
 resets; Katapult finds it and stays in the bootloader.
 
+## With the build tool: `cargo build-fw --flash` (Katapult over USB)
+
+> **Hardware status:** built and tested on the simulator and over ptys
+> only; the first real Katapult flash is hardware test 231.
+
+A board whose board file says Katapult on a USB link (the SKR Mini E3
+V3.0) flashes through Katapult by default, with Kiseki's own client (no
+Python, no flashtool):
+
+```sh
+cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print   # the plan only
+cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash
+```
+
+What it does: the same finding, locks, state check and refusals as the
+probe method below (moving: never; a driver enabled or a heater on:
+refused unless `--force-release`, with the Z warning; state unknown: a
+terminal question or `--accept-unknown-state`), then asks the running
+image to enter Katapult (an image on another schema gets the 1200-baud
+touch), waits up to 10 s for exactly one Katapult device (USB id
+`1d50:6177`) on the **same USB port** the board was on (Katapults on other
+ports are never used; a board whose USB port cannot be read is refused
+before the reset), checks what Katapult reports (application start, MCU,
+block size; a mismatch writes nothing and restarts the old image), writes
+every block (Katapult erases each page just before writing it), reads every
+block back and compares, sends COMPLETE, and succeeds only when the board
+answers under its id with the build hash just built.
+
+A board already waiting in Katapult (double reset, button, empty
+application): name its node, `--port /dev/serial/by-path/...` (or the
+`/dev/ttyACM*` node); the tool writes it only then, and only if the node
+carries Katapult's USB id.
+
+Exit status 3 means the board was left in Katapult: the message says
+whether the image is partial and gives the `--port <node>` command to
+flash again. The bootloader itself is never written, so flashing again
+always recovers (after a power cycle reach Katapult by its double reset
+or button). Ctrl-C (also SIGTERM, SIGHUP) once the board was asked to
+enter Katapult stops the transfer before the next block, leaves Katapult
+waiting (exit 3, partial image, rerun with `--port`); before the first
+block the old image is started again.
+
 ## With the build tool: `cargo build-fw --flash` (debug probe)
 
 **Hardware status: run on the simulator only** (a fake `probe-rs` and
@@ -106,8 +148,8 @@ not known, and that one that is stays on, frozen, while the probe writes.
 | flag | meaning |
 |---|---|
 | `--flash` | build, then flash (always builds: the hash checked afterwards is this run's) |
-| `--flash-method probe-rs` | the method; the default comes from the board's bootloader and link, and only `probe-rs` is built yet (a Katapult board like the SKR needs this flag; without it the tool says Katapult is slice 2) |
-| `--port TTY` | the board's serial device instead of finding it by id |
+| `--flash-method probe-rs` | the method; the default comes from the board's bootloader and link (Katapult on USB for the SKR; this flag picks the debug probe instead) |
+| `--port TTY` | the board's serial device instead of finding it by id; with Katapult, a node with Katapult's USB id is written directly (a board already in Katapult) |
 | `--probe VID:PID[:SN]` | the probe, when several are attached; with `--yes` it also answers the identity confirmation |
 | `--force-release` | reset although a driver is enabled (never covers an unknown state) |
 | `--accept-unknown-state` | flash although the board's state could not be read |

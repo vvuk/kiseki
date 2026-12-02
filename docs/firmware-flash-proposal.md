@@ -1,6 +1,6 @@
 # Firmware flash step (ACCEPTED)
 
-Status: ACCEPTED by the user 2026-12-01 (all eight questions in section 10 as recommended; bean ksk-qec4). Slice 1 (probe-rs) is built and run on the simulator only (section 11, bean ksk-nku4; hardware tests 229, 230); slices 2 to 6 are not built. It
+Status: ACCEPTED by the user 2026-12-01 (all eight questions in section 10 as recommended; bean ksk-qec4). Slice 1 (probe-rs) is built and run on the simulator only (section 11, bean ksk-nku4; hardware tests 229, 230); slice 2 (Katapult over USB) is built and run on the simulator and ptys only (section 12, bean ksk-ymwh; hardware tests 231, 232); slices 3 to 6 are not built. It
 extends the firmware build tool (`docs/firmware-build-proposal.md`,
 `crates/kiseki-fwbuild`) with `--flash`. Decisions: section 10 and
 `docs/decisions.md` "Firmware flash step".
@@ -432,3 +432,78 @@ board, that `probe-rs read` of the UID works on the G0B1's system memory
 (its help says "only supports RAM addresses": if it refuses, the identity
 is "not checked" and the confirmation is required) and whether it halts
 the core.
+
+## 12. Slice 2 as built (ksk-ymwh, simulator and ptys only)
+
+Code in `crates/kiseki-flash`: `katapult/proto.rs` (frames, CRC-16/MCRF4XX,
+the resynchronising `Scanner` used by both sides, `ConnectInfo`; pure),
+`katapult/client.rs` (the `Port` trait, `Client` with the retry rule,
+`transfer`: blocks, EOF, read-back of every block, COMPLETE, stopping
+between blocks), `katapult/sim.rs` (`SimKatapult`: the bootloader's side as
+a byte-in/byte-out machine with page-wise erase-on-write, the user's NACK
+rule, busy and wrong-read-back faults; `SimPort`: in-memory in virtual time
+with drop, corrupt, long-length, truncate, delay and cut-off faults),
+`image.rs` (flat binary from the ELF through `kiseki_uf2::load_segments`),
+`katflow.rs` (the method's flow), `usb.rs` (sysfs: `usb_ttys`,
+`is_katapult`, `KATAPULT_USB_ID`). `Target` gained `app_start` and
+`flash_end` (from the board file and the `bootloader` option's `@offset`,
+`kiseki-fwbuild`); `Env` gained `is_katapult`, `usb_ttys`, `touch_1200`,
+`open_katapult` (raw `serialport` port holding the node's serial lock),
+`read_image`, `hold_interrupts`; `Session` gained `enter_bootloader`.
+
+The flow, in order: the image is read and checked (starts at the
+application start, fits the flash) before anything else; identity locks;
+`--port` naming a node with Katapult's USB id goes to case 3 below;
+otherwise slice 1's finding, Identify, state reads and refusals unchanged
+(a heater on is refused unless `--force-release`, see the table); the
+board's USB port path must be known, else refused before the reset; the
+confirmation (slice 1's rule); from here signals are held; the bootloader
+request (`kiseki/bootloader/enter`; an image on another schema: the
+1200-baud touch); poll `/sys/class/tty` every 100 ms for 10 s for exactly
+one device with USB id `1d50:6177` on that port path; open it raw (its node
+lock held while open); CONNECT; check application start, block size and
+MCU string (a mismatch: COMPLETE, nothing written); SEND_BLOCK for every
+block (the last padded with `0xFF`), EOF, REQUEST_BLOCK of every block
+compared with the image, COMPLETE; close; slice 1's come-back check (the
+new id on the same USB path, Identify, schema and build hash).
+
+Case 3, a board already in Katapult: only by `--port NODE`, and only when
+sysfs shows Katapult's USB id on that node; nothing Kiseki is sent; the
+state needs no reading (no Kiseki image runs); the confirmation; then the
+same CONNECT ... COMPLETE and the come-back check on that node's USB path.
+
+| item | as built | status |
+|---|---|---|
+| method | `katapult` + USB is the default for a Katapult board (the SKR needs no `--flash-method`); CAN still refused (slice 4); `--dead-board`, `--probe` refused with it | PROPOSED |
+| matching | USB port path + USB id `1d50:6177` (Katapult's default; a Katapult built with other ids is not recognised); path unknown: refused before the reset; several on the path: refused (exit 3) | PROPOSED |
+| CONNECT checks | application start, block size (multiple of 4, at most 116), MCU string containing the chip name to its line; the format of the MCU string is not in the recorded facts | PROPOSED |
+| heater on | refused unless `--force-release` (the entry cuts heaters first) | PROPOSED |
+| lost replies | a link error or timeout on the bootloader request, and a missing COMPLETE acknowledgement, are not failures by themselves: the later checks decide (a real board resets right after replying) | PROPOSED |
+| retry | resend on NACK, busy (50 ms pause), timeout (500 ms); 8 sends per command; replies matched by command echo and block address | PROPOSED |
+| erase | none: blocks only (DECIDED); the simulated Katapult erases a page just before writing it, so the old image behind the new one's last page is kept and bytes of a written page not in the image are erased | DECIDED / impl |
+| verify | every block read back after EOF and compared (DECIDED); a difference: exit 3, "VERIFY FAILED", no COMPLETE | DECIDED |
+| signals | from the bootloader request to the end: counted, the transfer stops before the next block, no COMPLETE (before the first block: COMPLETE, the old image starts); locks held until the run returns; exit 3 with the recovery (`--port <node>`) | PROPOSED |
+| exit codes | 3 for every failure with the board left in Katapult | impl |
+| `--usb-path` | stays slice 3 (RP2040); `--port` is the Katapult selector, as section 4.1 says | impl |
+| progress | not printed per block (a line before and after) | impl |
+
+Recovery texts per stage: before the first block the old image is intact
+(COMPLETE sent where possible, else power-cycle); during the writes a
+PARTIAL image, Katapult waiting, flash again with `--port <node>` (after a
+reset reach Katapult by its double reset or button); during the read-back
+or on a mismatch, the same; no Katapult on the path: nothing written, the
+board probably runs its old image.
+
+Tests: protocol vectors and scanner (`katapult/proto.rs`); the client
+against `SimPort` under every injected fault, bounded sends, a cut-off and
+a wrong read-back failing loudly (`katapult/mod.rs`); the whole flow on a
+fake machine in virtual time, refusals included (`tests_katapult.rs`);
+end to end on the system environment over ptys with a private sysfs, by-id
+and `/dev` tree (`tests/katapult_pty.rs`, `tests/katapult_interrupt.rs`,
+`realtime` group, each binary under 10 s).
+
+Not shown without hardware (tests 231, 232): every interface fact in
+`docs/katapult-interface.md` "What the flash client relies on": the CRC on
+a real Katapult, the NACK behaviour, the CONNECT layout and MCU string,
+block size, REQUEST_BLOCK's reply layout, page-wise erase, the USB id and
+the time Katapult takes to appear, the come-back after COMPLETE.
