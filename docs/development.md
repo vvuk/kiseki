@@ -5,7 +5,9 @@
 Host workspace (repo root; `fw/` is a separate workspace and not included):
 
 ```sh
-cargo test --workspace                     # all tests; vcan tests skip if vcan0 absent
+cargo test-quick                           # everyday: every test except the slow ones ("Slow tests" below)
+cargo test-gate                            # every test; landing gate, and tasks in a slow test's area
+cargo test --workspace --doc               # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
@@ -15,6 +17,73 @@ cargo test -p kiseki-host --test e2e -- --nocapture   # end-to-end, prints measu
 # the clippy run above (clippy.toml `disallowed-methods`, see "Time in tests")
 cargo test -p kiseki-machine --features sim -- --nocapture   # machine on the sim, prints skew/homing numbers
 ```
+
+The two test commands are aliases (`.cargo/config.toml`) for
+`cargo nextest run --workspace` with the profiles of `.config/nextest.toml`
+(`cargo install cargo-nextest --locked`, once per machine). nextest runs
+each test in its own process and the test binaries in parallel; the
+real-time tests (ptys, sockets, the real binary) are in a group that runs
+one at a time; a test still running after 300 s is killed and fails.
+`cargo test` still works and runs everything, one binary after another
+(vcan tests skip if `vcan0` is absent either way). One test or binary:
+`cargo nextest run -p kiseki-machine --features sim -E 'binary(thermal)'`
+(add `--profile gate` when it is on the slow list).
+
+### Two levels of checking
+
+User decision 2026-12-01 (rows in [decisions](decisions.md) "Scope and
+process"; the rule itself is in `AGENTS.md` "Checks and tests").
+
+| | everyday checks | landing gate |
+|---|---|---|
+| who, when | an agent validating its own work: builder, fixer, reviewer | once, on the rebased result, just before `main` is advanced |
+| tests | `cargo test-quick` and the doc-tests | `cargo test-gate` and the doc-tests |
+| Miri | no | both lines |
+| clippy, fmt, thumbv6m build, `cargo build-fw --print` lines | yes | yes |
+| firmware block, web block | when the change touches what they build | the same |
+
+### Slow tests
+
+Left out of `cargo test-quick` (the `default-filter` in
+`.config/nextest.toml`; keep that list and this table in step). A task
+that touches a test's area runs it itself before review, for example
+`cargo nextest run --profile gate -p kiseki-machine --features sim -E 'binary(thermal)'`;
+everything else meets these tests at the landing gate. A test goes on the
+list when it takes 10 s or more in the full parallel run.
+
+| test | area: a task touching this runs it |
+|---|---|
+| `kiseki-machine` `thermal`: `detachment_worst_cases`, `sensor_reading_low_is_caught_by_the_model` | heaters, thermistors, controllers, the runaway monitor, device-side thermal safety (`kiseki-thermal`, the thermal parts of `kiseki-machine`, `kiseki-fw-core` and `kiseki-sim`) |
+| `kiseki-machine` `periph`: `cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot` | fans bound to a sensor or to the motors, temperature sensors without a heater |
+| `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
+| `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
+| `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay threads, anything real-time in `kiseki-host` or `kiseki-link` |
+| `kiseki-gcode` `safety`: `motion_thread_panic_faults_and_turns_heaters_off`, `service_thread_panic_faults_and_turns_heaters_off`, `abort_during_m109_turns_heaters_off` | fault handling, panics in machine threads, halting, heater-off on abort (`kiseki-machine` supervision, the G-code heater waits) |
+| `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example |
+| `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
+| `kiseki-daemon` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |
+| `kiseki-daemon` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
+
+### Test speed
+
+Measured once on 2026-12-01 (16 logical CPUs, dev profile, the machine
+under load from other builds, so read the figures as rough; 1181 tests):
+
+| run | wall |
+|---|---|
+| `cargo test --workspace`, one binary after another (before) | 431 s |
+| nextest, every test, before the profile change | 151 s |
+| nextest, every test (`cargo test-gate`), simulation crates at `opt-level = 2` | 67 s |
+| `cargo test-quick` (20 slow tests left out) | 36 s |
+
+The dev profile optimises (`opt-level = 2`, debug info kept) the crates
+the long virtual-time tests spend their time in: `kiseki-fw-core`,
+`kiseki-motion-eval`, `kiseki-sim`, `kiseki-time`, `kiseki-link` (earlier)
+and `kiseki-machine`, `kiseki-host`, `kiseki-thermal`, `kiseki-config`,
+`kiseki-kdl`, `kiseki-gcode` (2026-12-01). A build of every test binary
+from nothing took 39 s before; the rebuild after the profile change took
+50 s (not a like-for-like cold figure). Miri: fw-core 239 s, fw-support
+14 s with a warm cache (same day).
 
 Run a whole printer on the simulator:
 

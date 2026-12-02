@@ -281,8 +281,9 @@ How work is done in this repo. These rules apply to every agent.
   there, and keep the bookmark on the latest commit
   (`jj bookmark set <n> -r @-`). Never move `main` from a work branch.
 - Landing is gated: the work is finished and reviewed; its chain is rebased
-  onto the latest `main` with no conflicted commit left; the checks below pass
-  on the rebased result; only then is `main` advanced. Afterwards
+  onto the latest `main` with no conflicted commit left; the landing gate
+  (the checks below, with the full test run and Miri; "Checks and tests")
+  passes on the rebased result; only then is `main` advanced. Afterwards
   `jj workspace forget <n>` and remove the directory.
 - A cross-cutting change to shared foundations (test infrastructure, a rename,
   the protocol framework, the time abstraction) lands on `main` before other
@@ -295,6 +296,20 @@ How work is done in this repo. These rules apply to every agent.
 - Run each check once. Iterate on a single crate or test first so the one full
   run is green. No repeated-run loops and no "under load" passes as routine
   verification; use them only when chasing a specific timing bug, and say why.
+- Two levels of checking (user decision 2026-12-01). An agent validating its
+  own work (builder, fixer, reviewer) runs the **everyday checks**: the quick
+  test run (`cargo test-quick`: every test except the slow ones listed in
+  `.config/nextest.toml`), clippy, fmt, and the firmware and web blocks when
+  the change touches what they build. The **landing gate** is run once, on
+  the rebased result, just before `main` is advanced: the full test run
+  (`cargo test-gate`, slow tests included) and both Miri lines, on top of
+  the everyday checks. Miri is not part of an agent's own validation.
+- The slow tests are run outside the gate only by a task that touches their
+  area (`docs/development.md` "Slow tests" names the area of each): that
+  task runs those tests itself, before review
+  (`cargo nextest run --profile gate -E 'binary(thermal)'`). A new test that
+  takes 10 s or more in the full parallel run goes on the slow list with its
+  area.
 - Leave no background processes behind.
 
 **Reviews**
@@ -334,8 +349,14 @@ How work is done in this repo. These rules apply to every agent.
 
 ## Checks
 
+Tests run under `cargo-nextest` (`cargo install cargo-nextest --locked`;
+configuration in `.config/nextest.toml`): test binaries in parallel, the
+real-time tests one at a time, a hung test killed after 300 s.
+
 ```sh
-cargo test --workspace
+cargo test-quick                         # everyday: nextest, every test except the slow ones
+cargo test-gate                          # landing gate (and tasks in a slow test's area): every test
+cargo test --workspace --doc             # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets   # also enforces: no direct clock/sleep/blocking in host code
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
@@ -380,7 +401,9 @@ cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 
-Undefined-behaviour check with Miri, for the host-testable modules that
+Undefined-behaviour check with Miri (landing gate only: run once on the
+rebased result before `main` is advanced, never as part of an agent's own
+validation; user decision 2026-12-01), for the host-testable modules that
 contain or directly support `unsafe` code (currently the logger ring, the
 SPSC rings, the motion interrupt's `IrqCell` and statistics mailbox, and
 fw-core's users of them; add each new such module to the filter). Miri needs the nightly toolchain

@@ -214,7 +214,7 @@ this chapter, except where marked.
 
 | what | command |
 |---|---|
-| all host tests | `cargo test --workspace` (not re-run in full here) |
+| all host tests | `cargo test-gate` (cargo-nextest, every test in parallel; `cargo test-quick` leaves the slow list out; plain `cargo test --workspace` still works, one binary after another; `docs/development.md` "Checks") |
 | one crate or test | `cargo test -p kiseki-host --test e2e`; `cargo test -p kiseki-fw-core tests_ctx_schedule` |
 | machine tests on the simulator | `cargo test -p kiseki-machine --features sim --test machine`; `cargo test -p kiseki-gcode --features sim --test print` |
 | lints, including the no-OS-clock rule | `cargo clippy --workspace --all-targets` (not re-run here) |

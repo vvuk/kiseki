@@ -1,0 +1,58 @@
+# cargo-nextest configuration (docs/development.md "Checks").
+#
+# Two profiles:
+#   default  everyday validation: every test except the slowest ones
+#            (`cargo test-quick`)
+#   gate     everything; run once on the rebased result before `main` is
+#            advanced, and by a task that touches a slow test's area
+#            (`cargo test-gate`, or `cargo nextest run --profile gate -E ...`)
+#
+# nextest runs every test in its own process, test binaries in parallel.
+# It does not run doc-tests: `cargo test --workspace --doc` does.
+
+[profile.default]
+# The slowest tests, by name. Keep this list in step with the table in
+# docs/development.md "Slow tests"; a test belongs here when it takes more
+# than about 10 s in the full parallel run (dev build).
+default-filter = """
+  not (
+      (package(kiseki-machine) & binary(thermal) & (
+            test(=detachment_worst_cases)
+          | test(=sensor_reading_low_is_caught_by_the_model)))
+    | (package(kiseki-machine) & binary(eddy_probe)
+          & test(=reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height))
+    | (package(kiseki-machine) & binary(ztilt)
+          & test(=noise_near_the_tolerance_never_reads_as_divergence))
+    | (package(kiseki-machine) & binary(periph)
+          & test(=cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot))
+    | (package(kiseki-machine) & binary(realtime))
+    | (package(kiseki-gcode) & binary(safety) & (
+            test(=motion_thread_panic_faults_and_turns_heaters_off)
+          | test(=service_thread_panic_faults_and_turns_heaters_off)
+          | test(=abort_during_m109_turns_heaters_off)))
+    | (package(kiseki-gcode) & binary(mesh)
+          & test(=trident_home_z_tilt_mesh_and_a_heated_print))
+    | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))
+    | (package(kiseki-daemon) & (binary(ownership) | binary(real_device)))
+  )
+"""
+# A bound on a hung test (a wait that cannot end): reported slow after
+# 60 s, killed and failed after 300 s. A timeout is a failure to diagnose.
+slow-timeout = { period = "60s", terminate-after = 5 }
+fail-fast = false
+
+[profile.gate]
+default-filter = "all()"
+
+# Tests that run in real time over ptys, sockets or the real binary: one at
+# a time, so a loaded machine does not push them past their own deadlines.
+[test-groups]
+realtime = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+    (package(kiseki-machine) & binary(realtime))
+  | (package(kiseki-daemon) & (binary(real_device) | binary(server) | binary(signal) | binary(devices)))
+  | (package(kiseki-host) & (binary(serial_pty) | binary(triggered_links)))
+"""
+test-group = "realtime"

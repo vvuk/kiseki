@@ -76,3 +76,19 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.kiseki-link]
 opt-level = 2
+# The simulation-heavy host crates: the long virtual-time tests (thermal
+# runaway cases, probing, whole simulated prints) spend their time in the
+# machine layer, the host client, the thermal maths and config parsing
+# (user decision 2026-12-01; measured in docs/development.md "Test speed").
+[profile.dev.package.kiseki-machine]
+opt-level = 2
+[profile.dev.package.kiseki-host]
+opt-level = 2
+[profile.dev.package.kiseki-thermal]
+opt-level = 2
+[profile.dev.package.kiseki-config]
+opt-level = 2
+[profile.dev.package.kiseki-kdl]
+opt-level = 2
+[profile.dev.package.kiseki-gcode]
+opt-level = 2
