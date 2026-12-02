@@ -49,7 +49,10 @@ pub(crate) fn plan(
     method: Method,
     why: String,
 ) -> Result<FlashPlan, Failure> {
-    let who = target.device.clone().unwrap_or_else(|| target.board.clone());
+    let who = target
+        .device
+        .clone()
+        .unwrap_or_else(|| target.board.clone());
     if request.port.is_some() || request.dead_board || request.probe.is_some() {
         return Err(Failure::refused(
             "--port, --dead-board and --probe do not apply to Katapult on CAN: the board is reached through its \
@@ -122,7 +125,9 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
     let iface = p.can_interface().unwrap_or("?").to_string();
     line(format!("flash plan for {}:", p.name()));
     line(format!("  method        katapult over CAN ({})", p.why));
-    line(format!("  interface     {iface} (SocketCAN, up at the bus's bit rate)"));
+    line(format!(
+        "  interface     {iface} (SocketCAN, up at the bus's bit rate)"
+    ));
     line(format!(
         "  image         {} (build hash {:#018x}) as raw bytes from {:#010x} (must start there and end before {:#010x})",
         t.elf.display(),
@@ -192,7 +197,10 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         crate::katflow::MAX_BLOCK
     ));
     line("  write         SEND_BLOCK per block (Katapult erases each page just before writing it), EOF".into());
-    line("  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE".into());
+    line(
+        "  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE"
+            .into(),
+    );
     line(format!(
         "  come back     a passive discovery scan of {iface} finds `{}` within {} s, build hash {:#018x}",
         p.new_id.clone().unwrap_or_default(),
@@ -250,9 +258,7 @@ pub(crate) fn flash(p: &FlashPlan, env: &mut dyn Env, img: &[u8]) -> Result<Stri
     match &p.finding {
         Finding::KatapultUuid { uuid, .. } => already_in(p, env, &name, &iface, *uuid, img),
         Finding::Can { id, previous, .. } => running(p, env, &name, &iface, id, previous, img),
-        _ => Err(Failure::refused(format!(
-            "{name}: not a CAN plan"
-        ))),
+        _ => Err(Failure::refused(format!("{name}: not a CAN plan"))),
     }
 }
 
@@ -268,9 +274,10 @@ fn running(
     let clock = env.clock();
     let opts = options(p);
     // 4.1: Kiseki discovery (a bring-up, as a host start does).
-    let mut disc = DynCan(env.can_port(iface, DISCOVERY_FILTERS).map_err(|e| {
-        Failure::refused(format!("{name}: {e}. Nothing was sent"))
-    })?);
+    let mut disc = DynCan(
+        env.can_port(iface, DISCOVERY_FILTERS)
+            .map_err(|e| Failure::refused(format!("{name}: {e}. Nothing was sent")))?,
+    );
     let up = {
         let env2: &mut dyn Env = env;
         kiseki_host::can_discovery::bring_up(&mut disc, &clock, &opts, false, |n| {
@@ -338,11 +345,15 @@ fn running(
         ))
     })?;
     let pos = links.iter().position(|(n, _)| *n == node).ok_or_else(|| {
-        Failure::refused(format!("{name}: no link to node {node}. Nothing was touched"))
+        Failure::refused(format!(
+            "{name}: no link to node {node}. Nothing was touched"
+        ))
     })?;
     let link = links.swap_remove(pos).1;
     drop(links);
-    let mut session = LinkSession { client: kiseki_host::Client::new(link) };
+    let mut session = LinkSession {
+        client: kiseki_host::Client::new(link),
+    };
     let st = session.read_state().map_err(|e| {
         Failure::refused(format!(
             "{name}: its state and chip id could not be read ({e}). On CAN the Katapult node is addressed by the chip id, \
@@ -365,8 +376,12 @@ fn running(
         .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
         .map_err(|e| Failure::refused(format!("{name}: {e}. Nothing was reset")))?;
     let mut qport = qport;
-    let before = can::query(&mut qport, &clock, crate::katapult::assumed::CAN_QUERY_WAIT)
-        .map_err(|e| Failure::refused(format!("{name}: the Katapult query on {iface} failed ({e}). Nothing was reset")))?;
+    let before =
+        can::query(&mut qport, &clock, crate::katapult::assumed::CAN_QUERY_WAIT).map_err(|e| {
+            Failure::refused(format!(
+                "{name}: the Katapult query on {iface} failed ({e}). Nothing was reset"
+            ))
+        })?;
     if before.nodes.contains(&uuid) {
         return Err(Failure::refused(format!(
             "a Katapult node with {name}'s UUID {} already waits on {iface} while {name} runs Kiseki: two chips with one UUID? \
@@ -584,7 +599,9 @@ fn already_in(
         true,
         &format!("--katapult-uuid {hex}"),
         name,
-        &format!("Write {name}'s image through the Katapult node {hex} on {iface} (identity not checked)?"),
+        &format!(
+            "Write {name}'s image through the Katapult node {hex} on {iface} (identity not checked)?"
+        ),
     )?;
     env.hold_interrupts(true);
     let r = (|| {
@@ -675,7 +692,9 @@ fn come_back(
     }
     let old = old_id
         .filter(|o| *o != new_id && seen.split(", ").any(|s| s == *o))
-        .map(|o| format!(" It is still on {iface} under its old id `{o}`: the new image did not start."))
+        .map(|o| {
+            format!(" It is still on {iface} under its old id `{o}`: the new image did not start.")
+        })
         .unwrap_or_default();
     Err(Failure::failed(format!(
         "{name} did not come back under id `{new_id}` on {iface} within {} s (Kiseki devices seen: {seen}).{old} \

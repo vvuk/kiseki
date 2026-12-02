@@ -828,6 +828,81 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
     assert!(!log.iter().any(|l| l.contains("probe-rs read")), "{log:?}");
 }
 
+/// Review fix (ksk-z91r H): an unknown state with an unchecked identity and
+/// no terminal is refused ONCE, naming every flag the run needs, so
+/// following the message never meets a second refusal for the other one.
+#[test]
+fn unknown_state_refusal_names_every_flag_needed() {
+    let dead = |id: &str| {
+        let mut f = Fake::new("x");
+        f.now.clear();
+        f.after
+            .insert("/dev/ttyACM1".into(), (id.into(), dev(id, HASH)));
+        f
+    };
+    let mut f = dead("uk-1");
+    let e = run(
+        target("uk-1"),
+        Request {
+            dead_board: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("--accept-unknown-state")
+            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    // Following it: both flags given, the run goes through.
+    let mut f = dead("uk-2");
+    run(
+        target("uk-2"),
+        Request {
+            dead_board: true,
+            accept_unknown_state: true,
+            yes: true,
+            probe: Some("1366:0101:000801".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    // Only --probe --yes given: the refusal names the state flag alone.
+    let mut f = dead("uk-3");
+    let e = run(
+        target("uk-3"),
+        Request {
+            dead_board: true,
+            yes: true,
+            probe: Some("1366:0101:000801".into()),
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("--accept-unknown-state")
+            && !e.message.contains("--probe VID:PID:SERIAL --yes"),
+        "{e}"
+    );
+    // Only --accept-unknown-state: the identity refusal names --probe --yes.
+    let mut f = dead("uk-4");
+    let e = run(
+        target("uk-4"),
+        Request {
+            dead_board: true,
+            accept_unknown_state: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("--probe VID:PID:SERIAL --yes"), "{e}");
+}
+
 #[test]
 fn a_held_identity_lock_refuses_naming_the_owner() {
     use std::io::Write;

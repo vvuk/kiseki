@@ -93,9 +93,7 @@ impl Assumption {
             Assumption::CanUnassignedAfterReset => {
                 "a board that just reset into Katapult has no node id and answers the query"
             }
-            Assumption::CanSetIdSilent => {
-                "set node id has no reply and takes effect at once"
-            }
+            Assumption::CanSetIdSilent => "set node id has no reply and takes effect at once",
         }
     }
 }

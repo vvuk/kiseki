@@ -197,7 +197,11 @@ pub type BeforeFrame = Arc<dyn Fn(&mut CanKatapult) + Send + Sync>;
 /// delivery time and the answers sent at once. `before` runs first, with
 /// the node locked (e.g. to make it appear once the Kiseki device left).
 /// The returned endpoint must be kept alive (dropping it leaves the bus).
-pub fn attach(bus: &MemCanBus, node: SharedNode, before: Option<BeforeFrame>) -> Arc<Mutex<MemBusEnd>> {
+pub fn attach(
+    bus: &MemCanBus,
+    node: SharedNode,
+    before: Option<BeforeFrame>,
+) -> Arc<Mutex<MemBusEnd>> {
     let end = Arc::new(Mutex::new(bus.endpoint()));
     let e2 = end.clone();
     let hook = Arc::new(move || {
@@ -254,7 +258,10 @@ mod tests {
         let mut d = [0x11, 1, 2, 3, 4, 5, 6, 128];
         a.on_frame(&CanFrame::new(ADMIN_ID, &d).unwrap());
         assert_eq!(a.node, Some(128));
-        assert!(a.on_frame(&q).is_empty(), "an assigned node does not answer the query");
+        assert!(
+            a.on_frame(&q).is_empty(),
+            "an assigned node does not answer the query"
+        );
         // set-id for b with the same id: a drops it.
         d[1] = 2;
         let f = CanFrame::new(ADMIN_ID, &d).unwrap();
@@ -272,7 +279,10 @@ mod tests {
         b.on_frame(&CanFrame::new(ADMIN_ID, &[0x12]).unwrap());
         assert_eq!(b.node, None);
         // Unassigned: stream traffic is not heard.
-        assert!(b.on_frame(&CanFrame::new(0x200, &[1, 0x88]).unwrap()).is_empty());
+        assert!(
+            b.on_frame(&CanFrame::new(0x200, &[1, 0x88]).unwrap())
+                .is_empty()
+        );
     }
 
     /// Two Katapult nodes and another firmware's node on one bus: the
@@ -283,8 +293,14 @@ mod tests {
         let clock = World::new(3);
         let bus = MemCanBus::new(&clock, 3);
         bus.set_latency(Duration::from_micros(150), Duration::from_micros(50));
-        let a: SharedNode = Arc::new(Mutex::new(CanKatapult::new(uuid(1), SimKatapult::skr(&[0x11; 64]))));
-        let b: SharedNode = Arc::new(Mutex::new(CanKatapult::new(uuid(2), SimKatapult::skr(&[0x22; 64]))));
+        let a: SharedNode = Arc::new(Mutex::new(CanKatapult::new(
+            uuid(1),
+            SimKatapult::skr(&[0x11; 64]),
+        )));
+        let b: SharedNode = Arc::new(Mutex::new(CanKatapult::new(
+            uuid(2),
+            SimKatapult::skr(&[0x22; 64]),
+        )));
         let _ea = attach(&bus, a.clone(), None);
         let _eb = attach(&bus, b.clone(), None);
         // A stranger answering every query with another last byte.
@@ -295,7 +311,8 @@ mod tests {
                 let Ok(mut e) = s2.lock() else { return };
                 while let Ok(Some(f)) = e.try_recv_frame() {
                     if f.id == ADMIN_ID && f.bytes() == [0] {
-                        let r = CanFrame::new(ADMIN_REPLY_ID, &[0x20, 9, 9, 9, 9, 9, 9, 0x15]).unwrap();
+                        let r =
+                            CanFrame::new(ADMIN_REPLY_ID, &[0x20, 9, 9, 9, 9, 9, 9, 0x15]).unwrap();
                         let _ = e.try_send_frame(&r);
                     }
                 }
@@ -306,13 +323,19 @@ mod tests {
         assert_eq!(r.nodes.len(), 2);
         assert_eq!(r.foreign, 1);
         set_node(&mut host, &uuid(2), NODE_ID).unwrap();
-        let mut c = Client::new(NodePort::new(Box::new(host), clock.clone(), NODE_ID), clock.clone());
+        let mut c = Client::new(
+            NodePort::new(Box::new(host), clock.clone(), NODE_ID),
+            clock.clone(),
+        );
         assert_eq!(c.get_canbus_id().unwrap(), uuid(2));
         let info = c.connect().unwrap();
         assert_eq!(info.app_start, 0x0800_2000);
         let blk = c.request_block(0x0800_2000, 64).unwrap();
         assert_eq!(blk, vec![0x22; 64]);
         assert_eq!(a.lock().unwrap().node, None);
-        assert!(a.lock().unwrap().dev.commands.is_empty(), "the other node heard nothing");
+        assert!(
+            a.lock().unwrap().dev.commands.is_empty(),
+            "the other node heard nothing"
+        );
     }
 }

@@ -1,0 +1,610 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Katapult over CAN (slice 4) end to end in virtual time: a simulated
+//! Kiseki CAN device (`kiseki_sim::spawn_can_virtual`, real fw-core
+//! discovery and node link) on an in-memory bus that, on the bootloader
+//! request, leaves the bus; a simulated Katapult node with the UUID its
+//! chip id gives appears in its place, is flashed, and after COMPLETE a
+//! new simulated device with the build hash written comes back. Other
+//! Katapult nodes, a stale node holding id 128 and another firmware's node
+//! share the bus.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use crate::env::{Env, ExtCommand, Session};
+use crate::katapult::can::{CanPort, Uuid, uuid_hex};
+use crate::katapult::cansim::{BeforeFrame, CanFault, CanKatapult, SharedNode, attach};
+use crate::katapult::proto::ConnectInfo;
+use crate::katapult::sim::SimKatapult;
+use kiseki_link::can::{CanFrame, CanFrameIo};
+use kiseki_link::membus::{MemBusEnd, MemCanBus};
+use kiseki_link::vlink::VirtualIo;
+use kiseki_proto::DeviceId;
+use kiseki_proto::identity::{katapult_can_uuid, uid_hash};
+use kiseki_sim::{SimConfig, SimHandle, spawn_can_virtual};
+use kiseki_time::{Clock, World};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const OLD: u64 = 0x0bad_0001;
+const NEW: u64 = 0x600d_0002;
+const START: u32 = 0x0800_2000;
+const UID: [u8; 12] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0xAA, 0x55];
+
+fn image() -> Vec<u8> {
+    (0..3000u32).map(|i| (i * 13 % 251) as u8).collect()
+}
+
+fn uuid() -> Uuid {
+    katapult_can_uuid(uid_hash(&UID))
+}
+
+fn ebb_katapult(old: &[u8]) -> SimKatapult {
+    SimKatapult::new(
+        ConnectInfo {
+            protocol: 0x0001_0000,
+            app_start: START,
+            block_size: 64,
+            mcu: "stm32g0b1xx".into(),
+            version: "sim".into(),
+        },
+        120 * 1024,
+        2048,
+        old,
+    )
+}
+
+fn sim_cfg(uid: &[u8], hash: u64) -> SimConfig {
+    let mut c = SimConfig {
+        device_id: DeviceId::new("tool").unwrap(),
+        unique_id: uid.to_vec(),
+        link: kiseki_proto::LinkKind::Can,
+        ..SimConfig::default()
+    };
+    c.resources.board_hash = hash;
+    c
+}
+
+/// The bus with the board on it.
+struct Bench {
+    clock: Clock,
+    bus: MemCanBus,
+    /// The board's Katapult node (absent while Kiseki runs).
+    node: SharedNode,
+    /// Simulated Kiseki devices (the running one, later the new image).
+    devices: Arc<Mutex<Vec<SimHandle>>>,
+    _ends: Vec<Arc<Mutex<MemBusEnd>>>,
+    /// Other nodes on the bus.
+    others: Vec<SharedNode>,
+}
+
+/// The board runs Kiseki (`kiseki`) or waits in Katapult already; after
+/// COMPLETE a device with `back` (build hash) appears, unless `None`.
+fn bench(uid: &[u8], kiseki: bool, back: Option<u64>) -> Bench {
+    let clock = World::new(11);
+    let bus = MemCanBus::new(&clock, 11);
+    bus.set_latency(Duration::from_micros(150), Duration::from_micros(50));
+    let devices: Arc<Mutex<Vec<SimHandle>>> = Arc::new(Mutex::new(Vec::new()));
+    if kiseki {
+        devices
+            .lock()
+            .unwrap()
+            .push(spawn_can_virtual(bus.endpoint(), &clock, sim_cfg(uid, OLD)));
+    }
+    let mut k = CanKatapult::new(
+        katapult_can_uuid(uid_hash(uid)),
+        ebb_katapult(&[0x11; 4096]),
+    );
+    k.present = !kiseki;
+    let node: SharedNode = Arc::new(Mutex::new(k));
+    // The switch: the node appears once the Kiseki device left the bus
+    // (it reset into the bootloader); after COMPLETE the new image boots.
+    let (d2, b2, c2, uid2) = (devices.clone(), bus.clone(), clock.clone(), uid.to_vec());
+    let came = Arc::new(AtomicBool::new(false));
+    let gone_once = Arc::new(AtomicBool::new(!kiseki));
+    let before: BeforeFrame = Arc::new(move |n: &mut CanKatapult| {
+        if !gone_once.load(Ordering::SeqCst) {
+            let gone = d2
+                .lock()
+                .unwrap()
+                .first()
+                .is_some_and(SimHandle::is_finished);
+            if gone {
+                gone_once.store(true, Ordering::SeqCst);
+                n.reset();
+            }
+        }
+        if n.dev.completed
+            && !came.swap(true, Ordering::SeqCst)
+            && let Some(h) = back
+        {
+            let dev = spawn_can_virtual(b2.endpoint(), &c2, sim_cfg(&uid2, h));
+            d2.lock().unwrap().push(dev);
+        }
+    });
+    let end = attach(&bus, node.clone(), Some(before));
+    Bench {
+        clock,
+        bus,
+        node,
+        devices,
+        _ends: vec![end],
+        others: Vec::new(),
+    }
+}
+
+impl Bench {
+    /// Another Katapult node on the bus.
+    fn other(&mut self, u: Uuid, holds: Option<u8>) -> SharedNode {
+        let mut k = CanKatapult::new(u, ebb_katapult(&[0x77; 256]));
+        k.node = holds;
+        let n: SharedNode = Arc::new(Mutex::new(k));
+        self._ends.push(attach(&self.bus, n.clone(), None));
+        self.others.push(n.clone());
+        n
+    }
+
+    /// Another firmware's node: answers every query with a last byte
+    /// other than 0x11, and talks on 0x3F1 and 0x123 now and then.
+    fn stranger(&mut self) {
+        let e = Arc::new(Mutex::new(self.bus.endpoint()));
+        let e2 = e.clone();
+        e.lock().unwrap().set_delivery_hook(Arc::new(move || {
+            let Ok(mut e) = e2.lock() else { return };
+            while let Ok(Some(f)) = e.try_recv_frame() {
+                if f.id == crate::katapult::can::ADMIN_ID && f.bytes() == [0] {
+                    let r = CanFrame::new(0x3F1, &[0x20, 9, 9, 9, 9, 9, 9, 0x15]).unwrap();
+                    let _ = e.try_send_frame(&r);
+                    let _ = e.try_send_frame(&CanFrame::new(0x123, &[1, 2]).unwrap());
+                }
+            }
+        }));
+        self._ends.push(e);
+    }
+}
+
+/// A frame port on the in-memory bus with the receive filters applied.
+struct FiltPort {
+    end: MemBusEnd,
+    filters: Vec<(u32, u32)>,
+}
+
+impl CanPort for FiltPort {
+    fn send(&mut self, f: &CanFrame) -> Result<(), String> {
+        self.end.try_send_frame(f).map_err(|e| format!("{e:?}"))
+    }
+    fn recv(&mut self, wait: Duration) -> Result<Option<CanFrame>, String> {
+        let clock = self.end.clock();
+        let end = clock.now() + wait;
+        loop {
+            let left = end.saturating_duration_since(clock.now());
+            let f = kiseki_link::mem::BlockingCanIo::recv_frame_timeout(&mut self.end, left)
+                .map_err(|e| format!("{e:?}"))?;
+            match f {
+                Some(f)
+                    if self.filters.is_empty()
+                        || self.filters.iter().any(|&(id, m)| f.id & m == id & m) =>
+                {
+                    return Ok(Some(f));
+                }
+                Some(_) => {}
+                None => return Ok(None),
+            }
+            if left.is_zero() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+struct CanEnv {
+    b: Bench,
+    log: Vec<String>,
+    interactive: bool,
+    answer: bool,
+    asked: u32,
+    /// Interrupted once the board's Katapult holds this many blocks.
+    interrupt_after_blocks: Option<usize>,
+    elf: Vec<u8>,
+}
+
+impl CanEnv {
+    fn new(b: Bench) -> Self {
+        CanEnv {
+            b,
+            log: Vec::new(),
+            interactive: false,
+            answer: true,
+            asked: 0,
+            interrupt_after_blocks: None,
+            elf: crate::image::tests::elf(&[(START, &image())]),
+        }
+    }
+    fn said(&self, p: &str) -> bool {
+        self.log.iter().any(|l| l.contains(p))
+    }
+}
+
+impl Env for CanEnv {
+    fn clock(&self) -> Clock {
+        self.b.clock.clone()
+    }
+    fn usb_devices(&self) -> Vec<(String, PathBuf)> {
+        Vec::new()
+    }
+    fn usb_path(&self, _p: &Path) -> Option<String> {
+        None
+    }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Session>, String> {
+        panic!("no serial device on the CAN path: {path}")
+    }
+    fn run(&mut self, c: &ExtCommand, _t: Duration) -> Result<Option<i32>, String> {
+        panic!("no tool runs: {}", c.render())
+    }
+    fn capture(&mut self, c: &ExtCommand, _t: Duration) -> Result<(Option<i32>, String), String> {
+        panic!("no tool runs: {}", c.render())
+    }
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn ask(&mut self, prompt: &str) -> bool {
+        self.asked += 1;
+        self.log.push(format!("? {prompt}"));
+        self.answer
+    }
+    fn say(&mut self, line: &str) {
+        self.log.push(line.to_string());
+    }
+    fn interrupted(&self) -> bool {
+        self.interrupt_after_blocks
+            .is_some_and(|n| self.b.node.lock().unwrap().dev.block_addrs.len() >= n)
+    }
+    fn can_port(
+        &mut self,
+        iface: &str,
+        filters: &[(u32, u32)],
+    ) -> Result<Box<dyn CanPort>, String> {
+        assert!(iface.starts_with("vcan-test"), "{iface}");
+        Ok(Box::new(FiltPort {
+            end: self.b.bus.endpoint(),
+            filters: filters.to_vec(),
+        }))
+    }
+    fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
+        Ok(self.elf.clone())
+    }
+}
+
+fn target(iface: &str) -> Target {
+    Target {
+        device: Some("tool".into()),
+        id: Some("tool".into()),
+        previous_id: None,
+        config_path: None,
+        link: LinkClass::Can,
+        board: "btt-ebb36-v1.2".into(),
+        chip: "STM32G0B1CB".into(),
+        rp2040: false,
+        bootloader: "katapult".into(),
+        elf: PathBuf::from("/fw/kiseki-fw-stm32"),
+        build_hash: NEW,
+        can_interface: Some(iface.into()),
+        can_bitrate: None,
+        app_start: START,
+        flash_end: 0x0802_0000,
+    }
+}
+
+fn run_req(e: &mut CanEnv, iface: &str, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(target(iface), r)?;
+    assert_eq!(p.method, Method::Katapult);
+    p.timeouts.come_back = Duration::from_secs(3);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    flash(&p, e)
+}
+
+fn written(e: &CanEnv) -> bool {
+    let n = e.b.node.lock().unwrap();
+    n.dev.image(image().len()) == image().as_slice()
+}
+
+#[test]
+fn flashes_by_the_computed_uuid_and_comes_back() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    let r = run_req(&mut e, "vcan-test0", Request::default());
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("came back as tool")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(written(&e));
+    let n = e.b.node.lock().unwrap();
+    assert!(n.dev.completed);
+    assert_eq!(n.clears_seen, 0, "the clear command is never sent");
+    assert!(
+        n.dev
+            .commands
+            .contains(&crate::katapult::proto::GET_CANBUS_ID)
+    );
+    drop(n);
+    assert!(e.said(&format!(
+        "Katapult appeared on vcan-test0: UUID {}",
+        uuid_hex(&uuid())
+    )));
+    assert!(e.said("GET_CANBUS_ID confirms the UUID"));
+}
+
+/// The simulated device's `kiseki/describe` and the host's computation of
+/// the chip-id hash agree (decision 1): the UUID the tool addresses is the
+/// one from the UID the simulator was given.
+#[test]
+fn simulator_describe_and_host_hash_agree() {
+    let b = bench(&UID, true, None);
+    let mut port = crate::env::DynCan(Box::new(FiltPort {
+        end: b.bus.endpoint(),
+        filters: Vec::new(),
+    }));
+    let (scan, mut links) = kiseki_host::can_discovery::bring_up(
+        &mut port,
+        &b.clock,
+        &kiseki_host::can_discovery::DiscoveryOptions::default(),
+        false,
+        |n| {
+            let (tx, rx) = kiseki_link::can_discovery::node_ids(n);
+            Ok(kiseki_link::canlink::CanLink::with_clock(
+                b.bus.endpoint(),
+                tx,
+                rx,
+                b.clock.clone(),
+            ))
+        },
+    )
+    .unwrap();
+    let node = scan.devices[0].node.unwrap();
+    let link = links
+        .swap_remove(links.iter().position(|(n, _)| *n == node).unwrap())
+        .1;
+    let mut c = kiseki_host::Client::new(link);
+    let st = crate::env::read_state(&mut c).unwrap();
+    assert_eq!(st.uid_hash, Some(uid_hash(&UID)));
+    assert_eq!(katapult_can_uuid(st.uid_hash.unwrap()), uuid());
+}
+
+/// Other Katapult nodes waiting, a stale node holding id 128 and another
+/// firmware's node: only the board's node is addressed; the stale node
+/// drops 128 at the set-id; nobody else hears a command.
+#[test]
+fn crowded_bus_addresses_only_ours() {
+    let mut b = bench(&UID, true, Some(NEW));
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let stale = b.other([2, 2, 2, 2, 2, 2], Some(128));
+    b.stranger();
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test1", Request::default());
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert!(written(&e));
+    assert!(
+        e.said("1 other Katapult node(s) wait on vcan-test1 (010101010101)"),
+        "{:#?}",
+        e.log
+    );
+    let w = waiting.lock().unwrap();
+    assert!(w.dev.commands.is_empty() && w.node.is_none());
+    let s = stale.lock().unwrap();
+    assert!(s.dev.commands.is_empty(), "the stale node heard no command");
+    assert_eq!(s.node, None, "the set-id freed 128 from the stale node");
+}
+
+/// Lost and corrupted CAN frames on the node stream: slice 2's resend rule
+/// carries the session through.
+#[test]
+fn stream_faults_are_resent() {
+    let b = bench(&UID, true, Some(NEW));
+    b.node.lock().unwrap().faults = vec![
+        CanFault::DropHostFrame(3),
+        CanFault::CorruptHostFrame(40),
+        CanFault::DropReplyFrame(9),
+        CanFault::DropHostFrame(300),
+    ];
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test2", Request::default());
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert!(written(&e));
+    assert!(e.said("resends"), "{:#?}", e.log);
+}
+
+/// The board's Katapult has another UUID than its chip id gives: nothing
+/// answers under the computed one, nothing is written anywhere.
+#[test]
+fn node_never_appears_under_the_uuid() {
+    let b = bench(&UID, true, Some(NEW));
+    b.node.lock().unwrap().uuid = [0xde, 0xad, 0, 0, 0, 1];
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test3", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed);
+    assert!(
+        r.message.contains("no Katapult node with tool's UUID"),
+        "{}",
+        r.message
+    );
+    assert!(
+        r.message.contains("dead00000001"),
+        "the nodes seen are listed: {}",
+        r.message
+    );
+    let n = e.b.node.lock().unwrap();
+    assert!(n.dev.commands.is_empty() && n.node.is_none());
+}
+
+/// A chip without a unique id (uid_hash 0): the UUID is not known; refused
+/// before the reset, naming --katapult-uuid.
+#[test]
+fn no_chip_id_is_refused() {
+    let mut e = CanEnv::new(bench(&[], true, Some(NEW)));
+    let r = run_req(&mut e, "vcan-test4", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused);
+    assert!(
+        r.message.contains("uid_hash 0") && r.message.contains("--katapult-uuid"),
+        "{}",
+        r.message
+    );
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished(), "not reset");
+}
+
+/// Not on the bus under its id: refused, the waiting Katapult nodes listed
+/// as the way out.
+#[test]
+fn not_found_lists_waiting_nodes() {
+    let mut b = bench(&UID, false, Some(NEW));
+    b.other([3, 3, 3, 3, 3, 3], None);
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test5", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused);
+    assert!(
+        r.message.contains("no Kiseki device with id `tool`"),
+        "{}",
+        r.message
+    );
+    assert!(r.message.contains("--katapult-uuid"), "{}", r.message);
+    assert!(
+        r.message.contains(&uuid_hex(&uuid())) && r.message.contains("030303030303"),
+        "{}",
+        r.message
+    );
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// A signal between blocks: exit 3 naming --katapult-uuid; the rerun with
+/// it (the node still holds id 128) finishes the job.
+#[test]
+fn interrupted_then_rerun_by_uuid() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    e.interrupt_after_blocks = Some(10);
+    let r = run_req(&mut e, "vcan-test6", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
+    let hex = uuid_hex(&uuid());
+    assert!(
+        r.message.contains(&format!("--katapult-uuid {hex}")),
+        "{}",
+        r.message
+    );
+    assert!(!e.b.node.lock().unwrap().dev.completed);
+    e.interrupt_after_blocks = None;
+    let r = run_req(
+        &mut e,
+        "vcan-test6",
+        Request {
+            katapult_uuid: Some(uuid()),
+            yes: true,
+            ..Request::default()
+        },
+    );
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert!(written(&e));
+}
+
+/// A board already in Katapult, by --katapult-uuid: the shared rule for an
+/// unchecked identity (confirm.rs).
+#[test]
+fn katapult_uuid_confirmation_rule() {
+    let by_uuid = Request {
+        katapult_uuid: Some(uuid()),
+        ..Request::default()
+    };
+    // No terminal, no --yes: refused, nothing sent.
+    let mut e = CanEnv::new(bench(&UID, false, Some(NEW)));
+    let r = run_req(&mut e, "vcan-test7", by_uuid.clone()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused);
+    assert!(
+        r.message
+            .contains(&format!("--katapult-uuid {} --yes", uuid_hex(&uuid()))),
+        "{}",
+        r.message
+    );
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    assert!(e.said("IDENTITY NOT CHECKED"));
+    // A terminal: asked; "no" refuses, nothing sent.
+    e.interactive = true;
+    e.answer = false;
+    let r = run_req(&mut e, "vcan-test7", by_uuid.clone()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused);
+    assert_eq!(e.asked, 1);
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    // A terminal and "yes": written.
+    e.answer = true;
+    let r = run_req(&mut e, "vcan-test7", by_uuid.clone());
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert!(written(&e));
+    // The flag and --yes, no terminal: no question.
+    let mut e = CanEnv::new(bench(&UID, false, Some(NEW)));
+    let r = run_req(
+        &mut e,
+        "vcan-test8",
+        Request {
+            yes: true,
+            ..by_uuid
+        },
+    );
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert_eq!(e.asked, 0);
+}
+
+/// --katapult-uuid naming a node that is not there: refused, nothing
+/// written anywhere.
+#[test]
+fn katapult_uuid_without_a_node() {
+    let mut b = bench(&UID, false, Some(NEW));
+    let other = b.other([4, 4, 4, 4, 4, 4], None);
+    let mut e = CanEnv::new(b);
+    let r = run_req(
+        &mut e,
+        "vcan-test9",
+        Request {
+            katapult_uuid: Some([5, 5, 5, 5, 5, 5]),
+            yes: true,
+            ..Request::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(
+        r.message
+            .contains("no Katapult node with UUID 050505050505"),
+        "{}",
+        r.message
+    );
+    assert!(other.lock().unwrap().dev.commands.is_empty());
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// The new image comes back with another build hash: a failure (exit 1).
+#[test]
+fn wrong_hash_after_is_a_failure() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(0x1234)));
+    let r = run_req(&mut e, "vcan-test10", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed);
+    assert!(
+        r.message.contains("not the one this run built"),
+        "{}",
+        r.message
+    );
+}
+
+/// Never comes back after COMPLETE: a failure naming --katapult-uuid.
+#[test]
+fn never_comes_back() {
+    let mut e = CanEnv::new(bench(&UID, true, None));
+    let r = run_req(&mut e, "vcan-test11", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed);
+    assert!(
+        r.message.contains("did not come back") && r.message.contains("--katapult-uuid"),
+        "{}",
+        r.message
+    );
+    assert!(written(&e));
+}

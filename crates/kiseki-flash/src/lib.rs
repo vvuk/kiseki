@@ -711,6 +711,8 @@ fn not_built(m: Method, t: &Target) -> String {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_can;
+#[cfg(test)]
 mod tests_katapult;
 #[cfg(test)]
 mod tests_rp2040;

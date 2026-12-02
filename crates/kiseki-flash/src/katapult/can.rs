@@ -244,7 +244,10 @@ mod tests {
         // The user's vector: the 12-byte STM32-style id 00..0b.
         let b: [u8; 12] = core::array::from_fn(|i| i as u8);
         let h = kiseki_proto::identity::uid_hash(&b);
-        assert_eq!(uuid_hex(&kiseki_proto::identity::katapult_can_uuid(h)), "90a4ae022dfc");
+        assert_eq!(
+            uuid_hex(&kiseki_proto::identity::katapult_can_uuid(h)),
+            "90a4ae022dfc"
+        );
     }
 
     #[test]
@@ -263,7 +266,8 @@ mod tests {
     /// Every id Kiseki's own CAN traffic uses is clear of Katapult's.
     #[test]
     fn kiseki_ids_clear_of_katapult() {
-        let katapult = |id: u32| id == ADMIN_ID || id == ADMIN_REPLY_ID || (0x200..0x300).contains(&id);
+        let katapult =
+            |id: u32| id == ADMIN_ID || id == ADMIN_REPLY_ID || (0x200..0x300).contains(&id);
         for n in 0..kd::NODES {
             let (a, b) = kd::node_ids(n);
             assert!(!katapult(a) && !katapult(b), "node {n}");

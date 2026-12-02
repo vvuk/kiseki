@@ -437,12 +437,28 @@ mod tests {
     fn fasthash64_user_vectors() {
         let b: [u8; 12] = core::array::from_fn(|i| i as u8);
         let cases: [(usize, u64, [u8; 6]); 3] = [
-            (12, 0x3682_FC2D_02AE_A490, [0x90, 0xa4, 0xae, 0x02, 0x2d, 0xfc]),
-            (8, 0x7B6C_5DF6_4CAA_EF65, [0x65, 0xef, 0xaa, 0x4c, 0xf6, 0x5d]),
-            (0, 0x6B47_8D90_C664_1BBC, [0xbc, 0x1b, 0x64, 0xc6, 0x90, 0x8d]),
+            (
+                12,
+                0x3682_FC2D_02AE_A490,
+                [0x90, 0xa4, 0xae, 0x02, 0x2d, 0xfc],
+            ),
+            (
+                8,
+                0x7B6C_5DF6_4CAA_EF65,
+                [0x65, 0xef, 0xaa, 0x4c, 0xf6, 0x5d],
+            ),
+            (
+                0,
+                0x6B47_8D90_C664_1BBC,
+                [0xbc, 0x1b, 0x64, 0xc6, 0x90, 0x8d],
+            ),
         ];
         for (n, h, uuid) in cases {
-            assert_eq!(super::fasthash64(&b[..n], super::UID_HASH_SEED), h, "{n} bytes");
+            assert_eq!(
+                super::fasthash64(&b[..n], super::UID_HASH_SEED),
+                h,
+                "{n} bytes"
+            );
             assert_eq!(super::katapult_can_uuid(h), uuid, "{n} bytes");
         }
         // uid_hash keeps 0 for "no unique id" (fasthash64 of nothing is not 0).
