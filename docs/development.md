@@ -62,6 +62,7 @@ SocketCAN tests (optional):
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
 cargo test -p kiseki-link --features socketcan
 cargo test -p kiseki-host --features socketcan --test triggered_links   # relay over vcan + pty
+cargo test -p kiseki-host --features socketcan --test vcan_sim_process  # kiseki-sim process + host on one vcan
 ```
 
 Without the interface the vcan tests print `SKIP` and pass. `KISEKI_VCAN`

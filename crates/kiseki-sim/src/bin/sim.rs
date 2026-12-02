@@ -74,7 +74,7 @@ fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::e
             "kiseki-sim `{}` on {ifname} (discovery; Ctrl-C to stop)",
             cfg.device_id
         );
-        let h = kiseki_sim::spawn_can(SocketCanIo::open(&ifname)?, cfg);
+        let h = kiseki_sim::spawn_can(SocketCanIo::open_device(&ifname)?, cfg);
         loop {
             kiseki_time::Clock::real().sleep(std::time::Duration::from_millis(200));
             if h.is_finished() {
@@ -83,7 +83,7 @@ fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::e
         }
     }
     let link = CanLink::new(
-        SocketCanIo::open(&ifname)?,
+        SocketCanIo::open_device(&ifname)?,
         parse(get("--tx-id", "0x101"))?,
         parse(get("--rx-id", "0x100"))?,
     );

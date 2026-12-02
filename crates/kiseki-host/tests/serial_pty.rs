@@ -17,6 +17,8 @@ use std::time::Instant;
 
 #[test]
 fn identify_clock_and_call_over_a_pty() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let sim = spawn_pty(SimConfig::default()).unwrap();
     let mut c = Client::new(SerialLink::open(&sim.path).unwrap());
     let info = c.identify().unwrap();
@@ -67,6 +69,8 @@ fn identify_clock_and_call_over_a_pty() {
 /// sequence numbers may be the same.
 #[test]
 fn stale_replies_from_an_earlier_session_are_ignored() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     use kiseki_link::Link;
     use serialport::SerialPort as _;
     let (master, slave) = serialport::TTYPort::pair().unwrap();
@@ -133,6 +137,8 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
 /// The client's event queue is bounded.
 #[test]
 fn event_queue_is_bounded() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     use kiseki_link::Link;
     let (a, mut b) = kiseki_link::mem::link_pair(255);
     let mut c = Client::new(a);

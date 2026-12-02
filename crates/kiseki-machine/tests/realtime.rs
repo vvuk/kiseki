@@ -41,6 +41,8 @@ fn retry<T>(what: &str, mut op: impl FnMut() -> Result<T, MachineError>) -> T {
 
 #[test]
 fn real_time_home_and_move_over_ptys() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let so = SimOptions {
@@ -94,6 +96,8 @@ fn latch_host_lost_unseen(m: &Machine) {
 
 #[test]
 fn fault_from_an_earlier_session_is_reported_and_cleared_at_connect() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let so = SimOptions {

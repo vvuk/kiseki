@@ -81,6 +81,9 @@ impl Drop for Env {
 
 impl Env {
     fn new(name: &str) -> Env {
+        // This process's own opens (the simulator's pty host end) never
+        // use the system lock directory.
+        kiseki_link::owner::private_lock_dir_for_tests();
         let dir = std::env::temp_dir().join(format!("kiseki-own-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -94,16 +97,17 @@ impl Env {
 
     /// A config for the example Ender 3 with its device at `link`.
     fn config(&self, link: &Path) -> (PathBuf, PrinterConfig) {
+        self.config_with(&format!(r#"link "usb" path="{}""#, link.display()))
+    }
+
+    /// The example Ender 3 with link line `link_line`.
+    fn config_with(&self, link_line: &str) -> (PathBuf, PrinterConfig) {
         let text =
             std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
         let usb = r#"link "usb" id="replace-with-your-id""#;
         assert!(text.contains(usb));
         let p = self.dir.join("printer.kdl");
-        std::fs::write(
-            &p,
-            text.replace(usb, &format!(r#"link "usb" path="{}""#, link.display())),
-        )
-        .unwrap();
+        std::fs::write(&p, text.replace(usb, link_line)).unwrap();
         let cfg = PrinterConfig::load(
             &p,
             &LoadOptions {
@@ -426,4 +430,294 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
         String::from_utf8_lossy(&o.stdout),
         stderr(&o)
     );
+}
+
+/// Helper run as a separate process by
+/// `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration`:
+/// another program opening a serial node by path.
+#[test]
+fn child_path_opener() {
+    let Some(path) = std::env::var_os("KISEKI_OWN_TEST_OPEN") else {
+        return;
+    };
+    let by_id = std::env::var_os("KISEKI_OWN_TEST_BY_ID").unwrap();
+    let sys = std::env::var_os("KISEKI_OWN_TEST_SYS").unwrap();
+    kiseki_link::owner::set_identity_roots(Some(kiseki_link::owner::IdentityRoots {
+        sys: sys.into(),
+        by_id: by_id.into(),
+    }));
+    match kiseki_link::serial::SerialLink::open(path.to_str().unwrap()) {
+        Ok(_) => println!("RESULT opened"),
+        Err(e) => println!("RESULT refused: {e}"),
+    }
+}
+
+/// Another process (this test binary re-run as `child_path_opener`) opens
+/// `node` by path with the given identity roots and lock directory.
+fn open_by_path_elsewhere(node: &str, by_id: &Path, sys: &Path, locks: &Path) -> String {
+    let o = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "child_path_opener",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("KISEKI_OWN_TEST_OPEN", node)
+        .env("KISEKI_OWN_TEST_BY_ID", by_id)
+        .env("KISEKI_OWN_TEST_SYS", sys)
+        .env(kiseki_link::owner::LOCK_DIR_ENV, locks)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    out.lines()
+        .find_map(|l| l.split_once("RESULT ").map(|(_, r)| r))
+        .unwrap_or_else(|| panic!("no result: {out}{}", stderr(&o)))
+        .to_string()
+}
+
+/// Review findings 2 and 6: the daemon's link source keeps a USB board's
+/// identity lock while the board is absent and after it comes back under
+/// another node; in that window another process opening the board by its
+/// node's path is refused (and not one byte reaches it); the old node's
+/// lock is released with the port, so another board that gets that node
+/// is not blocked. The board's USB identity comes from a fake by-id
+/// directory (the identity roots are injectable); ptys stand in for the
+/// `ttyACM*` nodes.
+#[test]
+fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
+    let env = Env::new("reenum");
+    let locks = kiseki_link::owner::private_lock_dir_for_tests();
+    let by_id = env.dir.join("by-id");
+    let sys = env.dir.join("sys");
+    std::fs::create_dir_all(&by_id).unwrap();
+    std::fs::create_dir_all(&sys).unwrap();
+    let id = format!("own67reenum{}", std::process::id());
+    let entry = by_id.join(format!(
+        "{}{id}{}",
+        kiseki_machine::devices::USB_NAME_PREFIX,
+        kiseki_machine::devices::USB_NAME_SUFFIX
+    ));
+    // The roots are this process's for its whole life: only this test
+    // uses USB ids; the other tests' ptys have no identity either way.
+    kiseki_link::owner::set_identity_roots(Some(kiseki_link::owner::IdentityRoots {
+        sys: sys.clone(),
+        by_id: by_id.clone(),
+    }));
+    let (_, cfg) = env.config_with(&format!(r#"link "usb" id="{id}""#));
+    let foreign_locked = |lock: &Path| {
+        std::fs::File::open(lock)
+            .map(|f| f.try_lock().is_err())
+            .unwrap_or(false)
+    };
+    let id_lock = locks.join(kiseki_link::owner::usb_id_lock_name(&id));
+
+    // The board as ttyACM0 (a pty), brought up by the daemon's source.
+    let (_m0, s0) = serialport::TTYPort::pair().unwrap();
+    let node0 = s0.name().unwrap();
+    let node0_lock = locks.join(kiseki_link::owner::serial_lock_name(&node0).unwrap());
+    std::os::unix::fs::symlink(&node0, &entry).unwrap();
+    let mut source = kiseki_daemon::real_source(kiseki_machine::OpenOptions::default());
+    let links = source(&cfg).unwrap();
+    assert!(foreign_locked(&id_lock) && foreign_locked(&node0_lock));
+
+    // The board resets: the port closes, the board is absent.
+    drop(links);
+    std::fs::remove_file(&entry).unwrap();
+    assert!(foreign_locked(&id_lock), "the identity stays owned");
+    assert!(
+        !foreign_locked(&node0_lock),
+        "the old node went with the port (another board may get it)"
+    );
+    let e = source(&cfg).err().expect("absent: no-device");
+    assert!(e.contains(&id), "{e}");
+    assert!(foreign_locked(&id_lock), "kept through a failed retry");
+
+    // It comes back as another node; before the daemon's next retry a
+    // second program opens it by path: refused, no byte reaches it.
+    let (m1, s1) = serialport::TTYPort::pair().unwrap();
+    let node1 = s1.name().unwrap();
+    std::os::unix::fs::symlink(&node1, &entry).unwrap();
+    let r = open_by_path_elsewhere(&node1, &by_id, &sys, &locks);
+    assert!(
+        r.starts_with("refused") && r.contains(&format!("USB device `{id}`")),
+        "{r}"
+    );
+    assert!(
+        r.contains(&format!("pid {},", std::process::id())),
+        "the owner named: {r}"
+    );
+    assert_eq!(m1.bytes_to_read().unwrap(), 0, "bytes reached the board");
+    // The old node, now another board's, opens freely elsewhere.
+    assert_eq!(
+        open_by_path_elsewhere(&node0, &by_id, &sys, &locks),
+        "opened"
+    );
+    // The daemon's retry takes the board under its new node.
+    let links = source(&cfg).unwrap();
+    assert_eq!(links.links.len(), 1);
+    drop(links);
+    drop(source);
+    assert!(!foreign_locked(&id_lock), "released when the owner goes");
+    drop(s0);
+    drop(s1);
+}
+
+/// Review finding 4: the simulator takes no lock: a `--sim` daemon comes
+/// up with a lock directory that cannot even be created.
+#[test]
+fn a_simulator_daemon_takes_no_lock() {
+    let mut env = Env::new("simnolock");
+    env.locks = PathBuf::from("/proc/kiseki-no-such-lock-dir");
+    let sock = env.dir.join("s.sock");
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+        .current_dir(root())
+        .env("KISEKI_LOCK_DIR", &env.locks)
+        .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])
+        .args(["--no-rt", "--no-listen", "--socket"])
+        .arg(&sock)
+        .arg("--data")
+        .arg(env.dir.join("data"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.children.push(child);
+    wait_until("socket", Duration::from_secs(60), || {
+        assert!(env.children[0].try_wait().unwrap().is_none(), "exited");
+        UnixStream::connect(&sock).is_ok()
+    });
+    let mut c = Conn::open(&sock);
+    wait_until("idle", Duration::from_secs(60), || {
+        c.state()["summary"] == "idle"
+    });
+}
+
+/// Review finding 5: an interactive `kiseki-cli --config ... machine`
+/// session (the one holding an unbraked Z) owns its printer for the whole
+/// session: a second `kiseki-cli --config` and a plain `kiseki-cli` are
+/// refused by the lock, naming the session, right after bring-up and with
+/// the motors enabled; the session is unharmed (its next command works);
+/// after it ends the plain CLI talks to the device.
+#[test]
+fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
+    let mut env = Env::new("clisession");
+    let link = env.dir.join("ttyKISEKI0");
+    let (cfg_path, cfg) = env.config(&link);
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            pty: true,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    drop(links);
+    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
+    env.sim = Some(sim);
+    let board_dir = root().join("configs/boards");
+    let cfg_s = cfg_path.to_str().unwrap();
+    let mut session = Command::new(cli_bin())
+        .current_dir(root())
+        .env("KISEKI_LOCK_DIR", &env.locks)
+        .args(["--config", cfg_s, "--board-dir"])
+        .arg(&board_dir)
+        .args(["--no-rt", "machine"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = session.id();
+    let mut stdin = session.stdin.take().unwrap();
+    let mut err = session.stderr.take().unwrap();
+    env.children.push(session);
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let t2 = text.clone();
+    std::thread::spawn(move || {
+        let mut b = [0u8; 4096];
+        while let Ok(n) = std::io::Read::read(&mut err, &mut b) {
+            if n == 0 {
+                break;
+            }
+            t2.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+    });
+    let prompts = || text.lock().unwrap().matches("> ").count();
+    wait_until("session up", Duration::from_secs(60), || {
+        assert!(
+            env.children[0].try_wait().unwrap().is_none(),
+            "session exited: {}",
+            text.lock().unwrap()
+        );
+        prompts() >= 1
+    });
+
+    let refused_both = |env: &Env, when: &str| {
+        let o = env.cli(&[
+            "--config",
+            cfg_s,
+            "--board-dir",
+            board_dir.to_str().unwrap(),
+            "--no-rt",
+            "machine",
+        ]);
+        assert!(!o.status.success(), "{when}");
+        assert!(
+            in_use_by(&stderr(&o), pid, "kiseki-cli"),
+            "{when}: {}",
+            stderr(&o)
+        );
+        let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+        assert!(!o.status.success(), "{when}");
+        assert!(
+            in_use_by(&stderr(&o), pid, "kiseki-cli"),
+            "{when}: {}",
+            stderr(&o)
+        );
+    };
+    refused_both(&env, "after bring-up");
+
+    // Motors enabled (the unbraked-Z state the session protects).
+    stdin.write_all(b"enable\n").unwrap();
+    wait_until("enable done", Duration::from_secs(60), || prompts() >= 2);
+    refused_both(&env, "motors enabled");
+    // The session is unharmed.
+    stdin.write_all(b"disable\n").unwrap();
+    wait_until("disable done", Duration::from_secs(60), || prompts() >= 3);
+    assert!(
+        !text.lock().unwrap().contains("error:"),
+        "{}",
+        text.lock().unwrap()
+    );
+
+    // End of input ends the session and releases the printer.
+    drop(stdin);
+    wait_until("session exits", Duration::from_secs(60), || {
+        env.children[0].try_wait().unwrap().is_some()
+    });
+    // A fresh pty behind the same name (the simulator keeps the slave
+    // open, so the tty's exclusive flag the session set never clears).
+    if let Some(old) = env.sim.take() {
+        old.stop();
+    }
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            pty: true,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    drop(links);
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
+    env.sim = Some(sim);
+    let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+    assert!(o.status.success(), "{}", stderr(&o));
 }

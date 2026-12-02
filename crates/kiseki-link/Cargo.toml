@@ -11,7 +11,7 @@ license.workspace = true
 default = []
 # Firmware logging: defmt::Format for the types the firmware logs (ksk-184d).
 defmt = ["dep:defmt"]
-std = ["dep:thiserror", "dep:kiseki-time"]
+std = ["dep:thiserror", "dep:kiseki-time", "dep:nix"]
 socketcan = ["std", "dep:socketcan"]
 serial = ["std", "dep:serialport", "dep:nix"]
 
@@ -21,8 +21,9 @@ thiserror = { workspace = true, optional = true }
 kiseki-time = { workspace = true, optional = true }
 socketcan = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
-# MIT. Only to put the serial fd in non-blocking mode (bounded writes).
-nix = { workspace = true, optional = true }
+# MIT. To put the serial fd in non-blocking mode (bounded writes); the
+# lock files' open flags and the effective user id (`owner`).
+nix = { workspace = true, optional = true, features = ["user"] }
 
 [dev-dependencies]
 proptest.workspace = true

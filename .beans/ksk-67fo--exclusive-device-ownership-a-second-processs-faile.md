@@ -31,3 +31,13 @@ Referenced from docs/daemon-proposal.md section 13 (safety row, residuals) and d
 - Tests: 7 unit tests (contention, release on drop, child killed, symlink alias, all-or-nothing, identity locks, lock dir); `kiseki-daemon/tests/ownership.rs` with real binaries over ptys (no byte reaches an owned pty; reconnect keeps ownership; kill -9 hands over; plain CLI after SIGTERM).
 - Docs: daemon-proposal section 13 "Device ownership", host-architecture, protocol, user guide pages 03/04/08/09, decisions (4 PROPOSED rows), hardware test 227, AGENTS.md.
 - Not tested: SocketCAN locking (no vcan run), real USB tty.
+
+## Fix round (review own67)
+
+- Lock dir and files hardened (finding 1): directory `lstat`-checked on every claim (real directory, owner root or self, sticky if world-writable; created `1777` by root, `0755` by a user, then checked; `docs/user/examples/kiseki-tmpfiles.conf`); files opened `O_NOFOLLOW | O_NOCTTY | O_CLOEXEC`, regular with one link, owner text after the lock and an inode re-check (retry, then refuse). No `unsafe` (nix `user` feature for `geteuid`).
+- A path open also claims the board's USB identity (finding 2): `owner::usb_ids_of_node` (sysfs + by-id, injectable `IdentityRoots`); `usb_id_of` and the USB name constants moved to `kiseki_link::owner` (the one mapping; re-exported by `kiseki_machine::devices`).
+- Only hosts lock (finding 3): `SocketCanIo::open_device` for `kiseki-sim --can`.
+- Tests use `owner::private_lock_dir_for_tests` (finding 4); a `--sim` daemon takes no lock (tested).
+- `kiseki-cli --config` keeps its persistent locks for the session (finding 5); USB node locks go with the port (`Ownership::persistent`, finding 6) in the daemon and the CLI.
+- Docs: daemon-proposal section 13 (threat model, identity, residuals, cloexec), host-architecture, user pages 04/08/09, decisions rows, hardware test 227 (unplug/replug, absent-then-plugged polling, reset during an interactive session), development.md.
+

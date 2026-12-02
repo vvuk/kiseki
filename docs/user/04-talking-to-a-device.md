@@ -24,6 +24,12 @@ A device another Kiseki program owns (a running `kiseki-daemon`, another
 another Kiseki process (pid N, kiseki-daemon); stop that process ...`.
 There is no override: two programs on one serial port steal each other's
 replies. Ask the daemon (`kiseki-cli --daemon status`) or stop it first.
+This holds for every name of the board: before opening a path, the CLI
+reads the USB id of the board behind it from the kernel (nothing is sent)
+and is refused if another program owns that id, even while that program
+has no port open (the board just reset or came back as another
+`/dev/ttyACM*`). A `kiseki-cli --config ... machine` session owns its
+boards the same way until it ends.
 
 A simulated device that keeps its state between commands, as a real board
 does:

@@ -458,8 +458,13 @@ not involve. Sources of traffic, and the gaps found and fixed:
   outputs alive (ksk-ah7s). A second process no longer reaches a board
   another process owns: every device is claimed (an exclusive `flock` per
   device, `kiseki_link::owner`) before any is opened, and refused with
-  the owner's pid and program (ksk-67fo; `docs/daemon-proposal.md`
-  section 13 "Device ownership").
+  the owner's pid and program. A serial node opened by any path also
+  claims the USB identity of the board behind it (read from sysfs and
+  the by-id links, nothing sent), so a board a daemon or a `kiseki-cli
+  --config` session owns by id is refused under every name, also while
+  its port is closed (absent, re-enumerated under another `ttyACM*`,
+  between retries); a USB board's node lock goes with its port
+  (ksk-67fo; `docs/daemon-proposal.md` section 13 "Device ownership").
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request

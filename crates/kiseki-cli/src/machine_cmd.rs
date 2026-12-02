@@ -310,7 +310,10 @@ pub fn main(args: &[String]) -> Res {
     } else {
         cfg
     };
+    // Held until this function returns (the end of the session).
+    let _session_claims: Vec<kiseki_machine::Ownership>;
     let (sim, links) = if o.sim || all_sim {
+        _session_claims = Vec::new();
         let so = SimOptions {
             clock: virtual_time.then(|| kiseki_time::World::new(o.seed)),
             seed: o.seed,
@@ -363,6 +366,12 @@ pub fn main(args: &[String]) -> Res {
         }
         (Some(s), l)
     } else {
+        // Device ownership (ksk-67fo): every device's locks before any is
+        // touched; the identity locks (and the nodes without a USB
+        // identity) are kept for the whole session, like the daemon's, so
+        // a board that resets or re-enumerates during the session stays
+        // ours under every name. A USB node's lock goes with its port.
+        let claimed = kiseki_machine::claim_devices(&cfg)?;
         let (l, notes) = kiseki_machine::open_links_with(
             &cfg,
             &kiseki_machine::OpenOptions {
@@ -370,6 +379,7 @@ pub fn main(args: &[String]) -> Res {
                 ..Default::default()
             },
         )?;
+        _session_claims = claimed.into_iter().filter(|c| c.persistent()).collect();
         for n in notes {
             eprintln!("note: {n}");
         }

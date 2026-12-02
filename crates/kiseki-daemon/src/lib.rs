@@ -43,23 +43,30 @@ use std::sync::{Arc, Mutex};
 /// them; nothing runs at close.
 ///
 /// Device ownership (`kiseki_link::owner`, ksk-67fo): the source keeps
-/// the device locks of its last successful claim for as long as it lives
-/// (the daemon's life), across closed sessions, `no-device` retries,
-/// faults, reconnects and reloads, so no other process can take a device
-/// while the port is closed between attempts. Each attempt claims the
-/// config's devices before opening any; a refusal (another process owns a
-/// device) fails the attempt with that error, keeping the locks already
-/// held. A successful claim replaces the held set, so a reload that drops
-/// a device releases it.
+/// the persistent locks of its last successful claim for as long as it
+/// lives (the daemon's life): each device's identity (USB id and
+/// previous id, CAN device, CAN interface) and the node of a device that
+/// has no USB identity (a pty, a non-USB tty), across closed sessions,
+/// `no-device` retries, faults, reconnects and reloads. Every opener of a
+/// serial node by any path also takes the USB identity of the board
+/// behind it, so no other process can take an owned board while the port
+/// is closed between attempts, under its old or a new `ttyACM*` name. The
+/// node lock of a USB board is held only by the open link (it goes with
+/// the port), so another board that later gets that node number is not
+/// blocked. Each attempt claims the config's devices before opening any;
+/// a refusal (another process owns a device) fails the attempt with that
+/// error, keeping the locks already held. A successful claim replaces the
+/// held set, so a reload that drops a device releases it.
 pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
     let mut held: Vec<kiseki_machine::Ownership> = Vec::new();
     Box::new(move |cfg| {
         let claimed = kiseki_machine::claim_devices(cfg).map_err(|e| e.to_string())?;
-        // Old handles go only after the new ones are held (shared ones
-        // stay locked throughout).
+        // The node locks in `claimed` are held until the links have
+        // their own; the old set goes only after the new one is held.
+        let opened = kiseki_machine::open_links_with(cfg, &opts);
         held.clear();
-        held.extend(claimed);
-        kiseki_machine::open_links_with(cfg, &opts)
+        held.extend(claimed.into_iter().filter(|o| o.persistent()));
+        opened
             .map(|(links, notes)| Links {
                 links,
                 notes,

@@ -13,8 +13,16 @@ use kiseki_link::socketcan_io::SocketCanIo;
 use kiseki_link::{BlockingLink, Link};
 use std::time::Duration;
 
+/// One at a time: `vcan_partial_message_never_blocks_a_receive` reads an
+/// unfiltered socket, which also sees the round trip's frames when the two
+/// run in parallel (seen once in the ksk-67fo fix round).
+static VCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn vcan_roundtrip() {
+    let _one = VCAN.lock().unwrap_or_else(|p| p.into_inner());
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let ifname = std::env::var("KISEKI_VCAN").unwrap_or_else(|_| "vcan0".into());
     let (Ok(a), Ok(b)) = (SocketCanIo::open(&ifname), SocketCanIo::open(&ifname)) else {
         eprintln!(
@@ -38,6 +46,9 @@ fn vcan_roundtrip() {
 /// within its deadline and a zero timeout or `try_recv` never blocks.
 #[test]
 fn vcan_partial_message_never_blocks_a_receive() {
+    let _one = VCAN.lock().unwrap_or_else(|p| p.into_inner());
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     use kiseki_link::can::{CanFrameIo, Fragmenter};
     use kiseki_link::mem::BlockingCanIo;
     use std::time::Instant;

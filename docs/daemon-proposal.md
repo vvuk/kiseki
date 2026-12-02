@@ -917,17 +917,36 @@ reported, a failed remove is reported by the recover.
 
 | hazard | mechanism | bound |
 |---|---|---|
-| a second host process (another daemon, `kiseki-cli --config`, the plain `kiseki-cli`, `kiseki-cli devices`, `bootloader`) talks to a board a running print owns: its bring-up (failed: `make_safe` halts and releases every motor; succeeded: configure releases the configured steppers) kills the print and drops an unbraked Z; two readers on one tty steal each other's bytes | every host open of a device goes through a lock first (`kiseki_link::owner`): an exclusive non-blocking `flock` on a lock file per device in one lock directory. `SerialLink::open` and `SocketCanIo::open` take it themselves, so no open site can skip it; `open_links_with` claims every device of the config (sorted, all or nothing) before touching any. The daemon's link source keeps the locks of its last successful claim for the daemon's life (through `no-device` retries, faults, `session.reconnect`, `config.reload`), not per port open | the second process is refused before it opens the device: not one byte, not an Identify (asserted on a pty's master side, `kiseki-daemon/tests/ownership.rs`). The kernel drops the lock with the owner's last descriptor (exit, crash, `kill -9`): no stale lock exists to recover |
+| a second host process (another daemon, `kiseki-cli --config`, the plain `kiseki-cli`, `kiseki-cli devices`, `bootloader`) talks to a board a running print owns: its bring-up (failed: `make_safe` halts and releases every motor; succeeded: configure releases the configured steppers) kills the print and drops an unbraked Z; two readers on one tty steal each other's bytes | every host open of a device goes through a lock first (`kiseki_link::owner`): an exclusive non-blocking `flock` on a lock file per device in one lock directory. `SerialLink::open` and `SocketCanIo::open` take it themselves, so no host open site can skip it (a simulated device, `SocketCanIo::open_device`, takes none); `open_links_with` claims every device of the config (sorted, all or nothing) before touching any. Opening a serial node by any path also claims the USB identity of the board behind it (sysfs and by-id, nothing sent), so an identity owner is never bypassed by a path. The daemon's link source and an interactive `kiseki-cli --config` session keep the identity locks of their last successful claim for their life (through `no-device` retries, faults, `session.reconnect`, `config.reload`), not per port open | the second process is refused before it opens the device: not one byte, not an Identify (asserted on a pty's master side, `kiseki-daemon/tests/ownership.rs`). The kernel drops the lock with the owner's last descriptor (exit, crash, `kill -9`): no stale lock exists to recover |
 
 What is locked (lock files in `$KISEKI_LOCK_DIR`, default `/run/lock/kiseki`):
 
 * `dev-<major>-<minor>.lock`: the serial node a path resolves to (symbolic
   links followed), so `/dev/ttyACM0`, its `/dev/serial/by-id` name and a
-  `path=` symlink contend. A `path=` link has no id before Identify, so
-  the node is all that is locked for it.
-* `usb-<id>.lock`: a `link id=` device by identity (and its `previous-id`),
-  held even while the device is absent, so a board that re-enumerates
-  (reset, bootloader, a reflash that renames it) stays owned. This is the
+  `path=` symlink contend. The node lock of a USB board is held only while
+  its port is open (the link holds it): when the port closes or the board
+  disappears it goes, so another board that later gets the same
+  `ttyACM*` number is not blocked by a stale owner. A node with no USB
+  identity (a pty, a non-USB tty: its number cannot pass to another board)
+  stays locked by a long-lived owner.
+* `usb-<id>.lock`: a USB device by identity. A `link id=` device's id (and
+  its `previous-id`) is held even while the device is absent. And every
+  opener of a serial node by any path (`SerialLink::open`, so the plain
+  CLI, `devices`, `bootloader`, a `path=` config) also claims the identity
+  of the board behind that node, all or nothing with the node lock. The
+  identity is found without talking to the device
+  (`kiseki_link::owner::usb_ids_of_node`): from sysfs, the kernel's own
+  record (`/sys/dev/char/<major>:<minor>` up to the USB interface's
+  `bInterfaceNumber` and the device's `manufacturer`, `product` and
+  `serial`, formed into udev's by-id name), present as soon as the node
+  is, with or without udev; and from the `/dev/serial/by-id` links that
+  resolve to the same node (udev's record, a few milliseconds later). Both
+  map to an id by the one function the by-id lookup uses (`usb_id_of`). A
+  pty, a non-USB tty or a board that is not a Kiseki device (a bootloader)
+  has none. So a board another process owns by id is refused under every
+  name, also while its owner has no port open: absent, back under another
+  `ttyACM*`, between two `no-device` retries; the owner keeps it across a
+  reset, a bootloader or a reflash that renames it. This is the
   primitive the future flash tool (`docs/firmware-flash-proposal.md` 4.2)
   needs: one owner may hold the old and the new id at once, with no port
   open (`kiseki_link::owner::claim_all`, `Claim::UsbId`, `Claim::CanDevice`).
@@ -938,7 +957,7 @@ What is locked (lock files in `$KISEKI_LOCK_DIR`, default `/run/lock/kiseki`):
 
 Choices (PROPOSED, `docs/decisions.md`): the directory (`/run/lock` is a
 world-writable sticky tmpfs on Debian-family systems and is not aged by
-cleaners; the directory is created mode 1777); an unusable directory is a
+cleaners); an unusable directory is a
 refusal, not a fallback (two processes falling back to different places
 would not contend); a second daemon on an owned device does not refuse to
 start: it stays in `no-device` with the ownership error in `last_error`
@@ -951,10 +970,35 @@ sees:
 device `main`: cannot open /dev/serial/by-id/usb-Kiseki_..-if00: /dev/serial/by-id/usb-Kiseki_..-if00 is in use by another Kiseki process (pid 1234, kiseki-daemon); stop that process (or send the command to the daemon that owns the printer) and try again
 ```
 
+Lock directory and files, threat model (PROPOSED): local users of a
+shared machine. Kiseki must never damage a file through the lock
+directory; denial of service stays possible. The directory must be a real
+directory (checked with `lstat` on every claim, never trusted because it
+exists), owned by root or the current user, and sticky if world-writable;
+anything else is refused with the reason. A missing directory is created,
+then checked (so a race with another process creating it is decided by the
+check, not by who was first): mode `1777` when root creates it, `0755`
+when a user does (it then serves only that user, since others refuse a
+directory neither they nor root own). Several users' Kiseki programs need
+a root-made directory: `docs/user/examples/kiseki-tmpfiles.conf`
+(`d /run/lock/kiseki 1777 root root -`). A lock file is opened with
+`O_NOFOLLOW | O_NOCTTY | O_CLOEXEC` (never through a symbolic link, never
+truncated through one), must be a regular file with one link (`fstat`),
+and the owner text is written only after the lock is held and the path
+was checked to still name the locked inode (a file removed or replaced
+between open and lock is retried, four times, then refused). What stays
+possible for another local user: holding or pre-creating lock files
+(every Kiseki process is then refused for that device), creating
+`/run/lock/kiseki` first (then only that user's processes can use it),
+and with write access to the directory, removing a lock file while it is
+held (only its owner or root can in a sticky directory: a second process
+then locks a new file of the same name; nothing in Kiseki removes one).
+The owner text (`pid N, program`) is a hint as recorded by the holder.
+
 Inside one process the locks are shared (a counted handle; the lock goes
-with the last one). A `fork` copies the descriptors until the child's
-exec closes them (`O_CLOEXEC`), so a child process holds the lock for
-that instant; no host binary forks. On top, serialport opens every tty
+with the last one). The lock descriptor is close-on-exec: a child process
+(`kiseki-cli machine` runs `stty` to set the terminal) never holds a lock
+(tested). On top, serialport opens every tty
 with `TIOCEXCL` (a second open gets `EBUSY` while the port is open,
 except for root): defence while a port is open, not between retries.
 
@@ -963,13 +1007,28 @@ now only reaches boards this process owns, which is what it was written
 for; narrowing it would leave a dead host's motors on boards the config
 does not name enabled.
 
+Only hosts lock. A simulated device (`kiseki-sim --can`, which opens the
+interface with `SocketCanIo::open_device`, and the device end of a
+simulator pty) takes no lock, so simulated devices and one host share a
+`vcan` interface (`kiseki-host/tests/vcan_sim_process.rs`, two
+processes). A host that opens a simulator's pty (`kiseki-cli --sim
+--pty`, the tests) locks it like any tty, in the lock directory in effect;
+plain `--sim` (in memory) takes no lock. Tests never use the system
+directory: each test process sets its own
+(`kiseki_link::owner::private_lock_dir_for_tests`) and passes it to the
+binaries it starts.
+
 Residuals: a host on another machine on the same CAN bus (the lock is
 per machine); a program that ignores the lock (an old binary, another
 firmware's host, `cat /dev/ttyACM0`; root also bypasses `TIOCEXCL`);
-processes that see different `KISEKI_LOCK_DIR` values; a tty device number
-reused by another board after an unplug (the owner holds a lock that now
-names that board; it identifies before use and refuses a wrong id).
-Hardware test 227.
+processes that see different `KISEKI_LOCK_DIR` values; the local denial
+of service above; a board whose identity cannot be read when it is opened
+by path (sysfs not mounted and no by-id link: a container) is locked by
+its node only; a board in its bootloader (not a Kiseki USB name) has no
+identity, so the flash tool must hold the identity itself
+(`docs/firmware-flash-proposal.md` 4.2). The node of a USB board no
+longer outlives its port, so a `ttyACM*` number another board gets after
+an unplug is never blocked (review finding 6). Hardware test 227.
 
 ## 14. Slice 2b as built (2026-12-01, ksk-2j7t)
 

@@ -14,21 +14,10 @@ use kiseki_link::mem::BlockingCanIo;
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 
-/// Where udev links USB serial devices by their identity.
-pub const USB_BY_ID_DIR: &str = "/dev/serial/by-id";
-/// Name prefix udev gives a Kiseki device (manufacturer `Kiseki`, product
-/// `Kiseki device`, then the serial number = device id).
-pub const USB_NAME_PREFIX: &str = "usb-Kiseki_Kiseki_device_";
-/// Suffix of the CDC-ACM interface.
-pub const USB_NAME_SUFFIX: &str = "-if00";
-
-/// The device id in a `/dev/serial/by-id` entry name, if it is a Kiseki
-/// device.
-pub fn usb_id_of(name: &str) -> Option<&str> {
-    name.strip_prefix(USB_NAME_PREFIX)?
-        .strip_suffix(USB_NAME_SUFFIX)
-        .filter(|s| !s.is_empty())
-}
+// The by-id directory, the udev name rule and the one mapping from a by-id
+// name to a device id live with the ownership locks, which map a serial
+// node to its USB identity by the same rule.
+pub use kiseki_link::owner::{USB_BY_ID_DIR, USB_NAME_PREFIX, USB_NAME_SUFFIX, usb_id_of};
 
 /// Every Kiseki USB device in `dir`: (device id, path), sorted by id. A
 /// missing directory is an empty list (udev creates it only while some

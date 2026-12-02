@@ -75,8 +75,13 @@ holding. Stops are immediate, without deceleration.
   stop that process ...`. Stop the owner first (or send the command to
   the daemon). The lock lives in `/run/lock/kiseki` (`KISEKI_LOCK_DIR`
   changes it, for every process alike) and goes away when the owner exits
-  or is killed. It does not stop a second computer on the same CAN bus or
-  a program that is not Kiseki (simulator and pty only; hardware test 227).
+  or is killed. The owner keeps the board under every name: a program
+  that opens `/dev/ttyACM0` is refused if the board behind it is owned by
+  its USB id, also while the owner's port is closed (the board unplugged
+  or reset, the daemon between retries, an interactive `kiseki-cli
+  --config ... machine` session). It does not stop a second computer on
+  the same CAN bus or a program that is not Kiseki (simulator and pty
+  only; hardware test 227). Simulated devices (`kiseki-sim`) take no lock.
 * A machine left in the faulted state releases its drivers after 10 minutes
   (`faulted-release-timeout`).
 

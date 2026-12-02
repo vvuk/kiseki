@@ -5666,7 +5666,34 @@ pull-ups off, 100 kHz).
   kill -TERM <pid of b>; kiseki-cli --serial /dev/ttyACM0 identify            # answers
   ```
 
+  Then, with one daemon owning the board again (`kiseki-daemon --config
+  ... &`, idle), the identity steps (drivers off throughout):
+
+  ```sh
+  # Unplug and replug while owned: the daemon goes no-device, then idle.
+  # Between the replug and the daemon's next retry (up to 2 s), by path:
+  kiseki-cli --serial /dev/ttyACM0 identify      # refused, names the daemon
+  # (also if the board came back as ttyACM1: try that name)
+  # Absent board, then plug it in while a plain CLI polls the path:
+  #   unplug; in a second shell:
+  while ! kiseki-cli --serial /dev/ttyACM0 identify; do sleep 0.2; done
+  #   plug the board in: every attempt is refused (`USB device `<id>` ...
+  #   is in use ... kiseki-daemon`) until you stop the loop; the daemon
+  #   comes up idle and its log shows no session error.
+  # A board reset by its button during an interactive session:
+  kill -TERM <daemon>; kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
+  #   in another shell, after pressing reset: kiseki-cli --serial /dev/ttyACM0 identify -> refused (kiseki-cli)
+  ```
+
 - **Expected:** each refusal prints `... is in use by another Kiseki
   process (pid N, kiseki-daemon); stop that process ...` and the first
   daemon's log shows no session error; `ls /run/lock/kiseki` lists
-  `dev-166-*.lock` and `usb-*.lock`.
+  `dev-166-*.lock` and `usb-*.lock`. While the board is unplugged or
+  between replug and retry no `kiseki-cli` reaches it under any name (the
+  firmware's link statistics, if read later, show no stray Identify), and
+  `dev-166-*` of a node the board no longer has is not locked (`flock -n
+  /run/lock/kiseki/dev-166-0.lock true` succeeds after the board moved to
+  `ttyACM1`). Not testable without hardware: the sysfs record of a real
+  CDC-ACM tty at the instant it appears (the unit test reads this
+  machine's sysfs for plugged boards; the ownership tests use ptys behind
+  a fake by-id directory).

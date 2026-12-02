@@ -21,7 +21,6 @@ use kiseki_host::{Client, Event, HostError};
 use kiseki_motion_eval::{ONE, RawPosition};
 use kiseki_proto::*;
 use kiseki_time::{Clock, Joiner, Lock, LockGuard, Monitor};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -112,7 +111,9 @@ pub fn open_links_report(
 /// a USB device by its id (and its `previous-id`; held even while it is
 /// absent) and, when present, by the node its `/dev/serial/by-id` entry
 /// resolves to (found by listing the directory, nothing opened); a `path=`
-/// device by the node its path resolves to; a CAN device by
+/// device by the node its path resolves to and the USB identity of the
+/// board behind that node, if any ([`kiseki_link::owner::usb_ids_of_node`]:
+/// sysfs and by-id, nothing opened); a CAN device by
 /// (interface, id), and each CAN interface once (discovery is bus-wide).
 /// Simulated devices need none.
 pub fn device_claims(cfg: &PrinterConfig) -> Result<Vec<kiseki_link::owner::Claim>, MachineError> {
@@ -128,7 +129,7 @@ pub fn device_claims(cfg: &PrinterConfig) -> Result<Vec<kiseki_link::owner::Clai
                 }
                 // Absent: the identity locks above are what is held.
                 if let Ok(p) = crate::devices::find_usb_for(
-                    Path::new(crate::devices::USB_BY_ID_DIR),
+                    &kiseki_link::owner::identity_roots().by_id,
                     &d.name,
                     id,
                     d.link.previous_id.as_deref(),
@@ -292,7 +293,7 @@ pub fn open_links_with(
                     msg: e.to_string(),
                 }),
             Transport::UsbId { id } => crate::devices::find_usb_for(
-                Path::new(crate::devices::USB_BY_ID_DIR),
+                &kiseki_link::owner::identity_roots().by_id,
                 &d.name,
                 id,
                 d.link.previous_id.as_deref(),

@@ -33,8 +33,8 @@ pub enum SocketCanError {
 #[derive(Debug, Clone)]
 pub struct SocketCanIo {
     sock: Arc<CanSocket>,
-    /// The interface lock, held while any clone is alive.
-    _owner: crate::owner::Ownership,
+    /// The interface lock (host side), held while any clone is alive.
+    _owner: Option<crate::owner::Ownership>,
 }
 
 impl SocketCanIo {
@@ -70,6 +70,21 @@ impl SocketCanIo {
     /// with [`SocketCanError::Owned`] without opening a socket.
     pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
         let owner = crate::owner::claim_can(ifname)?;
+        Self::open_socket(ifname, Some(owner))
+    }
+
+    /// Open `ifname` without claiming it: for a DEVICE on the bus (the
+    /// simulated device `kiseki-sim --can`), never for a host. Only hosts
+    /// lock (review finding 3 of ksk-67fo): several simulated devices and
+    /// one host share an interface.
+    pub fn open_device(ifname: &str) -> Result<Self, SocketCanError> {
+        Self::open_socket(ifname, None)
+    }
+
+    fn open_socket(
+        ifname: &str,
+        owner: Option<crate::owner::Ownership>,
+    ) -> Result<Self, SocketCanError> {
         let sock = CanSocket::open(ifname)?;
         // Every read and write is non-blocking: `try_*` never waits, and a
         // timed receive waits only in `poll` (see `recv_frame_timeout`).

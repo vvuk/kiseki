@@ -50,6 +50,8 @@ fn config(dir: &Path) -> PrinterConfig {
 
 #[test]
 fn a_retried_failing_bring_up_keeps_a_dead_hosts_board_released() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let dir = std::env::temp_dir().join(format!("kiseki-daemon-failed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

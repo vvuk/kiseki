@@ -497,18 +497,24 @@ fn clean_trigger(kinds: &[Kind]) {
 
 #[test]
 fn pty_to_pty_clean_trigger() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     clean_trigger(&[Kind::Pty, Kind::Pty]);
 }
 
 #[cfg(feature = "socketcan")]
 #[test]
 fn vcan_sensor_pty_motors_clean_trigger() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     clean_trigger(&[Kind::Pty, Kind::Vcan]);
 }
 
 #[cfg(feature = "socketcan")]
 #[test]
 fn vcan_to_vcan_clean_trigger() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     clean_trigger(&[Kind::Vcan, Kind::Vcan]);
 }
 
@@ -516,6 +522,8 @@ fn vcan_to_vcan_clean_trigger() {
 #[test]
 #[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_relay_latency_distribution() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
     let mut lats = Vec::new();
@@ -551,6 +559,8 @@ fn pty_relay_latency_distribution() {
 #[test]
 #[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_lost_first_stop_is_resent() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
     r.drop_stops.store(1, Ordering::Relaxed);
@@ -583,6 +593,8 @@ fn pty_lost_first_stop_is_resent() {
 /// device's keepalive is the backstop. The run reports the link error.
 #[test]
 fn pty_sensor_link_dies_mid_move() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
     endstop(&r, 1, 0, 100_000);
@@ -630,6 +642,8 @@ fn pty_sensor_link_dies_mid_move() {
 #[test]
 #[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_sensor_silent_stops_via_keepalive() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
     endstop(&r, 1, 0, 100_000);
@@ -697,6 +711,8 @@ fn fill(f: &mut std::fs::File) -> usize {
 /// reads again, is stopped by the queued stop rather than its keepalive.
 #[test]
 fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty, Kind::Pty]).unwrap();
     // Baseline: clean trigger with both motor devices.
@@ -785,6 +801,8 @@ fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
 #[test]
 #[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_already_triggered_after_a_move() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
     endstop(&r, 1, 0, 1000);
@@ -813,6 +831,8 @@ fn pty_already_triggered_after_a_move() {
 /// clock fit keeps.
 #[test]
 fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty]).unwrap();
     let c = &mut r.devs[0].client;
@@ -852,6 +872,8 @@ fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
 #[test]
 #[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_error_path_stops_the_healthy_device_promptly() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty, Kind::Pty]).unwrap();
     r.sim(2).set_input(0, InputSource::Level(false));
@@ -920,6 +942,8 @@ fn pty_error_path_stops_the_healthy_device_promptly() {
 #[cfg(feature = "socketcan")]
 #[test]
 fn vcan_hub_drop_with_a_partial_message() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    kiseki_link::owner::private_lock_dir_for_tests();
     use kiseki_link::can::{CanFrameIo, Fragmenter};
     use kiseki_link::canlink::CanLink;
     use kiseki_link::socketcan_io::SocketCanIo;

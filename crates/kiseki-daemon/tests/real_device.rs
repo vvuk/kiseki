@@ -134,6 +134,8 @@ fn plug(link: &Path, sim: &SimPrinter) {
 
 #[test]
 fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
+    // Never the system lock directory (review finding 4 of ksk-67fo).
+    let locks = kiseki_link::owner::private_lock_dir_for_tests();
     let dir = std::env::temp_dir().join(format!("kiseki-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -161,6 +163,7 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
     let sock = dir.join("d.sock");
     let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
         .current_dir(root())
+        .env(kiseki_link::owner::LOCK_DIR_ENV, &locks)
         .arg("--config")
         .arg(&cfg_path)
         .arg("--board-dir")
