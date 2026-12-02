@@ -496,9 +496,10 @@ fn wait_for_node(
             }
         }
         if env.interrupted() {
-            return Err(Failure::failed(format!(
+            return Err(in_bootloader(format!(
                 "interrupted while waiting for {name}'s bootloader: it was asked to reset into Katapult and was NOT written. \
-                 Its old image is intact; it is waiting in Katapult (power-cycle to start the old image) or running the old image"
+                 Its old image is intact; it is waiting in Katapult (power-cycle to start the old image) or running the old image. {}",
+                recover(iface, uuid)
             )));
         }
         if clock.now() >= end {
@@ -507,14 +508,15 @@ fn wait_for_node(
                  seen: {}; nodes of other boards are never used. {name} is probably running its old image (the reset did not \
                  reach Katapult; a Katapult built for another bit rate is not heard), or its Katapult has another UUID than the \
                  one computed from the chip id (hardware test 238). Check with `kiseki-cli devices --can {iface}`; power-cycle \
-                 to start the old image",
+                 to start the old image. {name} may be waiting in Katapult: {}",
                 uuid_hex(uuid),
                 p.timeouts.bootloader.as_secs(),
                 if seen.is_empty() {
                     "none".into()
                 } else {
                     seen.iter().map(uuid_hex).collect::<Vec<_>>().join(", ")
-                }
+                },
+                recover(iface, uuid)
             )));
         }
         clock.sleep(p.timeouts.poll);

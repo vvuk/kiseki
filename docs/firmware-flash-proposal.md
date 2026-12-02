@@ -663,7 +663,7 @@ refusals (moving always; a driver enabled or a heater on unless
 board's UUID refuses (two chips, one UUID), other waiting nodes are named
 and ignored; the notice and confirmation; signals held; the bootloader
 request over the node link (a lost reply is not a failure by itself);
-query every 100 ms for 10 s until the computed UUID answers; set node id
+query every 100 ms for 10 s until the computed UUID answers (a signal meanwhile: exit 3, the board may be in Katapult, the message gives the rerun with `--katapult-uuid <computed UUID>`; a timeout: exit 1, the same rerun given, the UUIDs seen listed as information only); set node id
 128 for that UUID; GET_CANBUS_ID on `0x200`/`0x201` must give it (else
 nothing is written); slice 2's session (CONNECT checks, read-back check
 before writing, blocks, EOF, read-back of every block, COMPLETE); the
@@ -713,11 +713,11 @@ written build hash (`tests_can.rs`): success, the simulator's describe and
 the host's hash agree, a crowded bus (another waiting Katapult, a stale node
 holding 128, another firmware's node), stream frame faults, the node never
 appearing under the computed UUID, no chip id, not found (waiting nodes
-listed), a signal mid-transfer then the rerun by `--katapult-uuid`, the
+listed), a signal while waiting for the node and a timeout with another UUID on the bus (both name the computed UUID), a signal mid-transfer then the rerun by `--katapult-uuid`, the
 three confirmation cases, `--katapult-uuid` without a node, a wrong build
 hash and no come-back. `cargo build-fw` plan and flag tests
 (`kiseki-fwbuild` `tests/printer.rs`). Not tested: a real SocketCAN
-interface (no `vcan` test was added; `SystemEnv::can_port` is the existing
+interface (no `vcan` test was added; residual: a non-Katapult node of other firmware whose id maps to `0x200`/`0x201` would mix frames into the session, which fails safe by the CRC, resend rules and the read-back of every block; `SystemEnv::can_port` is the existing
 `SocketCanIo` behind the trait); another schema on CAN (the simulator has
 no knob for its schema hash; the check is the same comparison as slice 2's).
 

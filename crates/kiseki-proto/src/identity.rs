@@ -264,7 +264,8 @@ pub const fn fasthash64(buf: &[u8], seed: u64) -> u64 {
 /// (STM32: the 12 UID bytes in memory order; RP2040: the 8-byte unique id
 /// of its flash chip): [`fasthash64`] with [`UID_HASH_SEED`] (user
 /// decision 2026-12-02); 0 for a chip without one (empty `uid`), meaning
-/// "not known". Its low 6 bytes are the chip's Katapult CAN UUID
+/// "not known" (a chip whose real hash is exactly 0, probability 2^-64, is
+/// therefore also reported as unknown and refused: safe). Its low 6 bytes are the chip's Katapult CAN UUID
 /// ([`katapult_can_uuid`]). Device ids and discovery keys keep [`hash64`].
 pub const fn uid_hash(uid: &[u8]) -> u64 {
     if uid.is_empty() {

@@ -6210,7 +6210,8 @@ the re-flash of #234 through the running image).
   (Katapult waits); then
 
   ```sh
-  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash          # expect: not found, the waiting UUID listed
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print   # dry run first: read the plan, nothing is sent
+  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash          # with the user present; expect: not found, the waiting UUID listed
   cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash \
       --katapult-uuid <the UUID listed> < /dev/null                                         # expect: refused, no terminal
   cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash \

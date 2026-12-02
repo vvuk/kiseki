@@ -419,7 +419,12 @@ Per-node identifiers once assigned: CAN id = `0x100 + 2 * nodeid`.
   mapping.
 - Conflict detection: a node that sees traffic it did not send on its own
   reply identifier assumes a duplicate id and drops its own. With the set-id
-  rule above, two nodes cannot keep one id for long.
+  rule above, two nodes cannot keep one id for long. (Source: the user's
+  description above, the same text as the rest of this table. The simulated
+  Katapult, `cansim.rs`, applies this drop to any foreign frame on its reply
+  id, which is the reading of that sentence, not a separate fact; only
+  `crowded_bus_addresses_only_ours` relies on it, through its stale node.
+  A real node may differ in what counts as foreign.)
 - Before an id is assigned a node listens only on `0x3F0`; anything it would
   have sent as a command reply is discarded.
 

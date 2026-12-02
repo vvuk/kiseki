@@ -209,6 +209,8 @@ struct CanEnv {
     asked: u32,
     /// Interrupted once the board's Katapult holds this many blocks.
     interrupt_after_blocks: Option<usize>,
+    /// Interrupted once the Kiseki device has left the bus (the bootloader request was sent).
+    interrupt_after_reset: bool,
     elf: Vec<u8>,
 }
 
@@ -221,6 +223,7 @@ impl CanEnv {
             answer: true,
             asked: 0,
             interrupt_after_blocks: None,
+            interrupt_after_reset: false,
             elf: crate::image::tests::elf(&[(START, &image())]),
         }
     }
@@ -260,8 +263,17 @@ impl Env for CanEnv {
         self.log.push(line.to_string());
     }
     fn interrupted(&self) -> bool {
-        self.interrupt_after_blocks
-            .is_some_and(|n| self.b.node.lock().unwrap().dev.block_addrs.len() >= n)
+        (self.interrupt_after_reset
+            && self
+                .b
+                .devices
+                .lock()
+                .unwrap()
+                .first()
+                .is_some_and(SimHandle::is_finished))
+            || self
+                .interrupt_after_blocks
+                .is_some_and(|n| self.b.node.lock().unwrap().dev.block_addrs.len() >= n)
     }
     fn can_port(
         &mut self,
@@ -607,4 +619,40 @@ fn never_comes_back() {
         r.message
     );
     assert!(written(&e));
+}
+
+/// A signal while waiting for the node after the bootloader request: the
+/// board may be in Katapult, so exit 3 naming the computed UUID (finding 1).
+#[test]
+fn interrupted_while_waiting_names_uuid() {
+    let b = bench(&UID, true, Some(NEW));
+    b.node.lock().unwrap().uuid = [9, 9, 9, 9, 9, 9];
+    let mut e = CanEnv::new(b);
+    e.interrupt_after_reset = true;
+    let r = run_req(&mut e, "vcan-test12", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
+    assert!(
+        r.message
+            .contains(&format!("--katapult-uuid {}", uuid_hex(&uuid()))),
+        "{}",
+        r.message
+    );
+}
+
+/// The wait times out with another Katapult UUID on the bus: the message
+/// gives the rerun with the computed UUID, and lists the one seen (finding 2).
+#[test]
+fn wait_timeout_names_computed_uuid() {
+    let b = bench(&UID, true, Some(NEW));
+    b.node.lock().unwrap().uuid = [9, 9, 9, 9, 9, 9];
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test13", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed, "{}", r.message);
+    assert!(
+        r.message
+            .contains(&format!("--katapult-uuid {}", uuid_hex(&uuid()))),
+        "{}",
+        r.message
+    );
+    assert!(r.message.contains("090909090909"), "{}", r.message);
 }
