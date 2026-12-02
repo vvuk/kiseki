@@ -105,7 +105,7 @@ Facts: RP2040 datasheet (`rp2040_datasheet_build-4c5ccacb2c2f.pdf`, build
 |---|---|
 | entry | Kiseki's `kiseki/bootloader/enter` with `BootloaderKind::RomUsb` (built); the BOOTSEL button at power-on |
 | USB | `2e8a:0003`, two interfaces usable at once: mass storage (drive `RPI-RP2`, FAT16, files `INFO_UF2.TXT`, `INDEX.HTM`) and PICOBOOT (vendor bulk interface) |
-| UF2 rules | family id `0xe48bff56`, 256-byte payloads, flash at `0x1000_0000`; the device reboots after the last block; partially filled sectors other than the last may be written wrongly (erratum RP2040-E14); `kiseki-uf2` writes full sectors (check, OPEN O3) |
+| UF2 rules | family id `0xe48bff56`, 256-byte payloads, flash at `0x1000_0000`; the device reboots after the last block; partially filled sectors other than the last may be written wrongly (erratum RP2040-E14); `kiseki-uf2` completes every touched sector but the last with zero pages (closed in slice 3, section 13) |
 | PICOBOOT | 32-byte commands, magic `0x431fd10b`; EXCLUSIVE_ACCESS `0x01`, REBOOT `0x02`, FLASH_ERASE `0x03` (4 KiB sectors), READ `0x84`, WRITE `0x05`, EXIT_XIP `0x06`, ENTER_XIP `0x07` |
 | not in the doc | how a write error is reported over mass storage ("not all operating systems notify you") |
 
@@ -524,3 +524,87 @@ Not shown without hardware (tests 231, 232): every interface fact in
 a real Katapult, the NACK behaviour, the CONNECT layout and MCU string,
 block size, REQUEST_BLOCK's reply layout, page-wise erase, the USB id and
 the time Katapult takes to appear, the come-back after COMPLETE.
+
+## 13. Slice 3 as built (ksk-gfgx, simulator and fakes only)
+
+Code in `crates/kiseki-flash`: `picoboot/proto.rs` (the 32-byte command,
+the status reply; every value from the RP2040 datasheet build
+4c5ccacb2c2f section 2.8.5 pp. 143-148, tables 175-187), `picoboot/client.rs`
+(the `PicobootUsb` trait: bulk out, bulk in, the two vendor control
+requests; `Picoboot`: token, data phase, zero-length acknowledgement, a
+stall read out with GET_COMMAND_STATUS and cleared with INTERFACE_RESET;
+`write_image`), `picoboot/sim.rs` (`SimRom`: NOR flash that ANDs without an
+erase, alignment and range refusals with table 187's status, faults: stall,
+short read, vanish, timeout, wrong read-back; and the mass-storage UF2 rule
+for comparison), `picoboot/usb.rs` (the only real USB I/O: sysfs scan for
+`2e8a:0003` with the usbfs node's access checked without opening it, nusb
+open of the vendor interface found by class and endpoint type, the udev
+rule text), `rpflow.rs` (the method's flow, `--usb-path`, `--uf2-dir`,
+`--print`). `kiseki-uf2` gained `flash_pages` (the pages both ways write,
+with the RP2040-E14 fill), `check_e14`, `uf2_pages`, `rp2040_pages`.
+`cargo build-fw` gained `--usb-path` and `--uf2-dir`; in board mode a
+`--device-id` is now the id the flash step uses.
+
+The flow, in order: the ELF's flash pages are derived and checked against
+the board file's flash (aligned, inside `0x1000_0000` + flash size; the
+RP2040 wraps writes past the end) before anything else; identity locks;
+`--uf2-dir` or `--usb-path` go to case 3 below; otherwise slices 1 and 2's
+finding, Identify, state reads and refusals; an image on another schema is
+refused (no host-side way into the ROM but its own request); the board's
+USB port path must be known, else refused before the reboot; the
+confirmation; signals held; `kiseki/bootloader/enter` (`RomUsb`; a lost
+reply is not a failure by itself); poll sysfs every 100 ms for 10 s for
+exactly one `2e8a:0003` device on that path; its usbfs node must be
+writable (else the udev rule is printed, exit 3, nothing written); open and
+claim the PICOBOOT interface; EXCLUSIVE_ACCESS, EXIT_XIP; per sector:
+FLASH_ERASE of the sector, WRITE of its pages; READ of every page, compared;
+REBOOT (flash boot, 500 ms); slice 1's come-back check on the same path
+(new id, Identify, schema and build hash), 15 s.
+
+Case 3: `--usb-path PATH` names an RP2040 in BOOTSEL (the first flash of a
+blank Eddy USB: BOOT held at plug-in); exactly one boot device on that path
+or refused; nothing Kiseki is sent; the confirmation; then the same write
+and come-back check. `--uf2-dir DIR`: the drive the user mounted;
+`INFO_UF2.TXT` must say `Board-ID: RPI-RP2`; the mount's port path from
+sysfs (`/sys/dev/block/M:m`), compared with `--usb-path` if given; if it
+cannot be established the write is UNVERIFIED and needs a terminal answer
+(not `--yes`); `kiseki.uf2` written and synced; the come-back check.
+
+| item | as built | status |
+|---|---|---|
+| method | `rp2040-rom` is the default for an RP2040 board file with `bootloader "none"` on USB; `--dead-board`, `--probe` refused with it; `--usb-path`, `--uf2-dir` refused with the other methods | PROPOSED |
+| USB library | `nusb` 0.2 (pure Rust, MIT/Apache-2.0, no C libusb), behind `PicobootUsb` | PROPOSED |
+| matching | USB port path + `2e8a:0003`; path unknown: refused before the reboot; several on the path: exit 3; a BOOTSEL board only by `--usb-path` | PROPOSED |
+| permission | usbfs node checked with `access(2)` before opening; missing: the udev rule printed (`docs/user/examples/60-kiseki-rp2040.rules`) | PROPOSED |
+| what is written | the pages of `kiseki_uf2::rp2040_pages`: byte-identical to the UF2 file's (tested on the simulated ROM for a contiguous and a sparse image); erase only the sectors holding a page; pages of a written sector outside the image left erased; flash past the last sector untouched (an older, longer image's tail stays, never executed) | PROPOSED |
+| erratum E14 | `kiseki-uf2` completes every touched sector but the last with zero pages; `check` refuses a file that breaks it. The Eddy USB image today is contiguous (410 pages from `0x1000_0000`), so its UF2 is unchanged | impl |
+| verify | READ of every page after all writes, compared; a difference: exit 3, "VERIFY FAILED", no REBOOT | PROPOSED |
+| interrupts | checked before every sector (write and read-back); before the first erase nothing is written; after it a PARTIAL image, no REBOOT, exit 3, recovery: run again with `--usb-path` (after a power cycle hold BOOT at plug-in); the ROM cannot be damaged | PROPOSED |
+| `--uf2-dir` | only for a board already in BOOTSEL; no read-back over mass storage (the come-back check decides) | PROPOSED |
+| other schema | refused (no fallback to reach the ROM) | PROPOSED |
+
+Tests: command vectors byte by byte from tables 175-181 and 187
+(`picoboot/proto.rs`); the client and `write_image` against `SimRom`: NOR
+semantics, alignment refusals and pipe recovery, layout refused before any
+command, a random sparse-image property (every erase and write aligned,
+only the image's sectors erased, flash equals the image), UF2 and PICOBOOT
+leaving identical flash, every fault at its stage, interrupts between
+sectors (`picoboot/mod.rs`); the sysfs scan and the shipped udev rule
+(`picoboot/usb.rs`); the mount's block device to a port path and the UF2
+write (`usb.rs`); the whole flow on a fake Eddy USB that re-enumerates as
+the simulated ROM on the same fake port path and comes back as whatever the
+flash then holds (`tests_rp2040.rs`: success, wrong port, two on the path,
+path unknown, moving/heater/other schema, another bootloader, permission
+guidance, interrupt then a re-run by `--usb-path`, faults, a wrong image
+coming back, a blank board in BOOTSEL, `--uf2-dir` verified, wrong drive,
+wrong port, unverified with and without a terminal). All in virtual time;
+no real-time test was needed.
+
+Not shown without hardware (Eddy USB tests in `docs/hardware-test-queue.md`):
+that the ROM enumerates on the same port path after the firmware's reboot
+request and how long it takes; the PICOBOOT interface on a real RP2040
+(command and status layout, the acknowledgement packets, stall and
+INTERFACE_RESET recovery, nusb's claim of the interface while the
+mass-storage side is mounted); erase/write/read timing (estimate under 5 s
+for 100 KiB); REBOOT starting the new image; the udev rule; the contents of
+`INFO_UF2.TXT`; a mount's sysfs block device leading to the USB port.

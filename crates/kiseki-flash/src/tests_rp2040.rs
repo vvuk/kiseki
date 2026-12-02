@@ -606,6 +606,7 @@ fn a_blank_board_in_bootsel_is_written_when_named() {
     let mut f = RFake::blank_in_bootsel();
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused, "never found without being named");
+    assert!(e.message.contains("--usb-path"), "{e}");
     assert!(f.rom().commands.is_empty());
 
     let e = run_with(&mut f, usb_path("9-9")).unwrap_err();

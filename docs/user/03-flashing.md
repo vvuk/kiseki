@@ -102,7 +102,7 @@ simulated boards on ptys); the first real flash is hardware test 229.
 
 `--flash` builds the image of one device of a printer config and writes it
 with a debug probe through `probe-rs` (flash slice 1; Katapult and the
-RP2040 ROM come in later slices,
+RP2040 ROM have their own sections on this page,
 [firmware-flash-proposal](../firmware-flash-proposal.md)):
 
 ```sh
@@ -199,6 +199,58 @@ Kiseki programs until probe-rs is gone, this method never writes the
 bootloader region, and the way back is the same: run the flash again
 (the probe can always rewrite the board; a halted board may also need a
 power cycle). Not run on hardware.
+
+## With the build tool: `cargo build-fw --flash` (RP2040, BTT Eddy USB)
+
+**Hardware status: run on the simulator only** (a simulated RP2040 ROM and
+a fake Eddy USB); nothing has been flashed to a real RP2040 by this tool.
+The first real flashes are the Eddy USB entries of
+`docs/hardware-test-queue.md`.
+
+For an RP2040 board (the BTT Eddy USB) the build tool writes through the
+RP2040's ROM bootloader over USB (method `rp2040-rom`, PICOBOOT); no
+Katapult is involved and the ROM cannot be damaged.
+
+**Once per host: the udev rule.** The ROM bootloader (USB id `2e8a:0003`)
+can be opened by a normal user only with a udev rule:
+
+```sh
+sudo cp docs/user/examples/60-kiseki-rp2040.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+# your user must be in the plugdev group (or be the logged-in seat user)
+```
+
+Without it the flash stops before writing anything and prints the rule.
+
+**First flash of a blank board.** Hold the board's BOOT button while
+plugging it in: it appears as the `RPI-RP2` drive and as `2e8a:0003`.
+Find its USB port path (`ls /sys/bus/usb/devices/`, or
+`grep -l 2e8a /sys/bus/usb/devices/*/idVendor`) and name it:
+
+```sh
+cargo build-fw btt-eddy-usb --board --device-id eddy --flash --print   # the plan, touches nothing
+cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path 1-1.3
+```
+
+The tool never picks "the only RP2040 in BOOTSEL" by itself. It writes, reads
+every page back, reboots the board and waits up to 15 s for it to come back
+as `eddy` with the build hash just built.
+
+**Re-flashing a running board.** Without `--usb-path` the tool finds the
+board by its id, checks it, asks its firmware to reboot into the ROM, and
+writes only to the boot device that appears on the same USB port. A board
+whose image is on another schema is refused (use BOOT and `--usb-path`).
+
+**If it is interrupted or fails**, the board stays in its ROM bootloader
+with a partial image; run the same command again with `--usb-path` (after a
+power cycle, hold BOOT while plugging it in first).
+
+**Fallback: `--uf2-dir`.** If you mounted the `RPI-RP2` drive yourself
+(the tool never mounts anything), `--uf2-dir /media/you/RPI-RP2` writes the
+UF2 file there instead. The tool checks the drive's `INFO_UF2.TXT` and, if
+it can, which USB port the drive is on; if it cannot, it asks you on the
+terminal (`--yes` does not answer that). There is no read-back over the
+drive: the come-back check decides.
 
 ## With a debug probe (probe-rs)
 
@@ -401,7 +453,8 @@ Then `kiseki-cli --serial "$DEV" identify` should answer
 
 ## Not yet
 
-* No tool wraps these steps; flashing is manual.
-* Kiseki cannot enter the ROM bootloader from the application.
+* Katapult over CAN and the STM32 ROM DFU are not wrapped by the build tool.
+* Kiseki cannot enter the STM32 ROM bootloader from the application (the
+  RP2040's it can).
 * Flashing from an SD card works only with the vendor's SD-card bootloader
   (`--bootloader sd-card@0x2000`), which Katapult replaces.

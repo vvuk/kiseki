@@ -127,6 +127,17 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                 None
             } else {
                 let seen: Vec<&str> = devs.iter().map(|(i, _)| i.as_str()).collect();
+                if p.method == Method::Rp2040Rom {
+                    return Err(Failure::refused(format!(
+                        "{name}: no Kiseki USB device with id `{id}` (found: {}). Nothing was touched. \
+                         An RP2040 in its ROM bootloader (BOOT held at plug-in, a blank board) is written only when named: --usb-path <its USB port path>",
+                        if seen.is_empty() {
+                            "none".into()
+                        } else {
+                            seen.join(", ")
+                        }
+                    )));
+                }
                 return Err(Failure::refused(format!(
                     "{name}: no Kiseki USB device with id `{id}`{} (found: {}). Nothing was touched. \
                      If the board runs no Kiseki image (blank, crashed, another firmware) and the debug probe is wired to it, \

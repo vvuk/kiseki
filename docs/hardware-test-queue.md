@@ -5217,13 +5217,15 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 Order for the Eddy USB: #210, #211, #217, #212, #218, #213, #219, #214,
 #215, #216. Every test needs the user to plug, press BOOTSEL or look; #216
 needs the user at the printer. RP2040 image of `fw/kiseki-fw-rp`
-(`cargo build-fw btt-eddy-usb --board`, default 100 kHz with internal pull-ups,
-`docs/rp2040.md`), flashed by UF2 (BOOTSEL; `fw/README.md` "RP2040").
+(default 100 kHz with internal pull-ups, `docs/rp2040.md`), flashed by the
+build tool through the ROM bootloader (#233 first: it is the first flash
+of the board; afterwards #234's re-flash through the running image).
 Nothing else connected to the Eddy USB but the host's USB.
 
-- [ ] `cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2`
-  reports the blocks from 0x10000000; hold BOOTSEL while plugging in,
-  copy the file to `RPI-RP2`. The copy completes and the board leaves
+- [ ] Flashed by #233 (`cargo build-fw btt-eddy-usb --board --device-id eddy
+  --flash --usb-path <its port>` with BOOTSEL held at plug-in; if the tool
+  cannot be used, the manual way: `cargo build-fw btt-eddy-usb --board`
+  writes the UF2 next to the ELF, copy it to `RPI-RP2`); the board leaves
   BOOTSEL mode by itself;
   expected a CDC-ACM device `Kiseki device`, VID 1209 PID 0001, serial
   number = a device id derived from the flash unique id, stable across
@@ -5312,8 +5314,9 @@ session (the Z session rule of the eddy section).
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
 Before any I2C traffic at the default settings: decides the bus clock.
-Image built with `cargo build-fw btt-eddy-usb --board --eddy-probe-pullups external` (internal
-pull-ups off, 100 kHz).
+Image built and flashed with `cargo build-fw btt-eddy-usb --board --device-id eddy
+--eddy-probe-pullups external --flash` (internal pull-ups off, 100 kHz;
+the re-flash of #234 through the running image).
 
 - [ ] The image logs the idle levels at start, before any traffic
   (`ldc1612 bus idle levels: SCL high .., SDA high ..`; SWD probe for the
@@ -5349,7 +5352,9 @@ pull-ups off, 100 kHz).
 
 - [ ] `kiseki-cli --serial PATH bootloader`: the reply says `RomUsb`, the
   CDC-ACM device disappears and the `RPI-RP2` drive appears within 2 s
-  without pressing BOOTSEL; copying a UF2 flashes and reboots into it;
+  without pressing BOOTSEL; then `cargo build-fw btt-eddy-usb --board
+  --device-id eddy --flash --usb-path <its port>` flashes it and it
+  reboots into it (or copying the UF2 by hand);
   `system info` then reports a fresh reset (not a watchdog timeout).
 - [ ] With the probe configured and streaming: the same; the host sees the
   session end (no fault on the SKR when no stop group is armed).
@@ -6007,3 +6012,91 @@ pull-ups off, 100 kHz).
   because --port names it: which board this is can NOT be checked, only
   its chip family (STM32G0B1RE) and application start, after CONNECT`,
   then as 231, exit 0.
+
+## 233. First flash of a blank Eddy USB from BOOTSEL through the tool (ksk-gfgx) (needs the user)
+
+- **Energised:** nothing: the Eddy USB has no motors or heaters; only its
+  USB cable to the host.
+- [ ] **Closes:** on hardware, flash slice 3's first flash from BOOTSEL
+  (simulator and fakes only so far): PICOBOOT on a real RP2040 (commands,
+  zero-length acknowledgements, status reply), the boot device found by
+  its USB port path, the udev rule, erase/write/read timing, REBOOT
+  starting the image, the come-back check.
+- **Do** (the user plugs the board; before step 3 the udev rule
+  `docs/user/examples/60-kiseki-rp2040.rules` is NOT yet installed):
+
+  ```sh
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --print   # 1: the plan, touches nothing
+  # 2: hold BOOT while plugging the Eddy USB in
+  grep -l 2e8a /sys/bus/usb/devices/*/idVendor                          # its port path, e.g. 1-1.3
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash           # 3: expect refused: not named
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 4: no rule: expect the rule printed
+  # 5: install the rule (sudo cp ..., udevadm reload + trigger), replug with BOOT held
+  time cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 6
+  ```
+
+- **Expected:** 1 prints `method        rp2040-rom` and the plan; 3: `no
+  Kiseki USB device with id eddy`, exit 2, nothing opened; 4: `cannot be
+  opened by this user` with the rule, exit 3, nothing written; 6: `USB
+  <port> is an RP2040 in its ROM bootloader ... written because
+  --usb-path names it`, the write and read-back of about 410 pages in 26
+  sectors, `rebooting into the application`, then `flashed ... came back
+  as eddy`, exit 0. Record the time of step 6 (estimate: under 5 s for the
+  write). Then #210's checks.
+- **Facts taken from documents this confirms:** the boot device's ids
+  `2e8a:0003` (datasheet table 173); the PICOBOOT interface found by class
+  0xff/0/0 and two bulk endpoints (tables 174, 2.8.5.3); the command layout
+  and the empty acknowledgement in the opposite direction (table 175 and
+  the text after it); EXCLUSIVE_ACCESS, EXIT_XIP, FLASH_ERASE, WRITE, READ,
+  REBOOT with `pc` 0 (tables 176-181); that nusb can claim the PICOBOOT
+  interface while the kernel's mass-storage driver holds the other one.
+
+## 234. Re-flash a running Eddy USB through its reboot request (ksk-gfgx) (needs the user)
+
+- **Energised:** nothing (as 233).
+- [ ] **Closes:** on hardware, the re-flash path: the firmware's
+  `RomUsb` reboot request, the boot device appearing on the SAME port path,
+  the come-back check with the new build hash; an interrupt between
+  sectors and the recovery by `--usb-path`.
+- **Do** (after 233; the rule installed):
+
+  ```sh
+  cargo build-fw btt-eddy-usb --board --device-id eddy --eddy-probe-pullups external --flash --print
+  cargo build-fw btt-eddy-usb --board --device-id eddy --eddy-probe-pullups external --flash   # 1
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash    # 2: press Ctrl-C during "writing"
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 3
+  ```
+
+- **Expected:** 1: `rebooting into the ROM bootloader`, `RP2040 boot device
+  appeared on USB <port>` within 2 s, then as 233 step 6 with the new
+  build hash, exit 0. 2: the run stops between sectors: `interrupted after
+  k of n sectors: a PARTIAL image ... run the flash again with --usb-path
+  <port>`, exit 3, the board stays in BOOTSEL (the `RPI-RP2` drive is
+  there). 3: as 233 step 6, exit 0. If Ctrl-C came before the first erase:
+  `nothing was written`, the old image runs after a replug.
+- **Facts this confirms:** the reboot request reaches the ROM USB
+  bootloader on the same USB port path (`docs/rp2040.md`); the time it
+  takes (the wait is 10 s); a PARTIAL image leaves the ROM reachable
+  without BOOT while powered.
+
+## 235. Eddy USB by `--uf2-dir` (the fallback) (ksk-gfgx) (needs the user)
+
+- **Energised:** nothing.
+- [ ] **Closes:** on hardware, the `--uf2-dir` fallback: `INFO_UF2.TXT`'s
+  `Board-ID: RPI-RP2` line (not in the datasheet: recorded from memory of
+  the drive, to be confirmed), the mount's block device leading to the USB
+  port path in sysfs, the UF2 write and reboot.
+- **Do:** BOOT held at plug-in; mount the drive by hand (`udisksctl mount -b
+  /dev/sdX1` or `sudo mount`); then
+
+  ```sh
+  cat <mount>/INFO_UF2.TXT
+  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --uf2-dir <mount>
+  ```
+
+- **Expected:** `INFO_UF2.TXT` has the line `Board-ID: RPI-RP2` (if not:
+  report its contents; the tool refuses with `not an RP2040 boot drive`);
+  the tool names the drive's USB port (or says UNVERIFIED and asks), writes
+  `kiseki.uf2`, and the board comes back as `eddy` with the build hash,
+  exit 0.
+

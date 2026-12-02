@@ -277,11 +277,9 @@ fn method_table() {
     .unwrap_err();
     assert!(e.message.contains("linked at the start of flash"), "{e}");
     t.rp2040 = true;
-    assert!(
-        plan(t.clone(), Request::default())
-            .unwrap_err()
-            .message
-            .contains("slice 3")
+    assert_eq!(
+        plan(t.clone(), Request::default()).unwrap().method,
+        Method::Rp2040Rom
     );
     // the override wins over every row
     assert_eq!(
