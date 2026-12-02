@@ -13,3 +13,25 @@ kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (
 - [ ] reproduce under load (only when chasing this) and fix or widen the bound
 
 2026-12-01: realtime::real_time_home_and_move_over_ptys (kiseki-machine --features sim) failed once inside a full-crate run during the daemon2b fix round and passed alone.
+
+2026-12-02 (flash2 fix round, a specific-flake investigation under load):
+- `kiseki-flash::pty ctrl_c_during_the_write_lets_it_finish_and_skips_the_reset`
+  lost the tool's last line. Cause: the test's pty reader uses serialport's
+  `read`, which polls first and treats `POLLIN|POLLHUP` (the tool wrote its
+  last line and exited before the reader polled) as an error without
+  reading; the reader then stopped with the tail still in the master's
+  buffer. Not a tool bug (stdout is line-buffered and flushed). Fixed in
+  the test: on that error the reader drains the master with plain reads
+  (data, then EIO) and its bound is a 120 s deadline instead of 600 reads.
+- `kiseki-host::triggered_links pty_clock_sample_timestamps_are_tighter_than_caller_side`
+  compared the minima of two separate sets of exchanges, which scheduling
+  noise can invert. Now paired: each exchange is stamped by the caller
+  around `clock_sample`, and the reader-side stamps must lie inside that
+  interval (a property of the code, independent of load).
+- Five runs of both binaries under 16 busy loops on 16 cores: both tests
+  passed 5/5; under that load `triggered_links`
+  `pty_stalled_motor_link_does_not_delay_the_healthy_one` failed 4/5 and
+  `pty_to_pty_clean_trigger` 3/5 (real-time latency bounds; not chased).
+  Five runs under 8 busy loops: all 20 tests passed 5/5.
+- Remaining todo: `realtime::real_time_home_and_move_over_ptys` and the two
+  triggered_links latency tests above under heavy load.

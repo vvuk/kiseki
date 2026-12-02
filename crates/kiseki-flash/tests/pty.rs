@@ -675,17 +675,32 @@ impl Interrupted {
         let o = out.clone();
         let reader = std::thread::spawn(move || {
             use std::io::Read;
+            use std::os::fd::AsRawFd;
             let mut buf = [0u8; 512];
-            // Bounded: 600 x 50 ms; ends early when the pty closes.
-            for _ in 0..600 {
+            let push = |b: &[u8]| o.lock().unwrap().push_str(&String::from_utf8_lossy(b));
+            // Bounded by time (a loaded machine makes the test slow, not
+            // the reader's iteration count); ends when the pty closes.
+            let end = std::time::Instant::now() + Duration::from_secs(120);
+            while std::time::Instant::now() < end {
                 match rd.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(n) => o
-                        .lock()
-                        .unwrap()
-                        .push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Ok(n) => push(&buf[..n]),
                     Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        // serialport's read polls first and reports
+                        // POLLIN|POLLHUP (the tool wrote its last line and
+                        // exited) as an error without reading: the tail is
+                        // still in the master's buffer. Drain it: with the
+                        // slave hung up, read returns the bytes, then EIO,
+                        // never blocks.
+                        for _ in 0..1024 {
+                            match nix::unistd::read(rd.as_raw_fd(), &mut buf) {
+                                Ok(n) if n > 0 => push(&buf[..n]),
+                                _ => break,
+                            }
+                        }
+                        break;
+                    }
                 }
             }
             rd

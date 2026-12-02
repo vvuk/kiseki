@@ -836,13 +836,23 @@ fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty]).unwrap();
     let c = &mut r.devs[0].client;
+    // Paired: both stamps of one exchange. The reader-side stamps (send,
+    // and the hub reader's arrival time) lie inside the caller-side
+    // interval of the same exchange, so the reader-side RTT is never wider:
+    // a property of the code, true under any load. (An earlier version
+    // compared the minima of two separate sets of exchanges; scheduling
+    // noise under load made that fail on `main`, ksk-74xx.)
     let (mut new, mut old) = (Vec::new(), Vec::new());
-    for _ in 0..200 {
+    for i in 0..200 {
+        let c0 = Instant::now();
         let (t0, _, t1) = c.clock_sample().unwrap();
+        let c1 = Instant::now();
+        assert!(
+            c0 <= t0 && t0 <= t1 && t1 <= c1,
+            "sample {i}: reader-side stamps outside the caller's interval"
+        );
         new.push(t1.duration_since(t0).as_secs_f64() * 1e6);
-        let t0 = Instant::now();
-        c.request::<GetClock>(&()).unwrap();
-        old.push(t0.elapsed().as_secs_f64() * 1e6);
+        old.push(c1.duration_since(c0).as_secs_f64() * 1e6);
         std::thread::sleep(Duration::from_micros(500));
     }
     for v in [&mut new, &mut old] {
@@ -859,8 +869,7 @@ fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
         q(&old, 0.9)
     );
     // The clock fit keeps the low-RTT samples, so the minimum is what
-    // matters; the median also drops when the machine is idle, but under
-    // load scheduling noise of both methods dominates it.
+    // matters; paired, it can only be lower or equal.
     assert!(q(&new, 0.0) <= q(&old, 0.0));
 }
 
