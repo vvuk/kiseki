@@ -238,9 +238,12 @@ design and slices: [`docs/firmware-build-proposal.md`](../firmware-build-proposa
 `cargo build-fw` (root `.cargo/config.toml` alias to
 `run -q -p kiseki-fwbuild --`, also `build-firmware`) has two modes:
 
-* **board mode**, `cargo build-fw <board> --board [flags]`: the options come
-  from the board file and flags (`--link`, `--eddy-probe`, `--set`,
-  `--features`, ...);
+* **board mode**, `cargo build-fw <board> --board [--config-node KDL]...`: a
+  printer config made in memory (one device `main` on the board, its first
+  link) plus the `--config-node` layers (device children merged into the
+  device, other nodes as include layers), then the same derivation as
+  printer-config mode (`crates/kiseki-fwbuild/src/board.rs`,
+  `PrinterConfig::load_firmware_layers`; `docs/board-mode-config-proposal.md`);
 * **printer-config mode**, `cargo build-fw <printer.kdl> --device <name>`:
   the options are derived from that device in the config, including its
   `firmware { }` node, and the config's `link id=` is baked in as the device

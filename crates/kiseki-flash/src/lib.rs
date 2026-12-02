@@ -131,7 +131,7 @@ pub enum LinkClass {
 /// The image and the device it is for, as the build resolved them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// The config's device name (`None`: a generic board build).
+    /// The config's device name (`None`: a board-mode build).
     pub device: Option<String>,
     /// The device id the image carries (`link id=`); `None` for a generic
     /// board or a config without one (chip-derived id).
@@ -624,7 +624,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         },
         (None, None, None) => {
             return Err(Failure::refused(format!(
-                "{}: the image has no device id (a generic board build, or a config without `link id=`): \
+                "{}: the image has no device id (a board-mode build or a config without `link id=`): \
                  name the board's serial device with --port TTY",
                 target.device.as_deref().unwrap_or(&target.board)
             )));

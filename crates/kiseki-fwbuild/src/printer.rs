@@ -18,35 +18,11 @@ use crate::plan::{Plan, Where, assemble, board_option_value, target_of};
 use kiseki_board::build_options::{BuildOptions, OptionKey};
 use kiseki_board::build_target::ChipFamily;
 use kiseki_board::{Board, DeviceChoices};
+use kiseki_config::FirmwareView;
 pub use kiseki_config::firmware_options::{Derived, at, derive};
 use kiseki_config::{DeviceConfig, FirmwareConfig, LoadOptions, PrinterConfig, Transport};
 use kiseki_kdl::Origin;
 use std::path::{Path, PathBuf};
-
-/// Where a generic flag's meaning lives in a printer config, for the message
-/// that refuses the flag.
-fn config_home(key: OptionKey) -> &'static str {
-    match key {
-        OptionKey::Link => "the device's `link \"<name>\"` child",
-        OptionKey::Bootloader => "the device's `bootloader` child",
-        OptionKey::FlashKib => "the device's `flash-kib` child",
-        OptionKey::DeviceId => "the `id=` of the device's `link`",
-        OptionKey::CanBitrate => "the `bitrate=` of the device's CAN `link`",
-        OptionKey::EddyProbe => "the top-level `eddy-probe` node (`sensor=` or `scl=`/`sda=`)",
-        OptionKey::EddyProbeKhz => "`i2c-khz` in the `eddy-probe` node",
-        OptionKey::EddyProbePullups => "`i2c-internal-pull-ups` in the `eddy-probe` node",
-        OptionKey::HeatWithoutWatchdog => "the device's `heat-without-watchdog` child",
-        OptionKey::Neopixel => "a `neopixel` node on the device (on iff there is one)",
-        OptionKey::Watchdog => "`watchdog` in the device's `firmware` node",
-        OptionKey::TickInRam => "`tick-in-ram` in the device's `firmware` node",
-        OptionKey::StepOutput => "`step-output` in the device's `firmware` node",
-        OptionKey::StatusPin => "`status-pin` in the device's `firmware` node",
-        OptionKey::SparePins => "`spare-pins` in the device's `firmware` node",
-        OptionKey::UnusedMotors => "`unused-motors` in the device's `firmware` node",
-        OptionKey::FanPwm => "`fan-pwm` in the device's `firmware` node",
-        _ => "the config",
-    }
-}
 
 /// Why a device has nothing to build, if so: a simulated board or a `sim`
 /// link.
@@ -202,15 +178,6 @@ fn load_options(cwd: &Path, boards: &[String], includes: &[String]) -> LoadOptio
 
 /// `cargo build-fw <printer.kdl> [--device NAME]`.
 pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
-    // The config is the one source: generic flags are refused.
-    if let Some((k, _)) = args.options.iter().find(|(k, _)| !k.is_bench()) {
-        return Err(format!(
-            "--{} is a generic-board option: in printer-config mode it comes from {} (the config is \
-             the one source; edit it or an `include`/`replace` layer)",
-            k.file_name(),
-            config_home(*k)
-        ));
-    }
     let file = {
         let p = PathBuf::from(&args.input);
         if p.is_absolute() { p } else { at_.cwd.join(p) }
@@ -247,9 +214,26 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
             ));
         }
     };
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = view.devices[index].name.clone();
+    plan_view(args, at_, &view, index, format!("{stem}-{name}"))
+}
+
+/// The plan of device `index` of a loaded view (both modes): the derived
+/// options, the board checks, the cargo command and the flash facts.
+pub fn plan_view(
+    args: &Args,
+    at_: &Where,
+    view: &FirmwareView,
+    index: usize,
+    copy_name: String,
+) -> Result<Plan, String> {
     let d = &view.devices[index];
     refuse_unbuildable(d)?;
-    let derived = derive(&view, index)?;
+    let derived = derive(view, index)?;
     check_stm32(d, &derived)?;
 
     let mut options = BuildOptions::empty();
@@ -274,10 +258,6 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         options.set(*k, v.clone());
         sources.push(format!("{:<14} <- --set {}", k.file_name(), k.file_name()));
     }
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let choices = DeviceChoices {
         link: Some(d.link.name.clone()),
         bootloader: d.choices.bootloader.clone(),
@@ -292,7 +272,7 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         board,
         options,
         &choices,
-        Some(format!("{stem}-{}", d.name)),
+        Some(copy_name),
         sources,
     )?;
     plan.flash.device = Some(d.name.clone());

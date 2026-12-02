@@ -89,7 +89,7 @@ pub(crate) fn plan(
         },
         (None, None) => {
             return Err(Failure::refused(format!(
-                "{who}: the image has no device id (a generic board build, or a config without `link id=`), \
+                "{who}: the image has no device id (a board-mode build or a config without `link id=`), \
                  so it cannot be found on the bus by discovery nor checked afterwards. Give the device an id \
                  (`link \"can\" id=...` in the config, or --device-id ID) and, for a board already waiting in Katapult, \
                  --katapult-uuid"

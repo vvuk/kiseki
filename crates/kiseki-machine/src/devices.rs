@@ -102,8 +102,8 @@ pub fn board_mismatch_why(
     };
     if got == b.no_options && b.derived {
         format!(
-            "its image was built for the generic board with no firmware options (`cargo build-fw \
-             <board> --board`, or a direct build without the `KISEKI_*` variables), and {asks}"
+            "its image was built with no firmware options (a direct `fw/` build without the \
+             `KISEKI_*` variables), and {asks}"
         )
     } else if got == b.base {
         "its image predates build-option checking (it reports only the board and the link): \

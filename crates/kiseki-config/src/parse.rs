@@ -85,6 +85,18 @@ pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, de
 const NOT_YET: &[&str] = &["macro"];
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, firmware";
+
+/// The children a `device` node takes (the same list as its diagnostics).
+pub const DEVICE_CHILD_NAMES: &[&str] = &[
+    "link",
+    "jumper",
+    "bootloader",
+    "flash-kib",
+    "host-loss-timeout",
+    "heat-without-watchdog",
+    "merge-tolerance",
+    "firmware",
+];
 const FIRMWARE_CHILDREN: &str =
     "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, fan-pwm";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
@@ -111,6 +123,12 @@ pub(crate) enum Mode {
 const FIRMWARE_TYPES: &[&str] = &["device", "eddy-probe", "neopixel"];
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
+    parse_file_with(ctx, mode, true)
+}
+
+/// [`parse_file`]; `need_format_version` false for an in-memory layer on a
+/// generated base (`cargo build-fw --board --config-node`).
+pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version: bool) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
         return FileDoc::default();
     };
@@ -179,7 +197,7 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
             }
         }
     }
-    if !format_version_seen {
+    if need_format_version && !format_version_seen {
         ctx.err_help(
             0,
             "missing `format-version`",

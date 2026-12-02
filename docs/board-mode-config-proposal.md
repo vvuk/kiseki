@@ -1,6 +1,6 @@
 # Board mode as a printer config; board-level eddy probe (PROPOSAL, ksk-g6xe)
 
-Status: PROPOSAL. Nothing here is built. The user decisions of 2026-12-02
+Status: PROPOSAL; stage 1 (slice 1, ksk-zb42) BUILT, see "Slice 1 as built" at the end; stage 2 not built. The user decisions of 2026-12-02
 recorded in bean ksk-g6xe are settled and not reopened here; the choices
 below that go beyond them are PROPOSED rows in `docs/decisions.md`, the
 open points are the list at the end. Follows `docs/firmware-build-proposal.md`
@@ -273,3 +273,26 @@ a probe bus mismatch by `EddyProbeError::Bus`.
 4. **Children allowed in the board eddy-probe node**: (a) the four named (chip, reference-clock, i2c-khz, pull-ups); (b) also coil facts (`drive-current`, `fin-divider`, `fref-divider`) for boards that carry the coil. Recommend (a) now, (b) when a board's coil values are measured.
 5. **Where board probe values are checked**: (a) `kiseki-board` checks names only, the one config parser checks values (at printer load, board mode, `kiseki-cli board check`); (b) move the child parsers into `kiseki-board`. Recommend (a): one parser, no crate move.
 6. **Device name in board mode**: (a) fixed `main`; (b) settable (`--device NAME` with `--board`). Recommend (a): the name is not in the image or the hash.
+
+## Slice 1 as built (ksk-zb42)
+
+* `crates/kiseki-fwbuild/src/board.rs` makes the config: a base layer
+  (`format-version 1`, `device "main" board="<id>" { link "<first link>" }`)
+  into which every device child of every `--config-node` value is merged by
+  name (a `jumper` by its name; a later one replaces), then each value's
+  remaining nodes as a layer of its own (device children blanked out of the
+  text, so lines and columns stay). `PrinterConfig::load_firmware_layers`
+  (`kiseki-config`) applies the layers with the include rules and builds the
+  same `FirmwareView` as `load_firmware`; `printer::plan_view` is shared by
+  both modes from the view on.
+* Differences from sections 2.2 and 2.5 (PROPOSED rows in `docs/decisions.md`):
+  the generated link has no `interface=` (a board-mode load needs no
+  `path=`/`interface=`/`id=`); a device child's diagnostic names its line in
+  the config made, which the error prints with each line's origin.
+* The flash target of a board-mode build has no config path or CAN
+  interface (`--can-interface` as before); its id is the made config's
+  `link id=`.
+* Measured: board mode and the equivalent printer file give the same
+  options file, hash and image (test `board_mode_hash_is_the_equivalent_configs_expected_hash`
+  for the Ender 3 and both Trident devices against `PrinterConfig::expected_build`;
+  one image pair compared byte for byte, `docs/handoffs/ksk-zb42.md`).

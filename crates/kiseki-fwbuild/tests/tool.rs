@@ -31,34 +31,54 @@ fn plan_of(line: &str) -> Result<Plan, String> {
     plan::plan(&parse(line)?, &at())
 }
 
+/// A board-mode plan with `--config-node` values (which hold spaces).
+fn plan_nodes(board: &str, nodes: &[&str], extra: &[&str]) -> Result<Plan, String> {
+    let mut v = vec![board.to_string(), "--board".to_string()];
+    for n in nodes {
+        v.push("--config-node".into());
+        v.push(n.to_string());
+    }
+    v.extend(extra.iter().map(|s| s.to_string()));
+    plan::plan(&args::parse(&v)?, &at())
+}
+
 #[test]
 fn grammar_of_the_proposal() {
-    let a = parse(
-        "btt-ebb36-v1.2 --board --link can --bootloader katapult@0x2000 --flash-kib 128 \
-         --device-id abc-1 --can-bitrate 500000 --eddy-probe I2C.3,I2C.4 --eddy-probe-khz=100 \
-         --eddy-probe-pullups internal --watchdog off --heat-without-watchdog --tick-in-ram on \
-         --step-output timed --status-pin PB9 --spare-pins IO.1,EXP1.3 --unused-motors MOTOR7 \
-         --fan-pwm software --neopixel off --features bench-stream,panic-test \
-         --set step-mirror=PB5,PB8 --set test-fans=PB1 --out /tmp/x --clippy --print",
-    )
-    .unwrap();
+    let v: Vec<String> = [
+        "btt-ebb36-v1.2",
+        "--board",
+        "--config-node",
+        "link \"can\" bitrate=500000",
+        "--config-node=@bench.kdl",
+        "--features",
+        "bench-stream,panic-test",
+        "--set",
+        "step-mirror=PB5,PB8",
+        "--set",
+        "test-fans=PB1",
+        "--out",
+        "/tmp/x",
+        "--clippy",
+        "--print",
+    ]
+    .map(String::from)
+    .to_vec();
+    let a = args::parse(&v).unwrap();
     assert!(a.board_mode && a.clippy && a.print);
     assert_eq!(a.input, "btt-ebb36-v1.2");
     assert_eq!(a.features, ["bench-stream", "panic-test"]);
     assert_eq!(a.out.as_deref(), Some("/tmp/x"));
-    let get = |k| {
-        a.options
-            .iter()
-            .find(|(o, _)| *o == k)
-            .map(|(_, v)| v.as_str())
-    };
-    assert_eq!(get(OptionKey::EddyProbeKhz), Some("100"));
-    assert_eq!(get(OptionKey::HeatWithoutWatchdog), Some("1"));
-    assert_eq!(get(OptionKey::StepMirror), Some("PB5,PB8"));
     assert_eq!(
-        a.options.len(),
-        19,
-        "17 generic flags plus two bench options"
+        a.config_nodes,
+        ["link \"can\" bitrate=500000", "@bench.kdl"]
+    );
+    assert_eq!(
+        a.options,
+        [
+            (OptionKey::StepMirror, "PB5,PB8".to_string()),
+            (OptionKey::TestFans, "PB1".to_string())
+        ],
+        "only bench options are flags"
     );
 }
 
@@ -68,15 +88,9 @@ fn argument_errors_say_what_is_wrong() {
     assert!(e("--board").contains("nothing to build"));
     assert!(e("a b --board").contains("more than one board"));
     assert!(e("a --board --nope").contains("unknown option --nope"));
-    assert!(e("a --board --wathdog off").contains("did you mean --watchdog"));
-    assert!(e("a --board --watchdog maybe").contains("expected on or off"));
-    assert!(e("a --board --flash-kib 0").contains("positive number"));
-    assert!(e("a --board --flash-kib abc").contains("positive number"));
-    assert!(e("a --board --eddy-probe-khz 200").contains("100 or 400"));
-    assert!(e("a --board --link").contains("needs a value"));
-    assert!(e("a --board --link usb --link can").contains("given twice"));
-    assert!(e("a --board --heat-without-watchdog=1").contains("takes no value"));
-    assert!(e("a --board --set link=usb").contains("use --link"));
+    assert!(e("a --board --confg-node x").contains("did you mean --config-node"));
+    assert!(e("a --board --config-node").contains("needs a value"));
+    assert!(e("a --board --set link=usb").contains("--config-node"));
     assert!(e("a --board --set bogus=1").contains("not an option"));
     assert!(e("a --board --set test-fans").contains("KEY=VALUE"));
     assert!(e("a --board --features a,b/c").contains("not a feature name"));
@@ -90,8 +104,66 @@ fn argument_errors_say_what_is_wrong() {
     );
     assert!(!g.contains("is a board"), "{g}");
     assert!(e("a --board --device main").contains("printer-config mode"));
+    let c = e("p.kdl --device main --config-node x");
+    assert!(
+        c.contains("--config-node belongs to board mode") && c.contains("include layer"),
+        "{c}"
+    );
     assert!(parse("p.kdl --device main").is_ok());
     assert!(parse("p.kdl").is_ok());
+}
+
+/// Every generic firmware-option flag of the first board mode is refused
+/// by name with the `--config-node` that replaces it (proposal 2.4, 2.5),
+/// with or without a value, in both modes.
+#[test]
+fn removed_flags_name_their_config_node() {
+    assert_eq!(args::REMOVED_FLAGS.len(), 17);
+    for (flag, node) in args::REMOVED_FLAGS {
+        for line in [
+            format!("b --board --{flag} x"),
+            format!("b --board --{flag}"),
+            format!("p.kdl --{flag}=x"),
+        ] {
+            let e = parse(&line).unwrap_err();
+            assert!(
+                e.starts_with(&format!("--{flag} is gone: say it in the config: "))
+                    && e.contains(node),
+                "{line}: {e}"
+            );
+        }
+    }
+    let e = parse("b --board --eddy-probe EXP1.4,EXP1.5").unwrap_err();
+    assert!(
+        e.contains(r#"'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'"#),
+        "{e}"
+    );
+    // each replacement given in the table is itself a valid node on a board
+    // that has what it names (EBB36: CAN, the SKR: the rest)
+    let ok = |board: &str, node: &str| {
+        plan_nodes(board, &[node], &[]).unwrap_or_else(|e| panic!("{node}: {e}"));
+    };
+    ok("btt-skr-mini-e3-v3.0", r#"link "usb""#);
+    ok("btt-skr-mini-e3-v3.0", r#"link "usb" id="eddy""#);
+    ok("btt-skr-mini-e3-v3.0", r#"bootloader "none""#);
+    ok("btt-skr-mini-e3-v3.0", "flash-kib 128");
+    ok(
+        "btt-ebb36-v1.2",
+        r#"link "can" interface="can0" bitrate=500000"#,
+    );
+    ok(
+        "btt-skr-mini-e3-v3.0",
+        r#"eddy-probe "p" sensor="main:I2C1" {}"#,
+    );
+    ok(
+        "btt-skr-mini-e3-v3.0",
+        r#"eddy-probe "p" sensor="main:I2C1" { i2c-khz 100; i2c-internal-pull-ups #true }"#,
+    );
+    ok("btt-skr-mini-e3-v3.0", "heat-without-watchdog #true");
+    ok(
+        "btt-skr-mini-e3-v3.0",
+        r#"firmware { watchdog #false; tick-in-ram #true; step-output "timed"; fan-pwm "software" }"#,
+    );
 }
 
 /// The images of the AGENTS.md check block, as the tool resolves them.
@@ -100,7 +172,12 @@ fn resolution_of_the_check_block_images() {
     let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
     assert_eq!(skr.profile, "release");
     assert_eq!(skr.link, "usb");
-    assert_eq!(skr.options_text, "board \"btt-skr-mini-e3-v3.0\"\n");
+    // board mode is a config with nothing else (user decision 2026-12-02):
+    // the link, no probe bus, no LED chain driver
+    assert_eq!(
+        skr.options_text,
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+    );
     assert_eq!(
         skr.cargo_args.join(" "),
         "build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi"
@@ -119,9 +196,13 @@ fn resolution_of_the_check_block_images() {
             .join(" ")
             .ends_with("--target thumbv6m-none-eabi")
     );
-    let usb = plan_of("btt-ebb36-v1.2 --board --link USB").unwrap();
-    assert_eq!(usb.link, "usb", "the board's spelling");
-    assert_eq!(usb.options_text, "board \"btt-ebb36-v1.2\"\nlink \"usb\"\n");
+    assert!(can.options_text.contains("can-bitrate \"1000000\""));
+    let usb = plan_nodes("btt-ebb36-v1.2", &[r#"link "usb""#], &[]).unwrap();
+    assert_eq!(usb.link, "usb");
+    assert_eq!(
+        usb.options_text,
+        "board \"btt-ebb36-v1.2\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+    );
 
     let h7 = plan_of("btt-octopus-v1.1-h723 --board").unwrap();
     assert_eq!(h7.profile, "release");
@@ -155,22 +236,32 @@ fn resolution_of_the_check_block_images() {
     );
 
     // a flash override moves the profile
-    let small = plan_of("btt-skr-mini-e3-v3.0 --board --flash-kib 128").unwrap();
+    let small = plan_nodes("btt-skr-mini-e3-v3.0", &["flash-kib 128"], &[]).unwrap();
     assert_eq!(small.profile, "release-small");
 }
 
 #[test]
 fn options_become_the_file_and_features_are_added() {
-    let p = plan_of(
-        "btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 \
-         --step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream",
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[
+            r#"eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100 }"#,
+            r#"firmware { step-output "timed" }"#,
+        ],
+        &[
+            "--set",
+            "step-mirror=PB5,PB8,PB9",
+            "--features",
+            "bench-stream",
+        ],
     )
     .unwrap();
     // canonical order, strings, no paths
     assert_eq!(
         p.options_text,
-        "board \"btt-skr-mini-e3-v3.0\"\neddy-probe \"EXP1.8,EXP1.6\"\neddy-probe-khz \"100\"\n\
-         step-output \"timed\"\nstep-mirror \"PB5,PB8,PB9\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"EXP1.8,EXP1.6\"\n\
+         eddy-probe-khz \"100\"\neddy-probe-pullups \"external\"\nstep-output \"timed\"\n\
+         neopixel \"off\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
     assert!(
         p.cargo_args
@@ -184,27 +275,47 @@ fn options_become_the_file_and_features_are_added() {
             p.options_path.display().to_string()
         )]
     );
-    // the command line names the file; --print text names everything
+    // the command line names the file; --print text names everything,
+    // the config made included
     let d = p.describe();
     assert!(d.contains("cd fw && KISEKI_BUILD_OPTIONS="));
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
+    assert!(d.contains("config:   made by board mode"), "{d}");
+    assert!(
+        d.contains(r#"firmware { step-output "timed" } // --config-node #2:1"#),
+        "{d}"
+    );
+    assert!(
+        d.contains("// --config-node #1\n    eddy-probe \"p\""),
+        "{d}"
+    );
 }
 
 #[test]
 fn the_options_file_is_a_function_of_its_content() {
     // order of flags and the way the board is named do not matter
-    let a = plan_of("btt-skr-mini-e3-v3.0 --board --watchdog off --link usb").unwrap();
-    let b =
-        plan_of("configs/boards/btt-skr-mini-e3-v3.0.board.kdl --link usb --watchdog off --board")
-            .unwrap();
+    let wd = "firmware { watchdog #false }";
+    let a = plan_nodes("btt-skr-mini-e3-v3.0", &[wd, r#"link "usb""#], &[]).unwrap();
+    let b = plan_nodes(
+        "configs/boards/btt-skr-mini-e3-v3.0.board.kdl",
+        &[r#"link "usb""#, wd],
+        &[],
+    )
+    .unwrap();
     assert_eq!(a.options_text, b.options_text);
     assert_eq!(a.options_path, b.options_path);
     // the caller's directory does not matter either
     let mut elsewhere = at();
     elsewhere.cwd = repo().join("crates");
     let c = plan::plan(
-        &parse(
-            "../configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --watchdog off --link usb",
+        &args::parse(
+            &[
+                "../configs/boards/btt-skr-mini-e3-v3.0.board.kdl",
+                "--board",
+                "--config-node",
+                wd,
+            ]
+            .map(String::from),
         )
         .unwrap(),
         &elsewhere,
@@ -213,7 +324,12 @@ fn the_options_file_is_a_function_of_its_content() {
     assert_eq!(a.options_text, c.options_text);
     assert_eq!(a.options_path, c.options_path);
     // other options, other file
-    let d = plan_of("btt-skr-mini-e3-v3.0 --board --watchdog on --link usb").unwrap();
+    let d = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &["firmware { watchdog #true }"],
+        &[],
+    )
+    .unwrap();
     assert_ne!(a.options_path, d.options_path);
     // no path of the checkout in the text (it cannot reach the image)
     assert!(!a.options_text.contains('/'));
@@ -265,11 +381,8 @@ fn diagnostics_for_board_mcu_and_link() {
     );
     let e = plan_of("configs/boards/missing.board.kdl --board").unwrap_err();
     assert!(e.contains("no board file"), "{e}");
-    let e = plan_of("btt-skr-mini-e3-v3.0 --board --link can").unwrap_err();
-    assert!(
-        e.contains("no link `can`") && e.contains("usb, tft-uart"),
-        "{e}"
-    );
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"link "can""#], &[]).unwrap_err();
+    assert!(e.contains("can") && e.contains("usb, tft-uart"), "{e}");
     // an mcu the firmware has no crate for (the F4 Octopus boards)
     let e = plan_of("btt-octopus-v1.1-f407 --board").unwrap_err();
     assert!(
@@ -406,15 +519,10 @@ fn flag_values_are_checked() {
         e.contains("--out needs a value") && e.contains("--print"),
         "{e}"
     );
-    let e = parse("btt-skr-mini-e3-v3.0 --board --link --print").unwrap_err();
-    assert!(e.contains("--link needs a value"), "{e}");
-    let e = parse("btt-skr-mini-e3-v3.0 --board --link=").unwrap_err();
-    assert!(e.contains("--link: the value is empty"), "{e}");
-    let v: Vec<String> = ["b", "--board", "--device-id", ""]
-        .map(String::from)
-        .to_vec();
-    let e = args::parse(&v).unwrap_err();
-    assert!(e.contains("--device-id: the value is empty"), "{e}");
+    let e = parse("btt-skr-mini-e3-v3.0 --board --config-node --print").unwrap_err();
+    assert!(e.contains("--config-node needs a value"), "{e}");
+    let e = parse("btt-skr-mini-e3-v3.0 --board --config-node=").unwrap_err();
+    assert!(e.contains("--config-node: the value is empty"), "{e}");
     let e = parse("b --board --set boot-marker=").unwrap_err();
     assert!(e.contains("--set boot-marker=: the value is empty"), "{e}");
     // an inline value may start with dashes
@@ -438,17 +546,264 @@ fn chip_features_are_refused() {
     assert!(parse("btt-skr-mini-e3-v3.0 --board --features bench-stream").is_ok());
 }
 
-/// `--bootloader katapult@<offset>`: a parsable offset moves the application
-/// start; a malformed one is an error naming it, never a silent fall-back
-/// to the board file's offset (flash2 review finding 17).
+/// The bootloader node's offset moves the application start (the old
+/// `--bootloader katapult@<offset>`); a malformed one is the loader's error.
 #[test]
 fn bootloader_offset_is_parsed_or_refused() {
-    let p = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@0x1000").unwrap();
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"bootloader "katapult" offset=0x1000"#],
+        &[],
+    )
+    .unwrap();
     assert_eq!(p.flash.app_start, 0x0800_1000);
-    let p = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@8192").unwrap();
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"bootloader "katapult" offset=8192"#],
+        &[],
+    )
+    .unwrap();
     assert_eq!(p.flash.app_start, 0x0800_2000);
-    let e = plan_of("btt-skr-mini-e3-v3.0 --board --bootloader katapult@0x2g00")
-        .err()
+    let e = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"bootloader "katapult" offset="0x2g00""#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("--config-node #1:1"), "{e}");
+}
+
+/// Placement (proposal 2.3): device children go into `device "main"` and
+/// replace the generated one of the same name (a jumper by its name);
+/// other nodes are top level, replaced whole by type and name, taken out by
+/// `remove`; `device`, `format-version` and `include` are refused.
+#[test]
+fn config_nodes_are_placed_replaced_and_removed() {
+    // a later link replaces the generated one and an earlier --config-node
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"link "usb" id="first""#, r#"link "usb" id="second""#],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        p.options_text.contains("device-id \"second\""),
+        "{}",
+        p.options_text
+    );
+    assert!(!p.options_text.contains("first"));
+    assert_eq!(p.flash.id.as_deref(), Some("second"));
+    let c = p.config.clone().unwrap();
+    assert_eq!(c.matches("link \"usb\"").count(), 1, "{c}");
+    // jumpers are keyed by name: two kept, the second X-DIAG replaces the first
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[
+            r#"jumper "X-DIAG" off; jumper "Y-DIAG" off"#,
+            r#"jumper "X-DIAG" on"#,
+        ],
+        &[],
+    )
+    .unwrap();
+    let c = p.config.unwrap();
+    assert!(
+        c.contains(r#"jumper "X-DIAG" on // --config-node #2:1"#),
+        "{c}"
+    );
+    assert!(c.contains(r#"jumper "Y-DIAG" off"#), "{c}");
+    assert!(!c.contains(r#"jumper "X-DIAG" off"#), "{c}");
+    // top-level: same type and name replaces, remove takes out
+    let probe = |n: &str| format!(r#"eddy-probe "p" sensor="main:I2C1" {{ i2c-khz {n} }}"#);
+    let p = plan_nodes("btt-skr-mini-e3-v3.0", &[&probe("400"), &probe("100")], &[]).unwrap();
+    assert!(
+        p.options_text.contains("eddy-probe-khz \"100\""),
+        "{}",
+        p.options_text
+    );
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[&probe("400"), r#"remove "eddy-probe" "p""#],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        p.options_text.contains("eddy-probe \"off\""),
+        "{}",
+        p.options_text
+    );
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"remove "eddy-probe" "q""#], &[]).unwrap_err();
+    assert!(
+        e.contains("--config-node #1:1:1") && e.contains("cannot remove eddy-probe \"q\""),
+        "{e}"
+    );
+    // a device child and a top-level node in one value, `;`-separated
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"link "usb" id="x1"; eddy-probe "p" sensor="main:I2C1" {}"#],
+        &[],
+    )
+    .unwrap();
+    assert!(p.options_text.contains("device-id \"x1\""));
+    assert!(p.options_text.contains("eddy-probe \"I2C1\""));
+    // refused nodes
+    for n in [
+        r#"device "x" board="btt-skr-mini-e3-v3.0" {}"#,
+        "format-version 1",
+        r#"include "a.kdl""#,
+    ] {
+        let e = plan_nodes("btt-skr-mini-e3-v3.0", &[n], &[]).unwrap_err();
+        assert!(
+            e.contains("is not taken by --config-node") && e.contains("--device <name>"),
+            "{n}: {e}"
+        );
+    }
+}
+
+/// Diagnostics carry the value's origin (proposal 2.5); `@file` reads a
+/// layer relative to the caller's directory.
+#[test]
+fn config_node_diagnostics_and_files() {
+    // KDL syntax: the value and the column
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &["firmware {"], &[]).unwrap_err();
+    assert!(
+        e.contains("--config-node #1:1:") && e.contains("KDL"),
+        "{e}"
+    );
+    // a bad value in a top-level node: the loader's own diagnostic
+    let e = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"eddy-probe "p" sensor="main:I2C1" { i2c-khz 300 }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("--config-node #1:1:") && e.contains("i2c-khz"),
+        "{e}"
+    );
+    // a bad device child: its place in the config made, which is printed
+    let e = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &["firmware { watchdgo #true }"],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("board mode config:4:")
+            && e.contains("watchdog")
+            && e.contains("the config made"),
+        "{e}"
+    );
+    // @file
+    let dir = std::env::temp_dir().join(format!("kiseki-fwbuild-nodes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bench.kdl"),
+        "// bench image\nfirmware {\n    step-output \"timed\"\n}\nlink \"usb\" id=\"bench\"\n",
+    )
+    .unwrap();
+    let w = Where {
+        repo: repo(),
+        cwd: dir.clone(),
+        target_dir: None,
+    };
+    let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let p = plan::plan(
+        &args::parse(&argv(&[
+            "btt-skr-mini-e3-v3.0",
+            "--board",
+            "--config-node",
+            "@bench.kdl",
+        ]))
+        .unwrap(),
+        &w,
+    )
+    .unwrap();
+    assert!(p.options_text.contains("step-output \"timed\""));
+    assert!(p.options_text.contains("device-id \"bench\""));
+    assert!(p.describe().contains("// bench.kdl:5"), "{}", p.describe());
+    let e = plan::plan(
+        &args::parse(&argv(&[
+            "btt-skr-mini-e3-v3.0",
+            "--board",
+            "--config-node",
+            "@nope.kdl",
+        ]))
+        .unwrap(),
+        &w,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("--config-node @nope.kdl: no such file (relative to"),
+        "{e}"
+    );
+    std::fs::write(
+        dir.join("bad.kdl"),
+        "\n\neddy-probe \"p\" sensor=\"main:NOPE\" {}\n",
+    )
+    .unwrap();
+    let e = plan::plan(
+        &args::parse(&argv(&[
+            "btt-skr-mini-e3-v3.0",
+            "--board",
+            "--config-node",
+            "@bad.kdl",
+        ]))
+        .unwrap(),
+        &w,
+    )
+    .unwrap_err();
+    assert!(e.contains("bad.kdl:3:"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A board-mode image is a config build (proposal 2.6): its options and its
+/// build hash are those the host expects of the equivalent printer config's
+/// device (`PrinterConfig::expected_build`, full load), for the committed
+/// configs' devices restated as `--config-node`s.
+#[test]
+fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
+    let cases: [(&str, usize, &str, &[&str]); 3] = [
+        (
+            "configs/printers/ender3-hwtest.kdl",
+            0,
+            "btt-skr-mini-e3-v3.0",
+            &[
+                r#"link "usb" id="jv4d97r6md1r""#,
+                r#"jumper "X-DIAG" off; jumper "Y-DIAG" off; jumper "Z-DIAG" off"#,
+            ],
+        ),
+        (
+            "configs/printers/trident-octopus-ebb36.kdl",
+            1,
+            "btt-ebb36-v1.2",
+            &[r#"link "can" interface="can0" id="trident-ebb36""#],
+        ),
+        (
+            "configs/printers/trident-octopus-ebb36.kdl",
+            0,
+            "btt-octopus-v1.1-h723",
+            &[r#"link "usb" id="trident-octopus""#],
+        ),
+    ];
+    for (file, index, board, nodes) in cases {
+        let cfg = kiseki_config::PrinterConfig::load(
+            repo().join(file),
+            &kiseki_config::LoadOptions::default(),
+        )
         .unwrap();
-    assert!(e.contains("`0x2g00` cannot be parsed"), "{e}");
+        let expected = cfg.expected_build(index);
+        let b = plan_nodes(board, nodes, &[]).unwrap();
+        let name = &cfg.devices[index].name;
+        let p = plan_of(&format!("{file} --device {name}")).unwrap();
+        assert_eq!(b.options_text, p.options_text, "{file} {name}");
+        assert_eq!(b.build_hash, p.build_hash, "{file} {name}");
+        assert_eq!(b.build_hash, expected.hash, "{file} {name}");
+        assert_eq!(
+            b.options_path, p.options_path,
+            "same options file, same image"
+        );
+    }
+    // and without a config: the plain board is a config with only the link
+    let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
+    assert_ne!(skr.build_hash, 0);
 }

@@ -160,7 +160,7 @@ fn background_service_keeps_clocks_fresh() {
 }
 
 /// Slice 4 (`docs/firmware-build-proposal.md` section 6): an image built with
-/// no firmware options (a generic-board build, a direct build without the
+/// no firmware options (a direct build without the
 /// `KISEKI_*` variables) is refused with a text that says so and what the
 /// config asks for; the whole message, in virtual time.
 #[test]
@@ -178,9 +178,8 @@ fn generic_image_is_refused_with_what_differs() {
             println!("{msg}");
             assert!(msg.starts_with(
                 "ERROR: device `main` runs firmware that was not built for this config: its image \
-                 was built for the generic board with no firmware options (`cargo build-fw \
-                 <board> --board`, or a direct build without the `KISEKI_*` variables), and \
-                 the config asks for "
+                 was built with no firmware options (a direct `fw/` build without the \
+                 `KISEKI_*` variables), and the config asks for "
             ));
             assert!(msg.contains("eddy-probe"), "{msg}");
             assert!(msg.ends_with(

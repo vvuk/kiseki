@@ -147,6 +147,8 @@ or a rustc wrapper (it would affect the host workspace); only `[alias]`.
 
 ### 4.2 Grammar
 
+> Superseded (ksk-zb42, 2026-12-02): the generic firmware-option flags of board mode are removed; board mode builds a config made in memory with `--config-node` layers (`docs/board-mode-config-proposal.md`). This section is history.
+
 > Superseded for board mode by `docs/board-mode-config-proposal.md` (ksk-g6xe, PROPOSAL): `--board` builds an in-memory printer config with `--config-node`; the generic flags below go.
 
 ```text
@@ -360,6 +362,8 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   also at one checkout path and an in-tree target directory.
 
 ### Slice 2 as built
+
+> Superseded (ksk-zb42, 2026-12-02): the generic firmware-option flags of board mode are removed; board mode builds a config made in memory with `--config-node` layers (`docs/board-mode-config-proposal.md`). This section is history.
 
 > The generic flags described here are to be replaced by `--config-node` (`docs/board-mode-config-proposal.md`).
 

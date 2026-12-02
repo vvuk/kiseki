@@ -286,16 +286,17 @@ fn refusals() {
         e.is_none(),
         "the EBB36 of the simulator config is a real board with a CAN link"
     );
-    // generic flags name where the option lives in the config
+    // the removed generic flags are refused with the node that replaces them,
+    // and --config-node belongs to board mode
     let e = plan_file(&f, "--device main --link usb").unwrap_err();
     assert!(
-        e.contains("generic-board option") && e.contains("`link \"<name>\"` child"),
+        e.contains("--link is gone") && e.contains("edit the config"),
         "{e}"
     );
     let e = plan_file(&f, "--device main --eddy-probe-khz 100").unwrap_err();
-    assert!(e.contains("`i2c-khz` in the `eddy-probe` node"), "{e}");
+    assert!(e.contains("i2c-khz 100"), "{e}");
     let e = plan_file(&f, "--device main --neopixel off").unwrap_err();
-    assert!(e.contains("on iff there is one"), "{e}");
+    assert!(e.contains("--neopixel is gone"), "{e}");
     // a missing file and a config that does not load
     assert!(
         plan_of("/no/such/p.kdl --device main")

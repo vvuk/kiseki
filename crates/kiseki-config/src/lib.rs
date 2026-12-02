@@ -27,6 +27,7 @@ pub mod firmware_options;
 pub mod mesh;
 pub mod neopixel;
 mod parse;
+pub use parse::DEVICE_CHILD_NAMES;
 pub mod probing;
 pub mod search;
 mod stall;
@@ -1010,7 +1011,55 @@ impl PrinterConfig {
         check_dirs(path, opts)?;
         let mut stack = Vec::new();
         let items = resolve(path, &mut stack, parse::Mode::Firmware, &opts.include_dirs)?;
-        build_firmware(path, items, opts)
+        build_firmware(path, items, opts, false)
+    }
+
+    /// [`PrinterConfig::load_firmware`] of a config held in memory as
+    /// layers (board mode of `cargo build-fw`,
+    /// `docs/board-mode-config-proposal.md` 2.3): `layers[0]` is the base
+    /// (with `format-version`), every later one is applied on the result as
+    /// an include layer is (same type and name replaces the node whole,
+    /// `remove` takes one out and must find it). Each layer's name is the
+    /// "file" of its diagnostics. `path` stands for the config (its
+    /// directory is searched for boards after `opts.board_dirs`). No layer may
+    /// `include` or repeat `format-version`.
+    pub fn load_firmware_layers(
+        path: impl AsRef<Path>,
+        layers: &[(PathBuf, String)],
+        opts: &LoadOptions,
+    ) -> Result<FirmwareView, Error> {
+        let path = path.as_ref();
+        check_dirs(path, opts)?;
+        let mut result: Vec<Item> = Vec::new();
+        let mut errors = Vec::new();
+        for (i, (name, src)) in layers.iter().enumerate() {
+            let mut ctx = Ctx::new(name, src);
+            let doc = parse::parse_file_with(&mut ctx, parse::Mode::Firmware, i == 0);
+            kiseki_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
+            for (_, off) in &doc.includes {
+                ctx.err_help(
+                    *off,
+                    "`include` is not taken here",
+                    Some("for more than a few nodes write a printer config and build it with `<printer.kdl> --device <name>`"),
+                );
+            }
+            if i == 0 && !doc.removes.is_empty() {
+                ctx.err(doc.removes[0].offset, "`remove` in the base layer");
+            }
+            kiseki_kdl::apply_layer(
+                &mut ctx,
+                &mut result,
+                &doc.removes,
+                doc.items,
+                |i| i,
+                "the config so far",
+            );
+            errors.extend(ctx.errors);
+        }
+        if !errors.is_empty() {
+            return Err(Error(errors));
+        }
+        build_firmware(path, result, opts, true)
     }
 
     /// The axis config.
@@ -1385,10 +1434,13 @@ pub struct FirmwareView {
     pub neopixels: Vec<FirmwareNeopixel>,
 }
 
+/// `board_mode`: the config was made by `cargo build-fw --board`; a link
+/// needs no `path=`, `interface=` or `id=` there (none reaches the image).
 fn build_firmware(
     path: &Path,
     items: Vec<Item>,
     opts: &LoadOptions,
+    board_mode: bool,
 ) -> Result<FirmwareView, Error> {
     let mut e = Errs(Vec::new());
     let config_dir = search::dir_of(path);
@@ -1407,7 +1459,14 @@ fn build_firmware(
         }
     }
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
-    let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, &mut e);
+    let devices = build_devices(
+        raw_devices,
+        &config_dir,
+        opts,
+        &file_origin,
+        board_mode,
+        &mut e,
+    );
     let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
     let mut find = |e: &mut Errs, r: &Ref| -> Option<usize> {
         let i = devices.iter().position(|d| d.name == r.device);
@@ -1490,6 +1549,7 @@ fn build_devices(
     config_dir: &Path,
     opts: &LoadOptions,
     file_origin: &Origin,
+    board_mode: bool,
     e: &mut Errs,
 ) -> Vec<DeviceConfig> {
     let mut devices: Vec<DeviceConfig> = Vec::new();
@@ -1701,6 +1761,9 @@ fn build_devices(
                         (None, Some(id)) if class == LinkClass::Usb => {
                             Some(Transport::UsbId { id: id.clone() })
                         }
+                        (None, None) if board_mode => Some(Transport::Serial {
+                            path: String::new(),
+                        }),
                         _ => {
                             e.at(
                                 &lo,
@@ -1715,7 +1778,15 @@ fn build_devices(
                     if l.path.is_some() {
                         e.at(&lo, format!("link `{}` is a CAN link: it takes `interface=` and `id=`, not `path=`", l.name), None);
                     }
-                    match (&l.interface, &l.id) {
+                    let (iface, id) = if board_mode {
+                        (
+                            Some(l.interface.clone().unwrap_or_default()),
+                            Some(l.id.clone().unwrap_or_default()),
+                        )
+                    } else {
+                        (l.interface.clone(), l.id.clone())
+                    };
+                    match (&iface, &id) {
                         (Some(i), Some(id)) => {
                             let bitrate = l.bitrate.unwrap_or(DEFAULT_CAN_BITRATE);
                             if !(10_000..=1_000_000).contains(&bitrate) {
@@ -1859,7 +1930,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // Devices. Names of devices that failed to resolve are remembered so
     // their references do not cascade into "no device named" errors.
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
-    let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, &mut e);
+    let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, false, &mut e);
     for d in &devices {
         if !d.shadowed_boards.is_empty() {
             warnings.push(d.origin.diag(

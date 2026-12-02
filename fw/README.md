@@ -471,7 +471,7 @@ derives every option from the config's device (board, link, bootloader, flash-ki
 `link id=` as the baked device id, CAN bit rate, the eddy probe bus, clock and pull-ups
 only when the probe is on this device, the LED driver only when a `neopixel` is on it,
 `heat-without-watchdog` and the `firmware { }` node: `docs/config.md`,
-`docs/user/02-building-firmware.md`). The generic flags are refused there; `--set`,
+`docs/user/02-building-firmware.md`). `--config-node` is refused there; `--set`,
 `--features`, `--out`, `--clippy`, `--print` work, `--print` names the config line of each
 option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
 config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent checks of the
@@ -481,7 +481,9 @@ target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"
 EBB36 CAN image with a baked id is 104 040 bytes text (104 144 without an id) and builds
 inside the EBB36's 90 % budget.
 
-**For a board** (generic mode):
+**For a board** (board mode, `docs/board-mode-config-proposal.md`): a printer config
+made in memory (one device `main` on the board, its first link) plus the
+`--config-node` layers, then the printer-config path above; `--print` shows the config made.
 
 From the repository root (the root `.cargo/config.toml` aliases
 `build-fw` and `build-firmware` to `run -q -p kiseki-fwbuild --`; the alias
@@ -491,7 +493,7 @@ cargo looks for the tool in the `fw/` workspace):
 
 ```sh
 cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board    # or the board id
-cargo build-fw btt-ebb36-v1.2 --board --link usb
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'
 cargo build-fw btt-octopus-v1.1-h723 --board --print                    # resolve, print, build nothing
 cargo build-fw btt-eddy-usb --board --out /tmp/images                   # also writes the UF2
 ```
@@ -521,13 +523,12 @@ serialises the compile, but the ELF is copied (`--out`) after cargo returns and
 the other build may have replaced it by then; build them one after the other.
 A non-empty `KISEKI_*` variable in the tool's
 own environment is an error (naming it): the tool takes its options from its
-flags only. It prints the ELF path (and, for the RP2040, writes
-`kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). Flags are the
-build options by name (`--link`, `--bootloader`, `--flash-kib`,
-`--device-id`, `--can-bitrate`, `--eddy-probe`, `--eddy-probe-khz`,
-`--eddy-probe-pullups`, `--watchdog on|off`, `--heat-without-watchdog`,
-`--tick-in-ram`, `--step-output`, `--status-pin`, `--spare-pins`,
-`--unused-motors`, `--fan-pwm`, `--neopixel`), `--set KEY=VALUE` for the
+config only. It prints the ELF path (and, for the RP2040, writes
+`kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). The firmware
+options come from config nodes (`--config-node 'link "usb" id="eddy"'`,
+`--config-node 'firmware { watchdog #true }'`; the table in
+`docs/user/02-building-firmware.md`; the old flags `--link`, `--eddy-probe`,
+`--watchdog`, ... are refused naming their node), `--set KEY=VALUE` for the
 bench options, `--features F,..` for cargo features (bench-stream, ...),
 `--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`. A flag's value may
 not be empty or another flag; `--features` may not name a chip feature (the

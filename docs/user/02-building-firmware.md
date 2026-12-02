@@ -30,13 +30,14 @@ it: the board (`board=`), the link, `bootloader`, `flash-kib`, the device id (th
 chip's unique ID; not for a `sim=#true` link), the CAN `bitrate=`, the eddy probe bus
 (its `scl`/`sda` or `sensor`, `i2c-khz`, `i2c-internal-pull-ups`) **only when the
 `eddy-probe` is on this device**, the addressable-LED driver **only when a
-`neopixel` is on it** (a change from `--board` builds, which keep the board's defaults:
-the probe bus on the board's first `i2c-bus`, the LED driver above 128 KiB of flash),
+`neopixel` is on it** (the same in board mode below; only a direct build in `fw/`
+keeps the build script's defaults: the probe bus on the board's first `i2c-bus`, the
+LED driver above 128 KiB of flash),
 `heat-without-watchdog`, and the device's `firmware { }` node (`watchdog`,
 `tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
 `fan-pwm`). `--print` lists each option with the config node and line it came from.
-`--device` may be left out when the config has exactly one device. The generic flags
-below are refused here (edit the config); `--set`, `--features`, `--out`, `--clippy`
+`--device` may be left out when the config has exactly one device. `--config-node`
+is refused here (edit the config or an include layer); `--set`, `--features`, `--out`, `--clippy`
 and `--print` work. A device on a simulator-only board, a `sim=#true` link, an
 unknown device name (with a suggestion) and a config that does not load are errors
 naming the file and line.
@@ -45,7 +46,7 @@ naming the file and line.
 tool uses exactly the host's search (`--board-dir` directories, the config's own
 directory, `boards/` beside it, `../boards/`), so the board (and its base hash) is
 the one `kiseki-cli` and the daemon load. Simulator-only boards are refused for a
-build. In generic mode (`cargo build-fw <id> --board`) a bare board id is the file
+build. In board mode (`cargo build-fw <id> --board`) a bare board id is the file
 `configs/boards/<id>.board.kdl` of this repository, a convenience of the tool (user
 decision 2026-12-01); a path names any board file.
 
@@ -81,20 +82,61 @@ From the repository root:
 
 ```sh
 cargo build-fw btt-skr-mini-e3-v3.0 --board                  # the board's id, or its file
-cargo build-fw btt-ebb36-v1.2 --board --link usb             # the EBB36 on its USB-C port
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'   # the EBB36 on its USB-C port
 cargo build-fw btt-octopus-v1.1-h723 --board
-cargo build-fw btt-eddy-usb --board                          # also writes the UF2
-cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal
-cargo build-fw btt-skr-mini-e3-v3.0 --board --print          # show the options and the cargo command, build nothing
+cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'   # also writes the UF2
+cargo build-fw btt-skr-mini-e3-v3.0 --board \
+    --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'
+cargo build-fw btt-skr-mini-e3-v3.0 --board --print          # show the config, the options and the cargo command, build nothing
 ```
 
-The tool reads the board file, picks the crate, target, chip feature and
-profile from the board's `mcu` (so no alias to choose), writes the options file
-and runs cargo in `fw/`. It prints the path of the ELF (and the UF2). Each
-option below has a flag of the same name (`KISEKI_EDDY_PROBE_KHZ` is
-`--eddy-probe-khz`); bench options are `--set KEY=VALUE`, cargo features
-`--features bench-stream`; `cargo build-fw --help` lists them. A
-`KISEKI_*` variable in the environment is refused (the flags are the options).
+Board mode builds a printer config made in memory: one device `main` on the board,
+with the board's first link and nothing else:
+
+```kdl
+format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb"
+}
+```
+
+Its options come from that config exactly as in printer-config mode, so a plain
+board image has no eddy probe bus and no LED chain driver (user decision
+2026-12-02), and its build hash is the one a printer config with the same device
+expects. Without `id=` the image derives its device id from the chip's unique ID;
+the link needs no `path=`, `interface=` or `id=` here (none reaches the image).
+Each `--config-node` adds KDL nodes to that config (repeatable, applied in order;
+several nodes in one value are separated by `;`; `@FILE` reads them from a file
+relative to the current directory):
+
+* a device child (`link`, `jumper`, `bootloader`, `flash-kib`,
+  `heat-without-watchdog`, `firmware`, ...) goes into `device "main"` and replaces
+  the one of the same name (a `jumper` the one of the same jumper);
+* any other node is top level: the same type and name replaces it whole,
+  `remove "<type>" "<name>"` takes one out;
+* `device`, `format-version` and `include` are refused: for more, write a printer
+  config.
+
+Errors name the value (`--config-node #2:1:5`) or the file and line; an error in a
+device child names its line in the config made, which the error prints.
+`--print` shows the config made, each line with where it came from.
+
+| option | `--config-node` |
+|---|---|
+| link | `'link "usb"'`, `'link "can" bitrate=500000'` |
+| device id | `'link "usb" id="eddy"'` (the link restated) |
+| bootloader, flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
+| eddy probe bus | `'eddy-probe "p" sensor="main:I2C1" {}'` or `'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'` |
+| probe bus clock, pull-ups | children of that node: `{ i2c-khz 100; i2c-internal-pull-ups #true }` |
+| heating without watchdog | `'heat-without-watchdog #true'` |
+| watchdog, tick in RAM, step output, status pin, spare pins, unused motors, fan PWM | `'firmware { watchdog #true; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
+| LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
+
+The old flags (`--link`, `--device-id`, `--eddy-probe`, `--watchdog`, ...) are
+refused, each naming the node above. Bench options are `--set KEY=VALUE`, cargo
+features `--features bench-stream`; `cargo build-fw --help` lists them. A
+`KISEKI_*` variable in the environment is refused (the config is the source of the
+options).
 It refuses a simulator-only board. Run it from the top directory or any
 directory below it; from inside `fw/` cargo cannot find the tool (go up one directory). The caller's `RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_BUILD_*` and the like are removed from the build (the tool says so), so the images do not depend on them. Do not run two `cargo build-fw` of the same board family at the same time. The images are byte-identical to those of
 the commands below (measured at one checkout path: `fw/README.md`, "The build
@@ -156,7 +198,7 @@ exception.
 
 ## Build options
 
-Environment variables read by the build script (each is also a flag of `cargo build-fw`). Unset means the default.
+Environment variables read by the build script (with `cargo build-fw` each comes from the config: the table in "A board with no printer config"; bench options from `--set`). Unset means the default.
 
 ### Board and device instance
 
@@ -246,12 +288,12 @@ path on a real board: `panic-test`, `watchdog-test`, `slow-tick-test`,
 
 ```sh
 # from the top directory
-cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.4,EXP1.5                    # SKR with the eddy probe on EXP1
-cargo build-fw btt-skr-mini-e3-v3.0 --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal  # coil board without pull-ups
-cargo build-fw btt-ebb36-v1.2 --board --eddy-probe I2C.3,I2C.4   # EBB36 with the probe on its I2C header
-cargo build-fw btt-ebb36-v1.2 --board --status-pin PB9           # EBB36 keeping SWD usable
-cargo build-fw btt-skr-mini-e3-v3.0 --board --bootloader sd-card@0x2000   # SKR with the vendor's SD-card bootloader
-cargo build-fw btt-skr-mini-e3-v3.0 --board --spare-pins IO.1 --watchdog on   # one host toggle pin, watchdog on
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'   # SKR with the eddy probe on EXP1
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'  # coil board without pull-ups
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'eddy-probe "p" scl="main:I2C.3" sda="main:I2C.4" {}'   # EBB36 with the probe on its I2C header
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { status-pin "PB9" }'   # EBB36 keeping SWD usable
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'bootloader "sd-card" offset=0x2000'   # SKR with the vendor's SD-card bootloader
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { spare-pins "IO.1"; watchdog #true }'   # one host toggle pin, watchdog on
 ```
 
 For an image that goes with a printer config use `cargo build-fw <printer.kdl> --device NAME` instead: its options come from the config, and the host refuses an image built with other options ("Checking a board file" below).

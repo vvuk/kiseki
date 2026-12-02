@@ -1157,8 +1157,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   $CLI devices --usb-details   # opens each port: no host running
   $CLI --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
   # rebuild with an override and flash it:
-  cargo build-fw btt-skr-mini-e3-v3.0 --board --device-id bench-main
-  cargo build-fw btt-skr-mini-e3-v3.0 --board --device-id Bad_Id   # must fail
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="bench-main"'
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="Bad_Id"'   # must fail
   ls -l /dev/serial/by-id/
   # printer config with `link "usb" id="bench-main"` instead of path=:
   $CLI --config configs/printers/ender3-skr-mini.kdl machine status
@@ -2039,8 +2039,7 @@ pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
 `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (the
 bus, 100 kHz and the pull-ups come from the config's `eddy-probe` node; by hand
-`<board> --board --eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100
---eddy-probe-pullups internal` builds a different image, which the config
+`<board> --board --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'` without the config's `link id=` builds a different image, which the config
 refuses); config
 `configs/printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
 `invert-direction`, probe `offset`). Where a test below names EXP1.4/
@@ -2749,11 +2748,11 @@ is switched.
 - [ ] **Closes:** test 45's question on the H7 (does the reset into
   Katapult stop a running IWDG1?), the IWDG1 start/feed, the DBGMCU
   freeze while halted.
-- **Do:** build with `--watchdog on`; (a) with `--features
-  watchdog-test` (`cargo build-fw btt-octopus-v1.1-h723 --board --watchdog on
-  --features watchdog-test`): the
+- **Do:** build with `--config-node 'firmware { watchdog #true }'`; (a) with `--features
+  watchdog-test` (`cargo build-fw btt-octopus-v1.1-h723 --board --config-node
+  'firmware { watchdog #true }' --features watchdog-test`): the
   executor hangs 10 s after boot; (b) the normal image under the debug
-  probe (`--status-pin <free pin>`): halt the core in probe-rs for
+  probe (`--config-node 'firmware { status-pin "<free pin>" }'`): halt the core in probe-rs for
   2 s, resume; (c) the normal image: `kiseki-cli bootloader`, then wait
   5 s in Katapult and flash.
 - **Expected:** (a) reset about 0.5 s after the hang, `system/info`
@@ -3646,7 +3645,7 @@ ksk-4jsr.
 - **Equipment:** SKR Mini E3 V3.0 and, when on hand, the Octopus V1.1
   H723, USB to the host; VM off, nothing configured.
 - **Build:** one image per fake, each with the IWDG on, from the top directory:
-  `cargo build-fw btt-skr-mini-e3-v3.0 --board --watchdog on --features boot-crystal-test`
+  `cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { watchdog #true }' --features boot-crystal-test`
   (a), `--features boot-tick-clock-test` (b), `--features
   boot-after-test` (c); on the H723 also `--features
   boot-usb-supply-test` (d; H723 only: on the SKR it would never
@@ -3685,8 +3684,8 @@ ksk-4jsr.
 - **Equipment:** EBB36 CAN V1.2 on a USB-CAN adapter as `can0` at
   1 Mbit/s (set up as in test 50), `candump can0` in a second terminal;
   VM off, nothing configured.
-- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --watchdog on
-  --features boot-crystal-test`; flash through
+- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --config-node
+  'firmware { watchdog #true }' --features boot-crystal-test`; flash through
   Katapult over CAN as usual.
 - **Do:** wait 10 s, then `$CLI devices --can can0 --reset`, `$CLI --can
   can0 --id <toolhead id> identify`, `$CLI --can can0 --id <toolhead id>
@@ -3787,7 +3786,7 @@ ksk-4jsr.
 - **Equipment:** EBB36 CAN V1.2 with Katapult, CAN adapter as #157, 24 V,
   thermistor fitted, no motor needed; SWD under reset for the log
   (`--status-pin PB9`).
-- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --status-pin PB9`
+- **Build:** `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { status-pin "PB9" }'`
   (and once with `--eddy-probe I2C.3,I2C.4` if an
   LDC1612 is fitted).
 - **Do:** flash, boot, `$CLI --can can0 --id <ID> identify`, read the
@@ -4195,7 +4194,7 @@ fit. Results: (pending hardware run).
   **Motor power (VM) off** (bench images never enable a driver).
 - **Build** (from `fw/`; each command overwrites
   `target/thumbv6m-none-eabi/release/kiseki-fw-stm32`, copy it away):
-  1. timed bench: `cargo build-fw btt-skr-mini-e3-v3.0 --board --step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream`
+  1. timed bench: `cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed" }' --set step-mirror=PB5,PB8,PB9 --features bench-stream`
   2. burst bench, same pins: `cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream`
   3. normal image (unchanged behaviour): `cargo build-fw btt-skr-mini-e3-v3.0 --board`
   4. host: `cargo build --release -p kiseki-cli` (repo root).
@@ -5227,7 +5226,7 @@ build tool through the ROM bootloader (#233 first: it is the first flash
 of the board; afterwards #234's re-flash through the running image).
 Nothing else connected to the Eddy USB but the host's USB.
 
-- [ ] Flashed by #233 (`cargo build-fw btt-eddy-usb --board --device-id eddy
+- [ ] Flashed by #233 (`cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
   --flash --usb-path <its port>` with BOOTSEL held at plug-in; if the tool
   cannot be used, the manual way: `cargo build-fw btt-eddy-usb --board`
   writes the UF2 next to the ELF, copy it to `RPI-RP2`); the board leaves
@@ -5329,8 +5328,8 @@ session (the Z session rule of the eddy section).
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
 Before any I2C traffic at the default settings: decides the bus clock.
-Image built and flashed with `cargo build-fw btt-eddy-usb --board --device-id eddy
---eddy-probe-pullups external --flash` (internal pull-ups off, 100 kHz;
+Image built and flashed with `cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
+--config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash` (internal pull-ups off, 100 kHz;
 the re-flash of #234 through the running image).
 
 - [ ] The image logs the idle levels at start, before any traffic
@@ -5484,7 +5483,7 @@ the re-flash of #234 through the running image).
 - [ ] **Closes:** the image's build hash folds in the firmware options
   (`docs/firmware-build-proposal.md` section 6): an image built by
   `cargo build-fw` for the config reports the hash the host expects, and an
-  image built with other options (a generic-board build) is refused at
+  image built with other options (a direct `fw/` build with no options) is refused at
   connect with a text that says so; the plain debug CLI (no `--config`) still
   talks to both. Run on the simulator only so far (the two hashes of the
   build artefacts and of the host agree for the Ender 3 and Trident devices).
@@ -5492,7 +5491,7 @@ the re-flash of #234 through the running image).
 - **Do:**
 
   ```sh
-  cargo build-fw btt-skr-mini-e3-v3.0 --board --link usb --device-id jv4d97r6md1r   # generic build: no options
+  (cd fw && cargo build --release)   # a direct build: no options; flash fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
   # flash it, then:
   kiseki-cli devices                                              # lists the device; build hash
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
@@ -5502,10 +5501,10 @@ the re-flash of #234 through the running image).
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
   ```
 
-- **Pass:** with the generic image `devices` and `kiseki-cli` without
+- **Pass:** with the direct-build image `devices` and `kiseki-cli` without
   `--config` work, and `machine status` fails with `ERROR: device `main` runs
-  firmware that was not built for this config: its image was built for the
-  generic board with no firmware options (...) Rebuild and flash the firmware for this device
+  firmware that was not built for this config: its image was built with no
+  firmware options (...) Rebuild and flash the firmware for this device
   (`cargo build-fw <printer config> --device main`)`; with the config's image
   `machine status` connects.
 - **Also:** flash `cargo build-fw configs/printers/ender3-hwtest.kdl --device
@@ -6054,14 +6053,14 @@ the re-flash of #234 through the running image).
   `docs/user/examples/60-kiseki-rp2040.rules` is NOT yet installed):
 
   ```sh
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --print   # 1: the plan, touches nothing
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print   # 1: the plan, touches nothing
   # 2: hold BOOT while plugging the Eddy USB in
   grep -l 2e8a /sys/bus/usb/devices/*/idVendor                          # its port path, e.g. 1-1.3
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash           # 3: expect refused: not named
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 4: no rule: answer y to the identity question; expect the rule printed
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash           # 3: expect refused: not named
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path <port>   # 4: no rule: answer y to the identity question; expect the rule printed
   # 5: install the rule (sudo cp ..., udevadm reload + trigger), replug with BOOT held
   sudo dmesg -C; (dmesg -w > /tmp/eddy-dmesg.txt &)                     # 6a: kernel log of the whole run (stop it afterwards: kill %1)
-  time cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 6: answer y to the identity question
+  time cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path <port>   # 6: answer y to the identity question
   ```
 
   The identity question is the shared "identity not checked" rule (user
@@ -6126,10 +6125,10 @@ the re-flash of #234 through the running image).
 - **Do** (after 233; the rule installed):
 
   ```sh
-  cargo build-fw btt-eddy-usb --board --device-id eddy --eddy-probe-pullups external --flash --print
-  cargo build-fw btt-eddy-usb --board --device-id eddy --eddy-probe-pullups external --flash   # 1
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash    # 2: press Ctrl-C during "writing"
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --usb-path <port>   # 3
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash --print
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash   # 1
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash    # 2: press Ctrl-C during "writing"
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path <port>   # 3
   ```
 
 - **Expected:** 1: `rebooting into the ROM bootloader`, `RP2040 boot device
@@ -6158,7 +6157,7 @@ the re-flash of #234 through the running image).
 
   ```sh
   cat -A <mount>/INFO_UF2.TXT                                # the file as it is, line endings shown
-  cargo build-fw btt-eddy-usb --board --device-id eddy --flash --uf2-dir <mount>   # answer y to the identity question
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --uf2-dir <mount>   # answer y to the identity question
   echo "exit code: $?"; dmesg | tail -30                    # the tool's exit code and the kernel log
   ```
 

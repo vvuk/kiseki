@@ -10,12 +10,14 @@
 //! of `kiseki-board`, into a [`plan::Plan`] (the resolved-options file text,
 //! the cargo command line, the environment rules, the output paths; a pure
 //! function, tested without running cargo), and [`run`] writes the options file
-//! and runs cargo inside `fw/`. Generic-board mode (`--board`) takes the
-//! options from flags; printer-config mode ([`printer`]) derives them from a
-//! printer config's device. [`flash`] hands the image to `kiseki-flash`
+//! and runs cargo inside `fw/`. Printer-config mode ([`printer`]) derives
+//! the options from a printer config's device; board mode ([`board`],
+//! `--board`) builds a config in memory from the board and `--config-node`
+//! layers and derives them the same way. [`flash`] hands the image to `kiseki-flash`
 //! for `--flash`.
 
 pub mod args;
+pub mod board;
 pub mod flash;
 pub mod plan;
 pub mod printer;

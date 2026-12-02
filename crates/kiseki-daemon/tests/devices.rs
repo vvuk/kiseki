@@ -493,7 +493,7 @@ fn an_image_built_for_other_options_is_no_device_with_the_refusal() {
     let e = d.last_error.as_deref().unwrap();
     assert!(
         e.contains("runs firmware that was not built for this config")
-            && e.contains("generic board with no firmware options")
+            && e.contains("built with no firmware options")
             && e.ends_with("(`cargo build-fw <printer config> --device main`)"),
         "{e}"
     );

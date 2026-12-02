@@ -6,72 +6,100 @@
 //!
 //! ```text
 //! cargo build-fw <printer.kdl> [--device <name>] [common]
-//! cargo build-fw <board.board.kdl | board-id> --board [options] [common]
+//! cargo build-fw <board.board.kdl | board-id> --board [--config-node KDL].. [common]
 //! ```
 
 use kiseki_board::build_options::OptionKey;
 
-/// How a generic flag's value is checked.
-#[derive(Clone, Copy, Debug)]
-pub enum Kind {
-    /// Any text; `build.rs` validates it where it is used.
-    Free,
-    /// A positive whole number.
-    Number,
-    /// One of these words.
-    OneOf(&'static [&'static str]),
-    /// No value: the flag alone sets the option to `1`.
-    Switch,
-}
-
-/// The generic-mode flags: `--name`, the option it sets and how it is checked,
-/// in the order of the proposal's grammar.
-pub const FLAGS: &[(&str, OptionKey, Kind)] = &[
-    ("link", OptionKey::Link, Kind::Free),
-    ("bootloader", OptionKey::Bootloader, Kind::Free),
-    ("flash-kib", OptionKey::FlashKib, Kind::Number),
-    ("device-id", OptionKey::DeviceId, Kind::Free),
-    ("can-bitrate", OptionKey::CanBitrate, Kind::Number),
-    ("eddy-probe", OptionKey::EddyProbe, Kind::Free),
+/// The generic firmware-option flags of the first board mode, removed
+/// (`docs/board-mode-config-proposal.md` 2.4, user decision 2026-12-02): each
+/// is refused with the `--config-node` that says the same.
+pub const REMOVED_FLAGS: &[(&str, &str)] = &[
+    ("link", r#"--config-node 'link "usb"'"#),
+    (
+        "device-id",
+        r#"--config-node 'link "usb" id="eddy"' (the link restated: one node holds both)"#,
+    ),
+    (
+        "bootloader",
+        r#"--config-node 'bootloader "none"' (or 'bootloader "katapult" offset=0x2000')"#,
+    ),
+    ("flash-kib", "--config-node 'flash-kib 128'"),
+    (
+        "can-bitrate",
+        r#"--config-node 'link "can" interface="can0" bitrate=500000'"#,
+    ),
+    (
+        "eddy-probe",
+        r#"--config-node 'eddy-probe "p" sensor="main:I2C1" {}' or 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}' (no probe: leave it out)"#,
+    ),
     (
         "eddy-probe-khz",
-        OptionKey::EddyProbeKhz,
-        Kind::OneOf(&["100", "400"]),
+        r#"a child of the probe node: --config-node 'eddy-probe "p" sensor="main:I2C1" { i2c-khz 100 }'"#,
     ),
     (
         "eddy-probe-pullups",
-        OptionKey::EddyProbePullups,
-        Kind::OneOf(&["internal", "external"]),
+        r#"a child of the probe node: --config-node 'eddy-probe "p" sensor="main:I2C1" { i2c-internal-pull-ups #true }'"#,
     ),
-    ("watchdog", OptionKey::Watchdog, Kind::OneOf(&["on", "off"])),
     (
         "heat-without-watchdog",
-        OptionKey::HeatWithoutWatchdog,
-        Kind::Switch,
+        "--config-node 'heat-without-watchdog #true'",
     ),
+    ("watchdog", "--config-node 'firmware { watchdog #false }'"),
     (
         "tick-in-ram",
-        OptionKey::TickInRam,
-        Kind::OneOf(&["on", "off"]),
+        "--config-node 'firmware { tick-in-ram #true }'",
     ),
     (
         "step-output",
-        OptionKey::StepOutput,
-        Kind::OneOf(&["burst", "timed"]),
+        r#"--config-node 'firmware { step-output "timed" }'"#,
     ),
-    ("status-pin", OptionKey::StatusPin, Kind::Free),
-    ("spare-pins", OptionKey::SparePins, Kind::Free),
-    ("unused-motors", OptionKey::UnusedMotors, Kind::Free),
+    (
+        "status-pin",
+        r#"--config-node 'firmware { status-pin "PB9" }'"#,
+    ),
+    (
+        "spare-pins",
+        r#"--config-node 'firmware { spare-pins "IO.1" "EXP1.3" }'"#,
+    ),
+    (
+        "unused-motors",
+        r#"--config-node 'firmware { unused-motors "MOTOR7" }'"#,
+    ),
     (
         "fan-pwm",
-        OptionKey::FanPwm,
-        Kind::OneOf(&["board", "software"]),
+        r#"--config-node 'firmware { fan-pwm "software" }'"#,
     ),
     (
         "neopixel",
-        OptionKey::Neopixel,
-        Kind::OneOf(&["board", "off"]),
+        r#"--config-node 'neopixel "n" output="main:<chain>" { count 1 }' (no chain: leave it out)"#,
     ),
+];
+
+/// Every flag the parser takes (for did-you-mean).
+const KNOWN: &[&str] = &[
+    "board",
+    "config-node",
+    "device",
+    "set",
+    "features",
+    "out",
+    "clippy",
+    "print",
+    "board-dir",
+    "include-dir",
+    "flash",
+    "flash-method",
+    "port",
+    "probe",
+    "force-release",
+    "yes",
+    "dead-board",
+    "accept-unknown-state",
+    "usb-path",
+    "uf2-dir",
+    "katapult-uuid",
+    "can-interface",
 ];
 
 /// The parsed command line.
@@ -83,8 +111,11 @@ pub struct Args {
     pub board_mode: bool,
     /// `--device NAME` (printer-config mode).
     pub device: Option<String>,
-    /// Options set by generic flags and `--set`, in the order given.
+    /// Bench options set by `--set`, in the order given.
     pub options: Vec<(OptionKey, String)>,
+    /// `--config-node` values (board mode), in the order given: KDL text, or
+    /// `@file` (relative to the caller's directory).
+    pub config_nodes: Vec<String>,
     /// `--board-dir DIR` (printer-config mode, repeatable): directories
     /// searched for boards before the config's own, the order `kiseki-cli`
     /// and the daemon use.
@@ -133,28 +164,29 @@ pub struct FlashArgs {
 }
 
 /// The usage text.
-pub const USAGE: &str = "\
-usage: cargo build-fw <printer.kdl> --device NAME [common]
-       cargo build-fw <board.board.kdl | board-id> --board [options] [common]
+pub const USAGE: &str = r#"usage: cargo build-fw <printer.kdl> --device NAME [common]
+       cargo build-fw <board.board.kdl | board-id> --board [--config-node KDL].. [common]
 
 printer-config mode (the usual way): the options come from the config
   <printer.kdl> a printer config (configs/printers/...); its `device` NAME is built:
                 board, link, bootloader, flash size, device id (`link id=`), CAN bit rate,
                 the eddy probe bus, the LED driver and the device's `firmware { }` node.
-                No generic option below is accepted here; edit the config.
+                --config-node is not taken here; edit the config.
   --device NAME the device (may be left out when the config has exactly one)
 
-generic mode: a board with no printer config
+board mode: a board with no printer config (an in-memory config with one device
+`main` on the board, its first link; docs/user/02-building-firmware.md)
   <board>       a board file, or the id of configs/boards/<id>.board.kdl
   --board       build the board itself
-
-generic options (each sets the build option of the same name; docs/user/02-building-firmware.md):
-  --link NAME  --bootloader none|KIND@OFFSET  --flash-kib N  --device-id ID
-  --can-bitrate N  --eddy-probe off|BUS|SCL,SDA  --eddy-probe-khz 100|400
-  --eddy-probe-pullups internal|external  --watchdog on|off
-  --heat-without-watchdog  --tick-in-ram on|off  --step-output burst|timed
-  --status-pin PIN  --spare-pins PIN,..  --unused-motors M,..
-  --fan-pwm board|software  --neopixel board|off
+  --config-node KDL   one or more config nodes added to that config, repeatable, in order;
+                `@FILE` reads them from a file. Device children (link, jumper, bootloader,
+                flash-kib, heat-without-watchdog, firmware, ...) go into `device "main"`
+                and replace the one of the same name; other nodes are top-level (same type
+                and name replaces, `remove "<type>" "<name>"` takes one out). Examples:
+                  --config-node 'link "usb" id="eddy"'
+                  --config-node 'firmware { step-output "timed"; watchdog #false }'
+                  --config-node 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" { i2c-khz 100 }'
+                (`--print` shows the config made)
 
 common:
   --features F,..     cargo features passed through (bench-stream, panic-test, ...)
@@ -204,8 +236,8 @@ flash (docs/user/03-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
   --dead-board        the board need not answer on its link (blank or crashed image);
                       its state and identity are then unknown
 
-No KISEKI_* variable may be set in the environment: the options are these
-flags (the variables are for building by hand in fw/).";
+No KISEKI_* variable may be set in the environment: the options come from the
+config (the variables are for building by hand in fw/)."#;
 
 /// Parse the arguments after the program name.
 pub fn parse(argv: &[String]) -> Result<Args, String> {
@@ -260,6 +292,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 a.print = true;
             }
             "device" => a.device = Some(value("a device name")?),
+            "config-node" => a.config_nodes.push(value("KDL nodes, or @FILE")?),
             "flash" => {
                 no_value(name, &inline)?;
                 a.flash_mut();
@@ -340,7 +373,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 };
                 if !key.is_bench() {
                     return Err(format!(
-                        "--set {k}: `{k}` is a firmware option, not a bench option; use --{k}"
+                        "--set {k}: `{k}` is a firmware option, not a bench option; it comes from the config \
+                         (with --board: --config-node, see --help)"
                     ));
                 }
                 if val.is_empty() {
@@ -351,35 +385,16 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 a.add(*key, val.to_string(), &format!("--set {k}"))?;
             }
             _ => {
-                let Some((_, key, kind)) = FLAGS.iter().find(|(n, _, _)| *n == name) else {
-                    let names: Vec<&str> = FLAGS.iter().map(|f| f.0).collect();
+                if let Some((_, node)) = REMOVED_FLAGS.iter().find(|(n, _)| *n == name) {
                     return Err(format!(
-                        "unknown option --{name}{}",
-                        did_you_mean(name, &names)
+                        "--{name} is gone: say it in the config: {node} \
+                         (with a printer config: edit the config; docs/board-mode-config-proposal.md)"
                     ));
-                };
-                let v = match kind {
-                    Kind::Switch => {
-                        no_value(name, &inline)?;
-                        "1".to_string()
-                    }
-                    Kind::Free => value("text")?,
-                    Kind::Number => {
-                        let v = value("a number")?;
-                        match v.parse::<u32>() {
-                            Ok(n) if n > 0 => v,
-                            _ => return Err(format!("--{name} {v}: expected a positive number")),
-                        }
-                    }
-                    Kind::OneOf(words) => {
-                        let v = value(&words.join("|"))?;
-                        if !words.contains(&v.as_str()) {
-                            return Err(format!("--{name} {v}: expected {}", words.join(" or ")));
-                        }
-                        v
-                    }
-                };
-                a.add(*key, v, &format!("--{name}"))?;
+                }
+                return Err(format!(
+                    "unknown option --{name}{}",
+                    did_you_mean(name, KNOWN)
+                ));
             }
         }
     }
@@ -400,6 +415,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if a.board_mode && a.device.is_some() {
         return Err(
             "--device belongs to printer-config mode; with --board there is no device".into(),
+        );
+    }
+    if !a.board_mode && !a.config_nodes.is_empty() {
+        return Err(
+            "--config-node belongs to board mode; in printer-config mode edit the config or an include layer"
+                .into(),
         );
     }
     if a.board_mode && !(a.board_dirs.is_empty() && a.include_dirs.is_empty()) {

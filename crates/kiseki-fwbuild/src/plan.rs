@@ -50,6 +50,8 @@ pub struct Plan {
     pub build_hash: u64,
     /// The flash step's view of the image (`--flash`).
     pub flash: FlashFacts,
+    /// Board mode: the config made in memory, as `--print` shows it.
+    pub config: Option<String>,
 }
 
 /// What the flash step needs from the build: the chip, the resolved
@@ -259,7 +261,7 @@ pub fn target_of(board: &Board) -> Result<BuildTarget, String> {
     })
 }
 
-/// Generic mode: a board and its flags.
+/// Board mode: a board and the `--config-node` layers on its generated config.
 fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
     // The board file: a path (has a separator or the suffix) or an id.
     let is_path = args.input.contains('/') || args.input.ends_with(".kdl");
@@ -296,44 +298,7 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
     }
     target_of(&board)?;
 
-    let mut options = BuildOptions::empty();
-    let board_value = board_option_value(&board, &board_file, &at.repo);
-    options.set(OptionKey::Board, board_value);
-    let mut choices = DeviceChoices::default();
-    for (k, v) in &args.options {
-        let v = if *k == OptionKey::Link {
-            // the board's own spelling (`--link USB` for `usb`)
-            match board.links.iter().find(|l| l.name.eq_ignore_ascii_case(v)) {
-                Some(l) => l.name.clone(),
-                None => {
-                    let names: Vec<&str> = board.links.iter().map(|l| l.name.as_str()).collect();
-                    return Err(format!(
-                        "board {} has no link `{v}` (links: {})",
-                        board.id,
-                        names.join(", ")
-                    ));
-                }
-            }
-        } else {
-            v.clone()
-        };
-        match k {
-            OptionKey::Link => choices.link = Some(v.clone()),
-            OptionKey::FlashKib => choices.flash_kib = v.parse().ok(),
-            _ => {}
-        }
-        options.set(*k, v);
-    }
-    assemble(
-        args,
-        at,
-        board_file,
-        &board,
-        options,
-        &choices,
-        None,
-        Vec::new(),
-    )
+    crate::board::plan_board_config(args, at, &board, &board_file)
 }
 
 /// The rest of a plan once the board, the device choices and the options are
@@ -460,9 +425,8 @@ pub fn assemble(
             kiseki_board::model::LinkKind::Can { .. } => "can",
             kiseki_board::model::LinkKind::Uart(_) => "uart",
         },
-        // Board mode: a `--device-id` baked into the image is the id it
-        // comes back under (printer-config mode sets the config's id).
-        id: options.get(OptionKey::DeviceId).map(str::to_string),
+        // Both modes set the config's `link id=` afterwards.
+        id: None,
         ..Default::default()
     };
     Ok(Plan {
@@ -483,6 +447,7 @@ pub fn assemble(
         elf,
         uf2,
         flash,
+        config: None,
     })
 }
 
@@ -515,6 +480,10 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image reports, `BOARD_HASH`)\n",
             self.build_hash
         ));
+        if let Some(c) = &self.config {
+            s.push_str("config:   made by board mode:\n");
+            s.push_str(c);
+        }
         if !self.sources.is_empty() {
             s.push_str("derived from the config:\n");
             for l in &self.sources {

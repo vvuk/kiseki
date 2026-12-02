@@ -266,8 +266,8 @@ pub struct ExpectedBuild {
     /// board cannot be resolved): what an image built before the options
     /// were hashed reports.
     pub base: u64,
-    /// The base with no firmware option set: what a generic-board build
-    /// (or a direct build with no `KISEKI_*` variables) reports.
+    /// The base with no firmware option set: what a direct `fw/` build with
+    /// no `KISEKI_*` variables reports.
     pub no_options: u64,
     /// The hash the config implies: the base with the options the config
     /// derives folded in. Equal to `base` for a device that has nothing to
