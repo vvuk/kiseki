@@ -11,19 +11,35 @@
 //! and takes its time from embassy-time. A chip crate supplies three
 //! small seams:
 //!
-//! * [`BusPort`]: build the bus driver for one session (pins, clock,
-//!   pull-ups) and, while no driver exists, take the pins as open-drain
-//!   GPIOs with the build's pull-ups ([`BusPort::lines`], usually
-//!   [`OdLines`]) for the bus clear ([`i2c::recover`]);
+//! * [`BusPort`]: build the bus driver for one session at a given clock
+//!   and pull-ups and, while no driver exists, take the pins as open-drain
+//!   GPIOs with the internal pull-ups on or off ([`BusPort::lines`],
+//!   usually [`OdLines`]) for the bus clear ([`i2c::recover`]);
 //! * [`EddyProbeLink`]: the hand-off to fw-core (take a configuration job,
 //!   the configuration in force, push a reading stamped with the device
 //!   tick, finish a job once the reply has room);
-//! * the build's bus ([`BuiltBus`]) for the configuration check.
+//! * the build's bus pins ([`BuiltBus`]) for the configuration check.
+//!
+//! Bus mode at run time (user decision 2026-12-02): the clock (100 or
+//! 400 kHz) and the MCU's internal pull-ups are not built into the image.
+//! Before any configuration the task drives [`EddyProbeBusMode::DEFAULT`]
+//! (400 kHz, internal pull-ups off), or the mode of the configuration
+//! fw-core still holds when the task (re)starts. A configuration job whose
+//! `bus_mode` differs from the mode in force ends the session before any
+//! traffic: the driver is dropped, the pins are taken as GPIO lines with
+//! the new pull-up setting and cleared (no retry pause, not a failure),
+//! a driver is built at the new mode and the job is then run in the new
+//! session. The poll period, the idle gap and the transfer timeout follow
+//! the mode in force. The internal pull-ups are on (on the driver's pins
+//! and on the GPIO lines of the clear and retry pause) only when the mode
+//! asks for them.
 //!
 //! What the task does (unchanged from the per-chip loops it replaces):
 //!
 //! * on a configuration job: check the requested bus against the build
-//!   (`i2c::check_bus`; a mismatch is refused with no bus traffic), check
+//!   (`i2c::check_bus`; a mismatch or an undefined mode byte is refused
+//!   with no bus traffic), switch the bus mode if the job asks for
+//!   another one (above), check
 //!   the chip ids, reset it and write the registers
 //!   (`ldc1612::init_writes`, sleep first, wake last), then finish the
 //!   job (the reply);
@@ -33,14 +49,14 @@
 //!   tolerated bits pushes `Far` (`ldc1612::StatusLatch`); a failed
 //!   transfer pushes `Bus` and ends the session;
 //! * after a failed session: drop the driver, take the pins as released
-//!   GPIOs with the build's pull-ups and hold them so through the pause of
+//!   GPIOs with the mode's pull-ups and hold them so through the pause of
 //!   `i2c::RETRY_US` (the lines never float, `ldc` review finding 5),
 //!   clear the bus, build the driver again and rewrite the configuration
 //!   fw-core still holds (a chip that lost power comes back in its reset
 //!   state).
 //!
 //! Every bus await is one transfer under `with_timeout` of
-//! `i2c::transaction_timeout_us` of the build's clock. A timed-out
+//! `i2c::transaction_timeout_us` of the clock in force. A timed-out
 //! transfer is dropped mid-flight; the session then ends and the driver
 //! is dropped before the bus clear, and the next session builds a new
 //! one. Both chip libraries reset the peripheral when the driver is built
@@ -69,6 +85,7 @@ use crate::ldc1612::{self as ldc, StatusAction, StatusLatch};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::i2c::{ErrorKind, I2c};
+use kiseki_proto::EddyProbeBusMode;
 use kiseki_proto::{
     EddyProbeChipId, EddyProbeConfig, EddyProbeConfigResult, EddyProbeError, EddyProbeReading,
 };
@@ -97,16 +114,18 @@ pub trait BusPort {
     type Lines<'a>: bus::OpenDrainPair
     where
         Self: 'a;
-    /// The pins as open-drain GPIOs, released, with the build's internal
-    /// pull-ups on when it has them, held so for as long as the value
-    /// lives (the task keeps them through the retry pause and clears the
-    /// bus with them, [`bus::recover`]). Called with no driver alive.
-    fn lines(&mut self) -> Self::Lines<'_>;
-    /// Build a new driver at the build's clock and pull-ups. Contract the
-    /// recovery depends on: this constructs a fresh driver that resets the
-    /// peripheral (both chip libraries do so in their constructors), never
-    /// a handle on a driver kept from an earlier session.
-    fn open(&mut self) -> Self::Bus<'_>;
+    /// The pins as open-drain GPIOs, released, with the MCU's internal
+    /// pull-ups on exactly when `internal_pull_ups`, held so for as long
+    /// as the value lives (the task keeps them through the retry pause and
+    /// clears the bus with them, [`bus::recover`]). Called with no driver
+    /// alive.
+    fn lines(&mut self, internal_pull_ups: bool) -> Self::Lines<'_>;
+    /// Build a new driver at `mode`'s clock and pull-ups. Contract the
+    /// recovery and the mode switch depend on: this constructs a fresh
+    /// driver that resets the peripheral (both chip libraries do so in
+    /// their constructors), never a handle on a driver kept from an
+    /// earlier session.
+    fn open(&mut self, mode: EddyProbeBusMode) -> Self::Bus<'_>;
 }
 
 /// Timing of a poll that read DATA (ksk-yr89).
@@ -261,17 +280,30 @@ async fn poll<B: I2c, L: EddyProbeLink>(
     Ok(())
 }
 
-/// Runs until a transfer fails (the caller recovers the bus). `restore`:
-/// the configuration fw-core still holds after a recovery, written again
-/// before polling.
+/// Why a session ended.
+enum End {
+    /// A transfer failed (the caller pauses and recovers the bus).
+    Failed,
+    /// A configuration job (`Some`), or the configuration fw-core holds
+    /// (`None`), asks for another bus mode: the caller rebuilds the driver
+    /// at it (no pause, not a failure) and runs the job first.
+    Switch(Option<EddyProbeConfig>, EddyProbeBusMode),
+}
+
+/// Runs until a transfer fails or a job asks for another bus mode.
+/// `pending`: a job taken by the previous session (a mode switch), run
+/// before any new one. `restore`: the configuration fw-core still holds
+/// after a recovery, written again before polling.
 async fn session<B: I2c, L: EddyProbeLink>(
     bus: &mut B,
     link: &mut L,
     built: &BuiltBus,
+    mode: EddyProbeBusMode,
     health: &mut BusHealth,
+    mut pending: Option<EddyProbeConfig>,
     mut restore: bool,
-) {
-    let khz = built.mode.khz;
+) -> End {
+    let khz = mode.khz;
     let mut regs = Regs {
         bus,
         timeout: Duration::from_micros(u64::from(bus::transaction_timeout_us(khz))),
@@ -282,21 +314,26 @@ async fn session<B: I2c, L: EddyProbeLink>(
     let mut latch = StatusLatch::default();
     let mut clock = PollClock::default();
     loop {
-        if let Some(cfg) = link.take_job() {
-            // The bus is fixed at build time: a config naming another bus
-            // (or clock, or pull-ups) is refused with no bus traffic and
-            // no recovery.
-            if let Err(e) = bus::check_bus(built, cfg.bus, cfg.bus_mode) {
-                log_warn!(
-                    "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}, {} kHz, internal pull-ups {}); rebuild with KISEKI_EDDY_PROBE=<the config's pins> and KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS matching `i2c-khz` / `i2c-internal-pull-ups`",
-                    built.scl,
-                    built.sda,
-                    built.board_index,
-                    built.mode.khz,
-                    built.mode.internal_pull_ups
-                );
-                link.finish(Err(e)).await;
-                continue;
+        if let Some(cfg) = pending.take().or_else(|| link.take_job()) {
+            // The pins are fixed at build time: a config naming another
+            // bus (or an undefined mode byte) is refused with no bus
+            // traffic and no recovery.
+            let want = match bus::check_bus(built, cfg.bus, cfg.bus_mode) {
+                Ok(m) => m,
+                Err(e) => {
+                    log_warn!(
+                        "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}) or an unknown bus mode 0x{=u8:x}; rebuild with KISEKI_EDDY_PROBE=<the config's pins>",
+                        built.scl,
+                        built.sda,
+                        built.board_index,
+                        cfg.bus_mode
+                    );
+                    link.finish(Err(e)).await;
+                    continue;
+                }
+            };
+            if want != mode {
+                return End::Switch(Some(cfg), want);
             }
             let r = regs.configure(&cfg).await;
             match &r {
@@ -312,13 +349,23 @@ async fn session<B: I2c, L: EddyProbeLink>(
             let bus_failed = matches!(r, Err(EddyProbeError::Bus));
             link.finish(r).await;
             if bus_failed {
-                return;
+                return End::Failed;
             }
             restore = false;
             latch = StatusLatch::default();
             clock = PollClock::default();
             next = Instant::now();
             continue;
+        }
+        // The configuration in force is always polled at its own mode (a
+        // job that switched the mode and then failed may leave an older
+        // configuration in fw-core).
+        if let Some(m) = link
+            .config()
+            .and_then(|c| EddyProbeBusMode::from_code(c.bus_mode))
+            .filter(|m| *m != mode)
+        {
+            return End::Switch(None, m);
         }
         if restore {
             // A new job (above) takes precedence; otherwise rewrite what
@@ -327,7 +374,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
             if let Some(c) = link.config() {
                 if regs.configure(&c).await.is_err() {
                     link.push(EddyProbeReading::Bus, None);
-                    return;
+                    return End::Failed;
                 }
                 log_info!("ldc1612: configuration restored after a bus recovery");
             }
@@ -340,7 +387,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
                 .is_err()
             {
                 link.push(EddyProbeReading::Bus, None);
-                return;
+                return End::Failed;
             }
             health.ok();
             next = next_poll(next, Instant::now(), period, gap);
@@ -353,25 +400,35 @@ async fn session<B: I2c, L: EddyProbeLink>(
     }
 }
 
+/// The mode the task starts at: that of the configuration fw-core holds
+/// (a task restart), else the power-on default.
+fn start_mode<L: EddyProbeLink>(link: &mut L) -> EddyProbeBusMode {
+    link.config()
+        .and_then(|c| EddyProbeBusMode::from_code(c.bus_mode))
+        .unwrap_or(EddyProbeBusMode::DEFAULT)
+}
+
 /// The sampling task (never returns): sessions separated by a bus clear
-/// and the retry pause.
+/// (and, after a failure, the retry pause).
 pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built: &BuiltBus) -> ! {
+    let mut mode = start_mode(link);
     log_info!(
-        "ldc1612 bus: SCL 0x{=u8:x} SDA 0x{=u8:x} at {} kHz, internal pull-ups {}",
+        "ldc1612 bus: SCL 0x{=u8:x} SDA 0x{=u8:x}, starting at {} kHz, internal pull-ups {}",
         built.scl,
         built.sda,
-        built.mode.khz,
-        built.mode.internal_pull_ups
+        mode.khz,
+        mode.internal_pull_ups
     );
     let mut health = BusHealth::default();
     let mut restore = false;
     let mut pause = None;
+    let mut pending = None;
     loop {
         let rec = {
-            // Released, pulled up as built, through the pause; then the
-            // clear (the lines are dropped only right before the driver is
-            // built).
-            let mut l = port.lines();
+            // Released, pulled up as the mode says, through the pause;
+            // then the clear (the lines are dropped only right before the
+            // driver is built).
+            let mut l = port.lines(mode.internal_pull_ups);
             if let Some(us) = pause {
                 Timer::after_micros(u64::from(us)).await;
             }
@@ -380,23 +437,50 @@ pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built
         if rec != Recovery::Free && health.should_log() {
             log_warn!("ldc1612 bus: {} ({} failures)", &rec, health.failures);
         }
-        {
-            let mut b = port.open();
-            session(&mut b, link, built, &mut health, restore).await;
+        let end = {
+            let mut b = port.open(mode);
+            session(
+                &mut b,
+                link,
+                built,
+                mode,
+                &mut health,
+                pending.take(),
+                restore,
+            )
+            .await
+        };
+        match end {
+            End::Switch(cfg, m) => {
+                log_info!(
+                    "ldc1612 bus: now {} kHz, internal pull-ups {}",
+                    m.khz,
+                    m.internal_pull_ups
+                );
+                mode = m;
+                pause = None;
+                if cfg.is_some() {
+                    // The job writes the whole configuration.
+                    restore = false;
+                }
+                pending = cfg;
+            }
+            End::Failed => {
+                pause = Some(health.failed());
+                if health.should_log() {
+                    log_warn!(
+                        "ldc1612 bus: transfer failed ({} in a row)",
+                        health.failures
+                    );
+                }
+                restore = true;
+            }
         }
-        pause = Some(health.failed());
-        if health.should_log() {
-            log_warn!(
-                "ldc1612 bus: transfer failed ({} in a row)",
-                health.failures
-            );
-        }
-        restore = true;
     }
 }
 
 /// Two GPIO pins in open-drain mode as the bus clear's lines (the chip
-/// crate sets the pins up: open drain, released, pull-ups as built).
+/// crate sets the pins up: open drain, released, pull-ups as asked).
 /// The bus clear's waits are deadlines on embassy-time's clock
 /// ([`bus::OpenDrainPair::now_us`]).
 pub struct OdLines<P> {

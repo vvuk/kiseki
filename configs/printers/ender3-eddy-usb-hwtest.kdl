@@ -6,19 +6,17 @@
 // session and Z has no homing block, so nothing here moves Z by the probe:
 // the probe is only configured and read.
 //
-// The Eddy USB image must be this config's (`cargo build-fw
-// configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`): 100 kHz with
-// the internal pull-ups on. The probe comes from the board file
-// (`from="eddy:LDC"`: chip, reference clock and bus), whose bus mode is
-// 400 kHz with the external pull-ups (test 217, 2026-12-02); this file
-// replaces those two children with 100 kHz / internal until ksk-ekpa is
-// fixed, because the image for 400 kHz / external reports the same build
-// hash as an image built with no options, which the host could not tell
-// apart. The options are those of the image flashed on 2026-12-02, but the
-// build hash is not: it folds in the board file, which now has the probe
-// node (0x6292c50c8b8ecf28 before ksk-m73k, 0xbc3f0b21d5f5e158 after), so
-// the bench board must be reflashed once with this config's image (hardware
-// test 245, prerequisites) or the host refuses it at connect.
+// The Eddy USB image is this config's (`cargo build-fw
+// configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy`). The probe
+// comes from the board file (`from="eddy:LDC"`: chip, reference clock and
+// bus); the bus runs as the board file says, 400 kHz with the external
+// pull-ups (test 217, 2026-12-02), set by the device at run time. To run
+// it at 100 kHz with the internal pull-ups instead, add (no rebuild):
+//     i2c-bus "ldc" from="eddy:LDC" { speed-khz 100; internal-pull-ups #true; }
+// The image's build hash folds in the board file, which changed with the
+// bus settings (ksk-i5di), so the bench board must be reflashed once with
+// this config's image (hardware test 245, prerequisites) or the host
+// refuses it at connect.
 include "ender3-hwtest.kdl"
 format-version 1
 
@@ -31,8 +29,6 @@ temperature-sensor "coil" sensor="eddy:TH0" {
 }
 
 eddy-probe "eddy" from="eddy:LDC" {
-    i2c-khz 100               // replaces the board's 400 (test 217); see the header
-    i2c-internal-pull-ups #true  // replaces the board's #false
     fin-divider 2
     fref-divider 1
     drive-current 15        // as ender3-eddy-hwtest.kdl; VERIFY (test 94)

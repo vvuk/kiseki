@@ -1238,9 +1238,8 @@ fn rp2040_board_pins_and_placeholder() {
     for bad in ["GPIO", "GPIO01", "GPIO48", "GPIO-1", "USB_D", "gpio3"] {
         assert!(Pin::parse(bad).is_none(), "{bad}");
     }
-    // placeholder; pull-ups and the bus clock are not board facts (the
-    // printer config's `i2c-khz` / `i2c-internal-pull-ups`), and there is
-    // no `clock-out` resource.
+    // placeholder; there is no `clock-out` resource, and a UART bus takes
+    // no pull-up child (an `i2c-bus` takes `internal-pull-ups`).
     let text = MINI.replace("board {", "board {\n    placeholder \"pins unknown\"");
     let b = load_text(&text).unwrap();
     assert_eq!(b.info.placeholder.as_deref(), Some("pins unknown"));
@@ -1272,7 +1271,7 @@ spi-bus "S" { spi "SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"; }
 #[test]
 fn board_eddy_probe_parses_names_only() {
     let b = load_text(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{\n    chip \"ldc1612\" address=0x2a\n    i2c-khz 400 // a comment\n    i2c-internal-pull-ups #false\n    reference-clock \"external\" hz=12_000_000\n}}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{\n    chip \"ldc1612\" address=0x2a // a comment\n    reference-clock \"external\" hz=12_000_000\n}}\n"
     ))
     .unwrap();
     let p = &b.eddy_probes[0];
@@ -1281,25 +1280,23 @@ fn board_eddy_probe_parses_names_only() {
         p.children,
         [
             "chip ldc1612 address=42",
-            "i2c-khz 400",
-            "i2c-internal-pull-ups #false",
             "reference-clock external hz=12000000"
         ]
     );
     // values are not read here: a bad one loads (kiseki-config reads it)
     load_text(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 300; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ reference-clock \"bogus\"; }}\n"
     ))
     .unwrap();
     // formatting does not change the hash; a fact does
     let h = |t: &str| load_text(&format!("{PROBE_BOARD}{t}")).unwrap().hash();
     assert_eq!(
-        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 400; }"),
-        h("eddy-probe \"LDC\" bus=\"LDC\" {\n  i2c-khz 0x190 // x\n}")
+        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=12_000_000; }"),
+        h("eddy-probe \"LDC\" bus=\"LDC\" {\n  reference-clock \"external\" hz=0xB71B00 // x\n}")
     );
     assert_ne!(
-        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 400; }"),
-        h("eddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 100; }")
+        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=12_000_000; }"),
+        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=40_000_000; }")
     );
     // a board without one keeps its hash (no field in the serialization)
     let plain = load_text(PROBE_BOARD).unwrap();
@@ -1318,13 +1315,20 @@ fn board_eddy_probe_refusals() {
     assert!(has(&e, "`offset` is a printer setting"));
     assert!(has(&e, "`drive-current` is a printer setting"));
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khtz 400; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ reference-clok \"internal\"; }}\n"
     ));
-    assert!(has(&e, "i2c-khtz"));
+    assert!(has(&e, "reference-clok"));
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 400; i2c-khz 100; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ chip \"ldc1612\"; chip \"ldc1612\"; }}\n"
     ));
-    assert!(has(&e, "duplicate `i2c-khz`"));
+    assert!(has(&e, "duplicate `chip`"));
+    // the bus settings moved to the bus (ksk-i5di)
+    for c in ["i2c-khz 400", "i2c-internal-pull-ups #false"] {
+        let e = errors(&format!(
+            "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ {c}; }}\n"
+        ));
+        assert!(has(&e, "moved to the bus"), "{c}: {e:?}");
+    }
     let e = errors(&format!(
         "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" scl=\"GPIO21\" {{ }}\n"
     ));
@@ -1347,12 +1351,12 @@ fn board_eddy_probe_refusals() {
 
 #[test]
 fn board_eddy_probe_based_on_replace_and_remove() {
-    let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ i2c-khz 400; }}\n");
+    let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ chip \"ldc1612\"; }}\n");
     let d = dir_with(&[
         ("base.board.kdl", &base),
         (
             "repl.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC\" { i2c-khz 100; }\n",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"internal\"; }\n",
         ),
         (
             "rm.board.kdl",
@@ -1361,8 +1365,58 @@ fn board_eddy_probe_based_on_replace_and_remove() {
     ]);
     let r = Board::load(d.join("repl.board.kdl")).unwrap();
     assert_eq!(r.eddy_probes.len(), 1);
-    assert_eq!(r.eddy_probes[0].children, ["i2c-khz 100"]);
+    assert_eq!(r.eddy_probes[0].children, ["reference-clock internal"]);
     assert!(r.eddy_probes[0].source.file.ends_with("repl.board.kdl"));
     let m = Board::load(d.join("rm.board.kdl")).unwrap();
     assert!(m.eddy_probes.is_empty());
+}
+
+/// ksk-i5di: an `i2c-bus` carries its clock and pull-ups (`speed-khz`
+/// 100|400, `internal-pull-ups`), set by the device at run time: parsed,
+/// checked, outside the board hash; other buses do not take them.
+#[test]
+fn i2c_bus_settings() {
+    let with = |c: &str| {
+        PROBE_BOARD.replace(
+            "i2c-bus \"LDC\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; }",
+            &format!("i2c-bus \"LDC\" {{ i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; {c} }}"),
+        )
+    };
+    let plain = load_text(PROBE_BOARD).unwrap();
+    assert_eq!(
+        (plain.buses[0].speed_khz, plain.buses[0].internal_pull_ups),
+        (None, None)
+    );
+    let b = load_text(&with("speed-khz 100; internal-pull-ups #true;")).unwrap();
+    assert_eq!(
+        (b.buses[0].speed_khz, b.buses[0].internal_pull_ups),
+        (Some(100), Some(true))
+    );
+    assert_eq!(b.hash(), plain.hash());
+    let b = load_text(&with("speed-khz 400;")).unwrap();
+    assert_eq!(
+        (b.buses[0].speed_khz, b.buses[0].internal_pull_ups),
+        (Some(400), None)
+    );
+    for (c, needle) in [
+        ("speed-khz 1000;", "`speed-khz` 1000"),
+        ("speed-khz \"fast\";", "expected an integer"),
+        ("internal-pull-ups 1;", "expected #true or #false"),
+        ("speed-khz 100; speed-khz 400;", "duplicate `speed-khz`"),
+        ("pull-ups #true;", "pull-ups"),
+    ] {
+        let e = errors(&with(c));
+        assert!(has(&e, needle), "{c}: {e:?}");
+    }
+    let e = errors(&PROBE_BOARD.replace(
+        "spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\";",
+        "spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\"; speed-khz 400;",
+    ));
+    assert!(has(&e, "speed-khz"), "{e:?}");
+    // the shipped Eddy USB board states 400 kHz, external pull-ups
+    let eddy = Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
+    assert_eq!(
+        (eddy.buses[0].speed_khz, eddy.buses[0].internal_pull_ups),
+        (Some(400), Some(false))
+    );
 }

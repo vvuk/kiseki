@@ -710,7 +710,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
     let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
     let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
     let text = format!(
-        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\neddy-probe \"eddy\" scl=\"tool:@PB8\" sda=\"tool:@PB9\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
+        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\ni2c-bus \"probe\" scl=\"tool:@PB8\" sda=\"tool:@PB9\"\neddy-probe \"eddy\" bus=\"probe\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
         &t[..a],
         &t[b..]
     );
@@ -755,12 +755,12 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
 ///   the relay: latency below the keepalive bound, and the homed Z is
 ///   still corrected from the trigger tick.
 ///
-/// Also: the coil thermistor reads as a `temperature-sensor`, and a config
-/// that does not state the image's bus mode is refused.
+/// Also: the coil thermistor reads as a `temperature-sensor`, and the
+/// bus runs at the mode the config's bus asks for (run time, ksk-i5di).
 fn eddy_usb_config(text: &str) -> String {
     text.replace(
-        "eddy-probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
-        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\neddy-probe \"eddy\" from=\"eddy:LDC\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true",
+        "eddy-probe \"eddy\" bus=\"probe\" {",
+        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\ni2c-bus \"ldc\" from=\"eddy:LDC\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy:LDC\" {",
     )
 }
 
@@ -862,16 +862,38 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
         drop(m);
         sim.stop();
     }
-    // The image is built for 100 kHz with internal pull-ups: a config at
-    // the 400 kHz default is refused before anything moves.
-    let fast = t.replace("    i2c-khz 100\n    i2c-internal-pull-ups #true\n", "");
+    // The same image at the board file's 400 kHz, external pull-ups (the
+    // override removed): configured, and the simulated firmware drives the
+    // bus at that mode; with the override, at 100 kHz, internal.
+    let fast = t.replace("    speed-khz 100\n    internal-pull-ups #true\n", "");
     assert_ne!(fast, t);
-    let cfg = config_text("eddy-probe-only-usb-device-mode", &fast);
-    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
-    let st = m.eddy_probe_status().unwrap();
-    assert!(st.ready.is_err(), "{:?}", st.ready);
-    drop(m);
-    sim.stop();
+    for (name, text, want) in [
+        (
+            "eddy-probe-only-usb-device-fast",
+            &fast,
+            kiseki_proto::EddyProbeBusMode::DEFAULT,
+        ),
+        (
+            "eddy-probe-only-usb-device-slow",
+            &t,
+            kiseki_proto::EddyProbeBusMode {
+                khz: 100,
+                internal_pull_ups: true,
+            },
+        ),
+    ] {
+        let cfg = config_text(name, text);
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+        let st = m.eddy_probe_status().unwrap();
+        assert!(st.ready.is_ok(), "{name}: {:?}", st.ready);
+        assert_eq!(
+            sim.eddy_probe().unwrap().lock().unwrap().bus_mode(),
+            want,
+            "{name}"
+        );
+        drop(m);
+        sim.stop();
+    }
 }
 
 /// Z homed, then the eddy probe reads "far" all the way down (too much drive
@@ -962,41 +984,43 @@ fn steps_longer_than_believed_stop_the_approach() {
     sim.stop();
 }
 
-/// User decision 2026-12-01: the bus clock and pull-ups reach the device
-/// with the eddy probe configuration; an image built for other values refuses
-/// (`Bus`, the eddy probe is not ready), the matching one configures.
+/// User decision 2026-12-02 (ksk-i5di): the bus clock and pull-ups reach
+/// the device with the eddy probe configuration and are applied at run
+/// time: one image (built for the bus pins only) configures at 400 kHz
+/// with external pull-ups and at 100 kHz with internal ones, and the
+/// simulated firmware drives the bus at the mode the config asked for.
 #[test]
-fn bus_clock_and_pull_ups_must_match_the_image() {
+fn bus_clock_and_pull_ups_are_applied_at_run_time() {
     let text =
         std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
     let slow = text.replace(
-        "    home-trigger-height 2",
-        "    i2c-khz 100\n    i2c-internal-pull-ups #true\n    home-trigger-height 2",
+        "    speed-khz 400             // the default: fast mode",
+        "    speed-khz 100\n    internal-pull-ups #true",
     );
     assert_ne!(slow, text);
     let pins = kiseki_proto::EddyProbeBus::Pins {
         scl: 0x18,
         sda: 0x19,
     };
-    let built_slow =
-        kiseki_proto::EDDY_PROBE_BUS_STANDARD_MODE | kiseki_proto::EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
-    for (name, cfg_text, image_mode, ok) in [
-        ("bus-slow-slow", &slow, built_slow, true),
-        ("bus-slow-fast", &slow, 0, false),
-        ("bus-fast-slow", &text, built_slow, false),
-        ("bus-fast-fast", &text, 0, true),
+    let slow_mode = kiseki_proto::EddyProbeBusMode {
+        khz: 100,
+        internal_pull_ups: true,
+    };
+    for (name, cfg_text, want) in [
+        ("bus-slow", &slow, slow_mode),
+        ("bus-fast", &text, kiseki_proto::EddyProbeBusMode::DEFAULT),
     ] {
         let cfg = config_text(name, cfg_text);
         let mut so = opts(BED_Z + 20.0);
         so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
             bus: Some(pins),
-            bus_mode: image_mode,
             ..Default::default()
         });
         let (m, sim) = bring_up(&cfg, &so);
         let st = m.eddy_probe_status().unwrap();
-        println!("{name}: {:?}", st.ready);
-        assert_eq!(st.ready.is_ok(), ok, "{name}: {:?}", st.ready);
+        assert!(st.ready.is_ok(), "{name}: {:?}", st.ready);
+        let chip = sim.eddy_probe().unwrap();
+        assert_eq!(chip.lock().unwrap().bus_mode(), want, "{name}");
         drop(m);
         sim.stop();
     }

@@ -50,8 +50,8 @@ fn with_1s(text: &str) -> String {
 
 fn eddy_usb(text: &str) -> String {
     text.replace(
-        "eddy-probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
-        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\neddy-probe \"eddy\" from=\"eddy:LDC\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true",
+        "eddy-probe \"eddy\" bus=\"probe\" {",
+        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ni2c-bus \"ldc\" from=\"eddy:LDC\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy:LDC\" {",
     )
 }
 

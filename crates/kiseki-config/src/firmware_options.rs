@@ -133,7 +133,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
                 _ => {
                     return Err(format!(
                         "device `{}`: {}: an RP2040 image drives the board's first i2c-bus ({}); \
-                         name that bus with `sensor=\"{}:{}\"`",
+                         put the probe on that bus with `i2c-bus \"<bus>\" from=\"{}:{}\"` and `bus=\"<bus>\"`",
                         d.name,
                         probe_node(p),
                         first.unwrap_or("none"),
@@ -153,33 +153,8 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         ),
         (None, _) => {}
     }
-    if let Some(p) = probe {
-        let from = probe_node(p);
-        out.set(
-            OptionKey::EddyProbeKhz,
-            p.i2c_khz.to_string(),
-            match &p.i2c_khz_origin {
-                Some(o) => format!("i2c-khz of eddy-probe \"{}\" ({})", p.name, at(o)),
-                None => format!("i2c-khz of {from} (default 400)"),
-            },
-        );
-        out.set(
-            OptionKey::EddyProbePullups,
-            if p.i2c_internal_pull_ups {
-                "internal"
-            } else {
-                "external"
-            },
-            match &p.i2c_internal_pull_ups_origin {
-                Some(o) => format!(
-                    "i2c-internal-pull-ups of eddy-probe \"{}\" ({})",
-                    p.name,
-                    at(o)
-                ),
-                None => format!("i2c-internal-pull-ups of {from} (default #false)"),
-            },
-        );
-    }
+    // The bus's clock and pull-ups are not build options: the device sets
+    // them at run time from the configuration (user decision 2026-12-02).
 
     if !rp {
         // The LED chain driver is built only when a `neopixel` is on the device.
@@ -344,10 +319,6 @@ impl crate::PrinterConfig {
                 name: p.name.clone(),
                 bus: p.bus.clone(),
                 pin_refs: p.pin_refs.clone(),
-                i2c_khz: p.i2c_khz,
-                i2c_internal_pull_ups: p.i2c_internal_pull_ups,
-                i2c_khz_origin: p.i2c_khz_origin.clone(),
-                i2c_internal_pull_ups_origin: p.i2c_internal_pull_ups_origin.clone(),
                 origin: p.origin.clone(),
             }),
             neopixels: self

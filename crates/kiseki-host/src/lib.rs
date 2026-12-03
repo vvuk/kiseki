@@ -759,10 +759,10 @@ where
                     EddyProbeError::WrongChip(id) =>
                         format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
                     EddyProbeError::Bus =>
-                        "I2C bus error, or this firmware image was built for another I2C bus \
+                        "I2C bus error, or this firmware image was built for other I2C bus pins \
                          than the config's (rebuild it with `cargo build-fw <printer config> --device <name>`, \
-                         which takes the bus, `i2c-khz` and `i2c-internal-pull-ups` from the config; \
-                         the device log names what it was built for)"
+                         which takes the bus pins from the config; the clock and pull-ups are set at run time; \
+                         the device log names the pins it was built for)"
                             .to_string(),
                     e => format!("{e:?}"),
                 }

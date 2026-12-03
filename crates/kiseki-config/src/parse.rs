@@ -30,6 +30,7 @@ pub(crate) enum Top {
     Neopixel(crate::neopixel::RawNeopixel),
     Extruder(RawExtruder),
     EddyProbe(crate::eddy_probe::RawEddyProbe),
+    I2cBus(crate::i2c_bus::RawI2cBus),
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::ProbingConfig),
     BedMesh(crate::mesh::RawMesh),
@@ -73,12 +74,13 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "heater",
     "fan",
     "eddy-probe",
+    "i2c-bus",
     "temperature-sensor",
     "led",
     "neopixel",
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, eddy-probe, probing, z-tilt, bed-mesh";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -111,7 +113,7 @@ const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
 /// What a parse keeps: the whole config, or only what a firmware build needs
-/// (`device`, `eddy-probe` bus facts, `neopixel`; every other top-level node
+/// (`device`, `i2c-bus`, `eddy-probe` bus facts, `neopixel`; every other top-level node
 /// is skipped unread, so a placeholder elsewhere does not stop a build).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -120,7 +122,7 @@ pub(crate) enum Mode {
 }
 
 /// Top-level node types a firmware build reads.
-const FIRMWARE_TYPES: &[&str] = &["device", "eddy-probe", "neopixel"];
+const FIRMWARE_TYPES: &[&str] = &["device", "i2c-bus", "eddy-probe", "neopixel"];
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
     parse_file_with(ctx, mode, true)
@@ -273,7 +275,9 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             ("extruder", None, Top::Extruder(extruder(ctx, node)?))
         }
         "eddy-probe" => {
-            shape(ctx, node, 1, &["sensor", "from", "scl", "sda"], true);
+            // `sensor=`, `scl=`, `sda=` are accepted by the shape only to be
+            // refused with the new form (they moved to `i2c-bus`).
+            shape(ctx, node, 1, &["from", "bus", "sensor", "scl", "sda"], true);
             let name = name_arg(ctx, node)?;
             let p = if mode == Mode::Firmware {
                 crate::eddy_probe::eddy_probe_bus_only(ctx, node, name.clone())?
@@ -281,6 +285,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 crate::eddy_probe::eddy_probe(ctx, node, name.clone())?
             };
             ("eddy-probe", Some(name), Top::EddyProbe(p))
+        }
+        "i2c-bus" => {
+            shape(ctx, node, 1, &["from", "scl", "sda"], true);
+            let name = name_arg(ctx, node)?;
+            let b = crate::i2c_bus::i2c_bus(ctx, node, name.clone())?;
+            ("i2c-bus", Some(name), Top::I2cBus(b))
         }
         "z-tilt" => {
             shape(ctx, node, 0, &[], true);
@@ -329,7 +339,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             ctx.err_help(
                 node.name().span().offset(),
                 "the node `probe` was renamed to `eddy-probe`".to_string(),
-                Some("write `eddy-probe \"<name>\" sensor=... { ... }`; `probe` is now only a general word (`probing`, `probe-offset` for a switch probe)".to_string()),
+                Some("write `eddy-probe \"<name>\" bus=... { ... }`; `probe` is now only a general word (`probing`, `probe-offset` for a switch probe)".to_string()),
             );
             return None;
         }

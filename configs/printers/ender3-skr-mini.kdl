@@ -145,10 +145,11 @@ axis "z" {
 // Eddy-current probe: an LDC1612 on I2C.
 // The coil board is wired to the display header EXP1: SCL on pin 4 (PB8),
 // SDA on pin 5 (PB9), the I2C1 pins at alternate function 6. The firmware
-// must be built for the same pins (the bus is chosen at build time and
-// the device refuses a different one when the probe is configured):
+// must be built for the same pins (the pins are chosen at build time and
+// the device refuses others when the probe is configured; the clock and
+// pull-ups are set at run time from the bus node):
 //     cargo build-fw configs/printers/ender3-skr-mini.kdl --device main
-// (it takes the bus from this node; the variables are the development
+// (it takes the pins from the bus node; the variable is the development
 // path: KISEKI_EDDY_PROBE=EXP1.4,EXP1.5)
 // VERIFY the wiring: SCL on EXP1 pin 4, SDA on EXP1 pin 5, GND on EXP1
 //   pin 2; no Ender display on that header at the same time.
@@ -157,9 +158,14 @@ axis "z" {
 //   2.7 to 3.6 V.
 // VERIFY the pull-ups: I2C needs 2.2 to 4.7 kOhm from SCL and SDA to
 //   3.3 V (never 5 V). The board file records none on PB8/PB9; the coil
-//   board may have them. The firmware does not enable the MCU's weak
-//   internal ones. Measure the rise time (hardware test 92).
-eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
+//   board may have them. The MCU's weak internal ones stay off
+//   (`internal-pull-ups`, default #false). Measure the rise time
+//   (hardware test 92).
+i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
+    speed-khz 400             // the default: fast mode
+}
+
+eddy-probe "eddy" bus="probe" {
     chip "ldc1612" address=0x2a channel=0  // VERIFY: 0x2b if ADDR is high
     // VERIFY: the coil board's oscillator on CLKIN (BTT Eddy style boards:
     // 12 MHz; bare LDC1612 breakouts often 40 MHz or none); a board

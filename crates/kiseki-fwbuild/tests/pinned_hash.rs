@@ -57,7 +57,7 @@ fn ender3_skr_mini_main_hash_is_pinned() {
         "btt-skr-mini-e3-v3.0",
         "usb",
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"replace-with-your-id\"\n\
-         eddy-probe \"EXP1.4,EXP1.5\"\neddy-probe-khz \"400\"\neddy-probe-pullups \"external\"\n\
+         eddy-probe \"EXP1.4,EXP1.5\"\n\
          neopixel \"board\"\n",
     );
     assert_eq!(got, PIN_SKR, "{got:#018x}");

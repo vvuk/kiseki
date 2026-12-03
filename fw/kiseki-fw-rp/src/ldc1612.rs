@@ -8,7 +8,9 @@
 //! STM32 image's) over embassy-rp's async I2C driver.
 //!
 //! The seams here: [`Port`] builds the driver for a session at the
-//! build's clock and pull-ups and clears the bus with the pins as GPIO;
+//! clock and pull-ups the task asks for (the config's bus mode, at run
+//! time; 400 kHz, external pull-ups before any configuration) and clears
+//! the bus with the pins as GPIO;
 //! [`Link`] is the hand-off to fw-core (`motion::with_link`), each
 //! reading stamped with the device tick read before the lock.
 //!
@@ -31,7 +33,7 @@ use embassy_rp::i2c::{self, I2c, Instance, SclPin, SdaPin};
 use embassy_rp::interrupt::typelevel::Binding;
 use kiseki_fw_support::i2c::{self as bus_logic, OpenDrainPair};
 use kiseki_fw_support::ldc1612_task::{self as task, BusPort, EddyProbeLink, OdLines, PollTime};
-use kiseki_proto::{EddyProbeConfig, EddyProbeConfigResult, EddyProbeReading};
+use kiseki_proto::{EddyProbeBusMode, EddyProbeConfig, EddyProbeConfigResult, EddyProbeReading};
 
 /// EddyProbe index this task samples.
 const EDDY_PROBE: u8 = 0;
@@ -60,29 +62,26 @@ where
     where
         Self: 'a;
 
-    /// The two pins as open-drain GPIOs, released, with this build's
-    /// pull-ups (the I2C block not attached); the task holds them through
-    /// the retry pause, so with internal pull-ups the lines stay pulled up
-    /// instead of taking the pad reset state (pull-down) for the pause.
-    fn lines(&mut self) -> Self::Lines<'_> {
+    /// The two pins as open-drain GPIOs, released, with the internal
+    /// pull-ups on exactly when the mode asks (the I2C block not
+    /// attached); the task holds them through the retry pause, so with
+    /// internal pull-ups the lines stay pulled up instead of taking the
+    /// pad reset state (pull-down) for the pause.
+    fn lines(&mut self, internal_pull_ups: bool) -> Self::Lines<'_> {
         let mut l = OdLines {
             scl: OutputOpenDrain::new(self.scl.reborrow(), Level::High),
             sda: OutputOpenDrain::new(self.sda.reborrow(), Level::High),
         };
-        l.scl
-            .set_pullup(board::EDDY_PROBE_BUILT.mode.internal_pull_ups);
-        l.sda
-            .set_pullup(board::EDDY_PROBE_BUILT.mode.internal_pull_ups);
+        l.scl.set_pullup(internal_pull_ups);
+        l.sda.set_pullup(internal_pull_ups);
         l
     }
 
-    fn open(&mut self) -> Self::Bus<'_> {
+    fn open(&mut self, mode: EddyProbeBusMode) -> Self::Bus<'_> {
         let mut cfg = i2c::Config::default();
-        cfg.frequency = u32::from(board::EDDY_PROBE_BUILT.mode.khz) * 1_000;
-        // KISEKI_EDDY_PROBE_PULLUPS (default internal on this crate: the Eddy
-        // USB's external pull-ups are unconfirmed, test #217).
-        cfg.sda_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
-        cfg.scl_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
+        cfg.frequency = u32::from(mode.khz) * 1_000;
+        cfg.sda_pullup = mode.internal_pull_ups;
+        cfg.scl_pullup = mode.internal_pull_ups;
         I2c::new_async(
             self.i2c.reborrow(),
             self.scl.reborrow(),
@@ -137,16 +136,15 @@ where
     let (name, scl_name, sda_name) = board::EDDY_PROBE_BUS;
     info!("ldc1612 bus {} (SCL {}, SDA {})", name, scl_name, sda_name);
     {
-        // The idle line levels with this build's pull-ups, before any
-        // traffic (hardware test #217: high with internal pull-ups off
-        // means the board has external ones).
-        let mut l = port.lines();
+        // The idle line levels with the internal pull-ups off, before any
+        // traffic (hardware test #217: high means the board has external
+        // ones).
+        let mut l = port.lines(false);
         bus_logic::wait_us(&mut l, bus_logic::HALF_BIT_US);
         info!(
-            "ldc1612 bus idle levels: SCL high {}, SDA high {} (internal pull-ups {})",
+            "ldc1612 bus idle levels: SCL high {}, SDA high {} (internal pull-ups off)",
             l.scl_high(),
             l.sda_high(),
-            board::EDDY_PROBE_BUILT.mode.internal_pull_ups
         );
     }
     task::run(&mut port, &mut Link, &board::EDDY_PROBE_BUILT).await

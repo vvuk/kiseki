@@ -18,12 +18,12 @@
 // I2C at 3.3 V, NO I2C pull-ups) on the SKR's EXP1 header: SCL pin 8
 // (PA9), SDA pin 6 (PA10), 5 V from pin 1, GND pin 2. The bus runs at
 // 100 kHz on the STM32's internal pull-ups (about 40 kOhm: slow edges,
-// outside the I2C specification, checked first by test 195). Firmware
-// built for exactly that (normal image, never a bench image):
+// outside the I2C specification, checked first by test 195); the device
+// sets both at run time from the `i2c-bus "probe"` node below. Firmware
+// built for the bus pins (normal image, never a bench image):
 //     cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main
-// (bus, 100 kHz and the internal pull-ups come from the eddy-probe node;
-// the variables are the development path: KISEKI_EDDY_PROBE=EXP1.8,EXP1.6
-// KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal)
+// (the pins come from the bus node; the variable is the development path:
+// KISEKI_EDDY_PROBE=EXP1.8,EXP1.6)
 //
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
 // energised. The motors are released by: the end of every `kiseki-cli
@@ -158,10 +158,13 @@ axis "z" {
 // (PA9, I2C1 AF6), SDA on EXP1 pin 6 (PA10), 5 V from EXP1 pin 1 (the
 // coil board regulates to 3.3 V), GND on EXP1 pin 2. No Ender display on
 // EXP1 at the same time. No pull-ups anywhere but the STM32's own.
-eddy-probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {
+i2c-bus "probe" scl="main:EXP1.8" sda="main:EXP1.6" {
+    speed-khz 100             // standard mode: the weak pull-ups (test 195)
+    internal-pull-ups #true   // the coil board has none, none can be added
+}
+
+eddy-probe "eddy" bus="probe" {
     chip "ldc1612" address=0x2a channel=0  // user-stated: 0x2A
-    i2c-khz 100               // standard mode: the weak pull-ups (test 195)
-    i2c-internal-pull-ups #true // the coil board has none, none can be added
     reference-clock "external" hz=12_000_000  // user-stated: 12 MHz on CLKIN
     fin-divider 2           // coil below 6 MHz (f_IN < f_REF / 4)
     fref-divider 1          // f_REF 12 MHz (docs/eddy-probe.md, "Dividers with a 12 MHz CLKIN")

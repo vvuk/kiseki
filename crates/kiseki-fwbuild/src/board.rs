@@ -131,11 +131,11 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
                 own_probe = true;
             }
             if !DEVICE_CHILD_NAMES.contains(&n) {
-                if !matches!(n, "eddy-probe" | "neopixel" | "remove") {
+                if !matches!(n, "i2c-bus" | "eddy-probe" | "neopixel" | "remove") {
                     return Err(format!(
                         "{origin}: `{n}` is not a node of a firmware build: board mode takes the device's \
                          children (link, jumper, bootloader, flash-kib, host-loss-timeout, \
-                         heat-without-watchdog, merge-tolerance, firmware) and `eddy-probe` and `neopixel`"
+                         heat-without-watchdog, merge-tolerance, firmware) and `i2c-bus`, `eddy-probe` and `neopixel`"
                     ));
                 }
                 continue;

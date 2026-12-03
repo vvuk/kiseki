@@ -316,9 +316,15 @@ fn reload_to_a_config_the_image_was_not_built_for_is_no_device() {
     home(&c);
     gcode(&c, "M104 S50").unwrap();
 
-    // The same printer, the eddy probe bus at 100 kHz: another image.
+    // The same printer, the eddy probe on other pins: another image (its
+    // clock and pull-ups would not be: they are set at run time).
     let mut other = config();
-    other.eddy_probe.as_mut().unwrap().i2c_khz = 100;
+    let p = other.eddy_probe.as_mut().unwrap();
+    p.pin_refs = Some(("EXP1.8".into(), "EXP1.6".into()));
+    p.bus = kiseki_config::eddy_probe::EddyProbeBusConfig::Pins {
+        scl: "PA9".into(),
+        sda: "PA10".into(),
+    };
     assert_ne!(other.expected_build(0).hash, flashed);
     r.set_next(Ok(other));
     let x = reload(&c).unwrap();

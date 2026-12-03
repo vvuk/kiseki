@@ -39,6 +39,7 @@ pub mod timers;
 
 pub use device::{Device, DeviceChoices, parse_jumper_setting};
 pub use inputs::{InputSlot, MAX_INPUTS};
+pub use parse::i2c_speed_khz;
 
 use model::*;
 use parse::{Ctx, Item, Top};

@@ -215,9 +215,9 @@ fn typos_in_skipped_names_are_refused() {
         ),
         (
             "khtz",
-            "eddy-probe \"e\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {\n    drive-current \"PLACEHOLDER\"\n    i2c-khtz 100\n}\n",
+            "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"e\" bus=\"b\" {\n    drive-current \"PLACEHOLDER\"\n    i2c-khtz 100\n}\n",
             "i2c-khtz",
-            "p.kdl:7",
+            "p.kdl:8",
         ),
     ] {
         let text = format!("{head}{tail}");
@@ -243,10 +243,7 @@ fn the_firmware_view_ignores_what_a_build_does_not_read() {
     let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
     assert_eq!(v.devices.len(), 1);
     let probe = v.eddy_probe.unwrap();
-    assert_eq!(
-        (probe.device, probe.i2c_khz, probe.i2c_internal_pull_ups),
-        (0, 100, true)
-    );
+    assert_eq!(probe.device, 0);
     assert_eq!(probe.pin_refs, Some(("EXP1.8".into(), "EXP1.6".into())));
     assert!(matches!(
         probe.bus,
@@ -261,10 +258,8 @@ fn the_example_printers_load_as_firmware_views() {
         PrinterConfig::load_firmware(root().join("configs/printers/ender3-skr-mini.kdl"), &opts())
             .unwrap();
     let p = ender.eddy_probe.unwrap();
-    assert_eq!(
-        (p.device, p.i2c_khz, p.i2c_internal_pull_ups),
-        (0, 400, false)
-    );
+    assert_eq!(p.device, 0);
+    assert_eq!(p.pin_refs, Some(("EXP1.4".into(), "EXP1.5".into())));
     assert_eq!(ender.neopixels.len(), 1);
     assert_eq!(ender.neopixels[0].device, 0);
     let trident = PrinterConfig::load_firmware(
@@ -278,7 +273,7 @@ fn the_example_printers_load_as_firmware_views() {
 
 #[test]
 fn the_view_shares_the_full_loads_errors() {
-    // a device on an unknown board, an eddy probe naming no device
+    // a device on an unknown board, an eddy probe's bus naming no device
     let text = r#"format-version 1
 device "main" board="no-such-board" {
     link "usb" id="a"
@@ -292,7 +287,8 @@ device "main" board="no-such-board" {
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="a"
 }
-eddy-probe "e" scl="mian:EXP1.4" sda="main:EXP1.5"
+i2c-bus "b" scl="mian:EXP1.4" sda="main:EXP1.5"
+eddy-probe "e" bus="b"
 "#;
     let e = PrinterConfig::load_firmware(write("nodev", &[("p.kdl", text)]), &opts())
         .unwrap_err()

@@ -1236,8 +1236,6 @@ pub struct EddyProbeBus {
     /// Its number among the board's `i2c-bus` nodes (file order) when it
     /// is one of them (what the printer config's `EddyProbeBus::Board` names).
     pub board_index: Option<u8>,
-    /// Clock and pull-ups ([`eddy_probe_bus_mode`]; default 400 kHz, none).
-    pub mode: kiseki_proto::EddyProbeBusMode,
 }
 
 impl EddyProbeBus {
@@ -1246,43 +1244,10 @@ impl EddyProbeBus {
         let code = |p: &str| port_pin(p).map(|(port, n)| (port << 4) | n);
         Some(crate::i2c::BuiltBus {
             board_index: self.board_index,
-            mode: self.mode,
             scl: code(&self.scl)?,
             sda: code(&self.sda)?,
         })
     }
-}
-
-/// The eddy probe bus's clock and pull-ups from `KISEKI_EDDY_PROBE_KHZ` (`100` or
-/// `400`, default 400) and `KISEKI_EDDY_PROBE_PULLUPS` (`internal` or
-/// `external`, default external: the coil board or the main board has
-/// them). Unset = the defaults, so other boards' images are unchanged.
-pub fn eddy_probe_bus_mode(
-    khz: Option<&str>,
-    pull_ups: Option<&str>,
-) -> Result<kiseki_proto::EddyProbeBusMode, String> {
-    let khz = match khz.map(str::trim) {
-        None | Some("400") => kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
-        Some("100") => kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD,
-        Some(v) => {
-            return Err(format!(
-                "KISEKI_EDDY_PROBE_KHZ={v}: 100 (standard mode) or 400 (fast mode)"
-            ));
-        }
-    };
-    let internal_pull_ups = match pull_ups.map(str::trim) {
-        None | Some("external") => false,
-        Some("internal") => true,
-        Some(v) => {
-            return Err(format!(
-                "KISEKI_EDDY_PROBE_PULLUPS={v}: internal (the MCU's, about 40 kOhm) or external"
-            ));
-        }
-    };
-    Ok(kiseki_proto::EddyProbeBusMode {
-        khz,
-        internal_pull_ups,
-    })
 }
 
 /// Hardware I2C SCL/SDA alternate functions of the STM32G0B1 (every
@@ -1353,7 +1318,6 @@ pub fn eddy_probe_bus(
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{}\"", b.name),
                 board_index: Some(0),
-                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             }),
             _ => None,
         })
@@ -1376,7 +1340,6 @@ pub fn eddy_probe_bus(
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{s}\""),
                 board_index: index_of(s),
-                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             }),
             _ => {
                 return Err(format!(
@@ -1417,7 +1380,6 @@ pub fn eddy_probe_bus(
                 sda,
                 source: format!("{a}/{b}"),
                 board_index: None,
-                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             })
         }
     };
@@ -2633,15 +2595,6 @@ mod tests {
         assert_eq!((tx.scl.as_str(), tx.sda.as_str()), ("PA9", "PA10"));
         let b = tx.built().unwrap();
         assert_eq!((b.scl, b.sda), (0x09, 0x0A));
-        // Clock and pull-ups: defaults, the first-run choice, refusals.
-        assert_eq!(
-            eddy_probe_bus_mode(None, None).unwrap(),
-            kiseki_proto::EddyProbeBusMode::DEFAULT
-        );
-        let m = eddy_probe_bus_mode(Some("100"), Some("internal")).unwrap();
-        assert_eq!((m.khz, m.internal_pull_ups), (100, true));
-        assert!(eddy_probe_bus_mode(Some("1000"), None).is_err());
-        assert!(eddy_probe_bus_mode(None, Some("yes")).is_err());
         // Swapped, no I2C function, power pin, on-board pin.
         assert!(eddy_probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
         assert!(eddy_probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());

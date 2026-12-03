@@ -41,18 +41,11 @@ pub struct SimEddyProbeSpec {
     pub internal_hz: f64,
     /// I2C address the chip answers at.
     pub address: u8,
-    /// Poll period of the sampling task, s (a conversion reaches fw-core
-    /// half of it after its end).
-    pub poll_s: f64,
     /// The I2C bus the simulated image is "built for" (the firmware's
     /// `KISEKI_EDDY_PROBE`): a configuration naming another bus is refused
     /// [`EddyProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
     /// build; the default, so every printer config simulates).
     pub bus: Option<kiseki_proto::EddyProbeBus>,
-    /// With `bus` set: the image's bus clock and pull-ups
-    /// ([`kiseki_proto::EddyProbeBusMode::code`], 0 = 400 kHz, external), also
-    /// refused [`EddyProbeError::Bus`] on a mismatch.
-    pub bus_mode: u8,
     /// Nozzle height above which every conversion carries `STATUS.ERR_AHE`
     /// (amplitude high: the coil far from metal, little damping), mm;
     /// infinite = never. Reported as [`EddyProbeReading::Far`] when the
@@ -75,9 +68,7 @@ impl Default for SimEddyProbeSpec {
             external_hz: 12.0e6,
             internal_hz: 43.4e6,
             address: 0x2A,
-            poll_s: 0.001,
             bus: None,
-            bus_mode: 0,
             ahe_above_mm: 8.0,
         }
     }
@@ -126,6 +117,10 @@ pub struct SimEddyProbe {
     /// Injected fault.
     pub fault: SimEddyProbeFault,
     cfg: Option<EddyProbeConfig>,
+    /// The bus clock and pull-ups in force (the firmware applies the
+    /// configuration's mode at run time; power-on default 400 kHz,
+    /// external pull-ups).
+    mode: kiseki_proto::EddyProbeBusMode,
     /// Seconds (device clock) of the next conversion end.
     next: f64,
     sum_h: f64,
@@ -157,6 +152,7 @@ impl SimEddyProbe {
             height: None,
             fault: SimEddyProbeFault::None,
             cfg: None,
+            mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             next: 0.0,
             sum_h: 0.0,
             n_h: 0,
@@ -180,6 +176,17 @@ impl SimEddyProbe {
         (f64::from(c.rcount) * 16.0 + 4.0) / self.f_ref(c)
     }
 
+    /// The bus clock and pull-ups the simulated firmware drives now.
+    pub fn bus_mode(&self) -> kiseki_proto::EddyProbeBusMode {
+        self.mode
+    }
+
+    /// Poll period of the sampling task at the mode in force, s (a
+    /// conversion reaches fw-core half of it after its end).
+    pub fn poll_s(&self) -> f64 {
+        f64::from(kiseki_proto::eddy_probe_timing::poll_us(self.mode.khz)) * 1e-6
+    }
+
     /// Apply a configuration job at device time `now_s`.
     pub fn configure(
         &mut self,
@@ -192,13 +199,15 @@ impl SimEddyProbe {
             SimEddyProbeFault::Bus => return Err(EddyProbeError::Bus),
             _ => {}
         }
-        if self
-            .spec
-            .bus
-            .is_some_and(|b| b != c.bus || self.spec.bus_mode != c.bus_mode)
-        {
+        // The pins are the image's; the clock and pull-ups are applied at
+        // run time (an undefined mode byte is refused, as the firmware does).
+        let Some(mode) = kiseki_proto::EddyProbeBusMode::from_code(c.bus_mode) else {
+            return Err(EddyProbeError::Bus);
+        };
+        if self.spec.bus.is_some_and(|b| b != c.bus) {
             return Err(EddyProbeError::Bus);
         }
+        self.mode = mode;
         if c.address != self.spec.address {
             return Err(EddyProbeError::NoChip);
         }
@@ -237,7 +246,7 @@ impl SimEddyProbe {
         self.sum_h += h;
         self.n_h += 1;
         let t_c = self.conversion_s(&c);
-        let delay = self.spec.poll_s / 2.0;
+        let delay = self.poll_s() / 2.0;
         while now_s >= self.next + delay {
             let mean = if self.n_h > 0 {
                 self.sum_h / f64::from(self.n_h)
@@ -343,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bus_the_image_was_not_built_for_is_refused() {
+    fn a_bus_the_image_was_not_built_for_is_refused_and_the_mode_is_applied() {
         use kiseki_proto::EddyProbeBus;
         let pins = EddyProbeBus::Pins {
             scl: 0x18,
@@ -358,10 +367,11 @@ mod tests {
             p.configure(EddyProbeConfig { bus: pins, ..cfg() }, 0.0)
                 .is_ok()
         );
-        // The right pins at another clock or pull-up setting.
+        // The right pins at any defined clock and pull-up setting: applied.
         let slow = kiseki_proto::EDDY_PROBE_BUS_STANDARD_MODE
             | kiseki_proto::EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
-        assert_eq!(
+        assert_eq!(p.bus_mode(), kiseki_proto::EddyProbeBusMode::DEFAULT);
+        assert!(
             p.configure(
                 EddyProbeConfig {
                     bus: pins,
@@ -369,9 +379,29 @@ mod tests {
                     ..cfg()
                 },
                 0.0
+            )
+            .is_ok()
+        );
+        assert_eq!(p.bus_mode().code(), slow);
+        assert!((p.poll_s() - 0.002).abs() < 1e-12);
+        // An undefined mode byte is refused; the mode in force stays.
+        assert_eq!(
+            p.configure(
+                EddyProbeConfig {
+                    bus: pins,
+                    bus_mode: 0x10,
+                    ..cfg()
+                },
+                0.0
             ),
             Err(EddyProbeError::Bus)
         );
+        assert_eq!(p.bus_mode().code(), slow);
+        assert!(
+            p.configure(EddyProbeConfig { bus: pins, ..cfg() }, 0.0)
+                .is_ok()
+        );
+        assert_eq!(p.bus_mode(), kiseki_proto::EddyProbeBusMode::DEFAULT);
         // No built bus: anything goes.
         let mut any = SimEddyProbe::new(SimEddyProbeSpec::default());
         assert!(

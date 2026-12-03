@@ -283,26 +283,11 @@ fn main() {
             }
             _ => None,
         });
-    // The bus clock and the internal pull-ups: build options shared with
-    // the STM32 image (`KISEKI_EDDY_PROBE_KHZ` 100|400, `KISEKI_EDDY_PROBE_PULLUPS`
-    // internal|external), checked by the device against the printer
-    // config's `i2c-khz` / `i2c-internal-pull-ups` (the `bus_mode` byte).
-    // Unset, this crate builds 100 kHz with internal pull-ups on: a board
-    // whose external pull-ups are not confirmed (the Eddy USB, test #217)
-    // is only in spec at standard mode (docs/rp2040.md, "Bus clock").
-    let (khz_spec, pu_spec) = (
-        opt(OptionKey::EddyProbeKhz),
-        opt(OptionKey::EddyProbePullups),
-    );
-    if i2c.is_none() && (khz_spec.is_some() || pu_spec.is_some()) {
-        fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this board has no i2c-bus");
-    }
+    // The bus clock and the internal pull-ups are not build options: the
+    // device applies the printer config's mode at run time (the
+    // `bus_mode` byte; power-on default 400 kHz, external pull-ups; user
+    // decision 2026-12-02).
     if let Some((i, name, periph, scl, sda)) = &i2c {
-        let mode = kiseki_fw_support::tables::eddy_probe_bus_mode(
-            Some(khz_spec.as_deref().unwrap_or("100")),
-            Some(pu_spec.as_deref().unwrap_or("internal")),
-        )
-        .unwrap_or_else(|e| fail(e));
         let block = match periph.as_str() {
             "I2C0" => 0u8,
             "I2C1" => 1,
@@ -335,13 +320,11 @@ fn main() {
         let _ = writeln!(
             rs,
             "/// The eddy probe bus (board `i2c-bus`, its block and pins).\npub const EDDY_PROBE_BUS: (&str, &str, &str) = ({name:?}, {:?}, {:?});\n\
-             /// The bus this image drives with its clock and pull-ups, for the host's request check.\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE, mode: kiseki_proto::EddyProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
+             /// The bus this image drives, for the host's request check (clock and pull-ups at run time).\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE }};\n\
              /// (I2C block, SCL, SDA) peripherals.\nmacro_rules! eddy_probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{scl_n}, $p.PIN_{sda_n}) }}; }}\npub(crate) use eddy_probe_parts;\n\
              // The I2C block's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct EddyProbeIrqs {{ {periph}_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::{periph}>; }});",
             scl.as_str(),
             sda.as_str(),
-            khz = mode.khz,
-            pu = mode.internal_pull_ups,
         );
     }
 

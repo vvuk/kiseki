@@ -95,7 +95,7 @@ fn no_id_bakes_no_id() {
 
 #[test]
 fn the_probe_and_the_led_driver_are_built_only_when_used() {
-    let probe = "eddy-probe \"e\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true\n}\n";
+    let probe = "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"e\" bus=\"b\" {\n}\n";
     let neo = "neopixel \"s\" output=\"main:Neopixel1\" {\n    count 8\n}\n";
     let f = skr(
         "both",
@@ -104,16 +104,15 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
     );
     let p = plan_file(&f, "").unwrap();
     assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.4,EXP1.5"));
-    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("100"));
-    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("internal"));
+    // The bus's clock and pull-ups are run-time settings: no option, no
+    // hash term (user decision 2026-12-02).
+    assert!(!p.options_text.contains("khz") && !p.options_text.contains("pullups"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("board"));
-    // defaults of the probe node: 400 kHz, external pull-ups
-    let probe = "eddy-probe \"e\" sensor=\"main:I2C1\" {\n}\n";
+    // a board bus named by a printer bus
+    let probe = "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"e\" bus=\"b\" {\n}\n";
     let f = skr("bus", "    link \"usb\" id=\"a\"", probe);
     let p = plan_file(&f, "").unwrap();
     assert_eq!(opt(&p, OptionKey::EddyProbe), Some("I2C1"));
-    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("400"));
-    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("external"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
 }
 
@@ -294,7 +293,7 @@ fn refusals() {
         "{e}"
     );
     let e = plan_file(&f, "--device main --eddy-probe-khz 100").unwrap_err();
-    assert!(e.contains("i2c-khz 100"), "{e}");
+    assert!(e.contains("speed-khz") && e.contains("run time"), "{e}");
     let e = plan_file(&f, "--device main --neopixel off").unwrap_err();
     assert!(e.contains("--neopixel is gone"), "{e}");
     // a missing file and a config that does not load
@@ -324,8 +323,6 @@ fn the_tool_needs_only_the_firmware_part_of_the_config() {
     let f = repo().join("configs/printers/ender3-eddy-hwtest.kdl");
     let p = plan_file(&f, "").unwrap();
     assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.8,EXP1.6"));
-    assert_eq!(opt(&p, OptionKey::EddyProbeKhz), Some("100"));
-    assert_eq!(opt(&p, OptionKey::EddyProbePullups), Some("internal"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
     assert_eq!(opt(&p, OptionKey::DeviceId), Some("jv4d97r6md1r"));
 }
@@ -423,7 +420,11 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
             assert!(want.derived);
             assert_eq!(built, want.hash, "{} {}", path.display(), d.name);
             assert_ne!(built, want.base);
-            assert_ne!(built, want.no_options);
+            // (a device with no hashed option, the Eddy USB since its bus
+            // mode left the options, ksk-i5di, has the no-options hash)
+            if !p.options.shaping_text().is_empty() {
+                assert_ne!(built, want.no_options);
+            }
             if let Some(cfg) = &loaded {
                 assert_eq!(cfg.expected_build(i), want, "{} {}", path.display(), d.name);
                 full += 1;

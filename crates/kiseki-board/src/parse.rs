@@ -260,7 +260,20 @@ fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<BoardEddy
         let cn = c.name().value();
         if !BOARD_EDDY_PROBE_CHILDREN.contains(&cn) {
             ok = false;
-            if PRINTER_EDDY_PROBE_CHILDREN.contains(&cn) {
+            if matches!(cn, "i2c-khz" | "i2c-internal-pull-ups") {
+                ctx.err_help(
+                    c.name().span().offset(),
+                    format!("`{cn}` moved to the bus"),
+                    Some(format!(
+                        "write it on the `i2c-bus \"{bus}\"` node as `{}`",
+                        if cn == "i2c-khz" {
+                            "speed-khz"
+                        } else {
+                            "internal-pull-ups"
+                        }
+                    )),
+                );
+            } else if PRINTER_EDDY_PROBE_CHILDREN.contains(&cn) {
                 ctx.err_help(
                     c.name().span().offset(),
                     format!("`{cn}` is a printer setting, not a board fact"),
@@ -580,9 +593,14 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
 
 fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     let want = &ty[..ty.len() - 4]; // "uart" / "spi" / "i2c"
-    let allowed = if want == "uart" { "uart, mode" } else { want };
+    let allowed = match want {
+        "uart" => "uart, mode",
+        "i2c" => "i2c, speed-khz, internal-pull-ups",
+        _ => want,
+    };
     let mut kind = None;
     let mut mode = Some(None);
+    let (mut speed_khz, mut internal_pull_ups) = (Some(None), Some(None));
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -622,6 +640,13 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                     }
                 }
             };
+        } else if cn == "speed-khz" && want == "i2c" {
+            speed_khz = i2c_speed_khz(ctx, c).map(Some);
+        } else if cn == "internal-pull-ups" && want == "i2c" {
+            shape(ctx, c, 1, &[], false);
+            internal_pull_ups = arg(ctx, c, 0, "#true or #false")
+                .and_then(|e| v_bool(ctx, e))
+                .map(Some);
         } else if cn == "mode" && want == "uart" {
             shape(ctx, c, 1, &[], false);
             mode = arg(ctx, c, 0, "the mode")
@@ -650,7 +675,27 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     Some(Bus {
         name: name.to_string(),
         kind,
+        speed_khz: speed_khz?,
+        internal_pull_ups: internal_pull_ups?,
     })
+}
+
+/// `speed-khz` of an I2C bus: 100 (standard mode) or 400 (fast mode).
+/// Shared with the printer config's `i2c-bus` node.
+pub fn i2c_speed_khz(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<u16> {
+    shape(ctx, c, 1, &[], false);
+    let e = arg(ctx, c, 0, "the I2C clock in kHz (100 or 400)")?;
+    let v = v_int::<i128>(ctx, e)?;
+    match v {
+        100 | 400 => Some(v as u16),
+        _ => {
+            ctx.err(
+                c.span().offset(),
+                format!("`speed-khz` {v}: 100 (standard mode) or 400 (fast mode)"),
+            );
+            None
+        }
+    }
 }
 
 fn signal(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Signal> {

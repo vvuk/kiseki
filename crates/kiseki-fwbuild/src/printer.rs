@@ -154,12 +154,6 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             tables::eddy_probe_bus(&device, Some(spec), &mut res)
                 .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
         }
-        let khz = get(OptionKey::EddyProbeKhz).map(|o| o.1.as_str());
-        let pu = get(OptionKey::EddyProbePullups).map(|o| o.1.as_str());
-        if khz.is_some() || pu.is_some() {
-            tables::eddy_probe_bus_mode(khz, pu)
-                .map_err(|e| format!("device `{}`: {e}", d.name))?;
-        }
     }
     Ok(())
 }

@@ -61,6 +61,13 @@ i2c-bus "LDC" {
     // datasheet section 1.4.3, Table 2 (printed page 14): GPIO20 is
     // I2C0 SDA, GPIO21 is I2C0 SCL (function F3).
     i2c "I2C0" scl="GPIO21" sda="GPIO20"
+    // External pull-ups are fitted (hardware test #217, 2026-12-02): ids
+    // read with the RP2040's internal pull-ups off, at 100 kHz and at
+    // 400 kHz (15036 polls in 60 s at 400 kHz without a bus error).
+    // Applied by the device at run time; a printer config may override
+    // them (`i2c-bus "<name>" from="<device>:LDC" { ... }`).
+    speed-khz 400
+    internal-pull-ups #false
 }
 
 // ---------------------------------------------------------------- Sensors
@@ -84,11 +91,6 @@ eddy-probe "LDC" bus="LDC" {
     // off the PCB.
     chip "ldc1612" address=0x2a channel=0
     reference-clock "external" hz=12_000_000  // user-stated 2026-12-01: own 12 MHz oscillator
-    // External pull-ups are fitted (hardware test #217, 2026-12-02): ids
-    // read with the RP2040's internal pull-ups off, at 100 kHz and at
-    // 400 kHz (15036 polls in 60 s at 400 kHz without a bus error).
-    i2c-khz 400
-    i2c-internal-pull-ups #false
 }
 
 // No `led`: whether the board has a status LED on a GPIO is not known.

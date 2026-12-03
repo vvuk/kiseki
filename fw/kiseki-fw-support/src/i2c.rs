@@ -55,9 +55,11 @@ pub fn config_error(nack: bool) -> EddyProbeError {
     }
 }
 
-/// The I2C bus this image was built for (`KISEKI_EDDY_PROBE`): the hardware
-/// bus is fixed at build time, so the host's requested bus is only checked
-/// against it ([`check_bus`]).
+/// The I2C bus this image was built for (`KISEKI_EDDY_PROBE`): the pins
+/// are fixed at build time, so the host's requested bus is only checked
+/// against them ([`check_bus`]). Clock and pull-ups are not part of the
+/// build: the device applies the requested mode at run time (user
+/// decision 2026-12-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltBus {
     /// Its number among the board's `i2c-bus` nodes, if it is one.
@@ -66,8 +68,6 @@ pub struct BuiltBus {
     pub scl: u8,
     /// SDA pin code.
     pub sda: u8,
-    /// Clock and pull-ups (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`).
-    pub mode: EddyProbeBusMode,
 }
 
 /// Does the host's requested bus name the one this image drives? A board
@@ -81,19 +81,18 @@ pub fn bus_matches(built: &BuiltBus, requested: EddyProbeBus) -> bool {
     }
 }
 
-/// [`bus_matches`] and the same clock and pull-ups (`mode`, the wire byte
-/// [`EddyProbeBusMode::code`]), as a configuration
-/// result: a mismatch is [`EddyProbeError::Bus`], refused before any bus
+/// [`bus_matches`] and a mode byte this protocol defines
+/// ([`EddyProbeBusMode::from_code`]), as a configuration result: the mode to
+/// drive the bus at, or [`EddyProbeError::Bus`], refused before any bus
 /// traffic.
 pub fn check_bus(
     built: &BuiltBus,
     requested: EddyProbeBus,
     mode: u8,
-) -> Result<(), EddyProbeError> {
-    if bus_matches(built, requested) && built.mode.code() == mode {
-        Ok(())
-    } else {
-        Err(EddyProbeError::Bus)
+) -> Result<EddyProbeBusMode, EddyProbeError> {
+    match EddyProbeBusMode::from_code(mode) {
+        Some(m) if bus_matches(built, requested) => Ok(m),
+        _ => Err(EddyProbeError::Bus),
     }
 }
 
@@ -258,20 +257,21 @@ mod tests {
         board_index: None,
         scl: 0x18,
         sda: 0x19,
-        mode: EddyProbeBusMode::DEFAULT,
     };
     const SKR_BOARD: BuiltBus = BuiltBus {
         board_index: Some(0),
         scl: 0x16,
         sda: 0x17,
-        mode: EddyProbeBusMode::DEFAULT,
     };
     const D: u8 = 0;
 
     #[test]
     fn bus_check_pins() {
         let pins = |scl, sda| EddyProbeBus::Pins { scl, sda };
-        assert_eq!(check_bus(&SKR_PINS, pins(0x18, 0x19), D), Ok(()));
+        assert_eq!(
+            check_bus(&SKR_PINS, pins(0x18, 0x19), D),
+            Ok(EddyProbeBusMode::DEFAULT)
+        );
         // Swapped, other pins, unresolved pin, a board bus the image is not.
         assert_eq!(
             check_bus(&SKR_PINS, pins(0x19, 0x18), D),
@@ -293,7 +293,10 @@ mod tests {
 
     #[test]
     fn bus_check_board_bus() {
-        assert_eq!(check_bus(&SKR_BOARD, EddyProbeBus::Board(0), D), Ok(()));
+        assert_eq!(
+            check_bus(&SKR_BOARD, EddyProbeBus::Board(0), D),
+            Ok(EddyProbeBusMode::DEFAULT)
+        );
         assert_eq!(
             check_bus(&SKR_BOARD, EddyProbeBus::Board(1), D),
             Err(EddyProbeError::Bus)
@@ -317,37 +320,29 @@ mod tests {
 
     #[test]
     fn bus_check_mode() {
-        // The first-run SKR bus: EXP1.8/EXP1.6 (PA9/PA10), 100 kHz,
-        // internal pull-ups. The config must say the same.
-        let slow = EddyProbeBusMode {
-            khz: kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD,
-            internal_pull_ups: true,
-        };
-        let built = BuiltBus {
-            board_index: None,
-            scl: 0x09,
-            sda: 0x0A,
-            mode: slow,
-        };
+        // Every defined mode is accepted on the built bus and decoded; an
+        // undefined bit is refused.
         let pins = EddyProbeBus::Pins {
-            scl: 0x09,
-            sda: 0x0A,
+            scl: 0x18,
+            sda: 0x19,
         };
-        assert_eq!(slow.code(), 3);
+        for khz in [100, 400] {
+            for internal_pull_ups in [false, true] {
+                let m = EddyProbeBusMode {
+                    khz,
+                    internal_pull_ups,
+                };
+                assert_eq!(check_bus(&SKR_PINS, pins, m.code()), Ok(m));
+                assert_eq!(EddyProbeBusMode::from_code(m.code()), Some(m));
+            }
+        }
         assert_eq!(EddyProbeBusMode::DEFAULT.code(), 0);
-        assert_eq!(check_bus(&built, pins, slow.code()), Ok(()));
-        assert_eq!(check_bus(&built, pins, D), Err(EddyProbeError::Bus));
-        let no_pu = EddyProbeBusMode {
-            internal_pull_ups: false,
-            ..slow
-        };
+        for bad in [4u8, 0x80, 0xFF] {
+            assert_eq!(check_bus(&SKR_PINS, pins, bad), Err(EddyProbeError::Bus));
+        }
+        // A wrong bus is refused whatever the mode.
         assert_eq!(
-            check_bus(&built, pins, no_pu.code()),
-            Err(EddyProbeError::Bus)
-        );
-        let fast_pu = EddyProbeBusMode { khz: 400, ..slow };
-        assert_eq!(
-            check_bus(&built, pins, fast_pu.code()),
+            check_bus(&SKR_PINS, EddyProbeBus::Board(0), 3),
             Err(EddyProbeError::Bus)
         );
     }

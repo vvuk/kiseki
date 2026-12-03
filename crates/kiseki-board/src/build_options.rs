@@ -67,8 +67,6 @@ option_keys! {
     DeviceId, "KISEKI_DEVICE_ID", "device-id", false;
     CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
     EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
-    EddyProbeKhz, "KISEKI_EDDY_PROBE_KHZ", "eddy-probe-khz", false;
-    EddyProbePullups, "KISEKI_EDDY_PROBE_PULLUPS", "eddy-probe-pullups", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
     HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
     TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;
@@ -88,6 +86,24 @@ option_keys! {
     SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
 }
 
+/// Build options that no longer exist: (options-file name, environment
+/// variable, what replaced them). Named in an options file or set in the
+/// environment, they are refused with the replacement instead of being
+/// ignored (the eddy probe bus's clock and pull-ups are set at run time
+/// since user decision 2026-12-02).
+pub const REMOVED: &[(&str, &str, &str)] = &[
+    (
+        "eddy-probe-khz",
+        "KISEKI_EDDY_PROBE_KHZ",
+        "the eddy probe bus clock is no longer built into the image: the device sets it at run time from the bus's `speed-khz` (board file or printer config `i2c-bus`)",
+    ),
+    (
+        "eddy-probe-pullups",
+        "KISEKI_EDDY_PROBE_PULLUPS",
+        "the MCU's pull-ups on the eddy probe bus are no longer built into the image: the device sets them at run time from the bus's `internal-pull-ups` (board file or printer config `i2c-bus`)",
+    ),
+];
+
 impl OptionKey {
     /// Whether the option's value is a number (`flash-kib 256`): only these
     /// take a bare integer in an options file; every other option takes a
@@ -98,7 +114,6 @@ impl OptionKey {
             self,
             OptionKey::FlashKib
                 | OptionKey::CanBitrate
-                | OptionKey::EddyProbeKhz
                 | OptionKey::HeatWithoutWatchdog
                 | OptionKey::BurstLimit
                 | OptionKey::AllowPlaceholder
@@ -266,6 +281,14 @@ impl BuildOptions {
             for node in doc.nodes() {
                 let name = node.name().value();
                 let off = node.name().span().offset();
+                if let Some((_, _, why)) = REMOVED.iter().find(|r| r.0 == name) {
+                    ctx.err_help(
+                        off,
+                        format!("build option `{name}` was removed"),
+                        Some(format!("{why}; delete this line")),
+                    );
+                    continue;
+                }
                 let Some(key) = OptionKey::ALL.iter().find(|k| k.file_name() == name) else {
                     ctx.err_help(
                         off,
@@ -327,6 +350,20 @@ impl BuildOptions {
         var: &dyn Fn(&str) -> Option<String>,
         read: &dyn Fn(&Path) -> std::io::Result<String>,
     ) -> Result<Self, Error> {
+        let removed: Vec<Diagnostic> = REMOVED
+            .iter()
+            .filter(|r| var(r.1).is_some_and(|v| !v.is_empty()))
+            .map(|r| {
+                Diagnostic::file(
+                    Path::new(r.1),
+                    format!("{} was removed", r.1),
+                    Some(format!("{}; unset it", r.2)),
+                )
+            })
+            .collect();
+        if !removed.is_empty() {
+            return Err(Error(removed));
+        }
         let file_var = var(BUILD_OPTIONS_VAR).filter(|v| !v.is_empty());
         let set: Vec<(OptionKey, String)> = OptionKey::ALL
             .iter()
@@ -394,6 +431,9 @@ impl BuildOptions {
         for k in OptionKey::ALL {
             v.push(format!("cargo:rerun-if-env-changed={}", k.env_name()));
         }
+        for r in REMOVED {
+            v.push(format!("cargo:rerun-if-env-changed={}", r.1));
+        }
         if let OptionsSource::File(p) = &self.source {
             v.push(format!("cargo:rerun-if-changed={}", p.display()));
         }
@@ -424,8 +464,7 @@ pub fn extra_features(
 /// it is the same as leaving the option out. The one function for the
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
-/// offset (`0x2000` or `8192`), and the context-free defaults (`eddy-probe-khz
-/// 400`, `eddy-probe-pullups external`, `step-output burst`, `fan-pwm
+/// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `fan-pwm
 /// board`, `can-bitrate 1000000`, `heat-without-watchdog 0`). The values
 /// the build scripts match are case-sensitive, so case is not folded. NOT
 /// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
@@ -444,8 +483,6 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     match key {
         OptionKey::Watchdog => Some(v.to_string()),
         OptionKey::EddyProbe | OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
-        OptionKey::EddyProbeKhz => dflt(v.trim(), "400"),
-        OptionKey::EddyProbePullups => dflt(v.trim(), "external"),
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
         OptionKey::FanPwm => dflt(v.trim(), "board"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),

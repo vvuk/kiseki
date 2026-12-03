@@ -31,15 +31,15 @@ pub const REMOVED_FLAGS: &[(&str, &str)] = &[
     ),
     (
         "eddy-probe",
-        r#"--config-node 'eddy-probe "p" sensor="main:I2C1" {}' or 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}' (no probe: leave it out)"#,
+        r#"--config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' --config-node 'eddy-probe "p" bus="b" {}' (a board's own probe is built in; no probe: leave it out)"#,
     ),
     (
         "eddy-probe-khz",
-        r#"a child of the probe node: --config-node 'eddy-probe "p" sensor="main:I2C1" { i2c-khz 100 }'"#,
+        r#"the bus's `speed-khz`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { speed-khz 100 }'"#,
     ),
     (
         "eddy-probe-pullups",
-        r#"a child of the probe node: --config-node 'eddy-probe "p" sensor="main:I2C1" { i2c-internal-pull-ups #true }'"#,
+        r#"the bus's `internal-pull-ups`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { internal-pull-ups #true }'"#,
     ),
     (
         "heat-without-watchdog",
@@ -185,7 +185,8 @@ board mode: a board with no printer config (an in-memory config with one device
                 and name replaces, `remove "<type>" "<name>"` takes one out). Examples:
                   --config-node 'link "usb" id="eddy"'
                   --config-node 'firmware { step-output "timed"; watchdog #false }'
-                  --config-node 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" { i2c-khz 100 }'
+                  --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
+                  --config-node 'eddy-probe "p" bus="b" {}'
                 (`--print` shows the config made)
 
 common:

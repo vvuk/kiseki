@@ -502,11 +502,10 @@ impl SimPrinter {
                     && opts.heat_without_watchdog[i % opts.heat_without_watchdog.len()],
                 eddy_probe: cfg.eddy_probe.as_ref().filter(|p| p.device == i).map(|_| {
                     opts.eddy_probe_spec.unwrap_or_else(|| match rp {
-                        // The RP2040 image's default build: its board
-                        // bus 0 at 100 kHz with internal pull-ups.
+                        // The RP2040 image drives its board bus 0 (clock
+                        // and pull-ups at run time, from the config).
                         Some(_) => kiseki_sim::SimEddyProbeSpec {
                             bus: Some(kiseki_proto::EddyProbeBus::Board(0)),
-                            bus_mode: kiseki_sim::RP_EDDY_PROBE_BUS_MODE,
                             ..Default::default()
                         },
                         None => Default::default(),

@@ -24,6 +24,7 @@
 
 pub mod eddy_probe;
 pub mod firmware_options;
+pub(crate) mod i2c_bus;
 pub mod mesh;
 pub mod neopixel;
 mod parse;
@@ -1399,17 +1400,9 @@ pub struct FirmwareProbe {
     pub name: String,
     /// The bus.
     pub bus: eddy_probe::EddyProbeBusConfig,
-    /// `scl=` and `sda=` as written (resource part, `EXP1.4` or `@PB8`),
-    /// when the bus is given by pins; the image records them.
+    /// The bus's `scl=` and `sda=` as written (resource part, `EXP1.4` or
+    /// `@PB8`), when the bus is on pins; the image records them.
     pub pin_refs: Option<(String, String)>,
-    /// `i2c-khz` (100 or 400).
-    pub i2c_khz: u16,
-    /// `i2c-internal-pull-ups`.
-    pub i2c_internal_pull_ups: bool,
-    /// Where `i2c-khz` was written (printer or board file); `None` when defaulted.
-    pub i2c_khz_origin: Option<Origin>,
-    /// Where `i2c-internal-pull-ups` was written; `None` when defaulted.
-    pub i2c_internal_pull_ups_origin: Option<Origin>,
     /// Where the `eddy-probe` node is.
     pub origin: Origin,
 }
@@ -1454,11 +1447,13 @@ fn build_firmware(
         column: 1,
     };
     let (mut raw_devices, mut raw_neopixels, mut raw_probes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut raw_buses = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((d, it.origin)),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
+            Top::I2cBus(b) => raw_buses.push(b),
             _ => {}
         }
     }
@@ -1504,6 +1499,7 @@ fn build_firmware(
         origin: n.origin,
     })
     .collect();
+    let buses = i2c_bus::resolve(&devices, &mut find, raw_buses, &mut e);
     let mut eddy = None;
     for (i, mut r) in raw_probes.into_iter().enumerate() {
         if i > 0 {
@@ -1513,18 +1509,14 @@ fn build_firmware(
         if !eddy_probe::merge_board_probe(&devices, &mut find, &mut r, true, &mut e) {
             continue;
         }
-        if let Some((device, bus)) =
-            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, &r, &mut e)
+        if let Some(pb) =
+            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, &buses, &r, &mut e)
         {
             eddy = Some(FirmwareProbe {
-                device,
+                device: pb.device,
                 name: r.name().to_string(),
-                bus,
-                pin_refs: r.pin_refs(),
-                i2c_khz: r.i2c_khz(),
-                i2c_internal_pull_ups: r.i2c_internal_pull_ups(),
-                i2c_khz_origin: r.bus_origins().0,
-                i2c_internal_pull_ups_origin: r.bus_origins().1,
+                bus: pb.bus,
+                pin_refs: pb.pin_refs,
                 origin: r.origin.clone(),
             });
         }
@@ -1906,6 +1898,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_leds = Vec::new();
     let mut raw_neopixels = Vec::new();
     let mut raw_eddy_probes = Vec::new();
+    let mut raw_i2c_buses = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
     let mut raw_mesh = None;
@@ -1930,6 +1923,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Axis(a) => raw_axes.push(a),
             Top::Extruder(x) => raw_extruder = Some(x),
             Top::EddyProbe(p) => raw_eddy_probes.push(p),
+            Top::I2cBus(b) => raw_i2c_buses.push(b),
             Top::ZTilt(z) => raw_ztilt = Some(z),
             Top::Probing(p) => raw_probing = Some(p),
             Top::BedMesh(m) => raw_mesh = Some(m),
@@ -2787,10 +2781,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         raw_neopixels,
         &mut e,
     );
+    let i2c_buses = i2c_bus::resolve(&devices, &mut find, raw_i2c_buses, &mut e);
     let mut eddy_probe = eddy_probe::resolve(
         &devices,
         &mut find,
         &mut claim,
+        &i2c_buses,
         raw_eddy_probes,
         path,
         &mut e,

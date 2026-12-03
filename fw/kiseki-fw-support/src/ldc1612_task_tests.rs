@@ -33,22 +33,26 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 const ADDR: u8 = 0x2A;
 
-/// The 100 kHz bus with internal pull-ups (the first run's), board bus 0.
+/// Board bus 0 (the pins are built in; clock and pull-ups are not).
 const BUILT: BuiltBus = BuiltBus {
     board_index: Some(0),
     scl: 0x16,
     sda: 0x17,
-    mode: EddyProbeBusMode {
-        khz: 100,
-        internal_pull_ups: true,
-    },
 };
+
+/// 100 kHz with internal pull-ups (the first run's): what [`cfg`] asks for.
+const SLOW: EddyProbeBusMode = EddyProbeBusMode {
+    khz: 100,
+    internal_pull_ups: true,
+};
+/// The power-on default: 400 kHz, external pull-ups.
+const FAST: EddyProbeBusMode = EddyProbeBusMode::DEFAULT;
 
 fn cfg() -> EddyProbeConfig {
     EddyProbeConfig {
         eddy_probe: 0,
         bus: EddyProbeBus::Board(0),
-        bus_mode: BUILT.mode.code(),
+        bus_mode: SLOW.code(),
         address: ADDR,
         channel: 0,
         rcount: 2999,
@@ -71,12 +75,12 @@ enum Ev {
     Cancelled,
     /// The driver dropped.
     Close,
-    /// The pins taken as GPIO lines (pulled up, released).
-    Lines,
+    /// The pins taken as GPIO lines (released; internal pull-ups on?).
+    Lines(bool),
     /// The lines given back after the bus clear (its result).
     Clear(Recovery),
-    /// A driver built.
-    Open,
+    /// A driver built at this mode.
+    Open(EddyProbeBusMode),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,8 +268,8 @@ impl Drop for MockLines {
 impl BusPort for Port {
     type Bus<'a> = MockBus;
     type Lines<'a> = MockLines;
-    fn lines(&mut self) -> MockLines {
-        self.0.borrow_mut().ev(Ev::Lines);
+    fn lines(&mut self, internal_pull_ups: bool) -> MockLines {
+        self.0.borrow_mut().ev(Ev::Lines(internal_pull_ups));
         MockLines {
             chip: self.0.clone(),
             us: 0,
@@ -273,8 +277,8 @@ impl BusPort for Port {
             sda_rel: true,
         }
     }
-    fn open(&mut self) -> MockBus {
-        self.0.borrow_mut().ev(Ev::Open);
+    fn open(&mut self, mode: EddyProbeBusMode) -> MockBus {
+        self.0.borrow_mut().ev(Ev::Open(mode));
         MockBus(self.0.clone())
     }
 }
@@ -310,7 +314,9 @@ impl EddyProbeLink for Link {
     async fn finish(&mut self, r: EddyProbeConfigResult) {
         let mut c = self.0.borrow_mut();
         if let Some(j) = c.taken.take() {
-            c.cfg = r.ok().map(|_| j);
+            if r.is_ok() || !KEEP.with(|k| k.get()) {
+                c.cfg = r.ok().map(|_| j);
+            }
             c.results.push(r);
         }
     }
@@ -332,10 +338,10 @@ impl Bench {
 
     /// Run the task from a fresh start for `us` µs of mock time (polled
     /// every 10 µs; a transfer moves time by its wire time).
-    fn run(&self, built: BuiltBus, us: u64) {
+    fn run(&self, us: u64) {
         let mut port = Port(self.chip.clone());
         let mut link = Link(self.core.clone());
-        let mut fut = pin!(run(&mut port, &mut link, &built));
+        let mut fut = pin!(run(&mut port, &mut link, &BUILT));
         let mut cx = Context::from_waker(Waker::noop());
         let end = Instant::now() + Duration::from_micros(us);
         let mut guard = 0u32;
@@ -422,11 +428,25 @@ fn transfers(log: &[(Instant, Ev)]) -> Vec<Ev> {
 fn configuration_sequence_then_polling_at_the_period() {
     let _g = start();
     let b = configured_bench();
-    b.run(BUILT, 30_000);
+    b.run(30_000);
     let log = b.log();
-    assert_eq!(log[0].1, Ev::Lines);
-    assert_eq!(log[1].1, Ev::Clear(Recovery::Free));
-    assert_eq!(log[2].1, Ev::Open);
+    // Power-on default first; the job asks for 100 kHz with internal
+    // pull-ups: the driver is rebuilt at once (no pause, no traffic at
+    // the old mode), the lines pulled up for the clear.
+    let head: Vec<Ev> = log[..7].iter().map(|e| e.1).collect();
+    assert_eq!(
+        head,
+        [
+            Ev::Lines(false),
+            Ev::Clear(Recovery::Free),
+            Ev::Open(FAST),
+            Ev::Close,
+            Ev::Lines(true),
+            Ev::Clear(Recovery::Free),
+            Ev::Open(SLOW),
+        ]
+    );
+    assert_eq!(log[6].0, log[0].0, "the switch takes no time");
     let t = transfers(&log);
     let want = expected_config_writes();
     assert_eq!(&t[..want.len()], &want[..]);
@@ -452,7 +472,7 @@ fn configuration_sequence_then_polling_at_the_period() {
         assert!((2_000..2_020).contains(&d), "interval {d} µs");
     }
     assert!(b.core.borrow().pushes.is_empty());
-    assert_eq!(log.iter().filter(|(_, e)| *e == Ev::Open).count(), 1);
+    assert_eq!(log.iter().filter(|(_, e)| *e == Ev::Open(SLOW)).count(), 1);
 }
 
 #[test]
@@ -466,7 +486,7 @@ fn a_new_conversion_is_read_once_and_reports_its_timing() {
         // Idle, new, idle, idle, new (two conversions).
         c.status = vec![0, STATUS_NEW, 0, 0, STATUS_NEW];
     }
-    b.run(BUILT, 30_000);
+    b.run(30_000);
     let core = b.core.borrow();
     let data: Vec<_> = core.pushes.iter().map(|p| (p.1, p.2)).collect();
     assert_eq!(data.len(), 2, "{data:?}");
@@ -488,7 +508,7 @@ fn chip_id_mismatch_is_refused_without_a_recovery() {
     let _g = start();
     let b = configured_bench();
     b.chip.borrow_mut().regs[usize::from(ldc::reg::DEVICE_ID)] = 0x3054;
-    b.run(BUILT, 10_000);
+    b.run(10_000);
     let core = b.core.borrow();
     assert_eq!(
         core.results,
@@ -504,7 +524,7 @@ fn chip_id_mismatch_is_refused_without_a_recovery() {
             Ev::Read(ldc::reg::DEVICE_ID)
         ]
     );
-    assert_eq!(log.iter().filter(|(_, e)| *e == Ev::Open).count(), 1);
+    assert_eq!(log.iter().filter(|(_, e)| *e == Ev::Open(SLOW)).count(), 1);
 }
 
 #[test]
@@ -512,10 +532,13 @@ fn no_chip_answers_the_configuration() {
     let _g = start();
     let b = configured_bench();
     b.chip.borrow_mut().absent = true;
-    b.run(BUILT, 10_000);
+    b.run(10_000);
     assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::NoChip)]);
     // A NACK is not a bus fault: no recovery.
-    assert_eq!(b.log().iter().filter(|(_, e)| *e == Ev::Open).count(), 1);
+    assert_eq!(
+        b.log().iter().filter(|(_, e)| *e == Ev::Open(SLOW)).count(),
+        1
+    );
 }
 
 #[test]
@@ -523,16 +546,9 @@ fn a_config_for_another_bus_is_refused_with_no_traffic() {
     let _g = start();
     let b = Bench::new();
     let mut c = cfg();
-    c.bus_mode = 0; // 400 kHz external: not this image's mode
-    b.core.borrow_mut().job = Some(c);
-    b.run(BUILT, 5_000);
-    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
-    assert!(transfers(&b.log()).is_empty());
-    let b = Bench::new();
-    let mut c = cfg();
     c.bus = EddyProbeBus::Board(1);
     b.core.borrow_mut().job = Some(c);
-    b.run(BUILT, 5_000);
+    b.run(5_000);
     assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
     assert!(transfers(&b.log()).is_empty());
 }
@@ -542,7 +558,7 @@ fn a_bus_error_during_configuration_ends_the_session() {
     let _g = start();
     let b = configured_bench();
     b.chip.borrow_mut().faults = vec![Some(Fault::Arbitration)];
-    b.run(BUILT, 15_000);
+    b.run(15_000);
     assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
     let ev: Vec<Ev> = b
         .log()
@@ -551,13 +567,13 @@ fn a_bus_error_during_configuration_ends_the_session() {
         .filter(|e| !matches!(e, Ev::Read(_) | Ev::Write(..)))
         .collect();
     assert_eq!(
-        &ev[..6],
+        &ev[4..10],
         &[
-            Ev::Lines,
+            Ev::Lines(true),
             Ev::Clear(Recovery::Free),
-            Ev::Open,
+            Ev::Open(SLOW),
             Ev::Close,
-            Ev::Lines,
+            Ev::Lines(true),
             Ev::Clear(Recovery::Free)
         ]
     );
@@ -571,7 +587,7 @@ fn each_status_fault_flag_and_data_flag() {
         let b = configured_bench();
         let s = 1u16 << bit;
         b.chip.borrow_mut().status = vec![s | STATUS_NEW, STATUS_NEW];
-        b.run(BUILT, 12_000);
+        b.run(12_000);
         let core = b.core.borrow();
         let got: Vec<_> = core.pushes.iter().map(|p| p.1).collect();
         if s == kiseki_proto::EDDY_PROBE_STATUS_AHE {
@@ -597,7 +613,7 @@ fn each_status_fault_flag_and_data_flag() {
         c.regs[usize::from(ldc::reg::data_msb(0))] = 0x8001;
         c.status = vec![STATUS_NEW];
     }
-    b.run(BUILT, 12_000);
+    b.run(12_000);
     assert_eq!(
         b.core.borrow().pushes[0].1,
         EddyProbeReading::Data(0x8001_0000)
@@ -610,7 +626,7 @@ fn a_stale_chip_pushes_nothing() {
     // an armed trigger, not this task).
     let _g = start();
     let b = configured_bench();
-    b.run(BUILT, 40_000);
+    b.run(40_000);
     assert!(b.core.borrow().pushes.is_empty());
     assert!(b.reads(ldc::reg::STATUS).len() >= 15);
     assert!(b.reads(ldc::reg::data_msb(0)).is_empty());
@@ -628,11 +644,13 @@ fn assert_recovered(b: &Bench) {
         core.pushes.first().map(|p| p.1),
         Some(EddyProbeReading::Bus)
     );
-    let close = log.iter().position(|e| e.1 == Ev::Close).unwrap();
-    assert_eq!(log[close + 1].1, Ev::Lines);
+    // The first close after the switch to the configured mode.
+    let opened = log.iter().position(|e| e.1 == Ev::Open(SLOW)).unwrap();
+    let close = opened + log[opened..].iter().position(|e| e.1 == Ev::Close).unwrap();
+    assert_eq!(log[close + 1].1, Ev::Lines(true));
     assert_eq!(log[close + 1].0, log[close].0, "lines taken at the close");
     assert_eq!(log[close + 2].1, Ev::Clear(Recovery::Free));
-    assert_eq!(log[close + 3].1, Ev::Open);
+    assert_eq!(log[close + 3].1, Ev::Open(SLOW));
     assert_eq!(
         log[close + 3].0,
         log[close + 2].0,
@@ -661,7 +679,7 @@ fn a_nack_while_polling_recovers_and_restores() {
     let b = configured_bench();
     // The first STATUS read after the configuration's transfers.
     fault_at(&b, expected_config_writes().len(), Fault::Nack);
-    b.run(BUILT, 40_000);
+    b.run(40_000);
     assert_recovered(&b);
 }
 
@@ -670,7 +688,7 @@ fn a_transfer_that_never_ends_times_out_and_recovers() {
     let _g = start();
     let b = configured_bench();
     fault_at(&b, expected_config_writes().len() + 2, Fault::Hang);
-    b.run(BUILT, 40_000);
+    b.run(40_000);
     assert_recovered(&b);
     let log = b.log();
     // The hung transfer is dropped mid-flight before the driver is, one
@@ -702,7 +720,8 @@ fn a_bus_held_low_is_cleared_until_free_then_restored() {
     // every transfer in between fails, three times, then the bus frees.
     STICK.with(|s| s.set(3));
     b.run_with_hook(60_000, |c| {
-        if c.log.iter().any(|e| e.1 == Ev::Close) && STICK.with(|s| s.get()) > 0 {
+        // The second close: the first is the switch to the job's mode.
+        if c.log.iter().filter(|e| e.1 == Ev::Close).count() >= 2 && STICK.with(|s| s.get()) > 0 {
             c.stuck_clears = STICK.with(|s| s.replace(0));
         }
     });
@@ -723,6 +742,7 @@ fn a_bus_held_low_is_cleared_until_free_then_restored() {
         clears,
         [
             Recovery::Free,
+            Recovery::Free,
             Recovery::SdaStuck,
             Recovery::SdaStuck,
             Recovery::SdaStuck
@@ -738,7 +758,7 @@ fn a_bus_held_low_is_cleared_until_free_then_restored() {
             .count(),
         3
     );
-    let open = log.iter().rposition(|e| e.1 == Ev::Open).unwrap();
+    let open = log.iter().rposition(|e| e.1 == Ev::Open(SLOW)).unwrap();
     let after = transfers(&log[open..]);
     let want = expected_config_writes();
     assert_eq!(&after[..want.len()], &want[..]);
@@ -753,7 +773,7 @@ std::thread_local! {
 fn a_dead_bus_is_retried_at_the_retry_pace_without_end() {
     let _g = start();
     let b = configured_bench();
-    b.run(BUILT, 15_000);
+    b.run(15_000);
     // The chip vanishes and the bus sticks for good.
     {
         let mut c = b.chip.borrow_mut();
@@ -763,7 +783,18 @@ fn a_dead_bus_is_retried_at_the_retry_pace_without_end() {
     let before = b.log().len();
     b.run_continue(1_000_000);
     let log = b.log();
-    let opens = log[before..].iter().filter(|e| e.1 == Ev::Open).count();
+    // A restart with the configuration held starts at its mode: every
+    // attempt is at 100 kHz with the pull-ups held through the pause.
+    assert_eq!(log[before].1, Ev::Lines(true));
+    let opens = log[before..]
+        .iter()
+        .filter(|e| e.1 == Ev::Open(SLOW))
+        .count();
+    assert!(
+        !log[before..]
+            .iter()
+            .any(|e| e.1 == Ev::Open(FAST) || e.1 == Ev::Lines(false))
+    );
     // One attempt per retry pause plus one transfer: about 1 s / 10.5 ms.
     assert!((80..=100).contains(&opens), "{opens} attempts");
     // Every attempt fails at once (bus error) and pushes Bus; nothing is
@@ -790,7 +821,7 @@ fn a_slow_bus_stretches_the_period_by_the_idle_gap() {
         c.transfer = Duration::from_micros(800);
         c.status_idle = STATUS_NEW;
     }
-    b.run(BUILT, 60_000);
+    b.run(60_000);
     let s = b.reads(ldc::reg::STATUS);
     assert!(s.len() >= 10);
     let gap = u64::from(ldc::poll_gap_us(100));
@@ -822,4 +853,196 @@ fn next_poll_rule() {
     assert_eq!(next_poll(at(10_000), at(12_400), p, g), at(12_900));
     // Saturates instead of overflowing.
     assert_eq!(next_poll(Instant::MAX, at(0), p, g), Instant::MAX);
+}
+
+/// The STATUS reads' intervals in `log[from..]`, µs.
+fn status_intervals(log: &[(Instant, Ev)]) -> Vec<u64> {
+    let s: Vec<Instant> = log
+        .iter()
+        .filter(|e| e.1 == Ev::Read(ldc::reg::STATUS))
+        .map(|e| e.0)
+        .collect();
+    s.windows(2).map(|p| (p[1] - p[0]).as_micros()).collect()
+}
+
+#[test]
+fn power_on_default_is_400_khz_without_internal_pull_ups() {
+    let _g = start();
+    let b = Bench::new();
+    b.run(10_000);
+    let mut log: Vec<Ev> = b.log().iter().map(|e| e.1).collect();
+    // The bench drops the task (and its driver) at the end of the run.
+    assert_eq!(log.pop(), Some(Ev::Close));
+    assert_eq!(
+        log,
+        [Ev::Lines(false), Ev::Clear(Recovery::Free), Ev::Open(FAST)]
+    );
+}
+
+#[test]
+fn a_job_at_the_power_on_mode_needs_no_switch_and_polls_every_ms() {
+    let _g = start();
+    let b = Bench::new();
+    let mut c = cfg();
+    c.bus_mode = FAST.code();
+    b.core.borrow_mut().job = Some(c);
+    b.run(20_000);
+    let log = b.log();
+    assert_eq!(log.iter().filter(|e| matches!(e.1, Ev::Open(_))).count(), 1);
+    assert_eq!(b.core.borrow().results.len(), 1);
+    assert!(b.core.borrow().results[0].is_ok());
+    let iv = status_intervals(&log);
+    assert!(iv.len() >= 10, "{iv:?}");
+    // 1 ms at 400 kHz (the 470 µs mock transfer fits in it).
+    assert!(iv.iter().all(|d| (1_000..1_020).contains(d)), "{iv:?}");
+}
+
+#[test]
+fn switching_100_400_100_rebuilds_the_driver_and_follows_the_period() {
+    let _g = start();
+    let b = configured_bench();
+    b.run(20_000);
+    let slow_end = b.log().len();
+    // To 400 kHz, external pull-ups: one switch, the job's configuration
+    // written at the new mode, polling at 1 ms.
+    let mut fast = cfg();
+    fast.bus_mode = FAST.code();
+    b.core.borrow_mut().job = Some(fast);
+    b.run_continue(20_000);
+    let log = b.log();
+    let mut mid: Vec<Ev> = log[slow_end..]
+        .iter()
+        .map(|e| e.1)
+        .filter(|e| !matches!(e, Ev::Read(_) | Ev::Write(..)))
+        .collect();
+    // run_continue restarts the task at the held mode (100 kHz), then the
+    // job switches it; the last close is the bench's end.
+    assert_eq!(mid.pop(), Some(Ev::Close));
+    assert_eq!(
+        mid,
+        [
+            Ev::Lines(true),
+            Ev::Clear(Recovery::Free),
+            Ev::Open(SLOW),
+            Ev::Close,
+            Ev::Lines(false),
+            Ev::Clear(Recovery::Free),
+            Ev::Open(FAST),
+        ]
+    );
+    let opened = slow_end
+        + log[slow_end..]
+            .iter()
+            .position(|e| e.1 == Ev::Open(FAST))
+            .unwrap();
+    let t = transfers(&log[opened..]);
+    let want = expected_config_writes();
+    assert_eq!(&t[..want.len()], &want[..]);
+    let iv = status_intervals(&log[opened..]);
+    assert!(
+        iv.len() >= 10 && iv.iter().all(|d| (1_000..1_020).contains(d)),
+        "{iv:?}"
+    );
+    // No traffic at all between the job and the new driver.
+    let closed = slow_end
+        + log[slow_end..]
+            .iter()
+            .position(|e| e.1 == Ev::Close)
+            .unwrap();
+    assert!(transfers(&log[closed..opened]).is_empty());
+    // And back to 100 kHz, internal pull-ups.
+    let fast_end = log.len();
+    b.core.borrow_mut().job = Some(cfg());
+    b.run_continue(30_000);
+    let log = b.log();
+    let opened = fast_end
+        + log[fast_end..]
+            .iter()
+            .rposition(|e| e.1 == Ev::Open(SLOW))
+            .unwrap();
+    assert_eq!(log[opened - 2].1, Ev::Lines(true));
+    let iv = status_intervals(&log[opened..]);
+    assert!(
+        iv.len() >= 10 && iv.iter().all(|d| (2_000..2_020).contains(d)),
+        "{iv:?}"
+    );
+    let core = b.core.borrow();
+    assert_eq!(core.results.len(), 3);
+    assert!(core.results.iter().all(Result::is_ok));
+    assert_eq!(core.cfg.unwrap().bus_mode, SLOW.code());
+}
+
+#[test]
+fn a_failure_at_400_khz_external_holds_no_internal_pull_ups() {
+    let _g = start();
+    let b = Bench::new();
+    let mut c = cfg();
+    c.bus_mode = FAST.code();
+    b.core.borrow_mut().job = Some(c);
+    fault_at(&b, expected_config_writes().len(), Fault::Nack);
+    b.run(40_000);
+    let log = b.log();
+    let close = log.iter().position(|e| e.1 == Ev::Close).unwrap();
+    assert_eq!(log[close + 1].1, Ev::Lines(false));
+    assert_eq!(log[close + 3].1, Ev::Open(FAST));
+    assert!(!log.iter().any(|e| e.1 == Ev::Lines(true)));
+    // The transfer timeout and the period follow 400 kHz.
+    let iv = status_intervals(&log[close..]);
+    assert!(
+        iv.iter().skip(1).all(|d| (1_000..1_020).contains(d)),
+        "{iv:?}"
+    );
+}
+
+#[test]
+fn an_undefined_bus_mode_byte_is_refused_with_no_traffic_and_no_switch() {
+    let _g = start();
+    let b = Bench::new();
+    let mut c = cfg();
+    c.bus_mode = 0x04;
+    b.core.borrow_mut().job = Some(c);
+    b.run(5_000);
+    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
+    let mut log: Vec<Ev> = b.log().iter().map(|e| e.1).collect();
+    // The bench drops the task (and its driver) at the end of the run.
+    assert_eq!(log.pop(), Some(Ev::Close));
+    assert_eq!(
+        log,
+        [Ev::Lines(false), Ev::Clear(Recovery::Free), Ev::Open(FAST)]
+    );
+}
+
+#[test]
+fn a_held_configuration_at_another_mode_is_polled_at_its_own_mode() {
+    // fw-core keeps an older configuration after a job at another mode
+    // failed: the task goes back to the held configuration's mode before
+    // it polls.
+    let _g = start();
+    let b = configured_bench();
+    b.run(10_000);
+    let mut fast = cfg();
+    fast.bus_mode = FAST.code();
+    {
+        let mut core = b.core.borrow_mut();
+        core.job = Some(fast);
+    }
+    b.chip.borrow_mut().absent = true;
+    // A mock fw-core that keeps the old configuration on a failed job.
+    KEEP.with(|k| k.set(true));
+    b.run_continue(20_000);
+    KEEP.with(|k| k.set(false));
+    let log = b.log();
+    let last_open = log.iter().rev().find_map(|e| match e.1 {
+        Ev::Open(m) => Some(m),
+        _ => None,
+    });
+    assert_eq!(last_open, Some(SLOW));
+    assert_eq!(
+        b.core.borrow().results.last(),
+        Some(&Err(EddyProbeError::NoChip))
+    );
+}
+
+std::thread_local! {
+    static KEEP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }

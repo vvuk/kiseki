@@ -193,6 +193,16 @@ pub struct Bus {
     pub name: String,
     /// Bus type and pins.
     pub kind: BusKind,
+    /// `i2c-bus` only: `speed-khz` (100 or 400), `None` when not written
+    /// (the printer config's default, 400). Set at run time by the device
+    /// (user decision 2026-12-02), so outside the board hash.
+    #[serde(skip)]
+    pub speed_khz: Option<u16>,
+    /// `i2c-bus` only: `internal-pull-ups` (the MCU's pull-ups on SCL and
+    /// SDA), `None` when not written (default off). Outside the board hash
+    /// like `speed_khz`.
+    #[serde(skip)]
+    pub internal_pull_ups: Option<bool>,
 }
 
 /// Type and pins of a [`Bus`].
@@ -674,9 +684,4 @@ pub struct BoardNodeSource {
 
 /// The children a board `eddy-probe` node may have (user decision
 /// 2026-12-02): facts of the board. Every other child is a printer setting.
-pub const BOARD_EDDY_PROBE_CHILDREN: &[&str] = &[
-    "chip",
-    "reference-clock",
-    "i2c-khz",
-    "i2c-internal-pull-ups",
-];
+pub const BOARD_EDDY_PROBE_CHILDREN: &[&str] = &["chip", "reference-clock"];

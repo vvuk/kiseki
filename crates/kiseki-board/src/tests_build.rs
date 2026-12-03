@@ -89,8 +89,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_26_variables() {
-    assert_eq!(OptionKey::ALL.len(), 26);
+fn keys_are_the_24_variables() {
+    assert_eq!(OptionKey::ALL.len(), 24);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -112,10 +112,10 @@ fn keys_are_the_26_variables() {
 
 #[test]
 fn file_parses_strings_and_integers() {
-    let o = parse("board \"btt-ebb36-v1.2\"\nflash-kib 128\neddy-probe-khz \"100\"\n").unwrap();
+    let o = parse("board \"btt-ebb36-v1.2\"\nflash-kib 128\ncan-bitrate \"500000\"\n").unwrap();
     assert_eq!(o.get(OptionKey::Board), Some("btt-ebb36-v1.2"));
     assert_eq!(o.get(OptionKey::FlashKib), Some("128"));
-    assert_eq!(o.get(OptionKey::EddyProbeKhz), Some("100"));
+    assert_eq!(o.get(OptionKey::CanBitrate), Some("500000"));
     assert_eq!(o.get(OptionKey::Link), None);
     assert_eq!(o.source(), &OptionsSource::File("/o/options.kdl".into()));
 }
@@ -283,8 +283,14 @@ fn options_file_path_must_be_absolute_and_readable() {
 #[test]
 fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
-    assert_eq!(env.len(), 27, "26 options + KISEKI_BUILD_OPTIONS");
+    assert_eq!(
+        env.len(),
+        27,
+        "24 options + 2 removed + KISEKI_BUILD_OPTIONS"
+    );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
+    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
+    // A removed variable is still watched, so setting it fails the build.
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ".to_string()));
     assert!(!env.iter().any(|l| l.contains("rerun-if-changed")));
     let file = parse("link \"usb\"\n").unwrap().rerun_lines();
@@ -493,20 +499,20 @@ fn build_hash_is_the_same_for_variables_and_a_file() {
             ("KISEKI_LINK", "usb"),
             ("KISEKI_DEVICE_ID", "abc"),
             ("KISEKI_EDDY_PROBE", "EXP1.4,EXP1.5"),
-            ("KISEKI_EDDY_PROBE_KHZ", "400"),
+            ("KISEKI_STEP_OUTPUT", "timed"),
             ("KISEKI_NEOPIXEL", "off"),
         ]),
         &no_file,
     )
     .unwrap();
-    let src = "neopixel \"off\"\neddy-probe-khz 400\neddy-probe \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
+    let src = "neopixel \"off\"\nstep-output \"timed\"\neddy-probe \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
     let from_file = parse(src).unwrap();
     assert_eq!(from_env.shaping_text(), from_file.shaping_text());
     assert_eq!(from_env.build_hash(7), from_file.build_hash(7));
     // The base and the options both count.
     assert_ne!(from_env.build_hash(7), from_env.build_hash(8));
     let mut other = from_env.clone();
-    other.set(OptionKey::EddyProbeKhz, "100");
+    other.set(OptionKey::StepOutput, "burst");
     assert_ne!(from_env.build_hash(7), other.build_hash(7));
     // No option is not the same as an option.
     assert_ne!(BuildOptions::empty().build_hash(7), from_env.build_hash(7));
@@ -584,8 +590,6 @@ fn shaping_text_canonicalises_spelling() {
 fn shaping_text_equates_context_free_defaults_with_unset() {
     use OptionKey::*;
     for (k, v) in [
-        (EddyProbeKhz, "400"),
-        (EddyProbePullups, "external"),
         (StepOutput, "burst"),
         (FanPwm, "board"),
         (CanBitrate, "1000000"),
@@ -605,8 +609,6 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     }
     // Non-defaults stay.
     for (k, v) in [
-        (EddyProbeKhz, "100"),
-        (EddyProbePullups, "internal"),
         (StepOutput, "timed"),
         (FanPwm, "software"),
         (CanBitrate, "500000"),
@@ -630,7 +632,7 @@ fn spelling_agrees_between_variables_and_file() {
         &env_of(&[
             ("KISEKI_EDDY_PROBE", "EXP1.8, EXP1.6"),
             ("KISEKI_BOOTLOADER", "katapult@8192"),
-            ("KISEKI_EDDY_PROBE_KHZ", "400"),
+            ("KISEKI_STEP_OUTPUT", "burst"),
         ]),
         &no_file,
     )
@@ -668,4 +670,27 @@ fn extra_cargo_features_enter_the_hash() {
         o.build_hash_with_features(9, &rev)
     );
     assert_ne!(o.build_hash_with_features(9, &two), wd);
+}
+
+/// The eddy probe bus's clock and pull-ups left the build options (user
+/// decision 2026-12-02, ksk-i5di): named in a file or set as a variable,
+/// they are refused with what replaced them, never ignored.
+#[test]
+fn removed_eddy_probe_bus_options_are_refused() {
+    for name in ["eddy-probe-khz \"100\"", "eddy-probe-pullups \"internal\""] {
+        let e = parse(&format!("board \"x\"\n{name}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("was removed") && e.contains("i2c-bus"), "{e}");
+    }
+    for var in ["KISEKI_EDDY_PROBE_KHZ", "KISEKI_EDDY_PROBE_PULLUPS"] {
+        let e = BuildOptions::from_env_with(&env_of(&[(var, "100")]), &no_file)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(var) && e.contains("run time"), "{e}");
+    }
+    // Set but empty is unset.
+    assert!(
+        BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file).is_ok()
+    );
 }

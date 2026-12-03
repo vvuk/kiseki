@@ -1488,12 +1488,13 @@ pub enum EddyProbeBus {
 }
 
 /// Clock and pull-ups of an eddy probe's I2C bus: the printer config's choice
-/// (`eddy-probe { i2c-khz; i2c-internal-pull-ups }`), fixed in the image at
-/// build time (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`). Carried as one
-/// byte ([`EddyProbeBusMode::code`], [`EddyProbeConfig::bus_mode`]) so the device
-/// refuses a config its image was not built for ([`EddyProbeError::Bus`]),
-/// like [`EddyProbeBus`]; the byte keeps the decoder small (the EBB36 image
-/// has little flash to spare).
+/// (the bus's `speed-khz` and `internal-pull-ups`, board file or printer
+/// config `i2c-bus`), applied by the device at run time when it builds its
+/// I2C driver for the configuration (user decision 2026-12-02; before any
+/// configuration the device drives [`EddyProbeBusMode::DEFAULT`]). Carried as
+/// one byte ([`EddyProbeBusMode::code`], [`EddyProbeConfig::bus_mode`]); a byte
+/// with an unknown bit is refused ([`EddyProbeBusMode::from_code`],
+/// [`EddyProbeError::Bus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EddyProbeBusMode {
     /// SCL clock, kHz: [`EDDY_PROBE_I2C_KHZ_FAST`] (the default) or
@@ -1533,6 +1534,22 @@ impl EddyProbeBusMode {
             c |= EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
         }
         c
+    }
+
+    /// The mode a wire byte names; `None` for a byte with a bit this
+    /// protocol does not define.
+    pub const fn from_code(code: u8) -> Option<EddyProbeBusMode> {
+        if code & !(EDDY_PROBE_BUS_STANDARD_MODE | EDDY_PROBE_BUS_INTERNAL_PULL_UPS) != 0 {
+            return None;
+        }
+        Some(EddyProbeBusMode {
+            khz: if code & EDDY_PROBE_BUS_STANDARD_MODE != 0 {
+                EDDY_PROBE_I2C_KHZ_STANDARD
+            } else {
+                EDDY_PROBE_I2C_KHZ_FAST
+            },
+            internal_pull_ups: code & EDDY_PROBE_BUS_INTERNAL_PULL_UPS != 0,
+        })
     }
 }
 

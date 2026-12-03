@@ -1475,7 +1475,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ {CHIP} }}"),
+                &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
                 ok_h,
             ),
         )],
@@ -1496,7 +1496,9 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" sensor=\"main:I2C2\" {{ {CHIP} }}"),
+                &format!(
+                    "i2c-bus \"b\" from=\"main:I2C2\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                ),
                 ok_h,
             ),
         )],
@@ -1508,7 +1510,9 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.4\" {{ {CHIP} }}"),
+                &format!(
+                    "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.4\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                ),
                 ok_h,
             ),
         )],
@@ -1520,7 +1524,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; }",
+                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; }",
                 ok_h,
             ),
         )],
@@ -1531,7 +1535,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\"; }",
+                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\"; }",
                 ok_h,
             ),
         )],
@@ -1545,7 +1549,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags; }}"),
+                &format!("i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags; }}"),
                 ok_h,
             ),
         )],
@@ -1559,7 +1563,7 @@ fn eddy_probe_config_forms_and_checks() {
                 "p.kdl",
                 &eddy_probe_cfg(
                     &format!(
-                        "eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags \"{bad}\"; }}"
+                        "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags \"{bad}\"; }}"
                     ),
                     ok_h,
                 ),
@@ -1575,7 +1579,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 25; }}"
+                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 25; }}"
                 ),
                 ok_h,
             ),
@@ -1588,7 +1592,9 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 2; }}"),
+                &format!(
+                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 2; }}"
+                ),
                 ok_h,
             ),
         )],
@@ -1600,7 +1606,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
+                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
                 ok_h,
             ),
         )],
@@ -1613,7 +1619,9 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} offset x=-30 y=0; }}"),
+                &format!(
+                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} offset x=-30 y=0; }}"
+                ),
                 "direction \"min\"; speed 5; xy-position 180 100;",
             ),
         )],
@@ -1626,7 +1634,9 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+                &format!(
+                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                ),
                 "direction \"min\"; speed 20; second-speed 2;",
             ),
         )],
@@ -1652,7 +1662,7 @@ fn eddy_probe_config_forms_and_checks() {
 fn eddy_probe_calibration_file_is_loaded_and_checked() {
     let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
     let text = eddy_probe_cfg(
-        &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+        &format!("i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
         ok_h,
     );
     let c = load("probe-cal", &[("p.kdl", &text)]).unwrap();
@@ -2249,13 +2259,14 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         p.stop_latency_s()
     );
     // Only standard and fast mode.
-    let bad = filled.replace("i2c-khz 100", "i2c-khz 200");
+    let bad = filled.replace("speed-khz 100", "speed-khz 200");
+    assert_ne!(bad, filled);
     let e = load("eddy-hwtest-khz", &[("p.kdl", &bad)]).unwrap_err();
-    assert!(e.to_string().contains("i2c-khz"), "{e}");
+    assert!(e.to_string().contains("speed-khz"), "{e}");
     // Defaults: 400 kHz, external pull-ups, 8 ms.
     let def = filled
-        .replace("i2c-khz 100", "")
-        .replace("i2c-internal-pull-ups #true", "");
+        .replace("speed-khz 100", "")
+        .replace("internal-pull-ups #true", "");
     let c = load("eddy-hwtest-def", &[("p.kdl", &def)]).unwrap();
     let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
@@ -2283,4 +2294,108 @@ fn old_probe_names_say_they_were_renamed() {
         has(&e, "`probe=` of `endstop` was renamed to `eddy-probe=`"),
         "{e:?}"
     );
+}
+
+/// ksk-i5di: an eddy probe's bus is a printer `i2c-bus` (pins or a board
+/// bus by `from=`) with its clock and pull-ups; the old forms on the probe
+/// are refused with the new one.
+#[test]
+fn eddy_probe_bus_is_a_printer_i2c_bus() {
+    let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
+    // Pins with the defaults (400 kHz, no internal pull-ups).
+    let c = load(
+        "bus-pins-default",
+        &[(
+            "p.kdl",
+            &eddy_probe_cfg(
+                &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    let p = c.eddy_probe.unwrap();
+    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
+    assert_eq!(p.pin_refs, Some(("EXP1.4".into(), "EXP1.5".into())));
+    // Pins with both settings.
+    let c = load(
+        "bus-pins-set",
+        &[(
+            "p.kdl",
+            &eddy_probe_cfg(
+                &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ speed-khz 100; internal-pull-ups #true; }}\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    let p = c.eddy_probe.unwrap();
+    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
+    // A bus no probe uses loads.
+    load(
+        "bus-unused",
+        &[(
+            "p.kdl",
+            &eddy_probe_cfg(
+                &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"c\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    // Refusals: an unknown bus name, a bus without wiring, an unknown
+    // child, the old forms on the probe.
+    for (name, text, needle) in [
+        (
+            "bus-unknown-name",
+            format!(
+                "i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"p\" bus=\"prob\" {{ {CHIP} }}"
+            ),
+            "no i2c-bus `prob` in the printer config",
+        ),
+        (
+            "bus-no-wiring",
+            format!("i2c-bus \"b\" {{ speed-khz 100; }}\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+            "needs its wiring",
+        ),
+        (
+            "bus-bad-child",
+            format!(
+                "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ speed 100; }}\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+            ),
+            "speed",
+        ),
+        (
+            "bus-bad-khz",
+            format!(
+                "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ speed-khz 1000; }}\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+            ),
+            "`speed-khz` 1000",
+        ),
+        (
+            "probe-no-bus",
+            format!("eddy-probe \"p\" {{ {CHIP} }}"),
+            "needs its I2C bus",
+        ),
+        (
+            "probe-old-sensor",
+            format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+            "`sensor=` moved to an `i2c-bus` node",
+        ),
+        (
+            "probe-old-pins",
+            format!("eddy-probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ {CHIP} }}"),
+            "`scl=` and `sda=` moved to an `i2c-bus` node",
+        ),
+        (
+            "probe-old-khz",
+            format!(
+                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} i2c-khz 100; }}"
+            ),
+            "`i2c-khz` moved to the bus",
+        ),
+    ] {
+        let e = errors(name, &[("p.kdl", &eddy_probe_cfg(&text, ok_h))]);
+        assert!(has(&e, needle), "{name}: {e:?}");
+    }
 }

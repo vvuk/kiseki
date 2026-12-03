@@ -688,21 +688,6 @@ fn main() {
         }
         Family::H7 => None,
     };
-    // The eddy probe bus's clock and pull-ups (KISEKI_EDDY_PROBE_KHZ,
-    // KISEKI_EDDY_PROBE_PULLUPS; docs/eddy-probe.md "Firmware"): unset = 400 kHz
-    // and no internal pull-ups (the image is unchanged).
-    let (khz_spec, pu_spec) = (
-        opt(OptionKey::EddyProbeKhz),
-        opt(OptionKey::EddyProbePullups),
-    );
-    let mut eddy_probe = eddy_probe;
-    if let Some(pb) = eddy_probe.as_mut() {
-        pb.mode =
-            kiseki_fw_support::tables::eddy_probe_bus_mode(khz_spec.as_deref(), pu_spec.as_deref())
-                .unwrap_or_else(|e| fail(e));
-    } else if khz_spec.is_some() || pu_spec.is_some() {
-        fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this build has no eddy probe bus");
-    }
     size_budget(&opts, &out, &board.id, eddy_probe.is_some(), flash_len);
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     match &eddy_probe {
@@ -723,7 +708,7 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// EddyProbe I2C: peripheral, SCL, SDA ({src}).\npub const EDDY_PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
-                 /// The bus this image was built for, checked against the host's request.\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd}, mode: kiseki_proto::EddyProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
+                 /// The bus pins this image was built for, checked against the host's request (clock and pull-ups are set at run time).\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
                  pub type EddyProbeI2c = embassy_stm32::peripherals::{periph};\n\
                  pub type EddyProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type EddyProbeSda = embassy_stm32::peripherals::{sda};\n\
@@ -737,8 +722,6 @@ fn main() {
                 },
                 sc = built.scl,
                 sd = built.sda,
-                khz = built.mode.khz,
-                pu = built.mode.internal_pull_ups,
                 periph = pb.periph,
                 scl = pb.scl,
                 sda = pb.sda,

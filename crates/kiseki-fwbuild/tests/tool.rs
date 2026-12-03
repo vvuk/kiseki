@@ -135,7 +135,7 @@ fn removed_flags_name_their_config_node() {
     }
     let e = parse("b --board --eddy-probe EXP1.4,EXP1.5").unwrap_err();
     assert!(
-        e.contains(r#"'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'"#),
+        e.contains(r#"'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' --config-node 'eddy-probe "p" bus="b" {}'"#),
         "{e}"
     );
     // each replacement given in the table is itself a valid node on a board
@@ -151,13 +151,22 @@ fn removed_flags_name_their_config_node() {
         "btt-ebb36-v1.2",
         r#"link "can" interface="can0" bitrate=500000"#,
     );
-    ok(
+    let ok2 = |board: &str, nodes: &[&str]| {
+        plan_nodes(board, nodes, &[]).unwrap_or_else(|e| panic!("{nodes:?}: {e}"));
+    };
+    ok2(
         "btt-skr-mini-e3-v3.0",
-        r#"eddy-probe "p" sensor="main:I2C1" {}"#,
+        &[
+            r#"i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5""#,
+            r#"eddy-probe "p" bus="b" {}"#,
+        ],
     );
-    ok(
+    ok2(
         "btt-skr-mini-e3-v3.0",
-        r#"eddy-probe "p" sensor="main:I2C1" { i2c-khz 100; i2c-internal-pull-ups #true }"#,
+        &[
+            r#"i2c-bus "b" from="main:I2C1" { speed-khz 100; internal-pull-ups #true }"#,
+            r#"eddy-probe "p" bus="b" {}"#,
+        ],
     );
     ok("btt-skr-mini-e3-v3.0", "heat-without-watchdog #true");
     ok(
@@ -245,7 +254,8 @@ fn options_become_the_file_and_features_are_added() {
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
         &[
-            r#"eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100 }"#,
+            r#"i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100 }"#,
+            r#"eddy-probe "p" bus="b" {}"#,
             r#"firmware { step-output "timed" }"#,
         ],
         &[
@@ -260,7 +270,7 @@ fn options_become_the_file_and_features_are_added() {
     assert_eq!(
         p.options_text,
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"EXP1.8,EXP1.6\"\n\
-         eddy-probe-khz \"100\"\neddy-probe-pullups \"external\"\nstep-output \"timed\"\n\
+         step-output \"timed\"\n\
          neopixel \"off\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
     assert!(
@@ -282,13 +292,10 @@ fn options_become_the_file_and_features_are_added() {
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(d.contains("config:   made by board mode"), "{d}");
     assert!(
-        d.contains(r#"firmware { step-output "timed" } // --config-node #2:1"#),
+        d.contains(r#"firmware { step-output "timed" } // --config-node #3:1"#),
         "{d}"
     );
-    assert!(
-        d.contains("// --config-node #1\n    eddy-probe \"p\""),
-        "{d}"
-    );
+    assert!(d.contains("// --config-node #1\n    i2c-bus \"b\""), "{d}");
 }
 
 #[test]
@@ -613,16 +620,27 @@ fn config_nodes_are_placed_replaced_and_removed() {
     assert!(c.contains(r#"jumper "Y-DIAG" off"#), "{c}");
     assert!(!c.contains(r#"jumper "X-DIAG" off"#), "{c}");
     // top-level: same type and name replaces, remove takes out
-    let probe = |n: &str| format!(r#"eddy-probe "p" sensor="main:I2C1" {{ i2c-khz {n} }}"#);
-    let p = plan_nodes("btt-skr-mini-e3-v3.0", &[&probe("400"), &probe("100")], &[]).unwrap();
+    let bus = r#"i2c-bus "b" from="main:I2C1""#;
+    let probe = |n: &str| format!(r#"eddy-probe "p" bus="{n}" {{}}"#);
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[
+            bus,
+            r#"i2c-bus "c" scl="main:EXP1.4" sda="main:EXP1.5""#,
+            &probe("b"),
+            &probe("c"),
+        ],
+        &[],
+    )
+    .unwrap();
     assert!(
-        p.options_text.contains("eddy-probe-khz \"100\""),
+        p.options_text.contains("eddy-probe \"EXP1.4,EXP1.5\""),
         "{}",
         p.options_text
     );
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[&probe("400"), r#"remove "eddy-probe" "p""#],
+        &[bus, &probe("b"), r#"remove "eddy-probe" "p""#],
         &[],
     )
     .unwrap();
@@ -639,7 +657,7 @@ fn config_nodes_are_placed_replaced_and_removed() {
     // a device child and a top-level node in one value, `;`-separated
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[r#"link "usb" id="x1"; eddy-probe "p" sensor="main:I2C1" {}"#],
+        &[r#"link "usb" id="x1"; i2c-bus "b" from="main:I2C1"; eddy-probe "p" bus="b" {}"#],
         &[],
     )
     .unwrap();
@@ -672,12 +690,12 @@ fn config_node_diagnostics_and_files() {
     // a bad value in a top-level node: the loader's own diagnostic
     let e = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[r#"eddy-probe "p" sensor="main:I2C1" { i2c-khz 300 }"#],
+        &[r#"i2c-bus "b" from="main:I2C1" { speed-khz 300 }"#],
         &[],
     )
     .unwrap_err();
     assert!(
-        e.contains("--config-node #1:1:") && e.contains("i2c-khz"),
+        e.contains("--config-node #1:1:") && e.contains("speed-khz"),
         "{e}"
     );
     // a bad device child: its place in the config made, which is printed
@@ -852,46 +870,50 @@ fn config_node_interface_stray_nodes_and_empty_file() {
 }
 
 /// Slice 2 (ksk-m73k): a board's eddy-probe is compiled into a board-mode
-/// image, its bus mode from the board node, and the hash equals that of a
-/// printer config naming the probe with `from=`.
+/// image, and the hash equals that of a printer config naming the probe
+/// with `from=`. ksk-i5di: the bus's clock and pull-ups are not options.
 #[test]
 fn board_mode_compiles_the_boards_probe_in() {
     let p = plan_of("btt-eddy-usb --board").unwrap();
     let c = p.config.as_deref().unwrap();
     assert!(c.contains(r#"eddy-probe "LDC" from="main:LDC" { }"#), "{c}");
     assert!(
-        p.options_text.contains("eddy-probe-khz \"400\"")
-            && p.options_text.contains("eddy-probe-pullups \"external\""),
+        !p.options_text.contains("khz") && !p.options_text.contains("pullups"),
         "{}",
         p.options_text
     );
     // the same probe written out by hand: the same image
     let hand = plan_nodes(
         "btt-eddy-usb",
-        &[r#"eddy-probe "x" sensor="main:LDC" { i2c-khz 400; i2c-internal-pull-ups #false }"#],
+        &[
+            r#"i2c-bus "b" from="main:LDC""#,
+            r#"eddy-probe "x" bus="b" { chip "ldc1612"; reference-clock "external" hz=12_000_000; }"#,
+        ],
         &[],
     )
     .unwrap();
     assert_eq!(hand.options_text, p.options_text);
     assert_eq!(hand.build_hash, p.build_hash);
-    // a --config-node probe of the same name overrides children
+    // a --config-node bus overriding the board bus's settings: the same
+    // image (the device applies them at run time)
     let o = plan_nodes(
         "btt-eddy-usb",
-        &[r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100 }"#],
+        &[r#"i2c-bus "b" from="main:LDC" { speed-khz 100; internal-pull-ups #true }"#],
         &[],
     )
     .unwrap();
-    assert!(o.options_text.contains("eddy-probe-khz \"100\""));
-    assert!(o.options_text.contains("eddy-probe-pullups \"external\""));
+    assert_eq!(o.options_text, p.options_text);
+    assert_eq!(o.build_hash, p.build_hash);
+    // a --config-node probe of the same name overrides children
+    plan_nodes(
+        "btt-eddy-usb",
+        &[r#"eddy-probe "LDC" from="main:LDC" { drive-current 12 }"#],
+        &[],
+    )
+    .unwrap();
     // and `remove` leaves the image without one
-    // (the hash stays equal: 400 kHz / external are folded as defaults, but
-    // the RP2040 image's own defaults are 100 kHz / internal: ksk-ekpa)
     let r = plan_nodes("btt-eddy-usb", &[r#"remove "eddy-probe" "LDC""#], &[]).unwrap();
-    assert!(
-        !r.options_text.contains("eddy-probe-khz"),
-        "{}",
-        r.options_text
-    );
+    assert!(r.config.unwrap().contains(r#"remove "eddy-probe" "LDC""#));
     // a board without a probe gets none
     let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
     assert!(!skr.config.unwrap().contains("from="));
@@ -899,7 +921,7 @@ fn board_mode_compiles_the_boards_probe_in() {
 
 #[test]
 fn board_mode_probe_hash_is_the_printer_configs() {
-    // the bench config overrides the board's bus mode to 100 kHz / internal
+    // the bench config takes the board's probe and bus unchanged
     let file = "configs/printers/ender3-eddy-usb-hwtest.kdl";
     let cfg = kiseki_config::PrinterConfig::load(
         repo().join(file),
@@ -908,30 +930,20 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     .unwrap();
     let index = cfg.devices.iter().position(|d| d.name == "eddy").unwrap();
     let expected = cfg.expected_build(index);
-    let b = plan_nodes(
-        "btt-eddy-usb",
-        &[
-            r#"link "usb" id="eddy""#,
-            r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100; i2c-internal-pull-ups #true }"#,
-        ],
-        &[],
-    )
-    .unwrap();
+    let b = plan_nodes("btt-eddy-usb", &[r#"link "usb" id="eddy""#], &[]).unwrap();
     let p = plan_of(&format!("{file} --device eddy")).unwrap();
     assert_eq!(b.options_text, p.options_text);
     assert_eq!(b.build_hash, p.build_hash);
     assert_eq!(b.build_hash, expected.hash);
-    // a printer config taking the board's values unchanged equals plain
-    // board mode with the same id
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("m73k-from");
+    // the same config with the bus overridden to 100 kHz / internal: the
+    // same image and hash
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("i5di-from");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // `include "ender3-hwtest.kdl"` is found through the include dir
     let printers = repo().join("configs/printers");
-    let text = std::fs::read_to_string(repo().join(file))
-        .unwrap()
-        .replace("    i2c-khz 100", "")
-        .replace("    i2c-internal-pull-ups #true", "");
+    let text = std::fs::read_to_string(repo().join(file)).unwrap()
+        + "\ni2c-bus \"ldc\" from=\"eddy:LDC\" { speed-khz 100; internal-pull-ups #true; }\n";
     let f = dir.join("p.kdl");
     std::fs::write(&f, text).unwrap();
     let opts = kiseki_config::LoadOptions {
@@ -939,9 +951,36 @@ fn board_mode_probe_hash_is_the_printer_configs() {
         include_dirs: vec![printers],
     };
     let cfg = kiseki_config::PrinterConfig::load(&f, &opts).unwrap();
-    let expected = cfg.expected_build(index);
-    let b = plan_nodes("btt-eddy-usb", &[r#"link "usb" id="eddy""#], &[]).unwrap();
-    assert_eq!(b.build_hash, expected.hash);
+    let p = cfg.eddy_probe.as_ref().unwrap();
+    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
+    assert_eq!(cfg.expected_build(index).hash, b.build_hash);
+}
+
+/// ksk-ekpa (fixed by ksk-i5di): the four builds of the hardware session
+/// of 2026-12-02 (no bus options; external pull-ups; 400 kHz external;
+/// internal pull-ups) are one image now (the mode is applied at run time),
+/// and they have one hash.
+#[test]
+fn bus_settings_give_one_image_and_one_hash() {
+    let base = r#"link "usb" id="eddy""#;
+    let hashes: Vec<u64> = [
+        "",
+        r#"i2c-bus "b" from="main:LDC" { internal-pull-ups #false }"#,
+        r#"i2c-bus "b" from="main:LDC" { speed-khz 400; internal-pull-ups #false }"#,
+        r#"i2c-bus "b" from="main:LDC" { internal-pull-ups #true }"#,
+        r#"i2c-bus "b" from="main:LDC" { speed-khz 100 }"#,
+    ]
+    .iter()
+    .map(|n| {
+        let nodes: Vec<&str> = if n.is_empty() {
+            vec![base]
+        } else {
+            vec![base, n]
+        };
+        plan_nodes("btt-eddy-usb", &nodes, &[]).unwrap().build_hash
+    })
+    .collect();
+    assert!(hashes.windows(2).all(|w| w[0] == w[1]), "{hashes:x?}");
 }
 
 /// Review of ksk-m73k, finding 2: a same-named `--config-node` probe without
@@ -951,7 +990,7 @@ fn board_mode_probe_hash_is_the_printer_configs() {
 fn board_mode_same_named_probe_without_from_says_how() {
     let e = plan_nodes(
         "btt-eddy-usb",
-        &[r#"eddy-probe "LDC" { i2c-khz 100 }"#],
+        &[r#"eddy-probe "LDC" { drive-current 12 }"#],
         &[],
     )
     .unwrap_err();
@@ -961,30 +1000,4 @@ fn board_mode_same_named_probe_without_from_says_how() {
         "{e}"
     );
     assert!(e.contains("board mode drops the generated probe"), "{e}");
-}
-
-/// Review of ksk-m73k, finding 4: the `--print` source of a bus option is
-/// the line that wrote it (the board file for a child the printer did not
-/// write), not the printer node.
-#[test]
-fn board_probe_option_sources_name_the_side_that_wrote_them() {
-    let p = plan_nodes(
-        "btt-eddy-usb",
-        &[r#"eddy-probe "LDC" from="main:LDC" { i2c-khz 100 }"#],
-        &[],
-    )
-    .unwrap();
-    let from = |key: &str| {
-        p.sources
-            .iter()
-            .find(|l| l.contains(key))
-            .cloned()
-            .unwrap_or_default()
-    };
-    let (khz, pull) = (from("i2c-khz"), from("i2c-internal-pull-ups"));
-    assert!(khz.contains("--config-node #1"), "{khz}");
-    assert!(
-        pull.contains("btt-eddy-usb.board.kdl") && !pull.contains("--config-node"),
-        "{pull}"
-    );
 }
