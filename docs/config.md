@@ -891,7 +891,7 @@ with the new one (PROPOSED: one way to say each thing).
 Rules: one `eddy-probe`; it names its bus with `bus="<printer i2c-bus>"`
 or takes its board probe's bus by `from=` (with the settings of a printer
 `i2c-bus` that names that board bus, if one does); the bus pins are
-claimed like every other pin use; one wire pair has one `i2c-bus` (a second node on the same pins, or on the pins of a board bus however written, is refused) and an `i2c-bus` no probe uses is a warning; `kiseki-cli config` shows the clock and pull-ups in force; the firmware decides whether it can
+claimed like every other pin use; one wire pair has one `i2c-bus` (a second node on the same pins, or on the pins of a board bus however written, is refused) and an `i2c-bus` no probe uses is accepted silently (user decision 2026-12-02); `kiseki-cli config` shows the clock and pull-ups in force; the firmware decides whether it can
 drive the chosen bus (it refuses `Bus` at bring-up otherwise). The derived register values are checked at load (f_REF <= 35
 MHz, RCOUNT range). `endstop eddy-probe=` only on Z, with `direction "min"` and
 `xy-position` required; `position`, `second-speed` and `second-approach`

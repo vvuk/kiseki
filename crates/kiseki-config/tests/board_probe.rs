@@ -427,7 +427,7 @@ fn an_unnamed_board_probe_is_invisible() {
 /// ksk-i5di review: one wire pair has one `i2c-bus`; an unused one warns;
 /// the summary shows the clock and pull-ups in force.
 #[test]
-fn one_description_per_wire_pair_unused_bus_warns_summary_shows_mode() {
+fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
     let probe = "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; }";
     // A pin-form bus on the wires of a named board bus: refused.
     let e = errs(load(
@@ -473,7 +473,7 @@ fn one_description_per_wire_pair_unused_bus_warns_summary_shows_mode() {
         has(&e, "i2c-bus `b` is on the same wires as i2c-bus `a`"),
         "{e:?}"
     );
-    // An i2c-bus no probe uses: a warning, not an error.
+    // An i2c-bus no probe uses: accepted without a warning (user 2026-12-02).
     let c = load(
         "unused",
         &[(
@@ -486,13 +486,11 @@ fn one_description_per_wire_pair_unused_bus_warns_summary_shows_mode() {
     )
     .unwrap();
     assert!(
-        c.warnings.iter().any(|w| w
-            .message
-            .contains("i2c-bus `spare` is not used by any probe")),
+        !c.warnings.iter().any(|w| w.message.contains("spare")),
         "{:?}",
         c.warnings
     );
-    // A used one does not warn, and the summary carries the mode.
+    // The summary carries the mode.
     let c = load(
         "used",
         &[(
