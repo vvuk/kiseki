@@ -36,3 +36,5 @@ Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/e
 'Homing Z should never move X Y, we don't need the probe to be directly over the toolhead point.' Eddy-probe Z homing homes in place: xy-position optional for it (coordinator's reading, to confirm with the user: a config that writes xy-position still moves there). Sent to the implementer as an addition to this bean.
 
 - [ ] Probe Z homing in place (no X/Y move without xy-position; X/Y need not be homed)
+
+Correction (user, same day): xy-position is optional; without it Z homes where the toolhead is, provided the coil (toolhead plus offset) is within the X/Y limits; outside them it is an error, nothing is moved into bounds (that comes later: ksk-omuz). X and Y must be homed for the check.
