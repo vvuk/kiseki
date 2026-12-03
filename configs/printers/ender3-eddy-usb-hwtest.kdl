@@ -129,7 +129,7 @@ axis "z" {
     max-accel 100
     homing {
         direction "min"
-        speed 3                     // slow for first runs (limit 10 mm/s)
+        speed 5                     // 3 for the first runs; 5 since the series of 2026-12-02 (limit 10 mm/s)
         retract 2                   // ends at home-trigger-height + 2 mm
         // Where the COIL goes for homing (the nozzle goes to this minus
         // the probe offset). VERIFY the coil is over the spring steel

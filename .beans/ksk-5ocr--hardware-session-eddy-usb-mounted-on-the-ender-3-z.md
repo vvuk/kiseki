@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-03T03:49:55Z
-updated_at: 2026-12-03T04:28:23Z
+updated_at: 2026-12-03T04:35:24Z
 ---
 
 Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as main, BTT Eddy USB mounted on the toolhead on its own USB cable (offset x=-40 y=-10, user-stated). Z: rotation distance 40 with an 80:16 gear = 8 mm per motor revolution (user-stated). Driven through kiseki-daemon by the coordinator; the user watches.
@@ -34,3 +34,5 @@ Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as mai
 - Limit 350 us per device, refusal instead of fault: 15 homings, no clock refusal, then homing 16 FAULTED with 'eddy probe approach ended badly: StopUnconfirmed([0])' (cause not determined; the message then carried no detail).
 - With the at-rest case and the detailed message built in: 40 of 40 homings at 3 mm/s, 2.6 to 2.9 s each (the first 9.9 s: lift from the trigger height first). No fault, so the new message has not been seen on hardware.
 - Probe reading at Z 4 after each homing drifted down over the 40 runs, 3.9372 -> about 3.920 mm (17 um in about 2 min; run-to-run scatter about +-3 um). Not explained (coil warming with no temperature compensation is one candidate).
+
+- 5 mm/s series (config speed 5, reload): 20 of 20 homed, 2.1 to 2.3 s each, probe reading at Z 4 afterwards 3.917 to 3.924 mm (same band as the last 3 mm/s runs); no fault, no refusal. No latency or overshoot figures (the daemon prints none).
