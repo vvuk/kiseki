@@ -66,7 +66,8 @@ Consequences:
 ### The watchdog and heating
 
 A hardware watchdog (500 ms) resets a hung chip. It is **off by default**
-in Katapult images (every board file assumes Katapult); turn it on with
+in Katapult images (every board file assumes Katapult; RP2040 images have
+it on); turn it on with
 `firmware { watchdog #true }` on the device (as
 `configs/printers/ender3-heat-hwtest.kdl` does).
 
@@ -125,5 +126,6 @@ machine unattended.**
 
 Follow the hardware tests in order (beans titled `hwtest NNN: ...`, setup
 in [`docs/hardware-test-queue.md`](../hardware-test-queue.md)): boot and
-USB, signals without motors, output polarities with a multimeter before any
-heater is connected. Verify every `VERIFY` value of the example config.
+USB, signals without motors, and the output polarity of each heater (a
+multimeter before the heater is connected, or a short, watched heat pulse
+with the thermistor). Verify every `VERIFY` value of the example config.

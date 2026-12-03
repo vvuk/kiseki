@@ -41,7 +41,7 @@ diagnostics in its state. Signals:
 | signal | effect |
 |---|---|
 | SIGINT, SIGTERM | cancel a running job, shut down (heaters off, devices halted, **motors released**), exit; a second one exits at once |
-| SIGUSR1 | emergency stop, the daemon keeps running (works when no client can connect) |
+| SIGUSR1 | emergency stop, the daemon keeps running (works when no client can connect; during start-up it applies as soon as the printer is up; each stop needs its own `recover`) |
 | SIGHUP | reload the config |
 
 Exit code 0, or 70 when a daemon thread failed (the machine was halted and

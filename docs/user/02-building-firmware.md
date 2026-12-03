@@ -69,7 +69,7 @@ name; any other node is top level (same type and name replaces;
 `remove "<type>" "<name>"` takes one out). `device`, `format-version` and
 `include` are refused.
 
-| option | `--config-node` |
+| option (names from your board; `unused-motors` etc. must exist on it) | `--config-node` |
 |---|---|
 | link | `'link "usb"'`, `'link "can" bitrate=500000'` |
 | device id | `'link "usb" id="eddy"'` |
@@ -81,19 +81,13 @@ name; any other node is top level (same type and name replaces;
 
 The probe bus clock and the MCU pull-ups are not firmware options: the
 device applies the printer config's `i2c-bus { speed-khz; internal-pull-ups }`
-at run time.
+at run time. They are in no build hash either, so the hash check does not see a
+changed bus clock.
 
 Bench and test options are `--set KEY=VALUE` (`test-fans`,
 `test-neopixel`, `step-mirror`, `burst-limit`, ...) and cargo features
 `--features bench-stream`. A `KISEKI_*` variable in the environment is
 refused. `--out DIR` copies the result.
-
-More examples:
-
-```sh
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { status-pin "PB9" }'   # keep SWD usable
-cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { spare-pins "IO.1"; watchdog #true }'
-```
 
 ## Where the image goes
 

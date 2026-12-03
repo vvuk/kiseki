@@ -36,9 +36,9 @@ kiseki-device --serial /dev/pts/17 identify
 | command | does |
 |---|---|
 | `devices [--can IF]... [--usb-details] [--sim-bus N]` | list Kiseki devices: USB by id, CAN by a passive scan. The `id` is what goes into a printer config's `link ... id=` |
-| `identify` | identity, capabilities, schema check, bootloader, reset cause, watchdog, any latched fault |
+| `identify` | identity, capabilities, schema check, bootloader, reset cause, watchdog, any latched fault. On an RP2040 board it also prints a `Katapult CAN UUID` line, which means nothing there |
 | `clock` | estimate the device clock against the host's |
-| `halt`, `clear-fault` | stop all motion (a latched fault stays); clear the fault and re-arm. A lock-out ends only by reset |
+| `halt`, `clear-fault` | stop all motion (a latched fault stays); clear the fault and re-arm. A lock-out (`TickOverrun`, `BootCheck`, `InterruptPriority`, `InternalError`) ends only by reset |
 | `host-timeout [off\|SECONDS]` | query or set the host-loss timeout (RAM only; a reset restores 5 s) |
 | `driver info\|status\|read\|write\|setup\|attach\|unconfigure ...` | TMC2209 drivers (below) |
 | `motor enable\|disable M` | energise or release a motor |
@@ -49,7 +49,7 @@ kiseki-device --serial /dev/pts/17 identify
 | `call PATH [JSON]` | call an endpoint by name |
 | `bench stream ...` | measure the motion tick on a bench image (below) |
 | `board check FILE` | load a board file and print a summary and its hashes |
-| `home-sim`, `home ...`, `sync-toggle ...` | triggered stop and cross-device clock tests on two devices |
+| `home-sim`, `home ...`, `sync-toggle ...` | triggered stop and cross-device clock tests on two devices. `home --sensor-serial PATH\|--sensor-can IF --motor-serial PATH --motors 0[,1] --distance USTEPS --speed USTEPS_PER_S [--input N] [--level high\|low] [--accel A] [--keepalive-ms T]`; `sync-toggle --a-serial PATH --b-serial PATH --pin-a N --pin-b M [--count K] [--period-ms T]` (`--a-can`/`--b-can IF` for CAN); full usage in `crates/kiseki-device/src/main.rs` |
 
 ## identify
 
@@ -69,7 +69,7 @@ SystemInfo { bootloader: Simulated, reset_cause: ResetCause { ... }, watchdog: t
 | `max_message` | 512 on USB, 255 on CAN |
 | `uid_hash` | hash of the chip's unique ID; on CAN its low 6 bytes are the Katapult UUID |
 | `bootloader` | decides whether `bootloader` works |
-| `watchdog` | `false` on default Katapult images: such a device refuses to heat |
+| `watchdog` | `false` on default Katapult images (RP2040 images have it on): such a device refuses to heat |
 
 The device's own clock rate should be within about 100 ppm of nominal and
 the `clock` residual a few hundred device ticks or less.
@@ -144,3 +144,7 @@ In the report, `tick (whole body)` must stay well below `period`;
 `motion ticks lost`, `enqueue replies lost` and `guard tripped` must be 0
 or `false`; `fault: none; final positions bit-exact` is the healthy end.
 To measure above the build's limit, build with `--set burst-limit=25`.
+More options: `--repeat K` (repeat the profiles), `--series NAME` and
+`--from N` (the sweep), `--leds MS` (frames on the LED chain while
+streaming), `--profile all`; the `bench-lean` and `tick-profile` features
+are explained in [`fw/README.md`](../../fw/README.md).

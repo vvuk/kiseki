@@ -60,7 +60,7 @@ kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim \
 ```text
 sim: virtual time, as fast as possible
 X:50.0000 Y:50.0000 Z:3.9991 E:0.0000
-machine time 8.0 s, wall time 0.1 s, 96.1x real time
+machine time 36.8 s, wall time 0.4 s, 95.7x real time
 ```
 
 [Page 6](06-running-a-print.md) continues from here; [page 9](09-daemon.md)

@@ -43,7 +43,7 @@ Options go before the command.
 | `--board-dir DIR`, `--include-dir DIR` | extra search directories (repeatable) |
 | `--no-rt` | no real-time priority for the link threads |
 | `--telemetry[=PATH\|ADDR:PORT]` | open the telemetry tap (below) |
-| `--quiet` | only errors and the final line |
+| `--quiet` | only errors and the final line (`run`, `print`, `exec`) |
 | `--socket PATH`, `--listen ADDR:PORT` | listen, so `kiseki-cli --socket PATH` can watch or cancel the run |
 | `--data DIR` | data directory (default: a private temporary one, removed at exit) |
 
@@ -58,15 +58,16 @@ default data directory refuses the run (exit 3): start the daemon and
 | code | meaning |
 |---|---|
 | 0 | done: job done, every line OK, config loads |
-| 1 | a line failed, the job failed, the machine faulted (SIGUSR1 included), `check` found errors |
+| 1 | a line failed, the job failed, the machine faulted (SIGUSR1 included), `check` found errors, the file cannot be read |
 | 2 | the job was cancelled (the `c` key, another client) |
 | 3 | not ready: config error, no device, bring-up failed, latched at start, board owned by another process |
-| 64 | usage |
+| 64 | usage (an unknown option, a bad value; an unknown extra word on the command line exits 1, ksk-p1d3) |
 | 70 | an internal thread failed (the machine was halted) |
 | 130 | the first Ctrl-C or SIGTERM: job cancelled, or the line aborted and the queue cleared |
 | 131 | a second one: emergency stop |
 
-SIGUSR1 is an emergency stop. SIGHUP is ignored.
+SIGUSR1 is an emergency stop (sent during start-up it applies as soon as
+the printer is up). SIGHUP is ignored.
 
 ## A G-code file
 
@@ -82,10 +83,9 @@ motion: 9 moves (9 queued), 1 dwells, 1 runs, 1 full stops inside runs; 689.6 mm
   device main: 67 segments (4/s), 871 B (58 B/s), 176 classic CAN frames (12/s, plus one ack frame per segment back)
 ```
 
-A *run* is continuous motion from rest to rest; `junction speed` is what
-lookahead carries through corners; `least queued motion` should stay above
-the 100 ms guarantee. For the 23 000-line `configs/printers/test-print.gcode`
-use a release build.
+`least queued motion` should stay above the 100 ms guarantee
+([`docs/motion.md`](../motion.md)). For the 23 000-line
+`configs/printers/test-print.gcode` use a release build.
 
 ## A print job
 
@@ -98,6 +98,10 @@ running  53.7% line 26/58 layer 1 Z0.20 0:03:24 left ~0:02:56 hotend 200/200 bed
 done 100.0% line 58/58 layer 2 0:03:38 left ~0:00:00 hotend 199/200 bed 60/60
 job done: 58 lines of 58, 0:03:38 elapsed (0:00:00 paused); machine configured
 ```
+
+A heated example: `configs/printers/heat.gcode` sets targets, homes while
+heating, waits, moves and cools down; `exec --file ... --stats` ends with
+how well each heater held its target.
 
 Progress counts executed lines, not read ones. On a terminal one live line
 and the keys `p` pause, `r` resume, `c` cancel; otherwise a line every 10 s
@@ -179,5 +183,4 @@ Reference: [`docs/monitor.md`](../monitor.md).
 * No rapid eddy scan for the mesh; no probe temperature compensation.
 * No calibration tools for pressure advance or input shaping.
 * No object cancel, filament change or multiple tools.
-* A heater other than `hotend` and `bed` has no G-code to set it; only the
-  hidden `kiseki-cli --config` prompt (`heat H T`) reaches it today.
+* A heater other than `hotend` and `bed` has no G-code to set it yet.

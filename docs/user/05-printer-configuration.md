@@ -22,7 +22,8 @@ printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity
 ```
 
 It loads the file, validates it against the board files and opens no
-device. Exit 0 when it loads, 1 with errors.
+device. Exit 0 when it loads, 1 with errors. The Ender 3 example warns
+before the summary that its sensor model is beta-only; that is expected.
 
 A board is named by its bare id (`board="btt-skr-mini-e3-v3.0"`). It is
 looked for in each `--board-dir DIR` (in order), then the config's own
@@ -264,6 +265,8 @@ axis "z" {
 }
 
 eddy-probe "probe" from="eddy:LDC" {
+    fin-divider 2           // coil near 3.1 MHz, above f_REF / 4 at divider 1
+    fref-divider 1          // f_REF 12 MHz
     drive-current 15
     offset x=-40 y=-10
     home-trigger-height 2
@@ -273,6 +276,12 @@ eddy-probe "probe" from="eddy:LDC" {
 
 temperature-sensor "coil" sensor="eddy:TH0" { sensor-type "ntc-100k-3950"; }
 ```
+
+The two dividers matter: with the board's 12 MHz clock and a coil near
+3.1 MHz, `fin-divider 1` is outside the chip's limit and the loader does
+not warn ([`docs/eddy-probe.md`](../eddy-probe.md), "Dividers with a 12 MHz
+CLKIN"). The example file also sets `sample-rate`, `deglitch "10mhz"` and
+`far-flags "amplitude-high"`: copy those from it.
 
 The board file declares the probe (`eddy-probe "LDC"`, chip, 12 MHz
 reference clock) and its bus (`LDC-I2C`, 400 kHz, external pull-ups).

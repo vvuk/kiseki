@@ -770,7 +770,7 @@ Simulator and pty only; nothing has run against the SKR (hardware tests
 | latch across restarts | `DaemonOptions::latch_file` (`estop-latched` in the data directory) | written by every `estop`, a failed thread and a fault held at bring-up; removed by the `machine.recover` that clears the latch; present at start: the daemon comes up latched (the new machine halted, `faulted` with the reason, an error event) |
 | faults the boards held at bring-up | `CommandThread::bring_up`, `bring_up_fault_is_benign` | `Machine::start` still clears them on the device (the CLI's rule, unchanged); the daemon reports a `HostLost` alone as a warning and latches on any other kind (a halt, a heater or sensor fault, a stall, a keepalive loss) as an emergency stop: the machine is halted with the fault as its reason and only `machine.recover` clears it (PROPOSED, question for the user) |
 | clients | `kiseki-cli --daemon reconnect`, web `#/control` "Reconnect" | |
-| systemd | [user/examples/kiseki-daemon.service](user/examples/kiseki-daemon.service) | a user unit example; not run |
+| systemd | [user/examples/kiseki-printer.service](user/examples/kiseki-printer.service) | a user unit example; not run |
 
 **The emergency stop with devices that come and go.** The latch of
 section 12 is unchanged and also spans sessions: a `session.reconnect` is
@@ -1106,7 +1106,7 @@ an unplug is never blocked (review finding 6). Hardware test 227.
 The four methods slice 2 left out, on the simulator only; nothing has run
 against the SKR (hardware tests #220 and #221). User guide:
 [user/09-daemon.md](user/09-daemon.md), "Reloading the config" and
-"Ending a long command". No wire or `kiseki-machine` change; `kiseki-api`
+"Abort, cancel, estop". No wire or `kiseki-machine` change; `kiseki-api`
 gains the four methods and their results (fixture and `web/` types
 updated).
 
@@ -1198,7 +1198,7 @@ with real sockets; nothing has run against a board (hardware test #225).
 Not built here (the second half of ksk-12l3): console G-code lines during
 a print (job line injection, decision 7) and immediate heater and fan
 changes during a print. User guide: [user/09-daemon.md](user/09-daemon.md),
-"Files" and "After a restart". No wire, `kiseki-machine` or `kiseki-gcode`
+"Files and jobs". No wire, `kiseki-machine` or `kiseki-gcode`
 change; `kiseki-api` gains `files.delete`, `ErrorCode::TooLarge`,
 `UploadResult`, `FILES_PATH`, `MAX_UPLOAD` (fixture and `web/` types
 updated).

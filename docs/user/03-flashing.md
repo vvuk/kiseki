@@ -96,7 +96,7 @@ Katapult's bus-wide "clear node ids" is never sent.
 
 A board already waiting in Katapult: `--katapult-uuid <uuid>` (with `--yes`
 to skip the question). Without a printer config give the interface and id:
-`--config-node 'link "can" interface="can0" id="ID"'`.
+`--config-node 'link "can" interface="can0" id="<id>"'`.
 
 ## Debug probe (probe-rs)
 
@@ -154,7 +154,7 @@ every page back, reboots it and waits up to 15 s for it to come back as
 
 **A blank board, or one left in BOOTSEL.** Hold BOOT while plugging it in
 (it appears as the `RPI-RP2` drive and `2e8a:0003`), find its port path
-(`grep -l 2e8a /sys/bus/usb/devices/*/idVendor`), and name it:
+(`dirname $(grep -l 2e8a /sys/bus/usb/devices/*/idVendor)`, the last part is the path, such as `1-1.3`), and name it:
 
 ```sh
 cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path 1-1.3 --yes
@@ -208,7 +208,11 @@ as `0483:df11`:
 dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D katapult.bin
 ```
 
-This replaces whatever bootloader was there.
+This replaces whatever bootloader was there. Kiseki cannot enter the STM32
+ROM bootloader from the application (the RP2040's it can): a button or
+jumper is the only way in. The vendor's SD-card bootloader
+(`--config-node 'bootloader "sd-card" offset=0x2000'`) flashes from a card,
+but Katapult replaces it.
 
 ## What a healthy boot looks like
 
@@ -226,7 +230,7 @@ node `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`.
 | three short flashes | overrun guard tripped (`TickOverrun`); locked out until reset |
 | four short flashes | interrupt priorities wrong; locked out until reset |
 | five short flashes | a boot check failed (crystal, timer clock, USB supply, RAM code); locked out until reset |
-| steady on | panic |
+| steady on | panic (with the watchdog on, the chip resets about half a second later) |
 | frozen | hang |
 | off | rebooting into the bootloader |
 
@@ -247,4 +251,3 @@ its link works: `identify` shows the fault and `bootloader` still works.
 | `Permission denied` on the serial device | join the `dialout` group (`uucp` on some distributions) |
 | timeouts right after plugging in | ModemManager probing the port; wait or stop it |
 | BOOT button ignored on an EBB36 | the BOOT0 pin counts only when an option bit allows it |
-| Katapult cannot flash after an image with the watchdog on | power-cycle, enter Katapult by button or double reset before Kiseki starts |

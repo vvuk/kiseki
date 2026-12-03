@@ -3,7 +3,8 @@
 What has run on real hardware, and what has not. Everything in this guide
 runs on the simulator; this page is the only place that says what has
 also run on a board. Each hardware test is a bean titled `hwtest NNN: ...`
-(`beans list -S hwtest`); a completed one records what was observed.
+(`beans list -S hwtest`); a bean with a `Result` section records what was
+observed, and what was not done.
 Setup and procedure: [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 
 All hardware runs so far are on one machine: an Ender 3 with a BTT SKR Mini
@@ -17,7 +18,7 @@ BTT Eddy USB mounted on the toolhead
 | board | status |
 |---|---|
 | SKR Mini E3 V3.0 (STM32G0B1) | runs: boot, USB, identify, clock exchange, drivers, motion, thermal, inputs |
-| BTT Eddy USB (RP2040) | runs: flashed, USB, LDC1612 read at 100 and 400 kHz, coil thermistor, Z homing through the host relay |
+| BTT Eddy USB (RP2040) | runs: flashed, USB, LDC1612 read at 100 and 400 kHz, Z homing through the host relay; the coil thermistor reads high (below) |
 | EBB36 CAN V1.2 (STM32G0B1, CAN) | builds; **never run** |
 | Octopus V1.1 H723 | builds; **never run** |
 
@@ -28,7 +29,7 @@ BTT Eddy USB mounted on the toolhead
 | boot, USB CDC-ACM, identify, clock sync | run (SKR, Eddy USB) |
 | motion tick cost at 10 kHz, burst step output | measured on the SKR with a bench image, drivers off; the step limit 12 comes from those measurements. The reversal case of the two-burst rule was not exercised |
 | timed step output (experimental) | measured on the SKR, drivers off; never drove a motor |
-| hardware watchdog | runs; it does not survive the reset into Katapult, so Katapult still flashes. The build default is not yet switched to on |
+| hardware watchdog | armed and fed on the SKR in the heating runs; it does not survive the reset into Katapult, so Katapult still flashes (the default is not yet switched to on). A hung SKR image was never seen to reset; a hung RP2040 test image was |
 | fault reactions (host loss, overrun guard, deadlines, panic handlers) | **not observed on a board** |
 | CAN | **never run** |
 | addressable LEDs, software-UART socket drivers (H723) | **never run** |
@@ -37,12 +38,13 @@ BTT Eddy USB mounted on the toolhead
 
 | method | status |
 |---|---|
-| `--flash` Katapult over USB (SKR) | run: several flashes, each back with the expected build hash |
+| `--flash` Katapult over USB (SKR) | run: four flashes, each back under its id with the expected build hash. The first run needed `--port` and `--yes`: the 1200-baud touch reported failure although the board was in Katapult (fixed since, checked only against a simulated environment, hardware re-check owed). Refusals and an interrupted flash not run |
 | `--flash` RP2040 ROM (Eddy USB) | run: a blank board from BOOTSEL (`--usb-path`), and a running board through its reboot request |
 | `--flash` probe-rs | **never run** on hardware (simulated only) |
 | `--flash` Katapult over CAN | **never run** |
 | `--uf2-dir` | **never run** |
-| Katapult's own flashtool, debug probe by hand | run on the SKR |
+| debug probe by hand (`probe-rs attach`) | used in the bench runs on the SKR |
+| Katapult's own flashtool, the round trip through Klipper | no result recorded |
 
 ## Motion and homing
 
@@ -53,7 +55,7 @@ BTT Eddy USB mounted on the toolhead
 | Z moved, through the daemon | run |
 | extruder: direction and steps per mm, 100 mm of filament fed | run |
 | G-code motion | run: an XY square, moves through the daemon; no extrusion while moving |
-| Z homing by the Eddy USB probe through the host relay | run: 60 homings in a row without a fault |
+| Z homing by the Eddy USB probe through the host relay | run through the daemon (then `kiseki-daemon`), with the earlier stepped approach: 60 homings (40 at 3 mm/s, 20 at 5 mm/s) after two fixes; before them 3 of 25 faulted (a clock-model limit, a trigger between two disarms). The continuous approach of [page 6](06-running-a-print.md) has not run on hardware. No overshoot or stop-latency figures |
 | sensorless homing, Z tilt, bed mesh, input shaping, pressure advance | **never run** |
 | CoreXY | **never run** |
 
@@ -61,9 +63,10 @@ BTT Eddy USB mounted on the toolhead
 
 | area | status |
 |---|---|
-| thermistors read | run (both SKR thermistors, the Eddy USB coil) |
+| SKR thermistors read | run, at room temperature |
+| Eddy USB coil thermistor | reads about 11 °C above room temperature; cause open (self-heating or another pull-up than 4.7 kOhm). Do not use it for anything |
 | fans on hardware PWM | run (by ear); frequency not measured |
-| heater output polarity | checked with a multimeter |
+| heater output polarity | checked by watching the temperature rise (no meter); the bed output only through its heat-up run |
 | hotend held at 200 °C, bed at 60 °C, bang-bang | run, watched by hand at the power switch |
 | model controller, `heater calibrate` | **never run** |
 | over-temperature, sensor and stall faults | **never triggered on a board** |
@@ -85,9 +88,6 @@ BTT Eddy USB mounted on the toolhead
 |---|---|
 | `kiseki-printer` daemon on real devices (two devices, one config) | run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing (then still named `kiseki-daemon`) |
 | `kiseki-printer` one-shot commands (`run`, `exec`, `check`) | simulator only |
-| `kiseki-cli` client commands and `console` | simulator only in their current form |
-| uploads, job journal, console lines during a print, `heater calibrate`, `probe-at` | simulator only |
-| device ownership locks | simulator and ptys only |
-| web pages `#/control`, `#/calibration` | simulator only |
+| everything else of the daemon and `kiseki-cli` (client commands, `console`, uploads, job journal, console lines during a print, `heater calibrate`, `probe-at`, device ownership locks, the web pages) | simulator only |
 | `kiseki-device` identify, clock, driver, motor, move, bench, bootloader | run on the SKR |
 | `kiseki-device` `stream`, `home`, `sync-toggle`, CAN | **never run** |
