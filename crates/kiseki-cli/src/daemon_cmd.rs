@@ -693,6 +693,7 @@ mod upload_tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn force_move_arguments() {
         let p = super::parse_force_move(&["z=-120", "X=5"]).unwrap();
         assert_eq!((p.x, p.y, p.z), (Some(5.0), None, Some(-120.0)));

@@ -269,7 +269,7 @@ eddy-probe "eddy" bus="probe" {
     sample-rate 250
     offset x=0 y=0
     home-trigger-height 2
-    calibrate { height 5; step 0.1; speed 2; max-descent 20; }
+    calibrate { height 5; step 0.1; speed 2; }
 }
 
 heater "hotend" output="main:HE0" sensor="main:TH0" {

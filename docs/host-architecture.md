@@ -641,10 +641,11 @@ stale stream: the device stopped the group itself) -> machine fault;
 through the map **sets Z** (it must lie within -0.5/+0.25 mm of the
 trigger height, else `Homing` error); retract to trigger height + retract
 (absolute). Calibration: `eddy_probe_calibrate_start` (X/Y homed, move to
-`calibration-xy`, Z unhomed), `eddy_probe_jog` (only in the session, at most
-5 mm per jog, the user's distance, at `calibrate { speed }`; budget M = `max-descent` kept
-across sessions until a successful Z homing or `eddy_probe_jog_reset`: down
-total <= M, net up <= M, up total <= 2 M), `eddy_probe_calibrate_accept`
+`calibration-xy`, Z unhomed), then Z brought to the bed by
+`Machine::force_move` (any axis, relative, homed or not, no limit, budget
+or direction check, every moved axis unhomed, 25 mm/s capped by the
+config's limits; user decision 2026-12-02, ksk-nbu7; X/Y refused during
+the session), `eddy_probe_calibrate_accept`
 (Z = 0 here, one move up to the top + 0.5 mm, then sampling every step
 top-down to exactly 0, each approached downward like homing; fit by QR, atomic write with fsync,
 the new map in force, Z left unhomed). A fault ends the session.

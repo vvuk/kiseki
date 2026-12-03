@@ -4,7 +4,15 @@ Status: user decisions of 2026-12-02 taken (section 13); slice 1 built on
 the simulator (section 14, ksk-ffhm), NOT run on hardware; slice 2 (web
 page `#/calibration`, ksk-z7rn) built against the simulator (section 15),
 NOT run on hardware. Rows in `docs/decisions.md` ("Eddy calibration through the
-daemon"). Builds on [daemon-proposal.md](daemon-proposal.md) (sections
+daemon").
+
+**PARTLY SUPERSEDED 2026-12-02 (user decision, ksk-nbu7; section 16):**
+the jog is replaced by the general `machine.force_move` (no budget, no
+per-move limit, no direction check); `eddy.jog`, `eddy.reset-jog`, the
+jog budget (`max-descent`), the session's jog count, the stale-jog rule
+(section 4) and the error code `stale` are gone; the web page (sections
+9 and 15) is replaced by a three-step page. Text below that describes
+them is history; section 16 says what is built now. Builds on [daemon-proposal.md](daemon-proposal.md) (sections
 2 to 4, 12, 14, 16) and [eddy-probe.md](eddy-probe.md) ("Calibration",
 "Z homing", "User procedure").
 
@@ -445,3 +453,49 @@ its estop, the reset's view and budget, sweep progress and the result,
 a fresh page on a session another client drives. Walked in headless
 Chromium against `kiseki-daemon --sim` (report of ksk-z7rn). Hardware
 tests: hwtest 243, 244.
+
+## 16. Force-move replaces the jog (ksk-nbu7; simulator only)
+
+User decisions 2026-12-02 after the first calibration on hardware
+(ksk-5ocr: getting an unhomed Z to the bed took about 74 mm in fourteen
+jogs of at most 5 mm and three budget resets). Rows in
+`docs/decisions.md` ("Force-move replaces the eddy jog").
+
+* **Force-move** is a general machine command: `Machine::force_move([x,
+  y, z])`, relative, homed or not, no limit, budget or direction check;
+  every axis given a nonzero distance becomes unhomed; 25 mm/s capped by
+  the config's toolhead and axis limits. Fronts: G-code `FORCE_MOVE X= Y=
+  Z=`, `kiseki-cli ... machine "force-move z=-5"`, the daemon's
+  `machine.force_move {x?, y?, z?}` (class queued, answered with an
+  `OutputResult`; refused like any queued command during a print, while
+  faulted or with the estop latched; none given: `bad-request`), and
+  `kiseki-cli --daemon force-move z=-5`. X/Y force-moves are refused
+  during a calibration session (the machine layer's X/Y refusal, kept:
+  the sweep runs at the calibration X/Y).
+* **API changes** (`API_VERSION` stays 0): removed `eddy.jog`,
+  `eddy.reset-jog`, `EddyJogParams`/`Result`, `EddyResetJog*`,
+  `EddyBudget`, `EDDY_RESET_CONFIRM`, `EDDY_PICKUP_MAX_MS`,
+  `EddySessionState.jogs`, `EddyState.budget`, `EddyStartResult.jogs` and
+  `ErrorCode::Stale`; added `machine.force_move`; `eddy.accept` takes only
+  `{session}` and refuses another session's id or none with `state`.
+* **Machine layer:** `eddy_probe_jog`, `eddy_probe_jog_reset`,
+  `JogBudget`, `MAX_JOG_MM` and the budget reset on Z homing removed;
+  config `calibrate { max-descent }` removed (an unknown child now).
+* **Web page** `#/calibration` (`web/src/lib/calibration/`): step 1 "Move
+  the sensor over the bed, then start", button "Start eddy sensor
+  calibration" (with "Home X Y" / "Enable motors" offered when start
+  would be refused); step 2 the instruction, two rows of Z buttons
+  (+0.05 +0.1 +0.25 +0.5 +1 +5 +10 +25 and the negatives), each click one
+  `machine.force_move {z}`, Confirm (`eddy.accept`, waits until every
+  move sent is answered) and Abort; step 3 the sweep's progress with
+  Stop, then the result with Home Z. No direction question, no budget,
+  no stale handling, no session storage.
+* **Tests** (virtual time): machine `force_move_any_distance_unhomes_
+  the_moved_axes` and the paper test through force-move; G-code parse
+  and `force_move_moves_unhomed_and_unhomes`; daemon
+  `force_moves_queue_in_order_and_all_run`,
+  `accept_after_abort_fault_or_from_an_old_session_is_refused`,
+  `force_move_without_a_distance_is_a_bad_request`, X/Y force-moves in
+  `xy_motion_is_refused_during_a_session`, the socket test
+  `force_moves_on_the_socket_all_run`; CLI argument parsing; web
+  `eddy.test.ts` and `EddyProbe.test.ts`.

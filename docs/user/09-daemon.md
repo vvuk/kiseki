@@ -357,50 +357,51 @@ calibration session, so closing the client releases nothing:
 ```sh
 kiseki-cli --daemon enable
 kiseki-cli --daemon home x y
-kiseki-cli --daemon eddy start        # to the calibration X/Y; Z is NOT homed now
-kiseki-cli --daemon eddy jog 1        # check it went UP
-kiseki-cli --daemon eddy jog -0.1     # down onto a sheet of paper (at most 5 mm per jog)
-kiseki-cli --daemon eddy accept       # this is Z = 0: sweep, fit, write the file
-kiseki-cli --daemon home z            # works at once with the new calibration
+kiseki-cli --daemon eddy start          # to the calibration X/Y; Z is NOT homed now
+kiseki-cli --daemon force-move z=-10    # down: any distance, no limit
+kiseki-cli --daemon force-move z=-0.1   # ... until the nozzle just touches the bed
+kiseki-cli --daemon eddy accept         # this is Z = 0: sweep, fit, write the file
+kiseki-cli --daemon home z              # works at once with the new calibration
 ```
 
-`eddy status` shows the chip, the calibration, a reading, the jog budget
-and the session; `eddy abort` ends a session; `eddy reset-jog
-nozzle-clear` resets the jog budget (only with the nozzle visibly clear;
-it reads the budget first and resets exactly that, so it is refused like a
-jog when the nozzle moved since). A print (`job.start`) is refused while
-a session is open. A jog, accept or reset is refused `stale` when another
-jog ran since you looked (or the session ended), and `busy` when anything else is running or
-waiting; nothing moves then: look at the reading and run it again. During
-a session X/Y moves and homing are refused; `disable`/M84, `reload` and
+`force-move [x=MM] [y=MM] [z=MM]` (API `machine.force_move`, G-code
+`FORCE_MOVE X= Y= Z=`) moves the named axes by that much, homed or not,
+with no limit check, no budget and no direction check (user decision
+2026-12-02): it goes exactly as far as you type. Every axis it moves
+becomes unhomed. It is a normal queued command: refused during a print,
+while faulted or with an emergency stop latched.
+
+`eddy status` shows the chip, the calibration, a reading and the
+session; `eddy abort` ends a session. A print (`job.start`) is refused
+while a session is open. `eddy accept` names the open session: one from
+an old view (the session ended or another was started) is refused
+`state` and nothing moves. During a session X/Y moves (also X/Y
+force-moves) and homing are refused; `disable`/M84, `reload` and
 `reconnect` run and end the session (`eddy status` says why). Details:
 `docs/eddy-probe.md` "User procedure".
 
 **From the browser** (simulator only, hardware tests 243 and 244): open
 `http://127.0.0.1:8780/#/calibration` (the "Calibration" section; the eddy
-probe is its first procedure). The page walks the same steps: "Check the
-probe" (chip ids, calibration, a reading), "Enable motors", "Home X Y",
-"Start calibration", then only "Up 1 mm" and the question "Did Z go up on
-the Up jog?". Down jogs stay locked until the page you are on has your
-"Yes" for that session (a reloaded page keeps it; a second browser, or a
-page that was not there for the Up jog, asks again and offers another Up
-1 mm). "No, it went down" ends the session (no emergency stop) and tells
-you to fix `invert-direction` for Z in the printer config, reload the
-config and start again. Then the jog buttons (Up 0.1, 1, 5 mm; Down 1, 2,
-5 mm; further apart, Down 0.1 and 0.02 mm) with the reading after each jog and the jog budget
-used and left, "The paper just drags: accept" with the sweep's progress
-("Stop the sweep" ends it), and the result (points, range, RMS, largest
-residual, warnings, the file) with "Home Z". Each click sends one request;
-the buttons stay grey until the answer and the new reading are in. Each
-jog goes down by what you click: nothing stops it at the bed. A click on
-an out-of-date page moves nothing ("The page was out of date"): look
-again and press again; the page never repeats a request by itself, also
-not after the connection comes back. The step comes from the daemon, so a
-reloaded page or a second browser shows the same step and may continue
-(after answering the direction question itself);
-when the session ends any other way (disable, reload, reconnect, a fault,
-an emergency stop, Abort on another page) the page goes back to the first
-step and says why. "Reset jog budget..." asks for a confirmation first.
+probe is its first procedure). Three steps:
+
+1. "Move the sensor over the bed, then start" and the button "Start eddy
+   sensor calibration" (with X and Y not homed it offers "Home X Y", and
+   "Enable motors" when they are off).
+2. Move the nozzle just down to the bed: two rows of Z buttons, +0.05,
+   +0.1, +0.25, +0.5, +1, +5, +10, +25 mm and the same down. Each click is
+   one force-move, queued in the order clicked; nothing stops a move at
+   the bed. Then "Confirm: the nozzle touches the bed" (it waits until
+   every move sent has finished), or "Abort".
+3. The calibration moves run with their progress ("Stop" ends them), then
+   the result (points, range, RMS, largest residual, warnings, the file)
+   with "Home Z".
+
+The page never repeats a request by itself, also not after the
+connection comes back. The step comes from the daemon, so a reloaded page
+or a second browser shows the same step and may continue; when the
+session ends any other way (disable, reload, reconnect, a fault, an
+emergency stop, Abort on another page) the page goes back to the first
+step and says why.
 
 ## Rules to know
 

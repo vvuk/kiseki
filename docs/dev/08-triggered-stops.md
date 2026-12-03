@@ -178,8 +178,8 @@ flowchart LR
   the bed.
 * **Host.** `kiseki_machine::probe` converts readings to frequency and, with
   a calibration, to height. Calibration (`eddy-probe-calibrate`) is a guided
-  procedure: the user jogs the nozzle down to the bed with bounded manual
-  steps (`zjog`), then the machine lifts to the top of the calibration
+  procedure: the user moves the nozzle down to the bed with `force-move`
+  (any distance, no limit), then the machine lifts to the top of the calibration
   range and samples frequency at every height on the way down, fits the map and
   writes `<printer>.eddy-probe.kdl` next to the config. Homing picks the raw
   threshold for the configured trigger height from that map, then takes Z

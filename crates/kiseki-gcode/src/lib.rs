@@ -1194,9 +1194,9 @@ impl Interpreter {
                 // `force_move` waits for queued motion first (a flush point).
                 let r = m.force_move(d)?;
                 // A moved axis is unhomed: its G92 offset no longer applies.
-                for i in 0..3 {
-                    if d[i].is_some_and(|v| v != 0.0) {
-                        self.offset[i] = 0.0;
+                for (o, v) in self.offset.iter_mut().zip(d) {
+                    if v.is_some_and(|v| v != 0.0) {
+                        *o = 0.0;
                     }
                 }
                 return Ok(Some(format!(

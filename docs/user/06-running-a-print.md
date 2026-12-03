@@ -169,7 +169,8 @@ kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20
 | `temps` | every heater's reading, target and duty; every fan |
 | `heat <heater> <°C>`, `wait <heater>`, `fan <fan> <0..1>` | set a target, wait for it, set a fan |
 | `calibrate <heater> <°C> [fan]` | record a heat-up and fit the model controller's parameters |
-| `eddy-probe`, `eddy-probe-calibrate start\|accept\|abort\|reset-jog`, `zjog <mm>` | eddy probe (below) |
+| `force-move [x=<mm>] [y=<mm>] [z=<mm>]` | relative move, homed or not, no limit check; every moved axis becomes unhomed (G-code `FORCE_MOVE`) |
+| `eddy-probe`, `eddy-probe-calibrate start\|accept\|abort` | eddy probe (below) |
 | `z-tilt`, `probe-at <x> <y>` | Z tilt (below) |
 | `mesh calibrate\|clear\|show` | bed mesh (below) |
 | `recover` | after a fault: clear it and return to a usable state |
@@ -210,32 +211,32 @@ calibration that maps the probe's frequency to height. The procedure:
 
 ```sh
 kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 30,30,6 machine \
-  "home x y; eddy-probe-calibrate start; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; eddy-probe-calibrate accept; home z; probe"
+  "home x y; eddy-probe-calibrate start; force-move z=-5; force-move z=-0.6; eddy-probe-calibrate accept; home z; eddy-probe"
 ```
 
 1. `eddy-probe` shows the chip ids, the calibration state and a reading.
 2. `eddy-probe-calibrate start` moves to the calibration position. Z is now
    unhomed.
-3. `zjog -<mm>` (at most 5 mm per jog), then smaller steps, lowers the
-   nozzle until a sheet of paper under it just drags. Each jog prints the
-   reading. The total travel is bounded (`calibrate { max-descent }`).
+3. `force-move z=-<mm>` (any distance), then smaller steps, lowers the
+   nozzle until it just touches the bed. There is no bound: each move
+   goes exactly as far as you type.
 4. `eddy-probe-calibrate accept` declares this position Z = 0, lifts, samples
    every 0.1 mm on the way down, fits the map and writes it.
 5. `home z` then homes with the probe.
 
 ```text
-zjog -1: 3046006.0 Hz (± 2.8 Hz, 25 samples, DATA 34069001), height 0.9993 mm
-zjog -1: 3075851.7 Hz (± 3.0 Hz, 25 samples, DATA 34402819), height -0.0003 mm
+force-move: 5.000 mm; moved axes are unhomed
+force-move: 0.600 mm; moved axes are unhomed
 eddy-probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0
-eddy-probe calibration: 51 points 0.000..5.000 mm, 3006226..3075851 Hz, fit RMS 0.0009 mm (largest 0.0026 mm); written to /tmp/kiseki-sim-ender3-skr-mini.eddy-probe.kdl
-homed Z with the probe: 3028149.5 Hz (± 2.7 Hz, 25 samples, DATA 33869279), height 1.9816 mm; correction -0.0009 mm, overshoot 0.0127 mm, lifted first, stop latency 2.55 ms
+eddy-probe calibration: 51 points 0.000..5.000 mm, 3005098..3062102 Hz, fit RMS 0.0009 mm (largest 0.0027 mm); written to /tmp/kiseki-sim-ender3-skr-mini.eddy-probe.kdl
+homed Z with the eddy probe: 3022845.1 Hz (± 2.5 Hz, 25 samples, DATA 33809950), height 1.9992 mm; correction -0.0008 mm, overshoot 0.0002 mm, lifted first, stop latency 2.60 ms
 ```
 
 On the simulator the probe uses a calibration from the simulator's own
 model, and a calibration run writes to the temporary directory, never next
 to the config. On a real machine the file is `<printer>.eddy-probe.kdl` next to
-the config, and **`zjog` moves blind**: every step goes down by what you
-type.
+the config, and **`force-move` moves blind**: every move goes as far as
+you type, with no limit.
 
 On a real printer `home z` works from any height (and, with no
 `xy-position`, where the toolhead is, without moving X or Y): Z moves down in one
@@ -249,8 +250,7 @@ X/Y homing the head is at the home corner, where the coil is usually
 outside the limits, so `home z` and a plain `home` (G28) are refused there
 (nothing moves; the message names a `G1` move that fixes it). Move first,
 then `home z`, or set `xy-position`. An unhomed Z is brought
-to the bed by guarded `zjog` steps of a distance you type, inside
-`eddy-probe-calibrate`. On a printer whose Z drops when the motors are
+to the bed by `force-move z=...` (any distance, no limit). On a printer whose Z drops when the motors are
 released (a belted Z), do every Z step in **one interactive session**
 (`kiseki-cli --config FILE machine` with no commands: one command per
 line), because the motors are released at the end of every `machine`

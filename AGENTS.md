@@ -105,16 +105,22 @@ at once, `M105`, `M114`, `M220`/`M221`, `SET_LED`; moves, homing, modal
 changes and waits refused; proposal section 16). Eddy-probe calibration through
 the daemon, slice 1 (ksk-ffhm, simulator only, hardware tests 239 to
 242; `docs/eddy-calibration-daemon-proposal.md` section 14): typed
-`eddy.*` methods (no G-code), the stale-jog rule (session id and jog
-count, empty queue, 1 s pickup, new error code `stale`), the `eddy`
+`eddy.*` methods (no G-code), the `eddy`
 object in the state document, `kiseki-cli --daemon eddy ...`; X/Y motion
 refused during a session in the machine layer; disable, reload and
-reconnect end a session; no web page yet (`#/calibration`, slice 2). Tokens and extensions
+reconnect end a session. Force-move (ksk-nbu7, user decision 2026-12-02,
+simulator only): relative X/Y/Z moves, homed or not, with no limit,
+budget or direction check, every moved axis unhomed (G-code
+`FORCE_MOVE X= Y= Z=`, `machine force-move z=-5`, daemon
+`machine.force_move`, `kiseki-cli --daemon force-move`); it replaces the
+eddy jog, its budget, `max-descent`, `reset-jog` and the stale-jog rule,
+and Z is brought to the bed with it for calibration. Tokens and extensions
 are not built (slices 4 and 5). Eddy-probe calibration through the daemon
 (`docs/eddy-calibration-daemon-proposal.md`): typed `eddy.*` methods and
 `kiseki-cli --daemon eddy` (slice 1, ksk-ffhm) and the web page
-`#/calibration` (slice 2, ksk-z7rn: steps from the state document, one
-request per click, never re-sent), simulator only, hardware tests 239 to
+`#/calibration` (slice 2, ksk-z7rn; simplified by ksk-nbu7 to start,
+a grid of Z force-move buttons, confirm, result; steps from the state
+document, one request per click, never re-sent), simulator only, hardware tests 239 to
 244. Host liveness (ksk-ah7s,
 simulator only, hardware test #228): reads never restart a device's
 host-loss timer (a table next to the endpoint keys in `kiseki-proto`);
@@ -139,7 +145,7 @@ chain `KISEKI_TEST_NEOPIXEL`), run on the simulator, not on hardware; no
 H723 driver (ksk-zp13). Eddy-current Z probe (LDC1612 over I2C,
 `docs/eddy-probe.md`): wire types, the fw-core probe trigger, a
 simulated chip, the `eddy-probe` config, calibration (`eddy-probe-calibrate`,
-guarded `zjog`) and Z homing by probe are implemented and run end to end
+Z brought to the bed by `force-move`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
 is built, not run on hardware; probe homing moves down in one
 continuous triggered move until the reading enters the calibrated range,
@@ -238,7 +244,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/rp2040.md` | RP2040 port stage 1: crate structure, device tick (1 MHz), the probe-only device (fw-core with no motors), relayed-trigger latency chain, BTT Eddy USB board facts |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
-| `docs/eddy-calibration-daemon-proposal.md` | eddy-probe calibration through the daemon (ksk-ih46; user decisions 2026-12-02; slice 1 built on the simulator, section 14): `eddy.*` API, stale-jog rule, session and state table, Z-drop paths, web page, slices, user decisions |
+| `docs/eddy-calibration-daemon-proposal.md` | eddy-probe calibration through the daemon (ksk-ih46; user decisions 2026-12-02; slice 1 built on the simulator, section 14): `eddy.*` API, session and state table, force-move replacing the jog (section 16), Z-drop paths, web page, slices, user decisions |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | design history of pressure advance and input shaping (implemented on the simulator; what is built is in `docs/host-architecture.md` "Input shaping and pressure advance"): options, offline numbers, how the build differs |
 | `docs/step-timing-proposal.md` | accepted; G0 built as the EXPERIMENTAL `KISEKI_STEP_OUTPUT=timed` option (per-motor step intervals played by a TIM2 compare interrupt, user decision 2026-11-29, replacing the slot table; bench-measured on the SKR with drivers off; burst is the default): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |

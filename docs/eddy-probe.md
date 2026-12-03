@@ -590,10 +590,11 @@ outside the calibrated range (`height` returns Below/AboveRange beyond a
 
 Procedure, for a machine with no other Z reference: home X and Y, move
 to the probe's calibration XY (coil over the bed), the user lowers the
-nozzle onto a sheet of paper with a **guarded manual Z jog** (allowed
-only in this session, Z unhomed, jogs of the user's distance up to 5 mm at 2 mm/s, a bound
-on the total descent; risk: the user can still press the nozzle into the
-bed by jogging too far: documented), accepts: that position is Z = 0.
+nozzle until it just touches the bed with **force-move** (`FORCE_MOVE
+Z=`, `force-move z=`, `machine.force_move`: any distance, Z unhomed, no
+budget and no per-move limit, user decision 2026-12-02; risk: the user
+can press the nozzle into the bed by moving too far: documented),
+accepts: that position is Z = 0.
 Then the host moves Z up once to the top point plus 0.5 mm and samples
 **top down**: every height from the top (default 5 mm) down to exactly 0
 in 0.1 mm steps, each approached **downward**, the direction in which
@@ -601,13 +602,13 @@ homing stops before its stationary reading, so lead-screw backlash is
 taken up the same way in both (fix round; the earlier upward sweep was
 the opposite of homing). Chosen over "overshoot up, come down" per point:
 one up move instead of 51, and nothing is ever commanded below the
-accepted Z = 0 (the sweep ends at the paper height, where the jog left
-the nozzle). Each height: settle 50 ms, average 100 ms of samples; then
+accepted Z = 0 (the sweep ends at the accepted height, where the
+force-moves left the nozzle). Each height: settle 50 ms, average 100 ms of samples; then
 fit, report residuals, write the calibration file atomically (temporary
 file written and fsynced, renamed, directory fsynced; the temporary file
 is removed on error). `eddy-probe-calibrate start` already checks that the
 file's directory is writable, so a read-only directory is reported before
-the jog, not after the sweep.
+the force-moves, not after the sweep.
 
 Calibration data (PROPOSED): a generated `<printer>.eddy-probe.kdl` next to
 the config, named by the eddy-probe node (`calibration "..."`, default that
@@ -787,8 +788,7 @@ direction from a far start" for the last one):
 * Z moving the wrong way (`invert-direction` wrong) from a far start:
   the far move drives Z up into its top end for the rest of the bound
   (before ksk-k3gr 10 mm). Accepted by the user 2026-12-02; what
-  protects is hardware test 191 (direction checked first) and the
-  calibration session's first Up jog.
+  protects is hardware test 191 (direction checked first).
 
 What limits the damage: the motors' current limit (the force), the
 reading checks once in range, and the operator. The procedure: check
@@ -803,8 +803,8 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/eddy_probe.rs`):
 | reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the far move runs to the end of the Z travel plus `2 x retract` (or `home-max-approach` when set) and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | **not bounded short of the Z travel** with Z unhomed (accepted trade-off above); the homed floor with Z homed |
 | reading enters the range during the far move, then does not follow the bed | the far move stops at the range entry height; the stationary reading after it must be inside the range (far or above the range: fault) | the entry stop's overshoot (about 0.05 mm at 5 mm/s), then the step checks below |
 | reading in range but not following the bed (frozen value, coil lifted mid-approach) | below the entry height the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed, and of at most a **third of the trigger height once the last in-range height is within two steps of it** (`approach_step_at`, fix round); between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d` (and at most `2 d + 0.1 mm`, below), and it may not go back to far (`approach_progress`); else stop and fault | a freeze during a step can pass that step's check (the step really moved the height at least `0.5 d` before it froze) and let one more step run: the worst case is `trig - 0.5 d1 - d2` above the bed. With near-trigger steps of `trig / 3` that is at least **half the trigger height** (1.0 mm on the Ender 3; the review measured 0.60 mm with 1 mm steps before the fix) **minus the noise on the reading that sets `prev`**, which subtracts directly: there is no margin beyond that (an optional `trig / 4` near step would buy some, not built). Simulated, noise-free, over six start heights (the phase of the steps) x freeze points every 0.05 mm from 2.75 mm down to the trigger height: lowest stop 1.110 mm (the delta review's dense sweep; the earlier 1.33 mm was a coarse-sweep artefact) |
-| Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist below the entry height (steps up to about 3x too long); a far start is one move that the device stops at the entry height whatever the step length, and steps much longer jump from the entry to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (the travel bound, 1 mm steps, the jog budget, the lifts) is in believed millimetres**. Precondition: rotation distance verified with a ruler (hardware test 191) |
-| Z moves the wrong way (`invert-direction` wrong) | in range: the first step raises the height, fault; far: the far move drives Z up into its top end for the rest of the bound (no longer bounded by 10 mm: accepted by the user 2026-12-02); the **lifts are blind** (near-bed lift 4 mm, re-arm lift 3 mm with Z unhomed, the calibration sweep's 5.5 mm) and would move down | not bounded by the probe. Precondition: direction verified (hardware test 191) before any probe homing or calibration; in the first-run order 191 comes before every test that lifts (95, 96, 98), and the first `zjog 1` of a session is watched (it must go up) |
+| Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist below the entry height (steps up to about 3x too long); a far start is one move that the device stops at the entry height whatever the step length, and steps much longer jump from the entry to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (the travel bound, 1 mm steps, the lifts) is in believed millimetres**. Precondition: rotation distance verified with a ruler (hardware test 191) |
+| Z moves the wrong way (`invert-direction` wrong) | in range: the first step raises the height, fault; far: the far move drives Z up into its top end for the rest of the bound (no longer bounded by 10 mm: accepted by the user 2026-12-02); the **lifts are blind** (near-bed lift 4 mm, re-arm lift 3 mm with Z unhomed, the calibration sweep's 5.5 mm) and would move down | not bounded by the probe. Precondition: direction verified (hardware test 191) before any probe homing or calibration; in the first-run order 191 comes before every test that lifts (95, 96, 98) |
 | repeated attempts | none needed: each `recover` + `home z` starts from where Z stopped with the same bound (the Z travel), which already covers any start height; there is no "raise Z first" rule (ksk-k3gr) | as one attempt |
 | the drivers release (a Z that drops when not energised) | none in the probe: the motors release at the end of every `kiseki-cli machine` run, on `disable`/`shutdown`/M84, 5 s after host loss, a device-side `Shutdown`-severity fault (host loss and the firmware self-checks of docs/protocol.md; they release every driver with or without a heater) and `faulted-release-timeout` after a host-raised fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step in **one interactive session** and supports the carriage before it ends ("User procedure"; bean ksk-p09v for a general answer) |
 | host stalls during the approach | in the steps, each step is a complete bounded triggered move: the device runs at most the one step it holds, armed, then stops; during the far move the device holds the whole far move, armed: the trigger at the entry height still stops it on the device, errors and a stale stream still stop it, and a host lost for longer than the device's host-loss timeout (5 s) halts it (with `host-loss-timeout "off"` nothing of that kind ends it: it runs to the entry trigger, an error or the planned end of the far move, which lies inside the unhomed approach bound); with the probe on another device a stalled relay stops it within the relay keepalive (about 50 ms) | 1 mm of travel in the steps; during the far move the device's own stops: with one device and the whole host stalled (the `kiseki/host/alive` thread too) the far move runs on until the 5 s host-loss timer, **25 mm at 5 mm/s, 50 mm at the 10 mm/s limit** (the device's entry trigger still stops it at the bed, so not a bed hazard); if only the homing thread stalls, `kiseki/host/alive` keeps the device alive and only the device trigger or the end of the bound ends the move |
@@ -933,20 +933,34 @@ dwell window are averaged.
 
 ## User procedure (PROPOSED; nothing run on hardware)
 
-**Through the daemon** (slice 1 built on the simulator, not run on
-hardware, hardware tests 239 to 242;
-[eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md)):
-the daemon holds the session, so a client ending releases nothing. The
-same steps as below, as `kiseki-cli --daemon` commands: `enable`, `home x
-y`, `eddy status`, `eddy start`, `eddy jog 1` (must go up), `eddy jog
--<mm>` down onto the paper, `eddy accept` (or `eddy abort`), then `home
-z` at once (no reload or restart). Each jog carries the session id and
-jog count it was built from and runs only on an empty queue within 1 s;
-a duplicate or an old view is refused `stale` and is never retried.
-During a session X/Y motion is refused (machine layer, CLI too);
-`disable`/M84, `reload` and `reconnect` run and end the session. The jog
-budget lasts only as long as one `Machine` (a reconnect or a changed
-reload starts it again; its section 12).
+User decision 2026-12-02 (ksk-nbu7): Z is brought to the bed by
+**force-move**, a general machine command, not part of the calibration:
+G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, `kiseki-cli ... machine
+"force-move z=-5"`, daemon `machine.force_move {x, y, z}` and
+`kiseki-cli --daemon force-move z=-5`. Distances are relative, homed or
+not; there is no budget, no per-move limit and no direction check: any
+value is accepted and the user answers for it. Every axis it moves
+becomes unhomed. It moves at 25 mm/s capped by the configured axis and
+toolhead limits (PROPOSED; on the Ender 3 Z that is the Z axis's
+`max-velocity`). During a calibration session X/Y force-moves are
+refused like other X/Y motion (the sweep runs at the calibration X/Y).
+
+**Through the web page** `#/calibration` (simulator only, hardware test
+243): step 1 "Move the sensor over the bed, then start" with the button
+"Start eddy sensor calibration" (X and Y homed first; start moves the
+coil to `calibration-xy` and unhomes Z); step 2: two rows of Z buttons
+(+0.05 to +25 mm, and the same down), each click one force-move, until
+the nozzle just touches the bed, then Confirm (or Abort); step 3: the
+calibration moves run and the result is shown, then Home Z.
+
+**Through the daemon CLI** (simulator only, hardware tests 239 to 242):
+`kiseki-cli --daemon` `enable`, `home x y`, `eddy status`, `eddy start`,
+`force-move z=-<mm>` until the nozzle touches the bed, `eddy accept` (or
+`eddy abort`), then `home z` at once (no reload or restart). `eddy
+accept` names the open session; an accept naming another (an old page)
+is refused `state` and nothing moves. During a session X/Y motion is
+refused (machine layer, CLI too); `disable`/M84, `reload` and
+`reconnect` run and end the session.
 
 **Through the CLI alone:**
 
@@ -957,8 +971,7 @@ interactive one), on `disable`, `shutdown` and M84/M18, 5 s after the
 host program dies (device host-loss timeout), and `faulted-release-
 timeout` after a fault (600 s by default; the first-run config sets it
 `"off"`: a faulted machine then holds its motors until the user acts).
-So every Z step below runs in **one** session that starts and ends with
-the carriage supported:
+So every Z step below runs in **one** session:
 
 ```
 kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl machine
@@ -968,56 +981,22 @@ with no commands: a prompt reads one command per line (the same commands
 as `machine "a; b"`), prints a banner listing what releases the motors,
 warns before `disable`/`shutdown`/M84, and asks for `quit` twice
 (anything else in between cancels); end of input ends it at once with a
-warning and no confirmation: Ctrl-D, but also an ended pipe
-(`printf ... | kiseki-cli machine`), a closed terminal window, a dropped
-SSH session and an input read error (the same warning is printed, if the
-terminal is still there to show it). The program then exits and the
-motors release (the devices' 5 s host-loss timeout when it was killed
-rather than ending): **Z falls**. Run the session on the machine itself
-or inside `tmux`/`screen` (a detached multiplexer keeps the process, so a
-dropped SSH connection does not end it), never over a connection that can
-drop, and do not pipe commands into it. Nothing keeps the motors
-energised after the process ends (not wanted: a dead host must not hold a
-heater or a motor). Ctrl-C halts the devices (heaters off) and keeps
-the motors enabled until the 5 s host-loss timeout releases them: also
-a drop.
+warning and no confirmation (Ctrl-D, an ended pipe, a closed terminal, a
+dropped SSH session): the motors release. Run it on the machine itself
+or inside `tmux`/`screen`.
 
-0. **Carriage supported.** Before starting the session the carriage
-   rests on the bed or on a block (the drivers are off). Bed clear.
-1. Lift the carriage by hand to 20 mm above the bed, **measured with a
-   ruler** (not above 22 mm: the first-run `max-descent` 25 is that plus
-   3 mm), and hold it; `enable`: Z holds. (The machine refuses ordinary moves on an
-   unhomed Z; `home x y` must not drag the nozzle over the bed.) Then
-   `home x y`.
+1. `enable`, then `home x y`.
 2. Check the probe: `eddy-probe` prints the chip ids (0x5449 0x3055), the
    calibration state and a reading (frequency, samples, errors). Errors
    here: wiring, `chip address=`, `reference-clock`, `drive-current`,
    bus clock and pull-ups (hardware tests 195, 90, 94).
-3. `eddy-probe-calibrate start`: moves to `calibration-xy` (the coil over the
-   bed); Z is now unhomed. The **first** jog is `zjog 1` (up): watch that
-   it goes up; if it goes down, `invert-direction` is wrong: support the
-   carriage and end the session.
-4. Bring the nozzle to the bed by guarded jogs of a distance you type
-   (user decision 2026-12-01): `zjog -5`, `zjog -2`, ... while the gap is
-   clearly larger than the jog, then `zjog -0.1`, `zjog -0.02` with a
-   sheet of paper until it just drags (each prints the reading). Bounds
-   (PROPOSED): **at most 5 mm per jog**, at `calibrate { speed }`
-   (2 mm/s); total descent at most M = `max-descent` (20 mm default, 25
-   in the first-run config: the 20 mm lift of step 1 measured up to 22
-   mm, plus 3 mm; the budget is sized to the lift and no more, so that it
-   is a real last guard: it ends a runaway sequence a few mm below where
-   the nozzle touches the bed, it does not stop at the bed), net up at most M (and never above the axis
-   top when Z was homed before `start`), total up at most 2 M, counted
-   **since Z was last homed**, across sessions (`abort` and `start` do
-   not reset them); only a successful Z homing or `eddy-probe-calibrate
-   reset-jog` (warning; only with the nozzle visibly clear of the bed
-   and the top) resets them. Only inside a calibration session (which
-   needs the machine Ready and idle: never while a job runs). **What
-   guards remain while the probe is uncalibrated:** only those bounds and
-   the reading printed after each jog (a frequency that rises towards
-   the bed); nothing stops a jog at the bed. **WARNING: zjog is blind;
-   each jog goes down by what you type; too far presses the nozzle into
-   the bed.** End with a small upward step if you went too far.
+3. `eddy-probe-calibrate start`: moves to `calibration-xy` (the coil over
+   the bed); Z is now unhomed.
+4. `force-move z=-<mm>` until the nozzle just touches the bed: large
+   steps while the gap is clearly larger, then `z=-0.1`, `z=-0.05`; a
+   small upward step if you went too far. **WARNING: force-move is blind
+   and unlimited; each move goes exactly as far as you type; too far
+   presses the nozzle into the bed.**
 5. `eddy-probe-calibrate accept`: this position is Z = 0; the machine goes up
    to 5.5 mm and samples every 0.1 mm on the way down to 0 (settle 50 ms,
    100 ms sampling each), fits, prints RMS and largest residual,
@@ -1025,11 +1004,10 @@ a drop.
    a range or a reading with errors, and writes `<printer>.eddy-probe.kdl`
    next to the config (atomically). Z is left unhomed at about 0 mm.
    `eddy-probe-calibrate abort` gives up (Z stays unhomed).
-6. Before the first `home z`: raise the nozzle a few mm (`eddy-probe-calibrate
-   start`, `zjog 3`, `eddy-probe-calibrate abort`) and run `eddy-probe`: a numeric
-   height must appear. `far (amplitude-high)` there means homing would
-   not trigger (lower `drive-current`, check the sheet and coil; "No
-   metal under the coil").
+6. Before the first `home z`: raise the nozzle a few mm (`force-move
+   z=3`) and run `eddy-probe`: a numeric height must appear. `far
+   (amplitude-high)` there means homing would not trigger (lower
+   `drive-current`, check the sheet and coil; "No metal under the coil").
 7. `home z` from any height: Z moves down in one
    continuous move until the probe reads about 4 mm, then in short
    checked steps ("Z homing", "The far move"); `eddy-probe` at a known Z
@@ -1045,9 +1023,8 @@ a drop.
    Y127.5`), then `home z`; or set `xy-position`. An automatic move
    before Z homing will come with pre- and post-home commands (bean
    ksk-omuz).
-8. **End: carriage supported.** Move Z down to a few mm (or put a block
-   under the carriage, or hold it), then `quit`, `quit`: the motors
-   release and the carriage settles on the support.
+8. End: `quit`, `quit`: the motors release (the Ender 3's belted Z
+   settles; minor, user note).
 
 Calibration and homing are done at whatever temperature you choose; no
 temperature compensation ("Temperature drift").
@@ -1056,7 +1033,7 @@ On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
 it: `kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start
-30,30,6 machine "home x y; eddy-probe-calibrate start; zjog -1; ...;
+30,30,6 machine "home x y; eddy-probe-calibrate start; force-move z=-5; ...;
 eddy-probe-calibrate accept; home z"`.
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
