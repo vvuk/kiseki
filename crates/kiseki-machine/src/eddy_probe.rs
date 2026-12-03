@@ -125,7 +125,7 @@ pub fn coil_in_limits(
     let mid = |l: (f64, f64), o: f64| ((l.0 + l.1) / 2.0 - o).clamp(l.0, l.1);
     let (sx, sy) = (mid(xlim, offset.0), mid(ylim, offset.1));
     Err(format!(
-        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}; nothing moved. Without `xy-position` Z homes where the toolhead is (after homing X and Y it is at their home corner): move the toolhead so the coil is over the bed first (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z; or set `xy-position` in the Z homing block",
+        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}; Z did not move. Without `xy-position` Z homes where the toolhead is (after homing X and Y it is at their home corner): move the toolhead so the coil is over the bed first (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z; or set `xy-position` in the Z homing block",
         nozzle.0, nozzle.1, offset.0, offset.1, xlim.0, xlim.1, ylim.0, ylim.1
     ))
 }
