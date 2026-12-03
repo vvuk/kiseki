@@ -936,15 +936,9 @@ pub fn model_calibration(
 }
 
 /// `cfg` with [`model_calibration`] in force for its eddy probe (unchanged
-/// without one). For tests and `--sim` only. Also widens the eddy probe's
-/// `home-max-approach` to the whole Z travel ([`SIM_MAX_APPROACH`]): the
-/// simulated toolhead starts in the middle of Z, far above the 10 mm a
-/// real printer allows, and the example configs keep the hardware
-/// default (review finding: a simulator value in an example would be
-/// copied to hardware). Tests of the bound set it back.
+/// without one). For tests and `--sim` only.
 pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
     if let Some(p) = cfg.eddy_probe.as_mut() {
-        p.max_approach = p.max_approach.max(SIM_MAX_APPROACH);
         if let Ok(m) = model_calibration(p, None) {
             p.calibration = Some(m);
             p.calibration_problem = None;
@@ -952,10 +946,6 @@ pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
     }
     cfg
 }
-
-/// The simulator's `home-max-approach`, mm: more than any axis, so the
-/// approach is bounded by the full travel (see [`with_model_calibration`]).
-pub const SIM_MAX_APPROACH: f64 = 1000.0;
 
 /// The default plant of a `temperature-sensor`: an electronics bay,
 /// 10 W of heat at `ext_heat` 1 into 50 J/K, 0.2 W/K loss (50 °C rise, 250 s

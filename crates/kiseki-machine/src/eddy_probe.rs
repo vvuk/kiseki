@@ -12,10 +12,12 @@
 //!
 //! Safety (a Z homing bug drives the nozzle into the bed): every refusal
 //! is checked before motion, including a plausible start reading; the
-//! approach is a series of triggered steps of at most 1 mm, bounded with Z
-//! unhomed by `home-max-approach` (default 10 mm) and with Z homed by a
-//! floor above the known bed, and between steps the reading must show the
-//! bed approaching (`docs/eddy-probe.md`, "Approach bounds"); an eddy probe
+//! approach is one continuous triggered move while the reading is far,
+//! then triggered steps of at most 1 mm once a height is in range,
+//! bounded with Z unhomed by the Z travel (or a tighter
+//! `home-max-approach`) and with Z homed by a floor above the known bed,
+//! and between steps the reading must show the bed approaching
+//! (`docs/eddy-probe.md`, "Approach bounds"); an eddy probe
 //! error or stale stream
 //! during the approach stops the motors on the device (fw-core) and faults
 //! the machine here; Z is set from a stationary reading after the stop,
@@ -66,7 +68,8 @@ pub const HOMED_APPROACH_FLOOR: f64 = 0.3;
 /// The approach moves in steps of at most this, mm (and at most half the
 /// trigger height): between steps the host checks the reading
 /// ([`approach_progress`]), and a stalled host leaves at most one step
-/// queued on the device.
+/// queued on the device. (The far part before a height is in range is
+/// one continuous move instead: [`approach_move`].)
 pub const APPROACH_STEP_MAX: f64 = 1.0;
 /// Once the reading is inside the calibrated range, each approach step of
 /// `d` mm must lower the measured height by at least this times `d`.
@@ -100,6 +103,35 @@ pub fn approach_step_at(trig: f64, prev: Option<f64>) -> f64 {
     match prev {
         Some(p) if p < trig + 2.0 * s => s.min(trig / 3.0),
         _ => s,
+    }
+}
+
+/// The unhomed approach bound, mm: the full Z travel `full_travel`
+/// (axis travel plus a margin), or the configured `home-max-approach`
+/// when that is smaller (user decision 2026-12-02: no 10 mm default).
+pub fn unhomed_approach_bound(max_approach: Option<f64>, full_travel: f64) -> f64 {
+    max_approach.map_or(full_travel, |m| m.min(full_travel))
+}
+
+/// The range entry height for trigger height `trig` and a calibration
+/// whose top is `h_hi`, mm: the far move's trigger, strictly between the
+/// two (1 mm below the top, or halfway when the range above the trigger
+/// is narrower than 2 mm). The far move stops there; the checked steps
+/// start from the reading after that stop.
+pub fn approach_entry(trig: f64, h_hi: f64) -> f64 {
+    h_hi - APPROACH_STEP_MAX.min((h_hi - trig) / 2.0)
+}
+
+/// The next approach move, mm, with `left` mm of the bound left: while
+/// the reading is far or above the calibrated range (`prev` is `None`),
+/// one continuous triggered move over all of `left` (the device trigger
+/// ends it at the range entry height, [`approach_entry`];
+/// `docs/eddy-probe.md`, "Approach bounds"); once a height is in range, the checked steps of
+/// [`approach_step_at`].
+pub fn approach_move(trig: f64, prev: Option<f64>, left: f64) -> f64 {
+    match prev {
+        None => left,
+        Some(_) => approach_step_at(trig, prev).min(left),
     }
 }
 
@@ -1166,9 +1198,22 @@ impl Inner {
             threshold: p.cfg.data_of_freq(f_trig),
             count: p.cfg.trigger_samples,
         };
+        // The far move's trigger: the range entry height, inside the
+        // calibrated range above the trigger height (`approach_entry`).
+        let entry = approach_entry(trig, map.h_hi);
+        let f_entry = map
+            .freq_at(entry)
+            .ok_or_else(|| self.homing_error("range entry height outside the calibration".into()))?;
+        let entry_cond = TriggerCondition::EddyProbe {
+            eddy_probe: 0,
+            above: true,
+            threshold: p.cfg.data_of_freq(f_entry),
+            count: p.cfg.trigger_samples,
+        };
         let full_travel = (ac.max - ac.min) + 2.0 * h.retract;
-        // Unhomed: `home-max-approach` (never more than the full travel).
-        let unhomed_bound = p.cfg.max_approach.min(full_travel);
+        // Unhomed: the whole Z travel plus a margin (user decision
+        // 2026-12-02), or `home-max-approach` when set (never more).
+        let unhomed_bound = unhomed_approach_bound(p.cfg.max_approach, full_travel);
         let floor = homed_approach_floor(trig);
         let start_z = self.toolhead()[2];
         let mut prev = match start {
@@ -1203,7 +1248,12 @@ impl Inner {
                     )
                 } else {
                     format!(
-                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm (`home-max-approach`); the last reading was {}. Either the nozzle started higher than that above the bed, or the eddy probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading). Check `eddy probe` a few mm above the bed before `recover`",
+                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm ({}); the last reading was {}. The eddy probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading), or the nozzle started higher than that above the bed. Check `eddy probe` a few mm above the bed before `recover`",
+                        if p.cfg.max_approach.is_some_and(|m| m < full_travel) {
+                            "`home-max-approach`"
+                        } else {
+                            "the Z travel"
+                        },
                         match prev {
                             Some(v) => format!("{v:.3} mm"),
                             None => "far".into(),
@@ -1213,7 +1263,12 @@ impl Inner {
                 self.fault(msg.clone());
                 return Err(MachineError::Faulted(msg));
             }
-            let d = approach_step_at(trig, prev).min(left);
+            // Far (no in-range height yet): one continuous triggered move
+            // over all that is left, stopped by the device when the
+            // reading enters the calibrated range; in range: the checked
+            // steps with the trigger at the trigger height.
+            let far_move = prev.is_none();
+            let d = approach_move(trig, prev, left);
             let z_before = self.toolhead()[2];
             let (rep, members) = match self.triggered(
                 axis,
@@ -1221,7 +1276,7 @@ impl Inner {
                 h.speed,
                 h.accel,
                 p.cfg.device,
-                cond,
+                if far_move { entry_cond } else { cond },
                 0.0,
             ) {
                 Ok(r) => r,
@@ -1265,6 +1320,47 @@ impl Inner {
             for (r, &i) in rep.motors.iter().zip(&members) {
                 self.motors[i].raw = r.final_position;
             }
+            // The far move ended by its entry trigger (or the reading was
+            // past the entry height at arm: nothing moved): a stationary
+            // reading follows, as after a step.
+            let entered = far_move
+                && matches!(rep.outcome, Outcome::Triggered | Outcome::AlreadyTriggered);
+            let measure = entered
+                || matches!(rep.outcome, Outcome::NotTriggered) && !Self::ended_early(&rep);
+            if measure {
+                {
+                    // The move ended without the trigger at the trigger
+                    // height: the reading must show the bed approaching.
+                    let moved_now = (z_before - self.toolhead()[2]).max(0.0);
+                    ran += moved_now;
+                    self.abort_point(axis)?;
+                    let verdict = match self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS))
+                    {
+                        Ok(m) if m.errors > 0 => Err(format!("eddy probe reading has errors: {m}")),
+                        Ok(m) => match m.height.unwrap_or(MapHeight::AboveRange) {
+                            MapHeight::AboveRange if entered => Err(format!(
+                                "the eddy probe crossed the range entry height {entry:.3} mm during the approach, then read far or above the calibrated range ({m}): the reading does not follow the bed"
+                            )),
+                            now => approach_progress(prev, now, moved_now, trig),
+                        },
+                        Err(MachineError::Faulted(f)) => return Err(MachineError::Faulted(f)),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    match verdict {
+                        Ok(Progress::Far) => {}
+                        Ok(Progress::InRange(v)) => prev = Some(v),
+                        Ok(Progress::Arrived) => break rep,
+                        Err(e) => {
+                            let msg = format!(
+                                "homing z: stopped the eddy probe approach after {ran:.2} mm: {e}; check the eddy-probe, the coil and its `offset` before `recover`"
+                            );
+                            self.fault(msg.clone());
+                            return Err(MachineError::Faulted(msg));
+                        }
+                    }
+                }
+                continue;
+            }
             match &rep.outcome {
                 Outcome::Triggered => break rep,
                 // Past the threshold at the arm of a later step: the last
@@ -1296,39 +1392,8 @@ impl Inner {
                         "the eddy probe reads past the trigger height even after lifting: check the eddy probe and its calibration".into(),
                     ));
                 }
-                Outcome::NotTriggered if Self::ended_early(&rep) => {
-                    return Err(self.halted_approach("homing Z", &rep));
-                }
                 Outcome::NotTriggered => {
-                    // The step ended without a trigger: the reading must
-                    // show the bed approaching.
-                    let moved_now = (z_before - self.toolhead()[2]).max(0.0);
-                    ran += moved_now;
-                    self.abort_point(axis)?;
-                    let verdict = match self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS))
-                    {
-                        Ok(m) if m.errors > 0 => Err(format!("eddy probe reading has errors: {m}")),
-                        Ok(m) => approach_progress(
-                            prev,
-                            m.height.unwrap_or(MapHeight::AboveRange),
-                            moved_now,
-                            trig,
-                        ),
-                        Err(MachineError::Faulted(f)) => return Err(MachineError::Faulted(f)),
-                        Err(e) => Err(e.to_string()),
-                    };
-                    match verdict {
-                        Ok(Progress::Far) => {}
-                        Ok(Progress::InRange(v)) => prev = Some(v),
-                        Ok(Progress::Arrived) => break rep,
-                        Err(e) => {
-                            let msg = format!(
-                                "homing z: stopped the eddy probe approach after {ran:.2} mm: {e}; check the eddy-probe, the coil and its `offset` before `recover`"
-                            );
-                            self.fault(msg.clone());
-                            return Err(MachineError::Faulted(msg));
-                        }
-                    }
+                    return Err(self.halted_approach("homing Z", &rep));
                 }
                 Outcome::Fault(f) => {
                     let msg = format!(
@@ -1554,6 +1619,18 @@ mod tests {
             t = t.after(1.0, 20.0).unwrap();
         }
         assert!(t.after(0.5, 20.0).is_err());
+    }
+
+    #[test]
+    fn far_part_is_one_move_to_the_range_entry() {
+        assert_eq!(unhomed_approach_bound(None, 254.0), 254.0);
+        assert_eq!(unhomed_approach_bound(Some(10.0), 254.0), 10.0);
+        assert_eq!(unhomed_approach_bound(Some(1000.0), 254.0), 254.0);
+        assert_eq!(approach_entry(2.0, 5.0), 4.0);
+        assert_eq!(approach_entry(2.0, 3.0), 2.5);
+        assert_eq!(approach_move(2.0, None, 200.0), 200.0);
+        assert_eq!(approach_move(2.0, Some(4.5), 200.0), 1.0);
+        assert_eq!(approach_move(2.0, Some(4.5), 0.4), 0.4);
     }
 
     #[test]

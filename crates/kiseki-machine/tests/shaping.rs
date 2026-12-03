@@ -259,7 +259,7 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// ksk-qung fix round: the host-loss timeout request moved from the
 /// connect to the end of the bring-up (after the driver setup), same cause
 /// (with the old order the old digests still come out).
-const LEGACY_STREAM: (usize, u64) = (424, 0x904c_b7a4_b416_9f86);
+const LEGACY_STREAM: (usize, u64) = (425, 0x5234_58e3_9cc9_b028);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -275,7 +275,7 @@ const LEGACY_STREAM: (usize, u64) = (424, 0x904c_b7a4_b416_9f86);
 /// ksk-qung fix round: the host-loss timeout request moved from the
 /// connect to the end of the bring-up (after the driver setup), same cause
 /// (with the old order the old digests still come out).
-const UNSHAPED_STREAM: (usize, u64) = (344, 0xde6f_7718_2006_3e21);
+const UNSHAPED_STREAM: (usize, u64) = (344, 0x1798_51f8_754f_d0dd);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -299,8 +299,11 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// the trigger height (`approach_step_at`), same cause. Again in the
 /// ksk-qung fix round: the host-loss timeout request moved from the
 /// connect to the end of the bring-up (after the driver setup), same cause
-/// (with the old order the old digests still come out).
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xb29f_f9ac_dfbc_73f5);
+/// (with the old order the old digests still come out). Again for
+/// ksk-k3gr: the far part of the probe approach is one continuous move to
+/// the range entry height, same cause (all three digests; the legacy
+/// stream's request count moved from 424 to 425 with it).
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x3395_26f2_669f_6333);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

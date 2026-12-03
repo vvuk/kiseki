@@ -30,10 +30,6 @@ pub const EDDY_PROBE_MAX_HOMING_SPEED: f64 = 10.0;
 pub const EDDY_PROBE_STOP_LATENCY_S: f64 = 0.008;
 /// Lowest `home-trigger-height`, mm (eddy-ng's minimum).
 pub const EDDY_PROBE_LOWEST_TRIGGER_HEIGHT: f64 = 1.0;
-/// Default `home-max-approach`: the longest eddy probe approach with Z unhomed,
-/// mm (PROPOSED, `docs/eddy-probe.md` "Approach bounds"): the nozzle must
-/// start at most this far above the bed.
-pub const EDDY_PROBE_DEFAULT_MAX_APPROACH: f64 = 10.0;
 /// Calibration fit: degree of the Chebyshev series (PROPOSED; eddy-ng
 /// fits degree 9 too: a degree-5 fit of the simulator's exponential model
 /// leaves 16 µm RMS, degree 9 under 1 µm).
@@ -176,9 +172,12 @@ pub struct EddyProbeConfig {
     /// Homing lifts first when the eddy probe reads below
     /// `trigger_height + safe_start`, mm.
     pub safe_start: f64,
-    /// `home-max-approach`: the longest eddy probe approach with Z unhomed, mm
-    /// (with Z homed the known-Z floor bounds it instead).
-    pub max_approach: f64,
+    /// `home-max-approach`: an optional tighter bound on the eddy probe
+    /// approach with Z unhomed, mm. Unset (the default; user decision
+    /// 2026-12-02) the approach may run the whole Z travel plus a margin
+    /// (`docs/eddy-probe.md` "Approach bounds"); with Z homed the known-Z
+    /// floor bounds it instead.
+    pub max_approach: Option<f64>,
     /// The bus clock, kHz (400 or 100): the bus's `speed-khz` (printer
     /// `i2c-bus`, else the board file's, else 400). Sent to the device in
     /// the configuration's bus mode; applied at run time.
@@ -757,7 +756,7 @@ pub(crate) struct RawEddyProbe {
     offset: (f64, f64),
     trigger_height: f64,
     safe_start: f64,
-    max_approach: f64,
+    max_approach: Option<f64>,
     calibration_xy: Option<(f64, f64)>,
     calibration: Option<String>,
     calibrate: CalibrateConfig,
@@ -812,7 +811,7 @@ impl RawEddyProbe {
             offset: (0.0, 0.0),
             trigger_height: 2.0,
             safe_start: 1.0,
-            max_approach: EDDY_PROBE_DEFAULT_MAX_APPROACH,
+            max_approach: None,
             calibration_xy: None,
             calibration: None,
             calibrate: CalibrateConfig::default(),
@@ -1055,7 +1054,7 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
                 p.trigger_height = ranged(ctx, c, EDDY_PROBE_LOWEST_TRIGGER_HEIGHT, 10.0)?;
             }
             "safe-start-offset" => p.safe_start = ranged(ctx, c, 0.1, 10.0)?,
-            "home-max-approach" => p.max_approach = ranged(ctx, c, 1.0, 1000.0)?,
+            "home-max-approach" => p.max_approach = Some(ranged(ctx, c, 1.0, 1000.0)?),
             "calibration-xy" => {
                 shape(ctx, c, 2, &[], false);
                 let x = arg(ctx, c, 0, "X").and_then(|e| v_finite(ctx, e))?;
@@ -1436,12 +1435,14 @@ pub(crate) fn resolve(
             );
             continue;
         }
-        if p.max_approach <= p.trigger_height {
+        if let Some(max) = p.max_approach
+            && max <= p.trigger_height
+        {
             e.at(
                 &r.origin,
                 format!(
                     "eddy probe `{}`: home-max-approach {} is not above home-trigger-height {}",
-                    r.name, p.max_approach, p.trigger_height
+                    r.name, max, p.trigger_height
                 ),
                 None,
             );

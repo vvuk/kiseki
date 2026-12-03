@@ -1,11 +1,11 @@
 ---
 # ksk-k3gr
 title: 'Probe Z homing from any height: drop the 10 mm unhomed approach bound'
-status: todo
+status: in-progress
 type: feature
 priority: high
 created_at: 2026-12-03T04:43:46Z
-updated_at: 2026-12-03T04:43:46Z
+updated_at: 2026-12-03T04:48:33Z
 ---
 
 User decision 2026-12-02 (hardware session ksk-5ocr): 'the 10mm limit is not good, we need to remove that. The toolhead will routinely be higher than that -- at the end of a print it'll be at whatever height the print ended at. We need to be able to reliably home from 200+mm.'

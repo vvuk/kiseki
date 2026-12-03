@@ -42,18 +42,17 @@ fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     cfg
 }
 
-/// The Ender 3 example with the model calibration (the simulator widens
-/// `home-max-approach` to the whole Z travel, `sim::SIM_MAX_APPROACH`:
-/// tests may start Z homing from far above the bed).
+/// The Ender 3 example with the model calibration (no `home-max-approach`:
+/// the unhomed approach may run the whole Z travel, user decision
+/// 2026-12-02).
 fn ender() -> kiseki_config::PrinterConfig {
     config("ender3-skr-mini.kdl")
 }
 
-/// The same with the default unhomed approach bound (10 mm).
-fn default_bound() -> kiseki_config::PrinterConfig {
+/// The same with the optional tighter bound `home-max-approach 10`.
+fn tight_bound() -> kiseki_config::PrinterConfig {
     let mut cfg = ender();
-    cfg.eddy_probe.as_mut().unwrap().max_approach =
-        kiseki_config::eddy_probe::EDDY_PROBE_DEFAULT_MAX_APPROACH;
+    cfg.eddy_probe.as_mut().unwrap().max_approach = Some(10.0);
     cfg
 }
 
@@ -457,14 +456,14 @@ fn far_flags_none_makes_amplitude_high_fatal() {
 
 /// No metal under the coil (wrong `xy-position`, a removed sheet on a
 /// non-metal bed, a fallen coil): every reading is far and the eddy probe
-/// never triggers. With Z unhomed the approach stops at
-/// `home-max-approach` (default 10 mm, not the axis travel); homing fails,
+/// never triggers. With Z unhomed and `home-max-approach 10` set the
+/// approach stops there (one continuous move); homing fails,
 /// the machine faults (no automatic retry), Z stays unhomed and a second
 /// homing is refused.
 #[test]
 fn no_metal_under_the_coil_stops_at_the_unhomed_bound_and_faults() {
-    let cfg = default_bound();
-    let bound = cfg.eddy_probe.as_ref().unwrap().max_approach;
+    let cfg = tight_bound();
+    let bound = cfg.eddy_probe.as_ref().unwrap().max_approach.unwrap();
     assert_eq!(bound, 10.0);
     let mut so = opts(BED_Z + 20.0);
     so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
@@ -502,7 +501,7 @@ fn no_metal_under_the_coil_stops_at_the_unhomed_bound_and_faults() {
 /// (`docs/eddy-probe.md`, "Approach bounds").
 #[test]
 fn valid_free_air_reading_stops_at_the_unhomed_bound() {
-    let cfg = default_bound();
+    let cfg = tight_bound();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::NoMetal;
@@ -661,10 +660,13 @@ fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
 }
 
 /// In range, then every reading far (the coil lifted away, pulled off its
-/// mount): stopped at the end of the step.
+/// mount): stopped at the end of the step. (Injected below the range
+/// entry height, where the checked steps run; a coil lifted during the
+/// continuous far move is the accepted trade-off of user decision
+/// 2026-12-02: `coil_lifted_during_the_far_move_runs_to_the_bound`.)
 #[test]
 fn coil_lifted_mid_approach_stops() {
-    let (e, z_at, stop) = fault_in_range(SimEddyProbeFault::Far, 4.0);
+    let (e, z_at, stop) = fault_in_range(SimEddyProbeFault::Far, 3.5);
     assert!(e.to_string().contains("then far"), "{e}");
     assert!(z_at - stop < 2.0 + 0.02, "{z_at} -> {stop}");
 }
@@ -714,8 +716,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
         &t[..a],
         &t[b..]
     );
-    let mut cfg = config_text("eddy-probe-other-device", &text);
-    cfg.eddy_probe.as_mut().unwrap().max_approach = 100.0; // default 10 mm
+    let cfg = config_text("eddy-probe-other-device", &text);
     let p = cfg.eddy_probe.as_ref().unwrap();
     let zdev: Vec<usize> = cfg
         .steppers
@@ -838,10 +839,18 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
     .replace(
         "        speed 5                     // at most the probe's limit (10 mm/s)",
         "        speed 1",
+    )
+    // A low trigger height: steps of 0.5 mm, enough arms in the
+    // calibrated range for the noisy model to show.
+    .replace(
+        "    home-trigger-height 2 ",
+        "    home-trigger-height 1 ",
     );
     let cfg = config_text("eddy-probe-clock-later-step", &t);
     let p = cfg.eddy_probe.as_ref().unwrap().device;
-    let start = 8.0;
+    // In range from the start: the approach is checked steps only (a far
+    // start is one continuous move, armed once).
+    let start = 4.8;
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let (jh, ju) = sim.jitter(p).unwrap();
@@ -864,7 +873,7 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
         }
         (h.join().unwrap(), at)
     });
-    assert!(noisy_at.is_finite(), "the first step never ran");
+    assert!(noisy_at.is_finite(), "the first step never ran: {r:?}");
     let e = r.unwrap_err();
     let msg = e.to_string();
     println!("noisy at {noisy_at:.3} mm: {msg}");
@@ -1138,7 +1147,7 @@ fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
 /// a precondition, test 191.)
 #[test]
 fn steps_longer_than_believed_stop_the_approach() {
-    let real = default_bound();
+    let real = ender();
     let mut wrong = real.clone();
     for s in wrong
         .steppers
@@ -1147,9 +1156,10 @@ fn steps_longer_than_believed_stop_the_approach() {
     {
         s.rotation_distance /= 2.5;
     }
-    // Real steps of 2.5 mm: readings at 9.8 (far), 7.3 (far), 4.8 (in
-    // range), then 2.3.
-    let so = opts(BED_Z + 9.8);
+    // Starts in range (a far start is one continuous move to the
+    // trigger, which the device ends at the right height). Real steps of
+    // 2.5 mm: readings at 4.8, then 2.3.
+    let so = opts(BED_Z + 4.8);
     let (sim, links) = SimPrinter::spawn(&real, &so).unwrap();
     let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
     m.enable().unwrap();
@@ -1344,4 +1354,205 @@ fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
     };
     assert!((h - (trig - 0.02)).abs() < HOME_TOL, "{h} vs {trig}");
     assert!(gap > trig, "retracted after homing: {gap}");
+}
+
+/// ksk-k3gr (user decision 2026-12-02): Z homes from 200 mm above the bed
+/// with Z unhomed. The far part is one continuous triggered move at the
+/// homing speed (5 mm/s, about 40 s), stopped by the device at the range
+/// entry height; then the checked steps. `cfg_text` is the printer;
+/// returns the simulated time of the Z homing.
+fn home_from_200(name: &str, cfg_text: &str, drift: Vec<f64>) -> Duration {
+    let cfg = config_text(name, cfg_text);
+    let mut so = opts(BED_Z + 200.0);
+    so.drift_ppm = drift;
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let t0 = m.clock().now();
+    let r = m.home(&[Axis::Z]).unwrap();
+    let took = m.clock().now() - t0;
+    let a = &r[0].approaches[0];
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    println!(
+        "{name}: homed Z from 200 mm in {took:?} (simulated), travel {:.2} mm, stop latency {:?}, Z error {:.2} um",
+        a.travel,
+        a.stop_latency,
+        err * 1e3
+    );
+    assert!(err.abs() < HOME_TOL, "{err}");
+    assert!((a.travel - 198.0).abs() < 1.0, "{}", a.travel);
+    // Continuous: 198 mm at 5 mm/s is 39.6 s; 1 mm steps with a reading
+    // between them would take far longer.
+    assert!(took < Duration::from_secs(45), "{took:?}");
+    let low = sim.eddy_probe().unwrap().lock().unwrap().min_height;
+    assert!(low > 1.0, "{low}");
+    assert!(matches!(m.state(), State::Ready), "{:?}", m.state());
+    drop(m);
+    sim.stop();
+    took
+}
+
+/// Single device: the probe on the mainboard with the Z motor.
+#[test]
+fn home_from_200_mm_on_one_device() {
+    let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+    home_from_200("eddy-probe-200-one-device", &t, vec![]);
+}
+
+/// The Eddy USB case: the probe on a second, motorless device; the stop
+/// goes through the host relay, and every device stays alive over the
+/// 40 s move (host alives, relay keepalive), with drifting clocks.
+#[test]
+fn home_from_200_mm_with_the_probe_on_a_motorless_usb_device() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    );
+    home_from_200("eddy-probe-200-usb", &t, vec![150.0, -150.0]);
+}
+
+/// No metal under the coil with the default bound: the continuous move
+/// runs the whole Z travel plus the margin (254 mm on the Ender 3) and
+/// the machine faults naming the Z travel. This is the accepted
+/// trade-off of user decision 2026-12-02: nothing by distance stops a
+/// probe that never sees the bed (the simulated nozzle ends below the bed).
+#[test]
+fn trigger_never_comes_ends_at_the_z_travel_and_faults() {
+    let cfg = ender();
+    assert_eq!(cfg.eddy_probe.as_ref().unwrap().max_approach, None);
+    let mut so = opts(BED_Z + 30.0);
+    so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
+        delta: 0.0,
+        ahe_above_mm: f64::NEG_INFINITY,
+        ..Default::default()
+    });
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Faulted(ref s) if s.contains("did not see the bed") && s.contains("the Z travel")),
+        "{e}"
+    );
+    let ran = z0 - sim.toolhead()[2];
+    assert!((ran - 254.0).abs() < 0.01, "{ran}");
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
+/// A coil lifted (every reading far) during the continuous far move:
+/// the device never sees the entry height and the move runs to the bound
+/// (the accepted trade-off; contrast `coil_lifted_mid_approach_stops`).
+#[test]
+fn coil_lifted_during_the_far_move_runs_to_the_bound() {
+    let (e, z_at, stop) = fault_in_range_from(SimEddyProbeFault::Far, 15.0, 30.0);
+    assert!(e.to_string().contains("did not see the bed"), "{e}");
+    assert!(z_at - stop > 200.0, "{z_at} -> {stop}");
+}
+
+/// Far start, then in range: the far move stops at the range entry
+/// height (about 4 mm here), the checked steps follow, Z homes; a second
+/// `home z` right after works from where Z is (no "raise Z first").
+#[test]
+fn far_start_then_in_range_steps_and_rehome_works() {
+    let cfg = ender();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 25.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let p = sim.eddy_probe().unwrap();
+    let mut path = Vec::new();
+    std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        for _ in 0..3_000 {
+            path.push(height(&sim));
+            m.clock().sleep(Duration::from_millis(5));
+        }
+        h.join().unwrap().unwrap();
+    });
+    // The far move does not pause between 20 mm and the entry height
+    // (4 mm): every 5 ms sample there is lower than the one before.
+    let band: Vec<f64> = path
+        .iter()
+        .copied()
+        .skip_while(|&z| z > 20.0)
+        .take_while(|&z| z > 4.3)
+        .collect();
+    assert!(band.len() > 100, "{}", band.len());
+    assert!(
+        band.windows(2).all(|w| w[1] < w[0]),
+        "paused above the entry height"
+    );
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    let low = p.lock().unwrap().min_height;
+    assert!(low > 1.0, "{low}");
+    // Again, Z homed now: the homed floor applies and the approach works.
+    m.home(&[Axis::Z]).unwrap();
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    drop(m);
+    sim.stop();
+}
+
+/// Start in range (3.5 to 4.8 mm: below the entry height, above the lift
+/// threshold): only the checked steps run, Z homes.
+#[test]
+fn start_in_range_homes_with_steps() {
+    let cfg = ender();
+    for start in [3.5, 4.8] {
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        let r = m.home(&[Axis::Z]).unwrap();
+        assert!(!r[0].approaches[0].backed_off);
+        let err = m.position().toolhead[2].unwrap() - height(&sim);
+        assert!(err.abs() < HOME_TOL, "{start}: {err}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// The probe device goes silent (its up-link delayed by 5 s) during the
+/// continuous far move: the motor device stops Z on its own keepalive
+/// (the relay's alives stop) within the keepalive bound, and the machine
+/// faults; Z does not run on toward the bed.
+#[test]
+fn probe_device_lost_mid_far_move_stops_the_motor_device() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    );
+    let cfg = config_text("eddy-probe-200-usb-lost", &t);
+    let pdev = cfg.eddy_probe.as_ref().unwrap().device;
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 100.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let (_down, up) = sim.delay(pdev).expect("delay handles on the probe device");
+    let (r, z_at) = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        let mut z_at = f64::NAN;
+        for _ in 0..60_000 {
+            if height(&sim) < 60.0 {
+                z_at = height(&sim);
+                up.set(Duration::from_secs(5));
+                break;
+            }
+            m.clock().sleep(Duration::from_millis(1));
+        }
+        (h.join().unwrap(), z_at)
+    });
+    assert!(z_at.is_finite());
+    let e = r.unwrap_err();
+    let stop = height(&sim);
+    println!("probe link lost at {z_at:.3} mm, Z stopped at {stop:.3} mm: {e}");
+    // 5 mm/s for the keepalive bound plus a 1 ms polling step.
+    assert!(
+        z_at - stop < 5.0 * (KEEPALIVE_BOUND_MS + 1.0) * 1e-3 + 0.01,
+        "{z_at} -> {stop}"
+    );
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
 }
