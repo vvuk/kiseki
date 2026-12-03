@@ -94,7 +94,11 @@ fn heats_guards_cold_extrusion_and_extrudes_when_hot() {
     let hot = m.temperatures();
     assert!(hot.iter().any(|h| h.target == 180.0));
     let xs = m.config().extruder.as_ref().unwrap().stepper;
-    let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
+    // The motor's raw count: this config inverts the extruder (measured
+    // on the printer, 2026-12-02), so a feed counts down.
+    let st = &m.config().steppers[xs];
+    let sign = if st.invert { -1.0 } else { 1.0 };
+    let e = sign * sim.motor_steps()[xs] as f64 / st.steps_per_mm();
     assert!((e - 2.0).abs() < 0.01, "extruded {e} mm");
     let _ = m.shutdown();
     drop(m);

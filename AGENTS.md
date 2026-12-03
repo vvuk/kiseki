@@ -26,7 +26,13 @@ FAN0/FAN2 switched on hardware PWM (by ear), both thermistors read at room
 temperature, TMC2209 setup and read-back over UART, X/Y/Z enabled and holding,
 X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
 square from G-code; no heater switched, E and Z never moved, nothing printed
-(`docs/hardware-test-queue.md`). The firmware crate
+(`docs/hardware-test-queue.md`). Hardware session 2026-12-02
+(`configs/printers/ender3-heat-hwtest.kdl`, watchdog on): the watchdog does
+not survive the reset into Katapult (test 45; the build default is not
+flipped yet, ksk-6yzp), Kiseki's Katapult client flashed the SKR, hotend
+held at 200 °C and bed at 60 °C on bang-bang, the extruder direction
+fixed and 100 mm of filament fed measured exact; Z never moved, nothing
+printed. The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
 the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
 with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),

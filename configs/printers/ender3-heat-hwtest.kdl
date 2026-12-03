@@ -34,6 +34,17 @@
 include "ender3-hwtest.kdl"
 format-version 1
 
+// The device of ender3-hwtest.kdl with the independent watchdog on (a
+// Katapult build has it off by default until hardware test 45 flips the
+// default, and an image without it refuses to heat).
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="jv4d97r6md1r"
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+    firmware { watchdog #true; }
+}
+
 remove "temperature-sensor" "hotend"
 remove "temperature-sensor" "bed"
 

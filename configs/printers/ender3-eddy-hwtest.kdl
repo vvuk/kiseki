@@ -101,7 +101,7 @@ stepper "extruder" motor="main:E" {
     microsteps 16
     run-current 0.65
     max-current 0.8
-    invert-direction #false // VERIFY: + feeds filament
+    invert-direction #true  // measured 2026-12-02 on this printer (ender3-hwtest.kdl): #false retracted
 }
 extruder {
     max-velocity 10

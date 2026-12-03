@@ -1051,7 +1051,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 45. Katapult still flashes after the IWDG was running
 
-- [ ] **Closes:** ksk-898b ("Katapult with IWDG"); the UNVERIFIED reset fact
+**Result 2026-12-02 (hardware session, SKR in the Ender 3, main 179354fd; images `btt-skr-mini-e3-v3.0 --board` with the board's id baked, watchdog on 0x4d890e3285aaca69, watchdog off 0x2834fa587458030c):** PASSED for the software entry: the IWDG does not survive the reset into Katapult on the STM32G0B1. After `kiseki-cli bootloader` on the watchdog-on image (polled every 0.29 s for 12 s, two rounds, the same both times): Kiseki device gone at 0.30 s, Katapult (1d50:6177) in `lsusb` at 0.59 s, its serial node at 0.88 s, still enumerated at every sample to 11.9 s; the first flash started after it had waited over 30 s and completed (watchdog-off image), then the watchdog-on image, the request and 10 s watch again, and a second flash completed. `identify` never showed `independent_watchdog: true`. Flashed with Kiseki's own Katapult client (`cargo build-fw ... --flash`, its first hardware run: four flashes, each back under the id with the expected build hash; it prints nothing after "entering Katapult" on success, and `--port` without a terminal needs `--yes`). Not done: the `stty` touch and the reset-button double press; the EBB36 (#88). The default for `katapult` builds is not flipped yet (ksk-6yzp).
+
+- [x] **Closes:** ksk-898b ("Katapult with IWDG"); the UNVERIFIED reset fact
   in `docs/katapult-interface.md`. **When it passes, the default for
   `katapult` builds flips to watchdog on** (build.rs, fw/README,
   decisions.md). Since 2026-11-27 every board file assumes Katapult, so
@@ -1260,7 +1262,9 @@ pass.
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
-- [ ] **Closes:** ksk-ps5w (output polarity).
+**Result 2026-12-02 (hardware session, SKR in the Ender 3, main 179354fd, `configs/printers/ender3-heat-hwtest.kdl` with the watchdog on, build hash 0x4d890e3285aaca69):** PASSED by the thermistors, heaters connected (user decision 2026-12-02: no meter or LED measurement; the board's LEDs are not visible under the printer). Bring-up with no target, 30 s: hotend 23.5..23.6 °C, bed 23.4..23.5 °C, duty 0 %. `heat hotend 40` for 5 s (duty 100 %): hotend 23.6 -> 29.8 °C; after `heat hotend 0`: 35.7 °C at 3 s, 37.5 °C at 6 s, 37.9 °C at 10 s (rise ending); bed 23.4..23.7 °C throughout. HB with a target was not exercised here (bed heat-up: test 55).
+
+- [x] **Closes:** ksk-ps5w (output polarity).
 - **Needs:** heater cartridge and bed DISCONNECTED (screw terminals
   empty), 24 V on, multimeter on the HE0 and HB terminals.
 - **Do:** power up, `$M "temps"` (no target), measure both terminals for
@@ -1295,6 +1299,8 @@ pass.
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
+**Result 2026-12-02 (hardware session, SKR in the Ender 3, main 179354fd, `configs/printers/ender3-heat-hwtest.kdl` with the watchdog on, build hash 0x4d890e3285aaca69):** partly done, `kill -KILL` only, at a 200 °C hold instead of 80 °C, judged by the thermistor (the board LEDs are not visible). A new bring-up 0.36 s after the kill already reported `device main held fault HostLost (System, StopMotion, detail 0) from a previous session; cleared` (the killed process closed the USB port, which ends the session at once), then target 0, duty 0 %, and the hotend fell 196.5, 196.6, 194.8, 191.5, 186.8 °C over 15 s. Not measured: the 2 s command deadline itself (the port close came first), the time from kill to heater off, the USB-pull variant.
+
 - [ ] **Closes:** ksk-ps5w (deadline).
 - **Needs:** 52.
 - **Do:** `$M "heat hotend 80; wait hotend; sleep 600"` and, while it holds
@@ -1308,6 +1314,8 @@ pass.
 ## 55. First heat-up with a hand on the power switch
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+
+**Result 2026-12-02 (hardware session, SKR in the Ender 3, main 179354fd, `configs/printers/ender3-heat-hwtest.kdl` with the watchdog on, build hash 0x4d890e3285aaca69):** no fault. Hotend to 200 °C: about 100 s from a start near 40 °C (10 s samples: 52.5, 80.5, 105.7, 128.5, 149.6, 169.0, 187.5, 197.5 °C; a dip to 196.9 °C at full power was the user's contact thermometer touching the block); 5 min hold on bang-bang (hysteresis 2), 20 s samples: 196.5..201.1 °C (0.5 °C below the expected +-3 on the cold side); the heat-break fan (FAN0) forced on by the device above 50 °C, running (user); off at target 0. The contact thermometer's reading was not recorded. Bed to 60 °C: 27.9 -> 61.4 °C in 2 min 15 s; about 2.5 min hold (hysteresis 1), 15 s samples: 59.0..61.4 °C; off at target 0.
 
 - [ ] **Closes:** ksk-ps5w (first heat).
 - **Needs:** 51-54.
@@ -1444,6 +1452,8 @@ pass.
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done: filament loaded and the hotend cold (no heat in the session). With no heater configured the machine refuses every E move (cold-extrusion guard); the low-level `kiseki-cli move 3` bypasses it.
+
+**Result 2026-12-02 (hardware session, SKR in the Ender 3, main 179354fd, `configs/printers/ender3-heat-hwtest.kdl` with the watchdog on, build hash 0x4d890e3285aaca69):** done hot (200 °C, guard on) instead of cold; the Bowden extruder was empty for the direction and turn-count part. `invert-direction #false`: `G1 E10 F120` and `G1 E30 F120` retracted (user); flipped to `#true` in `ender3-hwtest.kdl`: `G1 E30 F120` feeds. `G1 E100 F300`: just under 3 gear turns, 1/16 to 1/8 turn under (expected 2.99 at rotation distance 33.5). With filament loaded and marked, `G1 E100 F120`: exactly 100 mm between the marks (user): rotation distance 33.5 confirmed. The Ender 3 only; the EBB36 example is not covered.
 
 - [ ] **Closes:** E direction and `rotation-distance` of both example
   printers.
