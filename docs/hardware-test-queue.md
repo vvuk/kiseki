@@ -766,6 +766,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `trigger/alive`). In both cases `$CLI --serial $DEV clear-fault` then
   works and the SKR moves normally again.
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** the Eddy USB (the sensor device) unplugged by hand during the stepped approach of `home z` from Z 25 at 5 mm/s: the machine faulted `homing z: device fault KeepaliveLost on Group(1) during the eddy probe approach (motion stopped)`, `main` connected, `eddy` `link lost (BrokenPipe)`; Z stayed energised. After replugging: `reconnect` brought both up and latched on the `KeepaliveLost` the SKR still held (cleared), `recover`, `enable`, `home x y` worked, the probe read again. Stop distance and latency not measured.
+
 ## 34. Link-delay asymmetry between the USB and the CAN path
 
 - [ ] **Closes:** blt-yumy ("measured on hardware").
@@ -2244,6 +2246,8 @@ instead.)
   (the calibration and homing both approach downward, so it should not
   enter the homed Z); report it.
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** `eddy accept` through the daemon: 51 points 0.000..5.000 mm, 3141486..3165233 Hz, fit RMS 0.0025 mm (largest 0.0060 mm). Free air 3135.0 kHz is 6.5 kHz below `f_lo`, inside one span (23.7 kHz).
+
 ## 97. Repeatability of Z homing
 
 - [ ] **Closes:** probe Z homing accuracy.
@@ -2257,6 +2261,8 @@ instead.)
   with the carriage supported.
 - **Expected:** spread of the homed Z (or of the indicator) within about
   ±0.01 mm across both kinds of start; report the numbers.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** by the probe's own reading only (no gauge): after each homing, at Z 4.000, the probe read 3.9440..3.9484 mm over 6 runs, then drifted over 40 runs from 3.937 to about 3.920 mm (scatter about +-3 um run to run; drift not explained) and stayed 3.917..3.924 mm over 20 runs at 5 mm/s. The reading is about 0.06 to 0.08 mm below the commanded 4 mm (not explained).
 
 ## 98. Probe homing from near the bed
 
@@ -2475,6 +2481,8 @@ instead.)
   (raise `run-current` within `max-current` if not). End: carriage on the
   block.
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** with `invert-direction #true` the calibration session's `eddy jog 1` moved the nozzle DOWN: the Z stepper is `invert-direction #false` (all Ender 3 configs corrected). Rotation distance: belt 40 through an 80:16 gear = 8 mm per motor revolution, user-stated; not measured with a ruler (user: the scale is fine). 0.58 A lifted and held the carriage.
+
 ## 192. Z with the motor disabled and at reset (needs the user)
 
 - [ ] **Closes:** what the belted, geared Z does when not energised (the
@@ -2510,6 +2518,8 @@ instead.)
   (20 mm lift); do not try to reach it here (test 95 exercises it with
   a small budget). Record how many jogs
   and how long it took.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** done by the user with `eddy jog` through the daemon: about 74 mm of descent (the carriage started much higher than 20 mm), three `reset-jog` budget resets, then paper. The 5 mm jog limit and the budget made this slow: ksk-nbu7 (user: rework).
 
 ## 194. Approach bounds on hardware: a probe that does not see the bed (needs the user)
 
@@ -5090,6 +5100,8 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   (no RLIMIT_RTPRIO), one warning per thread in the log and nothing else.
 - **Output to keep:** daemon stderr, both `status` outputs.
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** `kiseki-daemon` without `--sim` connected `main` and `eddy`; `status` idle, both devices connected; real-time priority refused (`OS(1)`), threads ran normally. Not done: the absent-device retry.
+
 ## 197. A move and a console line through the daemon (ksk-dbvq) (needs the user)
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
@@ -5114,6 +5126,8 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Pass:** X and Y home as with `kiseki-cli --config ... machine home`;
   the toolhead moves to X50 Y50 and stops; `M114` and `status` say
   X 50.000 Y 50.000; nothing else moves; no fault.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** `enable`, `home x y`, `gcode "G1 ..."` (X/Y and Z moves) through the daemon moved as commanded.
 
 ## 198. Emergency stop latency on real USB (ksk-dbvq) (needs the user)
 
@@ -5306,6 +5320,8 @@ internal pull-ups).
 
 **Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** both devices come up from one config (`machine configured`), `main` flashed with the config's image first; clock models after about 30 s: main -14.3 ppm, uncertainty 75 us; eddy +36.6 ppm, 191 us (at the first status: +69 ppm / 387 us and -298 ppm / 617 us). The probe is read through the session (#213). Not done: Z homing by the probe, calibration (the probe is not mounted).
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** both devices came up under the daemon from one config (`machine configured`), probe ids 0x5449 0x3055, free reading 3135.0 kHz +-9..14 Hz with the bed out of range. Calibration and Z homing by the probe done (96, 216). Clock models not read through the daemon; see ksk-y5oo.
+
 ## 215. Relayed-trigger latency, Eddy USB to the SKR (drivers off first)
 
 - [ ] Bench, Z driver held off (or a bench image): arm a probe stop group
@@ -5339,6 +5355,8 @@ interactive `machine` session (the Z session rule of the eddy section).
   switch; a probe that never triggers is not stopped before the bed
   (the Z travel bound), so stop it by hand if the nozzle reaches about
   2 mm without stopping.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** with the stepped approach (before ksk-k3gr). 3 mm/s, 250 us clock limit: 7 of 9 homed, 2 FAULTED on the Eddy USB's clock model (348 and 289 us): ksk-94fx (limit 350 us per device, refusal instead of fault). After that: 15 homed, then 1 FAULTED `StopUnconfirmed([0])` (a trigger between the two disarms, reproduced on the simulator; ksk-94fx at-rest case, ksk-38qu). With that built in: 40 of 40 at 3 mm/s (2.6 to 2.9 s each) and 20 of 20 at 5 mm/s (2.1 to 2.3 s). No stop latency or overshoot figures: the daemon prints none. Not done: reduced run current, a dial gauge.
 
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
@@ -5433,6 +5451,8 @@ here still name their own probe node, which stands instead of the board's.
   with the stop's reason, everything but `recover`/`reconnect`/`reload`
   refused until `recover`.
 - **Output to keep:** daemon stderr, `$C log` after each step.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** a changed config (`invert-direction`, later the homing speed, the approach bound and the Z travel) applied by `reload`: session ended, motors released, both devices up again, no restart. Not done: unchanged reload, SIGHUP, the latch across a reload.
 
 ## 221. machine.abort with a real move (ksk-2j7t) (needs the user)
 
@@ -6024,6 +6044,8 @@ here still name their own probe node, which stands instead of the board's.
 
 **Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** not run as written, but the first Katapult flash of the SKR on hardware happened here: `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device main --flash`, the old image on another schema. Without a terminal: refused, state unknown, nothing touched (exit 2). With `--accept-unknown-state`: the 1200-baud touch was reported as FAILED (`Broken pipe`, `Nothing was reset`, exit 2) although the board had entered Katapult (1d50:6177 on the same port 7-1.4): bean ksk-pkgs. Then `--port <the Katapult node> --yes`: written, verified, came back as `jv4d97r6md1r` with build hash 792dbebae1725e3b, exit 0, 5.9 s (132312 bytes). Fixed since (ksk-pkgs, fake environment only): the error of a DTR request after the port is open is reported and the flash goes on to the wait for Katapult. Hardware re-check owed: this command against an SKR image on another schema, expecting one run, exit 0.
 
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** the first run reset the SKR into Katapult and then failed: `/dev/ttyACM1: Permission denied` (the node was accessible a moment later: opened before udev had applied the access rule; as ksk-18st on the RP2040). The old image was intact. A second run with `--port /dev/ttyACM1 --yes` wrote and verified the image; the board came back as `jv4d97r6md1r` with build hash `f93ed334fd2d9727`. That run's output showed no result line after the identity warning (not investigated). Drivers off throughout. Not done: the refusals, an interrupted flash.
+
 ## 232. Katapult flash: refusals and a board already in Katapult (ksk-ymwh) (needs the user)
 
 - **Energised:** as 231 (logic only; the X driver enabled in step 1, so the
@@ -6168,6 +6190,8 @@ does not show which of the two runs.
   without BOOT while powered.
 
 **Result 2026-12-02 (hardware session, BTT Eddy USB alone on USB port 7-1.2, main 7c382460, default image, build hash e87deff6430b32ec):** 1 (`--eddy-probe-pullups external`, through the running default image): `rebooting into the ROM bootloader`, `RP2040 boot device appeared on USB 7-1.2 (serial E0C9125B0D9B)`, write and read-back of 408 pages, `came back as eddy`, exit 0; 5.7 s for the whole command including a 3.4 s build. Then the default image the same way (5.9 s), which is what the board runs now. PASSED for the reboot request, the same port path and the come-back. NOT shown: the new build hash, because this image reports the same hash e87deff6430b32ec as the default one (bean ksk-ekpa: the hash folds `external` and `400` as defaults, the RP2040 image's defaults are `internal` and `100`). Steps 2 and 3 (Ctrl-C during the write, recovery by `--usb-path`) not done.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** a running Eddy USB (build hash `a653911409500263`) re-flashed through its reboot request: boot device on the same USB path (7-1.3), 408 pages in 26 sectors written and read back equal, came back as `eddy` with `fcc9680d7f4dea56`. PASSED.
 
 ## 235. Eddy USB by `--uf2-dir` (the fallback) (ksk-gfgx) (needs the user)
 
@@ -6318,6 +6342,8 @@ does not show which of the two runs.
 - **Expected:** every jog moves once; accept writes the file and reports
   RMS; `home z` succeeds at once; `reload` answers unchanged and keeps
   homing.
+
+**Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** start, jog, accept and `home z` through the daemon as described; the new calibration was in force without a restart (`home z` right after accept). Not done: `reload` answering unchanged after it.
 
 ## 240. A duplicate jog over two real WebSocket clients (ksk-ffhm) (needs the user)
 

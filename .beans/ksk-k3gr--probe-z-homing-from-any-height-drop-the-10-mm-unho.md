@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: high
 created_at: 2026-12-03T04:43:46Z
-updated_at: 2026-12-03T05:20:29Z
+updated_at: 2026-12-03T05:36:57Z
 ---
 
 User decision 2026-12-02 (hardware session ksk-5ocr): 'the 10mm limit is not good, we need to remove that. The toolhead will routinely be higher than that -- at the end of a print it'll be at whatever height the print ended at. We need to be able to reliably home from 200+mm.'
@@ -38,3 +38,5 @@ Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/e
 - [ ] Probe Z homing in place (no X/Y move without xy-position; X/Y need not be homed)
 
 Correction (user, same day): xy-position is optional; without it Z homes where the toolhead is, provided the coil (toolhead plus offset) is within the X/Y limits; outside them it is an error, nothing is moved into bounds (that comes later: ksk-omuz). X and Y must be homed for the check.
+
+Open nit from the delta review (review2, nit 1): a far move that reaches the range exactly at the end of the bound faults with 'did not see the bed' (misleading, safe).
