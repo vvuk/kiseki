@@ -280,7 +280,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/hardware-test-queue.md` | board notes and the common setup for hardware tests, and how hwtest beans work; every test itself is a bean titled `hwtest NNN: ...` (user decision 2026-12-02) |
 | `fw/README.md` | building and flashing firmware |
 | `docs/dev/README.md` | developer guide to the internals, 12 chapters with diagrams: overview, repo map, protocol, motion, firmware architecture, step output and drivers, thermal, triggered stops, host, simulator and tests, build system, where things stand |
-| `docs/user/README.md` | user guide, 9 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits, the daemon (simulator and real devices) with its CLI client and web control page; each page states its hardware status |
+| `docs/user/README.md` | user guide, 10 pages: getting started (the programs), building firmware (`cargo build-fw`, RP2040 UF2), flashing (Katapult USB/CAN, probe-rs, RP2040 ROM, by hand), `kiseki-device`, printer config (incl. the Eddy USB as a second device), `kiseki-printer` one-shot runs, supported G-code, safety and limits, the daemon with `kiseki-cli` and the web pages, and one hardware status page (the only place the guide says what has run on hardware) |
 | `docs/tools/README.md` | static HTML site of the Markdown guides: `docs/build-html.sh` writes `docs/_site/` (Node 22; offline once built) |
 
 ## Working rules
