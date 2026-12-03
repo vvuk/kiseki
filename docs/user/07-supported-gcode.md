@@ -35,7 +35,7 @@ A bad word on a known command is always an error, whatever the policy:
 |---|---|---|
 | `G0`, `G1` | `X` `Y` `Z` `E` `F` | A straight move. `G0` and `G1` are the same. `F` is the feed rate in mm/min, modal, and must be positive; the initial feed rate is 3000 (50 mm/s). For a move with only `E`, `F` is the filament speed. Moves are queued and run continuously with lookahead. Refused if an axis involved is not homed or the target is outside the axis limits |
 | `G4` | `P<ms>` and/or `S<s>` (added together) | A dwell in print time: the toolhead stops for that long. Negative values and dwells over 3600 s are errors |
-| `G28` | `X` `Y` `Z` (any; none means all) | Home the named axes. Waits for queued motion first. Resets the `G92` offsets of X, Y and Z |
+| `G28` | `X` `Y` `Z` (any; none means all) | Home the named axes. Waits for queued motion first. Resets the `G92` offsets of X, Y and Z. May reply with a homing note when an event was absorbed (for example an eddy probe trigger that came after the motors had finished their step: `docs/eddy-probe.md` "Approach bounds") |
 | `G90` | none | Absolute X, Y, Z |
 | `G91` | none | Relative X, Y, Z; also makes E relative |
 | `G92` | `X` `Y` `Z` `E` | Set the current logical position without moving. X, Y, Z become offsets; `E` sets the G-code E value. A bare `G92` sets all four to 0 |

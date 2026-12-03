@@ -1339,7 +1339,16 @@ fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
     let (r, gap, trig) = trigger_after_step_end(Duration::from_millis(50));
     let r = r.unwrap_or_else(|e| panic!("{e}"));
     println!("{:?}", r[0].notes);
-    assert_eq!(r[0].notes.len(), 1, "{r:?}");
+    // No note means the approach ended by an ordinary trigger (the
+    // timing window moved): say so with what came back.
+    assert_eq!(
+        r[0].notes.len(),
+        1,
+        "expected the at-rest StopUnconfirmed note; got {}: the trigger came {}; re-sweep the delay (45 to 54 ms when written). Report: {r:?}",
+        if r[0].notes.is_empty() { "no note".to_string() } else { format!("{:?}", r[0].notes) },
+        if r[0].notes.is_empty() { "as an ordinary Triggered (stop latency {:?})" } else { "with other notes" }
+            .replace("{:?}", &format!("{:?}", r[0].approaches[0].stop_latency))
+    );
     assert!(
         r[0].notes[0].contains("after the motors had finished the step")
             && r[0].notes[0].contains("StopUnconfirmed"),

@@ -2748,7 +2748,10 @@ impl Machine {
     /// What triggered moves left behind: per device the stop-group
     /// armings it holds (`kiseki/group/list`; `None` when the read failed),
     /// and the relay routes installed in the hub. Both are empty after any
-    /// triggered move ended, refused or not (tests check it).
+    /// triggered move ended, refused or not (tests check it). Test hook,
+    /// not for production: it holds the machine lock across a round trip
+    /// to every device.
+    #[doc(hidden)]
     pub fn leftover_stop_state(&self) -> (Vec<Option<usize>>, usize) {
         let mut g = lock(&self.inner);
         let armed = g
