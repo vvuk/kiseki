@@ -1,7 +1,7 @@
 ---
 # ksk-k3gr
 title: 'Probe Z homing from any height: drop the 10 mm unhomed approach bound'
-status: in-progress
+status: completed
 type: feature
 priority: high
 created_at: 2026-12-03T04:43:46Z
@@ -12,10 +12,20 @@ User decision 2026-12-02 (hardware session ksk-5ocr): 'the 10mm limit is not goo
 
 Today (ksk-qp36, docs/eddy-probe.md 'Approach bounds', PROPOSED): with Z unhomed the probe approach stops after home-max-approach (default 10 mm) and faults 'did not see the bed within the unhomed approach bound'. The bench config now sets home-max-approach 250 as a stopgap.
 
-- [ ] Default bound with Z unhomed = the Z axis travel (position-max minus position-min, plus a margin), not 10 mm; decide whether home-max-approach stays as an optional tighter setting or goes
-- [ ] The far part of the approach: 1 mm stop-and-go steps over 200 mm is slow and noisy (the user also asked why Z homing moves in steps). Design a continuous approach while the probe reads above its range, with the trigger armed, and the checked steps only once the reading is in range; say what protection remains against a probe that never sees the bed (none by distance; the in-range progress and plausibility checks stay) and record that as the accepted trade-off
-- [ ] After a fault or a refusal mid-approach, homing again must just work from where Z stopped (no 'raise Z first' rule)
-- [ ] docs/eddy-probe.md 'Approach bounds', decisions rows (the 10 mm bound was PROPOSED; this is DECIDED by the user), hardware tests 194, 216 rewritten
-- [ ] Hardware test: home from 200 mm on the Ender 3
+- [x] Default bound with Z unhomed = the Z axis travel (position-max minus position-min, plus a margin), not 10 mm; decide whether home-max-approach stays as an optional tighter setting or goes
+- [x] The far part of the approach: 1 mm stop-and-go steps over 200 mm is slow and noisy (the user also asked why Z homing moves in steps). Design a continuous approach while the probe reads above its range, with the trigger armed, and the checked steps only once the reading is in range; say what protection remains against a probe that never sees the bed (none by distance; the in-range progress and plausibility checks stay) and record that as the accepted trade-off
+- [x] After a fault or a refusal mid-approach, homing again must just work from where Z stopped (no 'raise Z first' rule)
+- [x] docs/eddy-probe.md 'Approach bounds', decisions rows (the 10 mm bound was PROPOSED; this is DECIDED by the user), hardware tests 194, 216 rewritten
+- [x] Hardware test: home from 200 mm on the Ender 3
 
 Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/eddy_probe.rs).
+
+## Summary of Changes
+
+- Unhomed probe approach bound = Z travel + 2 x retract; `home-max-approach` now optional (unset by default). `SIM_MAX_APPROACH` widening removed.
+- Far part of the approach: one continuous triggered move at homing speed, trigger at the range entry height (1 mm below the calibration top), then today's checked steps (PROPOSED: entry height, not trigger height, keeps the in-range checks).
+- Rehoming after a fault needs no raise; homed floor kept; far move used in the homed case too.
+- Probe Z homing in place (user decisions 2026-12-02): `xy-position` optional; without it no X/Y move, X/Y homed and coil inside the X/Y limits required; `calibration-xy` required then; hardware-test configs home in place.
+- Tests: 200 mm homing on one device and on the Eddy USB (42.3 s / 42.5 s simulated), trigger never comes, coil lifted during far move, probe device lost mid move, far then in range, start in range, in-place homing; shaping digests re-recorded.
+- Docs: eddy-probe.md (far move, accepted trade-off, coil position), config.md, user guide, dev guide, host-architecture, decisions (DECIDED + PROPOSED rows), hardware tests 194/216/97 rewritten, 248-250 added, AGENTS.md status.
+- Also folded in: ksk-94fx delta review nits (separate commit).
