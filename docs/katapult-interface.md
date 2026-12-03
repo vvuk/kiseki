@@ -64,7 +64,7 @@ serve the PDF here. Section numbers as in the mirror.
 | **Whether a system reset (software reset, NRST) stops a software-started IWDG** | not stated: §28 says only that it cannot be stopped; §5.1.2's "all registers" is generic, and §5.1.1 puts the IWDG outside the V_CORE domain, which makes survival across a system reset plausible. A community report on another family (H7) describes the IWDG continuing after a software reset | the manual does not settle it; **measured 2026-12-02 on the SKR Mini E3 V3.0 (STM32G0B1), hardware test #45: it stops.** After the firmware's software reset into Katapult with the IWDG running (500 ms timeout), Katapult stayed enumerated for 12 s twice and flashed. Not measured on another chip family |
 | The board's option bytes select the software watchdog (factory default) | — | uncertain, not read from the board; with the hardware watchdog selected, Katapult itself would be reset periodically |
 
-Conclusion (PROPOSED, `docs/decisions.md`). If the IWDG survives the reset
+Consequence. If the IWDG survived the reset
 into Katapult, Katapult (which never feeds it) is reset after 0.5 s; it has
 already cleared its request slot, so the application starts again and the
 image can never be flashed through Katapult. The `KISEKI_WATCHDOG=off`
@@ -87,10 +87,13 @@ is the last resort. No
 application-side mechanism removes the dependency: the firmware does not
 run while Katapult flashes, so it cannot feed or stop the IWDG then, and a
 timeout long enough for a whole flashing session (the IWDG maximum is about
-32 s at /256) would no longer catch hangs usefully. Therefore: **the IWDG is
-off by default in `katapult` builds** (`KISEKI_WATCHDOG=on` opts in, with a
-build warning) and on by default for every other kind; the default flips
-once test #45 passes.
+32 s at /256) would no longer catch hangs usefully. Until test #45 the IWDG was off by default in `katapult` builds (2026-11-27).
+Since 2026-12-03 (user decision, `docs/decisions.md`) **the IWDG is on in
+every image**, every bootloader (`KISEKI_WATCHDOG=off` /
+`firmware { watchdog #false }` opts out, with a build warning). Measured on
+the SKR Mini E3 V3.0 only (#45); the EBB36 (#88) and the Octopus H723
+(#110) are not measured, and on such a board the recovery above applies if
+the IWDG did survive.
 
 Stock SD-card bootloader: its behaviour with a running IWDG is
 **unknowable** here (closed vendor binary). It runs after every reset, also

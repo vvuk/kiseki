@@ -432,25 +432,18 @@ fn main() {
         rs,
         "/// Bootloader kind as reported on the wire.\npub const BOOTLOADER_KIND: kiseki_proto::BootloaderKind = kiseki_proto::BootloaderKind::{kind};"
     );
-    // Independent watchdog (IWDG). Per bootloader kind (docs/decisions.md):
-    // default on, except for `katapult`, where it is off until hardware test
-    // #45 shows the reset into Katapult stops it (otherwise Katapult, which
-    // never feeds it, is reset after 0.5 s and cannot flash; recovery needs
-    // SWD). KISEKI_WATCHDOG=on|off overrides.
+    // Independent watchdog (IWDG): on in every image, whatever the
+    // bootloader (user decision 2026-12-03; docs/decisions.md). The reset
+    // into Katapult stops it on the SKR Mini E3 V3.0 (hardware test #45);
+    // other boards are not measured. KISEKI_WATCHDOG=off opts out (bench).
     let watchdog = match opt(OptionKey::Watchdog).as_deref() {
-        None => !katapult,
-        Some("on") => true,
+        None | Some("on") => true,
         Some("off") => false,
         Some(v) => fail(format!("KISEKI_WATCHDOG={v}: expected `on` or `off`")),
     };
-    if katapult && !watchdog {
+    if !watchdog {
         println!(
-            "cargo::warning=katapult build without the IWDG (default until hardware test #45 passes): hangs are not reset. KISEKI_WATCHDOG=on opts in."
-        );
-    }
-    if watchdog && katapult {
-        println!(
-            "cargo::warning=IWDG on in a katapult build: Katapult does not feed it; if the reset into Katapult does not stop it (UNVERIFIED, RM0444 does not say; hardware test #45), Katapult resets after 0.5 s and cannot flash; recovery: power cycle, then bootloader button or one reset inside the double-reset window, else SWD (docs/katapult-interface.md)."
+            "cargo::warning=build without the IWDG (KISEKI_WATCHDOG=off): hangs are not reset and the image refuses to heat unless built with KISEKI_HEAT_WITHOUT_WATCHDOG=1."
         );
     }
     let _ = writeln!(

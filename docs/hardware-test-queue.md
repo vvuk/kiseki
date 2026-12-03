@@ -39,8 +39,9 @@ Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
 `fw/kiseki-fw-stm32` (see `fw/README.md` for building and flashing).
 
 **Since 2026-11-27 every board file assumes Katapult** (user decision):
-the default image is a `katapult` build (IWDG off, so it does not heat
-until #45 passes). A test written for the stock SD-card bootloader (SD
+the default image is a `katapult` build, with the IWDG on like every
+image since 2026-12-03 (`firmware { watchdog #false }` opts out for
+bench work; such an image does not heat). A test written for the stock SD-card bootloader (SD
 card flashing, `NotSupported` in #46 (c)) needs `--config-node 'bootloader "sd-card" offset=0x2000'`
 on the build.
 

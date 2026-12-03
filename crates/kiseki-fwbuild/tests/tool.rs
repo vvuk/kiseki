@@ -1001,3 +1001,49 @@ fn board_mode_same_named_probe_without_from_says_how() {
     );
     assert!(e.contains("board mode drops the generated probe"), "{e}");
 }
+
+/// The watchdog is on in every image whatever the bootloader and chip (user
+/// decision 2026-12-03): no option is written for it, `watchdog #true` is the
+/// same build (hash) as leaving it out, and only the opt-out enters the hash.
+#[test]
+fn watchdog_is_on_by_default_for_every_bootloader_and_chip() {
+    for board in [
+        "btt-skr-mini-e3-v3.0",
+        "btt-ebb36-v1.2",
+        "btt-octopus-v1.1-h723",
+    ] {
+        for boot in [
+            None,
+            Some(r#"bootloader "none""#),
+            Some(r#"bootloader "sd-card" offset=0x2000"#),
+            Some(r#"bootloader "katapult" offset=0x2000"#),
+        ] {
+            if board == "btt-octopus-v1.1-h723" && boot.is_some_and(|b| b.contains("0x2000")) {
+                continue; // H7 offsets are whole 128 KiB sectors
+            }
+            let nodes: Vec<&str> = boot.into_iter().collect();
+            let dflt = plan_nodes(board, &nodes, &[]).unwrap();
+            assert!(
+                !dflt.options.shaping_text().contains("watchdog"),
+                "{board} {boot:?}: {}",
+                dflt.options.shaping_text()
+            );
+            let mut on = nodes.clone();
+            on.push("firmware { watchdog #true }");
+            let on = plan_nodes(board, &on, &[]).unwrap();
+            assert_eq!(
+                dflt.options.build_hash(1),
+                on.options.build_hash(1),
+                "{board} {boot:?}"
+            );
+            let mut off = nodes.clone();
+            off.push("firmware { watchdog #false }");
+            let off = plan_nodes(board, &off, &[]).unwrap();
+            assert!(
+                off.options.shaping_text().contains("watchdog \"off\""),
+                "{board} {boot:?}: {}",
+                off.options.shaping_text()
+            );
+        }
+    }
+}

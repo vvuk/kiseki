@@ -524,7 +524,7 @@ fn build_hash_is_the_same_for_variables_and_a_file() {
 #[test]
 fn build_hash_leaves_out_bench_board_link_and_id() {
     let mut a = BuildOptions::empty();
-    a.set(OptionKey::Watchdog, "on");
+    a.set(OptionKey::Watchdog, "off");
     let mut b = a.clone();
     for (k, v) in [
         (OptionKey::Board, "x"),
@@ -539,7 +539,7 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
         b.set(k, v);
     }
     assert_eq!(a.build_hash(1), b.build_hash(1));
-    assert_eq!(a.shaping_text(), "watchdog \"on\"\n");
+    assert_eq!(a.shaping_text(), "watchdog \"off\"\n");
 }
 
 fn text_of(pairs: &[(OptionKey, &str)]) -> String {
@@ -616,11 +616,13 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     ] {
         assert_ne!(text_of(&[(k, v)]), "", "{k:?} {v}");
     }
-    // Board-dependent: `off` is not unset; the watchdog is kept as written.
+    // Board-dependent: `off` is not unset. The watchdog is on by default in
+    // every image (user decision 2026-12-03): `on` is unset, `off` is kept.
     assert_eq!(text_of(&[(EddyProbe, "off")]), "eddy-probe \"off\"\n");
     assert_eq!(text_of(&[(Neopixel, "off")]), "neopixel \"off\"\n");
     assert_eq!(text_of(&[(Neopixel, "board")]), "neopixel \"board\"\n");
-    assert_eq!(text_of(&[(Watchdog, "on")]), "watchdog \"on\"\n");
+    assert_eq!(text_of(&[(Watchdog, "on")]), "");
+    assert_eq!(text_of(&[(Watchdog, " on ")]), "");
     assert_eq!(text_of(&[(Watchdog, "off")]), "watchdog \"off\"\n");
 }
 

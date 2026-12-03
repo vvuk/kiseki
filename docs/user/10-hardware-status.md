@@ -29,7 +29,7 @@ BTT Eddy USB mounted on the toolhead
 | boot, USB CDC-ACM, identify, clock sync | run (SKR, Eddy USB) |
 | motion tick cost at 10 kHz, burst step output | measured on the SKR with a bench image, drivers off; the step limit 12 comes from those measurements. The reversal case of the two-burst rule was not exercised |
 | timed step output (experimental) | measured on the SKR, drivers off; never drove a motor |
-| hardware watchdog | armed and fed on the SKR in the heating runs; it does not survive the reset into Katapult, so Katapult still flashes (the default is not yet switched to on). A hung SKR image was never seen to reset; a hung RP2040 test image was |
+| hardware watchdog | armed and fed on the SKR in the heating runs; it does not survive the reset into Katapult, so Katapult still flashes; every image now has it on (the EBB36 and the Octopus H723 are not measured). A hung SKR image was never seen to reset; a hung RP2040 test image was |
 | fault reactions (host loss, overrun guard, deadlines, panic handlers) | **not observed on a board** |
 | CAN | **never run** |
 | addressable LEDs, software-UART socket drivers (H723) | **never run** |

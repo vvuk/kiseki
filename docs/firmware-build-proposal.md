@@ -42,7 +42,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_EDDY_PROBE` | stm32 | eddy probe I2C pins: `off`, bus name, `<scl>,<sda>` | board's first `i2c-bus` (G0) | (b) top-level `eddy-probe scl="dev:PIN" sda="dev:PIN"` (exists): the device gets the bus iff a probe names it; (c) `--eddy-probe` |
 | ~~`KISEKI_EDDY_PROBE_KHZ`~~ | removed (ksk-i5di, user decision 2026-12-02) | probe bus clock | now set at run time from the config's `i2c-bus { speed-khz }`; refused if set | - |
 | ~~`KISEKI_EDDY_PROBE_PULLUPS`~~ | removed (ksk-i5di) | internal/external pull-ups | now at run time from `i2c-bus { internal-pull-ups }`; refused if set | - |
-| `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on; off with Katapult | (b) new `firmware { watchdog }`; (c) `--watchdog` |
+| `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on (every bootloader since 2026-12-03; off with Katapult before) | (b) new `firmware { watchdog }`; (c) `--watchdog` |
 | `KISEKI_HEAT_WITHOUT_WATCHDOG` | stm32 | let an image without watchdog heat | 0 | (b) `device { heat-without-watchdog }` (exists; today the config must repeat the env var: one source after) |
 | `KISEKI_TICK_IN_RAM` | stm32 | motion tick code in RAM | board `tick-in-ram`, else G0 on, H7 off | (a) default; (b) new `firmware { tick-in-ram }`; (c) `--tick-in-ram` |
 | `KISEKI_STEP_OUTPUT` | stm32 | `burst`/`timed` (EXPERIMENTAL) | burst | (b) new `firmware { step-output }`; (c) `--step-output` |
@@ -587,9 +587,9 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   `katapult@0x2000`), and an option stated at its context-free default equals
   leaving it out: `eddy-probe-khz 400`, `eddy-probe-pullups external`,
   `step-output burst`, `fan-pwm board`, `can-bitrate 1000000`,
-  `heat-without-watchdog 0`. Not folded: `eddy-probe off` and `neopixel off`
-  (equal to unset on some boards only) and `watchdog` (its default depends on
-  the bootloader). Case is not folded: the build scripts match values
+  `heat-without-watchdog 0`, `watchdog on` (on in every image since
+  2026-12-03, ksk-6yzp). Not folded: `eddy-probe off` and `neopixel off`
+  (equal to unset on some boards only). Case is not folded: the build scripts match values
   case-sensitively. The raw text of an options file is untouched; only the hashed
   text is canonical.
 * **Literal pin** (finding 5): `crates/kiseki-fwbuild/tests/pinned_hash.rs`

@@ -115,11 +115,8 @@ in the hwtest beans (`beans list -S hwtest`).
   3 s). Panic and the Katapult reboot force them inactive as before.
   Heater i / fan i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3).
-  Since every board is now assumed to run Katapult, every default image
-  has the watchdog off and refuses to heat until hardware test 45 passes
-  or `KISEKI_HEAT_WITHOUT_WATCHDOG=1` is set at build time, the SKR Mini
-  included.
-  **No watchdog, no heating**: without the IWDG (Katapult default) fw-core
+  **No watchdog, no heating**: without the IWDG (an image built with
+  `KISEKI_WATCHDOG=off`) fw-core
   refuses every heater configuration; `KISEKI_HEAT_WITHOUT_WATCHDOG=1`
   overrides (build warning; the printer config must also say
   `heat-without-watchdog #true`). Independent of the IWDG the supervisor
@@ -304,18 +301,19 @@ in the hwtest beans (`beans list -S hwtest`).
   reports it); the HardFault handler spins and the watchdog resets the chip
   about 0.5 s later. `--features panic-test` builds an image that panics
   0.1 s after a driver is enabled (hardware test #22 only).
-* Independent watchdog (IWDG, `src/status.rs`). Default **on, except in
-  `katapult` builds, where it is off** until hardware test #45 shows that
-  the reset into Katapult stops it. Software cannot stop a started IWDG
-  (RM0444 §28.3.1); Kiseki never jumps into Katapult but resets into it,
-  and that reset is expected, not documented, to stop the watchdog. If it
-  does not, Katapult is reset after 0.5 s and cannot flash; recovery: power
+* Independent watchdog (IWDG, `src/status.rs`). **On in every image**,
+  whatever the bootloader (user decision 2026-12-03). Software cannot stop
+  a started IWDG (RM0444 §28.3.1); Kiseki never jumps into Katapult but
+  resets into it, and that reset stops the watchdog on the SKR Mini E3
+  V3.0 (hardware test #45); the EBB36 (#88) and the Octopus H723 (#110)
+  are not measured. On a board where it did not, Katapult would be reset
+  after 0.5 s and could not flash; recovery: power
   cycle, then enter Katapult before Kiseki starts (bootloader button, or
   one reset press inside Katapult's double-reset window after power-on),
   flash a `KISEKI_WATCHDOG=off` image; a double press without the power
   cycle does not help; SWD as the last resort (`docs/katapult-interface.md`,
-  hardware test #45). `KISEKI_WATCHDOG=on|off`
-  overrides (`on` in a katapult build prints a warning). Started by
+  hardware test #45). `KISEKI_WATCHDOG=off` (`firmware { watchdog #false }`)
+  opts out for bench work, with a build warning. Started by
   register writes before `embassy_stm32::init`, so a hang during init (e.g.
   a dead HSE: embassy waits for it without a timeout) resets too. Timeout
   500 ms, fed every
@@ -412,7 +410,7 @@ read by `build.rs`:
 | `KISEKI_DEVICE_ID` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
-| `KISEKI_WATCHDOG` | `on`, but `off` for bootloader `katapult` | `on`/`off`: independent watchdog (see Status) |
+| `KISEKI_WATCHDOG` | `on` (every bootloader) | `on`/`off`: independent watchdog (see Status); `off` is for bench work and does not heat |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
@@ -525,7 +523,7 @@ own environment is an error (naming it): the tool takes its options from its
 config only. It prints the ELF path (and, for the RP2040, writes
 `kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). The firmware
 options come from config nodes (`--config-node 'link "usb" id="eddy"'`,
-`--config-node 'firmware { watchdog #true }'`; the table in
+`--config-node 'firmware { watchdog #false }'`; the table in
 `docs/user/02-building-firmware.md`; the old flags `--link`, `--eddy-probe`,
 `--watchdog`, ... are refused naming their node), `--set KEY=VALUE` for the
 bench options, `--features F,..` for cargo features (bench-stream, ...),
@@ -1811,7 +1809,7 @@ Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
 (heaters BED, HE0..HE2, fans FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
 inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
 which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
-(Katapult default: off, as everywhere). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
+(on by default, as everywhere; the reset into Katapult stopping it is not measured on the H723, hardware test 110). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
 C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`). Socket modules: a socket whose stepper names
 `driver "tmc2209" sense-ohm=...` is attached at bring-up
@@ -1887,7 +1885,7 @@ bean ksk-tx09): embassy's init waits without a bound for HSIRDY, PLLRDY
 and HSI48RDY (G0), and HSIRDY, the SYSCLK switch, PLLRDY (on and off,
 which an incomplete H723 clock reset leaves running) and the regulator's
 VOS ready (H723). If one never comes, the boot hangs there: with
-`KISEKI_WATCHDOG=on` the IWDG resets every 500 ms (a reset loop, outputs
+the IWDG (the default) it resets every 500 ms (a reset loop, outputs
 safe), without it a silent hang with the LED dark. Recover by
 double-tapping reset into Katapult. Likewise, if `cortex_m::Peripherals`
 were unavailable (only if something took them first; nothing does), the
@@ -1953,10 +1951,8 @@ board files' default since 2026-11-27, user decision "every board has
 Katapult"): only then does the 1200-baud touch reboot into it, and the
 build reserves the last 8 bytes of RAM for Katapult's request (`boot.rs`;
 `memory.x` gets a `BOOTREQ` region and RAM ends 8 bytes early). A
-`katapult` build has the IWDG off by default, so it **does not heat**
-until hardware test #45 passes (then the default flips) or the image is
-built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` (and the printer config says
-`heat-without-watchdog #true`); this holds on every board:
+`katapult` build has the IWDG on like every image (hardware test #45
+measured on the SKR that the reset into Katapult stops it):
 
 ```sh
 cd fw
@@ -2078,7 +2074,7 @@ charge-only one). The board can be powered from USB alone for this.
    SystemInfo {
        bootloader: Katapult,          # SdCard in a KISEKI_BOOTLOADER=sd-card@0x2000 build
        reset_cause: ResetCause { power: true, pin: true, software: false, independent_watchdog: false, ... },
-       watchdog: false,               # IWDG off by default in a katapult build (test #45)
+       watchdog: true,                # IWDG on by default (false only with KISEKI_WATCHDOG=off)
    }
    ```
 

@@ -76,7 +76,7 @@ name; any other node is top level (same type and name replaces;
 | bootloader, flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` (or `from="main:I2C1"`) and `'eddy-probe "p" bus="b" {}'` |
 | heating without watchdog | `'heat-without-watchdog #true'` |
-| firmware options | `'firmware { watchdog #true; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
+| firmware options | `'firmware { watchdog #false; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
 
 The pin, motor and connector names are the ones in your board file; a
@@ -110,9 +110,9 @@ arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-s
 The link fails when an image exceeds its size budget (85 % of the
 application region, 90 % on the EBB36); `fw/README.md` "Size".
 
-Every default image is a Katapult build without the watchdog, so the build
-prints `warning: katapult build without the IWDG ...`. That is expected;
-such an image does not heat ([Safety](08-safety-and-limits.md#the-watchdog-and-heating)).
+Every image has the hardware watchdog on. `firmware { watchdog #false }`
+turns it off for bench work; the build warns, and such an image does not
+heat ([Safety](08-safety-and-limits.md#the-watchdog-and-heating)).
 
 ## By hand in `fw/` (development path)
 

@@ -131,7 +131,7 @@ plant).
 | motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms, forces the safe levels by register writes on every period and latches `MotionStalled` (heaters disarmed); if the tick resumes nothing heats until the host clears and re-arms, and fw-core re-asserts every heater and fan level at every ADC sample (15.6 ms), so a forced-off heat-sink fan comes back on (fw-core test of the stall → resume sequence) | firmware + device | 100-150 ms (layer 2); ~0.5 s (IWDG) |
 | executor/supervisor stuck while the motion interrupt runs | layer 1: IWDG not fed → reset; layer 2: the motion interrupt sees the supervisor beat frozen for 300 ms → `SupervisorLost`, every heater off and disarmed | firmware + device | ≤ 350 ms; ~0.5 s (IWDG) |
 | motion interrupt too slow (body near or over its period) starving the executor | the interrupt wrapper's overrun guard (ksk-2823): 8 ticks in a row at >= 7/8 of the period, or a 64-tick window at >= 7/8 of its wall time → heater, fan, driver and STEP pins forced safe by register writes, `TickOverrun` (Shutdown) latched until reset (heating and configuration refused), then the interrupt only counts ticks and re-forces the safe levels every tick; the executor and USB run again. After a trip the device runs safe forever (the IWDG stays fed, host loss has nothing left to do); only a reset or bootloader entry ends it. A single tick that never returns: layer 1 only (IWDG) | firmware + device | ≤ 8 ticks x the tick cost (0.4 ms at the period), or one 64-tick window (3.2 ms) |
-| no hardware watchdog in the image (Katapult default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
+| no hardware watchdog in the image (built with `firmware { watchdog #false }` / `KISEKI_WATCHDOG=off`; every image has it by default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
 | reset (IWDG, button, power) with a heater connected | pins are hi-Z from reset to the first instruction of `main`, which now drives every `SAFE_LEVELS` pin inactive through the PAC before `embassy_stm32::init` (which can hang on a dead HSE); every heater starts unconfigured | firmware | reset to `main`: cortex-m-rt first copies `.data` (11.8 KiB) and zeroes `.bss` (16.5 KiB), estimated ~2.6 ms at the 16 MHz reset clock (not µs); the gate is held only by the board's pull-down meanwhile (hardware test #61 measures it) |
 | reboot into the bootloader (1200-baud touch, `kiseki/bootloader/enter`) | fw-core turns every heater off when it accepts the request; `all_off` forces the pins inactive before the reset | device + firmware | at once |
 | host shutdown, Drop, SIGINT/SIGTERM | `Machine::shutdown` / `Drop` send duty 0 to every heater before the halts (the CLI signal handler calls `shutdown`); SIGKILL: the deadline and the USB session end | host (+ device) | at once; ≤ 2.25 s |
@@ -162,17 +162,16 @@ plant).
   covered only by layer 2 (the supervisor task forcing the pins), a full
   hang (both contexts stuck, interrupts masked) by nothing; a HardFault
   still forces the pins (handler).
-* **Heating is gated on every board** (2026-11-27): since every board is
-  now assumed to run Katapult, every default image has the watchdog off
-  and refuses to heat until hardware test 45 passes or
-  `KISEKI_HEAT_WITHOUT_WATCHDOG=1` is set at build time, the SKR Mini
-  included. Every board file
-  assumes Katapult (user decision), and `katapult` builds have the IWDG
-  off by default, so no default image heats until hardware test #45 shows
-  the reset into Katapult stops the IWDG (then the default flips to on),
-  or the image is built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` plus
-  `heat-without-watchdog #true` in the printer config. A
-  `KISEKI_WATCHDOG=on` build heats normally (at the risk test #45 covers).
+* **The watchdog is on in every image** (user decision 2026-12-03,
+  superseding the 2026-11-27 Katapult default of off): every chip and
+  bootloader, the RP2040 included. The reset into Katapult stops the IWDG
+  on the SKR Mini E3 V3.0 (hardware test #45); on the EBB36 (#88) and the
+  Octopus H723 (#110) it is not measured, and if it survived there,
+  Katapult would be reset during a flash (recovery in
+  `docs/katapult-interface.md`). Only an image built with
+  `firmware { watchdog #false }` lacks it, and that image does not heat
+  without `KISEKI_HEAT_WITHOUT_WATCHDOG=1` plus `heat-without-watchdog
+  #true` in the printer config.
 * **A thermal fuse or another hardware cut-off is REQUIRED for unattended
   use**: everything here is firmware on the same chip that drives the
   heater; a shorted switch, a chip that stops with a pin stuck, or a
@@ -382,8 +381,8 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   off, not fans (a heat-sink fan keeps cooling; tested for the hardware
   path).
 * **Hang and watchdog**: a timer keeps running on its own. If the chip
-  hangs with the motion interrupt dead and no IWDG (the Katapult default
-  image), a hardware-PWM fan keeps its last duty; a software fan stays at
+  hangs with the motion interrupt dead and no IWDG (an image built with
+  `watchdog #false`), a hardware-PWM fan keeps its last duty; a software fan stays at
   whatever level the pin had. For a fan that is acceptable (it is not a
   heater; a running fan is the safe side for a hotend). With the IWDG, a
   reset stops the timer (peripheral reset) and the pin is hi-Z until the

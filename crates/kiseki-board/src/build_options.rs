@@ -465,11 +465,10 @@ pub fn extra_features(
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
 /// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `fan-pwm
-/// board`, `can-bitrate 1000000`, `heat-without-watchdog 0`). The values
+/// board`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`). The values
 /// the build scripts match are case-sensitive, so case is not folded. NOT
 /// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
-/// some boards) and `watchdog` (its default depends on the bootloader),
-/// which are kept as written.
+/// some boards), which are kept as written.
 pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     let list = |v: &str| {
         let items: Vec<&str> = v
@@ -481,7 +480,7 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     };
     let dflt = |v: &str, d: &str| (v != d).then(|| v.to_string());
     match key {
-        OptionKey::Watchdog => Some(v.to_string()),
+        OptionKey::Watchdog => dflt(v.trim(), "on"),
         OptionKey::EddyProbe | OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
         OptionKey::FanPwm => dflt(v.trim(), "board"),

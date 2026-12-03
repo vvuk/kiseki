@@ -17,12 +17,10 @@
 //     `min-extrude-temp 170`.
 //
 // BEFORE THE FIRST HEAT-UP, in this order (docs/hardware-test-queue.md):
-//   1. Test 45 (the independent watchdog on the Katapult build). The
-//      default Katapult image REFUSES TO HEAT until it passes. The
-//      alternative, only for a bench run with the heaters watched by hand
-//      and not before tests 20, 61 and 52 pass: flash an image built with
-//      `heat-without-watchdog` (a `firmware { }` option of the device;
-//      deliberately NOT set here).
+//   1. Test 45 (the independent watchdog on the Katapult build; passed
+//      2026-12-02). Every image has the watchdog on by default; an image
+//      built with `firmware { watchdog #false }` refuses to heat unless
+//      built with `heat-without-watchdog` (deliberately NOT set here).
 //   2. Tests 20 and 61 (heater and fan gate levels from reset through
 //      boot), then 52 (heater output polarity with a multimeter), run
 //      with the heaters DISCONNECTED; connect a heater only after they
@@ -34,16 +32,8 @@
 include "ender3-hwtest.kdl"
 format-version 1
 
-// The device of ender3-hwtest.kdl with the independent watchdog on (a
-// Katapult build has it off by default until hardware test 45 flips the
-// default, and an image without it refuses to heat).
-device "main" board="btt-skr-mini-e3-v3.0" {
-    link "usb" id="jv4d97r6md1r"
-    jumper "X-DIAG" off
-    jumper "Y-DIAG" off
-    jumper "Z-DIAG" off
-    firmware { watchdog #true; }
-}
+// The device of ender3-hwtest.kdl as it is: every image has the
+// independent watchdog on by default (user decision 2026-12-03).
 
 remove "temperature-sensor" "hotend"
 remove "temperature-sensor" "bed"

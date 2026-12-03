@@ -63,7 +63,7 @@ Ender 3.
 | endstops and homing | X/Y endstops read; `home x`, `home y` once each, overshoot 0 (repeatability not done) | 36, 39 |
 | G-code motion | a 40 mm XY square at F1200 from G-code in one `machine` session, no fault | 62 |
 | host loss with the heater at 200 °C (`kill -KILL` only) | HostLost held and cleared at the next bring-up, 0.36 s; the 2 s deadline not measured | 54 |
-| watchdog and Katapult | the IWDG does not survive the reset into Katapult on the G0 (the build default is not flipped yet, ksk-6yzp); the SKR flashed four times with Kiseki's own Katapult client | 45 |
+| watchdog and Katapult | the IWDG does not survive the reset into Katapult on the G0 (every image has the watchdog on since 2026-12-03, ksk-6yzp; EBB36 #88 and H723 #110 not measured); the SKR flashed four times with Kiseki's own Katapult client | 45 |
 | heaters | outputs switch the right heaters; hotend to 200 °C in about 100 s and held 196.5 to 201.1 °C on bang-bang; bed to 60 °C, held 59.0 to 61.4 °C; heat-break fan forced on above 50 °C | 52, 55 |
 | extruder | direction found (inverted), 100 mm fed measured exact at rotation distance 33.5 (hot, guard on) | 63 |
 | Z | direction found, moved and held; brought to the bed by hand jogs through the daemon (since replaced by force-move) | 191, 193 |
@@ -93,7 +93,7 @@ Everything else. In particular:
 | STEP, DIR and ENABLE signals on an analyser | not run | 13 to 15, 38 |
 | homing repeatability, switch-probe Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
 | host-loss release, signals, watchdog on a running image | not run (54 partly, above) | 40 to 44, 46 |
-| heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above); default Katapult images still cannot heat (watchdog off until ksk-6yzp flips it) | 53, 54, 56 to 61 |
+| heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above) | 53, 54, 56 to 61 |
 | a print | not run | 62 to 68 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
@@ -200,7 +200,6 @@ defects.
 | ksk-7q0o | virtual time cannot model a slow host |
 | ksk-bzol | a device that resets mid-session is not re-discovered on CAN by `recover` |
 | ksk-rm47, ksk-no9u, ksk-19g5, ksk-fqp8 | Octopus: no F4 family; H723 has no CAN, no probe bus, and only four heaters, fans and thermistors |
-| ksk-6yzp | test 45 showed the watchdog does not survive the reset into Katapult, but the build default for Katapult boards is not flipped yet, so default images still have the watchdog off and cannot heat (the hwtest configs turn it on) |
 
 ## Documents that disagree with the code
 

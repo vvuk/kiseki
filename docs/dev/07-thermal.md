@@ -153,15 +153,14 @@ A thermal fuse or the user's power switch is the only protection there.
 
 ## The watchdog and heating
 
-Every board file assumes the Katapult bootloader, and a Katapult build has
-the independent watchdog off by default. Hardware test 45 has since shown
-on the SKR that the watchdog does not survive the reset into Katapult, but
-the default is not flipped yet (bean ksk-6yzp); a printer config turns it
-on for a device with `firmware { watchdog #true; }`, as
-`configs/printers/ender3-heat-hwtest.kdl` does.
+Every image has the independent watchdog on, every chip and bootloader
+(user decision 2026-12-03, ksk-6yzp). Hardware test 45 showed on the SKR
+that the watchdog does not survive the reset into Katapult; the EBB36
+(test 88) and the Octopus H723 (test 110) are not measured. A printer
+config turns it off for bench work with `firmware { watchdog #false; }`.
 Without the watchdog fw-core refuses `kiseki/heater/cfg` with `NoWatchdog`.
 
-So **a default firmware image today cannot heat.** Two switches must both be
+So **an image built without the watchdog cannot heat.** Two switches must both be
 set to override: the build variable `KISEKI_HEAT_WITHOUT_WATCHDOG=1` and
 `heat-without-watchdog #true` on the device in the printer config. The
 simulator reports a watchdog, so simulated printers heat.

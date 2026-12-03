@@ -28,8 +28,8 @@ X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
 square from G-code; no heater switched, E and Z never moved, nothing printed
 (hwtest beans). Hardware session 2026-12-02
 (`configs/printers/ender3-heat-hwtest.kdl`, watchdog on): the watchdog does
-not survive the reset into Katapult (test 45; the build default is not
-flipped yet, ksk-6yzp), Kiseki's Katapult client flashed the SKR, hotend
+not survive the reset into Katapult (test 45; since 2026-12-03 every
+image has the watchdog on, ksk-6yzp; EBB36 and H723 not measured), Kiseki's Katapult client flashed the SKR, hotend
 held at 200 °C and bed at 60 °C on bang-bang, the extruder direction
 fixed and 100 mm of filament fed measured exact; nothing printed. Third part of that day (the Ender 3 with a BTT Eddy USB on the toolhead, `configs/printers/ender3-eddy-usb-hwtest.kdl`, driven through the daemon, then named `kiseki-daemon`): Z moved (direction fixed, hwtests 191, 193), X, Y and Z moves through the daemon (197), Z homed through the host relay by the Eddy USB probe (216: 60 homings, 40 at 3 mm/s and 20 at 5 mm/s, after two fixes for 3 faults in 25, with the earlier stepped approach; the current continuous approach has not run on hardware). The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for

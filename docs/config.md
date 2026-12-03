@@ -43,7 +43,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
     heat-without-watchdog #false       // accept an image built with KISEKI_HEAT_WITHOUT_WATCHDOG=1
     firmware {                         // optional: the image `cargo build-fw` builds for this device
-        watchdog #true                 // the independent watchdog (default: on, off with Katapult)
+        watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
         step-output "burst"            // "burst" | "timed" (EXPERIMENTAL, STM32G0 only)
         status-pin "PB9"               // status LED pin (board without `led`, or to free SWD)

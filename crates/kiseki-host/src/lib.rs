@@ -806,9 +806,9 @@ where
         self.request::<HeaterConfigEp>(c)?.map_err(|e| match e {
             ThermalError::NoWatchdog => HostError::Invalid(format!(
                 "heater {}: the device refuses to heat because it runs no hardware watchdog \
-                 (a hung motion interrupt could leave the heater on). Katapult builds default \
-                 to the watchdog off: run hardware test #45 (Katapult with the IWDG), then \
-                 rebuild with KISEKI_WATCHDOG=on and flash (or, accepting the risk, build with \
+                 (a hung motion interrupt could leave the heater on). The image was built with \
+                 the watchdog off (`firmware {{ watchdog #false }}`, KISEKI_WATCHDOG=off): \
+                 rebuild without that opt-out and flash (or, accepting the risk, build with \
                  KISEKI_HEAT_WITHOUT_WATCHDOG=1 and set `heat-without-watchdog #true` on the device)",
                 c.heater
             )),

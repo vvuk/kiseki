@@ -69,7 +69,7 @@ SystemInfo { bootloader: Simulated, reset_cause: ResetCause { ... }, watchdog: t
 | `max_message` | 512 on USB, 255 on CAN |
 | `uid_hash` | hash of the chip's unique ID; on CAN its low 6 bytes are the Katapult UUID |
 | `bootloader` | decides whether `bootloader` works |
-| `watchdog` | `false` on default Katapult images (RP2040 images have it on): such a device refuses to heat |
+| `watchdog` | `true` on every default image; `false` only for an image built with `firmware { watchdog #false }`: such a device refuses to heat |
 
 The device's own clock rate should be within about 100 ppm of nominal and
 the `clock` residual a few hundred device ticks or less.

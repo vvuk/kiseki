@@ -65,11 +65,12 @@ Consequences:
 
 ### The watchdog and heating
 
-A hardware watchdog (500 ms) resets a hung chip. It is **off by default**
-in Katapult images (every board file assumes Katapult; RP2040 images have
-it on); turn it on with
-`firmware { watchdog #true }` on the device (as
-`configs/printers/ender3-heat-hwtest.kdl` does).
+A hardware watchdog (500 ms) resets a hung chip. It is **on in every
+image**, every board and bootloader. The reset into Katapult stops it on
+the SKR Mini E3 V3.0 (measured); on the EBB36 and the Octopus H723 this is
+not measured yet, and if it did not stop there, Katapult would be reset
+during a flash (power-cycle and flash again). `firmware { watchdog #false }`
+on the device builds an image without it, for bench work only.
 
 Without a watchdog the firmware **refuses to configure any heater**.
 Heating without one needs both `heat-without-watchdog #true` on the device
