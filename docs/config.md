@@ -463,8 +463,9 @@ board (a pin free on the board, a stepper that exists, G0-only options) is check
 by `cargo build-fw` with the firmware build script's own functions, with the line of
 the key. The other build options come from facts the config already has: the link,
 `bootloader`, `flash-kib`, `heat-without-watchdog`, the CAN `bitrate=`, the
-`eddy-probe` bus, `i2c-khz` and `i2c-internal-pull-ups`, and a `neopixel` on the
-device (see `docs/user/02-building-firmware.md`).
+`eddy-probe`'s bus pins, and a `neopixel` on the
+device (the bus's `speed-khz` and `internal-pull-ups` are not build options: the
+device applies them at run time, user decision 2026-12-02) (see `docs/user/02-building-firmware.md`).
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 
@@ -818,8 +819,12 @@ Design, chip facts, latency budget and the user procedure:
 [eddy-probe.md](eddy-probe.md). Code: `crates/kiseki-config/src/probe.rs`.
 
 ```kdl
-eddy-probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two pins:
-// eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {   // header pins / `@PB8`
+i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {   // two pins (header pins / `@PB8`), or a board bus:
+// i2c-bus "probe" from="main:I2C1" {                   // a board `i2c-bus` by name
+    speed-khz 400             // bus clock: 400 (default) or 100; set by the device at run time
+    internal-pull-ups #false  // the MCU's pull-ups on SCL/SDA (default #false); at run time
+}
+eddy-probe "eddy" bus="probe" {           // the printer bus above
     chip "ldc1612" address=0x2a channel=0   // required; address 0x2a or 0x2b, channel 0 or 1
     reference-clock "external" hz=12_000_000  // REQUIRED, no default: "external" needs hz= (2..40 MHz); "internal": 43.4 MHz nominal
     fin-divider 2           // 1..15 (default 2): f_IN = f_coil / FIN must stay below f_REF / 4
@@ -833,8 +838,6 @@ eddy-probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, o
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
     home-max-approach 10    // mm, 1..1000 (default 10, PROPOSED): longest approach with Z unhomed
-    i2c-khz 400             // bus clock: 400 (default) or 100; the image must match (KISEKI_EDDY_PROBE_KHZ)
-    i2c-internal-pull-ups #false  // MCU pull-ups on SCL/SDA (default #false; KISEKI_EDDY_PROBE_PULLUPS=internal)
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
@@ -849,9 +852,9 @@ axis "z" {
 **A probe the board declares** (board file `eddy-probe "<name>" bus=...`,
 `docs/board-definition.md`; ksk-m73k): `eddy-probe "eddy"
 from="<device>:<board probe>" { ... }` takes the board probe's bus and its
-children (`chip`, `reference-clock`, `i2c-khz`, `i2c-internal-pull-ups`).
-`from=` is exclusive with `sensor=`, `scl=` and `sda=` (the wiring is not
-overridable). Each child the printer node writes replaces the board's child
+children (`chip`, `reference-clock`), and the bus's `speed-khz` and
+`internal-pull-ups` from the board's `i2c-bus`. `from=` is exclusive with
+`bus=` (the wiring is not overridable). Each child the printer node writes replaces the board's child
 of that name whole (`reference-clock "external" hz=20_000_000` replaces the
 board's `reference-clock`, no property merge); the other children are
 added. A board child's error names the board file's line. A board probe no
@@ -859,29 +862,45 @@ printer config names is not compiled into a printer-config image and is
 invisible to the machine.
 
 ```kdl
+i2c-bus "ldc" from="eddy:LDC" {       // the Eddy USB's bus: its settings overridden
+    speed-khz 100                     // replaces the board's 400; internal-pull-ups stays the board's
+}
 eddy-probe "eddy" from="eddy:LDC" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl)
-    i2c-khz 100                       // replaces the board's 400
     drive-current 15
     offset x=0 y=20
 }
 ```
 
-Rules: one `eddy-probe`; `sensor=` names a board `i2c-bus` (its number among
-the board's `i2c-bus` nodes goes to the device), or `scl=` and `sda=` name
-two pins on one device (any single-pin reference, like other raw-pin
-uses); the bus pins are claimed like every other pin use; the firmware
-decides whether it can drive the chosen bus (it refuses `Bus` at bring-up
-otherwise). The derived register values are checked at load (f_REF <= 35
+**I2C buses** (`i2c-bus`, ksk-i5di; node and child names PROPOSED): a bus
+the printer config names. Either two pins on one device, `scl=` and `sda=`
+(any single-pin reference, like other raw-pin uses), or a board `i2c-bus`
+by `from="<device>:<board i2c-bus>"` (its number among the board's
+`i2c-bus` nodes goes to the device; the wiring is the board's and
+`scl=`/`sda=` next to `from=` are refused). Children: `speed-khz` (100 or
+400, default 400) and `internal-pull-ups` (`#true`/`#false`, default
+`#false`); on a board bus each child the printer writes replaces the board
+file's, a child it does not write keeps the board file's value, then the
+default. At most one printer bus per board bus. The device applies both
+at run time when the probe is configured (user decision 2026-12-02; the
+image holds only the pins, the build hash none of the settings; before
+any configuration it drives 400 kHz with its internal pull-ups off). The
+old forms on the probe (`sensor=`, `scl=`/`sda=`, the children `i2c-khz`
+and `i2c-internal-pull-ups`, also in a board file's probe) are refused
+with the new one (PROPOSED: one way to say each thing).
+
+Rules: one `eddy-probe`; it names its bus with `bus="<printer i2c-bus>"`
+or takes its board probe's bus by `from=` (with the settings of a printer
+`i2c-bus` that names that board bus, if one does); the bus pins are
+claimed like every other pin use; the firmware decides whether it can
+drive the chosen bus (it refuses `Bus` at bring-up otherwise). The derived register values are checked at load (f_REF <= 35
 MHz, RCOUNT range). `endstop eddy-probe=` only on Z, with `direction "min"` and
 `xy-position` required; `position`, `second-speed` and `second-approach`
 are refused (one approach; the probe's reading sets Z); the homing speed
 must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
 - 1) x t_C))` mm/s with L the worst-case stop latency (8 ms on a 400 kHz
 bus, about 10.1 ms at 100 kHz with a 10 µs bit, up to about 12 ms with slow rise; eddy-probe.md, "Latency budget");
-`i2c-khz` is 100 or 400 and, with `i2c-internal-pull-ups`, must match
-the firmware build (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`): the
-device refuses a mismatch with `Bus` at bring-up (eddy-probe.md,
-"Firmware"); `home-trigger-height + safe-start-offset` must lie within
+the bus's `speed-khz` sets the latency bound (eddy-probe.md, "Firmware");
+`home-trigger-height + safe-start-offset` must lie within
 `calibrate { height }`; `home-max-approach` must be above
 `home-trigger-height` (eddy-probe.md, "Approach bounds"); an external
 `reference-clock` must be 2..40 MHz (SNOSCY9A p. 6). For probe homing `xy-position` and `calibration-xy`

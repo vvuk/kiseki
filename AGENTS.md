@@ -142,8 +142,11 @@ simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
 (does not load until its PLACEHOLDERs are measured; hardware tests
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
-and the MCU's internal pull-ups are build options the config must match
-(the config's `i2c-khz`/`i2c-internal-pull-ups`, in board mode the same children of an `eddy-probe` `--config-node`; by hand `KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`); no temperature
+and the MCU's internal pull-ups are settings of the bus, applied by the
+device at run time (ksk-i5di, user decision 2026-12-02; `i2c-bus { speed-khz;
+internal-pull-ups }` in the board file or the printer config, the probe
+naming it by `bus=`; power-on 400 kHz, pull-ups off; in no image or build
+hash; simulator and host tests only, hardware test 246); no temperature
 compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 stage 1):
 firmware for the BTT Eddy USB as a probe-only second device (fw-core with
 no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
@@ -413,7 +416,7 @@ cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
 # fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
   && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release \
-  && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release \
+  && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
@@ -424,7 +427,6 @@ cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
   && cargo clippy --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

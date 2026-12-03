@@ -1,11 +1,11 @@
 ---
 # ksk-i5di
 title: Eddy probe bus clock and pull-ups at run time from kiseki/eddy-probe/cfg bus_mode
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T22:12:44Z
-updated_at: 2026-12-03T00:58:57Z
+updated_at: 2026-12-03T01:23:32Z
 ---
 
 Firmware applies EddyProbeConfig::bus_mode (already on the wire) when it builds the I2C driver per configure (STM32 Port::open, RP2040 likewise); poll period and transfer timeout from kiseki_proto::eddy_probe_timing at run time, instead of refusing a mismatch with the compiled mode. Remove KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS and their build-hash terms. Pins stay compile time. EBB36 flash size ignored for now (user 2026-12-02). After ksk-g6xe.
@@ -18,3 +18,10 @@ Firmware applies EddyProbeConfig::bus_mode (already on the wire) when it builds 
 - [ ] RP2040 and STM32 power-on defaults before configuration: 400 kHz, external pull-ups
 - [ ] Settings move from `eddy-probe` to the bus: board `i2c-bus "LDC" { i2c ...; speed-khz 400; internal-pull-ups #false }`; printer config defines a bus on header pins `i2c-bus "probe" scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100; internal-pull-ups #true }` used by `eddy-probe "eddy" bus="probe"`, and overrides a board bus with `i2c-bus "x" from="eddy:LDC" { speed-khz 100 }` (syntax PROPOSED, child names to confirm); `i2c-khz`/`i2c-internal-pull-ups` leave the eddy-probe node (board and printer)
 - [ ] All configs, docs, decisions rows, hardware-test queue migrated
+
+## Summary of changes (2026-12-02)
+- Firmware applies bus_mode at run time (shared ldc1612_task mode switch; STM32 i2c_bus.rs, RP2040 ldc1612.rs); power-on 400 kHz, pull-ups off; undefined mode bits refused Bus.
+- KISEKI_EDDY_PROBE_KHZ/_PULLUPS removed (refused if set), out of build options and the hash; one image per wiring (fixes ksk-ekpa).
+- Bus settings on the bus: board i2c-bus speed-khz/internal-pull-ups; printer i2c-bus on pins or from= a board bus (child-by-child override); eddy-probe bus=; old sensor=/scl=/sda=/i2c-khz/i2c-internal-pull-ups refused with the new form (PROPOSED).
+- Configs, sim, tests, docs, decisions, hardware tests 246 (new), 91/190/234/245 updated. SCHEMA_HASH unchanged.
+- Deferred: ksk-k1u0 (EBB36 probe image 60 B over the Katapult region).

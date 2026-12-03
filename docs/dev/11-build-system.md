@@ -116,9 +116,7 @@ list.
 | `KISEKI_STATUS_PIN` | status LED pin |
 | `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
 | `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots |
-| `KISEKI_EDDY_PROBE` | the eddy probe's I2C bus |
-| `KISEKI_EDDY_PROBE_KHZ` | probe bus clock, 100 or 400 kHz (the config's `i2c-khz` must match) |
-| `KISEKI_EDDY_PROBE_PULLUPS` | `internal` or `external` pull-ups on the probe bus |
+| `KISEKI_EDDY_PROBE` | the eddy probe's I2C bus (pins only: its clock and pull-ups are set at run time from the config's `i2c-bus`, ksk-i5di; `KISEKI_EDDY_PROBE_KHZ`/`_PULLUPS` were removed and are refused) |
 | `KISEKI_STEP_OUTPUT` | `burst` (default) or `timed` (G0, EXPERIMENTAL; chapter 6) |
 | `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
 | `KISEKI_FAN_PWM` | `board` (hardware PWM where the pin has a timer channel) or `software` |

@@ -40,8 +40,8 @@ only, **(e)** derived by the tool.
 | `KISEKI_DEVICE_ID` | stm32, rp | fixed device id | from MCU UID | (b) `link ... id=` (exists; baked into the image when set, 4.3; unset: derived from the chip UID); (c) `--device-id` |
 | `KISEKI_CAN_BITRATE` | stm32 | CAN bit rate | 1000000 | (b) `link "can" bitrate=` (exists); (c) `--can-bitrate` |
 | `KISEKI_EDDY_PROBE` | stm32 | eddy probe I2C pins: `off`, bus name, `<scl>,<sda>` | board's first `i2c-bus` (G0) | (b) top-level `eddy-probe scl="dev:PIN" sda="dev:PIN"` (exists): the device gets the bus iff a probe names it; (c) `--eddy-probe` |
-| `KISEKI_EDDY_PROBE_KHZ` | stm32, rp | probe bus clock 100/400 | stm32 400, rp 100 | (b) `eddy-probe { i2c-khz }` (exists); (c) `--eddy-probe-khz` |
-| `KISEKI_EDDY_PROBE_PULLUPS` | stm32, rp | internal/external pull-ups | stm32 external, rp internal | (b) `eddy-probe { i2c-internal-pull-ups }` (exists); (c) `--eddy-probe-pullups` |
+| ~~`KISEKI_EDDY_PROBE_KHZ`~~ | removed (ksk-i5di, user decision 2026-12-02) | probe bus clock | now set at run time from the config's `i2c-bus { speed-khz }`; refused if set | - |
+| ~~`KISEKI_EDDY_PROBE_PULLUPS`~~ | removed (ksk-i5di) | internal/external pull-ups | now at run time from `i2c-bus { internal-pull-ups }`; refused if set | - |
 | `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on; off with Katapult | (b) new `firmware { watchdog }`; (c) `--watchdog` |
 | `KISEKI_HEAT_WITHOUT_WATCHDOG` | stm32 | let an image without watchdog heat | 0 | (b) `device { heat-without-watchdog }` (exists; today the config must repeat the env var: one source after) |
 | `KISEKI_TICK_IN_RAM` | stm32 | motion tick code in RAM | board `tick-in-ram`, else G0 on, H7 off | (a) default; (b) new `firmware { tick-in-ram }`; (c) `--tick-in-ram` |

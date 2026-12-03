@@ -348,3 +348,17 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   the images apart. ksk-i5di (bus mode at run time) removes the two options
   and with them the collision; fixing ksk-ekpa earlier is a separate change
   to `canonical_value`.
+
+## ksk-i5di as built (2026-12-02)
+
+The probe bus's clock and pull-ups left the image (user decision
+2026-12-02): `i2c-khz` and `i2c-internal-pull-ups` are no longer children
+of an `eddy-probe` (board or printer; refused with a pointer to the bus)
+and no longer build options. They are `speed-khz` and `internal-pull-ups`
+on the `i2c-bus` (board file, or a printer `i2c-bus` on pins or
+`from="<device>:<board bus>"` overriding child by child), applied by the
+device at run time. Board mode takes `--config-node 'i2c-bus "b" ...'`
+and `'eddy-probe "p" bus="b" {}'`; the `sensor=`/`scl=`/`sda=` forms on
+`eddy-probe` are gone (PROPOSED). Where sections 2 and 3 above show
+`i2c-khz` or `eddy-probe ... scl=`, this note wins. Every bus-setting
+variant now gives one image and one hash (ksk-ekpa).

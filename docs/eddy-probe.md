@@ -259,31 +259,46 @@ probe bus, 0 otherwise.
   bus it was built for (the board's `i2c-bus` number, and the two pin
   codes, so naming the board bus's own pins also matches) and answers
   `EddyProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
-  bring-up. Since the build hash folds in the bus, clock and pull-ups
+  bring-up. Since the build hash folds in the bus pins
   (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
   refuses such an image earlier, on its hash, and this device-side check is
   defence in depth; it is reached only with `kiseki-cli --config ...
-  --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `scl="main:EXP1.4" sda="main:EXP1.5"`
+  --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
   and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
   `configs/printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
   sda="main:EXP1.6"` and `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`.
-* **Bus clock and pull-ups are build-time choices too** (user decision
-  2026-12-01, for a coil board without pull-ups): `KISEKI_EDDY_PROBE_KHZ=100`
-  (standard mode; default 400, fast mode) and
-  `KISEKI_EDDY_PROBE_PULLUPS=internal` (the STM32's own pull-ups on SCL and
-  SDA, embassy's `scl_pullup`/`sda_pullup`; default `external`: the
-  boards have them). The printer config says the same in the probe
-  block (`i2c-khz 100`, `i2c-internal-pull-ups #true`); the host sends
-  it as one byte in `kiseki/eddy-probe/cfg` (`EddyProbeConfig::bus_mode`, bit 0
-  standard mode, bit 1 internal pull-ups; part of `SCHEMA_HASH`) and the
-  image refuses a mismatch with `EddyProbeError::Bus`, exactly like a pin
-  mismatch. Unset, the image is the same as before (the byte is 0 on
-  both sides; the EBB36 images are unchanged in function and still fit
-  the 85 % budget: the CAN default image (no probe bus) measures text
-  104144 + data 272 = 104416 of 104448 bytes after the shared task
-  branch's fix round, **32 bytes of headroom**; images without the
-  eddy probe do not carry `kiseki/eddy-probe/stats`, `EddyProbes::EDDY_PROBE`).
-  Derived from the clock (`kiseki_proto::eddy_probe_timing`, shared by the
+* **Bus clock and pull-ups are set at run time** (user decision
+  2026-12-02, ksk-i5di; it replaces the build options of 2026-12-01).
+  The printer config states them on the bus (`i2c-bus { speed-khz 100;
+  internal-pull-ups #true }`, or a board file's `i2c-bus` with a printer
+  override, `docs/config.md` "I2C buses"); the host sends them as one byte
+  in `kiseki/eddy-probe/cfg` (`EddyProbeConfig::bus_mode`, bit 0 standard
+  mode, bit 1 internal pull-ups; unchanged on the wire). The shared task
+  (`kiseki_fw_support::ldc1612_task`) decodes it
+  (`EddyProbeBusMode::from_code`; a byte with an undefined bit is refused
+  with `EddyProbeError::Bus`, no traffic) and, when it differs from the mode
+  in force, ends the session before any traffic, drops the driver, takes
+  the pins as GPIO lines with the new pull-up setting, clears the bus (no
+  retry pause, not counted as a failure), builds the driver at the new
+  clock and pull-ups (STM32: embassy's `frequency`, `scl_pullup`/
+  `sda_pullup` in `Port::open`; RP2040: the same fields of embassy-rp's
+  config) and runs the job there. **Power-on default before any
+  configuration: 400 kHz, internal pull-ups off, on every chip** (a
+  restarted task takes the mode of the configuration fw-core still
+  holds). The internal pull-ups are on, on the driver's pins and on the
+  GPIO lines held through the retry pause and the bus clear, only when
+  the mode asks for them; the RP2040's idle-level log at start reads the
+  lines with them off. A configuration fw-core keeps after a failed job at
+  another mode is polled at its own mode (the task switches back first).
+  The image holds only the pins; the build hash has no term for the clock
+  or the pull-ups, so one image serves both modes (and the Eddy USB
+  images built with different options in the session of 2026-12-02,
+  ksk-ekpa, are one image now). The EBB36 image with the probe bus
+  (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) grew by about 1 KiB with the run-time
+  mode (text + data 122940 bytes, from 121884) and no longer links into
+  the 120 KiB Katapult region (60 bytes over; budget ignored for now,
+  user 2026-12-02; bean ksk-k1u0).
+  Derived from the clock in force (`kiseki_proto::eddy_probe_timing`, shared by the
   firmware and the host): register read 47 bit times = 118 µs at
   400 kHz, **470 µs at 100 kHz**; poll period (a poll = STATUS + DATA
   MSB + LSB, at most three quarters of the period, at least 1 ms) 1 ms
@@ -407,9 +422,9 @@ at AF1; Table 14, p. 57: I2C2 at AF8). The SKR image uses no USART1
 drivers; EXP1 pins 6 and 8 are only labelled RX1/TX1), and
 `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` resolves to I2C1 on PA9/PA10
 (`tables::eddy_probe_bus`, host-tested). Pull-ups: the STM32's internal ones
-(`KISEKI_EDDY_PROBE_PULLUPS=internal`), R_PU 25/40/55 kOhm min/typ/max
+(`internal-pull-ups #true` on the config's `i2c-bus`), R_PU 25/40/55 kOhm min/typ/max
 (DS13560 Rev 6, I/O static characteristics, p. 93), so the bus runs at
-100 kHz (`KISEKI_EDDY_PROBE_KHZ=100`). Rise time (30 to 70 %) = 0.847 R C:
+100 kHz (`speed-khz 100`). Rise time (30 to 70 %) = 0.847 R C:
 with 40 kOhm and a bus capacitance of 50 pF (two pins of about 5 pF,
 DS13560 p. 94, the coil board and some 20 to 30 cm of cable, assumed)
 about **1.7 µs**, 0.6 µs at best (25 kOhm, 30 pF), 4.7 µs at worst
@@ -602,7 +617,7 @@ config's is refused, as is a missing one ("run eddy-probe-calibrate").
 
 ## Z homing (host, implemented; PROPOSED)
 
-Config: `eddy-probe "eddy" sensor="main:I2C1" { ... }` plus `axis "z" {
+Config: `eddy-probe "eddy" bus="probe" { ... }` (with `i2c-bus "probe" ...`) plus `axis "z" {
 endstop eddy-probe="eddy"; homing { direction "min"; speed 5; xy-position ...
 } }`. Sequence: X and Y homed, move to the safe XY (coil offset applied),
 read the probe stationary (it must be plausible for the calibration):

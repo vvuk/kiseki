@@ -2038,8 +2038,8 @@ board (0x2A, own 12 MHz oscillator and 3.3 V regulator, **no I2C
 pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
 `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (the
-bus, 100 kHz and the pull-ups come from the config's `eddy-probe` node; by hand
-`<board> --board --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'` without the config's `link id=` builds a different image, which the config
+bus pins come from the config's `i2c-bus`; its 100 kHz and pull-ups are set at run time, ksk-i5di; by hand
+`<board> --board --config-node 'i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6"' --config-node 'eddy-probe "p" bus="b" {}'` without the config's `link id=` builds a different image, which the config
 refuses); config
 `configs/printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
 `invert-direction`, probe `offset`). Where a test below names EXP1.4/
@@ -2109,9 +2109,9 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 
 - [ ] **Closes:** the `scl=`/`sda=` form (`EddyProbeBus::Pins`), once the
   firmware drives a bus there.
-- **Do:** the user's wiring (EXP1.8/EXP1.6), `eddy-probe "eddy"
-  scl="main:EXP1.8" sda="main:EXP1.6"` with `i2c-khz 100` and
-  `i2c-internal-pull-ups #true`, `machine "eddy-probe"`.
+- **Do:** the user's wiring (EXP1.8/EXP1.6), `i2c-bus "probe"
+  scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100; internal-pull-ups
+  #true }` and `eddy-probe "eddy" bus="probe"` (ksk-i5di), `machine "eddy-probe"`.
 - **Image:** `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main`
   (the config's bus, clock and pull-ups).
 - **Expected:** chip ids read. A device-side `Bus` refusal ("built for another
@@ -2127,12 +2127,9 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
   `Bus` with the host message naming the eddy-probe option, and the device log
   names the pins it was built for (PB6/PB7); Z homing refuses with that message.
   Without the flag the same image ends at bring-up with the build-hash refusal.
-- **Also (bus clock and pull-ups, fix round):** build with the right pins but
-  `i2c-khz 400` in the `eddy-probe` `--config-node` (and again with `i2c-internal-pull-ups #false`), run
-  the config with `--allow-firmware-mismatch`: refused `Bus`, the device log
-  names the image's clock and pull-ups ("... internal pull-ups ..."); without
-  the flag the hash refusal comes first. No bus traffic on the analyser for
-  either refusal.
+- **Also (bus clock and pull-ups):** OBSOLETE since ksk-i5di: the clock and
+  pull-ups are no longer in the image, so there is no mismatch to refuse;
+  test 246 covers switching them at run time instead.
 
 ## 92. I2C waveform on the analyser
 
@@ -2410,7 +2407,7 @@ instead.)
   (`EddyProbeRt::connect` has only run on the simulator) and the `eddy-probe`
   readout with nothing moving (ksk-qp36 prerequisites).
 - **Equipment:** the Ender 3, SKR with the image from the section header
-  (`--config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'`), coil board wired (195, 90), the
+  (`cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main`; the 100 kHz and internal pull-ups come from its `i2c-bus` at run time since ksk-i5di), coil board wired (195, 90), the
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
 - **Do:** `configs/printers/ender3-eddy-hwtest.kdl` with the placeholders filled
@@ -6132,8 +6129,8 @@ does not show which of the two runs.
 - **Do** (after 233; the rule installed):
 
   ```sh
-  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash --print
-  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'eddy-probe "p" sensor="main:LDC" { i2c-khz 100 }' --flash   # 1
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'firmware { watchdog #false; }' --flash --print
+  cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --config-node 'firmware { watchdog #false; }' --flash   # 1
   cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash    # 2: press Ctrl-C during "writing"
   cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path <port>   # 3
   ```
@@ -6380,6 +6377,15 @@ does not show which of the two runs.
 
 - **Energised:** nothing moves; the Eddy USB on its own USB cable, not
   mounted (as 213/217).
+- **ksk-i5di (2026-12-02):** the board file's bus settings moved to
+  `i2c-bus "LDC" { speed-khz 400; internal-pull-ups #false }`, which
+  changes the board hash again: the bench config's image now reports
+  `0x84131b55db600387` (`cargo build-fw
+  configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --print`), and
+  the board must be reflashed once with it before the host connects. The
+  ksk-ekpa note below is resolved: every bus mode is one image. The
+  options `eddy-probe-khz`/`-pullups` no longer appear in `--print`, and
+  the copy of the config needs no bus lines removed (it has none now).
 - [ ] **Closes:** the board file's probe facts reach a working image:
   `cargo build-fw btt-eddy-usb --board` builds the probe from
   `eddy-probe "LDC"` of `configs/boards/btt-eddy-usb.board.kdl` (400 kHz,
@@ -6410,3 +6416,39 @@ does not show which of the two runs.
   error in 60 s. Afterwards re-flash the bench image
   (`cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device
   eddy --flash`).
+
+## 246. Probe bus clock and pull-ups switched at run time (ksk-i5di) (needs the user)
+
+- **Energised:** nothing moves (probe readings only); the SKR in the Ender 3
+  with the coil board on EXP1.8/EXP1.6; separately the Eddy USB on its own
+  cable.
+- [ ] **Closes:** the device applies `bus_mode` at run time (user decision
+  2026-12-02): one image reads the probe at 100 kHz with the MCU's internal
+  pull-ups and at 400 kHz with them off, switching on a reconfiguration,
+  on the STM32 (`fw/kiseki-fw-stm32/src/i2c_bus.rs`) and the RP2040
+  (`fw/kiseki-fw-rp/src/ldc1612.rs`). Tested on the host (mock bus,
+  `ldc1612_task_tests.rs`) and the simulator only.
+- **Prerequisites:** the images flashed (the user or the bench agent):
+  `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main
+  --flash` and `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl
+  --device eddy --flash` (check each with `--print` first). Both change
+  their build hash with this branch (the Eddy USB board file changed; see 245).
+- **Do (SKR):** with the config as it is (`speed-khz 100; internal-pull-ups
+  #true`), `kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl
+  machine "eddy-probe"`: chip ids, 30 s of readings. Then edit the bus to
+  `speed-khz 400; internal-pull-ups #false` and run again without
+  reflashing; then back to 100/`#true`. With an analyser on SCL, measure
+  the clock in each run.
+- **Do (Eddy USB):** the bench config as is (board bus, 400 kHz, pull-ups
+  off): chip ids and 60 s of readings; then add `i2c-bus "ldc"
+  from="eddy:LDC" { speed-khz 100; internal-pull-ups #true; }` and repeat
+  without reflashing; then remove it again.
+- **Expected:** every run reads chip ids 0x5449 0x3055 and steady readings,
+  no reflash between runs, and the same build hash reported each time.
+  SKR coil board without pull-ups: 100 kHz with internal pull-ups works
+  (as 195); 400 kHz with pull-ups off is expected to fail with a bus error
+  (no pull-ups at all: lines low, `Bus`/`I2c` health in the stats) and must
+  recover at 100 kHz on the next run without a power cycle. Eddy USB
+  (external pull-ups, #217): both modes read. Analyser: SCL near 100 and
+  400 kHz respectively; at 400 kHz/off on the Eddy USB the rise time is the
+  external pull-ups' alone.

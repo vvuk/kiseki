@@ -100,11 +100,11 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | image | command | flash used | of |
 |---|---|---|---|
 | SKR Mini E3 V3.0, USB | `cargo build-fw btt-skr-mini-e3-v3.0 --board` | 147 096 B | 504 KiB (29 %) |
-| SKR Mini E3 V3.0, probe on EXP1 | `cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'` | 147 088 B | 504 KiB |
+| SKR Mini E3 V3.0, probe on EXP1 | `cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' --config-node 'eddy-probe "p" bus="b" {}'` | 160 444 B (ksk-i5di) | 504 KiB |
 | SKR Mini E3 V3.0, bench image | `cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream` | 152 872 B | 504 KiB |
 | EBB36, CAN | `cargo build-fw btt-ebb36-v1.2 --board` | 102 988 B | 120 KiB (84 %) |
 | EBB36, USB | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'` | 101 232 B | 120 KiB (82 %) |
-| EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'eddy-probe "p" scl="main:I2C.3" sda="main:I2C.4" {}'` | 115 360 B | 120 KiB (94 %; budget off) |
+| EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 122 940 B (ksk-i5di) | 120 KiB: 60 B over, does not link (ksk-k1u0) |
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 136 572 B | 384 KiB (35 %) |
 
 ## Implemented, simulator only

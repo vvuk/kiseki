@@ -28,7 +28,9 @@ The tool reads the config's device and derives every option of the image from
 it: the board (`board=`), the link, `bootloader`, `flash-kib`, the device id (the
 `id=` of the `link`, baked into the image; no `id=`: the image derives its own from the
 chip's unique ID; not for a `sim=#true` link), the CAN `bitrate=`, the eddy probe bus
-(its `scl`/`sda` or `sensor`, `i2c-khz`, `i2c-internal-pull-ups`) **only when the
+(the pins of its `i2c-bus`; the bus's `speed-khz` and `internal-pull-ups` are not
+in the image: the device sets them at run time, so changing them needs no new
+firmware) **only when the
 `eddy-probe` is on this device**, the addressable-LED driver **only when a
 `neopixel` is on it** (the same in board mode below; only a direct build in `fw/`
 keeps the build script's defaults: the probe bus on the board's first `i2c-bus`, the
@@ -86,7 +88,7 @@ cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'   # the EBB36 o
 cargo build-fw btt-octopus-v1.1-h723 --board
 cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'   # also writes the UF2
 cargo build-fw btt-skr-mini-e3-v3.0 --board \
-    --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'
+    --config-node 'i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6"' --config-node 'eddy-probe "p" bus="b" {}'
 cargo build-fw btt-skr-mini-e3-v3.0 --board --print          # show the config, the options and the cargo command, build nothing
 ```
 
@@ -126,8 +128,8 @@ device child names its line in the config made, which the error prints.
 | link | `'link "usb"'`, `'link "can" bitrate=500000'` |
 | device id | `'link "usb" id="eddy"'` (the link restated) |
 | bootloader, flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
-| eddy probe bus | `'eddy-probe "p" sensor="main:I2C1" {}'` or `'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'` |
-| probe bus clock, pull-ups | children of that node: `{ i2c-khz 100; i2c-internal-pull-ups #true }` |
+| eddy probe bus | `'i2c-bus "b" from="main:I2C1"'` or `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'`, and `'eddy-probe "p" bus="b" {}'` |
+| probe bus clock, pull-ups | not firmware options: the device sets them at run time from the printer config's `i2c-bus { speed-khz 100; internal-pull-ups #true }` |
 | heating without watchdog | `'heat-without-watchdog #true'` |
 | watchdog, tick in RAM, step output, status pin, spare pins, unused motors, fan PWM | `'firmware { watchdog #true; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
@@ -223,8 +225,6 @@ Environment variables read by the build script (with `cargo build-fw` each comes
 | `KISEKI_NEOPIXEL` | `board`, `off` | `board`, but `off` on 128 KiB boards (EBB36) | `board`: the board file's `neopixel` pin with a `timer=` drives an addressable LED strip (STM32G0 only). `off`: no LED code. On the EBB36 `board` makes the image too big for the default size budget |
 | `KISEKI_TEST_NEOPIXEL` | `<pin>:TIMx_CHy`, e.g. `PB9:TIM17_CH1` | none | bench measurement only: the LED data line moves to the named free pin. Send frames with `kiseki-cli --serial DEV led <hex bytes>` |
 | `KISEKI_EDDY_PROBE` | unset; `off`; a board `i2c-bus` name; or `<scl>,<sda>` as header pins (`EXP1.4,EXP1.5`) or MCU pins (`@PB8,@PB9`) | the board's first `i2c-bus`, or no probe if it has none | the I2C bus for the eddy probe. The printer config must name the same bus |
-| `KISEKI_EDDY_PROBE_KHZ` | `400`, `100` | `400` | the probe bus clock; the printer config's `i2c-khz` must match |
-| `KISEKI_EDDY_PROBE_PULLUPS` | `external`, `internal` | `external` | `internal` turns on the MCU's weak pull-ups on SCL and SDA (a coil board without pull-ups, with `KISEKI_EDDY_PROBE_KHZ=100`); the config's `i2c-internal-pull-ups` must match |
 
 ### Safety and timing
 
@@ -288,9 +288,9 @@ path on a real board: `panic-test`, `watchdog-test`, `slow-tick-test`,
 
 ```sh
 # from the top directory
-cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'eddy-probe "p" scl="main:EXP1.4" sda="main:EXP1.5" {}'   # SKR with the eddy probe on EXP1
-cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'eddy-probe "p" scl="main:EXP1.8" sda="main:EXP1.6" { i2c-khz 100; i2c-internal-pull-ups #true }'  # coil board without pull-ups
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'eddy-probe "p" scl="main:I2C.3" sda="main:I2C.4" {}'   # EBB36 with the probe on its I2C header
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' --config-node 'eddy-probe "p" bus="b" {}'   # SKR with the eddy probe on EXP1
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6"' --config-node 'eddy-probe "p" bus="b" {}'  # coil board without pull-ups: the same image at any bus mode (the printer config sets 100 kHz and the internal pull-ups)
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'   # EBB36 with the probe on its I2C header (does not fit the Katapult region at the moment, ksk-k1u0)
 cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { status-pin "PB9" }'   # EBB36 keeping SWD usable
 cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'bootloader "sd-card" offset=0x2000'   # SKR with the vendor's SD-card bootloader
 cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { spare-pins "IO.1"; watchdog #true }'   # one host toggle pin, watchdog on

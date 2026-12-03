@@ -388,8 +388,7 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
 ```sh
 cargo build --release                                              # SKR Mini E3 V3.0, USB
 KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
-KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal \
-    cargo build --release                                          # the user's Ender 3: coil board without pull-ups
+KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release                   # the user's Ender 3 (100 kHz, internal pull-ups set at run time)
 KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
@@ -425,7 +424,7 @@ Both `build.rs` files read every option through `kiseki_board::build_options::Bu
 * the `KISEKI_*` variables above (the development path, unchanged), or
 * `KISEKI_BUILD_OPTIONS=<absolute path>` naming an options file: KDL, one
   node per option, the node name the variable's name in lower case with `-`
-  (`KISEKI_EDDY_PROBE_KHZ` is `eddy-probe-khz`), one string or integer
+  (`KISEKI_EDDY_PROBE` is `eddy-probe`), one string or integer
   argument. The values are the strings the variables carry:
 
   ```kdl
@@ -439,7 +438,7 @@ build is an error that names the variables. The file is strict (unknown
 option with a did-you-mean, duplicate, missing or extra argument, with line
 and column). The build reruns when the file or any variable changes. A bare
 integer is accepted only for the numeric options (`flash-kib`, `can-bitrate`,
-`eddy-probe-khz`, `heat-without-watchdog`, `burst-limit`, `allow-placeholder`,
+`heat-without-watchdog`, `burst-limit`, `allow-placeholder`,
 `size-budget-pct`); every other option takes a quoted string
 (`device-id "0123456789ab"`), and a bare number there is an error that says
 so. Measured: the images from the file and from the variables are
@@ -547,7 +546,7 @@ command from `fw/` (a clean environment, the same checkout path, the same
 |---|---|---|---|
 | SKR default | `cargo build --release` | `btt-skr-mini-e3-v3.0 --board` | identical |
 | SKR, probe on EXP1.4/EXP1.5 | `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release` | `--eddy-probe EXP1.4,EXP1.5` | identical |
-| SKR, probe on EXP1.8/EXP1.6 (100 kHz, internal pull-ups) | three variables | `--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal` | identical |
+| SKR, probe on EXP1.8/EXP1.6 (100 kHz, internal pull-ups; measured before ksk-i5di, which took the clock and pull-ups out of the image) | three variables | `--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal` | identical |
 | SKR timed bench | `KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream` | `--step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream` | identical |
 | EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | identical |
 | EBB36 USB | `... KISEKI_LINK=usb cargo build-small` | `--link usb` | identical |
@@ -1484,30 +1483,27 @@ The probe bus is chosen at build time with `KISEKI_EDDY_PROBE`:
 | `<name>` | the board's `i2c-bus` of that name |
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise) |
 
-The printer config names the bus too (`eddy-probe "eddy" scl=... sda=...` or
-`sensor=`); the host sends it with the probe configuration and the firmware
+The printer config names the bus too (`i2c-bus "probe" scl=... sda=...` or
+`from=` a board bus, used by `eddy-probe "eddy" bus="probe"`); the host sends it with the probe configuration and the firmware
 **refuses a bus it was not built for** (`EddyProbeError::Bus` at bring-up,
 a warning in the device log naming the pins it was built for). So the
 config and the build must agree: `configs/printers/ender3-skr-mini.kdl` uses
-`scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
+`i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
 
 Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
 transfer, 9-clock bus recovery after a failure); a bit-banged master is
 bean ksk-7j8t, not needed on these boards.
 
-Bus clock and pull-ups (user decision 2026-12-01, for a coil board
-without pull-ups):
-
-| variable | values | effect |
-|---|---|---|
-| `KISEKI_EDDY_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms (at least 0.5 ms idle after each poll) and the per-transfer timeout 4 ms (1 ms, 0.25 ms and 1 ms at 400 kHz; `kiseki_proto::eddy_probe_timing`, `ldc1612::poll_gap_us`) |
-| `KISEKI_EDDY_PROBE_PULLUPS` | `external` (default), `internal` | the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) on SCL and SDA |
-
-The printer config must say the same (`eddy-probe { i2c-khz 100;
-i2c-internal-pull-ups #true }`): the host sends it with the probe
-configuration and the image refuses a mismatch (`EddyProbeError::Bus`, the
-log names the build's values). Unset, the image is unchanged. Either
-variable without a probe bus fails the build.
+Bus clock and pull-ups are set at run time (user decision 2026-12-02,
+ksk-i5di; the build options `KISEKI_EDDY_PROBE_KHZ`/`_PULLUPS` of
+2026-12-01 are removed and refused): the printer config's `i2c-bus {
+speed-khz 100; internal-pull-ups #true }` reaches the device in the probe
+configuration's `bus_mode` byte, and the task rebuilds the driver at that
+clock and with the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) when
+asked. At 100 kHz the poll period is 2 ms (at least 0.5 ms idle after each
+poll) and the per-transfer timeout 4 ms (1 ms, 0.25 ms and 1 ms at 400 kHz;
+`kiseki_proto::eddy_probe_timing`). Before any configuration: 400 kHz,
+pull-ups off. `docs/eddy-probe.md` "Firmware".
 
 ### Wiring on the SKR Mini E3 V3.0
 
@@ -1528,8 +1524,7 @@ image uses no USART1, whose TX/RX these pins also carry). **The user's
 Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
-with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
-KISEKI_EDDY_PROBE_PULLUPS=internal`; config `configs/printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
+with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); config `configs/printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1539,8 +1534,8 @@ on PB8/PB9 (EXP1 is the encoder header; any pull-ups there are on the
 display side). **VERIFY** on the SKR schematic and on the coil board:
 if neither has them, fit 2.2 to 4.7 kOhm from SCL and SDA to 3.3 V (to
 3.3 V, never 5 V). The MCU's ~40 kOhm internal pull-ups are too weak
-for 400 kHz; they are enabled only with `KISEKI_EDDY_PROBE_PULLUPS=internal`,
-meant with `KISEKI_EDDY_PROBE_KHZ=100` (rise time about 1.7 µs at 50 pF,
+for 400 kHz; they are enabled only by `internal-pull-ups #true` on the config's bus,
+meant with `speed-khz 100` (rise time about 1.7 µs at 50 pF,
 still above the 1 µs the I2C specification allows at 100 kHz:
 hardware test 195 measures it; `docs/eddy-probe.md` "Firmware").
 Hardware test 92 checks the rise time with external pull-ups. Keep the cable short (a few tens of cm); the
@@ -1707,14 +1702,10 @@ above it); the Eddy USB image is about 100 KB. `KISEKI_DEVICE_ID`,
 file with `placeholder` is refused unless `KISEKI_ALLOW_PLACEHOLDER=1`
 (test image, never flash it).
 
-Probe bus: `KISEKI_EDDY_PROBE_KHZ=100|400` and `KISEKI_EDDY_PROBE_PULLUPS=internal|external`
-as on the STM32 images, but unset this crate builds **100 kHz with
-internal pull-ups** (the Eddy USB's external pull-ups are unconfirmed,
-hardware test #217). The printer config's probe must match:
-`i2c-khz 100` and `i2c-internal-pull-ups #true` (else the device refuses
-the configuration). After #217 shows external pull-ups:
-`KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` and
-drop both config lines.
+Probe bus: the clock and the internal pull-ups are set at run time from
+the printer config's bus, as on the STM32 images (the Eddy USB's board
+file: 400 kHz, pull-ups off, hardware test #217); before any
+configuration 400 kHz with the pull-ups off.
 
 Flash by UF2 (the ROM bootloader; nothing else to install): hold BOOTSEL
 while plugging in USB (or while pressing reset), the board appears as a

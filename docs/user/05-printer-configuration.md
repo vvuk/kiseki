@@ -248,7 +248,12 @@ is set above half of what the belt motors can step.
 ### Probe, heaters, fans
 
 ```kdl
-eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
+i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
+    speed-khz 400            // the default; 100 for a coil board without pull-ups
+    internal-pull-ups #false // the default; #true turns on the MCU's weak pull-ups
+}
+
+eddy-probe "eddy" bus="probe" {
     chip "ldc1612" address=0x2a channel=0
     reference-clock "external" hz=12_000_000
     drive-current 15
@@ -256,7 +261,6 @@ eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
     offset x=0 y=0
     home-trigger-height 2
     home-max-approach 10    // longest Z homing approach with Z unhomed (the default)
-    // i2c-khz 100; i2c-internal-pull-ups #true   // a coil board without pull-ups (build the firmware to match)
     calibrate { height 5; step 0.1; speed 2; max-descent 20; }
 }
 
@@ -277,9 +281,15 @@ fan "hotend-fan" output="main:FAN1" {
 * A board that carries its own probe (the BTT Eddy USB) declares it in its
   board file; name it with `from=` instead of the pins:
   `eddy-probe "eddy" from="eddy:LDC" { offset x=0 y=20; ... }`. The board
-  gives `chip`, `reference-clock`, `i2c-khz` and `i2c-internal-pull-ups`;
-  any of them you write replaces the board's. `from=` cannot be combined
-  with `sensor=`, `scl=` or `sda=`. Simulator only so far.
+  gives `chip` and `reference-clock` (any you write replaces the board's)
+  and its bus with its clock and pull-ups; to change those, write
+  `i2c-bus "ldc" from="eddy:LDC" { speed-khz 100; }` (each child you write
+  replaces the board's). `from=` cannot be combined with `bus=`.
+  Simulator only so far.
+* The bus clock and pull-ups are set by the device when the probe is
+  configured: changing them needs no new firmware. The old spellings on
+  the probe (`sensor=`, `scl=`/`sda=`, `i2c-khz`, `i2c-internal-pull-ups`)
+  are refused with the new form.
 * The probe's I2C pins must be the ones the firmware was built for
   (`KISEKI_EDDY_PROBE`, [Building firmware](02-building-firmware.md)); the device
   refuses another bus.
