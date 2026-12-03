@@ -33,6 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod text;
+
 /// The API version in the [`Hello`]. 0: no compatibility promise.
 pub const API_VERSION: u32 = 0;
 

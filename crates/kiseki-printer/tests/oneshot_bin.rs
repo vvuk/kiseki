@@ -1,0 +1,334 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The real `kiseki-printer` binary as a one-shot (`--sim`, binaries
+//! slice 1): exit codes, the `print` alias, `exec` stopping at the first
+//! error, nothing listening and nothing left behind with two runs in
+//! parallel, and the first and second SIGINT. Real processes: every wait
+//! is bounded, and a child is killed whatever happens.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::disallowed_methods)] // real processes in real time
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn config() -> PathBuf {
+    root().join("configs/printers/ender3-skr-mini.kdl")
+}
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+/// A fresh directory, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!(
+            "kiseki-printer-bin-{tag}-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+    fn entries(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The binary with a private `TMPDIR` and `XDG_RUNTIME_DIR`.
+fn cmd(tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
+    cmd_with(&config(), tmp, run, args)
+}
+
+/// [`cmd`] with another config.
+fn cmd_with(config: &Path, tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"));
+    c.arg("--config")
+        .arg(config)
+        .args(args)
+        .env("TMPDIR", &tmp.0)
+        .env("XDG_RUNTIME_DIR", &run.0)
+        .env_remove("KISEKI_LOCK_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    c
+}
+
+/// Kills the child if the test fails early.
+struct Proc(Option<Child>);
+
+impl Proc {
+    fn new(c: &mut Command) -> Proc {
+        Proc(Some(c.spawn().unwrap()))
+    }
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+    fn id(&self) -> u32 {
+        self.0.as_ref().unwrap().id()
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Wait for a child to exit (at most `secs`), with its output.
+fn finish(p: Proc, secs: u64) -> Output {
+    let mut p = p;
+    let end = Instant::now() + Duration::from_secs(secs);
+    while p.child().try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < end,
+            "the one-shot did not end within {secs} s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.0.take().unwrap().wait_with_output().unwrap()
+}
+
+fn run(tmp: &Dir, rt: &Dir, args: &[&str]) -> Output {
+    finish(Proc::new(&mut cmd(tmp, rt, args)), 120)
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn exit_codes_of_check_run_print_exec_and_usage() {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let o = run(&tmp, &rt, &["check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("Cartesian kinematics"));
+
+    let bad = tmp.0.join("bad.kdl");
+    std::fs::write(&bad, "stepers {}\n").unwrap();
+    let mut c = cmd_with(&bad, &tmp, &rt, &["check"]);
+    let o = finish(Proc::new(&mut c), 60);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    // A config that does not load: a one-shot is not ready (3).
+    let mut c = cmd_with(&bad, &tmp, &rt, &["--sim", "exec", "M114"]);
+    let o = finish(Proc::new(&mut c), 60);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    std::fs::remove_file(&bad).unwrap();
+
+    for args in [
+        &["run"][..],
+        &["--sim", "exec"],
+        &["--sim", "--no-listen", "exec", "M114"],
+        &["--sim", "--pace", "2", "--realtime", "exec", "M114"],
+        &["--bogus", "check"],
+    ] {
+        let o = run(&tmp, &rt, args);
+        assert_eq!(o.status.code(), Some(64), "{args:?}: {}", text(&o));
+    }
+
+    let small = root().join("configs/printers/small-print.gcode");
+    for word in ["run", "print"] {
+        let o = run(&tmp, &rt, &["--sim", word, small.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(0), "{word}: {}", text(&o));
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains("job done: 58 lines of 58"), "{word}: {out}");
+    }
+    let o = run(&tmp, &rt, &["--sim", "run", "/nonexistent/file.gcode"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+
+    let o = run(
+        &tmp,
+        &rt,
+        &["--sim", "exec", "M17; G28", "G1 X9999", "M114"],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        !out.contains("X:"),
+        "M114 after the failing line ran: {out}"
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("G1 X9999:"));
+
+    let o = run(
+        &tmp,
+        &rt,
+        &["--sim", "--quiet", "exec", "M17; G28; G1 X33 F6000; M114"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    // `--quiet`: no output lines.
+    assert!(o.stdout.is_empty(), "{}", text(&o));
+    let o = run(
+        &tmp,
+        &rt,
+        &["--sim", "exec", "M17; G28; G1 X33 F6000; M114"],
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("X:33.0000"),
+        "{}",
+        text(&o)
+    );
+
+    // Nothing left behind: no private data directory, no socket.
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+    assert_eq!(rt.entries(), Vec::<String>::new());
+}
+
+/// Socket inodes of a process that are listening (TCP, TCP6 or Unix).
+fn listening(pid: u32) -> Vec<String> {
+    let mut inodes = BTreeSet::new();
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    for fd in fds.flatten() {
+        if let Ok(l) = std::fs::read_link(fd.path())
+            && let Some(i) = l
+                .to_str()
+                .and_then(|s| s.strip_prefix("socket:["))
+                .and_then(|s| s.strip_suffix(']'))
+        {
+            inodes.insert(i.to_string());
+        }
+    }
+    let mut found = Vec::new();
+    for t in ["tcp", "tcp6"] {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/net/{t}")).unwrap_or_default();
+        for l in s.lines().skip(1) {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            // st 0A: LISTEN; field 9: inode.
+            if f.len() > 9 && f[3] == "0A" && inodes.contains(f[9]) {
+                found.push(format!("{t} {}", f[1]));
+            }
+        }
+    }
+    let s = std::fs::read_to_string(format!("/proc/{pid}/net/unix")).unwrap_or_default();
+    for l in s.lines().skip(1) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        // Flags 00010000: __SO_ACCEPTCON (listening); field 6: inode.
+        if f.len() > 6 && f[3] == "00010000" && inodes.contains(f[6]) {
+            found.push(format!("unix {}", f.get(7).unwrap_or(&"")));
+        }
+    }
+    found
+}
+
+/// Two one-shots at once share nothing: neither listens, neither leaves a
+/// file, both succeed.
+#[test]
+fn two_oneshots_in_parallel_listen_nowhere_and_leave_nothing() {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let args = ["--sim", "--pace", "10", "exec", "M17; G4 S10; M105"];
+    let a = Proc::new(&mut cmd(&tmp, &rt, &args));
+    let b = Proc::new(&mut cmd(&tmp, &rt, &args));
+    // Look while both run (the dwell is 1 s of real time at 10x).
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut looked = 0;
+    while Instant::now() < end && looked < 20 {
+        for p in [&a, &b] {
+            let l = listening(p.id());
+            assert!(l.is_empty(), "a one-shot listens: {l:?}");
+        }
+        looked += 1;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (oa, ob) = (finish(a, 120), finish(b, 120));
+    assert_eq!(oa.status.code(), Some(0), "{}", text(&oa));
+    assert_eq!(ob.status.code(), Some(0), "{}", text(&ob));
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+    assert_eq!(rt.entries(), Vec::<String>::new());
+}
+
+fn kill(pid: u32, sig: &str) {
+    let st = Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success(), "kill {sig} {pid}");
+}
+
+/// Start `run` paced, wait for the job to be running, send SIGINT `n`
+/// times; the exit code.
+fn interrupted(n: usize) -> (Output, Dir) {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let small = root().join("configs/printers/small-print.gcode");
+    let mut p = Proc::new(&mut cmd(
+        &tmp,
+        &rt,
+        &["--sim", "--pace", "10", "run", small.to_str().unwrap()],
+    ));
+    let stdout = p.child().stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in BufReader::new(stdout).lines() {
+            let Ok(l) = l else { break };
+            let _ = tx.send(l);
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut lines = Vec::new();
+    loop {
+        let l = rx
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("the job never ran: {lines:?}"));
+        let running = l.starts_with("running");
+        lines.push(l);
+        if running {
+            break;
+        }
+    }
+    // Back to back: the second must come before the cancel has ended
+    // the run.
+    for _ in 0..n {
+        kill(p.id(), "-INT");
+    }
+    let o = finish(p, 60);
+    let mut rest: Vec<String> = rx.try_iter().collect();
+    lines.append(&mut rest);
+    let mut o = o;
+    o.stdout = lines.join("\n").into_bytes();
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+    (o, rt)
+}
+
+#[test]
+fn a_first_sigint_cancels_with_130_a_second_halts_with_131() {
+    let (o, _rt) = interrupted(1);
+    assert_eq!(o.status.code(), Some(130), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("job cancelled"),
+        "{}",
+        text(&o)
+    );
+    let (o, _rt) = interrupted(2);
+    assert_eq!(o.status.code(), Some(131), "{}", text(&o));
+}

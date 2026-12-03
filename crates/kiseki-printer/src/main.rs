@@ -3,7 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `kiseki-printer`: the host daemon (`docs/daemon-proposal.md`), slices 1
-//! and 2: the config's real devices, or a simulated printer with `--sim`.
+//! and 2: the config's real devices, or a simulated printer with `--sim`;
+//! and the same core as a one-shot command (`docs/binaries-proposal.md`,
+//! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
 //! kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
@@ -11,7 +13,20 @@
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
 //!               [--telemetry[=PATH|ADDR:PORT]]
+//! kiseki-printer --config FILE [COMMON] check
+//! kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
+//!               [--data DIR] [--quiet] run FILE | print FILE | exec LINE...
 //! ```
+//!
+//! One-shot (`run`, `exec`): no listener unless `--socket`/`--listen`, a
+//! private temporary data directory removed at exit unless `--data`,
+//! bring-up once (failure: exit 3), under `--sim` virtual time as fast as
+//! the CPU allows unless `--pace N`/`--realtime`; the end is the daemon's
+//! shutdown (every device halted, heaters off, motors released). First
+//! SIGINT/SIGTERM: the job cancelled (`run`) or the queue cleared and the
+//! line aborted (`exec`), exit 130; a second: emergency stop, exit 131;
+//! SIGUSR1: emergency stop, exit 1; SIGHUP ignored. Exit codes in
+//! `kiseki_printer::oneshot`.
 //!
 //! * without `--sim`: the devices of the config over their links (serial
 //!   path, USB id, CAN). A device that is absent or does not answer leaves
@@ -56,6 +71,7 @@
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use kiseki_printer::oneshot::{self, Out, Signals};
 use kiseki_printer::server::{self, ServerOptions};
 use kiseki_printer::{Daemon, DaemonOptions};
 use std::path::PathBuf;
@@ -67,13 +83,33 @@ use std::time::Duration;
 const SIM_LINK_DELAY: Duration = Duration::from_micros(100);
 const SIM_LINK_JITTER: Duration = Duration::from_micros(50);
 
+/// What the process does.
+#[derive(Debug, Clone, PartialEq)]
+enum Cmd {
+    /// No subcommand: the daemon.
+    Daemon,
+    /// `check`: load and check the config.
+    Check,
+    /// `run FILE` / `print FILE`.
+    Run(PathBuf),
+    /// `exec LINE...` (`-`: stdin).
+    Exec(Vec<String>),
+}
+
+impl Cmd {
+    fn oneshot(&self) -> bool {
+        matches!(self, Cmd::Run(_) | Cmd::Exec(_))
+    }
+}
+
 struct Opts {
     config: PathBuf,
     board_dirs: Vec<PathBuf>,
     include_dirs: Vec<PathBuf>,
     sim: bool,
     seed: u64,
-    pace: f64,
+    /// `--pace N` as given.
+    pace: Option<f64>,
     realtime: bool,
     no_rt: bool,
     socket: Option<PathBuf>,
@@ -82,29 +118,58 @@ struct Opts {
     static_dir: Option<PathBuf>,
     data: Option<PathBuf>,
     telemetry: Option<Listen>,
+    quiet: bool,
+    cmd: Cmd,
 }
 
 const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]";
+[--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
+       kiseki-printer --config FILE [COMMON] check
+       kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
+run FILE | print FILE | exec LINE...";
 
-fn parse(args: &[String]) -> Result<Opts, String> {
+/// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
+/// section 2), 1 for the daemon as before.
+struct Usage {
+    code: i32,
+    msg: String,
+}
+
+fn parse(args: &[String]) -> Result<Opts, Usage> {
+    let sub = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "check" | "run" | "print" | "exec"));
+    let code = if sub {
+        kiseki_printer::oneshot::EXIT_USAGE
+    } else {
+        1
+    };
+    parse_inner(args).map_err(|msg| Usage { code, msg })
+}
+
+fn parse_inner(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         config: PathBuf::new(),
         board_dirs: Vec::new(),
         include_dirs: Vec::new(),
         sim: false,
         seed: 1,
-        pace: 1.0,
+        pace: None,
         realtime: false,
         no_rt: false,
-        socket: kiseki_api::default_socket(),
-        listen: Some(kiseki_api::DEFAULT_ADDR.into()),
+        socket: None,
+        listen: None,
         allow_origins: Vec::new(),
         static_dir: None,
         data: None,
         telemetry: None,
+        quiet: false,
+        cmd: Cmd::Daemon,
     };
+    let mut no_listen = false;
+    // Daemon-only options given (refused with a subcommand).
+    let mut daemon_only: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| {
@@ -119,26 +184,61 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--sim" => o.sim = true,
             "--realtime" => o.realtime = true,
             "--no-rt" => o.no_rt = true,
+            "--quiet" => o.quiet = true,
             "--seed" => {
                 o.seed = val("--seed")?
                     .parse()
                     .map_err(|_| "--seed: an unsigned integer")?;
             }
             "--pace" => {
-                o.pace = val("--pace")?
-                    .parse()
-                    .ok()
-                    .filter(|v: &f64| v.is_finite() && *v > 0.0)
-                    .ok_or("--pace: a positive number (1 = real time)")?;
+                o.pace = Some(
+                    val("--pace")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| v.is_finite() && *v > 0.0)
+                        .ok_or("--pace: a positive number (1 = real time)")?,
+                );
             }
             "--socket" => o.socket = Some(val("--socket")?.into()),
             "--listen" => o.listen = Some(val("--listen")?),
-            "--no-listen" => o.listen = None,
-            "--allow-origin" => o.allow_origins.push(val("--allow-origin")?),
-            "--static" => o.static_dir = Some(val("--static")?.into()),
+            "--no-listen" => {
+                no_listen = true;
+                daemon_only = Some("--no-listen");
+            }
+            "--allow-origin" => {
+                o.allow_origins.push(val("--allow-origin")?);
+                daemon_only = Some("--allow-origin");
+            }
+            "--static" => {
+                o.static_dir = Some(val("--static")?.into());
+                daemon_only = Some("--static");
+            }
             "--data" => o.data = Some(val("--data")?.into()),
             "--telemetry" => o.telemetry = Some(Listen::default_unix()),
             "-h" | "--help" => return Err(USAGE.into()),
+            // A subcommand ends the options.
+            "check" => {
+                o.cmd = Cmd::Check;
+                if let Some(x) = it.next() {
+                    return Err(format!("check takes no arguments (`{x}`)\n{USAGE}"));
+                }
+            }
+            "run" | "print" => {
+                let file = it
+                    .next()
+                    .ok_or_else(|| format!("{a} needs FILE (the G-code file to print)"))?;
+                if let Some(x) = it.next() {
+                    return Err(format!("{a} takes one FILE (`{x}`)\n{USAGE}"));
+                }
+                o.cmd = Cmd::Run(file.into());
+            }
+            "exec" => {
+                let lines: Vec<String> = it.by_ref().cloned().collect();
+                if lines.is_empty() {
+                    return Err(format!("exec needs LINE... (G-code; `-`: stdin)\n{USAGE}"));
+                }
+                o.cmd = Cmd::Exec(lines);
+            }
             a => match a.strip_prefix("--telemetry=") {
                 Some(v) => o.telemetry = Some(Listen::parse(v)),
                 None => return Err(format!("unknown argument `{a}`\n{USAGE}")),
@@ -148,14 +248,51 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if o.config.as_os_str().is_empty() {
         return Err(format!("--config FILE is required\n{USAGE}"));
     }
-    if o.socket.is_none() {
+    if o.realtime && o.pace.is_some() {
+        return Err("--pace and --realtime exclude each other".into());
+    }
+    if !o.sim && (o.realtime || o.pace.is_some()) {
+        return Err("--pace and --realtime apply to --sim only".into());
+    }
+    if o.cmd != Cmd::Daemon
+        && let Some(f) = daemon_only
+    {
         return Err(format!(
-            "{} with --socket PATH",
-            kiseki_api::NO_DEFAULT_SOCKET
+            "{f} applies to the daemon only (no subcommand)\n{USAGE}"
         ));
     }
-    if !o.sim && (o.realtime || o.pace != 1.0) {
-        return Err("--pace and --realtime apply to --sim only".into());
+    match &o.cmd {
+        Cmd::Daemon => {
+            if o.socket.is_none() {
+                o.socket = kiseki_api::default_socket();
+            }
+            if o.socket.is_none() {
+                return Err(format!(
+                    "{} with --socket PATH",
+                    kiseki_api::NO_DEFAULT_SOCKET
+                ));
+            }
+            if o.listen.is_none() && !no_listen {
+                o.listen = Some(kiseki_api::DEFAULT_ADDR.into());
+            }
+            if no_listen {
+                o.listen = None;
+            }
+        }
+        Cmd::Check => {
+            for (given, f) in [
+                (o.socket.is_some(), "--socket"),
+                (o.listen.is_some(), "--listen"),
+                (o.data.is_some(), "--data"),
+                (o.telemetry.is_some(), "--telemetry"),
+                (o.quiet, "--quiet"),
+            ] {
+                if given {
+                    return Err(format!("{f} does not apply to check\n{USAGE}"));
+                }
+            }
+        }
+        Cmd::Run(_) | Cmd::Exec(_) => {}
     }
     Ok(o)
 }
@@ -211,7 +348,9 @@ fn load_config(
     .map_err(|e| e.to_string().lines().map(String::from).collect::<Vec<_>>())
 }
 
-fn run(o: Opts) -> Result<(), String> {
+/// The daemon, or a one-shot: `Ok(code)` is the exit code.
+fn run(o: Opts) -> Result<i32, String> {
+    let oneshot = o.cmd.oneshot();
     let printer = o
         .config
         .file_stem()
@@ -229,13 +368,30 @@ fn run(o: Opts) -> Result<(), String> {
     let config = load();
     if let Err(e) = &config {
         eprintln!("config: {}", e.join("\n"));
+        if oneshot {
+            return Ok(oneshot::EXIT_NOT_READY);
+        }
     }
     if let Ok(c) = &config {
         for w in &c.warnings {
             eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
         }
     }
-    let data = o.data.clone().unwrap_or_else(|| default_data(&printer));
+    if let Cmd::Run(f) = &o.cmd
+        && !f.is_file()
+    {
+        // Before any device is touched.
+        eprintln!("kiseki-printer: {}: not a readable file", f.display());
+        return Ok(oneshot::EXIT_FAILED);
+    }
+    // A one-shot without `--data`: a private temporary directory, removed
+    // at exit; no latch file and no journal in it (decision 5).
+    let private = oneshot && o.data.is_none();
+    let data = match &o.data {
+        Some(d) => d.clone(),
+        None if private => make_private_dir()?,
+        None => default_data(&printer),
+    };
     let gcode_dir = data.join("gcode");
     std::fs::create_dir_all(&gcode_dir).map_err(|e| format!("{}: {e}", gcode_dir.display()))?;
 
@@ -298,17 +454,24 @@ fn run(o: Opts) -> Result<(), String> {
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
-    dopts.reload = Some(Box::new(move || {
-        let r = load();
-        if let Err(e) = &r {
-            eprintln!("config reload: {}", e.join("\n"));
-        }
-        r
-    }));
-    // The emergency-stop latch outlives the process.
-    dopts.latch_file = Some(latch_file(&data, o.sim));
-    // The last job outlives the process too (reported, never resumed).
-    dopts.journal_file = Some(journal_file(&data, o.sim));
+    if oneshot {
+        // Bring-up once: a failure ends the run (exit 3).
+        dopts.retry = None;
+    } else {
+        dopts.reload = Some(Box::new(move || {
+            let r = load();
+            if let Err(e) = &r {
+                eprintln!("config reload: {}", e.join("\n"));
+            }
+            r
+        }));
+    }
+    if !private {
+        // The emergency-stop latch outlives the process.
+        dopts.latch_file = Some(latch_file(&data, o.sim));
+        // The last job outlives the process too (reported, never resumed).
+        dopts.journal_file = Some(journal_file(&data, o.sim));
+    }
     // A failed thread anywhere in the process (the daemon's own through
     // their guards, any other through the panic hook): the main loop
     // below halts the machine and exits non-zero, so a supervisor restarts
@@ -333,6 +496,7 @@ fn run(o: Opts) -> Result<(), String> {
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let sigs: Arc<Signals> = Arc::default();
     // The signal handlers (signal-hook's) only write to a pipe; this
     // thread reads it. Registered before the daemon starts so a signal
     // never takes the default action (SIGUSR1's is to terminate).
@@ -347,6 +511,7 @@ fn run(o: Opts) -> Result<(), String> {
     let early_estop = Arc::new(AtomicBool::new(false));
     {
         let (stop, slot, early) = (stop.clone(), estop_slot.clone(), early_estop.clone());
+        let sigs = sigs.clone();
         // A real-time thread outside any virtual world: it only hands the
         // stop to the daemon's intake, which never blocks.
         #[allow(clippy::disallowed_methods)] // a plain OS thread blocking on the signal pipe
@@ -354,6 +519,10 @@ fn run(o: Opts) -> Result<(), String> {
             .name("signals".into())
             .spawn(move || {
                 for sig in signals.forever() {
+                    if oneshot {
+                        oneshot_signal(sig, &sigs, &slot, &early);
+                        continue;
+                    }
                     if sig == signal_hook::consts::SIGHUP {
                         // Queued as an API `config.reload`; before the
                         // daemon exists the config is being loaded anyway.
@@ -385,15 +554,30 @@ fn run(o: Opts) -> Result<(), String> {
     }
 
     let pace_stop = Arc::new(AtomicBool::new(false));
+    // The daemon holds virtual time to real time by default; a one-shot
+    // runs it as fast as the CPU allows unless `--pace` is given.
+    let pace = match (o.pace, oneshot) {
+        (Some(p), _) => Some(p),
+        (None, false) => Some(1.0),
+        (None, true) => None,
+    };
     let pacer = if !o.sim {
         eprintln!("devices: real, from the config");
         None
     } else if virtual_time {
-        eprintln!("sim: virtual time, paced at {}x real time", o.pace);
-        clock
-            .pace(o.pace, Duration::from_millis(10), pace_stop.clone())
-            .transpose()
-            .map_err(|e| e.to_string())?
+        match pace {
+            Some(p) => {
+                eprintln!("sim: virtual time, paced at {p}x real time");
+                clock
+                    .pace(p, Duration::from_millis(10), pace_stop.clone())
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+            }
+            None => {
+                eprintln!("sim: virtual time, as fast as possible");
+                None
+            }
+        }
     } else {
         eprintln!("sim: real time");
         None
@@ -407,6 +591,49 @@ fn run(o: Opts) -> Result<(), String> {
         .static_dir
         .clone()
         .or_else(kiseki_httpd::default_static_dir);
+    if oneshot {
+        let srv = if o.socket.is_some() || o.listen.is_some() {
+            match server::start(
+                &daemon.handle(),
+                ServerOptions {
+                    unix: o.socket.clone(),
+                    tcp: o.listen.clone(),
+                    allow_origins: Vec::new(),
+                    static_dir: None,
+                },
+            ) {
+                Ok(s) => {
+                    if let Some(p) = s.unix_path() {
+                        eprintln!("api: unix socket {} (mode 0600)", p.display());
+                    }
+                    if let Some(a) = s.tcp_addr() {
+                        eprintln!("api: ws://{a}/api/ws");
+                    }
+                    Some(s)
+                }
+                Err(e) => {
+                    daemon.shutdown();
+                    return Err(format!("listen: {e}"));
+                }
+            }
+        } else {
+            None
+        };
+        let code = run_oneshot(&o, &daemon, &sigs, &clock, &failed);
+        let handle = daemon.handle();
+        daemon.shutdown();
+        if let Some(t) = failed.get() {
+            fail_exit(&handle, t);
+        }
+        if let Some(s) = srv {
+            s.shutdown();
+        }
+        pace_stop.store(true, Ordering::SeqCst);
+        if let Some(p) = pacer {
+            let _ = p.join();
+        }
+        return Ok(code);
+    }
     let srv = server::start(
         &daemon.handle(),
         ServerOptions {
@@ -468,7 +695,7 @@ fn run(o: Opts) -> Result<(), String> {
     if let Some(p) = pacer {
         let _ = p.join();
     }
-    Ok(())
+    Ok(0)
 }
 
 /// Exit code after a failed thread.
@@ -487,7 +714,7 @@ fn start_exit_timer() {
             .name("fatal-exit".into())
             .spawn(|| {
                 std::thread::sleep(FATAL_HALT_LIMIT);
-                std::process::exit(EXIT_THREAD_FAILED);
+                exit(EXIT_THREAD_FAILED);
             });
     });
 }
@@ -499,7 +726,7 @@ fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
     eprintln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
     start_exit_timer();
     h.fatal("kiseki-printer process");
-    std::process::exit(EXIT_THREAD_FAILED);
+    exit(EXIT_THREAD_FAILED);
 }
 
 /// The latch file in the data directory: the simulator keeps its own, so
@@ -520,12 +747,286 @@ fn journal_file(data: &std::path::Path, sim: bool) -> PathBuf {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match parse(&args).and_then(run) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+    let o = match parse(&args) {
+        Ok(o) => o,
+        Err(u) => {
+            eprintln!("kiseki-printer: {}", u.msg);
+            return code(u.code);
+        }
+    };
+    if o.cmd == Cmd::Check {
+        return code(check(&o));
+    }
+    let r = run(o);
+    cleanup();
+    match r {
+        Ok(c) => code(c),
         Err(e) => {
             eprintln!("kiseki-printer: {e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+fn code(c: i32) -> std::process::ExitCode {
+    std::process::ExitCode::from(u8::try_from(c).unwrap_or(1))
+}
+
+/// `check`: load and check the config, print its summary (exit 0), or
+/// the diagnostics (exit 1). Opens nothing.
+fn check(o: &Opts) -> i32 {
+    match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
+        Ok(cfg) => {
+            for w in &cfg.warnings {
+                eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
+            }
+            print!("{}", cfg.summary());
+            oneshot::EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("{}", e.join("\n"));
+            oneshot::EXIT_FAILED
+        }
+    }
+}
+
+/// The private data directory of a one-shot, removed by [`cleanup`].
+static PRIVATE_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// A new private directory `$TMPDIR/kiseki-printer-<pid>-<n>` (mode 0700).
+fn make_private_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for n in 0..1000u32 {
+        let d = base.join(format!("kiseki-printer-{}-{n}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => {
+                if let Ok(mut g) = PRIVATE_DIR.lock() {
+                    *g = Some(d.clone());
+                }
+                return Ok(d);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", d.display())),
+        }
+    }
+    Err(format!("no free private directory in {}", base.display()))
+}
+
+/// Remove the private data directory and restore the terminal: on every
+/// exit path of a one-shot (`std::process::exit` runs no destructors).
+fn cleanup() {
+    tty::restore();
+    let d = PRIVATE_DIR.lock().ok().and_then(|mut g| g.take());
+    if let Some(d) = d {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// `std::process::exit` after [`cleanup`].
+fn exit(code: i32) -> ! {
+    cleanup();
+    std::process::exit(code)
+}
+
+/// A signal in a one-shot. SIGINT/SIGTERM are counted (the run loop
+/// cancels or aborts at the first); the second sends the emergency stop
+/// at once, a third exits at once. SIGUSR1 is the emergency stop. SIGHUP
+/// is ignored (no reload in a one-shot).
+fn oneshot_signal(
+    sig: i32,
+    sigs: &Signals,
+    slot: &std::sync::OnceLock<kiseki_printer::DaemonHandle>,
+    early: &AtomicBool,
+) {
+    let estop = || {
+        early.store(true, Ordering::SeqCst);
+        if let Some(h) = slot.get()
+            && early.swap(false, Ordering::SeqCst)
+        {
+            h.estop_from_signal();
+        }
+    };
+    match sig {
+        signal_hook::consts::SIGHUP => eprintln!("signal: SIGHUP ignored (one-shot)"),
+        signal_hook::consts::SIGUSR1 => {
+            eprintln!("signal: SIGUSR1, emergency stop");
+            sigs.estop();
+            estop();
+        }
+        _ => match sigs.stop() {
+            1 => eprintln!("\nsignal: stopping cleanly (again to halt at once)"),
+            2 => {
+                eprintln!("signal: emergency stop");
+                estop();
+            }
+            _ => exit(oneshot::EXIT_HALTED),
+        },
+    }
+}
+
+/// The one-shot after the daemon started: wait for the session, run the
+/// command, return its exit code (the caller shuts the daemon down).
+fn run_oneshot(
+    o: &Opts,
+    daemon: &Daemon,
+    sigs: &Signals,
+    clock: &kiseki_time::Clock,
+    failed: &kiseki_printer::FailedThread,
+) -> i32 {
+    use std::io::Write;
+    let c = daemon.handle().client();
+    if let Err((code, why)) = oneshot::wait_ready(&c, sigs) {
+        eprintln!("kiseki-printer: {why}");
+        return code;
+    }
+    if failed.get().is_some() {
+        return oneshot::EXIT_THREAD_FAILED;
+    }
+    #[allow(clippy::disallowed_methods)] // wall time of the run, for the footer only
+    let wall0 = std::time::Instant::now();
+    let t0 = clock.now();
+    let quiet = o.quiet;
+    let code = match &o.cmd {
+        Cmd::Run(path) => {
+            use std::io::IsTerminal;
+            let term = std::io::stdout().is_terminal();
+            let keys = term && !quiet && std::io::stdin().is_terminal();
+            if keys {
+                eprintln!("keys: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt)");
+                tty::keys(daemon.handle());
+            }
+            let (mut last_state, mut last_plain) = (String::new(), None::<f64>);
+            let mut out = |m: Out| match m {
+                Out::Job(st, heaters) => {
+                    if quiet {
+                        return;
+                    }
+                    let changed = st.state != last_state;
+                    last_state.clone_from(&st.state);
+                    let line = kiseki_api::text::job_line(&st, &heaters);
+                    if term {
+                        print!("\r{line}\x1b[K");
+                        if changed {
+                            println!();
+                        }
+                        let _ = std::io::stdout().flush();
+                    } else if changed || last_plain.is_none_or(|t| st.elapsed_s >= t + 10.0) {
+                        last_plain = Some(st.elapsed_s);
+                        println!("{line}");
+                    }
+                }
+                Out::Text(t) => {
+                    if !quiet {
+                        println!("{t}");
+                    }
+                }
+                Out::Error(e) => eprintln!("{e}"),
+                Out::Final(f) => {
+                    if term && !quiet {
+                        println!();
+                    }
+                    println!("{f}");
+                }
+            };
+            oneshot::run_job(&c, path, sigs, &mut out)
+        }
+        Cmd::Exec(args) => {
+            let lines = match oneshot::split_lines(args, &mut std::io::stdin().lock()) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("kiseki-printer: stdin: {e}");
+                    return oneshot::EXIT_USAGE;
+                }
+            };
+            let mut out = |m: Out| match m {
+                Out::Text(t) if !quiet => println!("{t}"),
+                Out::Error(e) => eprintln!("{e}"),
+                Out::Final(f) => println!("{f}"),
+                _ => {}
+            };
+            oneshot::exec_lines(&c, &lines, sigs, &mut out)
+        }
+        Cmd::Daemon | Cmd::Check => oneshot::EXIT_USAGE,
+    };
+    tty::restore();
+    if o.sim && !quiet {
+        let machine = clock.elapsed(t0).as_secs_f64();
+        #[allow(clippy::disallowed_methods)] // wall time, for the footer only
+        let wall = wall0.elapsed().as_secs_f64().max(1e-9);
+        eprintln!(
+            "machine time {machine:.1} s, wall time {wall:.1} s, {:.1}x real time",
+            machine / wall
+        );
+    }
+    code
+}
+
+/// Terminal keys for `run` (`p`/`r`/`c`, as the standalone `print`).
+mod tty {
+    use kiseki_api::Call;
+    use kiseki_printer::{DaemonHandle, Sink};
+    use std::sync::Arc;
+
+    /// The terminal settings to restore (`stty -g`) while keys are read.
+    static SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    struct Nowhere;
+    impl Sink for Nowhere {
+        fn send(&self, _: &Arc<kiseki_api::ServerMessage>) {}
+    }
+
+    /// Restore the terminal if keys were read (every exit path).
+    pub fn restore() {
+        let saved = SAVED.lock().ok().and_then(|mut g| g.take());
+        if let (Some(s), Ok(t)) = (saved, std::fs::File::open("/dev/tty")) {
+            let _ = std::process::Command::new("stty").arg(s).stdin(t).status();
+        }
+    }
+
+    /// Put the terminal in cbreak mode and read keys on a thread outside
+    /// every clock; each key is one request (`job.pause`, `job.resume`,
+    /// `job.cancel`) from a client of its own, whose answers go nowhere.
+    pub fn keys(h: DaemonHandle) {
+        use std::io::Read;
+        let tty = || std::fs::File::open("/dev/tty").ok();
+        let saved = tty().and_then(|t| {
+            std::process::Command::new("stty")
+                .arg("-g")
+                .stdin(t)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        });
+        if let Ok(mut g) = SAVED.lock() {
+            *g = saved;
+        }
+        if let Some(t) = tty() {
+            let _ = std::process::Command::new("stty")
+                .args(["-icanon", "-echo", "min", "1"])
+                .stdin(t)
+                .status();
+        }
+        let c = h.connect(Arc::new(Nowhere));
+        #[allow(clippy::disallowed_methods)] // a plain OS thread blocking on the terminal
+        let _ = std::thread::Builder::new()
+            .name("keys".into())
+            .spawn(move || {
+                let mut b = [0u8; 1];
+                let mut stdin = std::io::stdin();
+                let mut id = 1u64;
+                while stdin.read(&mut b).is_ok_and(|n| n == 1) {
+                    let call = match b[0] {
+                        b'p' | b'P' => Call::JobPause,
+                        b'r' | b'R' => Call::JobResume,
+                        b'c' | b'C' => Call::JobCancel,
+                        _ => continue,
+                    };
+                    h.submit(c, id, call);
+                    id += 1;
+                }
+            });
     }
 }
 

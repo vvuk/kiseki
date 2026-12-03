@@ -54,7 +54,7 @@ use kiseki_machine::{
 };
 use kiseki_time::{Clock, Joiner, Monitor};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -403,6 +403,10 @@ struct Shared {
     /// A config loaded (at start or by a reload): a machine can come up.
     config_ok: AtomicBool,
     gcode_dir: PathBuf,
+    /// Job files given by path from inside the process
+    /// ([`DaemonHandle::start_job_path`]), by (client, request id): taken
+    /// by the `job.start` they belong to.
+    job_paths: Mutex<HashMap<(u64, u64), PathBuf>>,
     unknown: UnknownPolicy,
     job_status_interval: Duration,
     inbox: Monitor<Inbox>,
@@ -1055,6 +1059,7 @@ impl Daemon {
             config: Mutex::new(config),
             config_ok: AtomicBool::new(config_ok),
             gcode_dir,
+            job_paths: Mutex::default(),
             unknown,
             job_status_interval,
             inbox: Monitor::new(clock, Inbox::default()),
@@ -1576,6 +1581,21 @@ impl DaemonHandle {
         self.push(Incoming::Call(c, id, call));
     }
 
+    /// `job.start` of a file given by any path, from inside the process
+    /// only (the one-shot `kiseki-printer run FILE`,
+    /// `docs/binaries-proposal.md` section 3): the job runs `path`, under
+    /// its file name, with no copy into the G-code directory. On the wire
+    /// `job.start` still names a file of the G-code directory. Queued and
+    /// answered exactly as a `job.start` with request id `id`.
+    pub fn start_job_path(&self, c: ClientId, id: u64, path: &std::path::Path) {
+        let file = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        lock(&self.shared.job_paths).insert((c.0, id), path.to_path_buf());
+        self.submit(c, id, Call::JobStart(kiseki_api::JobStartParams { file }));
+    }
+
     /// Emergency stop from outside the API (the SIGUSR1 thread of
     /// `kiseki-printer`): exactly an API `estop` (latch, queue drained with
     /// `cancelled`, `Machine::halt`; during bring-up remembered and applied
@@ -1734,6 +1754,19 @@ impl LocalClient {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         self.handle.submit(self.id, id, call);
         id
+    }
+
+    /// [`DaemonHandle::start_job_path`] from this client; returns the
+    /// request id.
+    pub fn start_job_path(&self, path: &std::path::Path) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        self.handle.start_job_path(self.id, id, path);
+        id
+    }
+
+    /// The daemon it is a client of.
+    pub fn handle(&self) -> &DaemonHandle {
+        &self.handle
     }
 
     /// Send raw text, as a connection would.
@@ -3632,8 +3665,12 @@ impl CommandThread {
     /// thread until the job's final state.
     fn job(&mut self, m: &Arc<Machine>, client: ClientId, id: u64, file: &str, estop_seq: u64) {
         let s = self.s.clone();
+        let given = lock(&s.job_paths).remove(&(client.0, id));
         let open = || -> Result<Job, ApiError> {
-            let path = files::resolve(&s.gcode_dir, file)?;
+            let path = match given {
+                Some(p) => p,
+                None => files::resolve(&s.gcode_dir, file)?,
+            };
             // Not during an eddy calibration session (PROPOSED, review of
             // slice 1): it would switch heaters on and then fail at its
             // first move. Also checked at intake; here for a job queued

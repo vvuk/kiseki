@@ -1,0 +1,367 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The one-shot commands of `kiseki-printer` (`run FILE`, `exec LINE...`)
+//! as library functions over an in-process [`LocalClient`]
+//! (`docs/binaries-proposal.md` sections 2, 3 and 8; slice 1).
+//!
+//! The binary brings the daemon core up with no listener, waits for the
+//! session ([`wait_ready`]), runs one of [`run_job`] or [`exec_lines`] and
+//! ends through `Daemon::shutdown` (every device halted, heaters off,
+//! motors released). These functions only talk to the core through the
+//! client; they block on the daemon's clock, so tests run them in virtual
+//! time on a participant thread.
+//!
+//! Signals reach them through [`Signals`]: the binary's signal thread
+//! counts SIGINT/SIGTERM and marks SIGUSR1 (and sends the SIGUSR1 and
+//! second-signal emergency stops itself, lock-free); the loops here look
+//! at it at least every [`POLL`] of the clock and act: the first stop
+//! cancels the job (`run`) or clears the queue and aborts the running line
+//! (`exec`).
+
+use crate::core::LocalClient;
+use kiseki_api::{
+    ApiError, Call, GcodeRunParams, HeaterState, JobStatus, Notification, OutputResult, StateDoc,
+    Summary, Topic, TopicsParams,
+};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+/// Done: `run` job `done`, every `exec` line answered OK, `check` loads.
+pub const EXIT_OK: i32 = 0;
+/// Failed: a line answered with an error, the job failed, the machine
+/// faulted (an emergency stop included), `check` diagnostics.
+pub const EXIT_FAILED: i32 = 1;
+/// The job was cancelled, not by a signal (a terminal key, another client).
+pub const EXIT_CANCELLED: i32 = 2;
+/// Not ready: config error, no device, bring-up failed, latched at start,
+/// board owned by another process.
+pub const EXIT_NOT_READY: i32 = 3;
+/// Usage.
+pub const EXIT_USAGE: i32 = 64;
+/// A daemon thread failed.
+pub const EXIT_THREAD_FAILED: i32 = 70;
+/// Stopped by the first SIGINT/SIGTERM (clean cancel or abort).
+pub const EXIT_SIGNAL: i32 = 130;
+/// A second SIGINT/SIGTERM: halted at once (emergency-stop path).
+pub const EXIT_HALTED: i32 = 131;
+
+/// How often the loops look at [`Signals`] and the daemon's health at
+/// most (daemon clock).
+pub const POLL: Duration = Duration::from_millis(100);
+
+/// What the signal thread saw. Any thread; never blocks.
+#[derive(Debug, Default)]
+pub struct Signals {
+    stops: AtomicU32,
+    estop: AtomicBool,
+}
+
+impl Signals {
+    /// A SIGINT or SIGTERM; returns how many there have been.
+    pub fn stop(&self) -> u32 {
+        self.stops.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// A SIGUSR1 (an emergency stop, sent by the caller).
+    pub fn estop(&self) {
+        self.estop.store(true, Ordering::SeqCst);
+    }
+
+    /// SIGINT/SIGTERM so far.
+    pub fn stops(&self) -> u32 {
+        self.stops.load(Ordering::SeqCst)
+    }
+
+    /// Whether SIGUSR1 came.
+    pub fn estopped(&self) -> bool {
+        self.estop.load(Ordering::SeqCst)
+    }
+}
+
+/// What the one-shot shows; the binary prints it (terminal line, plain
+/// lines, `--quiet`), tests collect it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// Job progress with the heaters as last published.
+    Job(Box<JobStatus>, Vec<HeaterState>),
+    /// Output of a line or the job (stdout).
+    Text(String),
+    /// An error or a note (stderr; shown with `--quiet` too).
+    Error(String),
+    /// The closing line (shown with `--quiet` too).
+    Final(String),
+}
+
+/// The hint added to a bring-up refused because another process owns a
+/// device (`docs/binaries-proposal.md` decision 6).
+pub const OWNED_HINT: &str =
+    "hint: a running kiseki-printer owns this printer; send it commands with kiseki-cli";
+
+/// Wait until the session is up and idle (bring-up once, no retry).
+/// `Err((code, message))`: [`EXIT_NOT_READY`] with the reason, or
+/// [`EXIT_SIGNAL`]/[`EXIT_HALTED`] when stopped meanwhile.
+pub fn wait_ready(c: &LocalClient, sig: &Signals) -> Result<StateDoc, (i32, String)> {
+    let clock = c.handle().clock().clone();
+    loop {
+        if let Some(code) = stopped_code(sig) {
+            return Err((code, "stopped during bring-up".into()));
+        }
+        let d = c
+            .state()
+            .map_err(|e| (EXIT_NOT_READY, format!("state.get: {}", e.message)))?;
+        match d.summary {
+            Summary::Connecting => clock.sleep(Duration::from_millis(20)),
+            Summary::Idle => return Ok(d),
+            Summary::ConfigError => {
+                let why = d.config.errors.join("\n");
+                return Err((EXIT_NOT_READY, format!("config: {why}")));
+            }
+            Summary::Faulted => {
+                let why = d
+                    .machine
+                    .as_ref()
+                    .and_then(|m| m.reason.clone())
+                    .unwrap_or_else(|| "faulted".into());
+                return Err((EXIT_NOT_READY, format!("machine faulted at start: {why}")));
+            }
+            other => {
+                let mut why = d.last_error.clone().unwrap_or_else(|| other.to_string());
+                if why.contains("in use by another Kiseki process") {
+                    why = format!("{why}\n{OWNED_HINT}");
+                }
+                return Err((EXIT_NOT_READY, format!("bring-up failed: {why}")));
+            }
+        }
+    }
+}
+
+/// 131 after a second stop, else 130 after one, else none.
+fn stopped_code(sig: &Signals) -> Option<i32> {
+    match sig.stops() {
+        0 => None,
+        1 => Some(EXIT_SIGNAL),
+        _ => Some(EXIT_HALTED),
+    }
+}
+
+/// `run FILE` (alias `print FILE`): `path` as a print job through the
+/// core (`start_job_path`), progress to `out`, until the job's final state.
+/// Returns the exit code.
+pub fn run_job(
+    c: &LocalClient,
+    path: &std::path::Path,
+    sig: &Signals,
+    out: &mut dyn FnMut(Out),
+) -> i32 {
+    let _ = c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Job, Topic::State],
+    }));
+    let id = c.start_job_path(path);
+    let mut cancel_sent = false;
+    let mut heaters: Vec<HeaterState> = Vec::new();
+    // The answer to `job.start` (the job has started, or it was refused).
+    loop {
+        if let Some(code) = health(c, sig) {
+            return code;
+        }
+        if sig.stops() == 1 && !cancel_sent {
+            cancel_sent = true;
+            c.send(Call::JobCancel);
+        }
+        if let Some(r) = c.wait(Some(id), POLL) {
+            if let Err(e) = r.into_result() {
+                out(Out::Error(format!("{}: {}", path.display(), e.message)));
+                return stopped_code(sig).unwrap_or(EXIT_FAILED);
+            }
+            break;
+        }
+    }
+    let mut last: Option<JobStatus> = None;
+    let fin = 'run: loop {
+        if let Some(code) = health(c, sig) {
+            return code;
+        }
+        if sig.stops() >= 1 && !cancel_sent {
+            cancel_sent = true;
+            c.send(Call::JobCancel);
+        }
+        let Some(n) = c.next_notification(POLL) else {
+            continue;
+        };
+        let mut batch = vec![n];
+        batch.extend(c.take_notifications());
+        for n in batch {
+            match n {
+                Notification::Job(st) => {
+                    let done = is_final(&st.state);
+                    out(Out::Job(Box::new(st.clone()), heaters.clone()));
+                    last = Some(st.clone());
+                    if done {
+                        break 'run st;
+                    }
+                }
+                Notification::State(d) => {
+                    heaters.clone_from(&d.heaters);
+                    // The job's own final notification is the normal end;
+                    // this catches one that was missed.
+                    if d.job.is_none()
+                        && !matches!(d.summary, Summary::Printing | Summary::Paused)
+                        && let Some(j) = d.last_job.as_ref()
+                        && last.is_some()
+                    {
+                        break 'run j.status.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    let state = c.state().ok();
+    let machine = state
+        .as_ref()
+        .and_then(|d| d.machine.as_ref())
+        .map(|m| m.state.clone());
+    out(Out::Final(kiseki_api::text::job_end_line(
+        &fin,
+        machine.as_deref(),
+    )));
+    if let Some(code) = stopped_code(sig).filter(|c| *c == EXIT_HALTED) {
+        return code;
+    }
+    let faulted = state
+        .as_ref()
+        .is_some_and(|d| d.summary == Summary::Faulted);
+    if sig.estopped() || faulted {
+        return EXIT_FAILED;
+    }
+    match fin.state.as_str() {
+        "done" => EXIT_OK,
+        "cancelled" if sig.stops() >= 1 => EXIT_SIGNAL,
+        "cancelled" => EXIT_CANCELLED,
+        _ => EXIT_FAILED,
+    }
+}
+
+fn is_final(state: &str) -> bool {
+    matches!(state, "done" | "cancelled" | "failed")
+}
+
+/// A failed daemon thread (70) or a second stop (131): the loops end at
+/// once; the binary then exits through its own paths.
+fn health(c: &LocalClient, sig: &Signals) -> Option<i32> {
+    if c.handle().failed() {
+        return Some(EXIT_THREAD_FAILED);
+    }
+    (sig.stops() >= 2).then_some(EXIT_HALTED)
+}
+
+/// `exec LINE...`: each line as console G-code (`gcode.run`), in order,
+/// output to `out`; stops at the first line answered with an error (exit
+/// 1, decision 8). Returns the exit code.
+pub fn exec_lines(
+    c: &LocalClient,
+    lines: &[String],
+    sig: &Signals,
+    out: &mut dyn FnMut(Out),
+) -> i32 {
+    let mut aborted = false;
+    for line in lines {
+        if let Some(code) = stopped_code(sig) {
+            return code;
+        }
+        let id = c.send(Call::GcodeRun(GcodeRunParams { line: line.clone() }));
+        let r = loop {
+            if let Some(code) = health(c, sig) {
+                return code;
+            }
+            if sig.stops() >= 1 && !aborted {
+                aborted = true;
+                c.send(Call::QueueClear);
+                c.send(Call::MachineAbort);
+            }
+            if let Some(r) = c.wait(Some(id), POLL) {
+                break r;
+            }
+        };
+        match r.into_result() {
+            Ok(v) => {
+                let o: Result<OutputResult, _> = serde_json::from_value(v);
+                for l in o.map(|o| o.output).unwrap_or_default() {
+                    out(Out::Text(l));
+                }
+            }
+            Err(ApiError { message, .. }) => {
+                out(Out::Error(format!("{line}: {message}")));
+                return stopped_code(sig).unwrap_or(EXIT_FAILED);
+            }
+        }
+        if sig.estopped() {
+            return EXIT_FAILED;
+        }
+    }
+    if sig.estopped() {
+        return EXIT_FAILED;
+    }
+    stopped_code(sig).unwrap_or(EXIT_OK)
+}
+
+/// The console lines of `exec`'s arguments: each argument is one or more
+/// lines separated by `;`; `-` stands for the lines of `stdin`. Blank
+/// lines are dropped.
+pub fn split_lines(
+    args: &[String],
+    stdin: &mut dyn std::io::BufRead,
+) -> std::io::Result<Vec<String>> {
+    let mut v = Vec::new();
+    for a in args {
+        if a == "-" {
+            let mut s = String::new();
+            stdin.read_to_string(&mut s)?;
+            v.extend(
+                s.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from),
+            );
+        } else {
+            v.extend(
+                a.split(';')
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from),
+            );
+        }
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_arguments_split_on_semicolons_and_read_stdin() {
+        let mut stdin = std::io::Cursor::new("G28\n\n  M114 \n");
+        let v = split_lines(
+            &["G90; G1 X10".into(), "-".into(), " ; ".into(), "M84".into()],
+            &mut stdin,
+        )
+        .unwrap();
+        assert_eq!(v, ["G90", "G1 X10", "G28", "M114", "M84"]);
+    }
+
+    #[test]
+    fn signals_count_stops() {
+        let s = Signals::default();
+        assert_eq!(stopped_code(&s), None);
+        assert_eq!(s.stop(), 1);
+        assert_eq!(stopped_code(&s), Some(EXIT_SIGNAL));
+        assert_eq!(s.stop(), 2);
+        assert_eq!(stopped_code(&s), Some(EXIT_HALTED));
+        assert!(!s.estopped());
+        s.estop();
+        assert!(s.estopped());
+    }
+}

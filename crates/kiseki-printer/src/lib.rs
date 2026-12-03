@@ -27,6 +27,7 @@ pub mod core;
 mod eddy;
 pub mod files;
 pub mod journal;
+pub mod oneshot;
 pub mod server;
 
 pub use crate::core::{

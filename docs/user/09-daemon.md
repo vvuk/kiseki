@@ -252,6 +252,54 @@ finished as `interrupted`. A job that did not finish is never shown as
 behind at shutdown (only the event log says so); 70 means a daemon
 thread failed.
 
+## One-shot commands
+
+The same program runs one command and exits (`kiseki-printer` slice 1;
+simulator only so far, hardware test 251). It brings the printer up once,
+acts through the same command queue, emergency-stop latch and job runner
+as the daemon, and ends through the daemon's shutdown (every device
+halted, heaters off, motors released).
+
+```sh
+kiseki-printer --config configs/printers/ender3-skr-mini.kdl check
+kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/small-print.gcode
+kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim print configs/printers/small-print.gcode   # the same
+kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec "M17; G28" "G1 X50 Y50 F6000" M114
+echo M105 | kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec -
+```
+
+| command | does |
+|---|---|
+| `check` | load and check the config, print its summary; opens no device |
+| `run FILE`, `print FILE` | FILE (any path; not copied anywhere) as a print job. On a terminal one live line and the keys `p` pause, `r` resume, `c` cancel; otherwise a line every 10 s of machine time |
+| `exec LINE...` | console lines in order (`;` separates lines in one argument, `-` reads stdin); each line's output as it is answered; stops at the first line that fails. Moves need the motors enabled: start with `M17` |
+
+Options go before the command. Unlike the daemon a one-shot listens on
+nothing unless `--socket PATH` or `--listen ADDR:PORT` is given (then
+`kiseki-cli --daemon PATH` can watch or cancel it), keeps its data in a
+private temporary directory removed at exit unless `--data DIR` is given
+(then the emergency-stop latch and job journal there count, as for the
+daemon), tries the bring-up once, and under `--sim` runs virtual time as
+fast as the computer allows (`--pace N`: N times real time;
+`--realtime`: the real clock). `--quiet` prints only errors and the final
+line. Two `--sim` one-shots never collide. On real devices it takes the
+same device locks as the daemon: a board a running daemon owns is refused
+before a byte is sent, with a hint to use `kiseki-cli`.
+
+| exit code | meaning |
+|---|---|
+| 0 | done (job `done`, every line OK, config loads) |
+| 1 | a line failed, the job failed, the machine faulted or was stopped by SIGUSR1, `check` found errors, the file is not readable |
+| 2 | the job was cancelled (a `c` key or another client) |
+| 3 | not ready: config error, no device, bring-up failed, latched at start, board owned by another process |
+| 64 | usage |
+| 70 | an internal thread failed (the machine was halted) |
+| 130 | the first Ctrl-C / SIGTERM: the job cancelled cleanly or the line aborted |
+| 131 | a second one: emergency stop; a third exits at once |
+
+SIGHUP is ignored. A first signal during a long `G4` takes effect when the
+dwell ends.
+
 ## The command-line client
 
 `kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's

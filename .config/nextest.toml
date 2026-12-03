@@ -52,7 +52,7 @@ realtime = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = """
     (package(kiseki-machine) & binary(realtime))
-  | (package(kiseki-printer) & (binary(real_device) | binary(server) | binary(signal) | binary(devices)))
+  | (package(kiseki-printer) & (binary(real_device) | binary(server) | binary(signal) | binary(devices) | binary(oneshot_bin)))
   | (package(kiseki-host) & (binary(serial_pty) | binary(triggered_links)))
   | (package(kiseki-flash) & (binary(pty) | binary(katapult_pty) | binary(katapult_interrupt)))
 """

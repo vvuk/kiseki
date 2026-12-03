@@ -358,3 +358,65 @@ the SKR) adds its hwtest bean under ksk-esyi when built.
 
 The user confirmed every other choice of this document ("everything else is
 fine"). OPEN: G-code for a heater that is neither extruder nor bed.
+
+## 15. Slice 1 as built (ksk-ifx4; simulator only)
+
+Built: `kiseki-printer --config FILE ... check | run FILE | print FILE |
+exec LINE...`; with no subcommand the daemon exactly as before.
+
+| piece | where |
+|---|---|
+| grammar, defaults, signal thread, private data directory, terminal keys, footer | `crates/kiseki-printer/src/main.rs` |
+| `wait_ready`, `run_job`, `exec_lines`, `split_lines`, `Signals`, exit-code constants | `crates/kiseki-printer/src/oneshot.rs` (library, so the loops run in virtual time in tests) |
+| `DaemonHandle::start_job_path` / `LocalClient::start_job_path` | `core.rs`: the path is kept by (client, request id) beside a normal queued `job.start` naming the file's name; the job takes the path instead of resolving the name in the G-code directory. Not reachable from the wire |
+| `kiseki_api::text`: `hms`, `job_line`, `job_end_line` | `crates/kiseki-api/src/text.rs` (pure formatting) |
+
+How a one-shot runs: the config loads (a failure is exit 3); `run` checks
+the file is readable (exit 1 before any device is touched); the data
+directory is `--data DIR` (then the latch file and journal as the daemon)
+or a new `$TMPDIR/kiseki-printer-<pid>-<n>` (mode 0700, no latch file, no
+journal, removed on every exit path); `DaemonOptions::retry = None`, no
+reload loader; the server starts only for `--socket`/`--listen` (no web
+app, no extra origins); `wait_ready` polls the state until `idle` (exit 0
+path) or `no-device`/`config-error`/`faulted` (exit 3; an ownership refusal
+gets the hint "a running kiseki-printer owns this printer; send it commands
+with kiseki-cli"); then `run_job` or `exec_lines`; then
+`Daemon::shutdown` (every device halted, heaters off, motors released) and
+the exit code.
+
+Signals: the signal thread counts SIGINT/SIGTERM in `Signals` and sends the
+emergency stop itself (lock-free `estop_from_signal`) on the second and on
+SIGUSR1; the loops look at `Signals` every 100 ms of the daemon's clock and
+send `job.cancel` (`run`) or `queue.clear` + `machine.abort` (`exec`) on
+the first. A third SIGINT/SIGTERM exits at once (131, no shutdown path; the
+devices' host-loss timeout is the backstop). A signal during bring-up lets
+it finish, then the run ends through the shutdown path with 130/131.
+
+Differences from sections 2 and 3 (smaller options taken):
+
+- The progress line has the job fields and the heaters (from the `state`
+  topic) but not the queue figures of today's `print` line: they are not
+  in the API's `JobStatus`. The end of a `--sim` run prints machine time,
+  wall time and the speed-up on stderr; no motion statistics (slice 2's
+  `--stats`).
+- `exec` does not enable the motors: lines run as console G-code through
+  the daemon, which refuses moves while the motors are released; start with
+  `M17` (`run` enables as `job.start` does).
+- Daemon-only options (`--no-listen`, `--allow-origin`, `--static`) with a
+  subcommand, and `--socket`/`--listen`/`--data`/`--telemetry`/`--quiet`
+  with `check`, are usage errors (64). Without a subcommand a usage error
+  stays exit 1, as before.
+- `machine.abort` does not end a console dwell (`G4`): a first signal during
+  a long `G4` in `exec` takes effect when the dwell ends.
+- `--sim-pty`, `--sim-scale` and the other slice-2 options do not exist yet.
+
+Tests: `crates/kiseki-printer/tests/oneshot.rs` (in process, virtual time:
+`run` by path, codes 0/2/130/131/1 for done, cancel by another client,
+first stop, second stop, emergency stop with heaters off; `exec` order,
+first-error stop, abort of a running move; bring-up once with code 3 and
+the owner hint), `tests/oneshot_bin.rs` (the binary, `--sim`, real time:
+codes 0/1/3/64 of `check`, `run`, `print`, `exec`; `--quiet`; two one-shots
+in parallel with no listening socket of any kind and nothing left in
+`TMPDIR` or `XDG_RUNTIME_DIR`; SIGINT once 130, twice 131). Hardware: test
+251 (ksk-ifx4's hwtest bean) runs `run`/`exec` on the SKR and checks the
+end state; not run.

@@ -1144,3 +1144,11 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | Device tool named `kiseki-device`, own crate | says what it talks to | DECIDED (user, 2026-12-03) | same, section 7 |
 | Standalone path stays as `kiseki-cli --config` until its removal slice | open hwtest procedures keep working unedited | DECIDED (user, 2026-12-03) | same, section 13 |
 | Heating a heater that is neither the extruder nor the bed from G-code | no named-heater G-code yet | OPEN | same, section 5 |
+| One-shot `exec` does not enable the motors itself: its lines are console G-code and moves need `M17` first (`run` enables as `job.start` does) | the daemon's console rule unchanged; the smaller option | PROPOSED (agent, ksk-ifx4) | [binaries-proposal](binaries-proposal.md) section 15 |
+| Daemon-only options (`--no-listen`, `--allow-origin`, `--static`) with a subcommand, and `--socket`/`--listen`/`--data`/`--telemetry`/`--quiet` with `check`, are usage errors (64); without a subcommand a usage error stays exit 1 | an option that would do nothing is refused rather than ignored; the daemon's behaviour unchanged | PROPOSED (agent, ksk-ifx4) | same |
+| A third SIGINT/SIGTERM in a one-shot exits at once (131) without the shutdown path | a hung shutdown must not trap the user; the devices' host-loss timeout releases the drivers | PROPOSED (agent, ksk-ifx4) | same |
+| `run FILE` with an unreadable file exits 1 before bring-up | nothing is touched for a typo | PROPOSED (agent, ksk-ifx4) | same |
+| The one-shot progress line has no queue figures (not in the API's `JobStatus`); a `--sim` one-shot ends with machine time, wall time and speed-up on stderr; `--listen` in a one-shot serves the API only (no web app) | smaller option; the API is unchanged in slice 1 | PROPOSED (agent, ksk-ifx4) | same |
+| `start_job_path`: the path is held by (client, request id) beside a normal `job.start` naming the file's name; the job takes the path instead of resolving the name | no new wire method; every `job.start` rule (estop, eddy session, queue) applies unchanged | impl (ksk-ifx4) | same |
+| One-shot loops live in the library (`kiseki_printer::oneshot`) and look at the signal counters every 100 ms of the daemon clock; the signal thread sends the emergency stops itself | testable in virtual time; the stop never waits for a loop | impl (ksk-ifx4) | same |
+
