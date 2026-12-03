@@ -35,7 +35,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   crystal check failed` before the PLL is set up, then run the 400 MHz
   tree from the HSI locked out (`BootCheck`, detail `0x04` in the top
   byte and the measured count below; LED five flashes then off), enumerate
-  on USB, `$CLI --serial $DEV identify` prints `fault reported: ...
-  BootCheck ...` and the cause, and `$CLI --serial $DEV bootloader`
+  on USB, `$DEVICE --serial $DEV identify` prints `fault reported: ...
+  BootCheck ...` and the cause, and `$DEVICE --serial $DEV bootloader`
   reaches Katapult; nothing is driven (test 111 measures it). Test 156
   covers the same states with a faked failure on the real crystal.

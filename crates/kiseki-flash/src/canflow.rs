@@ -333,7 +333,7 @@ fn running(
             "{name} runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x}): its state and its chip id \
              cannot be read, and an image from before the chip-id hash was redefined (2026-12-02) reports it with another \
              meaning, so the Katapult node it would become cannot be addressed. Nothing was touched. Put it into Katapult \
-             another way (its double reset or button, or the bootloader request of the kiseki-cli that matches its image) \
+             another way (its double reset or button, or the bootloader request of the kiseki-device that matches its image) \
              and run this again with --katapult-uuid <its UUID> ({}; the UUID is the low 6 bytes of fasthash64 of the chip id)",
             ident.schema_hash,
             waiting(env, iface)
@@ -507,7 +507,7 @@ fn wait_for_node(
                 "no Katapult node with {name}'s UUID {} answered on {iface} within {} s. Nothing was written. Katapult nodes \
                  seen: {}; nodes of other boards are never used. {name} is probably running its old image (the reset did not \
                  reach Katapult; a Katapult built for another bit rate is not heard), or its Katapult has another UUID than the \
-                 one computed from the chip id (hardware test 238). Check with `kiseki-cli devices --can {iface}`; power-cycle \
+                 one computed from the chip id (hardware test 238). Check with `kiseki-device devices --can {iface}`; power-cycle \
                  to start the old image. {name} may be waiting in Katapult: {}",
                 uuid_hex(uuid),
                 p.timeouts.bootloader.as_secs(),
@@ -687,7 +687,7 @@ fn come_back(
         if env.interrupted() {
             return Err(Failure::failed(format!(
                 "interrupted while waiting for {name} to come back: the image was written and the board started; \
-                 it was NOT checked that the new image runs. Check with `kiseki-cli devices --can {iface}`"
+                 it was NOT checked that the new image runs. Check with `kiseki-device devices --can {iface}`"
             )));
         }
         clock.sleep(p.timeouts.poll);
@@ -701,7 +701,7 @@ fn come_back(
     Err(Failure::failed(format!(
         "{name} did not come back under id `{new_id}` on {iface} within {} s (Kiseki devices seen: {seen}).{old} \
          The image was written and read back through Katapult, then started; it may not start, or the board waits in \
-         Katapult again. Check `kiseki-cli devices --can {iface}`; to flash again, reach Katapult by its double reset or \
+         Katapult again. Check `kiseki-device devices --can {iface}`; to flash again, reach Katapult by its double reset or \
          button and run with --katapult-uuid <its UUID>",
         p.timeouts.come_back.as_secs()
     )))

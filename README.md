@@ -46,14 +46,14 @@ Tests that need a virtual CAN interface skip themselves if `vcan0` is absent.
 
 ## Try it
 
-The CLI starts a simulated device in-process when no CAN interface is given:
+The device tool starts a simulated device in-process when no CAN interface is given:
 
 ```sh
-cargo run -p kiseki-cli -- identify          # device info and schema check
-cargo run -p kiseki-cli -- clock             # estimate the device clock
+cargo run -p kiseki-device -- identify          # device info and schema check
+cargo run -p kiseki-device -- clock             # estimate the device clock
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
-cargo run -p kiseki-cli -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
-cargo run -p kiseki-cli -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
+cargo run -p kiseki-device -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
+cargo run -p kiseki-device -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 Over a (virtual) CAN bus, with the simulator as a separate process:
@@ -61,7 +61,7 @@ Over a (virtual) CAN bus, with the simulator as a separate process:
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
 cargo run -p kiseki-sim --features socketcan -- --can vcan0 &
-cargo run -p kiseki-cli --features socketcan -- --can vcan0 identify
+cargo run -p kiseki-device --features socketcan -- --can vcan0 identify
 ```
 
 Over a serial port (a USB CDC-ACM board, see `fw/README.md`), or the simulator
@@ -69,8 +69,8 @@ on a pty:
 
 ```sh
 cargo run -p kiseki-sim --features serial -- --pty      # prints the pty path, e.g. /dev/pts/7
-cargo run -p kiseki-cli -- --serial /dev/pts/7 identify
-cargo run -p kiseki-cli -- --serial /dev/ttyACM0 clock  # a real board
+cargo run -p kiseki-device -- --serial /dev/pts/7 identify
+cargo run -p kiseki-device -- --serial /dev/ttyACM0 clock  # a real board
 ```
 
 ## Documentation

@@ -18,11 +18,11 @@ Implementation: ksk-dhie
 - **Equipment:** as #151 (SKR Mini E3 V3.0, USB, debug probe for the
   defmt log), 12/24 V on for `driver setup`, no motor.
 - **Build:** the step-2 commit, `cargo build-fw btt-skr-mini-e3-v3.0 --board`.
-- **Do:** `$CLI --serial $DEV driver setup 0 --current 0.6`, then
-  `$CLI --serial $DEV stream` three times, the second and third with
-  `while :; do $CLI --serial $DEV identify; done` running in another
+- **Do:** `$DEVICE --serial $DEV driver setup 0 --current 0.6`, then
+  `$DEVICE --serial $DEV stream` three times, the second and third with
+  `while :; do $DEVICE --serial $DEV identify; done` running in another
   shell (USB traffic delays `link_work`); then
-  `$CLI --serial $DEV motor disable 0`.
+  `$DEVICE --serial $DEV motor disable 0`.
 - **Expected:** every run prints `streamed 201 segments, N checks, final
   position P (bit-exact)` with no fault (no `QueueUnderrun`) and no
   `tx_dropped` in the log; under traffic the same.

@@ -8,7 +8,9 @@
 > `sync-toggle`, CAN and the host-loss release have **not** run on
 > hardware.
 
-`kiseki-cli` talks to one device at a time with the commands on this page.
+`kiseki-device` talks to one device at a time with the commands on this page
+(it was the device half of `kiseki-cli`; `kiseki-cli` keeps the printer client,
+`docs/binaries-proposal.md`).
 Driving a whole printer from a config is on
 [Running a print on the simulator](06-running-a-print.md).
 
@@ -16,17 +18,17 @@ Driving a whole printer from a config is on
 
 | option | talks to |
 |---|---|
-| none | a simulated device started inside the CLI's own process; it lives for that one command |
+| none | a simulated device started inside the tool's own process; it lives for that one command |
 | `--serial PATH` | a USB serial device (`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`), or the pty of a `kiseki-sim --pty` |
-| `--can IFNAME [--id DEVICE-ID]` | a device on a CAN interface (needs the CLI built with `--features socketcan`); the bus is brought up as a host does, with discovery |
+| `--can IFNAME [--id DEVICE-ID]` | a device on a CAN interface (needs `kiseki-device` built with `--features socketcan`); the bus is brought up as a host does, with discovery |
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
 A device another Kiseki program owns (a running `kiseki-printer`, another
-`kiseki-cli`) is refused before anything is sent: `... is in use by
+`kiseki-device` or `kiseki-cli`) is refused before anything is sent: `... is in use by
 another Kiseki process (pid N, kiseki-printer); stop that process ...`.
 There is no override: two programs on one serial port steal each other's
 replies. Ask the daemon (`kiseki-cli --daemon status`) or stop it first.
-This holds for every name of the board: before opening a path, the CLI
+This holds for every name of the board: before opening a path, the tool
 reads the USB id of the board behind it from the kernel (nothing is sent)
 and is refused if another program owns that id, even while that program
 has no port open (the board just reset or came back as another
@@ -39,15 +41,15 @@ does:
 ```sh
 cargo build -p kiseki-sim --features serial
 target/debug/kiseki-sim --pty          # prints the pty path, for example /dev/pts/17
-kiseki-cli --serial /dev/pts/17 identify
+kiseki-device --serial /dev/pts/17 identify
 ```
 
 ## Finding devices
 
 ```sh
-kiseki-cli devices                     # Kiseki USB devices by id
-kiseki-cli devices --can can0          # passive scan of a CAN bus (changes nothing)
-kiseki-cli devices --sim-bus 2         # the same scan on a simulated bus with 2 devices
+kiseki-device devices                     # Kiseki USB devices by id
+kiseki-device devices --can can0          # passive scan of a CAN bus (changes nothing)
+kiseki-device devices --sim-bus 2         # the same scan on a simulated bus with 2 devices
 ```
 
 ```text
@@ -84,13 +86,13 @@ The hash mismatch becomes that one WARNING line (naming the device and both
 hashes) and the machine comes up; every other check stays (schema hash, device
 id and previous id, link kind, and what the device itself refuses, for example an
 eddy probe bus built for other pins). The image may lack what the config relies
-on: use it for tests, not for printing. `kiseki-cli` without `--config` talks to any
+on: use it for tests, not for printing. `kiseki-device` talks to any
 image.
 
 ## identify
 
 ```sh
-kiseki-cli identify
+kiseki-device identify
 ```
 
 ```text
@@ -138,7 +140,7 @@ How to read it:
 |---|---|
 | first line | device id, device build hash, firmware version, and whether the firmware's protocol matches this host tool. `compatible` is what you want |
 | `schema_hash`, `protocol_version` | must equal the host's, or `identify` fails with a message to reflash |
-| `board_hash` | the device build hash: identifies the board file, the link and the firmware options the image was built with. `kiseki-cli board check <file>` prints the board and link part; `kiseki-cli --config <printer.kdl> machine status` refuses an image built with other options than the config asks for, `kiseki-cli` without `--config` does not check it |
+| `board_hash` | the device build hash: identifies the board file, the link and the firmware options the image was built with. `kiseki-device board check <file>` prints the board and link part; `kiseki-cli --config <printer.kdl> machine status` refuses an image built with other options than the config asks for, `kiseki-cli` without `--config` does not check it |
 | `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32G0 board (SKR Mini, EBB36) reports 8 000 000 and 800 (10 kHz), the Octopus H723 400 (20 kHz); an experimental timed-step G0 image 1600 (5 kHz) |
 | `motors`, `queue_depth` | motor channels and segment queue slots per motor |
 | `pins` | host-controllable toggle pins; 0 on a default firmware image |
@@ -160,7 +162,7 @@ locked out until reset: ...
 ## clock
 
 ```sh
-kiseki-cli clock
+kiseki-device clock
 ```
 
 ```text
@@ -174,8 +176,8 @@ less (8 ticks are 1 us on the STM32 boards).
 ## Faults and stopping
 
 ```sh
-kiseki-cli halt             # stop all motion, discard queues; a latched fault stays
-kiseki-cli clear-fault      # clear the latched fault and re-arm
+kiseki-device halt             # stop all motion, discard queues; a latched fault stays
+kiseki-device clear-fault      # clear the latched fault and re-arm
 ```
 
 ```text
@@ -189,16 +191,16 @@ no fault was latched
 ## Host-loss timeout
 
 ```sh
-kiseki-cli host-timeout             # query
-kiseki-cli host-timeout 30          # seconds, 1 to 86400
-kiseki-cli host-timeout off         # never release (use with care)
+kiseki-device host-timeout             # query
+kiseki-device host-timeout 30          # seconds, 1 to 86400
+kiseki-device host-timeout off         # never release (use with care)
 ```
 
 ```text
 host-loss timeout: 5 s (motion stops and every driver is released after that long without a host message)
 ```
 
-The setting is in RAM only; a device reset restores 5 s. Because the CLI
+The setting is in RAM only; a device reset restores 5 s. Because the tool
 exits after each command, a motor enabled with `motor enable` is released
 about 5 s later unless the next command arrives in time.
 
@@ -219,11 +221,11 @@ been configured since the device started. On real hardware this needs the
 motor supply on.
 
 ```sh
-kiseki-cli --serial $DEV driver info 0
-kiseki-cli --serial $DEV driver setup 0 --current 0.6
-kiseki-cli --serial $DEV driver status 0
-kiseki-cli --serial $DEV motor enable 0
-kiseki-cli --serial $DEV motor disable 0
+kiseki-device --serial $DEV driver info 0
+kiseki-device --serial $DEV driver setup 0 --current 0.6
+kiseki-device --serial $DEV driver status 0
+kiseki-device --serial $DEV motor enable 0
+kiseki-device --serial $DEV motor disable 0
 ```
 
 ```text
@@ -242,14 +244,14 @@ has its own line (Octopus).
 Without the configuration the device answers:
 
 ```text
-error: motor 0: driver not configured since the device started; run `kiseki-cli driver setup 0 --current <A>` first
+error: motor 0: driver not configured since the device started; run `kiseki-device driver setup 0 --current <A>` first
 ```
 
 ## Streaming a test move
 
 ```sh
-kiseki-cli --serial $DEV stream                 # a demo move on motor 0
-kiseki-cli --serial $DEV move 0 3200 1          # motor 0, 3200 microsteps in 1 s
+kiseki-device --serial $DEV stream                 # a demo move on motor 0
+kiseki-device --serial $DEV move 0 3200 1          # motor 0, 3200 microsteps in 1 s
 ```
 
 ```text
@@ -270,8 +272,8 @@ hardware.
 
 ```sh
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # once: writes schema-out/
-kiseki-cli call kiseki/clock
-kiseki-cli call kiseki/motion/pos '{"motor":0}'
+kiseki-device call kiseki/clock
+kiseki-device call kiseki/motion/pos '{"motor":0}'
 ```
 
 ```text
@@ -290,8 +292,8 @@ refused unless the device is a **bench image** (firmware feature
 move.
 
 ```sh
-kiseki-cli --serial $DEV bench stream --profile a --seconds 30     # a real bench image
-kiseki-cli --sim-bench bench stream --profile a --seconds 2        # the simulated one
+kiseki-device --serial $DEV bench stream --profile a --seconds 30     # a real bench image
+kiseki-device --sim-bench bench stream --profile a --seconds 2        # the simulated one
 ```
 
 | profile | what streams |
@@ -368,7 +370,7 @@ config's.
 ## Reboot into the bootloader
 
 ```sh
-kiseki-cli --serial $DEV bootloader      # not run while writing this
+kiseki-device --serial $DEV bootloader      # not run while writing this
 ```
 
 An STM32 board resets into Katapult; an RP2040 board (Eddy USB) reboots into
@@ -382,4 +384,4 @@ See [Flashing](03-flashing.md).
 on one, endstop on the other, the stop relayed by the host) and prints the
 `TriggeredReport`. `home ...` and `sync-toggle ...` do the equivalent on two
 real devices; they have not been run on hardware. Their options are in the
-usage text at the top of `crates/kiseki-cli/src/main.rs`.
+usage text at the top of `crates/kiseki-device/src/main.rs`.

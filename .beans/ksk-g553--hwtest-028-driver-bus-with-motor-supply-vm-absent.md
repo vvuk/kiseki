@@ -15,7 +15,7 @@ Implementation: blt-7gto
 
 - [ ] **Closes:** blt-7gto (bench behaviour without VM).
 - **Equipment:** USB only, **no 12/24 V**.
-- **Do:** `$CLI --serial $DEV driver read 0 ioin`, `driver setup 0 --current 0.5`,
+- **Do:** `$DEVICE --serial $DEV driver read 0 ioin`, `driver setup 0 --current 0.5`,
   `motor enable 0`, `motor disable 0`.
 - **Expected:** `driver read` fails with `driver register access failed:
   NoReply` (not `BadEcho`: the MCU's own bytes still echo through the
@@ -23,7 +23,7 @@ Implementation: blt-7gto
   datasheet says VCC_IO "does not supply IC logic part" (p. 10); the logic is
   fed from the internal 5 V regulator off VS. `driver setup` fails the same
   way at its first read. `motor enable 0` fails with "motor 0: driver not
-  configured ... run `kiseki-cli driver setup 0`" (protocol 8 gate);
+  configured ... run `kiseki-device driver setup 0`" (protocol 8 gate);
   `motor disable 0` succeeds. Record if instead the line is held low (echo fails: `BadEcho`), which
   would mean an unpowered TMC2209 clamps PDN_UART. Then switch VM on and
   repeat test 27 without a reset: expect it to work and test 30's

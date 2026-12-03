@@ -19,7 +19,7 @@ run on the simulator only. The firmware has always accepted order-3
 segments (the evaluator's `d3`), but no print stream with cubic segments
 has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
-- [ ] `kiseki-cli --serial PATH bench stream --profile b` (recorded print
+- [ ] `kiseki-device --serial PATH bench stream --profile b` (recorded print
   segments of `configs/printers/test-print.gcode`, now about 14 % cubic on the
   Ender example): expected no fault, the final position check bit-exact,
   motion tick cost within the burst image's budget (`fw/README.md`); record

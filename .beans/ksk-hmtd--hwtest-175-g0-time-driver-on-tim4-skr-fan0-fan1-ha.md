@@ -24,7 +24,7 @@ AF1), 100 Hz (one frequency, one timer). The SKR board hash changed, so
 every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM has been measured on PC6/PC7.
 
 - [ ] Time driver on TIM4 (normal image, no test fans): the board
-  enumerates over USB, `kiseki-cli --serial $DEV identify` answers, clock
+  enumerates over USB, `kiseki-device --serial $DEV identify` answers, clock
   exchange converges (`clock` shows offset and drift settling), the
   supervisor/status task keeps running (LED 1 Hz, no watchdog or
   `StatusStalled` reset over 5 minutes: Embassy's timers wake). Log shows
@@ -41,7 +41,7 @@ every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM ha
     log lines.
 - [ ] PWM on the real fan pins (OPEN, needs a fan or an analyser lead on
   PC6 and PC7 (FAN0/FAN1 header or the MOSFET gate), 3.3 V logic):
-  `kiseki-cli --serial $DEV fan 0 50%` and `fan 1 25%`, then 0 % and 100 %.
+  `kiseki-device --serial $DEV fan 0 50%` and `fan 1 25%`, then 0 % and 100 %.
   Expected: 100 Hz square wave on PC6 at 50 % and on PC7 at 25 % (high =
   on, `active-low=#false`), 0 % and 100 % constant; changing one fan's
   duty does not disturb the other; a fan on FAN0/FAN1 spins accordingly.

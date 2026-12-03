@@ -89,7 +89,7 @@ are therefore data: no board has its own source file.
 The hash reported at identify (`board::BOARD_HASH`) is the *device build
 hash* of the resolved device instance (`Device::build_hash`): the board
 file's hash combined with the name of the chosen link, because the input
-table and other indices depend on both. `kiseki-cli board check FILE` prints
+table and other indices depend on both. `kiseki-device board check FILE` prints
 the board hash and that base device build hash for each link. The hash an
 image reports folds the firmware-shaping build options on top
 (`BuildOptions::build_hash`, `docs/protocol.md`): the host computes the same
@@ -203,7 +203,7 @@ For a board with a supported chip no code changes:
 1. Write `configs/boards/<id>.board.kdl` (format:
    [`docs/board-definition.md`](../board-definition.md)); `based-on` can
    derive it from an existing file. Check it with
-   `kiseki-cli board check configs/boards/<id>.board.kdl`.
+   `kiseki-device board check configs/boards/<id>.board.kdl`.
 2. Build with `cargo build-fw <id> --board` (the development path: `KISEKI_BOARD=<id>` and the family's command in `fw/`).
 3. Add the image and a `--print` line to the check block in `AGENTS.md` and
    to `fw/README.md`.

@@ -140,7 +140,7 @@ pub enum HostError {
     Enable(EnableError),
     /// The motor's driver must be configured before this command.
     #[error(
-        "motor {0}: driver not configured since the device started; run `kiseki-cli driver setup {0} --current <A>` first"
+        "motor {0}: driver not configured since the device started; run `kiseki-device driver setup {0} --current <A>` first"
     )]
     NotConfigured(u8),
     /// A driver register transaction failed.

@@ -115,7 +115,7 @@ budget or direction check, every moved axis unhomed (G-code
 `machine.force_move`, `kiseki-cli --daemon force-move`); it replaces the
 eddy jog, its budget, `max-descent`, `reset-jog` and the stale-jog rule,
 and Z is brought to the bed with it for calibration. Tokens and extensions
-are not built (slices 4 and 5). Host binaries slice 1 (ksk-ifx4,
+are not built (slices 4 and 5). Host binaries slice 4 (ksk-x7kz): the device-level commands of `kiseki-cli` (`identify`, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `--serial`, `--can`) are now `kiseki-device` (`docs/binaries-proposal.md` section 18; `kiseki-cli` keeps `--daemon` and `--config` for now). Host binaries slice 1 (ksk-ifx4,
 `docs/binaries-proposal.md` section 15, simulator only, hardware test 251):
 `kiseki-printer --config X [--sim] check | run FILE | print FILE | exec
 LINE...` runs one command through the daemon core and exits with a defined
@@ -184,7 +184,7 @@ compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 sta
 firmware for the BTT Eddy USB as a probe-only second device (fw-core with
 no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
 with internal pull-ups by default, the coil thermistor on ADC0, reboot into
-the ROM's USB bootloader by `kiseki-cli bootloader`; UF2 by the in-repo
+the ROM's USB bootloader by `kiseki-device bootloader`; UF2 by the in-repo
 `kiseki-uf2`) builds, not run on hardware; the board file declares the
 probe as a board object (`eddy-probe "LDC" bus="LDC"`, 400 kHz with the
 external pull-ups from test 217; a printer config names it with
@@ -231,7 +231,8 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-uf2` | `kiseki-uf2 IN.elf OUT.uf2`: UF2 file of a firmware ELF for the RP2040 ROM bootloader (no dependencies), with a structure check; also a library (`rp2040_uf2`; `flash_pages`/`rp2040_pages`: the pages both the UF2 file and the PICOBOOT flash write, every touched sector but the last completed for erratum RP2040-E14) |
 | `crates/kiseki-flash` | the firmware flash step as a library (no CLI; slice 2 adds `katapult/` (protocol, client, simulated Katapult), `katflow.rs`, `image.rs`): `plan` (method from the board's bootloader and link, `--flash-method`; finding by id, previous-id or port; `describe` for `--print`), `flash` over an `Env` trait (`SystemEnv`: by-id, sysfs USB path, `SerialLink` + `Client`, subprocesses, terminal): identity locks, Identify and state reads (reads only), refusals, `probe-rs list`, the UID identity check (`probe-rs read`), `download --verify`/`reset` naming the chosen probe in full, come-back and build-hash check; slice 1 = probe-rs, slice 2 = Katapult over USB, slice 4 = Katapult over CAN (`canflow.rs`, `katapult/can.rs`: admin ids, query and set-id, the node byte stream; `katapult/cansim.rs`: a simulated Katapult CAN node), slice 3 = RP2040 ROM (`picoboot/`: command encoding, client over the `PicobootUsb` trait, simulated ROM, the nusb backend; `rpflow.rs`); `docs/firmware-flash-proposal.md` sections 11 to 14 |
 | `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; board mode (an in-memory config from the board and `--config-node` values, ksk-zb42; the generic firmware flags are refused with their node) and printer-config mode (slice 3: `<printer.kdl> --device <name>`, options derived from the config's device incl. the `firmware { }` node and the `link id=` baked as the device id, reading only the firmware-relevant part of the config; the host warns about a `previous-id=` device), images byte-identical to the direct `fw/` commands (measured; slice 4: the derivation lives in `kiseki-config` `firmware_options` and the host expects the same hash, `BuildOptions::build_hash`); `fw/README.md` "The build tool" |
-| `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-printer` |
+| `crates/kiseki-device` | `kiseki-device`: the device-level debug tool (identify, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `board check`; a simulated device in-process by default, `--serial`, `--can`; slice 4 of `docs/binaries-proposal.md`, moved out of `kiseki-cli`) |
+| `crates/kiseki-cli` | `kiseki-cli` (until slices 5 and 6: the printer client); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-printer` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |

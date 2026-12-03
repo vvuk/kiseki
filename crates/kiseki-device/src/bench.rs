@@ -2,16 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli bench stream`: measure the device's motion tick with motors
+//! `kiseki-device bench stream`: measure the device's motion tick with motors
 //! streaming, on a bench image (firmware feature `bench-stream`: driver
 //! enables held inactive, no driver bus, no heaters or fans), over the
 //! real link.
 //!
 //! ```text
-//! kiseki-cli --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
+//! kiseki-device --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
 //!     [--config FILE] [--gcode FILE] [--motor M] [--steps N] [--from N]
 //!     [--series NAME]... [--repeat K]
-//! kiseki-cli --sim-bench bench stream ...     (simulated bench device, virtual time)
+//! kiseki-device --sim-bench bench stream ...     (simulated bench device, virtual time)
 //! ```
 //!
 //! Profiles (each streams for `--seconds`, default 20):
@@ -1393,7 +1393,7 @@ pub fn select_series(all: &[Series], names: &[String]) -> Result<Vec<Series>, St
 /// `--config`, `--board-dir` and `--include-dir` are not used by `--profile s`).
 pub fn resume_command(o: &Opts, rest: &[Series]) -> String {
     let mut cmd = format!(
-        "kiseki-cli --serial <PATH> bench stream --profile s --seconds {}",
+        "kiseki-device --serial <PATH> bench stream --profile s --seconds {}",
         o.seconds
     );
     if o.from != 1 {
@@ -2306,7 +2306,7 @@ mod tests {
         let rest: Vec<Series> = series(4).into_iter().skip(3).collect();
         assert_eq!(
             resume_command(&o, &rest),
-            "kiseki-cli --serial <PATH> bench stream --profile s --seconds 10 --from 3 --leds 50 --series steady4 --series rev4"
+            "kiseki-device --serial <PATH> bench stream --profile s --seconds 10 --from 3 --leds 50 --series steady4 --series rev4"
         );
     }
 
@@ -2342,7 +2342,7 @@ mod tests {
             "{r:?}"
         );
         let want = format!(
-            "then continue with: kiseki-cli --serial <PATH> bench stream --profile s --seconds 0.2 --from {} --series steady3 --series rev4",
+            "then continue with: kiseki-device --serial <PATH> bench stream --profile s --seconds 0.2 --from {} --series steady3 --series rev4",
             caps.max_steps_per_tick
         );
         assert!(r.iter().any(|l| l.ends_with(&want)), "{want}: {r:?}");

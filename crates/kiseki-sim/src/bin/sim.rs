@@ -14,7 +14,7 @@
 //! uses that fixed id pair instead.
 //! `--pty` creates a pseudo-terminal, prints its path and serves the device
 //! there with the stream framing, as a USB serial device would; point
-//! `kiseki-cli --serial <path>` at it.
+//! `kiseki-device --serial <path>` at it.
 #![forbid(unsafe_code)]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -26,9 +26,9 @@ Implementation: ksk-naox
   `cargo build-fw btt-octopus-v1.1-h723 --board --config-node 'firmware { watchdog #true }'
   --features ...`). Flash each through Katapult as usual. On the SKR
   (a) is the G0 crystal-start fallback (64 MHz PLL from HSI16).
-- **Do:** per image: wait 10 s after power-up, then `$CLI --serial $DEV
-  identify`, `$CLI --serial $DEV driver setup 0 --current 0.5`, then
-  `$CLI --serial $DEV bootloader`; read the defmt log where a probe is
+- **Do:** per image: wait 10 s after power-up, then `$DEVICE --serial $DEV
+  identify`, `$DEVICE --serial $DEV driver setup 0 --current 0.5`, then
+  `$DEVICE --serial $DEV bootloader`; read the defmt log where a probe is
   attached. For (d) only watch the LED and `lsusb` for 10 s, then
   double-tap reset.
 - **Expected:** (a)-(c): the log has `boot check failed: boot-...-test:

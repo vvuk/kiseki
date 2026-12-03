@@ -56,7 +56,7 @@ boot-usb-supply-test = []
 # the 1 KiB RTT ring holds), and the motion interrupt writes one line every
 # 50 ticks (some land while thread mode is mid-line: dropped as busy).
 log-flood-test = []
-# Bench measurement image (docs/hardware-test-queue.md, `kiseki-cli bench
+# Bench measurement image (docs/hardware-test-queue.md, `kiseki-device bench
 # stream`): driver ENABLE pins are never driven active (outputs stay off,
 # nothing can move), no driver register bus traffic, heater and fan pins
 # never written (the thermal chore runs; heater/fan requests refused);

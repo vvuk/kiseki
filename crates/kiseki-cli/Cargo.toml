@@ -13,13 +13,10 @@ socketcan = ["kiseki-host/socketcan", "kiseki-link/socketcan", "kiseki-machine/s
 
 [dependencies]
 kiseki-time.workspace = true
-kiseki-board.workspace = true
 kiseki-config.workspace = true
 kiseki-gcode = { workspace = true, features = ["sim"] }
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-host.workspace = true
-kiseki-sim.workspace = true
-kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std", "serial"] }
 serde_json.workspace = true
 serde = { workspace = true, features = ["std"] }

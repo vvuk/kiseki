@@ -34,7 +34,7 @@ Implementation: ksk-i0s8
   cargo build-fw /tmp/ender3-renamed.kdl --device main $B --print # id and its source line
   kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # board still has the old image
   cargo build-fw /tmp/ender3-renamed.kdl --device main $B         # build, flash it (README.md)
-  ls /dev/serial/by-id/ ; kiseki-cli devices                      # the new id
+  ls /dev/serial/by-id/ ; kiseki-device devices                      # the new id
   kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # connects
   ```
 

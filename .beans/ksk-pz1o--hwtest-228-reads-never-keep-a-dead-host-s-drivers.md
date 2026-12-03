@@ -61,13 +61,13 @@ Implementation: ksk-ah7s
   #   > enable       (X, Y, Z and E hold); wait 4 minutes at the prompt
   # (a) kill the session, then poll reads only
   # from another terminal: kill -KILL the kiseki-cli process; note the time
-  while true; do kiseki-cli --serial $DEV clock; kiseki-cli --serial $DEV \
-    driver status 0; kiseki-cli --serial $DEV identify; done
+  while true; do kiseki-device --serial $DEV clock; kiseki-device --serial $DEV \
+    driver status 0; kiseki-device --serial $DEV identify; done
   #   stop the loop after 30 s
-  kiseki-cli --serial $DEV clear-fault
+  kiseki-device --serial $DEV clear-fault
   # (c) the extruder gear turns for 10 s with driver polling (motor 3 = E,
   # filament unloaded; X, Y and Z do not move)
-  kiseki-cli --serial $DEV move 3 800 10 --poll-driver 3
+  kiseki-device --serial $DEV move 3 800 10 --poll-driver 3
   ```
 
 - **Pass:** (b) holding torque on every shaft for the whole 4 minutes

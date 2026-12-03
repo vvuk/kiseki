@@ -27,7 +27,7 @@ Implementation: blt-c2gb
   no error on the host).
 
   ```sh
-  $CLI home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
+  $DEVICE home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -40000 --speed 4000
   ```
 
@@ -37,7 +37,7 @@ Implementation: blt-c2gb
   default) stops the group; `home` reports `Fault(KeepaliveLost)` and the
   sensor device as unreachable; STEP stops within about 55 ms of the last
   keepalive (the analyser's CAN decoder on the adapter side shows the last
-  `trigger/alive`). In both cases `$CLI --serial $DEV clear-fault` then
+  `trigger/alive`). In both cases `$DEVICE --serial $DEV clear-fault` then
   works and the SKR moves normally again.
 
 **Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** the Eddy USB (the sensor device) unplugged by hand during the stepped approach of `home z` from Z 25 at 5 mm/s: the machine faulted `homing z: device fault KeepaliveLost on Group(1) during the eddy probe approach (motion stopped)`, `main` connected, `eddy` `link lost (BrokenPipe)`; Z stayed energised. After replugging: `reconnect` brought both up and latched on the `KeepaliveLost` the SKR still held (cleared), `recover`, `enable`, `home x y` worked, the probe read again. Stop distance and latency not measured.

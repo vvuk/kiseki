@@ -24,7 +24,7 @@ Implementation: blt-yumy
 - **Do:**
 
   ```sh
-  $CLI sync-toggle --a-serial $DEV --b-can can0 --pin-a 0 --pin-b 0 --count 50 --period-ms 200
+  $DEVICE sync-toggle --a-serial $DEV --b-can can0 --pin-a 0 --pin-b 0 --count 50 --period-ms 200
   ```
 
   Each round re-syncs both clock models (round trips on each link) and

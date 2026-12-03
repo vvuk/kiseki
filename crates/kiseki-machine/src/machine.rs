@@ -210,7 +210,7 @@ fn owner_device_name(cfg: &PrinterConfig, link: &str) -> String {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenOptions {
     /// Reset CAN node ids even if another host's traffic is seen on the
-    /// bus (`kiseki-cli --force-can-reset`).
+    /// bus (`kiseki-device --force-can-reset`).
     pub force_can_reset: bool,
     /// CAN discovery timing; `None`: from the config
     /// (`devices::discovery_options`).

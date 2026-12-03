@@ -14,7 +14,7 @@ Triggered-stop reference error includes half the difference between a link's two
 
 ## Notes (2026-11-26)
 
-Measurement procedure needing only a logic analyser: hwtest 34, with `kiseki-cli sync-toggle` (toggles a pin on two devices at the same host instant through their clock models, re-syncing each round; the mean edge offset is the asymmetry bias difference).
+Measurement procedure needing only a logic analyser: hwtest 34, with `kiseki-device sync-toggle` (toggles a pin on two devices at the same host instant through their clock models, re-syncing each round; the mean edge offset is the asymmetry bias difference).
 
 ## Hardware tests (hwtest beans, 2026-12-02)
 

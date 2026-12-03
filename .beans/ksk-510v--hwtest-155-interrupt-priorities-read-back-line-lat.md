@@ -19,8 +19,8 @@ Implementation: ksk-dhie
   for the defmt log. No printer config, VM off, nothing configured.
 - **Build:** the default image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`).
 - **Do:** (a) `cd fw && cargo run --release`; read the boot log. (b)
-  `$CLI --serial $DEV identify`, then idle 60 s with the log attached.
-  (c) 30 s with `while :; do $CLI --serial $DEV identify; done` running.
+  `$DEVICE --serial $DEV identify`, then idle 60 s with the log attached.
+  (c) 30 s with `while :; do $DEVICE --serial $DEV identify; done` running.
 - **Expected:** (a) two lines `interrupt priorities read back (boot,
   levels of 4): SysTick 0, NVIC lines 0..31 min 2 max 2 (0 not at 2;
   first None)` and, about 2 s later, the same with `after start`; no
@@ -35,7 +35,7 @@ Implementation: ksk-dhie
   20 device ticks.
 - **Notes:** a mismatch (anything not at 2, or SysTick not at 0) latches
   `InterruptPriority` with the link up (LED four flashes then off);
-  record the line and the fault's detail (`$CLI --serial $DEV identify`
+  record the line and the fault's detail (`$DEVICE --serial $DEV identify`
   shows it). The H723 has the same line with `0..163`
   and `levels of 16` (not on hand: run with the Octopus when it is).
 - **Observed** (2026-11-28, first ctx1 commit, before the fix round: boot

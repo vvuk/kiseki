@@ -23,9 +23,9 @@ Implementation: ksk-v79r
 
   ```sh
   ls -l /dev/serial/by-id/
-  $CLI devices                 # by name, opens nothing
-  $CLI devices --usb-details   # opens each port: no host running
-  $CLI --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
+  $DEVICE devices                 # by name, opens nothing
+  $DEVICE devices --usb-details   # opens each port: no host running
+  $DEVICE --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
   # rebuild with an override and flash it:
   cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="bench-main"'
   cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="Bad_Id"'   # must fail

@@ -14,8 +14,8 @@ Hardware test 6 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; 
 Implementation: blt-afx2
 
 - [ ] **Closes:** blt-afx2 ("call-by-name work on hardware").
-- **Do:** `$CLI --serial $DEV call kiseki/clock` and
-  `$CLI --serial $DEV call kiseki/motion/pos '{"motor":0}'` and
-  `$CLI --serial $DEV call kiseki/motion/pos '{"motor":4}'`.
+- **Do:** `$DEVICE --serial $DEV call kiseki/clock` and
+  `$DEVICE --serial $DEV call kiseki/motion/pos '{"motor":0}'` and
+  `$DEVICE --serial $DEV call kiseki/motion/pos '{"motor":4}'`.
 - **Expected:** `{"tick":<n>}`; an `Ok` position report for motor 0 with
   `position` 0 and `moving: false`; `{"Err":"NoSuchMotor"}` for motor 4.

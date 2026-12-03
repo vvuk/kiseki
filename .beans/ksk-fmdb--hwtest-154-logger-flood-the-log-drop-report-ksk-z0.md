@@ -19,7 +19,7 @@ Implementation: ksk-z0tu
 - **Build:** `CARGO_TARGET_DIR=target-flood cargo build-fw btt-skr-mini-e3-v3.0 --board --features log-flood-test`
   (ELF under `fw/target-flood/thumbv6m-none-eabi/release/`).
 - **Do:** `cd fw && CARGO_TARGET_DIR=target-flood cargo run --release --features log-flood-test`;
-  `$CLI --serial $DEV identify`; watch 30 s of the log.
+  `$DEVICE --serial $DEV identify`; watch 30 s of the log.
 - **Expected:** `log-flood-test: interrupt line N` about 400 times a
   second with no gaps while nothing else logs; every 10 s a burst of
   `log-flood-test: thread line i of a 200-line burst` after the

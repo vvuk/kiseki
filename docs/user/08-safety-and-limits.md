@@ -68,7 +68,7 @@ holding. Stops are immediate, without deceleration.
 
 * A released Z axis without a brake **drops**. After the host is gone for
   5 s, or after `disable`, nothing holds it.
-* Between two `kiseki-cli` commands a motor holds only if the next command
+* Between two `kiseki-device` commands a motor holds only if the next command
   arrives within the timeout, and only a command that changes something
   counts: reads (`clock`, `position`, `inputs`, `driver status`, ...)
   never keep a motor energised, however often they run.
@@ -82,7 +82,7 @@ holding. Stops are immediate, without deceleration.
   image, also motors the config does not name. An unbraked Z drops either
   way.
 * One program owns a board at a time: a second Kiseki program (another
-  daemon, any `kiseki-cli` command) is refused before it sends anything,
+  daemon, any `kiseki-device` or `kiseki-cli` command) is refused before it sends anything,
   with `... is in use by another Kiseki process (pid N, kiseki-printer);
   stop that process ...`. Stop the owner first (or send the command to
   the daemon). The lock lives in your own `$XDG_RUNTIME_DIR/kiseki`

@@ -18,7 +18,7 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
 - **Do:** heater and fans disconnected. Enter ROM DFU (BOOT held while
   plugging USB-C), flash the `--config-node 'link "usb"' --config-node 'bootloader "none"'`
   image with the `dfu-util` command from `fw/README.md`; then
-  `kiseki-cli devices --usb` and `identify`. Repeat with the CAN image.
+  `kiseki-device devices --usb` and `identify`. Repeat with the CAN image.
   If BOOT is ignored (the application starts instead of DFU): read the
   option bytes with STM32CubeProgrammer over SWD; on the G0 the BOOT0 pin
   counts only with nBOOT_SEL = 0. Record the observed nBOOT_SEL / nBOOT0

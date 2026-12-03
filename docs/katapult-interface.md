@@ -172,7 +172,7 @@ Read 2026-11-27 (README, `src/Kconfig`, `src/stm32/Kconfig`,
 | Boot entry (RAM request word, empty application, button, double reset) has no transport-specific branch: the same RAM request works for a USB or a CAN build | `src/bootentry.c` | src |
 | Katapult on CAN uses its own protocol and addresses a node by a 6-byte UUID ("Get CANbus id" command) | `protocol.md` | doc |
 | CAN flashing: `flashtool.py -i can0 -q` lists nodes (only with a single node waiting, per the README), `flashtool.py -i can0 -f <bin> -u <uuid>` flashes; `-i` defaults to `can0` | README | doc |
-| The CAN identifiers Katapult uses | user-provided description 2026-12-01, section "CAN identifiers and node id assignment" below | user-stated, **not verified by us**; they are not Kiseki's discovery ids, so a node in Katapult is invisible to `kiseki-cli devices` |
+| The CAN identifiers Katapult uses | user-provided description 2026-12-01, section "CAN identifiers and node id assignment" below | user-stated, **not verified by us**; they are not Kiseki's discovery ids, so a node in Katapult is invisible to `kiseki-device devices` |
 
 Kiseki enters Katapult on CAN with its own `kiseki/bootloader/enter`
 request over the node link (heaters and drivers off, reply, RAM request,
@@ -187,14 +187,14 @@ Katapult must be built for the bus's bit rate (Kiseki default 1 Mbit/s).
 | `-r` requests the bootloader and exits; `-s` reports status without flashing; `-v` verbose | README (`-r`), `scripts/flashtool.py` (`-s`, `-v`) | doc + src |
 | Over USB, flashtool performs the 1200-baud touch itself (open at 1200 baud, DTR up, DTR down, close) **only** for a device that it recognises as Klipper (Klipper's USB id or manufacturer string). For any other device, `-r` instead writes a Klipper-protocol request, which Kiseki ignores. It then waits a few seconds for the device to re-enumerate as Katapult | `scripts/flashtool.py` | src |
 
-Consequence: with Kiseki running, the reboot is done with `kiseki-cli
+Consequence: with Kiseki running, the reboot is done with `kiseki-device
 bootloader` (or the touch by hand with `stty`, see `fw/README.md`), then
 flashtool is pointed at the Katapult device.
 
 ## What Kiseki relies on
 
 1. The 1200-baud touch (USB) and the `kiseki/bootloader/enter` endpoint
-   (`kiseki-cli bootloader`, USB or CAN) are Kiseki's own triggers (the touch is a
+   (`kiseki-device bootloader`, USB or CAN) are Kiseki's own triggers (the touch is a
    widespread CDC-ACM convention, not a Katapult requirement); both use the
    same reset path.
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of

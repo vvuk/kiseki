@@ -22,12 +22,12 @@ Implementation: blt-8ygf
   multiple of the 400-tick motion tick, so the phase walks):
 
   ```sh
-  T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
+  T=$($DEVICE --serial $DEV call kiseki/clock | tr -dc 0-9)
   for k in 0 1 2 3 4 5 6 7; do
-    $CLI --serial $DEV call kiseki/pin/toggle \
+    $DEVICE --serial $DEV call kiseki/pin/toggle \
       "{\"pin\":0,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
   done
-  $CLI --serial $DEV clock      # rate/ppm to convert ticks to seconds
+  $DEVICE --serial $DEV clock      # rate/ppm to convert ticks to seconds
   ```
 
   Each call must print `{"Ok":null}`; `InPast` means the calls took longer

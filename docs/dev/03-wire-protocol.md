@@ -118,7 +118,7 @@ trees.
 `PROTOCOL_VERSION` is 12 and, by the owner's decision, is not bumped for wire
 changes until a test version is tagged; the hash guards mismatches meanwhile.
 
-Small devices do not store the schema. For calls by name (`kiseki-cli call`)
+Small devices do not store the schema. For calls by name (`kiseki-device call`)
 the host loads `schema-out/kiseki-schema-<hash>.json`, written by the
 `kiseki-schema-dump` binary.
 

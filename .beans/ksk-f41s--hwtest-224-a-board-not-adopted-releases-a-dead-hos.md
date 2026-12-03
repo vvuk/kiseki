@@ -54,7 +54,7 @@ Implementation: ksk-qung
   #   > enable       (X, Y, Z and E hold)
   # from another terminal: kill -KILL the kiseki-cli process (no shutdown)
   for i in $(seq 30); do kiseki-cli --config /tmp/wrong-id.kdl --board-dir configs/boards machine status; sleep 2; done
-  # (a second variant: `while true; do kiseki-cli identify; sleep 0.2; done`)
+  # (a second variant: `while true; do kiseki-device identify; sleep 0.2; done`)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
   # (b) refused after pass 1 (start the second command at once after the kill)
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine

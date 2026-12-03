@@ -21,22 +21,22 @@ Implementation: blt-dram, ksk-puy1
   bits), then read the latched fault:
 
   ```sh
-  T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
-  $CLI --serial $DEV call kiseki/motion/start \
+  T=$($DEVICE --serial $DEV call kiseki/clock | tr -dc 0-9)
+  $DEVICE --serial $DEV call kiseki/motion/start \
     "{\"motor\":3,\"seq\":0,\"start\":$(( (T + 8000000) % 4294967296 )),\"end\":false,\"segment\":{\"duration\":100,\"d1\":13631488,\"d2\":0,\"d3\":0}}"
   sleep 2
-  $CLI --serial $DEV clear-fault
+  $DEVICE --serial $DEV clear-fault
   ```
 
   (If `call` rejects the JSON, check the field names in `schema-out/`.)
 - **Expected:** the start call returns `Ok`; `clear-fault` prints
   `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 26 }`.
   On the analyser: exactly one burst of 26 pulses, then nothing. Since
-  protocol 8 the start needs `$CLI --serial $DEV driver setup 3 --current 0.3`
-  and `$CLI --serial $DEV motor enable 3` first (otherwise
+  protocol 8 the start needs `$DEVICE --serial $DEV driver setup 3 --current 0.3`
+  and `$DEVICE --serial $DEV motor enable 3` first (otherwise
   `Err(DriverUnconfigured)` / `Err(MotorDisabled)`), with 12/24 V on; E
   ENABLE (PD1) stays active after the `StopMotion` fault (faults keep
-  holding torque). End with `$CLI --serial $DEV motor disable 3`.
+  holding torque). End with `$DEVICE --serial $DEV motor disable 3`.
 - **Negative case:** repeat with `"d1":-13631488` (after `clear-fault`).
   Expected the same fault with `detail: 26` (magnitude, not `4294967270`),
   one burst of 26 pulses with E DIR (PB4) changed at least 250 ns before the

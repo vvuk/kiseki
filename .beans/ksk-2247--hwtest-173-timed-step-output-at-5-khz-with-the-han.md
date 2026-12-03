@@ -19,7 +19,7 @@ commands in `docs/motion.md` / `fw/README.md`; the handoff lists them).
 Baseline: #172 and the coordinator's 2026-11-30 table at 10 kHz (lean:
 a 79.0/step, c 49.0/step, tick median 657, TickOverrun on c).
 
-- [ ] `skr-bench-timed-lean.elf`, `kiseki-cli --serial DEV bench stream
+- [ ] `skr-bench-timed-lean.elf`, `kiseki-device --serial DEV bench stream
   --profile all`: `motion_tick_ticks` 1600; handler busy per step on
   profile a (expected about 45-50 device ticks, was 79; `G0_COST.entry`
   was estimated at 50; measured 70, see the results below), per entry on c; tick median

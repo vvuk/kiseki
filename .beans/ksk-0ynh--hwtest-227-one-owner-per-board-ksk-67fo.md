@@ -29,14 +29,14 @@ Implementation: ksk-67fo
   ```sh
   target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # idle
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status       # refused
-  kiseki-cli --serial /dev/ttyACM0 identify                                   # refused (other name)
-  kiseki-cli --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
+  kiseki-device --serial /dev/ttyACM0 identify                                   # refused (other name)
+  kiseki-device --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
   target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
   kiseki-cli --daemon /tmp/b.sock status                                      # no-device, owner named
   kiseki-cli --daemon reconnect                                               # first daemon: idle again; b still no-device
   kill -KILL <pid of the first daemon>
   kiseki-cli --daemon /tmp/b.sock status                                      # idle within ~2 s
-  kill -TERM <pid of b>; kiseki-cli --serial /dev/ttyACM0 identify            # answers
+  kill -TERM <pid of b>; kiseki-device --serial /dev/ttyACM0 identify            # answers
   ```
 
   Then, with one daemon owning the board again (`kiseki-printer --config
@@ -45,11 +45,11 @@ Implementation: ksk-67fo
   ```sh
   # Unplug and replug while owned: the daemon goes no-device, then idle.
   # Between the replug and the daemon's next retry (up to 2 s), by path:
-  kiseki-cli --serial /dev/ttyACM0 identify      # refused, names the daemon
+  kiseki-device --serial /dev/ttyACM0 identify      # refused, names the daemon
   # (also if the board came back as ttyACM1: try that name)
   # Absent board, then plug it in while a plain CLI polls the path:
   #   unplug; in a second shell:
-  while ! kiseki-cli --serial /dev/ttyACM0 identify; do sleep 0.2; done
+  while ! kiseki-device --serial /dev/ttyACM0 identify; do sleep 0.2; done
   #   plug the board in: every attempt is refused (`USB device `<id>` ...
   #   is in use ... kiseki-printer`) until you stop the loop; the daemon
   #   comes up idle and its log shows no session error (identity locks
@@ -59,7 +59,7 @@ Implementation: ksk-67fo
   #   opened": also a refusal, nothing sent).
   # A board reset by its button during an interactive session:
   kill -TERM <daemon>; kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
-  #   in another shell, after pressing reset: kiseki-cli --serial /dev/ttyACM0 identify -> refused (kiseki-cli)
+  #   in another shell, after pressing reset: kiseki-device --serial /dev/ttyACM0 identify -> refused (kiseki-cli)
   ```
 
 - **Expected:** each refusal prints `... is in use by another Kiseki

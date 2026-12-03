@@ -18,7 +18,7 @@ Implementation: ksk-z0tu
   (VM on, four drivers configured).
 - **Build:** the default image (`cargo build-fw btt-skr-mini-e3-v3.0 --board`).
 - **Do:** (a) probe attached: `cd fw && cargo run --release`, then
-  `$CLI --serial $DEV identify`, idle 60 s with the log attached. (b)
+  `$DEVICE --serial $DEV identify`, idle 60 s with the log attached. (b)
   probe detached: flash, unplug the probe's SWD cable (or stop
   `probe-rs`), leave the board idle 60 s, then reattach
   (`probe-rs attach --chip STM32G0B1RE fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`)

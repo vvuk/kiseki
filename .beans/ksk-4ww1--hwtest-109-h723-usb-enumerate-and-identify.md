@@ -16,7 +16,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
 - [ ] **Closes:** OTG_HS with the internal FS PHY on PA11/PA12, HSI48 +
   CRS for 48 MHz, CDC-ACM link, the reset cause on the H7.
 - **Do:** plug USB-C; `lsusb`, `ls /dev/serial/by-id/`,
-  `kiseki-cli --serial <dev> identify`, then `kiseki-cli --serial <dev>
+  `kiseki-device --serial <dev> identify`, then `kiseki-device --serial <dev>
   call kiseki/system/info`. Unplug and replug 5 times. If it never
   enumerates and the log stops after the `app at ...` line with no
   `refusing to run`, the USB supply wait is the suspect (test 106).

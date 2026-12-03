@@ -15,7 +15,7 @@ Implementation: blt-1x5e
 
 - [ ] **Closes:** blt-1x5e "Firmware CAN link" (first frames).
 - **Do:** EBB36 alone on the bus with the adapter, 120R jumper on the
-  EBB36 and termination at the adapter. `kiseki-cli devices --can can0`,
+  EBB36 and termination at the adapter. `kiseki-device devices --can can0`,
   then `devices --can can0 --reset` and a printer config with only the
   toolhead (`machine status`).
 - **Expected:** the passive scan lists the board (id, board hash, firmware,

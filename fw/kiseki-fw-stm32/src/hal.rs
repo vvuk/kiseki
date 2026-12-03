@@ -1987,7 +1987,7 @@ impl DeviceIdentity for BoardLink {
         }
     }
     fn firmware_version(&self) -> FirmwareVersion {
-        // A bench image says so in identify (`kiseki-cli identify`).
+        // A bench image says so in identify (`kiseki-device identify`).
         #[cfg(feature = "bench-stream")]
         let v = concat!(env!("CARGO_PKG_VERSION"), "-bench");
         #[cfg(not(feature = "bench-stream"))]

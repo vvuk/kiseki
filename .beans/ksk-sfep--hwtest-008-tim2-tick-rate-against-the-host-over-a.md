@@ -14,7 +14,7 @@ Hardware test 8 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; 
 Implementation: blt-wqu8
 
 - [ ] **Closes:** blt-wqu8 (rate plausibility).
-- **Do:** `$CLI --serial $DEV call kiseki/clock; date +%s.%N`, wait 10
+- **Do:** `$DEVICE --serial $DEV call kiseki/clock; date +%s.%N`, wait 10
   minutes, repeat. Rate = delta ticks / delta seconds (add 2^32 if the tick
   wrapped; it wraps every 537 s, so wait less than that or count wraps).
 - **Expected:** within ~100 ppm of 8 000 000 and consistent with test 7's ppm

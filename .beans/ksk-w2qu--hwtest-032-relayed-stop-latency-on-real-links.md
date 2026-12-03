@@ -28,10 +28,10 @@ Implementation: blt-omot, blt-c2gb
   ```sh
   # sensor on CAN (kiseki-cli built with --features socketcan; can0 up at 1 Mbit/s;
   # the toolhead is found by discovery: --sensor-id <its id>, or alone on the bus):
-  $CLI home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
+  $DEVICE home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -8000 --speed 4000
   # or sensor on a second USB device:
-  $CLI home --sensor-serial $DEV2 --motor-serial $DEV --motors 0 --input 0 --level low \
+  $DEVICE home --sensor-serial $DEV2 --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -8000 --speed 4000
   ```
 

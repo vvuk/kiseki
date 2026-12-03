@@ -20,9 +20,9 @@ sample rate at least 24 MHz.
 
 ```sh
 cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1   # flash as fw/README.md "Flashing"
-kiseki-cli --serial /dev/serial/by-id/<skr> led info                 # LedInfo { chains: 1, max_bytes: 256, .. }
-kiseki-cli --serial /dev/serial/by-id/<skr> led ff0000 00ff00 0000ff # one 3-LED frame (9 bytes)
-kiseki-cli --serial /dev/serial/by-id/<skr> led 00ff00 --repeat 50 --every 5
+kiseki-device --serial /dev/serial/by-id/<skr> led info                 # LedInfo { chains: 1, max_bytes: 256, .. }
+kiseki-device --serial /dev/serial/by-id/<skr> led ff0000 00ff00 0000ff # one 3-LED frame (9 bytes)
+kiseki-device --serial /dev/serial/by-id/<skr> led 00ff00 --repeat 50 --every 5
 ```
 
 - [ ] Boot log: `neopixel on TIM17: 80 counts per bit at 64000000 Hz (0: 22, 1: 45 counts high), up to 256 bytes per frame`.

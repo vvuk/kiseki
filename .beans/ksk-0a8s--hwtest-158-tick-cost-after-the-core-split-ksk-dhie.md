@@ -19,9 +19,9 @@ Implementation: ksk-dhie
 - **Build:** the step-2 commit, both images as #151: `cargo build-fw
   btt-skr-mini-e3-v3.0 --board` and `CARGO_TARGET_DIR=target-profile cargo
   build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`.
-- **Do:** as #151 (a) and (b): boot, `$CLI --serial $DEV identify`, idle
+- **Do:** as #151 (a) and (b): boot, `$DEVICE --serial $DEV identify`, idle
   60 s with the log attached, then 30 s with
-  `while :; do $CLI --serial $DEV identify; done` running; the same with
+  `while :; do $DEVICE --serial $DEV identify; done` running; the same with
   the profile image.
 - **Expected:** idle `motion tick cost ... typical T` at most 68 (main:
   62), fast path `f` at most 36 (main: 33), `max` well below 350; every

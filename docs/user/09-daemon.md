@@ -77,7 +77,7 @@ target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl
   another `/dev/ttyACM*`: it holds each board's USB id, and any Kiseki
   program that opens a board by any path (`/dev/ttyACM0`, a by-id name)
   checks the id of the board behind that path first (from the kernel,
-  without talking to the board). Another daemon or a `kiseki-cli` on the same board is refused
+  without talking to the board). Another daemon or a `kiseki-device` or `kiseki-cli` on the same board is refused
   before it sends anything; a second daemon stays in `no-device` with
   `last_error` naming the owner (`... is in use by another Kiseki process
   (pid N, kiseki-printer) ...`) and takes the board when the first exits.
@@ -287,7 +287,7 @@ fast as the computer allows (`--pace N`: N times real time;
 `--realtime`: the real clock). `--quiet` prints only errors and the final
 line. Two `--sim` one-shots never collide. On real devices it takes the
 same device locks as the daemon: a board a running daemon owns is refused
-before a byte is sent, with a hint to use `kiseki-cli`.
+before a byte is sent, with a hint to use `kiseki-cli` (or `kiseki-device`).
 
 | exit code | meaning |
 |---|---|

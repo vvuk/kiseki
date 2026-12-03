@@ -145,7 +145,7 @@ printer config's `link "can" bitrate=`:
 sudo ip link set can0 type can bitrate 1000000
 sudo ip link set can0 txqueuelen 128     # default 10: bursts hit ENOBUFS
 sudo ip link set up can0
-cargo run -p kiseki-cli --features socketcan -- devices --can can0
+cargo run -p kiseki-device --features socketcan -- devices --can can0
 ip -details -statistics link show can0   # error state and counters
 ```
 

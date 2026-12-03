@@ -582,3 +582,40 @@ of range, unknown fan); abort, emergency stop and shutdown in the hold
 phase, each with the simulated heater output off and target and duty 0
 afterwards. `kiseki-gcode` `set_fan_parses`. Hardware: test 252 (ksk-xkyc);
 not run.
+
+## 18. Slice 4 as built (ksk-x7kz; simulator and host tests only)
+
+`crates/kiseki-device`, binary `kiseki-device`: `bench.rs`, `devices_cmd.rs`,
+`can_open.rs` moved unchanged (with their tests); its `main.rs` is the
+device half of the old `kiseki-cli/src/main.rs` (every command, `--serial`,
+`--can`, `--id`, `--sim-bench`, `--schema-dir`, `--force-can-reset`,
+`--can-fixed-ids`, `--bitrate`), with the `--daemon` and `--config` branches
+removed. Features: `socketcan` (host, link, machine), as the old crate.
+Nothing is shared with the standalone path (`machine_cmd.rs` and
+`daemon_cmd.rs` used none of the moved code), so no library module was
+needed.
+
+`kiseki-cli` keeps `--daemon` and `--config` unchanged. For the moved
+commands it prints a one-line error naming `kiseki-device` and exits 64
+(`impl`; the list is `MOVED` in its `main.rs`); with no command it prints
+a short usage and exits 64. Its dependencies on `kiseki-board`,
+`kiseki-sim` and `kiseki-proto` are gone.
+
+Differences from today: `bench stream --config FILE` used to be taken by the
+old `--config` branch before reaching `bench` (the standalone `machine_cmd`
+parser), so it never ran; in `kiseki-device` it reaches `bench` as the
+usage text says. A plain `kiseki-cli` now exits 64 where it used to run a
+device command; an unrelated error still exits 1.
+
+Callers rewritten: `crates/kiseki-printer/tests/ownership.rs` runs the plain
+`--serial ... identify` refusals through `kiseki-device` (a second
+`sibling_bin`), the `--config ... machine` ones through `kiseki-cli`; the
+flash refusal texts name `kiseki-device --serial <tty> identify` (they said
+`kiseki-cli --port`, which never existed); `fw/README.md`, `README.md`,
+user guide pages 01, 02, 04, 05, 08, 09, dev guide 01 and 02,
+`docs/hardware-test-queue.md` (new `$DEVICE` next to `$CLI`), `protocol.md`,
+`tmc2209.md`, `thermal.md`, `katapult-interface.md`, `board-definition.md`,
+`rp2040.md`, `AGENTS.md` repo map, `.claude/agents/bench.md` and the
+procedures of the open beans (`$CLI` -> `$DEVICE`, `kiseki-cli` ->
+`kiseki-device` for device commands only; completed beans and results kept).
+Historical text (decisions rows, proposals, handoffs) is unchanged.

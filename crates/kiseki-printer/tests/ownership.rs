@@ -7,7 +7,7 @@
 //!
 //! * a device another process owns: a second daemon stays in `no-device`
 //!   with the owner in `last_error`, `kiseki-cli --config ... machine` and
-//!   the plain `kiseki-cli --serial` are refused, and not one byte reaches
+//!   the plain `kiseki-device --serial` are refused, and not one byte reaches
 //!   the device (asserted on the pty's master side);
 //! * a daemon owning a simulated printer keeps it through a
 //!   `session.reconnect` (the port is closed and reopened) against a
@@ -41,12 +41,21 @@ fn root() -> PathBuf {
 /// on demand (a test of one package cannot name another package's
 /// binary).
 fn cli_bin() -> PathBuf {
+    sibling_bin("kiseki-cli")
+}
+
+/// The `kiseki-device` binary (the plain device commands), likewise.
+fn device_bin() -> PathBuf {
+    sibling_bin("kiseki-device")
+}
+
+fn sibling_bin(name: &str) -> PathBuf {
     let daemon = PathBuf::from(env!("CARGO_BIN_EXE_kiseki-printer"));
     let profile_dir = daemon.parent().unwrap().to_path_buf();
-    let cli = profile_dir.join("kiseki-cli");
+    let cli = profile_dir.join(name);
     let mut b = Command::new(env!("CARGO"));
     b.current_dir(root())
-        .args(["build", "-q", "-p", "kiseki-cli", "--target-dir"])
+        .args(["build", "-q", "-p", name, "--target-dir"])
         .arg(profile_dir.parent().unwrap());
     if profile_dir.file_name().is_some_and(|n| n == "release") {
         b.arg("--release");
@@ -54,7 +63,7 @@ fn cli_bin() -> PathBuf {
     // Always run: cargo makes it a no-op when the binary is current, and a
     // stale binary would test old code.
     let st = b.status().unwrap();
-    assert!(st.success() && cli.exists(), "building kiseki-cli failed");
+    assert!(st.success() && cli.exists(), "building {name} failed");
     cli
 }
 
@@ -158,7 +167,16 @@ impl Env {
 
     /// Run `kiseki-cli` to completion (bounded by its own link timeouts).
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(cli_bin())
+        self.run(cli_bin(), args)
+    }
+
+    /// Run `kiseki-device` (the plain device commands) the same way.
+    fn dev(&self, args: &[&str]) -> Output {
+        self.run(device_bin(), args)
+    }
+
+    fn run(&self, bin: PathBuf, args: &[&str]) -> Output {
+        Command::new(bin)
             .current_dir(root())
             .env("KISEKI_LOCK_DIR", &self.locks)
             .args(args)
@@ -267,7 +285,7 @@ fn a_device_another_process_owns_gets_not_one_byte() {
         },
     );
 
-    // `kiseki-cli --config ... machine` and the plain CLI are refused.
+    // `kiseki-cli --config ... machine` and the plain device tool are refused.
     let cfg_s = cfg_path.to_str().unwrap();
     let board_dir = root().join("configs/boards");
     let o = env.cli(&[
@@ -281,7 +299,7 @@ fn a_device_another_process_owns_gets_not_one_byte() {
     assert!(!o.status.success());
     assert!(in_use_by(&stderr(&o), me, &my_name), "{}", stderr(&o));
     assert!(stderr(&o).contains("device `main`"), "{}", stderr(&o));
-    let o = env.cli(&["--serial", &slave_path, "identify"]);
+    let o = env.dev(&["--serial", &slave_path, "identify"]);
     assert!(!o.status.success());
     assert!(in_use_by(&stderr(&o), me, &my_name), "{}", stderr(&o));
 
@@ -353,7 +371,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
         "{}",
         stderr(&o)
     );
-    let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
     assert!(
         in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
@@ -404,7 +422,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
         std::thread::sleep(Duration::from_millis(50));
         last = b.state();
     }
-    let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
     let pid_b = env.children[1].id();
     assert!(
@@ -423,7 +441,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
     wait_until("B exits", Duration::from_secs(30), || {
         env.children[1].try_wait().unwrap().is_some()
     });
-    let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(
         o.status.success(),
         "{}\n{}",
@@ -596,7 +614,7 @@ fn a_simulator_daemon_takes_no_lock() {
 
 /// Review finding 5: an interactive `kiseki-cli --config ... machine`
 /// session (the one holding an unbraked Z) owns its printer for the whole
-/// session: a second `kiseki-cli --config` and a plain `kiseki-cli` are
+/// session: a second `kiseki-cli --config` and a plain `kiseki-device` are
 /// refused by the lock, naming the session, right after bring-up and with
 /// the motors enabled; the session is unharmed (its next command works);
 /// after it ends the plain CLI talks to the device.
@@ -672,7 +690,7 @@ fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
             "{when}: {}",
             stderr(&o)
         );
-        let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+        let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
         assert!(!o.status.success(), "{when}");
         assert!(
             in_use_by(&stderr(&o), pid, "kiseki-cli"),
@@ -718,7 +736,7 @@ fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
     env.sim = Some(sim);
-    let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
@@ -726,7 +744,7 @@ fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
 /// session keeps the USB identity of its board for the whole session, not
 /// only while its link is open: the board (a pty given a USB identity by a
 /// fake by-id directory, honoured only by debug builds) "resets" and comes
-/// back on another node while the session runs; a plain `kiseki-cli`
+/// back on another node while the session runs; a plain `kiseki-device`
 /// opening the new node is refused, naming the session.
 #[test]
 fn a_cli_session_keeps_its_boards_identity_across_a_reset() {
@@ -799,7 +817,7 @@ fn a_cli_session_keeps_its_boards_identity_across_a_reset() {
         text.lock().unwrap().contains("> ")
     });
     let plain = |env: &Env, node: &str| {
-        Command::new(cli_bin())
+        Command::new(device_bin())
             .current_dir(root())
             .env("KISEKI_LOCK_DIR", &env.locks)
             .env(kiseki_link::owner::TEST_BY_ID_ENV, &by_id)

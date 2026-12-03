@@ -22,10 +22,10 @@ Implementation: ksk-2823, ksk-sta8
 - **Do:** (a) power the board off, flash the default image
   (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, Katapult as in #17, or
   `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`),
-  power on cold; `$CLI --serial $DEV identify`. (b) leave it idle 30 s
+  power on cold; `$DEVICE --serial $DEV identify`. (b) leave it idle 30 s
   with the log attached. (c) with the probe attached, halt and resume the
   core 10 times (`probe-rs attach ...`, Ctrl-C / reattach, or a debugger
-  breakpoint in `SysTick`), then `$CLI --serial $DEV identify` again.
+  breakpoint in `SysTick`), then `$DEVICE --serial $DEV identify` again.
   (d) re-run #13 (pulse widths, DIR setup) on this build.
 - **Expected:** (a) the board enumerates within a few seconds and
   `identify` answers with no `fault reported: ... TickOverrun` line; status

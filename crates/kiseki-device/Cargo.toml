@@ -1,0 +1,32 @@
+[package]
+name = "kiseki-device"
+description = "Device-level debug tool: identify, endpoint calls, drivers, bench, bootloader, CAN listing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+socketcan = ["kiseki-host/socketcan", "kiseki-link/socketcan", "kiseki-machine/socketcan"]
+
+[dependencies]
+kiseki-time.workspace = true
+kiseki-board.workspace = true
+kiseki-config.workspace = true
+kiseki-gcode = { workspace = true, features = ["sim"] }
+kiseki-machine = { workspace = true, features = ["sim"] }
+kiseki-host.workspace = true
+kiseki-sim.workspace = true
+kiseki-proto = { workspace = true, features = ["std"] }
+kiseki-link = { workspace = true, features = ["std", "serial"] }
+serde_json.workspace = true
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[[bin]]
+name = "kiseki-device"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -620,7 +620,7 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
             return Err(Failure::failed(format!(
                 "flash interrupted: `probe-rs download` was let finish (a cut-off write leaves a partial image) and {name} was NOT reset. \
                  Its state is unknown: probably halted with the new image written, not checked. This method never writes the bootloader region. \
-                 To recover, run the flash again (or power-cycle the board and check it with `kiseki-cli --port <tty> identify`)"
+                 To recover, run the flash again (or power-cycle the board and check it with `kiseki-device --serial <tty> identify`)"
             )));
         }
         Ok(Some(0)) => {}
@@ -657,7 +657,7 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
             };
             return Err(Failure::failed(format!(
                 "{what}. The new image is written and verified by probe-rs but may not be running (the MCU may still be halted). \
-                 Run `{}` or power-cycle the board, then check it with `kiseki-cli --port <tty> identify`",
+                 Run `{}` or power-cycle the board, then check it with `kiseki-device --serial <tty> identify`",
                 rs.render()
             )));
         }
@@ -696,7 +696,7 @@ pub(crate) fn come_back(
             {
                 return Err(Failure::failed(format!(
                     "a device `{new_id}` appeared on USB path {h}, not on {b} where {name} was: another board with the same id? \
-                     {name} is in an unknown state; unplug the other board and check {name} with `kiseki-cli devices`"
+                     {name} is in an unknown state; unplug the other board and check {name} with `kiseki-device devices`"
                 )));
             }
             match try_identify(env, path) {
@@ -736,7 +736,7 @@ pub(crate) fn come_back(
             // board was started; only the check is skipped.
             return Err(Failure::failed(format!(
                 "interrupted while waiting for {name} to come back: the image was written and the board started; \
-                 it was NOT checked that the new image runs. Check with `kiseki-cli devices`"
+                 it was NOT checked that the new image runs. Check with `kiseki-device devices`"
             )));
         }
         clock.sleep(p.timeouts.poll);
@@ -749,7 +749,7 @@ pub(crate) fn come_back(
         return Err(Failure::failed(format!(
             "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
              The image was written through the RP2040 ROM (verified by read-back over PICOBOOT; not over a UF2 drive), then the board rebooted; it may not start (then the ROM \
-             bootloader may appear again on its own). Check `kiseki-cli devices`; to flash again, hold BOOT while plugging it in \
+             bootloader may appear again on its own). Check `kiseki-device devices`; to flash again, hold BOOT while plugging it in \
              and run with --usb-path <its USB path>",
             p.timeouts.come_back.as_secs(),
             if seen.is_empty() {
@@ -763,7 +763,7 @@ pub(crate) fn come_back(
         return Err(Failure::failed(format!(
             "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
              The image was written and read back through Katapult, then started; it may not start, or the board waits in Katapult again. \
-             Check `kiseki-cli devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>",
+             Check `kiseki-device devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>",
             p.timeouts.come_back.as_secs(),
             if seen.is_empty() {
                 "none".into()
@@ -775,7 +775,7 @@ pub(crate) fn come_back(
     Err(Failure::failed(format!(
         "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
          The image was written by the probe; the board is likely running something else or nothing. \
-         Check the probe wiring and `kiseki-cli devices`, then run this again (the probe can always rewrite it)",
+         Check the probe wiring and `kiseki-device devices`, then run this again (the probe can always rewrite it)",
         p.timeouts.come_back.as_secs(),
         if seen.is_empty() {
             "none".into()

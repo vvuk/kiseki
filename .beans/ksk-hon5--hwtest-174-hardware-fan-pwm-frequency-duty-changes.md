@@ -52,8 +52,8 @@ results below. OPEN until fixed and re-measured: the boot pulse.
   (hi-Z). Re-measure with the boot-marker image and a pull-down (#174b
   below) to decide driven vs hi-Z.
 - [x] `CLI=target/release/kiseki-cli; DEV=/dev/ttyACM0`; for each duty D
-  in `0 1/255 10% 50% 99% 100%`: `$CLI --serial $DEV fan 0 D` and
-  `$CLI --serial $DEV fan 1 D`; measure on PB9 (hardware) and PB8
+  in `0 1/255 10% 50% 99% 100%`: `$DEVICE --serial $DEV fan 0 D` and
+  `$DEVICE --serial $DEV fan 1 D`; measure on PB9 (hardware) and PB8
   (software): frequency (expected 100.000 Hz hardware; software 100 Hz
   with edges on the 200 us thermal grid), high time per period (hardware
   expected 0, 39.2 us, 1.000 ms, 5.000 ms, 9.900 ms, constant high; 1/255
@@ -80,13 +80,13 @@ results below. OPEN until fixed and re-measured: the boot pulse.
   heaters off, not fans). After the host-loss timeout (if set): still
   running. **Result:** both keep running at the commanded duty.
 - [x] Forced safe after a fault: `skr-testfans-slowtick.elf`; within 5 s
-  of boot `$CLI --serial $DEV fan 0 50%; $CLI --serial $DEV fan 1 50%`,
+  of boot `$DEVICE --serial $DEV fan 0 50%; $DEVICE --serial $DEV fan 1 50%`,
   then at 5 s the overrun guard trips (`TickOverrun`): PB9 and PB8 go low
   within a few ms and stay low (hardware: compare 0 and update event from
   `force_safe_levels`, re-forced every tick). **Result:** both pins low
   within the same 2.4 ms and stay low.
 - [ ] Bootloader entry (Katapult installed): `fan 0 50%`, then
-  `$CLI --serial $DEV bootloader`: PB9 low before the reset (then the pin
+  `$DEVICE --serial $DEV bootloader`: PB9 low before the reset (then the pin
   is in its reset state under Katapult).
 - [ ] General-purpose-timer image (`PB5:TIM3_CH2` plus a second pin; TIM4 is refused since ksk-8syf): the same duty table (hardware).
 - [ ] Not yet run: boot log lines, bootloader entry, general-purpose-timer image. Since the

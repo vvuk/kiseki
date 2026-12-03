@@ -17,5 +17,5 @@ Implementation: blt-0fv4
 - **Do:** with the board in Katapult (test 16):
   `python3 flashtool.py -d <katapult dev> -f fw/kiseki.bin`.
 - **Expected:** flashtool reports success, the board restarts into Kiseki
-  (`usb-Kiseki_Kiseki_device_*` appears, `$CLI --serial $DEV identify` works,
+  (`usb-Kiseki_Kiseki_device_*` appears, `$DEVICE --serial $DEV identify` works,
   status LED slow-blinks).

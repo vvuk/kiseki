@@ -14,6 +14,6 @@ Hardware test 127 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 Implementation: ksk-4jsr (named in the queue section "Octopus V1.1 H723 socket lines (122-131)"; the test itself names no bean)
 
 - [ ] **Closes:** TIM2 timebase claim (masked windows lose no ticks).
-- **Do:** with a module in socket 0, `$CLI driver read 0 IOIN` 1000 times while
+- **Do:** with a module in socket 0, `$DEVICE driver read 0 IOIN` 1000 times while
   the CLI logs the clock model residual and drift.
 - **Expected:** no residual step or drift change at reads; residual as in 114.

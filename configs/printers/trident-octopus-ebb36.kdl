@@ -39,7 +39,7 @@ device "main" board="btt-octopus-v1.1-h723" {
     // VERIFY: the chip on your Octopus is marked STM32H723ZET6 (else name
     // the matching btt-octopus-v1.1-f446/-f429/-f407 board; no firmware
     // for those yet).
-    // VERIFY: your board's device id (`kiseki-cli devices` lists it). The
+    // VERIFY: your board's device id (`kiseki-device devices` lists it). The
     // id below is a PLACEHOLDER.
     link "usb" id="trident-octopus"
     // The DIAG inputs share their pins with the sockets' DIAG outputs
@@ -59,7 +59,7 @@ device "tool" board="btt-ebb36-v1.2" {
     // NTC hotend thermistor on TH0: the PT1000 pull-up jumper is off.
     // VERIFY (with a PT1000 fit the jumper and use sensor-type "pt1000").
     jumper "PT1000" off
-    // VERIFY: the EBB36's id on the bus (`kiseki-cli devices --can can0`),
+    // VERIFY: the EBB36's id on the bus (`kiseki-device devices --can can0`),
     // the adapter named can0 at 1 Mbit/s (`ip link set can0 up type can
     // bitrate 1000000`), the 120R jumper fitted on the EBB36 (bus end).
     link "can" interface="can0" id="trident-ebb36"

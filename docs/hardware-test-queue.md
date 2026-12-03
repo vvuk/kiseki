@@ -94,9 +94,10 @@ where it is used. Without it a mismatch is the refusal of #223.
 # and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
 # host pins: the status LED belongs to the firmware).
 cargo build-fw btt-skr-mini-e3-v3.0 --board
-# Host tools and the schema file `call` needs:
-cargo build -p kiseki-cli
+# Host tools (`$DEVICE`) and the schema file `call` needs:
+cargo build -p kiseki-device -p kiseki-cli
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
+DEVICE=target/debug/kiseki-device   # device-level commands (kiseki-cli: the printer client)
 CLI=target/debug/kiseki-cli
 DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
 ```
@@ -113,7 +114,7 @@ or stream a motor until its TMC2209 is configured: every test that enables
 or streams a motor first runs, once per firmware boot and motor,
 
 ```sh
-$CLI --serial $DEV driver setup <motor> --current 0.6
+$DEVICE --serial $DEV driver setup <motor> --current 0.6
 ```
 
 which needs the **12/24 V motor supply on** (the drivers' logic runs from
@@ -124,13 +125,13 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 > **HAZARD: motors stay energised for 5 s after the host goes quiet.**
 > Since protocol 9 the device releases every driver once it has heard
 > nothing from a host for its host-loss timeout (default 5 s at every
-> boot): after `kiseki-cli` exits, an enabled motor is released about 5 s
+> boot): after `kiseki-device` exits, an enabled motor is released about 5 s
 > later, and a USB unplug or port close stops motion at once and releases
-> 5 s later (tests 40-42 check this). Between two `kiseki-cli` invocations
+> 5 s later (tests 40-42 check this). Between two `kiseki-device` invocations
 > a motor therefore holds only if the next one starts within 5 s. A test
-> that needs it to hold longer runs `$CLI --serial $DEV host-timeout off`
+> that needs it to hold longer runs `$DEVICE --serial $DEV host-timeout off`
 > first (RAM only; a reset restores 5 s), and then the old rule applies:
 > the motor stays energised until `motor disable`, a reset or a `Shutdown`
 > fault. End every test that enables a motor with
-> `$CLI --serial $DEV motor disable <motor>`, and keep a hand near the
+> `$DEVICE --serial $DEV motor disable <motor>`, and keep a hand near the
 > power switch.

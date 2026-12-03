@@ -17,11 +17,11 @@ Implementation: blt-pqc3
 
 - [ ] **Closes:** blt-pqc3 (hardware check: disconnect stops motion).
 - **Needs:** test 40; carriage in the middle of X.
-- **Do:** `$CLI --serial $DEV move 0 32000 20` (10 turns in 20 s; reduce
+- **Do:** `$DEVICE --serial $DEV move 0 32000 20` (10 turns in 20 s; reduce
   if the axis is short) and pull the USB cable after about 2 s. Repeat
   with Ctrl-C of the CLI instead of unplugging (the port closes, DTR
   drops). Repeat once more and plug the cable back in within 2 s, then run
-  `$CLI --serial $DEV clear-fault` at once.
+  `$DEVICE --serial $DEV clear-fault` at once.
 - **Expected:** the carriage stops within one motion tick of the unplug
   (no visible coast; on the logic analyser STEP stops within 1 ms of the
   USB disconnect) and keeps holding; about 5 s after the last host message

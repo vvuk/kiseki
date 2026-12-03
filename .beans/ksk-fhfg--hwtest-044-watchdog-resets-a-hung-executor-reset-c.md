@@ -17,8 +17,8 @@ Implementation: ksk-898b
 - **Equipment:** logic analyser on X ENABLE PB14 and the status LED (PD8)
   optional; no probe attached (a halted core freezes the IWDG, see 22).
 - **Do:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features watchdog-test`, flash
-  it, open a session (`$CLI --serial $DEV identify`) and within 10 s of boot
-  `$CLI --serial $DEV host-timeout off; $CLI --serial $DEV motor enable 0`
+  it, open a session (`$DEVICE --serial $DEV identify`) and within 10 s of boot
+  `$DEVICE --serial $DEV host-timeout off; $DEVICE --serial $DEV motor enable 0`
   (needs `driver setup 0` first, VM on; skip the enable without VM).
 - **Expected:** 10 s after boot the image spins in thread mode with SysTick
   still running (log "watchdog-test: hanging the executor"); about 0.5 s

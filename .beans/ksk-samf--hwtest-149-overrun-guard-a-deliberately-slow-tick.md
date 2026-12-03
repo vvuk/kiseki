@@ -23,9 +23,9 @@ Implementation: ksk-2823
   (`cargo build-fw btt-skr-mini-e3-v3.0 --board --features slow-tick-test`, then
   Katapult as in #17 or `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`);
   wait 10 s; then, in this order:
-  `$CLI --serial $DEV identify`; `$CLI --serial $DEV motor enable 0`;
-  `$CLI --serial $DEV driver attach 0`; `$CLI --serial $DEV clear-fault`;
-  `$CLI --serial $DEV identify`; `$CLI --serial $DEV bootloader`; flash
+  `$DEVICE --serial $DEV identify`; `$DEVICE --serial $DEV motor enable 0`;
+  `$DEVICE --serial $DEV driver attach 0`; `$DEVICE --serial $DEV clear-fault`;
+  `$DEVICE --serial $DEV identify`; `$DEVICE --serial $DEV bootloader`; flash
   the default image back.
 - **Expected:** USB enumerates (the slowing starts 5 s after boot). At
   5 s the log shows `motion tick over budget (8 in a row or the 64-tick

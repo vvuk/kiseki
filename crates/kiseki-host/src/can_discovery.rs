@@ -5,7 +5,7 @@
 //! Host side of CAN discovery (`docs/protocol.md`, "CAN discovery"; frames
 //! and id map in `kiseki_link::can_discovery`).
 //!
-//! * [`passive_scan`] (`kiseki-cli devices --can`): changes nothing on the
+//! * [`passive_scan`] (`kiseki-device devices --can`): changes nothing on the
 //!   bus. Prefix search over **all** devices (assigned ones answer too),
 //!   then per key a twin check (does exactly one device hold it?), a probe
 //!   (which node id does it hold?) and its stable identity read by key (no

@@ -17,8 +17,8 @@ Implementation: blt-p0ew
 - **Equipment:** logic analyser on X ENABLE PB14 and X STEP PB13.
 - **Do:** after test 30 (driver configured, motor supply on, motor
   connected), capture ENABLE, STEP and, if available, a current probe on one
-  X coil. Run `$CLI --serial $DEV motor disable 0`, then
-  `$CLI --serial $DEV move 0 1600 2` (enables, sleeps `ENABLE_SETTLE` =
+  X coil. Run `$DEVICE --serial $DEV motor disable 0`, then
+  `$DEVICE --serial $DEV move 0 1600 2` (enables, sleeps `ENABLE_SETTLE` =
   130 ms, then starts 50 ms ahead). Then measure the minimum the driver
   needs: build a host-side experiment by hand with
   `motor enable 0` followed immediately by `call kiseki/motion/start` with a
@@ -28,7 +28,7 @@ Implementation: blt-p0ew
   are lost (position check still passes on the host side: it only checks
   pulses; watch the motor or count with an encoder/marker); coil current
   ramp after ENABLE.
-  End with `$CLI --serial $DEV motor disable 0`.
+  End with `$DEVICE --serial $DEV motor disable 0`.
 - **Expected:** the gap from `move` is >= 180 ms. The datasheet states no
   ENN-to-STEP time; the only related figure is StealthChop's standstill
   tuning AT#1 (<= 130 ms at standstill with run current, datasheet Rev. 1.08

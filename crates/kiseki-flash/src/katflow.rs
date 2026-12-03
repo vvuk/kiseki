@@ -379,7 +379,7 @@ fn wait_for_katapult(
             return Err(Failure::failed(format!(
                 "no Katapult device (USB id {}:{}) appeared on USB {usb}, where {name} was, within {} s. Nothing was written. \
                  USB serial devices seen: {}. Katapult devices on other ports are never used. {name} is probably running its old \
-                 image (the reset did not reach Katapult) or waits in a bootloader with other USB ids; check with `kiseki-cli devices`, \
+                 image (the reset did not reach Katapult) or waits in a bootloader with other USB ids; check with `kiseki-device devices`, \
                  power-cycle to start the old image, or name a waiting Katapult with --port",
                 crate::usb::KATAPULT_USB_ID.0,
                 crate::usb::KATAPULT_USB_ID.1,

@@ -332,7 +332,7 @@ python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.b
 
 ```sh
 DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
-kiseki-cli --serial "$DEV" bootloader
+kiseki-device --serial "$DEV" bootloader
 # device accepted: resetting into Katapult in 100 ms; it leaves the link now
 sleep 2
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin
@@ -384,7 +384,7 @@ then waits for the board to answer discovery under its id with the build
 hash just built. Other Katapult nodes and other firmwares' nodes on the
 bus are never addressed. Sent to the whole bus: Katapult's query and one
 "set node id" for this board's UUID; never Katapult's "clear every node
-id". `kiseki-cli --can can0 --id <id> identify` prints the board's
+id". `kiseki-device --can can0 --id <id> identify` prints the board's
 `Katapult CAN UUID`.
 
 A board already waiting in Katapult (blank, stuck after an interrupted
@@ -412,7 +412,7 @@ cargo build-fw btt-ebb36-v1.2 --board        # or: cargo build-fw <printer.kdl> 
 cd fw
 arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
 cd ..
-kiseki-cli --can can0 --id <device id> bootloader    # Kiseki running: reboot into Katapult
+kiseki-device --can can0 --id <device id> bootloader    # Kiseki running: reboot into Katapult
 python3 flashtool.py -i can0 -q                        # lists the node waiting in Katapult
 python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
 ```
@@ -458,7 +458,7 @@ Kiseki itself there, without any bootloader, build it with
 ```sh
 ls /dev/serial/by-id/
 lsusb | grep 1209:0001
-kiseki-cli devices              # lists Kiseki USB devices by id
+kiseki-device devices              # lists Kiseki USB devices by id
 ```
 
 **Status LED.** Firmware-owned; patterns repeat every second:
@@ -468,7 +468,7 @@ kiseki-cli devices              # lists Kiseki USB devices by id
 | slow blink: 500 ms on, 500 ms off | running, no host |
 | heartbeat: two short flashes, then off | a host is connected and has spoken recently |
 | one long flash, one short flash | bench image, host connected |
-| fast blink: 100 ms on, 100 ms off | a fault is latched; `kiseki-cli clear-fault` clears it |
+| fast blink: 100 ms on, 100 ms off | a fault is latched; `kiseki-device clear-fault` clears it |
 | three short flashes | **the overrun guard tripped** (`TickOverrun`): the motion interrupt took too long. Locked out until reset |
 | four short flashes | **interrupt priorities wrong** (`InterruptPriority`). Locked out until reset |
 | five short flashes | **a boot check failed** (`BootCheck`: crystal, timer clock, USB supply, RAM code). Locked out until reset |
@@ -478,7 +478,7 @@ kiseki-cli devices              # lists Kiseki USB devices by id
 
 In the three locked-out states the board refuses motion, enables, heating
 and configuration until it is reset, but the link stays up: `identify`
-works, the fault is reported, and `kiseki-cli bootloader` still returns it
+works, the fault is reported, and `kiseki-device bootloader` still returns it
 to Katapult.
 
 **Log, with a probe attached.** The first lines look like this (serial and
@@ -492,7 +492,7 @@ reset cause ..., watchdog off (KISEKI_WATCHDOG=off)
 device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
 ```
 
-Then `kiseki-cli --serial "$DEV" identify` should answer
+Then `kiseki-device --serial "$DEV" identify` should answer
 ([Talking to a device](04-talking-to-a-device.md)).
 
 ## Troubleshooting
@@ -501,15 +501,15 @@ Then `kiseki-cli --serial "$DEV" identify` should answer
 |---|---|
 | the board looks dead after a debug-probe session: LED dark, no USB | a probe session that was killed left the core's *vector catch* armed (the debug register DEMCR), so the next reset halts the core at the reset vector. Clear it with the probe attached, `probe-rs write b32 0xE000EDFC 0`, or power-cycle the board (the register resets only on power-on) |
 | `schema hash mismatch` or `protocol version mismatch` from the host | the host tool and the firmware were built from different source trees. Rebuild both from the same tree and reflash |
-| `ERROR: device ... runs firmware that was not built for this config` at bring-up | the image's build hash is not the one the printer config implies: it was built from a different board file, for a different link, or with other firmware options (a board-mode build with other nodes, a direct `fw/` build without the config's options, an old image, a bench image). Run the command the message ends with, `cargo build-fw <printer config> --device D`, and flash the result. The cause line says which case it is: an image built with no options (a direct `fw/` build without `KISEKI_*` variables), an image that predates build-option checking (flash it once with `cargo build-fw`), a config that cannot be built at all (fix the config first), or another hash (other board file, link, options or cargo features such as a bench image: both hashes are printed). Switching between printer configs on one board needs a reflash too. If you want to run the config against that image anyway (a test), `kiseki-cli --config ... --allow-firmware-mismatch` prints a WARNING instead (not in the daemon). `kiseki-cli` without `--config` does not check this and talks to any image. **Stop `kiseki-printer` before reflashing a refused board with the plain CLI**: the daemon owns the board while it retries in `no-device`, so `kiseki-cli --serial ... bootloader` is refused (`is in use by another Kiseki process`) until it exits |
+| `ERROR: device ... runs firmware that was not built for this config` at bring-up | the image's build hash is not the one the printer config implies: it was built from a different board file, for a different link, or with other firmware options (a board-mode build with other nodes, a direct `fw/` build without the config's options, an old image, a bench image). Run the command the message ends with, `cargo build-fw <printer config> --device D`, and flash the result. The cause line says which case it is: an image built with no options (a direct `fw/` build without `KISEKI_*` variables), an image that predates build-option checking (flash it once with `cargo build-fw`), a config that cannot be built at all (fix the config first), or another hash (other board file, link, options or cargo features such as a bench image: both hashes are printed). Switching between printer configs on one board needs a reflash too. If you want to run the config against that image anyway (a test), `kiseki-cli --config ... --allow-firmware-mismatch` prints a WARNING instead (not in the daemon). `kiseki-cli` without `--config` does not check this and talks to any image. **Stop `kiseki-printer` before reflashing a refused board with the plain CLI**: the daemon owns the board while it retries in `no-device`, so `kiseki-device --serial ... bootloader` is refused (`is in use by another Kiseki process`) until it exits |
 | LED shows three, four or five flashes | a lock-out, see the table above. `identify` prints the fault and its cause. Reset the board; if it returns, the cause is real (for three flashes, the firmware is too slow on this board: report it) |
-| LED fast blink | a latched fault. `kiseki-cli identify` shows it; `kiseki-cli clear-fault` clears it |
+| LED fast blink | a latched fault. `kiseki-device identify` shows it; `kiseki-device clear-fault` clears it |
 | no `/dev/ttyACM*`, nothing in the kernel log | a charge-only cable, or the firmware is not running: check the bootloader offset the image was built for |
 | "device descriptor read error" in the kernel log | USB clock or pins wrong, or a marginal cable or hub |
 | the LED never blinks after flashing | the image was linked for another offset, or the chip has a different flash size than the board file says |
 | `Permission denied` on the serial device | add yourself to the `dialout` group (`uucp` on some distributions) and log in again |
 | timeouts right after plugging in | ModemManager probes new serial devices for a few seconds. Wait, or stop it |
-| `kiseki-cli clock` reports a rate far from 8 MHz | the timer clock is wrong; the boot log line `device tick ... (timer clock ... Hz)` shows what it runs from |
+| `kiseki-device clock` reports a rate far from 8 MHz | the timer clock is wrong; the boot log line `device tick ... (timer clock ... Hz)` shows what it runs from |
 | the BOOT button is ignored on an EBB36 | on the STM32G0 the BOOT0 pin counts only when an option bit allows it; check the option bytes with the vendor's programmer |
 | Katapult cannot flash after a Kiseki image with `KISEKI_WATCHDOG=on` | the running watchdog may reset Katapult. Power-cycle, enter Katapult before Kiseki starts (button or double reset), flash an image with the watchdog off |
 

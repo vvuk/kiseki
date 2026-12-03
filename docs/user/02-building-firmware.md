@@ -221,9 +221,9 @@ Environment variables read by the build script (with `cargo build-fw` each comes
 | `KISEKI_SPARE_PINS` | comma-separated header pins, `IO.1,EXP1.3` | none | header pins exposed to the host as toggle pins 0, 1, ... A default image exposes none |
 | `KISEKI_UNUSED_MOTORS` | comma-separated stepper names, `MOTOR7` | none | steppers kept as inert slots: indices unchanged, driver held disabled, requests refused. On the Octopus, `MOTOR7` uses a debug pin for DIR |
 | `KISEKI_FAN_PWM` | `board`, `software` | `board` | `board`: a fan whose board-file entry names a timer channel (`pwm="TIM15_CH2"`) runs on that timer's hardware PWM (fine duty steps, frequency `pwm-hz`, default 100 Hz); every other fan on the device's software PWM (100 Hz, 50 duty steps; 12.5 in a timed-step image). `software`: every fan on software PWM. Heaters are always software. Which fans have a timer: [Printer configuration](05-printer-configuration.md) "Probe, heaters, fans" |
-| `KISEKI_TEST_FANS` | `<pin>[:TIMx_CHy[:hz]],...`, e.g. `PB9:TIM17_CH1,PB8` | none | bench measurement only: the listed free pins become the image's fans 0, 1, ...; the board's real fan outputs stay off. Set a duty with `kiseki-cli --serial DEV fan <index> <duty>` |
+| `KISEKI_TEST_FANS` | `<pin>[:TIMx_CHy[:hz]],...`, e.g. `PB9:TIM17_CH1,PB8` | none | bench measurement only: the listed free pins become the image's fans 0, 1, ...; the board's real fan outputs stay off. Set a duty with `kiseki-device --serial DEV fan <index> <duty>` |
 | `KISEKI_NEOPIXEL` | `board`, `off` | `board`, but `off` on 128 KiB boards (EBB36) | `board`: the board file's `neopixel` pin with a `timer=` drives an addressable LED strip (STM32G0 only). `off`: no LED code. On the EBB36 `board` makes the image too big for the default size budget |
-| `KISEKI_TEST_NEOPIXEL` | `<pin>:TIMx_CHy`, e.g. `PB9:TIM17_CH1` | none | bench measurement only: the LED data line moves to the named free pin. Send frames with `kiseki-cli --serial DEV led <hex bytes>` |
+| `KISEKI_TEST_NEOPIXEL` | `<pin>:TIMx_CHy`, e.g. `PB9:TIM17_CH1` | none | bench measurement only: the LED data line moves to the named free pin. Send frames with `kiseki-device --serial DEV led <hex bytes>` |
 | `KISEKI_EDDY_PROBE` | unset; `off`; a board `i2c-bus` name; or `<scl>,<sda>` as header pins (`EXP1.4,EXP1.5`) or MCU pins (`@PB8,@PB9`) | the board's first `i2c-bus`, or no probe if it has none | the I2C bus for the eddy probe. The printer config must name the same bus |
 
 ### Safety and timing
@@ -303,7 +303,7 @@ For an image that goes with a printer config use `cargo build-fw <printer.kdl> -
 From the repository root:
 
 ```sh
-kiseki-cli board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
+kiseki-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 It prints the board's resources and two hashes: the board file's own hash and,
@@ -314,8 +314,8 @@ that whole hash matches what the config implies: a changed board file, another
 link or other options mean rebuilding and reflashing (an image built by
 `cargo build-fw <printer config> --device D` always matches its config; a
 generic-board build or a direct `fw/` build with other variables does not, and
-`kiseki-cli machine` says so and ends with that command). `kiseki-cli` without
-`--config` talks to any image.
+`kiseki-cli machine` says so and ends with that command). `kiseki-device`
+talks to any image.
 
 ```text
 btt-skr-mini-e3-v3.0: BigTreeTech SKR Mini E3 V3.0 (BigTreeTech 3.0)

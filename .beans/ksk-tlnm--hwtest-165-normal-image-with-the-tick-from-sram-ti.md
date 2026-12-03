@@ -22,7 +22,7 @@ Implementation: ksk-t9n3
   below needs; `cargo build-fw btt-skr-mini-e3-v3.0 --board` is the same code
   and takes `--allow-firmware-mismatch` there); the fault path: `CARGO_TARGET_DIR=target-ramfail
   cargo build-fw btt-skr-mini-e3-v3.0 --board --features boot-ramtext-test`.
-- **Do:** flash the normal image; boot log; `kiseki-cli --serial $DEV
+- **Do:** flash the normal image; boot log; `kiseki-device --serial $DEV
   identify`; a short `--config configs/printers/ender3-skr-mini.kdl machine`
   session (home, a few moves) with the motors as usual. Then the
   `boot-ramtext-test` image: boot log, `identify`, `kiseki-cli fault`.

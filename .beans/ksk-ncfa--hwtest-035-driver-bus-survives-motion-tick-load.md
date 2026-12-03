@@ -23,11 +23,11 @@ Implementation: blt-7gto
 - **Do:**
 
   ```sh
-  $CLI --serial $DEV driver setup 0 --current 0.6
-  $CLI --serial $DEV driver setup 1 --current 0.6
-  $CLI --serial $DEV move 0 6400 10 --poll-driver 1   # 2 turns in 10 s, Y status read back to back
-  $CLI --serial $DEV move 0 -6400 2 --poll-driver 1   # faster: more steps per tick
-  $CLI --serial $DEV motor disable 0
+  $DEVICE --serial $DEV driver setup 0 --current 0.6
+  $DEVICE --serial $DEV driver setup 1 --current 0.6
+  $DEVICE --serial $DEV move 0 6400 10 --poll-driver 1   # 2 turns in 10 s, Y status read back to back
+  $DEVICE --serial $DEV move 0 -6400 2 --poll-driver 1   # faster: more steps per tick
+  $DEVICE --serial $DEV motor disable 0
   ```
 
 - **Expected:** each `move` prints `motor 0 moved; N driver status reads of

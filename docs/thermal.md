@@ -394,7 +394,7 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   not frozen under a halted debugger (no DBGMCU freeze bits): a
   hardware-PWM fan keeps its duty while the core is halted.
 * **Bench**: `KISEKI_TEST_FANS` replaces the board's fans by free pins for
-  measurement (`fw/README.md`, hwtest beans); `kiseki-cli
+  measurement (`fw/README.md`, hwtest beans); `kiseki-device
   fan <index> <duty>` sets one raw. A test-fan image reports its own
   build hash (`KISEKI_TEST_FANS` mixed in), so a printer config's
   bring-up refuses it. Measured on the SKR 2026-11-30 (hardware test

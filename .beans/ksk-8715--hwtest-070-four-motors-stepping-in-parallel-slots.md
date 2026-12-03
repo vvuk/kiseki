@@ -17,7 +17,7 @@ Implementation: ksk-puy1 (named in the queue section "Step rate (69-73)"; the te
 - **Equipment:** logic analyser on all four STEP pins (PB13, PB10, PB0,
   PB3).
 - **Do:** on #73's sweep bench image (`--set burst-limit=25`),
-  `$CLI --serial $DEV bench stream --profile c --steps 5 --seconds 2`
+  `$DEVICE --serial $DEV bench stream --profile c --steps 5 --seconds 2`
   (motors 0-3 at 5 steps per tick together). Pin timing only: whether the
   tick fits is #73's sweep, not this test (it may end in `Late`).
 - **Expected:** every motor gets exactly its count per tick (rising edges

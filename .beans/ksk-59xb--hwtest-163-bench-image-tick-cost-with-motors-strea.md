@@ -51,11 +51,11 @@ Related beans named in the text: ksk-t9n3
   ```
 - **Do (per build):**
   ```sh
-  $CLI --serial $DEV identify          # firmware ...-bench, SystemInfo bench: true
-  $CLI --serial $DEV bench stream --profile a --seconds 30
-  $CLI --serial $DEV bench stream --profile b --seconds 60
-  $CLI --serial $DEV bench stream --profile c --seconds 30
-  $CLI --serial $DEV bench stream --profile d --seconds 60
+  $DEVICE --serial $DEV identify          # firmware ...-bench, SystemInfo bench: true
+  $DEVICE --serial $DEV bench stream --profile a --seconds 30
+  $DEVICE --serial $DEV bench stream --profile b --seconds 60
+  $DEVICE --serial $DEV bench stream --profile c --seconds 30
+  $DEVICE --serial $DEV bench stream --profile d --seconds 60
   ```
   (`--profile all` runs the four in a row; `b` and `d` first record
   `configs/printers/test-print.gcode` on a simulated `configs/printers/ender3-skr-mini.kdl`
@@ -139,11 +139,11 @@ Order per ELF: `identify` (version `...-bench`, `bench: true`), then
 profiles a (30 s), d (60 s), b (60 s), then c (30 s), each a separate
 command so a fault in one leaves the others measured:
 ```sh
-$CLI --serial $DEV identify
-$CLI --serial $DEV bench stream --profile a --seconds 30
-$CLI --serial $DEV bench stream --profile d --seconds 60
-$CLI --serial $DEV bench stream --profile b --seconds 60
-$CLI --serial $DEV bench stream --profile c --seconds 30
+$DEVICE --serial $DEV identify
+$DEVICE --serial $DEV bench stream --profile a --seconds 30
+$DEVICE --serial $DEV bench stream --profile d --seconds 60
+$DEVICE --serial $DEV bench stream --profile b --seconds 60
+$DEVICE --serial $DEV bench stream --profile c --seconds 30
 ```
 c last: it may trip the guard (`TickOverrun`, lock-out until reset, LED
 triple flash); record and reset. If time runs short, the priority is 5,

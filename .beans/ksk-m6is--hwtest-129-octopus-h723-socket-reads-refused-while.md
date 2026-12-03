@@ -15,7 +15,7 @@ Implementation: ksk-4jsr (named in the queue section "Octopus V1.1 H723 socket l
 
 - [ ] **Closes:** the quiet precondition (`Device::socket_quiet`) on hardware.
 - **Do:** start a homing move on an axis whose endstop is on the Octopus and,
-  while it runs (or with a group joined by hand), `$CLI driver read 0 IOIN`.
+  while it runs (or with a group joined by hand), `$DEVICE driver read 0 IOIN`.
 - **Expected:** the read fails with the "Busy ... stop group" error; no bytes
   on PC4 (analyser); the homing stop is unaffected; after homing the read
   succeeds.

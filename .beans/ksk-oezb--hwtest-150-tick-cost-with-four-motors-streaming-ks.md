@@ -20,7 +20,7 @@ Implementation: ksk-2823
   (opt-level 2, the default since 2026-11-28); figures from an `"s"` or
   level-3 build are not comparable.
 - **Do:** stream all four motors at their step limit (#73's command) for
-  30 s while the host polls (`$CLI --serial $DEV identify` in a loop, as
+  30 s while the host polls (`$DEVICE --serial $DEV identify` in a loop, as
   in #73), so `Device::handle` holds the lock often and SysTick enters
   late.
 - **Expected:** no `TickOverrun` (no triple-flash LED, no

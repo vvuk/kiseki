@@ -21,8 +21,8 @@ Implementation: ksk-ximf
 - **Do:** fill in both device ids; `kiseki-cli --config ... config`, then
   `kiseki-cli --config ... machine` (bring-up) and quit it. With the machine
   NOT running (it owns the devices), one device at a time:
-  `kiseki-cli --serial <octopus> driver read MOTOR0` .. `MOTOR4`, and
-  `kiseki-cli --can can0 --id <ebb36> driver read E` (single-device
+  `kiseki-device --serial <octopus> driver read MOTOR0` .. `MOTOR4`, and
+  `kiseki-device --can can0 --id <ebb36> driver read E` (single-device
   commands; check `kiseki-cli --help` for the exact flags of the build).
 - **Expected:** both devices found; five socket TMC2209s attach and verify;
   the EBB36 TMC2209 answers; no config errors.

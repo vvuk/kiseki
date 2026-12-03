@@ -36,10 +36,11 @@ following Katapult's own instructions, with the settings on the
 From the repository root:
 
 ```sh
-cargo build -p kiseki-cli -p kiseki-monitor -p kiseki-printer
+cargo build -p kiseki-device -p kiseki-cli -p kiseki-monitor -p kiseki-printer
 ```
 
-This produces `target/debug/kiseki-cli`, `target/debug/kiseki-monitor` and
+This produces `target/debug/kiseki-device` (device-level commands),
+`target/debug/kiseki-cli`, `target/debug/kiseki-monitor` and
 `target/debug/kiseki-printer`. Firmware is built with `cargo build-fw` from
 the repository root ([Building firmware](02-building-firmware.md)); it
 needs no separate build.
@@ -47,28 +48,28 @@ For simulated prints of large files use a release build, which is several
 times faster:
 
 ```sh
-cargo build --release -p kiseki-cli
+cargo build --release -p kiseki-device -p kiseki-cli
 ```
 
 Two optional features:
 
 ```sh
-cargo build -p kiseki-cli --features socketcan     # CAN links through SocketCAN
+cargo build -p kiseki-device --features socketcan  # CAN links through SocketCAN
 cargo build -p kiseki-sim --features serial        # the simulator binary on a pty
 ```
 
-The examples on the following pages write `kiseki-cli` for
-`target/debug/kiseki-cli`; `cargo run -p kiseki-cli -- <arguments>` is
-equivalent.
+The examples on the following pages write `kiseki-device` and `kiseki-cli` for
+`target/debug/kiseki-device` and `target/debug/kiseki-cli`;
+`cargo run -p kiseki-device -- <arguments>` is equivalent.
 
 ## First commands, no hardware
 
-Without `--serial` or `--can`, `kiseki-cli` starts a simulated device inside
+Without `--serial` or `--can`, `kiseki-device` starts a simulated device inside
 its own process and talks to that.
 
 ```sh
-kiseki-cli identify
-kiseki-cli clock
+kiseki-device identify
+kiseki-device clock
 ```
 
 `identify` prints the device's identity and capabilities; `clock` estimates
@@ -137,7 +138,7 @@ The full set of checks the project runs before landing a change is in
 
 ## Not yet
 
-There is no installer. `kiseki-cli` is a debug tool that runs one session
+There is no installer. `kiseki-device` is a debug tool that runs one session
 and exits. The host daemon (`kiseki-printer`, [page 9](09-daemon.md)) keeps
 a printer up and serves the CLI and the web control page; it runs on the
 simulator and has not yet run against a real board. It has no

@@ -20,8 +20,8 @@ Implementation: blt-omot
   pin already reads low:
 
   ```sh
-  $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":1,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
-  $CLI --serial $DEV call kiseki/group/disarm '{"group":1,"seq":0}'
+  $DEVICE --serial $DEV call kiseki/trigger/arm     '{"group":{"group":1,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $DEVICE --serial $DEV call kiseki/group/disarm '{"group":1,"seq":0}'
   ```
 
   `{"Err":"AlreadyTriggered"}` = the pin reads low; `{"Ok":...}` = high (then

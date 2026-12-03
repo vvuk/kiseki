@@ -24,9 +24,9 @@ Implementation: blt-pqc3
 - **Do:**
 
   ```sh
-  $CLI --serial $DEV host-timeout          # expect 5 s (boot default)
-  $CLI --serial $DEV driver setup 0 --current 0.6
-  $CLI --serial $DEV motor enable 0        # prints the 5 s release note
+  $DEVICE --serial $DEV host-timeout          # expect 5 s (boot default)
+  $DEVICE --serial $DEV driver setup 0 --current 0.6
+  $DEVICE --serial $DEV motor enable 0        # prints the 5 s release note
   ```
 
   Start the stopwatch when the command returns; push the carriage by hand
@@ -37,7 +37,7 @@ Implementation: blt-pqc3
   exits, then can be pushed (release at 5 s +- 0.1 s; record the time).
   During the `sleep 30` nothing releases (the clock service keeps the
   device fed); after `kill -9` the motors release about 5 s later. On
-  reconnect `$CLI --serial $DEV clear-fault` reports `HostLost` (severity
+  reconnect `$DEVICE --serial $DEV clear-fault` reports `HostLost` (severity
   `Shutdown`, detail 5000), and `motor enable 0` works without a new
   `driver setup` (the configured flag survives). Repeat the `kill -9`
   and reconnect with a machine session instead

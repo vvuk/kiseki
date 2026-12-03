@@ -22,9 +22,9 @@ Open issue: ksk-dphk (the recorded result failed part of this test).
 - **Equipment:** SKR Mini E3 V3.0 on USB, J-Link for resets, drivers held
   off by the bench images (no motor, heater or fan driven). Bench images
   only, then the normal image at the end.
-- **Do** (in `fw/` of the commit under test; `$CLI` =
-  `target/release/kiseki-cli` of the same commit, built with
-  `cargo build --release -p kiseki-cli`, run from the repo root):
+- **Do** (in `fw/` of the commit under test; `$DEVICE` =
+  `target/release/kiseki-device` of the same commit, built with
+  `cargo build --release -p kiseki-device`, run from the repo root):
 
   ```sh
   # (1) plain bench image: advertises the build's own limit (14 on the SKR)
@@ -35,18 +35,18 @@ Open issue: ksk-dphk (the recorded result failed part of this test).
   CARGO_TARGET_DIR=target-prof cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile
 
   # flash (1):
-  $CLI --serial $DEV identify          # motion_tick_ticks 800, max_steps_per_tick 14, bench true
-  $CLI --serial $DEV bench stream --profile all --seconds 20 | tee profile-all.txt
+  $DEVICE --serial $DEV identify          # motion_tick_ticks 800, max_steps_per_tick 14, bench true
+  $DEVICE --serial $DEV bench stream --profile all --seconds 20 | tee profile-all.txt
   # flash (2), reset, then the whole sweep; on a guard trip the CLI prints
   # the series not run and the exact command to continue with after a reset:
-  $CLI --serial $DEV identify          # max_steps_per_tick 25
-  $CLI --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
+  $DEVICE --serial $DEV identify          # max_steps_per_tick 25
+  $DEVICE --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
   #   (after a trip: probe-rs reset --chip STM32G0B1RE, then the printed
   #    `bench stream --profile s ... --series ...` command, appending to sweep.txt)
   # one series alone, e.g. the four-motor ones:
-  $CLI --serial $DEV bench stream --profile s --seconds 10 --series steady4 --series rev4
+  $DEVICE --serial $DEV bench stream --profile s --seconds 10 --series steady4 --series rev4
   # during the last passing steady4 run, in a second shell for 30 s:
-  #   for i in $(seq 300); do $CLI --serial $DEV identify >/dev/null || echo FAIL; done
+  #   for i in $(seq 300); do $DEVICE --serial $DEV identify >/dev/null || echo FAIL; done
   # flash (3), reset, attach for 75 s (first 10 s window and six later ones):
   probe-rs attach --chip STM32G0B1RE target-prof/thumbv6m-none-eabi/release/kiseki-fw-stm32 | tee idle.log
   #   write 0 to DEMCR and reset after the attach (fw/README.md)

@@ -15,14 +15,14 @@ Implementation: ksk-184d
 
 - [ ] **Closes:** ksk-184d (the `small_flash` shape: `DEVICE` holds a
   reference to a zero-initialised `StaticCell`; nothing else exercises it).
-- **Equipment:** as #160; CAN adapter `can0`, `CLI` = `kiseki-cli` built
+- **Equipment:** as #160; CAN adapter `can0`, `DEVICE` = `kiseki-device` built
   with `--features socketcan`.
 - **Build:** two images: (a) `cargo build-fw btt-ebb36-v1.2 --board
   --config-node 'firmware { status-pin "PB9" }'`; (b) the same with
   `--config-node 'firmware { status-pin "PB9"; watchdog #true }' --features boot-crystal-test`
   (the fake-failure build, as #157).
-- **Do:** with (a): boot, `$CLI devices --can can0 --reset`, `$CLI --can
-  can0 --id <ID> identify`, `$CLI --can can0 --id <ID> clock`, then 30 s
+- **Do:** with (a): boot, `$DEVICE devices --can can0 --reset`, `$DEVICE --can
+  can0 --id <ID> identify`, `$DEVICE --can can0 --id <ID> clock`, then 30 s
   idle and read the 10 s `motion tick cost` / `tick split` lines over SWD.
   Repeat identify and clock with (b), 10 s after power-up.
 - **Expected:** (a) boots without a hard fault (the motion tick runs from

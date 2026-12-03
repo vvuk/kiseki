@@ -21,7 +21,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   'firmware { watchdog #true }' --features watchdog-test`): the
   executor hangs 10 s after boot; (b) the normal image under the debug
   probe (`--config-node 'firmware { status-pin "<free pin>" }'`): halt the core in probe-rs for
-  2 s, resume; (c) the normal image: `kiseki-cli bootloader`, then wait
+  2 s, resume; (c) the normal image: `kiseki-device bootloader`, then wait
   5 s in Katapult and flash.
 - **Expected:** (a) reset about 0.5 s after the hang, `system/info`
   shows `independent_watchdog`; (b) no reset after the resume (the IWDG

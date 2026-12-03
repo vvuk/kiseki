@@ -20,9 +20,9 @@ Implementation: ksk-t9n3
 - **Build / do:** the `bench-stream` ELF of the ksk-t9n3 handoff and the
   `kiseki-cli` of the same commit:
   ```sh
-  $CLI --serial $DEV bench stream --profile a --seconds 30
-  $CLI --serial $DEV bench stream --profile b --seconds 60
-  $CLI --serial $DEV bench stream --profile c --seconds 30
+  $DEVICE --serial $DEV bench stream --profile a --seconds 30
+  $DEVICE --serial $DEV bench stream --profile b --seconds 60
+  $DEVICE --serial $DEV bench stream --profile c --seconds 30
   ```
 - **Expected:** every profile ends `fault: none; final positions
   bit-exact`; `enqueue replies lost (host count): 0` in every report;

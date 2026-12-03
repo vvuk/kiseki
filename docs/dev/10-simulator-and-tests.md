@@ -174,7 +174,7 @@ heater and fan pins are never written. Everything else is the normal image:
 evaluator, queues, credit, real STEP and DIR writes, the thermal chore, the
 overrun monitor and guard.
 
-`kiseki-cli bench stream` drives it with four profiles (one slow motor; a
+`kiseki-device bench stream` drives it with four profiles (one slow motor; a
 replay of a real print's segments on every motor; four motors at the step
 limit; the extruder's segments) and reads the device's own tick statistics
 from `kiseki/system/timing`. The same command runs against a simulated bench

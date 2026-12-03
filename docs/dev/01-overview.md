@@ -25,7 +25,8 @@ flowchart LR
 ```
 
 * **Host.** One process, which owns its devices exclusively (a lock per
-  device). It is either the debug tool `kiseki-cli` or the host daemon
+  device). It is either a debug tool (`kiseki-device` against one device, `kiseki-cli`
+  standalone) or the host daemon
   `kiseki-printer`, which serves a JSON API over a Unix socket and a
   WebSocket to the CLI and the web control page (simulator only so far;
   [`docs/daemon-proposal.md`](../daemon-proposal.md)). The host owns the

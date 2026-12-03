@@ -21,9 +21,9 @@ Implementation: ksk-2v2n
   (`cargo build-fw btt-skr-mini-e3-v3.0 --board`) and the profile image
   (`CARGO_TARGET_DIR=target-profile cargo build-fw btt-skr-mini-e3-v3.0 --board --features tick-profile`,
   ELF under `fw/target-profile/thumbv6m-none-eabi/release/`).
-- **Do:** (a) default image: boot, `$CLI --serial $DEV identify`, leave it
+- **Do:** (a) default image: boot, `$DEVICE --serial $DEV identify`, leave it
   idle 60 s with the log attached; then 30 s with
-  `while :; do $CLI --serial $DEV identify; done` running. (b) the same
+  `while :; do $DEVICE --serial $DEV identify; done` running. (b) the same
   with the profile image.
 - **Expected:** every 10 s three lines. `motion tick cost max N typical T`:
   idle T at most about 60 (15 % of 400; before ksk-2v2n 183) and N well

@@ -21,7 +21,7 @@ Implementation: ksk-184d
 - **Build:** `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { status-pin "PB9" }'`
   (and once with an `eddy-probe` `--config-node` on I2C.3/I2C.4 if an
   LDC1612 is fitted).
-- **Do:** flash, boot, `$CLI --can can0 --id <ID> identify`, read the
+- **Do:** flash, boot, `$DEVICE --can can0 --id <ID> identify`, read the
   thermistor (`thermal` status), let it run 60 s idle with the host
   connected.
 - **Expected:** boot log `... (STM32G0B1CB..., opt-level s) ...`; the

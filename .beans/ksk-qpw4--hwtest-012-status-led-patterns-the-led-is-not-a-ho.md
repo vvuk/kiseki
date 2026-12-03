@@ -19,14 +19,14 @@ Implementation: ksk-b1jt
   on PD5; image built with `--config-node 'firmware { spare-pins "IO.1" }'`.
 - **Do and expected:**
   1. Board powered, port closed: **slow blink** 500 ms on / 500 ms off.
-  2. `$CLI --serial $DEV host-timeout 30` then, within 30 s, keep the port
-     open with traffic (`$CLI --serial $DEV clock` in a loop, or a
+  2. `$DEVICE --serial $DEV host-timeout 30` then, within 30 s, keep the port
+     open with traffic (`$DEVICE --serial $DEV clock` in a loop, or a
      `machine` session): **heartbeat**, two 100 ms flashes per second. With
      the port closed again: back to the slow blink.
   3. Latch a fault (e.g. test 14's step-burst limit, or enable a motor and
      let the host-loss timeout expire): **fast blink** 100/100 ms until
      `clear-fault`.
-  4. `$CLI --serial $DEV call kiseki/pin/toggle '{"pin":0,"tick":<3 s ahead>}'`
+  4. `$DEVICE --serial $DEV call kiseki/pin/toggle '{"pin":0,"tick":<3 s ahead>}'`
      toggles PD5 (analyser), the LED pattern is unaffected; `"pin":1` gives
      `{"Err":"NoSuchPin"}`. A default image (no spare pins) answers
      `NoSuchPin` for pin 0 and reports `pins: 0`.

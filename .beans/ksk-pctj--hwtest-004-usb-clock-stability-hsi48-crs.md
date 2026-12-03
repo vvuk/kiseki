@@ -17,7 +17,7 @@ Implementation: blt-afx2
   verified on hardware); report in blt-afx2.
 - **Equipment:** none (scope optional).
 - **Do:** `dmesg -w` in one terminal; in another, run
-  `for i in $(seq 120); do $CLI --serial $DEV clock || break; sleep 5; done`
+  `for i in $(seq 120); do $DEVICE --serial $DEV clock || break; sleep 5; done`
   (10 minutes). Repeat once with the board on a hub and once on a direct port.
 - **Expected:** no USB resets, `device descriptor read error` or
   disconnects in `dmesg`; every `clock` run succeeds.

@@ -20,10 +20,10 @@ Implementation: ksk-q35o
   off.**
 - **Build:** `cargo build-fw btt-skr-mini-e3-v3.0 --board --features refused-tick-test`;
   flash as in #17.
-- **Do:** before 5 s after boot: `$CLI --serial $DEV motor enable 0`
-  (succeeds, EN active). Wait 10 s. Then `$CLI --serial $DEV identify`;
-  `$CLI --serial $DEV motor enable 0`; `$CLI --serial $DEV clear-fault`;
-  `$CLI --serial $DEV identify`; `$CLI --serial $DEV bootloader`; flash the
+- **Do:** before 5 s after boot: `$DEVICE --serial $DEV motor enable 0`
+  (succeeds, EN active). Wait 10 s. Then `$DEVICE --serial $DEV identify`;
+  `$DEVICE --serial $DEV motor enable 0`; `$DEVICE --serial $DEV clear-fault`;
+  `$DEVICE --serial $DEV identify`; `$DEVICE --serial $DEV bootloader`; flash the
   default image back.
 - **Expected:** about 5 s after boot the log shows `refused-tick-test:
   thread mode holds the motion state for three ticks`, then `motion tick

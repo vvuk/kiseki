@@ -24,14 +24,14 @@ Implementation: ksk-v79r, blt-1x5e, ksk-11xe
 - **Do:**
 
   ```sh
-  $CLI devices --can can0                  # passive: nothing changes
-  $CLI devices --can can0 --reset          # resets node ids, then lists
+  $DEVICE devices --can can0                  # passive: nothing changes
+  $DEVICE devices --can can0 --reset          # resets node ids, then lists
   $CLI --config <printer with both by id> machine status    # bring-up
   # with that machine session running, in another terminal:
-  $CLI devices --can can0                  # passive, does not disturb it
-  $CLI devices --can can0 --reset          # must refuse: devices answer busy
+  $DEVICE devices --can can0                  # passive, does not disturb it
+  $DEVICE devices --can can0 --reset          # must refuse: devices answer busy
   # stop the machine session (Ctrl-C) and at once:
-  $CLI devices --can can0 --reset          # waits ~5 s (host-loss timeout), then resets
+  $DEVICE devices --can can0 --reset          # waits ~5 s (host-loss timeout), then resets
   # power a third board while the session runs, then run devices again;
   # give two boards the same --config-node 'link "usb" id="and"' run devices once more.
   ```

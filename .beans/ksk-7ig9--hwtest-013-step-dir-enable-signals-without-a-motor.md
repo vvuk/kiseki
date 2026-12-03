@@ -19,10 +19,10 @@ Implementation: blt-2twi, blt-dram
   X ENABLE PB14 (probe the 100 R resistor-network pads on the MCU side, or the
   TMC2209 pins), GND. USB power only; no motor, no 12/24 V.
 - **Do:** 12/24 V on (needed for `driver setup`, see common setup; still no
-  motor). `$CLI --serial $DEV driver setup 0 --current 0.6`, start a
-  capture (>= 5 s), then `$CLI --serial $DEV stream` (streams 200 segments
+  motor). `$DEVICE --serial $DEV driver setup 0 --current 0.6`, start a
+  capture (>= 5 s), then `$DEVICE --serial $DEV stream` (streams 200 segments
   on motor 0 = X and checks the position bit-exactly), then
-  `$CLI --serial $DEV motor disable 0`.
+  `$DEVICE --serial $DEV motor disable 0`.
 - **Observe:** pulse widths, DIR-to-STEP setup, ENABLE level over time, total
   pulse count; with the probe, the `motion tick max cost` log line during the
   stream.
@@ -31,7 +31,7 @@ Implementation: blt-2twi, blt-dram
   - ENABLE (active low) goes low when `stream` enables motor 0
     (`kiseki/motor/enable`, protocol 7), about 130 ms (`ENABLE_SETTLE`)
     before the first STEP, and **stays low** after the stream ends (explicit
-    enable; release it with `$CLI --serial $DEV motor disable 0`, then it
+    enable; release it with `$DEVICE --serial $DEV motor disable 0`, then it
     goes high).
   - Rising STEP edges = whole-step change of the position (P / 2^55 rounded
     towards the start, about 3 750 for this demo).

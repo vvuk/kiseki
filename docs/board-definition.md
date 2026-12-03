@@ -1,7 +1,7 @@
 # Board definition files
 
 Status: **format 1, implemented** by `crates/kiseki-board` (bean `blt-6k02`).
-`kiseki-cli board check <file>` loads a file and prints a summary or the errors.
+`kiseki-device board check <file>` loads a file and prints a summary or the errors.
 Examples: `configs/boards/btt-skr-mini-e3-v3.0.board.kdl`, `configs/boards/btt-ebb36-v1.2.board.kdl`,
 and `configs/boards/btt-octopus-v1.1.board.kdl` (abstract base, driver sockets) with its MCU
 variants `btt-octopus-v1.1-{f446,f429,f407,h723}`.
@@ -58,7 +58,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
-| `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | only `chip`, `reference-clock` (each once; the bus's clock and pull-ups are children of the `i2c-bus`, and `i2c-khz`/`i2c-internal-pull-ups` here are refused with that pointer; the printer config's grammar, `docs/config.md` "Eddy-current probe") | an eddy-current probe fitted to the board (ksk-m73k). At most one. Board facts only: every other child (`offset`, coil settings, calibration) is refused as a printer setting. `kiseki-board` checks the names; the values are read by the printer config's parser (at printer load, in board mode and by `kiseki-cli board check`). Not a printer object until a printer config names it with `eddy-probe "<n>" from="<device>:<name>"`; a board-mode build (`cargo build-fw <board> --board`) compiles it in. In the hash as its children in a canonical text (formatting and comments do not count); absent from the hash when the board has none. Replaceable and removable in a `based-on` file |
+| `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | only `chip`, `reference-clock` (each once; the bus's clock and pull-ups are children of the `i2c-bus`, and `i2c-khz`/`i2c-internal-pull-ups` here are refused with that pointer; the printer config's grammar, `docs/config.md` "Eddy-current probe") | an eddy-current probe fitted to the board (ksk-m73k). At most one. Board facts only: every other child (`offset`, coil settings, calibration) is refused as a printer setting. `kiseki-board` checks the names; the values are read by the printer config's parser (at printer load, in board mode and by `kiseki-device board check`). Not a printer object until a printer config names it with `eddy-probe "<n>" from="<device>:<name>"`; a board-mode build (`cargo build-fw <board> --board`) compiles it in. In the hash as its children in a canonical text (formatting and comments do not count); absent from the hash when the board has none. Replaceable and removable in a `based-on` file |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
 
 Names may not contain `.`, `:` or `@`.
@@ -274,7 +274,7 @@ PROPOSED.
   (`DeviceInfo::board_hash` = SHA-256 over the board hash and the chosen
   link's name, `Device::build_hash`, with the image's firmware-shaping build
   options folded in on top: `docs/firmware-build-proposal.md` section 6;
-  `kiseki-cli board check` prints the base per link), and bring-up compares it
+  `kiseki-device board check` prints the base per link), and bring-up compares it
   with the one computed from the config.
   The exact link name is covered, not only its kind (two links of one kind
   have different tables). **Any board-file change, or another link, means

@@ -18,7 +18,7 @@
 format-version 1
 
 device "main" board="btt-skr-mini-e3-v3.0" {
-    // VERIFY: put your board's device id here (`kiseki-cli devices` lists
+    // VERIFY: put your board's device id here (`kiseki-device devices` lists
     // it; it is also the end of its /dev/serial/by-id name). The id below
     // is a PLACEHOLDER.
     link "usb" id="replace-with-your-id"

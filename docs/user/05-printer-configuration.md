@@ -90,7 +90,7 @@ board resources as `main:<name>`.
 
 | form | meaning |
 |---|---|
-| `link "usb" id="<device id>"` | USB, found by the device id (`kiseki-cli devices` lists it) |
+| `link "usb" id="<device id>"` | USB, found by the device id (`kiseki-device devices` lists it) |
 | `link "usb" path="/dev/serial/by-id/..."` | a serial port by path |
 | `link "can" interface="can0" id="<device id>"` | CAN, found by discovery |
 | `link "usb" sim=#true` | a simulated device (needs `--sim`) |
@@ -464,7 +464,7 @@ heater "HE0" pin="PC8" connector="E0" active-low=#false
 thermistor "TH0" pin="PA0" pullup-ohm=4700
 ```
 
-The same file is used by the firmware build and by the host. `kiseki-cli
+The same file is used by the firmware build and by the host. `kiseki-device
 board check <file>` validates one and prints its resources and hashes. A
 board file can be derived from another with `based-on`, which is how a
 board mod or a variant with a different chip is described.

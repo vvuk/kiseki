@@ -704,7 +704,7 @@ fn assign_of_another_id_to_a_live_node_ends_its_session() {
     a.stop().unwrap();
 }
 
-/// `kiseki-cli --can IF --id ID bootloader`: the bootloader request reaches
+/// `kiseki-device --can IF --id ID bootloader`: the bootloader request reaches
 /// a CAN device by device id (after bring-up), is accepted, and the device
 /// then leaves the bus (the simulated "reset into the bootloader").
 #[test]

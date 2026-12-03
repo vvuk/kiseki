@@ -21,7 +21,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   Leave Katapult's "GPIO pins to set at startup" option **empty**:
   anything there is driven by Katapult itself during its wait, before
   Kiseki's safe levels (a heater pin there would be switched on). Flash
-  the image with `flashtool.py`. Then `kiseki-cli bootloader` and check
+  the image with `flashtool.py`. Then `kiseki-device bootloader` and check
   Katapult enumerates again (its own USB ids); flash again.
 - **Expected:** Kiseki enumerates after the flash (test 109); the
   bootloader request lands in Katapult every time (10 of 10). A miss

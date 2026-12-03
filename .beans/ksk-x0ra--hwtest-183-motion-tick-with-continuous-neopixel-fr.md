@@ -19,8 +19,8 @@ with the test chain, drivers held off as for #163:
 
 ```sh
 CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
-kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20
-kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20 --leds 5
+kiseki-device --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20
+kiseki-device --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds 20 --leds 5
 ```
 
 - [ ] Both runs complete; record the tick statistics (mean, max, overruns) of each profile with and without `--leds 5` (a whole 256-byte frame, 2.56 ms on the wire, every 5 ms: the line is busy about half the time).

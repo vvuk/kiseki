@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli devices`: list Kiseki devices and their ids — the tool to
+//! `kiseki-device devices`: list Kiseki devices and their ids — the tool to
 //! find the `id=` for a printer config.
 //!
 //! ```text
-//! kiseki-cli devices [--by-id-dir DIR] [--usb-details]
+//! kiseki-device devices [--by-id-dir DIR] [--usb-details]
 //!                    [--can IFNAME]... [--bitrate N] [--reset [--force]] [--sim-bus N [--sim-busy]]
 //! ```
 //! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
@@ -266,7 +266,10 @@ fn can(
     _force: bool,
     _bitrate: Option<u32>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    Err("--can needs the socketcan feature (cargo build -p kiseki-cli --features socketcan)".into())
+    Err(
+        "--can needs the socketcan feature (cargo build -p kiseki-device --features socketcan)"
+            .into(),
+    )
 }
 
 /// `devices` with its arguments (after the word `devices`).

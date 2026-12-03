@@ -19,7 +19,7 @@ Implementation: ksk-puy1 (named in the queue section "Step rate (69-73)"; the te
   `driver setup`).
 - **Do:** on the sweep bench image of #73 (`--set burst-limit=25`,
   drivers held off: the analyser sees the STEP and DIR pins all the same),
-  `$CLI --serial $DEV bench stream --profile c --steps 25 --seconds 2`
+  `$DEVICE --serial $DEV bench stream --profile c --steps 25 --seconds 2`
   (motors 0-3 at 25 steps per tick, reversing every 400 ticks; it may end
   in `Late`, which does not matter here), capturing X STEP and DIR (a
   plain bench image, limit 25, streams the same; the sweep image just

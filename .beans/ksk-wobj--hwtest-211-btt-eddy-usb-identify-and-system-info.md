@@ -15,7 +15,7 @@ Implementation: none named by a bean id (see "Closes" below)
 Related beans named in the text: ksk-a3rq
 Open issue: ksk-a3rq (the recorded result failed part of this test).
 
-- [ ] `kiseki-cli --serial PATH identify`: schema hash equal to the host's,
+- [ ] `kiseki-device --serial PATH identify`: schema hash equal to the host's,
   board hash = `btt-eddy-usb`'s, link USB, `tick_rate_hz` 1000000,
   `motion_tick_ticks` 100, no motors, `max_steps_per_tick` 0,
   `max_message` 512, one probe, one ADC channel.

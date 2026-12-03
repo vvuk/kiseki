@@ -15,7 +15,7 @@ device "main" board="kiseki-sim-mainboard" {
 }
 device "tool" board="btt-ebb36-v1.2" {
     jumper "PT1000" off   // NTC on TH0: the PT1000 pull-up jumper is not fitted
-    // CAN by device id (`kiseki-cli devices --can can0` lists the ids on
+    // CAN by device id (`kiseki-device devices --can can0` lists the ids on
     // the bus); the node id is assigned at every host start.
     link "can" interface="can0" id="corexy-tool"
 }

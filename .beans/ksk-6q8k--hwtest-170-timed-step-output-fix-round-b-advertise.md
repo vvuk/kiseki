@@ -27,7 +27,7 @@ Implementation: ksk-3kkc
   `skr-bench-timed-mirror.elf`, `skr-bench-burst-mirror.elf`,
   `skr-normal.elf`).
 - **Do:** flash `skr-bench-timed.elf`; boot log `max 4 steps/tick =
-  40000 steps/s per motor`; `kiseki-cli --serial DEV bench stream
+  40000 steps/s per motor`; `kiseki-device --serial DEV bench stream
   --profile all`, save the report. Then the mirror images with the
   analyser as #169.
 - **Expected (estimates):**

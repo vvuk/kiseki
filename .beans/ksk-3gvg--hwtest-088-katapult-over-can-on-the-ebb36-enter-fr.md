@@ -21,11 +21,11 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
   through it (it starts the application by itself when the application
   area was empty, so the first Kiseki image goes in with `flashtool.py -i
   can0 -q` / `-u <UUID>`). Then, Kiseki running with a heater on at low
-  duty: `kiseki-cli --can can0 --id <ID> bootloader`; once with a motor
+  duty: `kiseki-device --can can0 --id <ID> bootloader`; once with a motor
   stream running (must be refused).
 - **Expected:** refused while moving (`MotorsMoving`); otherwise accepted,
   HE0 off before the reset (analyser on PB13), the device disappears from
-  `kiseki-cli devices --can can0`, and `flashtool.py -i can0 -q` lists one
+  `kiseki-device devices --can can0`, and `flashtool.py -i can0 -q` lists one
   Katapult node with a UUID. If Katapult never appears on CAN: check its
   build (CAN pins, bit rate) and record whether the README's "F-series
   only" CAN statement holds for the G0B1.

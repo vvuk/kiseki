@@ -28,11 +28,11 @@ Implementation: ksk-9973
   ```sh
   (cd fw && cargo build --release)   # a direct build: no options; flash fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
   # flash it, then:
-  kiseki-cli devices                                              # lists the device; build hash
+  kiseki-device devices                                              # lists the device; build hash
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main # the config's image
   # flash it, then:
-  kiseki-cli devices
+  kiseki-device devices
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
   ```
 

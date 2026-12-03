@@ -213,7 +213,7 @@ Rules (all PROPOSED unless noted):
   never asks (granting the privilege: [development.md](development.md)).
 * Devices are named by their **device id** (DECIDED 2026-11-26; the id is
   the USB serial number and is returned by the stable identify, see
-  protocol.md "Identify: the stable part"). `kiseki-cli devices [--can
+  protocol.md "Identify: the stable part"). `kiseki-device devices [--can
   can0]` lists the ids present (passive: it changes nothing on the bus).
   * USB: `id="<id>"` finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
     (bean blt-ftxm); or `path=` (any serial path, also UART), optionally
@@ -224,7 +224,7 @@ Rules (all PROPOSED unless noted):
     active on the bus unless `--force-can-reset`. Two devices with the
     same `id=` are a config error. `node-id=` is refused with that
     explanation. No debug override is kept (the fixed node-0 pair stays
-    available in `kiseki-cli --can` / `kiseki-sim --tx-id` only).
+    available in `kiseki-device --can` / `kiseki-sim --tx-id` only).
   * Whenever `id=` is given (always for CAN and USB-by-id), bring-up checks
     the identified device reports that id (`MachineError::IdMismatch`).
     A configured CAN id that discovery did not find, or found twice, is a

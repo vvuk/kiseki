@@ -26,7 +26,7 @@ Implementation: ksk-3kkc, ksk-afus
   `skr-bench-timed-mirror.elf`, `skr-bench-burst-mirror.elf`,
   `skr-normal.elf`; host `cargo build --release -p kiseki-cli`.
 - **Do:** flash `skr-bench-timed.elf`; boot log `max 1 steps/tick`;
-  `kiseki-cli --serial DEV bench stream --profile all`, save the report;
+  `kiseki-device --serial DEV bench stream --profile all`, save the report;
   then `skr-bench-burst-mirror.elf` and `skr-bench-timed-mirror.elf` with
   the analyser (profile a, one motor at 1000 steps/s; profile b).
 - **Expected (estimates):**

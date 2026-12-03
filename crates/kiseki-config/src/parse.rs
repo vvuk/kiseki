@@ -536,7 +536,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                 if let Some(e) = prop(c, "node-id") {
                     ctx.err(
                         e.span().offset(),
-                        "`node-id=` is not used: a CAN device is named by its device id, `id=\"...\"` (node ids are assigned at every host start; `kiseki-cli devices --can <interface>` lists the ids)",
+                        "`node-id=` is not used: a CAN device is named by its device id, `id=\"...\"` (node ids are assigned at every host start; `kiseki-device devices --can <interface>` lists the ids)",
                     );
                 }
                 let sim = opt_bool(ctx, c, "sim");

@@ -21,7 +21,7 @@ Implementation: ksk-z91r
   vectors only so far); on the SKR, the hash of the UID read through the
   probe equals the board's `uid_hash` (the probe-rs identity check, test
   229, uses the same function).
-- **Do:** with the EBB36 running this change's image: `kiseki-cli --can
+- **Do:** with the EBB36 running this change's image: `kiseki-device --can
   can0 --id trident-ebb36 identify` (note `uid_hash` and the printed
   `Katapult CAN UUID`); reach Katapult
   (double reset) and run step 1 of test 237 (the listed UUID); power-cycle.

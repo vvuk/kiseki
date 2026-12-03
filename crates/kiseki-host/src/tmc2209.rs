@@ -682,7 +682,7 @@ where
         .map_err(|e| HostError::Invalid(format!("motor {motor}: {e:?}")))?;
     if p.enabled || p.moving {
         return Err(HostError::DriverCheck(format!(
-            "motor {motor} is {}: release it first (`kiseki-cli motor disable {motor}`)",
+            "motor {motor} is {}: release it first (`kiseki-device motor disable {motor}`)",
             if p.moving { "moving" } else { "enabled" }
         )));
     }
@@ -725,7 +725,7 @@ where
         client.set_driver_configured(motor, false)?;
         return Err(HostError::DriverCheck(format!(
             "motor {motor}: driver reset since configuration (motor supply dip?); marked \
-             unconfigured and released, run `kiseki-cli driver setup {motor} ...` again"
+             unconfigured and released, run `kiseki-device driver setup {motor} ...` again"
         )));
     }
     st.check()?;

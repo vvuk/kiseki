@@ -1193,7 +1193,7 @@ pub(crate) fn merge_board_probe(
 }
 
 /// Reads a board's eddy-probe nodes with the printer config's parser,
-/// merged with nothing (`kiseki-cli board check`): a bad value in a board
+/// merged with nothing (`kiseki-device board check`): a bad value in a board
 /// file is found without a printer config. Problems as diagnostics at the
 /// board file's lines; empty when every probe reads.
 pub fn check_board_probes(board: &kiseki_board::Board) -> Vec<Diagnostic> {

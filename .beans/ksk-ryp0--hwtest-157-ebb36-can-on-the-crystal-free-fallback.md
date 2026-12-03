@@ -22,8 +22,8 @@ Implementation: ksk-naox
 - **Build:** `cargo build-fw btt-ebb36-v1.2 --board --config-node
   'firmware { watchdog #true }' --features boot-crystal-test`; flash through
   Katapult over CAN as usual.
-- **Do:** wait 10 s, then `$CLI devices --can can0 --reset`, `$CLI --can
-  can0 --id <toolhead id> identify`, `$CLI --can can0 --id <toolhead id>
+- **Do:** wait 10 s, then `$DEVICE devices --can can0 --reset`, `$DEVICE --can
+  can0 --id <toolhead id> identify`, `$DEVICE --can can0 --id <toolhead id>
   bootloader`; `ip -details -statistics link show can0` before and after.
   Repeat the identify 20 times; if possible once with the board warmed
   (heat gun on the MCU, about 60 C) and once cold.

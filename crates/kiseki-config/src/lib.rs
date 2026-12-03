@@ -1637,7 +1637,10 @@ fn build_devices(
                             "device `{}` has `id=\"{id}\"`, already used by device `{other}`",
                             d.name
                         ),
-                        Some("every device has its own id; `kiseki-cli devices` lists them".into()),
+                        Some(
+                            "every device has its own id; `kiseki-device devices` lists them"
+                                .into(),
+                        ),
                     );
                 } else {
                     seen.push((id.as_str(), d.name.as_str()));
@@ -1783,7 +1786,7 @@ fn build_devices(
             e.at(
                 &lo,
                 format!("`id=\"{id}\"`: {err}"),
-                Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `kiseki-cli devices` lists them".into()),
+                Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `kiseki-device devices` lists them".into()),
             );
         }
         if let Some(l) = &d.link
@@ -1872,7 +1875,7 @@ fn build_devices(
                             e.at(
                                 &lo,
                                 format!("link `{}` needs `interface=` and `id=` (the device id)", l.name),
-                                Some("e.g. `link \"can\" interface=\"can0\" id=\"q0eysk1s87ex\"`; `kiseki-cli devices --can can0` lists the ids on a bus".into()),
+                                Some("e.g. `link \"can\" interface=\"can0\" id=\"q0eysk1s87ex\"`; `kiseki-device devices --can can0` lists the ids on a bus".into()),
                             );
                             None
                         }

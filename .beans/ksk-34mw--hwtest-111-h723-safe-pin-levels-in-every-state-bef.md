@@ -21,7 +21,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
 - **Do:** measure each heater output (BED-OUT, HE0..HE3) and fan output
   (FAN0..FAN5) against its supply, and every socket's EN (3.3 V =
   disabled) and STEP (0 V) pin: at power-on, during Katapult's wait,
-  after Kiseki boots, after `kiseki-cli bootloader`, after a reset; while
+  after Kiseki boots, after `kiseki-device bootloader`, after a reset; while
   the wrong-crystal image of test 108 runs (refusing, LED fast); while
   that image is built with `--config-node 'firmware { watchdog #true }'` (refuse, IWDG reset,
   refuse: a reset loop); and while the `watchdog-test` image of test 110

@@ -14,7 +14,7 @@ Hardware test 46 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 Implementation: ksk-79bs
 
 - [ ] **Closes:** ksk-79bs.
-- **Do:** (a) Katapult image: `$CLI --serial $DEV bootloader`; (b) during a
+- **Do:** (a) Katapult image: `$DEVICE --serial $DEV bootloader`; (b) during a
   `stream` from a second terminal; (c) SD-card image: same command.
 - **Expected:** (a) prints `device accepted: resetting into Katapult in 100
   ms` and the flashtool hint; within ~0.2 s the Kiseki device disappears and

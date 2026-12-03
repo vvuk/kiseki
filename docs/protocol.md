@@ -104,7 +104,7 @@ Source of truth is the code; this doc explains it and records why.
   from the stable identify ("device `x` runs incompatible firmware ...:
   reflash it"). Small chips do not store the schema; the host looks up
   `schema-out/kiseki-schema-<hash>.json` (written by `kiseki-schema-dump`) for
-  dynamic calls (`kiseki-cli call`).
+  dynamic calls (`kiseki-device call`).
 - Capability negotiation is via `Capabilities` in the `Describe` reply.
 
 ## Identify: the stable part (DECIDED 2026-11-26, layout PROPOSED)
@@ -271,7 +271,7 @@ name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
 `DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
-"rebuild ... and flash"); `kiseki-cli identify` prints them.
+"rebuild ... and flash"); `kiseki-device identify` prints them.
 `DeviceInfo::uid_hash` is `identity::uid_hash`: fasthash64 with seed
 `0xA16231A7` of the chip's unique id (the STM32's 12 UID bytes in memory
 order; the RP2040's 8-byte flash-chip unique id; 0 only when the HAL has
@@ -324,7 +324,7 @@ bring-up refuses an axis whose `max-velocity` needs more
 `window_watchdog`, `low_power`, `option_byte` (STM32: RCC_CSR, read and
 cleared at boot; an internal reset also sets `pin`; all false on the
 simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
-the firmware hung or faulted and was reset (`kiseki-cli identify` warns).
+the firmware hung or faulted and was reset (`kiseki-device identify` warns).
 `bench` = a bench measurement image (firmware feature `bench-stream`:
 driver enables never driven, no driver bus, heater and fan pins never
 written; `false` on every normal image). Such a device refuses
@@ -362,7 +362,7 @@ into the bootloader `reboot_after_ms` (100 ms,
 `kiseki_fw_core::BOOTLOADER_REBOOT_DELAY_MS`) later. The STM32 firmware
 uses the same reset path as the 1200-baud touch (all outputs off, Katapult
 RAM request, system reset); the simulator ends its loop and drops the link.
-`kiseki-cli bootloader` sends it and prints the flashtool command.
+`kiseki-device bootloader` sends it and prints the flashtool command.
 
 Keys 0x1e/0x1f were chosen away from the next free key 0x15 on purpose
 (parallel work adds endpoints); keys need not be contiguous.
@@ -504,7 +504,7 @@ yet confirmed by the user).
     identify poll every 100 ms (`crates/kiseki-host/tests/refused_board.rs`);
     before the change the drivers stayed enabled for all 60 s.
   - Reads no longer count at all (ksk-ah7s, "Host liveness" above): a
-    debug `kiseki-cli` polling clock, position or status cannot keep the
+    debug `kiseki-device` polling clock, position or status cannot keep the
     drivers on either. A tool sending COMMANDS (enable, halt, a fault
     clear, an LED write, ...) to a board still counts as its host. The host
     sends nothing more to a board it refuses in the first pass (its
@@ -607,7 +607,7 @@ it gates enable and heater commands. Tests:
   stream's long segment and the Faulted liveness service
   (`Client::send_alive`, a lifeline whatever the client). Same size, same
   instants: only the key differs, so every recorded virtual-time result
-  is unchanged. A debug `kiseki-cli` without `--config` is not a session:
+  is unchanged. A debug `kiseki-device` is not a session:
   its `clock` command and other reads do not count; its streams and moves
   count (they enqueue, and send `host/alive` in long waits).
 - **Lifeline rule**: every lifeline period is at most a quarter of the
@@ -822,7 +822,7 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   and streams and sensor configuration answer `Faulted`
   (`ThermalError`, `DriverError`, `EddyProbeError`, `SensorError`;
   `fan/set` is ignored). The device stops polling, so the fault goes out
-  with the next reply to any request (`kiseki-cli identify` prints it),
+  with the next reply to any request (`kiseki-device identify` prints it),
   not spontaneously.
 - `ThermalReport::armed`: bit `i` = heater `i` armed (report now 34 B).
 - `HeaterSet { heater, duty, until }` (topic): duty cut to `max_duty`,
@@ -946,7 +946,7 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   reset is otherwise noticed by the host's supervision, not by the framing.
 - Max message 255 bytes (`MAX_MESSAGE`); this is the CAN link MTU.
 - A device boots without a node id; discovery assigns one at every host
-  start (below). `kiseki-cli --can IF` without `--id` and `kiseki-sim --can
+  start (below). `kiseki-device --can IF` without `--id` and `kiseki-sim --can
   IF --tx-id .. --rx-id ..` use a fixed pair (node 0: 0x100 / 0x101) for
   debugging.
 - USB-CAN bridge boards forward at the CAN frame level; the host does framing
@@ -1056,14 +1056,14 @@ assigned**; machine bring-up fails naming it. A probe puts the node id in
 the identifier, so two holders of one key with different nodes are seen
 (and reported) instead of colliding.
 
-**Passive scan** (`passive_scan`, `kiseki-cli devices --can IF [--bitrate
+**Passive scan** (`passive_scan`, `kiseki-device devices --can IF [--bitrate
 N]`): two tree walks with scope *all*, then per key `PROBE` and `READ_ID` (no twin check:
 clones merge harmlessly here). It never sends on node ids, never resets
 or assigns, and is not host traffic: a running host is undisturbed and a
 dead host's devices still time out (tested with scans every 400 ms).
 Warns when two keys report the same node id.
 
-**Bring-up** (`bring_up`, first step of every machine start, `kiseki-cli
+**Bring-up** (`bring_up`, first step of every machine start, `kiseki-device
 --can`; `devices --reset` does steps 1-2):
 
 1. Courtesy listen (50 ms): frames on node ids or another host's
@@ -1306,7 +1306,7 @@ also runs (one implementation). **Not run on hardware**
   request the device answers with a wire error (`ERROR_KEY`, e.g.
   `DeserFailed` for a body that does not decode). Either ends the stream
   for that motor on the host: the next segment would only be refused as a
-  `SequenceGap`. The host (`motion::Streamer::run`, `kiseki-cli bench`)
+  `SequenceGap`. The host (`motion::Streamer::run`, `kiseki-device bench`)
   reports the first refusal or wire error with the device's own error and
   sends nothing more for that motor. Requests already in flight when that
   reply arrives (within the credit window) reach the device and are

@@ -33,7 +33,7 @@ Implementation: ksk-3kkc
 - **Do:** flash (1); check the boot log: `interrupt priorities read back
   (boot, ...): SysTick 1 (want 1), NVIC lines 0..31 min 0 max 2 (0 not at
   their level, step events line Some(15); ...)`, motion tick 10000 Hz
-  (800 device ticks), no lock-out. Run `kiseki-cli --serial DEV bench
+  (800 device ticks), no lock-out. Run `kiseki-device --serial DEV bench
   stream --profile all` with the analyser capturing; save the report.
   Flash (2), run the same profiles and capture. Flash (3): identify, `bench
   stream` refused (not a bench image), a short normal move with a driver

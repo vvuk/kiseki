@@ -23,14 +23,14 @@ Implementation: blt-omot
   toggle 0.25 s later (the stream lasts about 0.5 s):
 
   ```sh
-  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
+  $DEVICE --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($DEVICE --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
   sleep 1.5                                  # PD5 now high: X-STOP reads high
-  $CLI --serial $DEV call kiseki/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
-  $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
-  $CLI --serial $DEV stream &
+  $DEVICE --serial $DEV call kiseki/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
+  $DEVICE --serial $DEV call kiseki/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $DEVICE --serial $DEV stream &
   sleep 0.3
-  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
-  wait; $CLI --serial $DEV call kiseki/group/disarm '{"group":2,"seq":0}'
+  $DEVICE --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($DEVICE --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
+  wait; $DEVICE --serial $DEV call kiseki/group/disarm '{"group":2,"seq":0}'
   ```
 
   (The first toggle drives PD5 high from its inactive low, so X-STOP is high
