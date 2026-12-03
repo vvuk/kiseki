@@ -1573,3 +1573,68 @@ fn probe_device_lost_mid_far_move_stops_the_motor_device() {
     drop(m);
     sim.stop();
 }
+
+/// User decision 2026-12-02: `xy-position` is optional; without it Z
+/// homes in place (no X/Y move) when the coil (toolhead plus `offset`)
+/// is inside the X/Y limits, and is refused otherwise (nothing moved, no
+/// fault); X and Y must be homed. With `xy-position` the coil still goes
+/// there first.
+#[test]
+fn home_z_in_place_never_moves_x_or_y() {
+    let mut cfg = ender();
+    cfg.bed_mesh = None;
+    cfg.axes[2].homing.as_mut().unwrap().xy = None;
+    // A coil offset, so the check must use it: coil = nozzle + (-40, -10).
+    cfg.eddy_probe.as_mut().unwrap().offset = (-40.0, -10.0);
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 30.0));
+    // X/Y unhomed: refused before anything moves.
+    let s0 = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(
+        matches!(e, MachineError::Refused(ref s) if s.contains("home X and Y first")),
+        "{e}"
+    );
+    assert_eq!(s0, sim.motor_steps());
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // Coil outside: nozzle X20 -> coil X-20, below X 0. Refused, nothing
+    // moved, not faulted, the next command runs.
+    m.move_to([Some(20.0), Some(150.0), None], 3000.0).unwrap();
+    m.wait_idle().unwrap();
+    let s1 = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Refused(ref s) if s.contains("X-20.00") && s.contains("outside the X/Y limits") && s.contains("xy-position")),
+        "{e}"
+    );
+    assert_eq!(s1, sim.motor_steps());
+    assert_eq!(m.state(), State::Ready);
+    assert!(!m.homed()[2]);
+    // Coil inside: X and Y bit-exact unchanged, Z homed.
+    m.move_to([Some(140.0), Some(150.0), None], 3000.0).unwrap();
+    m.wait_idle().unwrap();
+    let before = sim.toolhead();
+    let steps = sim.motor_steps();
+    m.home(&[Axis::Z]).unwrap();
+    let after = sim.toolhead();
+    let steps2 = sim.motor_steps();
+    assert_eq!(before[0], after[0]);
+    assert_eq!(before[1], after[1]);
+    assert_eq!(steps[0], steps2[0]);
+    assert_eq!(steps[1], steps2[1]);
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    drop(m);
+    sim.stop();
+    // With `xy-position` (the example): the coil goes to 117.5, 117.5.
+    let cfg = ender();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 30.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.home(&[Axis::Z]).unwrap();
+    let p = cfg.eddy_probe.as_ref().unwrap();
+    let t = sim.toolhead();
+    assert!((t[0] - (117.5 - p.offset.0)).abs() < 0.01, "{t:?}");
+    assert!((t[1] - (117.5 - p.offset.1)).abs() < 0.01, "{t:?}");
+    drop(m);
+    sim.stop();
+}

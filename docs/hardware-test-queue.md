@@ -6544,3 +6544,21 @@ does not show which of the two runs.
   (`EddyProbeError`/`EddyProbeStale`) and the machine faults; if it keeps
   reading "far", Z is NOT stopped by distance (accepted trade-off): stop
   it by hand before the bed and report it.
+
+## 250. Probe Z homing in place: no X/Y move, coil bounds check (ksk-k3gr) (needs the user)
+
+- **Energised:** X, Y, Z.
+- [ ] **Closes:** ksk-k3gr (user decisions 2026-12-02): with no
+  `xy-position` `home z` never moves X or Y; it refuses with the coil
+  outside the X/Y limits (simulated: `home_z_in_place_never_moves_x_or_y`).
+- **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (no
+  `xy-position`, coil `offset x=-40 y=-10`, `calibration-xy 117.5 117.5`).
+- **Do:** one session, X/Y homed. (a) `move X140 Y150`, Z a few cm up,
+  `home z`. (b) `move X20 Y150` (coil at X-20, outside), `home z`. (c)
+  `move X140 Y150` and `home z` again; then a paper test at that spot and
+  at X117.5+40 Y117.5+10 (the calibration spot) after homing there.
+- **Expected:** (a) only Z moves (watch X and Y: no motion at all), Z
+  homes. (b) refused at once with the coil position X-20.00 and the
+  limits, nothing moves, the machine stays ready. (c) homes; the paper
+  test agrees at both spots within the bed's flatness (Z 0 follows the
+  bed under the coil where it homed).

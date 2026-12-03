@@ -130,10 +130,10 @@ axis "z" {
         direction "min"
         speed 5                     // 3 for the first runs; 5 since the series of 2026-12-02 (limit 10 mm/s)
         retract 2                   // ends at home-trigger-height + 2 mm
-        // Where the COIL goes for homing (the nozzle goes to this minus
-        // the probe offset). VERIFY the coil is over the spring steel
-        // sheet there.
-        xy-position 117.5 117.5
+        // No `xy-position`: Z homes in place, wherever the toolhead is,
+        // and never moves X or Y (user decision 2026-12-02); refused
+        // unless X/Y are homed and the coil (toolhead plus the probe
+        // `offset`) lies inside the X/Y limits.
     }
 }
 
@@ -150,6 +150,10 @@ eddy-probe "probe" from="eddy:LDC" {
     // Coil centre minus nozzle, mm (user-stated 2026-12-02).
     offset x=-40 y=-10
     home-trigger-height 2
+    // Where the COIL goes for `eddy-probe-calibrate` (the nozzle goes to
+    // this minus `offset`); was the Z homing `xy-position` before Z homed
+    // in place, so the calibration made there stays valid.
+    calibration-xy 117.5 117.5
     // The longest approach with Z unhomed (user decision 2026-12-02:
     // homing must work from wherever a print ended, 200+ mm). Since
     // ksk-k3gr the default is the Z travel plus 2 x retract (254 mm here),

@@ -237,7 +237,8 @@ to the config. On a real machine the file is `<printer>.eddy-probe.kdl` next to
 the config, and **`zjog` moves blind**: every step goes down by what you
 type.
 
-On a real printer `home z` works from any height: Z moves down in one
+On a real printer `home z` works from any height (and, with no
+`xy-position`, where the toolhead is, without moving X or Y): Z moves down in one
 continuous move until the probe reads about 4 mm above the bed, then in
 short checked steps, and faults if the reading does not show the bed
 coming closer. A probe that never sees the bed (no metal under the coil,

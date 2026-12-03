@@ -106,6 +106,26 @@ pub fn approach_step_at(trig: f64, prev: Option<f64>) -> f64 {
     }
 }
 
+/// Probe Z homing in place (no `xy-position`; user decision 2026-12-02):
+/// the coil, at the toolhead X/Y `nozzle` plus the probe `offset`, must
+/// lie inside the X and Y limits; else a refusal naming both (nothing is
+/// moved into bounds).
+pub fn coil_in_limits(
+    nozzle: (f64, f64),
+    offset: (f64, f64),
+    xlim: (f64, f64),
+    ylim: (f64, f64),
+) -> Result<(), String> {
+    let (cx, cy) = (nozzle.0 + offset.0, nozzle.1 + offset.1);
+    if (xlim.0..=xlim.1).contains(&cx) && (ylim.0..=ylim.1).contains(&cy) {
+        return Ok(());
+    }
+    Err(format!(
+        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}: move the toolhead so the coil is over the bed, or set `xy-position` in the Z homing block",
+        nozzle.0, nozzle.1, offset.0, offset.1, xlim.0, xlim.1, ylim.0, ylim.1
+    ))
+}
+
 /// The unhomed approach bound, mm: the full Z travel `full_travel`
 /// (axis travel plus a margin), or the configured `home-max-approach`
 /// when that is smaller (user decision 2026-12-02: no 10 mm default).
@@ -1009,10 +1029,25 @@ impl Inner {
                 p.problem.clone().unwrap_or_else(|| "not calibrated".into())
             )));
         };
+        // X and Y must be homed: with an `xy-position` the coil goes there
+        // first; without one Z homes in place (user decision 2026-12-02:
+        // no X/Y move), and the coil's position must be known to check it
+        // lies inside the X/Y limits.
         if !(self.homed[0] && self.homed[1]) {
             return Err(MachineError::Refused(
-                "homing z: the eddy probe homes at the Z `xy-position`: home X and Y first".into(),
+                "homing z: the eddy probe homes with X and Y known (at the Z `xy-position`, or in place with the coil checked inside the X/Y limits): home X and Y first".into(),
             ));
+        }
+        let xy = self.cfg.axis(Axis::Z).homing.as_ref().and_then(|h| h.xy);
+        if xy.is_none() {
+            let t = self.toolhead();
+            coil_in_limits(
+                (t[0], t[1]),
+                p.cfg.offset,
+                (self.cfg.axis(Axis::X).min, self.cfg.axis(Axis::X).max),
+                (self.cfg.axis(Axis::Y).min, self.cfg.axis(Axis::Y).max),
+            )
+            .map_err(MachineError::Refused)?;
         }
         for hh in [
             p.cfg.trigger_height,
@@ -1248,7 +1283,7 @@ impl Inner {
                     )
                 } else {
                     format!(
-                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm ({}); the last reading was {}. The eddy probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading), or the nozzle started higher than that above the bed. Check `eddy probe` a few mm above the bed before `recover`",
+                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm ({}); the last reading was {}. The eddy probe does not see the bed (no metal under the coil, the coil not over the bed, a lifted or unplugged coil, a stuck reading), or the nozzle started higher than that above the bed. Check `eddy probe` a few mm above the bed before `recover`",
                         if p.cfg.max_approach.is_some_and(|m| m < full_travel) {
                             "`home-max-approach`"
                         } else {
@@ -1619,6 +1654,15 @@ mod tests {
             t = t.after(1.0, 20.0).unwrap();
         }
         assert!(t.after(0.5, 20.0).is_err());
+    }
+
+    #[test]
+    fn coil_in_limits_uses_the_offset() {
+        let l = (0.0, 235.0);
+        assert!(coil_in_limits((100.0, 100.0), (-40.0, -10.0), l, l).is_ok());
+        let e = coil_in_limits((20.0, 100.0), (-40.0, -10.0), l, l).unwrap_err();
+        assert!(e.contains("X-20.00") && e.contains("xy-position"), "{e}");
+        assert!(coil_in_limits((100.0, 5.0), (0.0, -10.0), l, l).is_err());
     }
 
     #[test]

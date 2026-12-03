@@ -224,7 +224,12 @@ the first homing** with the `endstops` command
 refuse, or drive the axis into its far end.
 
 `homing` gives the direction, the fast speed, the slow second approach, the
-retract distance, and for Z an `xy-position` to home at.
+retract distance, and for Z an `xy-position` to home at. With an eddy
+probe `xy-position` is optional: without it `home z` homes where the
+toolhead is and never moves X or Y (X and Y must be homed and the coil,
+toolhead plus the probe `offset`, inside the X/Y limits; otherwise it
+refuses); give the probe `calibration-xy` then. A bed mesh needs
+`xy-position`.
 `second-approach #false` uses a single approach.
 
 **Input shaping** (simulator only so far) reduces the ringing a resonance

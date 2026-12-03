@@ -147,10 +147,10 @@ axis "z" {
         direction "min"
         speed 3                     // slow for first runs (limit 10 mm/s)
         retract 2                   // ends at home-trigger-height + 2 mm
-        // Where the COIL goes for homing (the nozzle goes to this minus
-        // the probe offset). VERIFY the coil is over the spring steel
-        // sheet there.
-        xy-position 117.5 117.5
+        // No `xy-position`: Z homes in place, wherever the toolhead is,
+        // and never moves X or Y (user decision 2026-12-02); refused
+        // unless X/Y are homed and the coil (toolhead plus the probe
+        // `offset`) lies inside the X/Y limits.
     }
 }
 
@@ -174,6 +174,10 @@ eddy-probe "eddy" bus="probe" {
     // PLACEHOLDER (unknown): coil centre minus nozzle, mm. Measure it.
     offset x="PLACEHOLDER" y="PLACEHOLDER"
     home-trigger-height 2
+    // Where the COIL goes for `eddy-probe-calibrate` (the nozzle goes to
+    // this minus `offset`); was the Z homing `xy-position` before Z homed
+    // in place, so the calibration made there stays valid.
+    calibration-xy 117.5 117.5
     // A tighter bound than the default (the Z travel) for the first runs
     // only: start those Z homings with the nozzle less than 10 mm above
     // the bed (docs/eddy-probe.md, "Approach bounds"); a probe that does

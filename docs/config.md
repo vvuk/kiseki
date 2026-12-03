@@ -880,7 +880,7 @@ eddy-probe "eddy" bus="probe" {           // the printer bus above
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
     home-max-approach 50    // mm, 1..1000, optional (default unset: the Z travel plus 2 x retract): a tighter bound on the approach with Z unhomed (PROPOSED)
-    calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
+    calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position; required without one)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; max-descent 20; }  // defaults
@@ -936,7 +936,11 @@ or takes its board probe's bus by `from=` (with the settings of a printer
 claimed like every other pin use; one wire pair has one `i2c-bus` (a second node on the same pins, or on the pins of a board bus however written, is refused) and an `i2c-bus` no probe uses is accepted silently (user decision 2026-12-02); `kiseki-cli config` shows the clock and pull-ups in force; the firmware decides whether it can
 drive the chosen bus (it refuses `Bus` at bring-up otherwise). The derived register values are checked at load (f_REF <= 35
 MHz, RCOUNT range). `endstop eddy-probe=` only on Z, with `direction "min"` and
-`xy-position` required; `position`, `second-speed` and `second-approach`
+`xy-position` optional (user decision 2026-12-02: without it Z homes in
+place, no X/Y move, refused unless X/Y are homed and the coil, toolhead
+plus `offset`, lies inside the X/Y limits; `calibration-xy` is then
+required; bed mesh, Z tilt and `probing` still need `xy-position`);
+`position`, `second-speed` and `second-approach`
 are refused (one approach; the probe's reading sets Z); the homing speed
 must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
 - 1) x t_C))` mm/s with L the worst-case stop latency (8 ms on a 400 kHz

@@ -2781,13 +2781,6 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         None,
                     );
                 }
-                if h.xy.is_none() {
-                    e.at(
-                        &h.origin,
-                        format!("axis {ax}: eddy-probe homing needs `xy-position` (where the coil is over the bed)"),
-                        None,
-                    );
-                }
             }
             let _ = pn;
         }
@@ -2880,11 +2873,13 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         match &mut eddy_probe {
             Some(p) if p.name == *pn => {
                 let xy = z.homing.as_ref().and_then(|h| h.xy);
-                if p.calibration_xy.0.is_nan() {
-                    match xy {
-                        Some(xy) => p.calibration_xy = xy,
-                        None => p.calibration_xy = (0.0, 0.0),
-                    }
+                // `calibration-xy` defaults to the Z homing `xy-position`;
+                // without either it is an error below (calibration goes to
+                // a stated place; homing in place needs no position).
+                if p.calibration_xy.0.is_nan()
+                    && let Some(xy) = xy
+                {
+                    p.calibration_xy = xy;
                 }
                 if let Some(h) = &z.homing {
                     let lim = p.max_homing_speed();

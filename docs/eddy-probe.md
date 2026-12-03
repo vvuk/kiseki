@@ -618,8 +618,13 @@ config's is refused, as is a missing one ("run eddy-probe-calibrate").
 ## Z homing (host, implemented; PROPOSED)
 
 Config: `eddy-probe "eddy" bus="probe" { ... }` (with `i2c-bus "probe" ...`) plus `axis "z" {
-endstop eddy-probe="eddy"; homing { direction "min"; speed 5; xy-position ...
-} }`. Sequence: X and Y homed, move to the safe XY (coil offset applied),
+endstop eddy-probe="eddy"; homing { direction "min"; speed 5; } }`
+(`xy-position X Y` optional). Sequence: X and Y homed (refused
+otherwise); with `xy-position`, move the coil there (offset applied);
+without it, **home in place** (user decision 2026-12-02: no X/Y move),
+refused before any motion unless the coil (toolhead X/Y plus `offset`)
+lies inside the X/Y limits (`coil_in_limits`; the refusal names the coil
+position and the limits; nothing is moved into bounds, no fault); then
 read the probe stationary (it must be plausible for the calibration):
 below trigger height + 1 mm (eddy-ng's safe start offset) -> lift first
 (bounded); approach: while the reading is far or above the calibrated
@@ -641,7 +646,17 @@ bed after lifting.
 **Coil position** (fix round): for probe homing `xy-position` (and
 `calibration-xy`) is where the **coil** goes; the nozzle goes there minus
 `offset`. Config load refuses a config where the coil point or the nozzle
-point is outside the X/Y limits.
+point is outside the X/Y limits. `xy-position` is optional (user
+decision 2026-12-02); `calibration-xy` defaults to it and must be given
+when it is absent (calibration still goes to a stated place). Bed mesh,
+Z tilt and `probing` still require `xy-position` (the mesh is zero
+there). Homing in place measures the bed under the coil where it is:
+the calibration was made at one place, so Z 0 follows the bed's shape at
+the homing spot (a tilted or warped bed gives a different Z 0 at each
+spot; with a mesh, home at the fixed `xy-position`). The X/Y limits are
+the only bed geometry known: a coil inside them but off the metal (an
+edge, a clip) is not detected and, with the Z travel bound, the nozzle
+reaches the bed (the accepted trade-off below).
 
 **Already past the trigger at arm** (the reading was far a moment ago):
 one bounded lift, then a fresh stationary reading that must be far, then

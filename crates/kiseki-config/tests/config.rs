@@ -1671,8 +1671,30 @@ fn eddy_probe_config_forms_and_checks() {
         )],
     );
     assert!(has(&e, "above the eddy probe's limit"), "{e:?}");
-    assert!(has(&e, "needs `xy-position`"), "{e:?}");
+    // No `xy-position` is allowed (homing in place, user decision
+    // 2026-12-02), but then calibration needs its own `calibration-xy`.
+    assert!(!has(&e, "needs `xy-position`"), "{e:?}");
+    assert!(has(&e, "give `calibration-xy`"), "{e:?}");
     assert!(has(&e, "do not apply to eddy-probe homing"), "{e:?}");
+    // In place with `calibration-xy`: loads.
+    let c = load(
+        "probe-in-place",
+        &[(
+            "p.kdl",
+            &eddy_probe_cfg(
+                &format!(
+                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} calibration-xy 100 100; }}"
+                ),
+                "direction \"min\"; speed 5;",
+            ),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.axis(kiseki_config::Axis::Z).homing.as_ref().unwrap().xy,
+        None
+    );
+    assert_eq!(c.eddy_probe.unwrap().calibration_xy, (100.0, 100.0));
     // Only Z, and the probe must exist.
     let e = errors(
         "probe-x",
@@ -2048,6 +2070,18 @@ fn bed_mesh_loads_and_diagnostics() {
         &[("printer.kdl", &ender.replace("lift 2.5 ", "lift 4.5 "))],
     );
     assert!(has(&e, "must stay within 0.5..5 mm"), "{e:?}");
+    // Homing Z in place (no `xy-position`) with a bed mesh: refused, the
+    // mesh is zero at the homing point (ksk-k3gr).
+    let no_xy = ender.replace("        xy-position 117.5 117.5\n", "");
+    assert_ne!(no_xy, ender);
+    let e = errors("bm-ender-in-place", &[("printer.kdl", &no_xy)]);
+    assert!(
+        has(
+            &e,
+            "bed-mesh needs Z homing on the probe at an `xy-position`"
+        ),
+        "{e:?}"
+    );
 }
 
 /// `input-shaper` in an axis and `pressure-advance` in the extruder
