@@ -1,0 +1,182 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The real binaries: `kiseki-printer --sim --socket SOCK` and
+//! `kiseki-cli --socket SOCK ...` (real time, the simulation held to 20x;
+//! the daemon is stopped at
+//! the end of each test).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+// Real-time test of real processes.
+#![allow(clippy::disallowed_methods)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn cli() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_kiseki-cli"))
+}
+
+/// `kiseki-printer`, built beside this crate's binary.
+fn printer() -> PathBuf {
+    let me = cli();
+    let profile_dir = me.parent().unwrap().to_path_buf();
+    let mut b = Command::new(env!("CARGO"));
+    b.current_dir(root())
+        .args(["build", "-q", "-p", "kiseki-printer", "--target-dir"])
+        .arg(profile_dir.parent().unwrap());
+    if profile_dir.file_name().is_some_and(|n| n == "release") {
+        b.arg("--release");
+    }
+    assert!(b.status().unwrap().success(), "building kiseki-printer");
+    profile_dir.join("kiseki-printer")
+}
+
+struct Daemon {
+    child: Child,
+    dir: PathBuf,
+    sock: PathBuf,
+}
+
+impl Daemon {
+    fn start(name: &str) -> Daemon {
+        let dir =
+            std::env::temp_dir().join(format!("kiseki-cli-bin-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("k.sock");
+        let child = Command::new(printer())
+            .current_dir(root())
+            .args([
+                "--config",
+                "configs/printers/ender3-skr-mini.kdl",
+                "--sim",
+                "--pace",
+                "20",
+            ])
+            .arg("--socket")
+            .arg(&sock)
+            .arg("--no-listen")
+            .arg("--data")
+            .arg(dir.join("data"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let d = Daemon { child, dir, sock };
+        // Wait (capped) for the socket and an idle printer.
+        for _ in 0..200 {
+            if d.sock.exists() && d.cli(&["status"]).stdout_text().contains(": idle") {
+                return d;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("kiseki-printer did not come up");
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(cli());
+        c.arg("--socket").arg(&self.sock).args(args);
+        c
+    }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().unwrap()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+trait Text {
+    fn stdout_text(&self) -> String;
+    fn stderr_text(&self) -> String;
+}
+
+impl Text for Output {
+    fn stdout_text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into()
+    }
+    fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into()
+    }
+}
+
+#[test]
+fn commands_batch_skip_dwell_console_and_exit_codes() {
+    let d = Daemon::start("a");
+    let o = d.cli(&["status"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(o.stdout_text().starts_with("printer ender3-skr-mini: idle"));
+    assert_eq!(d.cli(&["enable"]).status.code(), Some(0));
+    let f = d.dir.join("b.gcode");
+    std::fs::write(&f, "G28\nG1 X50 F6000\nG4 P100\n").unwrap();
+    let o = d.cli(&["batch", f.to_str().unwrap(), "--stats"]);
+    assert_eq!(o.status.code(), Some(0), "{}", o.stderr_text());
+    assert!(
+        o.stdout_text().contains("motion: 1 moves"),
+        "{}",
+        o.stdout_text()
+    );
+    let o = d.cli(&["skip-dwell"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(o.stdout_text().contains("no dwell"));
+    // Refused by the machine: 1.
+    let o = d.cli(&["gcode", "FOO"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        o.stderr_text().starts_with("error: refused: "),
+        "{}",
+        o.stderr_text()
+    );
+    // Usage: 64; --daemon is refused.
+    assert_eq!(d.cli(&["dance"]).status.code(), Some(64));
+    let o = Command::new(cli())
+        .args(["--daemon", "status"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(64));
+    assert!(o.stderr_text().contains("drop --daemon"));
+    // A scripted console: stdin is a pipe, lines in order, stops at the
+    // first failure.
+    let mut ch = d
+        .cmd(&["console"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    ch.stdin
+        .take()
+        .unwrap()
+        .write_all(b"G1 X10 F6000\nM114\nsleep 0.1\nendstops\nFOO\nstatus\n")
+        .unwrap();
+    let o = ch.wait_with_output().unwrap();
+    let out = o.stdout_text();
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("X:10.0000 "), "{out}");
+    assert!(out.contains("endstop X "), "{out}");
+    assert!(out.contains("error: refused: "), "{out}");
+    assert!(!out.contains("printer ender3"), "{out}");
+    // No daemon: 3.
+    let sock = d.sock.clone();
+    drop(d);
+    let o = Command::new(cli())
+        .arg("--socket")
+        .arg(&sock)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", o.stderr_text());
+}

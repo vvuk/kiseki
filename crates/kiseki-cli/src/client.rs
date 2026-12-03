@@ -1,0 +1,1208 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-cli [--socket SOCK] COMMAND`: the client of a running
+//! `kiseki-printer` over its Unix socket (`docs/binaries-proposal.md`
+//! section 6; one JSON message per line, types in `kiseki-api`).
+//!
+//! ```text
+//! kiseki-cli [--socket SOCK] COMMAND
+//!   status                       state summary, machine, heaters, sensors, fans, LEDs, job
+//!   temps                        heaters and temperature sensors
+//!   endstops                     every endstop's level, read now
+//!   mesh [show]                  the bed mesh held (mesh calibrate | clear: the G-code)
+//!   log [--after SEQ] [--limit N]  the kept event log, oldest first
+//!   gcode LINE...                one console line (answered when its motion ended)
+//!   batch FILE|- [--stats]       a file of console lines as one batch (gcode.batch),
+//!                                continuous lookahead, stops at the first error
+//!   home [x] [y] [z]             home (all axes without arguments)
+//!   force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
+//!                                relative move, homed or not, no limit check;
+//!                                every moved axis becomes unhomed
+//!   enable | disable | recover | reconnect
+//!   estop                        emergency stop (never waits for the queue)
+//!   abort                        end the running console or typed command
+//!   skip-dwell                   end the dwell (G4) being waited out now
+//!   clear-queue                  drop the queued commands not yet started
+//!   reload                       load the config file again (exit 1: it does not load)
+//!   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
+//!   print NAME [--no-wait] | pause | resume | cancel
+//!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
+//!   probe-at X Y                 one switch-probe measurement
+//!   eddy status|start|accept|abort
+//!   console                      interactive session (`console.rs`)
+//! ```
+//!
+//! `SOCK` defaults to `$XDG_RUNTIME_DIR/kiseki.sock`. Exit codes: 0 ok, 1
+//! the daemon answered with an error (refused, failed line, fault, a job
+//! `failed`), 2 the followed job was cancelled, 3 no daemon (cannot
+//! connect, or the connection was lost), 64 usage.
+
+use kiseki_api::{
+    AbortEffect, AbortResult, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
+    EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
+    FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams, GcodeBatchParams,
+    GcodeRunParams, HeaterCalibrateParams, HeaterCalibrateResult, Hello, HomeParams,
+    JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, MeshGetResult,
+    Notification, OutputResult, ProbeAtParams, ProbeAtResult, QueueClearResult, ReloadOutcome,
+    ReloadResult, Response, ServerMessage, SkipDwellResult, StateDoc, Topic, TopicsParams,
+    UploadResult, text,
+};
+use kiseki_time::Clock;
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Exit code: done.
+pub const EXIT_OK: u8 = 0;
+/// Exit code: the daemon answered with an error, or a followed job failed.
+pub const EXIT_FAILED: u8 = 1;
+/// Exit code: the followed job was cancelled.
+pub const EXIT_CANCELLED: u8 = 2;
+/// Exit code: no daemon to talk to (or the connection was lost).
+pub const EXIT_NO_DAEMON: u8 = 3;
+/// Exit code: usage.
+pub const EXIT_USAGE: u8 = 64;
+
+/// A failure with the exit code it ends the client with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fail {
+    /// Exit code.
+    pub code: u8,
+    /// What to print.
+    pub msg: String,
+}
+
+impl Fail {
+    /// Exit 64.
+    pub fn usage(m: impl Into<String>) -> Fail {
+        Fail {
+            code: EXIT_USAGE,
+            msg: m.into(),
+        }
+    }
+    /// Exit 3.
+    pub fn no_daemon(m: impl Into<String>) -> Fail {
+        Fail {
+            code: EXIT_NO_DAEMON,
+            msg: m.into(),
+        }
+    }
+    /// Exit 1.
+    pub fn failed(m: impl Into<String>) -> Fail {
+        Fail {
+            code: EXIT_FAILED,
+            msg: m.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for Fail {}
+
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Fail {
+        Fail::failed(e.to_string())
+    }
+}
+impl From<serde_json::Error> for Fail {
+    fn from(e: serde_json::Error) -> Fail {
+        Fail::failed(format!("bad message from the daemon: {e}"))
+    }
+}
+impl From<ApiError> for Fail {
+    fn from(e: ApiError) -> Fail {
+        Fail::failed(e.to_string())
+    }
+}
+impl From<String> for Fail {
+    fn from(m: String) -> Fail {
+        Fail::failed(m)
+    }
+}
+impl From<&str> for Fail {
+    fn from(m: &str) -> Fail {
+        Fail::failed(m)
+    }
+}
+
+/// Result of the client.
+pub type Res<T = ()> = Result<T, Fail>;
+
+/// How often a waiting client looks at its inputs (console) between
+/// messages.
+pub const TICK: Duration = Duration::from_millis(50);
+
+/// A way to the daemon: the Unix socket, or (tests) an in-process client.
+pub trait Transport {
+    /// Send a request; its id.
+    fn send(&mut self, call: &Call) -> Res<u64>;
+    /// The next message, waiting at most `wait` (`None`: nothing yet).
+    fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>>;
+    /// The clock waits are measured on.
+    fn clock(&self) -> Clock;
+}
+
+/// The daemon's Unix socket.
+pub struct SocketTransport {
+    r: BufReader<UnixStream>,
+    w: UnixStream,
+    next: u64,
+    buf: Vec<u8>,
+}
+
+impl SocketTransport {
+    /// Connect.
+    pub fn connect(path: &Path) -> Res<SocketTransport> {
+        let s = UnixStream::connect(path).map_err(|e| {
+            Fail::no_daemon(format!(
+                "{}: {e} (is kiseki-printer running? its socket: --socket PATH)",
+                path.display()
+            ))
+        })?;
+        Ok(SocketTransport {
+            w: s.try_clone()?,
+            r: BufReader::new(s),
+            next: 1,
+            buf: Vec::new(),
+        })
+    }
+}
+
+fn lost(e: impl std::fmt::Display) -> Fail {
+    Fail::no_daemon(format!("the connection to the daemon was lost: {e}"))
+}
+
+impl Transport for SocketTransport {
+    fn send(&mut self, call: &Call) -> Res<u64> {
+        let id = self.next;
+        self.next += 1;
+        let mut line = serde_json::to_string(&call.request(id))?;
+        line.push('\n');
+        self.w.write_all(line.as_bytes()).map_err(lost)?;
+        Ok(id)
+    }
+
+    fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>> {
+        self.r
+            .get_ref()
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        match self.r.read_until(b'\n', &mut self.buf) {
+            Ok(0) => Err(lost("the daemon closed it")),
+            Ok(_) if self.buf.ends_with(b"\n") => {
+                let m = serde_json::from_slice(&self.buf);
+                self.buf.clear();
+                Ok(Some(m?))
+            }
+            Ok(_) => Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(lost(e)),
+        }
+    }
+
+    fn clock(&self) -> Clock {
+        Clock::real()
+    }
+}
+
+/// Looks at the console's inputs while a request waits, and takes the
+/// messages that belong to the console (events, answers to requests it
+/// sent itself).
+pub trait Watcher {
+    /// Called every [`TICK`] while waiting; may send requests.
+    fn tick(&mut self, t: &mut dyn Transport) -> Res;
+    /// A message arrived; `true`: taken.
+    fn message(&mut self, m: &ServerMessage) -> bool;
+}
+
+/// A connection to the daemon.
+pub struct Conn {
+    t: Box<dyn Transport>,
+    /// The hello.
+    pub hello: Hello,
+    /// The console's watcher.
+    pub watcher: Option<Box<dyn Watcher>>,
+    /// Events are subscribed and shown by the watcher (console): commands
+    /// do not subscribe to them themselves.
+    pub events_shown: bool,
+}
+
+impl Conn {
+    /// Over `t`: wait for the hello (up to 10 s).
+    pub fn new(mut t: Box<dyn Transport>) -> Res<Conn> {
+        let clock = t.clock();
+        let end = clock.now() + Duration::from_secs(10);
+        let hello = loop {
+            match t.poll(Duration::from_millis(100))? {
+                Some(ServerMessage::Hello(h)) => break h,
+                Some(other) => {
+                    return Err(Fail::no_daemon(format!(
+                        "expected a hello, got {}",
+                        other.to_line()
+                    )));
+                }
+                None if clock.now() >= end => {
+                    return Err(Fail::no_daemon("no hello from the daemon within 10 s"));
+                }
+                None => {}
+            }
+        };
+        if hello.api != kiseki_api::API_VERSION {
+            return Err(Fail::no_daemon(format!(
+                "the daemon speaks API version {}, this client {}",
+                hello.api,
+                kiseki_api::API_VERSION
+            )));
+        }
+        Ok(Conn {
+            t,
+            hello,
+            watcher: None,
+            events_shown: false,
+        })
+    }
+
+    /// Connect to the socket at `path`.
+    pub fn open(path: &Path) -> Res<Conn> {
+        Conn::new(Box::new(SocketTransport::connect(path)?))
+    }
+
+    /// The transport's clock.
+    pub fn clock(&self) -> Clock {
+        self.t.clock()
+    }
+
+    /// One wait of at most [`TICK`]: the watcher's turn, then one message
+    /// routed (to the watcher, or notifications to `on_note`); a response
+    /// not taken by the watcher is returned.
+    pub fn pump(&mut self, on_note: &mut dyn FnMut(Notification)) -> Res<Option<Response>> {
+        if let Some(w) = &mut self.watcher {
+            w.tick(&mut *self.t)?;
+        }
+        let Some(m) = self.t.poll(TICK)? else {
+            return Ok(None);
+        };
+        if let Some(w) = &mut self.watcher
+            && w.message(&m)
+        {
+            return Ok(None);
+        }
+        match m {
+            ServerMessage::Response(r) => Ok(Some(r)),
+            ServerMessage::Notification(n) => {
+                on_note(n);
+                Ok(None)
+            }
+            ServerMessage::Hello(_) => Ok(None),
+        }
+    }
+
+    /// Send a request and wait for its answer (as raw JSON).
+    pub fn call_value(
+        &mut self,
+        call: &Call,
+        on_note: &mut dyn FnMut(Notification),
+    ) -> Result<Value, CallError> {
+        let id = self.t.send(call).map_err(CallError::Fail)?;
+        loop {
+            if let Some(r) = self.pump(on_note).map_err(CallError::Fail)?
+                && r.id == Some(id)
+            {
+                return r.into_result().map_err(CallError::Api);
+            }
+        }
+    }
+
+    /// Send a request and wait for its answer; notifications that arrive
+    /// meanwhile go to `on_note`.
+    pub fn call<T: serde::de::DeserializeOwned>(
+        &mut self,
+        call: &Call,
+        mut on_note: impl FnMut(Notification),
+    ) -> Res<T> {
+        let v = self.call_value(call, &mut on_note)?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// The next notification.
+    pub fn next_note(&mut self) -> Res<Notification> {
+        loop {
+            let mut got = None;
+            self.pump(&mut |n| got = Some(n))?;
+            if let Some(n) = got {
+                return Ok(n);
+            }
+        }
+    }
+
+    /// Wait `d` on the transport's clock (the watcher keeps running);
+    /// ends early when `stop` says so.
+    pub fn sleep(&mut self, d: Duration, stop: &dyn Fn() -> bool) -> Res {
+        let clock = self.t.clock();
+        let end = clock.now() + d;
+        while clock.now() < end && !stop() {
+            self.pump(&mut |_| {})?;
+        }
+        Ok(())
+    }
+}
+
+/// A request that did not succeed: the daemon's error, or the client's.
+#[derive(Debug)]
+pub enum CallError {
+    /// Answered with an error.
+    Api(ApiError),
+    /// No answer (connection, decoding).
+    Fail(Fail),
+}
+
+impl From<CallError> for Fail {
+    fn from(e: CallError) -> Fail {
+        match e {
+            CallError::Api(e) => e.into(),
+            CallError::Fail(f) => f,
+        }
+    }
+}
+
+/// The client commands (lower-case words) and, in the console, the
+/// words that are not G-code.
+pub const COMMANDS: [&str; 32] = [
+    "status",
+    "temps",
+    "endstops",
+    "mesh",
+    "log",
+    "gcode",
+    "batch",
+    "home",
+    "force-move",
+    "enable",
+    "disable",
+    "recover",
+    "reconnect",
+    "estop",
+    "abort",
+    "skip-dwell",
+    "clear-queue",
+    "reload",
+    "files",
+    "upload",
+    "delete",
+    "print",
+    "pause",
+    "resume",
+    "cancel",
+    "heater",
+    "probe-at",
+    "eddy",
+    "console",
+    "help",
+    "sleep",
+    "quit",
+];
+
+/// The usage text.
+pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
+  status | temps | endstops | mesh [show|calibrate|clear] | log [--after SEQ] [--limit N]
+  gcode LINE... | batch FILE|- [--stats] | home [x] [y] [z]
+  force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
+  enable | disable | recover | reconnect | estop | abort | skip-dwell | clear-queue | reload
+  files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
+  print NAME [--no-wait] | pause | resume | cancel
+  heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
+  console                      interactive session
+SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: kiseki-device.";
+
+/// The commands that are answered at once even while a queued command
+/// runs (immediate class): the console sends them at once when typed
+/// while a line waits.
+pub const IMMEDIATE: [&str; 7] = [
+    "estop",
+    "abort",
+    "skip-dwell",
+    "clear-queue",
+    "pause",
+    "resume",
+    "cancel",
+];
+
+/// The request of an immediate word.
+pub fn immediate_call(word: &str) -> Option<Call> {
+    Some(match word {
+        "estop" => Call::Estop,
+        "abort" => Call::MachineAbort,
+        "skip-dwell" => Call::MachineSkipDwell,
+        "clear-queue" => Call::QueueClear,
+        "pause" => Call::JobPause,
+        "resume" => Call::JobResume,
+        "cancel" => Call::JobCancel,
+        _ => return None,
+    })
+}
+
+/// The text of an immediate word's answer.
+pub fn immediate_text(word: &str, v: Value) -> Res<Vec<String>> {
+    Ok(match word {
+        "estop" => {
+            let r: EstopResult = serde_json::from_value(v)?;
+            let mut o = vec![
+                match (r.halted, r.pending) {
+                    (true, _) => "halted: heaters off, every device halted, motors kept enabled; `recover` when the cause is fixed",
+                    (false, true) => "bring-up is running: the machine is halted as soon as it exists",
+                    (false, false) => "nothing to halt (no machine)",
+                }
+                .to_string(),
+            ];
+            if r.dropped > 0 {
+                o.push(format!("{} queued command(s) cancelled", r.dropped));
+            }
+            o
+        }
+        "abort" => {
+            let r: AbortResult = serde_json::from_value(v)?;
+            vec![match (r.effect, r.running) {
+                (AbortEffect::Signalled, Some(m)) => format!(
+                    "abort requested for {m} (it ends at its next check; estop is the reliable stop)"
+                ),
+                (AbortEffect::NotAbortable, Some(m)) => format!(
+                    "{m} is running and cannot be aborted; nothing was done (estop stops everything)"
+                ),
+                _ => "nothing was running".into(),
+            }]
+        }
+        "skip-dwell" => {
+            let r: SkipDwellResult = serde_json::from_value(v)?;
+            vec![
+                if r.skipped {
+                    "dwell ended; the next line runs"
+                } else {
+                    "no dwell was being waited out; nothing done"
+                }
+                .into(),
+            ]
+        }
+        "clear-queue" => {
+            let r: QueueClearResult = serde_json::from_value(v)?;
+            vec![format!("{} queued command(s) cancelled", r.dropped)]
+        }
+        other => vec![format!("{other} requested")],
+    })
+}
+
+/// The socket and the command words from the arguments (`--socket SOCK`
+/// before the command).
+pub fn parse_args(args: &[String]) -> Res<(PathBuf, Vec<String>)> {
+    let mut sock = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--daemon" => {
+                return Err(Fail::usage(
+                    "kiseki-cli is the daemon client; drop --daemon (the socket is --socket SOCK)",
+                ));
+            }
+            "--socket" => {
+                let p = args
+                    .get(i + 1)
+                    .ok_or_else(|| Fail::usage("--socket SOCK"))?;
+                sock = Some(PathBuf::from(p));
+                i += 2;
+            }
+            a if a.starts_with("--socket=") => {
+                sock = Some(PathBuf::from(&a["--socket=".len()..]));
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    let rest = args[i..].to_vec();
+    if rest.is_empty() {
+        return Err(Fail::usage(USAGE));
+    }
+    let sock = match sock {
+        Some(s) => s,
+        None => kiseki_api::default_socket().ok_or_else(|| {
+            Fail::usage(format!("{}: --socket SOCK", kiseki_api::NO_DEFAULT_SOCKET))
+        })?,
+    };
+    Ok((sock, rest))
+}
+
+/// The whole client from the arguments: the exit code.
+pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
+    let (sock, rest) = parse_args(args)?;
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match words[0] {
+        // Over the TCP port, not the socket.
+        "upload" => upload(&words[1..], out).map(|()| EXIT_OK),
+        "help" => {
+            writeln!(out, "{USAGE}")?;
+            Ok(EXIT_OK)
+        }
+        "console" => crate::console::main(&sock),
+        w if !COMMANDS.contains(&w) || matches!(w, "sleep" | "quit") => {
+            Err(Fail::usage(format!("unknown command `{w}`\n{USAGE}")))
+        }
+        _ => {
+            let mut c = Conn::open(&sock)?;
+            command(&mut c, &words, out, false)
+        }
+    }
+}
+
+/// The highest event `seq` kept now (events up to it are not shown
+/// live).
+pub fn last_event_seq(c: &mut Conn) -> Res<u64> {
+    let mut after = None;
+    let mut last = 0;
+    loop {
+        let r: LogResult = c.call(
+            &Call::LogGet(LogGetParams {
+                after,
+                limit: Some(kiseki_api::LOG_PAGE_MAX),
+            }),
+            |_| {},
+        )?;
+        if let Some(e) = r.events.last() {
+            last = e.seq;
+            after = Some(e.seq);
+        }
+        if !r.more {
+            return Ok(last);
+        }
+    }
+}
+
+/// A queued call with its progress events shown as they arrive (outside
+/// the console, which shows every event itself).
+fn call_live<T: serde::de::DeserializeOwned>(
+    c: &mut Conn,
+    call: &Call,
+    out: &mut dyn Write,
+) -> Res<T> {
+    if c.events_shown {
+        return c.call(call, |_| {});
+    }
+    let after = last_event_seq(c)?;
+    let _: kiseki_api::TopicsResult = c.call(
+        &Call::Subscribe(TopicsParams {
+            topics: vec![Topic::Event],
+        }),
+        |_| {},
+    )?;
+    let mut err = None;
+    let r = c.call(call, |n| {
+        if let Notification::Event(e) = n
+            && e.seq > after
+            && e.progress.is_some()
+            && err.is_none()
+        {
+            err = writeln!(out, "{}", text::event_line(&e)).err();
+        }
+    });
+    if let Some(e) = err {
+        return Err(e.into());
+    }
+    r
+}
+
+fn output(out: &mut dyn Write, o: OutputResult) -> Res {
+    for l in &o.output {
+        writeln!(out, "{l}")?;
+    }
+    writeln!(out, "machine {}", o.machine)?;
+    Ok(())
+}
+
+/// One command (`words[0]` is the command word) on an open connection:
+/// the exit code. `console`: run from the console (`print` does not
+/// follow the job; `batch -` is refused).
+pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool) -> Res<u8> {
+    let Some((cmd, rest)) = words.split_first() else {
+        return Err(Fail::usage(USAGE));
+    };
+    let ignore = |_: Notification| {};
+    match *cmd {
+        "status" => {
+            let d: StateDoc = c.call(&Call::StateGet, ignore)?;
+            write!(out, "{}", text::status_text(&c.hello.printer, &d))?;
+        }
+        "temps" => {
+            let d: StateDoc = c.call(&Call::StateGet, ignore)?;
+            write!(out, "{}", text::temps_text(&d))?;
+        }
+        "endstops" => {
+            let r: EndstopsResult = call_live(c, &Call::MachineEndstops, out)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+        }
+        "mesh" => match rest {
+            [] | ["show"] => {
+                let r: MeshGetResult = c.call(&Call::MeshGet, ignore)?;
+                match r.mesh {
+                    Some(m) => {
+                        for l in &m.text {
+                            writeln!(out, "{l}")?;
+                        }
+                    }
+                    None => writeln!(out, "no bed mesh")?,
+                }
+            }
+            ["calibrate"] => gcode(c, "BED_MESH_CALIBRATE", out)?,
+            ["clear"] => gcode(c, "BED_MESH_CLEAR", out)?,
+            _ => return Err(Fail::usage("mesh [show | calibrate | clear]")),
+        },
+        "gcode" => {
+            if rest.is_empty() {
+                return Err(Fail::usage("gcode LINE"));
+            }
+            gcode(c, &rest.join(" "), out)?;
+        }
+        "batch" => return batch(c, rest, out, console),
+        "home" => {
+            let axes = rest.iter().map(|a| a.to_lowercase()).collect();
+            let o = call_live(c, &Call::MachineHome(HomeParams { axes }), out)?;
+            output(out, o)?;
+        }
+        "force-move" => {
+            let p = parse_force_move(rest).map_err(Fail::usage)?;
+            let o = call_live(c, &Call::MachineForceMove(p), out)?;
+            output(out, o)?;
+        }
+        "enable" => output(out, c.call(&Call::MachineEnable, ignore)?)?,
+        "disable" => output(out, c.call(&Call::MachineDisable, ignore)?)?,
+        "recover" => output(out, c.call(&Call::MachineRecover, ignore)?)?,
+        // End the session (motors released, heaters off) and bring the
+        // devices up again: after a lost link.
+        "reconnect" => output(out, c.call(&Call::SessionReconnect, ignore)?)?,
+        "files" => {
+            let f: FilesResult = c.call(&Call::FilesList, ignore)?;
+            writeln!(out, "{}", f.dir)?;
+            for x in &f.files {
+                writeln!(out, "  {:>10}  {}", x.size, x.name)?;
+            }
+        }
+        "upload" => upload(rest, out)?,
+        "delete" => {
+            let [name] = rest else {
+                return Err(Fail::usage(
+                    "delete NAME (a file in the daemon's G-code directory: `files`)",
+                ));
+            };
+            let r: FilesDeleteResult = c.call(
+                &Call::FilesDelete(FilesDeleteParams {
+                    name: (*name).into(),
+                }),
+                ignore,
+            )?;
+            writeln!(out, "deleted {}", r.name)?;
+        }
+        "print" => {
+            let wait = !console && !rest.contains(&"--no-wait");
+            let file = rest.iter().find(|a| !a.starts_with("--")).ok_or_else(|| {
+                Fail::usage("print NAME (a name in the daemon's G-code directory: `files`)")
+            })?;
+            return print(c, file, wait, out);
+        }
+        w if immediate_call(w).is_some() => {
+            let call = immediate_call(w).ok_or("immediate")?;
+            let v = c.call_value(&call, &mut |_| {})?;
+            for l in immediate_text(w, v)? {
+                writeln!(out, "{l}")?;
+            }
+        }
+        "reload" => {
+            let r: ReloadResult = c.call(&Call::ConfigReload, ignore)?;
+            for e in &r.errors {
+                writeln!(out, "{e}")?;
+            }
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            if let Some(m) = &r.machine {
+                writeln!(out, "machine {m}")?;
+            }
+            if r.outcome == ReloadOutcome::Invalid {
+                return Ok(EXIT_FAILED);
+            }
+        }
+        "log" => {
+            let num = |flag: &str| -> Res<Option<u64>> {
+                match rest.iter().position(|a| *a == flag) {
+                    None => Ok(None),
+                    Some(i) => Ok(Some(
+                        rest.get(i + 1)
+                            .ok_or_else(|| Fail::usage(format!("{flag} N")))?
+                            .parse()
+                            .map_err(|e| Fail::usage(format!("{flag}: {e}")))?,
+                    )),
+                }
+            };
+            let p = LogGetParams {
+                after: num("--after")?,
+                limit: num("--limit")?.map(|n| n.min(u64::from(u32::MAX)) as u32),
+            };
+            let r: LogResult = c.call(&Call::LogGet(p), ignore)?;
+            for e in &r.events {
+                writeln!(out, "{}", text::log_line(e))?;
+            }
+            if r.more
+                && let Some(l) = r.events.last()
+            {
+                writeln!(out, "(more: --after {})", l.seq)?;
+            }
+        }
+        "heater" => {
+            let (heater, target, fan) = match rest {
+                ["calibrate", h, t] => (h, t, None),
+                ["calibrate", h, t, f] => (h, t, Some(f.to_string())),
+                _ => return Err(Fail::usage("heater calibrate HEATER TARGET [FAN]")),
+            };
+            let target: f64 = target
+                .parse()
+                .ok()
+                .filter(|t: &f64| t.is_finite() && *t > 0.0)
+                .ok_or_else(|| Fail::usage(format!("`{target}`: not a target in °C")))?;
+            writeln!(
+                out,
+                "calibrating {heater} at {target:.0} °C (several minutes; abort ends it with the heater off)"
+            )?;
+            let r: HeaterCalibrateResult = call_live(
+                c,
+                &Call::HeaterCalibrate(HeaterCalibrateParams {
+                    heater: heater.to_string(),
+                    target,
+                    fan,
+                }),
+                out,
+            )?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            writeln!(out, "{}", r.config_text)?;
+        }
+        "probe-at" => {
+            let [x, y] = rest else {
+                return Err(Fail::usage("probe-at X Y"));
+            };
+            let num = |s: &str| {
+                s.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| Fail::usage(format!("`{s}`: not a position in mm")))
+            };
+            let p = ProbeAtParams {
+                x: num(x)?,
+                y: num(y)?,
+            };
+            let r: ProbeAtResult = call_live(c, &Call::ProbeAt(p), out)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            writeln!(out, "machine {}", r.machine)?;
+        }
+        "eddy" => eddy(c, rest, out)?,
+        other => return Err(Fail::usage(format!("unknown command `{other}`\n{USAGE}"))),
+    }
+    Ok(EXIT_OK)
+}
+
+/// One console line through `gcode.run`, progress shown.
+pub fn gcode(c: &mut Conn, line: &str, out: &mut dyn Write) -> Res {
+    let o = call_live(
+        c,
+        &Call::GcodeRun(GcodeRunParams {
+            line: line.to_string(),
+        }),
+        out,
+    )?;
+    output(out, o)
+}
+
+/// `batch FILE|- [--stats]`.
+fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res<u8> {
+    const U: &str = "batch FILE|- [--stats]";
+    let stats = rest.contains(&"--stats");
+    let files: Vec<&&str> = rest.iter().filter(|a| **a != "--stats").collect();
+    let [file] = files[..] else {
+        return Err(Fail::usage(U));
+    };
+    let text_in = if *file == "-" {
+        if console {
+            return Err(Fail::usage("batch -: not in the console (give a file)"));
+        }
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(file).map_err(|e| Fail::failed(format!("{file}: {e}")))?
+    };
+    let lines: Vec<String> = text_in.lines().map(String::from).collect();
+    let b: BatchResult = call_live(c, &Call::GcodeBatch(GcodeBatchParams { lines, stats }), out)?;
+    for o in &b.output {
+        writeln!(out, "{}", o.text)?;
+    }
+    writeln!(out, "{} lines ok; machine {}", b.lines, b.machine)?;
+    if let Some(st) = &b.stats {
+        for l in text::batch_stats_lines(st) {
+            writeln!(out, "{l}")?;
+        }
+    }
+    match &b.failed {
+        Some(f) => Err(Fail::failed(text::batch_failure_line(f))),
+        None => Ok(EXIT_OK),
+    }
+}
+
+fn is_final(state: &str) -> bool {
+    matches!(state, "done" | "cancelled" | "failed")
+}
+
+fn print(c: &mut Conn, file: &str, wait: bool, out: &mut dyn Write) -> Res<u8> {
+    // Subscribed first, so that no status of a short job is missed.
+    let mut seen: Vec<JobStatus> = Vec::new();
+    if wait {
+        let _: kiseki_api::TopicsResult = c.call(
+            &Call::Subscribe(TopicsParams {
+                topics: vec![Topic::Job],
+            }),
+            |_| {},
+        )?;
+    }
+    let s: JobStartResult = c.call(&Call::JobStart(JobStartParams { file: file.into() }), |n| {
+        if let Notification::Job(j) = n {
+            seen.push(j);
+        }
+    })?;
+    writeln!(
+        out,
+        "job {} started ({} lines)",
+        s.file,
+        s.total_lines.map_or("?".into(), |t| t.to_string())
+    )?;
+    if !wait {
+        return Ok(EXIT_OK);
+    }
+    let (mut last_state, mut last_at) = (String::new(), f64::MIN);
+    let mut pending = seen.into_iter();
+    loop {
+        let j = match pending.next() {
+            Some(j) => j,
+            None => match c.next_note()? {
+                Notification::Job(j) => j,
+                _ => continue,
+            },
+        };
+        if j.state != last_state || j.elapsed_s >= last_at + 10.0 {
+            last_state = j.state.clone();
+            last_at = j.elapsed_s;
+            writeln!(out, "{}", text::job_summary(&j))?;
+        }
+        if is_final(&j.state) {
+            return Ok(match j.state.as_str() {
+                "done" => EXIT_OK,
+                "cancelled" => EXIT_CANCELLED,
+                _ => EXIT_FAILED,
+            });
+        }
+    }
+}
+
+/// Percent-encode a file name for the upload path (everything but the
+/// unreserved characters).
+fn encode_name(name: &str) -> String {
+    let mut o = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+/// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`.
+fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
+    use std::io::Read;
+    let mut addr = kiseki_api::DEFAULT_ADDR.to_string();
+    let mut pos = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if *a == "--http" {
+            addr = it
+                .next()
+                .ok_or_else(|| Fail::usage("--http ADDR:PORT"))?
+                .to_string();
+        } else {
+            pos.push(*a);
+        }
+    }
+    let (local, name) = match pos[..] {
+        [l] => (
+            Path::new(l),
+            Path::new(l)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| Fail::usage("upload LOCAL: not a file name"))?
+                .to_string(),
+        ),
+        [l, n] => (Path::new(l), n.to_string()),
+        _ => return Err(Fail::usage("upload LOCAL [NAME] [--http ADDR:PORT]")),
+    };
+    let mut f = std::fs::File::open(local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let len = f.metadata()?.len();
+    let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
+        Fail::no_daemon(format!(
+            "{addr}: {e} (the daemon's TCP port: --listen of kiseki-printer; --http here)"
+        ))
+    })?;
+    write!(
+        s,
+        "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        kiseki_api::FILES_PATH,
+        encode_name(&name)
+    )?;
+    // A refusal can come before the body is all sent: read the answer
+    // whatever the copy did.
+    let sent = std::io::copy(&mut f, &mut s);
+    let mut answer = Vec::new();
+    let _ = s.read_to_end(&mut answer);
+    let text = String::from_utf8_lossy(&answer);
+    let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
+    let ok = text
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|c| c == "200" || c == "201");
+    if ok {
+        let u: UploadResult = serde_json::from_str(body)?;
+        writeln!(
+            out,
+            "uploaded {} ({} bytes{})",
+            u.name,
+            u.size,
+            if u.replaced { ", replaced" } else { "" }
+        )?;
+        return Ok(());
+    }
+    match serde_json::from_str::<ApiError>(body) {
+        Ok(e) => Err(e.into()),
+        Err(_) => match sent {
+            Err(e) => Err(format!("upload: {e}").into()),
+            Ok(_) => Err(format!(
+                "upload: unexpected answer: {}",
+                text.lines().next().unwrap_or("")
+            )
+            .into()),
+        },
+    }
+}
+
+/// `force-move` arguments: `x=MM`, `y=MM`, `z=MM`, each at most once, at
+/// least one.
+fn parse_force_move(rest: &[&str]) -> Result<ForceMoveParams, String> {
+    const U: &str = "force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]";
+    let mut p = ForceMoveParams::default();
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("`{a}` is not AXIS=MM ({U})"))?;
+        let speed = k.eq_ignore_ascii_case("speed");
+        let v: f64 = v
+            .parse()
+            .ok()
+            .filter(|v: &f64| v.is_finite() && (!speed || *v > 0.0))
+            .ok_or_else(|| {
+                if speed {
+                    format!("`{a}`: not a speed above 0 mm/s ({U})")
+                } else {
+                    format!("`{a}`: not a distance in mm ({U})")
+                }
+            })?;
+        let slot = match k.to_ascii_lowercase().as_str() {
+            "x" => &mut p.x,
+            "y" => &mut p.y,
+            "z" => &mut p.z,
+            "speed" => &mut p.speed,
+            _ => return Err(format!("`{a}`: the key is x, y, z or speed ({U})")),
+        };
+        if slot.replace(v).is_some() {
+            return Err(format!("`{k}` given twice ({U})"));
+        }
+    }
+    if p.x.is_none() && p.y.is_none() && p.z.is_none() {
+        return Err(format!("no distance given ({U})"));
+    }
+    Ok(p)
+}
+
+/// The open calibration session's id from the state.
+fn eddy_session(c: &mut Conn) -> Res<u64> {
+    let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
+    let e = d
+        .eddy
+        .ok_or("no eddy probe (or no machine): see `status`")?;
+    let s = e.session.ok_or_else(|| {
+        format!(
+            "no calibration session is open{} (`eddy start`)",
+            e.closed
+                .map_or(String::new(), |c| format!("; the last one ended: {c}"))
+        )
+    })?;
+    Ok(s.id)
+}
+
+/// `eddy ...`: one request each, never retried.
+fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
+    let ignore = |_: Notification| {};
+    match rest {
+        ["status"] => {
+            let r: EddyStatusResult = c.call(&Call::EddyStatus, ignore)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            match &r.eddy.session {
+                Some(s) => writeln!(
+                    out,
+                    "  calibration session {} open (started by client {}, {})",
+                    s.id, s.started_by, s.step
+                )?,
+                None => writeln!(out, "  no calibration session")?,
+            }
+            if let Some(why) = &r.eddy.closed {
+                writeln!(out, "  last session ended: {why}")?;
+            }
+        }
+        ["start"] => {
+            let r: EddyStartResult = c.call(&Call::EddyStart, ignore)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            writeln!(
+                out,
+                "  Move the nozzle down until it just touches the bed with `force-move z=-MM` (large steps only while the gap is clearly larger), then `eddy accept` (or `eddy abort`)."
+            )?;
+            writeln!(
+                out,
+                "  WARNING: force-move moves blind and has no limit (Z is unhomed): each step goes exactly as far as you type."
+            )?;
+        }
+        ["accept"] => {
+            let session = eddy_session(c)?;
+            writeln!(
+                out,
+                "this position is Z = 0; up to the top, then sampling every height on the way down"
+            )?;
+            let r: EddyAcceptResult =
+                c.call(&Call::EddyAccept(EddyAcceptParams { session }), ignore)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+        }
+        ["abort"] => {
+            let r: EddyAbortResult = c.call(&Call::EddyAbort, ignore)?;
+            writeln!(
+                out,
+                "{}",
+                if r.was_open {
+                    "calibration session aborted; Z is not homed"
+                } else {
+                    "no calibration session was open"
+                }
+            )?;
+        }
+        _ => {
+            return Err(Fail::usage("eddy status | start | accept | abort"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn force_move_arguments() {
+        let p = parse_force_move(&["z=-120", "X=5"]).unwrap();
+        assert_eq!((p.x, p.y, p.z), (Some(5.0), None, Some(-120.0)));
+        assert_eq!(p.speed, None);
+        let p = parse_force_move(&["z=-1", "SPEED=2.5"]).unwrap();
+        assert_eq!(p.speed, Some(2.5));
+        for bad in [
+            &[][..],
+            &["z"],
+            &["z=a"],
+            &["e=1"],
+            &["z=1", "z=2"],
+            &["z=inf"],
+            &["z=1", "speed=0"],
+            &["z=1", "speed=-3"],
+            &["z=1", "speed=nan"],
+            &["z=1", "speed=1", "speed=2"],
+            &["speed=5"],
+        ] {
+            assert!(parse_force_move(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_percent_encoded() {
+        assert_eq!(encode_name("a b/c.gcode"), "a%20b%2Fc.gcode");
+        assert_eq!(encode_name("Benchy_v2-x.gcode"), "Benchy_v2-x.gcode");
+    }
+
+    fn s(a: &[&str]) -> Vec<String> {
+        a.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn arguments_socket_and_daemon() {
+        let (p, r) = parse_args(&s(&["--socket", "/x.sock", "gcode", "G28"])).unwrap();
+        assert_eq!(p, PathBuf::from("/x.sock"));
+        assert_eq!(r, s(&["gcode", "G28"]));
+        let (p, _) = parse_args(&s(&["--socket=/y", "status"])).unwrap();
+        assert_eq!(p, PathBuf::from("/y"));
+        let e = parse_args(&s(&["--daemon", "/x", "status"])).unwrap_err();
+        assert_eq!(e.code, EXIT_USAGE);
+        assert!(e.msg.contains("drop --daemon"), "{e}");
+        assert_eq!(parse_args(&s(&["--socket"])).unwrap_err().code, EXIT_USAGE);
+        assert_eq!(
+            parse_args(&s(&["--socket", "/x"])).unwrap_err().code,
+            EXIT_USAGE
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn unknown_words_and_no_daemon_exit_codes() {
+        let mut out = Vec::new();
+        let e = main(&s(&["--socket", "/nonexistent/k.sock", "dance"]), &mut out);
+        assert_eq!(e.map_err(|e| e.code), Err(EXIT_USAGE));
+        let e = main(&s(&["--socket", "/nonexistent/k.sock", "status"]), &mut out);
+        let e = e.unwrap_err();
+        assert_eq!(e.code, EXIT_NO_DAEMON);
+        assert!(e.msg.contains("is kiseki-printer running?"), "{e}");
+    }
+}

@@ -1,0 +1,401 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The client and the console against an in-process `kiseki-printer` on
+//! the simulated Ender 3, in virtual time (a `LocalClient` as the
+//! transport).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::client::{self, Conn, EXIT_FAILED, EXIT_OK, Res, Transport};
+use crate::console::{self, Input, Inputs};
+use kiseki_api::{Call, GcodeRunParams, ServerMessage};
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
+use kiseki_time::Clock;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+struct Local {
+    c: LocalClient,
+    notes: VecDeque<ServerMessage>,
+    /// The hello, handed out first.
+    hello: Option<kiseki_api::Hello>,
+}
+
+impl Transport for Local {
+    fn send(&mut self, call: &Call) -> Res<u64> {
+        Ok(self.c.send(call.clone()))
+    }
+    fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>> {
+        if self.notes.is_empty() {
+            self.notes.extend(
+                self.c
+                    .take_notifications()
+                    .into_iter()
+                    .map(ServerMessage::Notification),
+            );
+        }
+        if let Some(m) = self.notes.pop_front() {
+            return Ok(Some(m));
+        }
+        if let Some(h) = self.hello.take() {
+            return Ok(Some(ServerMessage::Hello(h)));
+        }
+        Ok(self.c.wait(None, wait).map(ServerMessage::Response))
+    }
+    fn clock(&self) -> Clock {
+        self.c.handle().clock().clone()
+    }
+}
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+struct Rig {
+    clock: Clock,
+    daemon: Option<Daemon>,
+    dir: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            d.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+impl Rig {
+    fn up(seed: u64) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-cli-client-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = kiseki_machine::sim::with_model_calibration(
+            PrinterConfig::load(
+                root().join("configs/printers/ender3-skr-mini.kdl"),
+                &LoadOptions::default(),
+            )
+            .unwrap(),
+        );
+        let clock = kiseki_time::World::new(seed);
+        let (source, _sim) = kiseki_printer::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        });
+        let opts = DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, &dir);
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        let r = Rig {
+            clock,
+            daemon: Some(daemon),
+            dir,
+        };
+        let c = r.local();
+        let d = c
+            .wait_state(Duration::from_secs(30), |d| {
+                d.summary != kiseki_api::Summary::Connecting
+            })
+            .unwrap();
+        assert_eq!(d.summary, kiseki_api::Summary::Idle, "{d:?}");
+        r
+    }
+
+    fn local(&self) -> LocalClient {
+        self.daemon.as_ref().unwrap().handle().client()
+    }
+
+    fn conn(&self) -> Conn {
+        let c = self.local();
+        let hello = c.hello();
+        assert!(hello.is_some());
+        Conn::new(Box::new(Local {
+            c,
+            notes: VecDeque::new(),
+            hello,
+        }))
+        .unwrap()
+    }
+
+    /// One command: (result, output).
+    fn run(&self, c: &mut Conn, words: &[&str]) -> (Res<u8>, String) {
+        let mut out = Vec::new();
+        let r = client::command(c, words, &mut out, false);
+        (r, String::from_utf8(out).unwrap())
+    }
+
+    /// A console session with timed inputs (each at its offset from the
+    /// start, in virtual time): (exit, output, virtual seconds taken).
+    fn console(&self, interactive: bool, script: &[(u64, Input)]) -> (Res<u8>, String, f64) {
+        let t0 = self.clock.now();
+        let inputs = Timed {
+            clock: self.clock.clone(),
+            t0,
+            v: script
+                .iter()
+                .map(|(ms, i)| (Duration::from_millis(*ms), i.clone()))
+                .collect(),
+        };
+        let buf: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+        let r = console::run(self.conn(), Box::new(inputs), buf.clone(), interactive);
+        let took = self.clock.elapsed(t0).as_secs_f64();
+        let out = String::from_utf8(buf.borrow().clone()).unwrap();
+        (r, out, took)
+    }
+}
+
+/// Inputs that appear at their time.
+struct Timed {
+    clock: Clock,
+    t0: std::time::Instant,
+    v: VecDeque<(Duration, Input)>,
+}
+
+impl Inputs for Timed {
+    fn poll(&mut self) -> Option<Input> {
+        let (at, _) = self.v.front()?;
+        if self.clock.now() >= self.t0 + *at {
+            return self.v.pop_front().map(|x| x.1);
+        }
+        None
+    }
+}
+
+fn line(s: &str) -> Input {
+    Input::Line(s.into())
+}
+
+#[test]
+fn commands_map_to_requests_and_render() {
+    let r = Rig::up(1);
+    let mut c = r.conn();
+    let (res, out) = r.run(&mut c, &["status"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert!(out.starts_with("printer ender3-skr-mini: idle\n"), "{out}");
+    assert!(out.contains("heater hotend: "), "{out}");
+    assert!(out.contains("neopixel strip: 10 LEDs"), "{out}");
+    let (res, out) = r.run(&mut c, &["temps"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert!(out.starts_with("heater hotend: "), "{out}");
+    let (res, out) = r.run(&mut c, &["endstops"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert!(out.contains("endstop X (main:X-STOP"), "{out}");
+    let (res, out) = r.run(&mut c, &["mesh"]);
+    assert_eq!((res, out.as_str()), (Ok(EXIT_OK), "no bed mesh\n"));
+    // Refused by the machine: exit 1 with the daemon's error.
+    let (res, _) = r.run(&mut c, &["home"]);
+    let e = res.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(e.msg.starts_with("refused: "), "{e}");
+    assert_eq!(r.run(&mut c, &["enable"]).0, Ok(EXIT_OK));
+    let (res, out) = r.run(&mut c, &["home"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert_eq!(out, "machine ready (motors enabled)\n");
+    let (res, out) = r.run(&mut c, &["gcode", "G1", "X20", "F6000"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    let (_, out) = r.run(&mut c, &["gcode", "M114"]);
+    assert!(out.starts_with("X:20.0000 "), "{out}");
+    // A batch with statistics.
+    let f = r.dir.join("b.gcode");
+    std::fs::write(&f, "G1 X40 F6000\nG1 Y40\n; comment\nG4 P10\n").unwrap();
+    let fs = f.to_str().unwrap();
+    let (res, out) = r.run(&mut c, &["batch", fs, "--stats"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(out.contains("4 lines ok; machine ready"), "{out}");
+    assert!(out.contains("motion: 2 moves"), "{out}");
+    std::fs::write(&f, "G1 X50\nFOO\nG1 X60\n").unwrap();
+    let (res, _) = r.run(&mut c, &["batch", fs]);
+    let e = res.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(e.msg.starts_with("line 2 `FOO`: "), "{e}");
+    // Usage errors.
+    for bad in [
+        &["probe-at", "1"][..],
+        &["heater", "calibrate", "hotend"],
+        &["heater", "calibrate", "hotend", "-5"],
+        &["batch"],
+        &["mesh", "eat"],
+        &["force-move"],
+        &["eddy", "dance"],
+    ] {
+        assert_eq!(
+            r.run(&mut c, bad).0.map_err(|e| e.code),
+            Err(client::EXIT_USAGE),
+            "{bad:?}"
+        );
+    }
+    let (res, out) = r.run(&mut c, &["log", "--limit", "2"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert_eq!(
+        out.lines().filter(|l| l.contains(" info ")).count(),
+        2,
+        "{out}"
+    );
+}
+
+#[test]
+fn skip_dwell_ends_a_running_dwell() {
+    let r = Rig::up(2);
+    let mut c = r.conn();
+    let (res, out) = r.run(&mut c, &["skip-dwell"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert_eq!(out, "no dwell was being waited out; nothing done\n");
+    assert_eq!(r.run(&mut c, &["enable"]).0, Ok(EXIT_OK));
+    let other = r.local();
+    let id = other.send(Call::GcodeRun(GcodeRunParams {
+        line: "G4 S600".into(),
+    }));
+    r.clock.sleep(Duration::from_secs(1));
+    let (res, out) = r.run(&mut c, &["skip-dwell"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert_eq!(out, "dwell ended; the next line runs\n");
+    let a = other.wait(Some(id), Duration::from_secs(5)).unwrap();
+    assert!(a.into_result().is_ok());
+}
+
+#[test]
+fn a_script_runs_in_order_and_stops_at_the_first_failure() {
+    let r = Rig::up(3);
+    let (res, out, _) = r.console(
+        false,
+        &[
+            (0, line("enable")),
+            (0, line("home")),
+            (0, line("; a comment")),
+            (0, line("G1 X10 F6000")),
+            (0, line("M114")),
+            (0, line("sleep 2")),
+            (0, line("temps")),
+            (0, line("position")),
+            (0, line("status")),
+            (0, Input::Eof),
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_FAILED), "{out}");
+    assert!(out.contains("X:10.0000 "), "{out}");
+    assert!(out.contains("heater hotend:"), "{out}");
+    assert!(
+        out.contains("error: `position` is not a console word; use M114"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("printer ender3"),
+        "ran past the failure: {out}"
+    );
+    assert!(!out.contains("kiseki> "), "{out}");
+}
+
+#[test]
+fn a_script_ends_at_eof_with_exit_0_and_sleeps_in_order() {
+    let r = Rig::up(4);
+    let (res, out, took) = r.console(
+        false,
+        &[
+            (0, line("sleep 3")),
+            // Not interactive: an immediate word waits for its turn.
+            (0, line("skip-dwell")),
+            (0, Input::Eof),
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(took >= 3.0, "{took}");
+    assert!(out.contains("no dwell was being waited out"), "{out}");
+}
+
+#[test]
+fn ctrl_c_aborts_the_running_line_and_typed_lines_wait() {
+    let r = Rig::up(5);
+    let (res, out, took) = r.console(
+        true,
+        &[
+            (0, line("enable")),
+            (0, line("G4 S600")),
+            (20_000, line("temps")),
+            (30_000, Input::Interrupt),
+            (31_000, line("quit")),
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(took < 100.0, "{took} {out}");
+    assert!(
+        out.starts_with("connected to ender3-skr-mini (idle)"),
+        "{out}"
+    );
+    let abort = out.find("abort requested for gcode.run").expect(&out);
+    let cancelled = out.find("error: cancelled").expect(&out);
+    let temps = out.find("heater hotend:").expect(&out);
+    // The typed line ran after the aborted one.
+    assert!(abort < cancelled && cancelled < temps, "{out}");
+    assert!(out.contains("kiseki> "), "{out}");
+}
+
+#[test]
+fn estop_typed_while_a_line_runs_is_sent_at_once() {
+    let r = Rig::up(6);
+    let (res, out, took) = r.console(
+        true,
+        &[
+            (0, line("enable")),
+            (0, line("G4 S600")),
+            (5_000, line("estop")),
+            (8_000, line("status")),
+            (9_000, Input::Eof),
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(took < 100.0, "{took} {out}");
+    let h = out.find("halted: heaters off").expect(&out);
+    let s = out.find("printer ender3-skr-mini: ").expect(&out);
+    assert!(h < s, "{out}");
+    assert!(
+        out.contains("\nerror: fault: "),
+        "the dwell ended with an error: {out}"
+    );
+}
+
+#[test]
+fn ctrl_c_at_the_prompt_does_nothing_and_events_are_shown() {
+    let r = Rig::up(7);
+    let (res, out, _) = r.console(
+        true,
+        &[
+            (0, Input::Interrupt),
+            (100, line("enable")),
+            (100, line("estop")),
+            (2_000, line("quit")),
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(
+        out.contains("(nothing is running: `quit` to leave"),
+        "{out}"
+    );
+    // The estop's event arrives through the event topic.
+    assert!(out.contains("[warn] emergency stop requested"), "{out}");
+}
+
+/// `heater calibrate` shows its progress events live and ends with the
+/// config text.
+#[test]
+fn heater_calibrate_shows_progress_live() {
+    let r = Rig::up(8);
+    let mut c = r.conn();
+    let (res, out) = r.run(&mut c, &["heater", "calibrate", "bed", "60"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(out.contains("[heater-calibrate] "), "{out}");
+    assert!(out.contains("control \"model\""), "{out}");
+}

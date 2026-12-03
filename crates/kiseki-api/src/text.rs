@@ -3,11 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Plain-text renderings of API values for terminals: the one-shot
-//! `kiseki-printer run` progress line now, `kiseki-cli` later
-//! (`docs/binaries-proposal.md` section 2, "Progress output"). Pure
-//! formatting, no I/O.
+//! `kiseki-printer run` progress line and `kiseki-cli` (status, temps,
+//! job lines, events, batches; `docs/binaries-proposal.md` section 2,
+//! "Progress output", and section 6). Pure formatting, no I/O.
 
-use crate::{BatchStats, HeaterState, JobStatus};
+use crate::{BatchFailure, BatchStats, Event, HeaterState, JobStatus, Level, StateDoc};
+use std::fmt::Write;
 
 /// `H:MM:SS` of a number of seconds (negative counts as 0).
 pub fn hms(secs: f64) -> String {
@@ -114,6 +115,189 @@ pub fn batch_stats_lines(st: &BatchStats) -> Vec<String> {
         ));
     }
     v
+}
+
+/// One line per job status for `kiseki-cli` (`print` follow, `status`):
+/// name, state, percent, line of total, layer, elapsed, time left, the
+/// heater waited for, the reason.
+pub fn job_summary(j: &JobStatus) -> String {
+    let pct = j
+        .progress
+        .map_or("?".to_string(), |p| format!("{:.1}", p * 100.0));
+    let mut s = format!(
+        "{} {}: {pct} %, line {} of {}",
+        j.name,
+        j.state,
+        j.line,
+        j.total_lines.map_or("?".into(), |t| t.to_string()),
+    );
+    if let Some(l) = j.layer {
+        let _ = write!(s, ", layer {l}");
+    }
+    let _ = write!(s, ", {:.0} s elapsed", j.elapsed_s);
+    if let Some(r) = j.remaining_s {
+        let _ = write!(s, ", about {r:.0} s left");
+    }
+    if let Some(w) = &j.waiting {
+        let _ = write!(s, ", waiting for {w}");
+    }
+    if let Some(r) = &j.reason {
+        let _ = write!(s, " ({r})");
+    }
+    s
+}
+
+/// `heater NAME: T / TARGET °C` and `sensor NAME: T °C` lines: the
+/// heaters and the temperature sensors without a heater (`kiseki-cli
+/// temps`, part of `status`).
+pub fn temps_text(d: &StateDoc) -> String {
+    let mut s = String::new();
+    for h in &d.heaters {
+        let t = h.temp.map_or("?".into(), |t| format!("{t:.1}"));
+        let _ = writeln!(s, "heater {}: {t} / {:.0} °C", h.name, h.target);
+    }
+    for x in &d.sensors {
+        match (&x.temp, &x.fault) {
+            (_, Some(f)) => {
+                let _ = writeln!(s, "sensor {}: fault ({f})", x.name);
+            }
+            (Some(t), None) => {
+                let _ = writeln!(s, "sensor {}: {t:.1} °C", x.name);
+            }
+            (None, None) => {
+                let _ = writeln!(s, "sensor {}: ? °C", x.name);
+            }
+        }
+    }
+    s
+}
+
+/// The `kiseki-cli status` text: summary, config errors, last error,
+/// machine state, position, devices, heaters, sensors, fans, LEDs, job,
+/// last job, queue.
+pub fn status_text(printer: &str, d: &StateDoc) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "printer {printer}: {}", d.summary);
+    if !d.config.ok {
+        for e in &d.config.errors {
+            let _ = writeln!(s, "  config: {e}");
+        }
+    }
+    if let Some(e) = &d.last_error {
+        let _ = writeln!(s, "  last error: {e}");
+    }
+    if let Some(m) = &d.machine {
+        let _ = write!(s, "machine {}", m.state);
+        if let Some(r) = &m.reason {
+            let _ = write!(s, " ({r})");
+        }
+        if let Some(t) = m.release_in_s {
+            let _ = write!(s, "; motors released in {t:.0} s");
+        }
+        let _ = writeln!(s);
+        let axis = |i: usize| match m.position[i] {
+            Some(v) => format!("{v:.3}"),
+            None => "not homed".into(),
+        };
+        let _ = writeln!(s, "position X {} Y {} Z {}", axis(0), axis(1), axis(2));
+        for dev in &m.devices {
+            match &dev.link_failed {
+                None => {
+                    let _ = writeln!(s, "device {} ({}): connected", dev.name, dev.board);
+                }
+                Some(e) => {
+                    let _ = writeln!(
+                        s,
+                        "device {} ({}): link lost ({e}); `reconnect` once it is back",
+                        dev.name, dev.board
+                    );
+                }
+            }
+        }
+    }
+    s.push_str(&temps_text(d));
+    for f in &d.fans {
+        let _ = writeln!(s, "fan {}: {:.0} %", f.name, f.duty * 100.0);
+    }
+    for l in &d.leds {
+        match l.brightness {
+            Some(b) => {
+                let _ = writeln!(s, "led {}: {:.0} %", l.name, b * 100.0);
+            }
+            None => {
+                let lit = l
+                    .colors
+                    .iter()
+                    .filter(|c| c.iter().any(|v| *v > 0.0))
+                    .count();
+                let _ = write!(
+                    s,
+                    "{} {}: {} LEDs, {lit} lit",
+                    l.kind,
+                    l.name,
+                    l.colors.len()
+                );
+                if let Some(c) = l.colors.first() {
+                    let _ = write!(
+                        s,
+                        ", first r {:.2} g {:.2} b {:.2} w {:.2}",
+                        c[0], c[1], c[2], c[3]
+                    );
+                }
+                let _ = writeln!(s);
+            }
+        }
+    }
+    if let Some(j) = &d.job {
+        let _ = writeln!(s, "job {}", job_summary(j));
+    }
+    if let Some(j) = &d.last_job {
+        let _ = writeln!(s, "last job {}", job_summary(&j.status));
+    }
+    if d.queue.running.is_some() || d.queue.pending > 0 {
+        let _ = writeln!(
+            s,
+            "queue: running {}, {} waiting",
+            d.queue.running.as_deref().unwrap_or("nothing"),
+            d.queue.pending
+        );
+    }
+    s
+}
+
+/// The level as a lower-case word.
+pub fn level_word(l: Level) -> &'static str {
+    match l {
+        Level::Info => "info",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    }
+}
+
+/// A `log` line: sequence number, daemon time, level, text.
+pub fn log_line(e: &Event) -> String {
+    format!(
+        "{:>5} {:>10.3} {:<5} {}",
+        e.seq,
+        e.t_s,
+        level_word(e.level),
+        e.message
+    )
+}
+
+/// An event as it arrives in a live session (`kiseki-cli console`,
+/// `heater calibrate`): progress lines as `[name] text`, others as
+/// `[level] text`.
+pub fn event_line(e: &Event) -> String {
+    match &e.progress {
+        Some(p) => format!("[{p}] {}", e.message),
+        None => format!("[{}] {}", level_word(e.level), e.message),
+    }
+}
+
+/// The line a batch stopped on: `line N `TEXT`: message`.
+pub fn batch_failure_line(f: &BatchFailure) -> String {
+    format!("line {} `{}`: {}", f.line, f.text, f.error.message)
 }
 
 #[cfg(test)]

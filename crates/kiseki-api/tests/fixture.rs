@@ -604,3 +604,30 @@ fn fixture_messages_parse() {
     }
     serde_json::from_value::<StateDoc>(f["results"]["state.get"].clone()).unwrap();
 }
+
+/// `kiseki-cli status` renders the sensors and LEDs of the state
+/// document (`kiseki_api::text`).
+#[test]
+fn status_text_has_sensors_and_leds() {
+    let s = text::status_text("p", &state());
+    assert!(
+        s.contains("\nsensor chamber: fault (open circuit)\n"),
+        "{s}"
+    );
+    assert!(s.contains("\nled caselight: 50 %\n"), "{s}");
+    assert!(text::temps_text(&state()).contains("sensor chamber"), "{s}");
+    let e = Event {
+        seq: 3,
+        t_s: 1.0,
+        level: Level::Warn,
+        message: "m".into(),
+        progress: None,
+    };
+    assert_eq!(text::event_line(&e), "[warn] m");
+    let e = Event {
+        progress: Some("bed-mesh".into()),
+        ..e
+    };
+    assert_eq!(text::event_line(&e), "[bed-mesh] m");
+    assert_eq!(text::log_line(&e), "    3      1.000 warn  m");
+}
