@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-03T03:49:55Z
-updated_at: 2026-12-03T04:35:24Z
+updated_at: 2026-12-03T04:37:41Z
 ---
 
 Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as main, BTT Eddy USB mounted on the toolhead on its own USB cable (offset x=-40 y=-10, user-stated). Z: rotation distance 40 with an 80:16 gear = 8 mm per motor revolution (user-stated). Driven through kiseki-daemon by the coordinator; the user watches.
@@ -36,3 +36,5 @@ Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as mai
 - Probe reading at Z 4 after each homing drifted down over the 40 runs, 3.9372 -> about 3.920 mm (17 um in about 2 min; run-to-run scatter about +-3 um). Not explained (coil warming with no temperature compensation is one candidate).
 
 - 5 mm/s series (config speed 5, reload): 20 of 20 homed, 2.1 to 2.3 s each, probe reading at Z 4 afterwards 3.917 to 3.924 mm (same band as the last 3 mm/s runs); no fault, no refusal. No latency or overshoot figures (the daemon prints none).
+
+- Eddy USB unplugged mid-approach (tests 33, 101 in spirit; home z from Z 25 at 5 mm/s, cable pulled during the stepped descent): machine faulted 'homing z: device fault KeepaliveLost on Group(1) during the eddy probe approach (motion stopped)'; status: main connected, eddy 'link lost (BrokenPipe); reconnect once it is back'; user: 'worked great'. After replug: reconnect brought both devices up and latched on the fault main still held (KeepaliveLost, Group(1), detail 70; cleared), as designed; recover, enable, home x y worked; probe reads again (3134983 Hz, above range). Stop distance and latency not measured.

@@ -121,9 +121,8 @@ axis "y" {
 }
 axis "z" {
     position-min 0
-    // Deliberately small for the first runs: once Z is homed no move goes
-    // above 30 mm. Raise it to the real travel after test 97.
-    position-max 30
+    // The printer's Z travel (30 for the first runs of 2026-12-02).
+    position-max 250
     endstop eddy-probe="probe"
     max-velocity 5
     max-accel 100
@@ -151,11 +150,11 @@ eddy-probe "probe" from="eddy:LDC" {
     // Coil centre minus nozzle, mm (user-stated 2026-12-02).
     offset x=-40 y=-10
     home-trigger-height 2
-    // The longest approach with Z unhomed: the default, written out.
-    // Start every Z homing with the nozzle less than 10 mm above the bed
-    // (docs/eddy-probe.md, "Approach bounds"); a probe that does not see
-    // the bed is stopped after 10 mm, which reaches the bed from lower.
-    home-max-approach 10
+    // The longest approach with Z unhomed. The Z travel (user decision
+    // 2026-12-02: homing must work from wherever a print ended, 200+ mm;
+    // the default of 10 mm is to go, ksk-k3gr). A
+    // probe that never sees the bed is then not stopped before the bed.
+    home-max-approach 250
     far-flags "amplitude-high"
     calibrate {
         height 5
