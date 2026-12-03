@@ -549,3 +549,60 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
     );
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+/// Delta review finding 2: a panic in a one-shot thread that is neither the
+/// main thread nor a daemon thread (here a test helper, feature
+/// `test-hooks`, standing for the `keys` or signal thread), during the run
+/// and during the shutdown, halts the machine (the latch file is written)
+/// and exits 70 through the process-wide watcher, before the run would
+/// have ended.
+#[test]
+fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
+    // The run case paced (the dwell outlasts the 3 s exit timer, so only
+    // a halt started at the failure, not the run's own end, passes); the
+    // shutdown case as fast as possible.
+    for (var, thread, pace) in [
+        ("KISEKI_TEST_PANIC_THREAD", "test-helper", "1"),
+        ("KISEKI_TEST_PANIC_IN_SHUTDOWN", "test-shutdown", "1000"),
+    ] {
+        let (tmp, rt, data) = (
+            Dir::new("panic-tmp"),
+            Dir::new("panic-rt"),
+            Dir::new("panic-data"),
+        );
+        let d = data.0.to_str().unwrap();
+        let mut c = cmd(
+            &tmp,
+            &rt,
+            &[
+                "--sim",
+                "--pace",
+                pace,
+                "--data",
+                d,
+                "exec",
+                "M17",
+                "M104 S200",
+                "G4 S10",
+                "M105",
+            ],
+        );
+        c.env(var, "1");
+        let t0 = Instant::now();
+        let o = finish(Proc::new(&mut c), 120);
+        let t = text(&o);
+        assert_eq!(o.status.code(), Some(70), "{var}: {t}");
+        if thread == "test-helper" {
+            assert!(t0.elapsed() < Duration::from_secs(8), "{var}: {t}");
+        }
+        assert!(
+            t.contains(&format!("thread `{thread}` failed; halting")),
+            "{var}: {t}"
+        );
+        assert!(
+            data.0.join("estop-latched-sim").exists(),
+            "{var}: no latch: {:?}\n{t}",
+            data.entries()
+        );
+    }
+}

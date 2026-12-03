@@ -784,6 +784,29 @@ fn run(o: Opts) -> Result<i32, String> {
         errln!("sim: real time");
         None
     };
+    // One watcher for every thread of the process (ksk-jlr9 fix round 3):
+    // whatever thread fails (a daemon thread, the one-shot's `keys` thread,
+    // the signal thread, any helper), the machine is halted and the process
+    // exits 70 from here, even when the thread that would otherwise notice
+    // (the daemon's main loop, a one-shot loop) is blocked or is the one
+    // that failed. The main thread's own paths call the same `fail_exit`,
+    // which runs once per process.
+    {
+        let (f, slot) = (failed.clone(), estop_slot.clone());
+        let ck = clock.clone();
+        // A participant of the clock's world (the halt waits on it); a
+        // daemon participant, so it never counts for liveness.
+        let _detached = clock
+            .spawn_daemon("fatal-watch", move || {
+                loop {
+                    if let (Some(t), Some(h)) = (f.get(), slot.get()) {
+                        watcher_fail_exit(h, t);
+                    }
+                    ck.sleep(Duration::from_millis(20));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
     let daemon = Daemon::spawn(&clock, dopts).map_err(|e| e.to_string())?;
     let _ = estop_slot.set(daemon.handle());
     if early_estop.swap(false, Ordering::SeqCst) {
@@ -814,6 +837,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     Some(s)
                 }
                 Err(e) => {
+                    begin_shutdown();
                     daemon.shutdown();
                     return Err(format!("listen: {e}"));
                 }
@@ -831,7 +855,15 @@ fn run(o: Opts) -> Result<i32, String> {
         let Ok(code) = code else {
             fail_exit(&handle, failed.get().unwrap_or("main"));
         };
-        daemon.shutdown();
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os("KISEKI_TEST_PANIC_IN_SHUTDOWN").is_some() {
+            panic_in_thread("test-shutdown");
+        }
+        // A panic in the shutdown itself takes the same path.
+        begin_shutdown();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| daemon.shutdown())).is_err() {
+            fail_exit(&handle, failed.get().unwrap_or("main"));
+        }
         if let Some(t) = failed.get() {
             fail_exit(&handle, t);
         }
@@ -857,6 +889,7 @@ fn run(o: Opts) -> Result<i32, String> {
     let srv = match srv {
         Ok(s) => s,
         Err(e) => {
+            begin_shutdown();
             daemon.shutdown();
             return Err(e);
         }
@@ -893,6 +926,7 @@ fn run(o: Opts) -> Result<i32, String> {
         }
     }
     let handle = daemon.handle();
+    begin_shutdown();
     daemon.shutdown();
     // A thread that failed during the shutdown: its guard halted the
     // machine; the exit code says so (the exit timer bounds a shutdown
@@ -933,10 +967,75 @@ fn start_exit_timer() {
 /// [`FATAL_HALT_LIMIT`] whatever the halt does. When a guard's halt has
 /// already begun, `fatal` returns only once it has finished.
 fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
+    // Once per process: a second caller (the watcher and the main thread,
+    // or a panic inside the halt) waits for the first to exit; the exit
+    // timer bounds both. The main thread may take over from its own
+    // shutdown (state SHUTTING).
+    if EXIT_STATE.swap(FAILING, Ordering::SeqCst) == FAILING {
+        wait_for_exit();
+    }
+    fail_exit_now(h, thread)
+}
+
+fn fail_exit_now(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
     errln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
     start_exit_timer();
     h.fatal("kiseki-printer process");
     exit(EXIT_THREAD_FAILED);
+}
+
+/// [`EXIT_STATE`]: running.
+const RUNNING: u8 = 0;
+/// [`EXIT_STATE`]: a `fail_exit` is halting and exiting.
+const FAILING: u8 = 1;
+/// [`EXIT_STATE`]: the main thread is shutting the daemon down (its own
+/// path halts nothing twice; a failure meanwhile is the main thread's to
+/// act on once the shutdown returns or panics).
+const SHUTTING: u8 = 2;
+static EXIT_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(RUNNING);
+
+/// The watcher's claim: halt and exit unless the main thread is shutting
+/// down or another caller is already failing.
+fn watcher_fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) {
+    if EXIT_STATE
+        .compare_exchange(RUNNING, FAILING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        fail_exit_now(h, thread);
+    }
+}
+
+/// The main thread starts the daemon's shutdown: never alongside a
+/// `fail_exit` (the halt and the shutdown would race on the machine).
+fn begin_shutdown() {
+    if EXIT_STATE
+        .compare_exchange(RUNNING, SHUTTING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        wait_for_exit();
+    }
+}
+
+/// Another thread is halting and exiting: wait for it (the exit timer
+/// bounds the wait).
+#[allow(clippy::disallowed_methods)] // parks outside every clock until the process exits
+fn wait_for_exit() -> ! {
+    start_exit_timer();
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Test hook (feature `test-hooks`, never in a release build): a thread
+/// named `name` that panics at once, as an unguarded helper thread would.
+#[cfg(feature = "test-hooks")]
+#[allow(clippy::panic)] // the injected failure itself
+fn panic_in_thread(name: &str) {
+    #[allow(clippy::disallowed_methods)] // a plain OS thread, as the helpers are
+    let _ = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(|| panic!("injected (KISEKI_TEST_PANIC_*)"))
+        .map(std::thread::JoinHandle::join);
 }
 
 /// The latch file in the data directory: the simulator keeps its own, so
@@ -1092,6 +1191,10 @@ fn run_oneshot(
     }
     if failed.get().is_some() {
         return oneshot::EXIT_THREAD_FAILED;
+    }
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("KISEKI_TEST_PANIC_THREAD").is_some() {
+        panic_in_thread("test-helper");
     }
     #[allow(clippy::disallowed_methods)] // wall time of the run, for the footer only
     let wall0 = std::time::Instant::now();

@@ -752,6 +752,38 @@ not seeing the daemon's persisted estop latch.
   `a_real_one_shot_refuses_on_the_persisted_latch` (the real binary
   without `--sim`, `XDG_DATA_HOME` in a temporary directory: refused, file
   unchanged; `--sim` unaffected; without the file it goes past the check).
+  Limit (delta review finding 3, documented, no behaviour change): only
+  the default data directory of the user running the one-shot is read
+  (`default_data`, same resolution as the daemon's default: printer =
+  config file stem). A daemon run with `--data DIR`, as another user, with
+  another `XDG_DATA_HOME`/`HOME` or from a config of another name leaves
+  its latch where this check does not look; the one-shot then proceeds as
+  clear. Passing the same `--data DIR` to the one-shot makes that latch
+  count (it comes up latched).
   Hardware test 251 has the step.
 - Every PROPOSED row of "Host binaries" is DECIDED (user, 2026-12-03);
   the heater G-code point stays OPEN.
+
+## 22. Third fix round (ksk-jlr9; delta review; simulator and host only)
+
+- **Any thread's panic halts** (finding 2): the panic hook still only
+  records the thread and starts the 3 s exit timer; a `fatal-watch`
+  thread (a daemon participant of the clock's world) sees the record
+  and runs `fail_exit` (halt, exit 70) whichever thread failed, so a
+  one-shot's `keys` or signal thread, or a helper panicking during the
+  shutdown, no longer ends the process by the timer without a halt.
+  `fail_exit` runs once per process; the one-shot's `daemon.shutdown()`
+  is under `catch_unwind`. Test: `oneshot_bin`
+  `a_panic_in_any_oneshot_thread_halts_and_exits_70` (the real binary,
+  paced so the run outlasts the exit timer; a helper during the run and
+  one during the shutdown; exit 70 within the run, latch written).
+- **The re-raised abort ends with its command** (finding 4): after a
+  `gcode.run` or `gcode.batch` whose mark is set the machine's abort flag
+  is cleared. Test: `control`
+  `abort_flag_is_cleared_at_the_end_of_its_command`.
+- **Test hooks out of release builds** (finding 5): feature
+  `test-hooks`, enabled only by the crate's own tests.
+- **Persisted-latch limit documented** (finding 3): section 21.
+- hwtest 254's procedure uses `print --no-wait` (finding 1); 251 to 253
+  checked: their client commands do not block where a later step is
+  meant to run meanwhile.

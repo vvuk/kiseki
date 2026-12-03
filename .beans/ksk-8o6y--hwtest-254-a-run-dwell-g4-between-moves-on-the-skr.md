@@ -36,11 +36,14 @@ target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl run /t
 # second run, with the daemon, skipping the second dwell:
 target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # listens on 127.0.0.1:8780 for the upload
 C=target/release/kiseki-cli
-$C upload /tmp/dwell.gcode && $C print dwell.gcode
-#   during the second dwell:
+$C upload /tmp/dwell.gcode && $C print dwell.gcode --no-wait   # returns at once (without --no-wait, print follows the job to its end)
+#   the second dwell has started when the head has stopped at X20 Y40 (back-left
+#   corner of the square, about 35 s after the start; `$C status` shows the job
+#   running with no move in progress); then, within the next 25 s:
 $C skip-dwell; $C status
+#   follow the job to its end: repeat `$C status` until the job is `done`
 kill %1
 ```
 
-- **Pass:** the first run takes about 60 s plus the moves, exit 0, no fault, no underrun or queue-empty event, M114 shows X20 Y20, the motors hold through each dwell (no audible release). The second: `skip-dwell` answers `skipped`, the next move starts within about 0.5 s, the job ends `complete` at X20 Y20.
+- **Pass:** the first run takes about 60 s plus the moves, exit 0, no fault, no underrun or queue-empty event, M114 shows X20 Y20, the motors hold through each dwell (no audible release). The second: `skip-dwell` answers `skipped`, the next move starts within about 0.5 s, the job ends `done` at X20 Y20.
 - **Result:** not run.

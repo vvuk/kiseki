@@ -23,13 +23,24 @@ fn cli() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_kiseki-cli"))
 }
 
-/// `kiseki-printer`, built beside this crate's binary.
+/// `kiseki-printer`, built beside this crate's binary. With the feature
+/// `test-hooks`, as the printer's own tests build it: this build replaces
+/// the binary they run (`CARGO_BIN_EXE_kiseki-printer` is the same path),
+/// and one without the hooks would break them mid-run.
 fn printer() -> PathBuf {
     let me = cli();
     let profile_dir = me.parent().unwrap().to_path_buf();
     let mut b = Command::new(env!("CARGO"));
     b.current_dir(root())
-        .args(["build", "-q", "-p", "kiseki-printer", "--target-dir"])
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "kiseki-printer",
+            "--features",
+            "test-hooks",
+        ])
+        .arg("--target-dir")
         .arg(profile_dir.parent().unwrap());
     if profile_dir.file_name().is_some_and(|n| n == "release") {
         b.arg("--release");

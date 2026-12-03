@@ -285,7 +285,14 @@ private temporary directory removed at exit unless `--data DIR` is given
 daemon; without it, on real devices, a latch the daemon left set in its
 default data directory refuses the run with exit 3 before any device is
 opened: start the daemon and `kiseki-cli recover` first; the latch file
-is only read, never cleared), tries the bring-up once, and under `--sim` runs virtual time as
+is only read, never cleared; only the default data directory of the
+user running the one-shot is looked at, `$XDG_DATA_HOME/kiseki/<printer>`
+or `~/.local/share/kiseki/<printer>`, `<printer>` being the config file's
+name without `.kdl`: the latch of a daemon run with `--data DIR`, as
+another user (a system service with `User=`), under another
+`XDG_DATA_HOME` or `HOME` (`sudo`) or from a config file of another name
+is not seen, so pass the same `--data DIR` to the one-shot to have it
+count), tries the bring-up once, and under `--sim` runs virtual time as
 fast as the computer allows (`--pace N`: N times real time;
 `--realtime`: the real clock). `--quiet` prints only errors and the final
 line. Two `--sim` one-shots never collide. On real devices it takes the

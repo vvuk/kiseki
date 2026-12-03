@@ -2776,6 +2776,20 @@ impl Machine {
         self.queue.notify_all();
     }
 
+    /// Whether the abort flag is raised now (for checks and tests).
+    pub fn abort_raised(&self) -> bool {
+        self.abort.load(Ordering::SeqCst)
+    }
+
+    /// Clear the abort flag at the end of the command an abort was meant
+    /// for, so that no later operation can inherit it (a front end that
+    /// raised the flag again after a line, `kiseki-printer`'s console).
+    /// Never clears it while a halt is pending (as every clear). Call only
+    /// with no operation running.
+    pub fn clear_abort_after_command(&self) {
+        clear_abort(&self.abort, &self.halt_gate);
+    }
+
     /// Emergency halt (a signal outside a job): every heater off, every
     /// device halted, the machine Faulted with `reason`; the motors stay
     /// enabled (no release: user decision 2026-11-27; the devices'

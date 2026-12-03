@@ -606,6 +606,27 @@ fn abort_in_the_window_before_a_batch_dwell_starts_is_not_lost() {
     assert!((r.toolhead()[0] - 20.0).abs() < 0.1);
 }
 
+/// Delta review finding 4: an abort raised again after a line (here an
+/// aborted `M109`, whose wait consumed the flag) ends with the command it
+/// was meant for; the flag is down once the answer is out, so no later
+/// operation can inherit it, and the next command runs in full.
+#[test]
+fn abort_flag_is_cleared_at_the_end_of_its_command() {
+    let (r, c) = Rig::up(46, &[]);
+    home(&c);
+    let h = r.daemon.as_ref().unwrap().handle();
+    let b = batch(&c, &["M109 S200", "G1 X30 F6000"]);
+    r.sleep(1000);
+    abort(&c).unwrap();
+    let res: BatchResult = serde_json::from_value(answer(&c, b, 5).unwrap()).unwrap();
+    assert!(res.failed.is_some(), "{res:?}");
+    assert_eq!(h.abort_flag_raised(), Some(false));
+    let t0 = r.clock.now();
+    gcode(&c, "G4 S1").unwrap();
+    assert!(r.clock.elapsed(t0) >= Duration::from_secs(1));
+    assert_eq!(h.abort_flag_raised(), Some(false));
+}
+
 // ---- machine.skip_dwell ----
 
 #[test]

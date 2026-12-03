@@ -15,3 +15,11 @@ Design ACCEPTED 2026-12-03: docs/binaries-proposal.md (all decisions DECIDED in 
 - `exec LINE...`: one line per argument, `;` is a G-code comment (review finding 2).
 - A real-device one-shot without `--data` refuses on the daemon's persisted estop latch, read only, exit 3 (review finding 4); hwtest 251 step (h).
 - Every PROPOSED "Host binaries" row DECIDED; docs/binaries-proposal.md section 21.
+
+## Third fix round (delta review)
+
+- hwtest 254 uses `print --no-wait` and says how to see the second dwell has started; 251 to 253 checked.
+- A panic on any thread (one-shot `keys`/signal thread, helpers, during the shutdown) halts and exits 70 through one `fatal-watch` thread; `fail_exit` once per process, never alongside the main thread's shutdown.
+- The re-raised abort flag is cleared at the end of its console command.
+- Test hooks behind the `test-hooks` feature (only the crate's own tests and `kiseki-cli`'s `client_bin` build of the printer enable it).
+- The persisted-latch check's limit (default data directory only) documented; docs/binaries-proposal.md section 22.

@@ -23,7 +23,14 @@ serde_json.workspace = true
 # pipe; a thread reads it (`signal_hook::iterator`).
 signal-hook = "0.3.18"
 
+[features]
+# Test-only hooks (injected panics, the abort-window injection); enabled
+# by this crate's own tests through the dev-dependency below, never in a
+# release build.
+test-hooks = []
+
 [dev-dependencies]
+kiseki-printer = { path = ".", features = ["test-hooks"] }
 kiseki-sim.workspace = true
 kiseki-link = { workspace = true, features = ["std"] }
 serialport.workspace = true

@@ -458,6 +458,7 @@ struct Shared {
     /// Test hook ([`DaemonHandle::inject_abort_in_window`]): the next
     /// console line or batch line sees a `machine.abort` land after the
     /// daemon's check of its mark and before the line's operation starts.
+    #[cfg(feature = "test-hooks")]
     abort_in_window: AtomicBool,
 }
 
@@ -1134,6 +1135,7 @@ impl Daemon {
             halt_done: Monitor::new(clock, false),
             on_fatal,
             inject: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
             abort_in_window: AtomicBool::new(false),
         });
         match &restored_job {
@@ -1467,9 +1469,20 @@ impl DaemonHandle {
     /// gets a `machine.abort` (the mark and the machine's flag) after the
     /// daemon looked at the mark and before the line's operation starts,
     /// the window in which the operation's start would clear the flag.
+    /// Compiled only with the `test-hooks` feature (never in a release
+    /// build).
     #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
     pub fn inject_abort_in_window(&self) {
         self.shared.abort_in_window.store(true, Ordering::SeqCst);
+    }
+
+    /// Test hook (feature `test-hooks`): whether the machine's abort flag
+    /// is raised now (`None` without a machine).
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn abort_flag_raised(&self) -> Option<bool> {
+        self.shared.machine().map(|m| m.abort_raised())
     }
 
     /// Test hook: the daemon thread `thread` (`daemon-intake`,
@@ -3140,11 +3153,13 @@ impl CommandThread {
             }
             Call::GcodeRun(p) => {
                 let r = self.console_line(&m, &p.line);
+                self.end_console_abort(&m);
                 s.refresh(true);
                 console_answer(&s, client, id, p.line, r);
             }
             Call::GcodeBatch(p) => {
                 let r = self.console_batch(&m, &p, estop_seq);
+                self.end_console_abort(&m);
                 s.refresh(true);
                 batch_answer(&s, client, id, r);
             }
@@ -3820,6 +3835,7 @@ impl CommandThread {
         line: &str,
         n: usize,
     ) -> Result<Vec<String>, kiseki_gcode::GcodeError> {
+        #[cfg(feature = "test-hooks")]
         if self.s.abort_in_window.swap(false, Ordering::SeqCst) {
             self.s.queue.lock().aborted = true;
             m.abort();
@@ -3829,6 +3845,15 @@ impl CommandThread {
             m.abort();
         }
         r.map(|o| o.into_iter().collect())
+    }
+
+    /// After a console line or batch (its motion has ended): an abort
+    /// meant for it, raised again by [`Self::run_console_line`], ends with
+    /// it, so no later operation inherits the flag (delta review finding 4).
+    fn end_console_abort(&self, m: &Machine) {
+        if self.s.queue.lock().aborted {
+            m.clear_abort_after_command();
+        }
     }
 
     /// One console line: executed, then its motion runs to its end.
