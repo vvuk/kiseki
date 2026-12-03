@@ -79,10 +79,9 @@ name; any other node is top level (same type and name replaces;
 | firmware options | `'firmware { watchdog #true; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
 
-The probe bus clock and the MCU pull-ups are not firmware options: the
-device applies the printer config's `i2c-bus { speed-khz; internal-pull-ups }`
-at run time. They are in no build hash either, so the hash check does not see a
-changed bus clock.
+Things like the I2C bus clock and the MCU pull-ups are not firmware options:
+the device applies the printer config's `i2c-bus { speed-khz; internal-pull-ups }`
+at run time.
 
 Bench and test options are `--set KEY=VALUE` (`test-fans`,
 `test-neopixel`, `step-mirror`, `burst-limit`, ...) and cargo features
