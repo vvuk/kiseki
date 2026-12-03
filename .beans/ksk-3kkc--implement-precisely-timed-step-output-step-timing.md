@@ -1,11 +1,11 @@
 ---
 # ksk-3kkc
 title: Implement precisely timed step output (step-timing proposal, accepted 2026-11-29)
-status: in-progress
+status: completed
 type: feature
 priority: high
 created_at: 2026-11-30T02:41:04Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-03T06:59:23Z
 ---
 
 Implements docs/step-timing-proposal.md (accepted with all section 8 recommendations; G0 tick 10 kHz). Migration plan section 7. Rounds: (A) steps 2+3: fw-support placement (chord, reciprocal), per-tick event table, merging and budget, DIR clamps, late fill, host property tests; fw-core evaluates one tick ahead, StepOutput carries fraction and d1, simulator records sub-tick step times, e2e checks. (B) step 4: G0 TIM2-compare event interrupt behind a build option, priorities 0 events / 1 M / 2 H+HAL, bench profiles, mirror STEP bits on EXP1 header pins (PB5/PB8/PB9) for the logic analyser. (C) driven motors comparison, timed output default, 10 kHz. (D) H723 DMA playback with dead-man, EBB36. Related: ksk-afus (step-limit profile fails; the event budget replaces the 25 steps/tick limit), ksk-dhie.
@@ -195,3 +195,7 @@ right after StartStream, with `BadStart` and no fault latched.
 - hwtest 171 (ksk-3uzb, todo)
 - hwtest 172 (ksk-nx6m, todo)
 - hwtest 173 (ksk-2247, todo)
+
+
+## Summary of Changes
+Rounds A and B built (experimental KISEKI_STEP_OUTPUT=timed on the G0). Rounds C, D and every open leftover moved to ksk-kqav as future exploration (user decision 2026-12-02). Unchecked lines above are carried there.
