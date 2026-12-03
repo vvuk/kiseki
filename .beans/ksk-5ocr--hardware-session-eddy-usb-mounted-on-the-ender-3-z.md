@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-03T03:49:55Z
-updated_at: 2026-12-03T04:10:57Z
+updated_at: 2026-12-03T04:28:23Z
 ---
 
 Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as main, BTT Eddy USB mounted on the toolhead on its own USB cable (offset x=-40 y=-10, user-stated). Z: rotation distance 40 with an 80:16 gear = 8 mm per motor revolution (user-stated). Driven through kiseki-daemon by the coordinator; the user watches.
@@ -28,3 +28,9 @@ Hardware session 2026-12-02 (third part): SKR Mini E3 V3.0 in the Ender 3 as mai
 - Getting to the bed (193): about 74 mm of descent, three budget resets: ksk-nbu7.
 - Calibration through the daemon (96, 239): 51 points 0..5 mm, 3141486..3165233 Hz, fit RMS 0.0025 mm (largest 0.0060 mm). Free air 3135.0 kHz is 6.5 kHz below f_lo, inside one span (23.7 kHz) (194a first half).
 - Z homing through the relay (216) at 3 mm/s: 7 of 9 homed, about 2.9 to 3.1 s from Z 4; the probe at Z 4.000 after the retract read 3.9440..3.9484 mm over 6 runs (4 um spread; constant 0.055 mm below the commanded 4, not explained). 2 of 9 faulted on the eddy clock model: bug bean filed. The daemon prints no stop latency or overshoot for a homing (215 numbers not available through it).
+
+## Results after the ksk-94fx fix (2026-12-02)
+
+- Limit 350 us per device, refusal instead of fault: 15 homings, no clock refusal, then homing 16 FAULTED with 'eddy probe approach ended badly: StopUnconfirmed([0])' (cause not determined; the message then carried no detail).
+- With the at-rest case and the detailed message built in: 40 of 40 homings at 3 mm/s, 2.6 to 2.9 s each (the first 9.9 s: lift from the trigger height first). No fault, so the new message has not been seen on hardware.
+- Probe reading at Z 4 after each homing drifted down over the 40 runs, 3.9372 -> about 3.920 mm (17 um in about 2 min; run-to-run scatter about +-3 um). Not explained (coil warming with no temperature compensation is one candidate).
