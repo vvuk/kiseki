@@ -575,7 +575,13 @@ then refused (not a fault).
 Outcomes: `NotTriggered` -> `Homing` error ("did not trigger within N
 mm"), already triggered after backing off -> `Homing` error ("stays
 triggered"), `Fault`, `StopUnconfirmed`, `StoppedAtDeadline` and any
-triggered-move error -> machine fault. A `NotTriggered` where some motor
+triggered-move error -> machine fault (one exception, eddy probe only: a
+`StopUnconfirmed` approach step where every motor's position at the
+trigger tick is its planned end and that is where it stands ends the
+approach normally and is reported in the homing notes; PROPOSED,
+`docs/eddy-probe.md` "Approach bounds"). ClockQuality after the retries
+is a refusal on every homing path (switch endstop, sensorless, eddy
+probe; Z tilt and mesh probing refuse too). A `NotTriggered` where some motor
 stopped short of its planned end (the read-back differs from the planned
 end: a device that drives a motor of the approach was halted from
 outside, by another client's `kiseki/halt`, or stopped by itself with no

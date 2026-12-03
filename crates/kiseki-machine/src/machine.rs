@@ -2745,6 +2745,25 @@ impl Machine {
         (d, at.map(|l| format!("{}:{}", l.file(), l.line())))
     }
 
+    /// What triggered moves left behind: per device the stop-group
+    /// armings it holds (`kiseki/group/list`; `None` when the read failed),
+    /// and the relay routes installed in the hub. Both are empty after any
+    /// triggered move ended, refused or not (tests check it).
+    pub fn leftover_stop_state(&self) -> (Vec<Option<usize>>, usize) {
+        let mut g = lock(&self.inner);
+        let armed = g
+            .devs
+            .iter_mut()
+            .map(|d| {
+                d.client
+                    .request::<kiseki_proto::GroupListEp>(&())
+                    .ok()
+                    .map(|l| l.armings.iter().flatten().count())
+            })
+            .collect();
+        (armed, g.hub.route_count())
+    }
+
     /// Per relay thread: whether its real-time priority request succeeded
     /// (empty when none was requested).
     pub fn rt_status(&self) -> kiseki_host::relay::RtStatus {

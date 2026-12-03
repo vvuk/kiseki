@@ -1136,10 +1136,19 @@ impl Interpreter {
             }
             Command::Dwell(d) => m.queue_dwell(d)?,
             Command::Home(axes) => {
-                m.home(&axes)?;
+                let reps = m.home(&axes)?;
                 // Homing defines the machine frame: X/Y/Z offsets reset.
                 for i in 0..3 {
                     self.offset[i] = 0.0;
+                }
+                // Absorbed events (rare) go to the reply, so the log
+                // shows them.
+                let notes: Vec<&str> = reps
+                    .iter()
+                    .flat_map(|r| r.notes.iter().map(String::as_str))
+                    .collect();
+                if !notes.is_empty() {
+                    return Ok(Some(notes.join("\n")));
                 }
             }
             Command::ZTiltAdjust => {

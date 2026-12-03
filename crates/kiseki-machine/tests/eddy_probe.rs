@@ -810,8 +810,90 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
         "{pos:?}"
     );
     assert!(pos.toolhead[2].is_none(), "{pos:?}");
+    // Nothing left armed on either device, no relay route installed.
+    assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
     // Not faulted: the next command runs.
     m.home(&[Axis::X]).unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// The probe device's clock turns poor after the approach has started:
+/// a LATER step is refused (ksk-94fx review finding 3b). The refusal is a
+/// homing error, not a fault: Z moved down part of the way and stays
+/// unhomed, X/Y stay homed, the motor's tracked position is where the
+/// motor is (a move afterwards lands where asked), nothing is left armed
+/// on either device and no relay route stays installed.
+#[test]
+fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    )
+    .replace(
+        "    link \"usb\" id=\"eddy-usb\"\n",
+        "    link \"usb\" id=\"eddy-usb\"\n    max-clock-uncertainty-us 100\n",
+    )
+    // Slow steps: the approach outlives the 1 s model age, so a later
+    // step re-syncs (and sees the noise) before it is armed.
+    .replace(
+        "        speed 5                     // at most the probe's limit (10 mm/s)",
+        "        speed 1",
+    );
+    let cfg = config_text("eddy-probe-clock-later-step", &t);
+    let p = cfg.eddy_probe.as_ref().unwrap().device;
+    let start = 8.0;
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let (jh, ju) = sim.jitter(p).unwrap();
+    let (r, noisy_at) = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        let mut at = f64::NAN;
+        for _ in 0..20_000 {
+            // Once the first step has run, the probe device's link turns
+            // noisy: its model cannot stay under 100 us.
+            if height(&sim) < start - 0.5 {
+                at = height(&sim);
+                jh.set(Duration::from_millis(2));
+                ju.set(Duration::from_millis(2));
+                break;
+            }
+            m.clock().sleep(Duration::from_millis(1));
+        }
+        (h.join().unwrap(), at)
+    });
+    assert!(noisy_at.is_finite(), "the first step never ran");
+    let e = r.unwrap_err();
+    let msg = e.to_string();
+    println!("noisy at {noisy_at:.3} mm: {msg}");
+    assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+    assert!(
+        msg.contains("too poor") && msg.contains("eddy-usb"),
+        "{msg}"
+    );
+    let ran: f64 = msg
+        .split("Z moved down ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no distance in {msg}"));
+    assert!(ran > 0.0, "{msg}");
+    assert!(
+        (start - height(&sim) - ran).abs() < 0.01,
+        "{ran} vs {}",
+        height(&sim)
+    );
+    assert_eq!(m.state(), State::Ready);
+    let pos = m.position();
+    assert!(pos.toolhead[0].is_some() && pos.toolhead[1].is_some());
+    assert!(pos.toolhead[2].is_none(), "{pos:?}");
+    assert!(!m.homed()[2]);
+    assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
+    // The tracked motor position is the real one: an X move lands.
+    m.move_to([Some(50.0), None, None], 1e4).unwrap();
+    assert!((sim.toolhead()[0] - 50.0).abs() < 0.05);
     drop(m);
     sim.stop();
 }
@@ -820,9 +902,9 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
 /// retract height walks down in steps whose ends fall near the trigger
 /// height, so the probe can trigger when a step's motion is almost over.
 /// Every start must home. (Hardware session 2026-12-02: 1 of 16 homings
-/// faulted with `StopUnconfirmed`; this sweep does NOT reproduce that on
-/// the simulator, before or after the at-rest case was added to the
-/// approach, ksk-94fx. It guards the ordinary end-of-step triggers.)
+/// faulted with `StopUnconfirmed`; this sweep does NOT reach that case,
+/// it guards the ordinary end-of-step triggers. The case itself is
+/// `eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes`.)
 #[test]
 fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
     let t = eddy_usb_config(
@@ -1175,4 +1257,91 @@ fn session_refuses_xy_motion_and_disable_closes_it() {
     assert!(m.eddy_probe_session().unwrap().session.is_none());
     drop(m);
     sim.stop();
+}
+
+/// Homes Z on the Eddy USB config and, at the first approach step end
+/// within 1 mm above the trigger height, raises the bed `delay` after the
+/// motion stopped so the stationary coil crosses the trigger height: the
+/// eddy probe triggers with every motor already at rest. Returns the
+/// homing result, the true height afterwards and the trigger height.
+fn trigger_after_step_end(delay: Duration) -> (Result<Vec<HomingReport>, MachineError>, f64, f64) {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    );
+    let cfg = config_text("eddy-probe-at-rest-trigger", &t);
+    let trig = cfg.eddy_probe.as_ref().unwrap().trigger_height;
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 8.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        let step = Duration::from_micros(100);
+        let mut last = height(&sim);
+        let mut still = Duration::ZERO;
+        let mut moved = false;
+        for _ in 0..200_000 {
+            m.clock().sleep(step);
+            let g = height(&sim);
+            if g != last {
+                moved = true;
+                still = Duration::ZERO;
+                last = g;
+                continue;
+            }
+            still += step;
+            if moved && still >= Duration::from_millis(15) {
+                moved = false;
+                if g >= trig && g < trig + 1.0 {
+                    // The mainboard's replies slow (10 ms): its disarm
+                    // reply then keeps the eddy device armed that long
+                    // after the mainboard itself was disarmed.
+                    let up = sim.delay(0).unwrap().1.clone();
+                    up.set(Duration::from_millis(10));
+                    m.clock().sleep(delay);
+                    // The coil 20 um below the trigger height.
+                    sim.set_bed_tilt([-(g - trig + 0.02), 0.0, 0.0]);
+                    break;
+                }
+            }
+        }
+        h.join().unwrap()
+    });
+    let gap = sim.bed_gap().unwrap() - BED_Z;
+    drop(m);
+    sim.stop();
+    (r, gap, trig)
+}
+
+/// The hardware event of 2026-12-02 (ksk-94fx review finding 3a): the
+/// eddy probe triggers after the approach step's wait has ended, between
+/// the mainboard's disarm and the eddy device's (the mainboard's replies
+/// slowed to 10 ms widen that window). The relayed stop finds nothing
+/// armed on the mainboard, so the step reports `StopUnconfirmed([0])`
+/// with every motor at its planned end. That is taken as the end of the
+/// approach: Z homes from the stationary reading, the event is in the
+/// report's notes, and the true height agrees. (Deleting the at-rest
+/// branch makes this a machine fault.) Delays of 45 to 54 ms all give
+/// this case on this simulator; 50 ms is the middle.
+#[test]
+fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
+    let (r, gap, trig) = trigger_after_step_end(Duration::from_millis(50));
+    let r = r.unwrap_or_else(|e| panic!("{e}"));
+    println!("{:?}", r[0].notes);
+    assert_eq!(r[0].notes.len(), 1, "{r:?}");
+    assert!(
+        r[0].notes[0].contains("after the motors had finished the step")
+            && r[0].notes[0].contains("StopUnconfirmed"),
+        "{:?}",
+        r[0].notes
+    );
+    // The coil was put 20 um below the trigger height: the stationary
+    // reading set Z there.
+    let m = r[0].eddy_probe.as_ref().unwrap();
+    let Some(MapHeight::Height(h)) = m.height else {
+        panic!("{m:?}")
+    };
+    assert!((h - (trig - 0.02)).abs() < HOME_TOL, "{h} vs {trig}");
+    assert!(gap > trig, "retracted after homing: {gap}");
 }

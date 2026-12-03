@@ -134,20 +134,40 @@ impl Inner {
         let mut backed_off = false;
         let mut clock_retries = 0;
         let approach: Approach = loop {
-            let (rep, members) =
-                match self.triggered(axis, dir * travel, h.speed, h.accel, sensor, cond, 0.0) {
-                    Ok(r) => r,
-                    Err(TrigErr::Refused(e)) => return Err(e),
-                    Err(TrigErr::Host(HostError::ClockQuality { .. })) if clock_retries < 3 => {
-                        clock_retries += 1;
-                        continue;
-                    }
-                    Err(TrigErr::Host(e)) => {
-                        let msg = format!("triggered move failed: {e}");
-                        self.fault(msg.clone());
-                        return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
-                    }
-                };
+            let (rep, members) = match self.triggered(
+                axis,
+                dir * travel,
+                h.speed,
+                h.accel,
+                sensor,
+                cond,
+                0.0,
+            ) {
+                Ok(r) => r,
+                Err(TrigErr::Refused(e)) => return Err(e),
+                Err(TrigErr::Host(HostError::ClockQuality { .. })) if clock_retries < 3 => {
+                    clock_retries += 1;
+                    continue;
+                }
+                Err(TrigErr::Host(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                })) => {
+                    // The clock check runs before anything is armed or
+                    // sent: nothing moved. A refusal, as on the
+                    // switch-endstop path (`homing.rs` `approach`).
+                    return Err(MachineError::Refused(format!(
+                        "homing {axis}: clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {clock_retries} retries; try again",
+                        self.cfg.devices[device].name,
+                        self.clock_limit(device)
+                    )));
+                }
+                Err(TrigErr::Host(e)) => {
+                    let msg = format!("triggered move failed: {e}");
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                }
+            };
             *moved = true;
             for (r, &i) in rep.motors.iter().zip(&members) {
                 self.motors[i].raw = r.final_position;
@@ -250,6 +270,7 @@ impl Inner {
             correction: approach.shift,
             approaches: vec![approach],
             eddy_probe: None,
+            notes: Vec::new(),
         })
     }
 

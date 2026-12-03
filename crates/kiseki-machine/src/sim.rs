@@ -378,6 +378,8 @@ pub struct SimPrinter {
     #[allow(dead_code)]
     ptys: Vec<kiseki_sim::PtySim>,
     delays: Vec<Option<(DelayHandle, DelayHandle)>>,
+    /// Jitter handles (host -> device, device -> host), virtual links only.
+    jitters: Vec<Option<(DelayHandle, DelayHandle)>>,
     phys: Arc<Phys>,
     truths: Arc<Mutex<Vec<TriggerTruth>>>,
     clock: kiseki_time::Clock,
@@ -410,6 +412,7 @@ impl SimPrinter {
         let mut ptys = Vec::new();
         let mut links = Vec::new();
         let mut delays = Vec::new();
+        let mut jitters = Vec::new();
         let mut slots: Vec<Option<MachineLink>> = Vec::new();
         let clock = opts.clock.clone().unwrap_or_default();
         // Not with `pty` (devices are then indexed by pty).
@@ -552,12 +555,14 @@ impl SimPrinter {
                 sims.push(kiseki_sim::spawn_can_virtual(bus.endpoint(), &clock, sc));
                 slots.push(None);
                 delays.push(None);
+                jitters.push(None);
             } else if opts.pty {
                 let p = kiseki_sim::spawn_pty(sc).map_err(|e| e.to_string())?;
                 let l = kiseki_link::serial::SerialLink::open(&p.path)
                     .map_err(|e| format!("{}: {e}", p.path))?;
                 slots.push(Some(MachineLink::Serial(l)));
                 delays.push(None);
+                jitters.push(None);
                 // The handle is moved out; the pty pair stays open in `ptys`.
                 ptys.push(p);
             } else {
@@ -574,8 +579,10 @@ impl SimPrinter {
                     dh.set(delay);
                     du.set(delay_up);
                     let j = cycle(&opts.jitter).unwrap_or(Duration::ZERO);
-                    h.jitter_handle().set(j);
-                    dl.jitter_handle().set(j);
+                    let (jh, ju) = (h.jitter_handle(), dl.jitter_handle());
+                    jh.set(j);
+                    ju.set(j);
+                    jitters.push(Some((jh, ju)));
                     delays.push(Some((dh, du)));
                     sims.push(kiseki_sim::spawn_virtual(dl, sc));
                     slots.push(Some(MachineLink::Virtual(h)));
@@ -585,6 +592,7 @@ impl SimPrinter {
                     dh.set(delay);
                     du.set(delay_up);
                     delays.push(Some((dh, du)));
+                    jitters.push(None);
                     sims.push(kiseki_sim::spawn(dl, sc));
                     slots.push(Some(MachineLink::Mem(h)));
                 }
@@ -800,6 +808,7 @@ impl SimPrinter {
                 sims,
                 ptys,
                 delays,
+                jitters,
                 phys,
                 truths,
                 clock,
@@ -837,6 +846,12 @@ impl SimPrinter {
     /// Link delay handles (host -> device, device -> host) of device `i`.
     pub fn delay(&self, i: usize) -> Option<&(DelayHandle, DelayHandle)> {
         self.delays.get(i).and_then(Option::as_ref)
+    }
+
+    /// Link jitter handles (host -> device, device -> host) of device `i`
+    /// (virtual-time links only): tests change a link's jitter mid-run.
+    pub fn jitter(&self, i: usize) -> Option<&(DelayHandle, DelayHandle)> {
+        self.jitters.get(i).and_then(Option::as_ref)
     }
 
     /// The printer's time source (virtual or real).

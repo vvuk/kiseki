@@ -696,6 +696,28 @@ is a guess about how far a real coil's free-air frequency lies below
 the calibrated top (on the simulator 4.8 kHz below a 69 kHz span);
 hardware test 194 checks it.
 
+A step whose trigger the motor device never confirmed
+(`StopUnconfirmed`) faults the machine, with one exception (ksk-94fx,
+PROPOSED): when every member's position at the trigger tick is its
+planned end and every motor stands there (`at_trigger == planned_end ==
+final_position`), the trigger came after the step had finished and there
+was nothing to stop, so the approach ends normally and the stationary
+reading sets Z (checked against the trigger height as for any arrival).
+The event is reported in the homing notes (the `G28` reply, `kiseki-cli
+machine home`) with the stop-path detail. Why it is safe: the position
+at the trigger tick equals the planned end only if the converted trigger
+tick lies at or after the start of the step's last sample, so a real
+stop failure is misread only for a trigger within the conversion error
+(about 1 ms) of the step's end, where the motor covers well under 1 um;
+and the step is queued whole, so the travel is bounded by the step
+whatever the stop path does. A motor stopped short or a trigger earlier
+in the step (the motor ran on to its end) still faults, as does any
+other unconfirmed stop. On the simulator the case comes from a trigger
+after the step's wait has ended, between the mainboard's disarm and the
+eddy device's: the relayed stop finds nothing armed on the mainboard
+(`eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes`;
+the disarm order is bean ksk-38qu).
+
 Cost: each step stops, reads for 20 ms plus the stream delay, and
 re-arms; at 5 mm/s an approach of 10 mm takes about 2.5 s instead of 2 s
 (virtual time on the simulator). The trigger check during a step is

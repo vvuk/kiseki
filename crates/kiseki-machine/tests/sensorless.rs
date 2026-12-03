@@ -466,3 +466,32 @@ fn tpwmthrs_is_zero_only_while_homing_and_restored_from_otp() {
     drop(m);
     sim.stop();
 }
+
+/// A clock model too poor for the stall device's limit after the retries
+/// is a refusal (nothing was armed or sent), not a machine fault: the
+/// machine stays Ready and the next command runs (ksk-94fx fix round).
+#[test]
+fn a_poor_clock_on_the_stall_device_is_a_refusal_not_a_fault() {
+    let mut cfg = trident();
+    cfg.devices[0].max_clock_uncertainty_us = 100;
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    // The Octopus' link turns noisy after bring-up: its model cannot get
+    // under 100 us any more.
+    let (jh, ju) = sim.jitter(0).unwrap();
+    jh.set(std::time::Duration::from_micros(400));
+    ju.set(std::time::Duration::from_micros(400));
+    // Long enough for the clock service's re-syncs to take in the noise.
+    sim.clock().sleep(std::time::Duration::from_secs(10));
+    let e = m.home(&[Axis::X]).unwrap_err();
+    let msg = e.to_string();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(msg.contains("too poor") && msg.contains("retries"), "{msg}");
+    assert_eq!(m.state(), State::Ready);
+    // Nothing armed, the chopper restored, the axis unhomed.
+    assert!(m.position().toolhead[0].is_none());
+    assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
+    let g = gconf_writes(&sim, 0);
+    assert!(g.last().unwrap() & SPREAD != 0, "restored: {g:x?}");
+    drop(m);
+    sim.stop();
+}

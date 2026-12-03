@@ -114,7 +114,11 @@ impl Default for Keepalive {
 pub struct ClockPolicy {
     /// Re-sync when the newest clock sample is older.
     pub max_age: Duration,
-    /// Re-sync (then refuse) above this uncertainty (host time).
+    /// Re-sync (then refuse) above this uncertainty (host time). Only for
+    /// devices without their own limit: a device's
+    /// [`Device::max_uncertainty`] REPLACES this value (it does not
+    /// tighten it), and the machine layer sets one on every device, so
+    /// there this field has no effect.
     pub max_uncertainty: Duration,
     /// Samples per re-sync.
     pub resync_samples: usize,

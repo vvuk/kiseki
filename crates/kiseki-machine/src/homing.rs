@@ -86,6 +86,11 @@ pub struct HomingReport {
     pub correction: f64,
     /// Eddy-probe homing: the stationary reading that set Z.
     pub eddy_probe: Option<crate::EddyProbeMeasurement>,
+    /// Things that happened and were absorbed, for the user's log (the
+    /// G-code layer replies with them): the eddy probe approach's
+    /// "stop not confirmed, every motor already at rest" case
+    /// (`docs/eddy-probe.md` "Approach bounds").
+    pub notes: Vec<String>,
 }
 
 impl Inner {
@@ -395,6 +400,7 @@ impl Inner {
                 correction: fast.shift,
                 approaches: vec![fast],
                 eddy_probe: None,
+                notes: Vec::new(),
             });
         };
         // Now the axis position is known (from the fast trigger): the
@@ -433,6 +439,7 @@ impl Inner {
             correction,
             approaches: vec![fast, slow],
             eddy_probe: None,
+            notes: Vec::new(),
         })
     }
 

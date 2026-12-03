@@ -1061,6 +1061,9 @@ fn one(
                 .map(|a| Axis::parse(a).ok_or(format!("home: unknown axis `{a}`")))
                 .collect::<Result<_, _>>()?;
             for r in m.home(&axes)? {
+                for n in &r.notes {
+                    println!("{n}");
+                }
                 let Some(s) = r.approaches.last() else {
                     continue;
                 };

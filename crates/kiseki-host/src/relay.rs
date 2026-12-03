@@ -883,6 +883,11 @@ impl Hub {
         })
     }
 
+    /// Routes installed now (tests check that a triggered move left none).
+    pub fn route_count(&self) -> usize {
+        self.shared.routes.lock().map(|r| r.len()).unwrap_or(0)
+    }
+
     /// Remove the route for `group` (any source).
     pub fn remove(&self, group: GroupRef) {
         if let Ok(mut r) = self.shared.routes.lock() {

@@ -103,6 +103,23 @@ pub fn approach_step_at(trig: f64, prev: Option<f64>) -> f64 {
     }
 }
 
+/// A `StopUnconfirmed` approach step whose trigger came when every member
+/// had already finished its step: the position at the trigger tick is the
+/// planned end and that is where each motor is, so there was nothing left
+/// to stop (`docs/eddy-probe.md`, "Approach bounds"). A motor stopped
+/// short, or a trigger before the last sample of any member's step (the
+/// motor ran on to its end), is not this case.
+pub(crate) fn every_motor_finished_before_the_trigger(
+    rep: &kiseki_host::trigger::TriggeredReport,
+) -> bool {
+    matches!(rep.outcome, Outcome::StopUnconfirmed(_))
+        && !rep.motors.is_empty()
+        && rep
+            .motors
+            .iter()
+            .all(|m| m.final_position == m.planned_end && m.at_trigger == Some(m.planned_end))
+}
+
 /// What a reading between approach steps says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Progress {
@@ -1164,6 +1181,7 @@ impl Inner {
         let mut clock_retries = 0;
         let mut step_clock_retries = 0;
         let mut retried_trigger = false;
+        let mut notes = Vec::new();
         let rep = loop {
             // Z homed before: never below `floor` of the known Z. Unhomed:
             // at most `unhomed_bound` of travel in this approach.
@@ -1223,7 +1241,7 @@ impl Inner {
                     // where the earlier steps left it, energised and
                     // unhomed.
                     return Err(self.homing_error(format!(
-                        "clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {step_clock_retries} retries; nothing was armed, Z stopped {ran:.3} mm into the approach; try again",
+                        "clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {step_clock_retries} retries; nothing was armed, Z moved down {ran:.3} mm in the approach; try again",
                         self.dname(device),
                         self.clock_limit(device)
                     )));
@@ -1326,11 +1344,14 @@ impl Inner {
                 // left to stop, so a stop the motor device never recorded
                 // is not a failed stop path. The step ended at the trigger
                 // height; the stationary reading below sets Z.
-                Outcome::StopUnconfirmed(_)
-                    if rep.motors.iter().all(|m| {
-                        m.final_position == m.planned_end && m.at_trigger == Some(m.planned_end)
-                    }) =>
-                {
+                Outcome::StopUnconfirmed(_) if every_motor_finished_before_the_trigger(&rep) => {
+                    // Absorbed, but reported (the cause on hardware is
+                    // not known yet: ksk-38qu).
+                    notes.push(format!(
+                        "homing z: the eddy probe triggered after the motors had finished the step (stop not confirmed: {:?}; taken as the end of the approach): {}",
+                        rep.outcome,
+                        self.stop_path_detail(&rep, &members)
+                    ));
                     break rep;
                 }
                 Outcome::StopUnconfirmed(_) | Outcome::StoppedAtDeadline => {
@@ -1398,6 +1419,7 @@ impl Inner {
                 clock_retries,
             }],
             eddy_probe: Some(m),
+            notes,
         })
     }
 
@@ -1659,5 +1681,79 @@ mod tests {
         assert!(e.contains("cannot write"), "{e}");
         assert!(write_atomic(&missing, "x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod at_rest_tests {
+    use super::*;
+    use kiseki_host::trigger::{MotorResult, TriggeredReport};
+
+    fn motor(planned_end: i128, at_trigger: Option<i128>, final_position: i128) -> MotorResult {
+        MotorResult {
+            device: 0,
+            motor: 0,
+            start_tick: 0,
+            start_position: 0,
+            planned_end,
+            trigger_tick: at_trigger.map(|_| 0.0),
+            at_trigger,
+            final_position,
+            final_stream_ticks: 0,
+            overshoot: None,
+            at_trigger_uncertainty: None,
+        }
+    }
+
+    fn report(outcome: Outcome, motors: Vec<MotorResult>) -> TriggeredReport {
+        TriggeredReport {
+            outcome,
+            trigger_tick: Some(0),
+            motors,
+            stops: Vec::new(),
+            unreachable: Vec::new(),
+            recovered: Vec::new(),
+            reference_uncertainty: None,
+        }
+    }
+
+    #[test]
+    fn at_rest_only_when_every_member_finished_before_the_trigger() {
+        let u = || Outcome::StopUnconfirmed(vec![0]);
+        // The at-rest case (hardware session 2026-12-02).
+        assert!(every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![motor(100, Some(100), 100)]
+        )));
+        // Trigger mid-step, the stop never reached the motor device (relay
+        // route gone): the motor ran on to its end. A failed stop path.
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![motor(100, Some(60), 100)]
+        )));
+        // Stopped short of the planned end.
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![motor(100, Some(100), 80)]
+        )));
+        // No trigger position.
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![motor(100, None, 100)]
+        )));
+        // Several Z motors: one not at rest fails the check.
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![motor(100, Some(100), 100), motor(100, Some(70), 100)]
+        )));
+        // No members, or another outcome.
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            u(),
+            vec![]
+        )));
+        assert!(!every_motor_finished_before_the_trigger(&report(
+            Outcome::StoppedAtDeadline,
+            vec![motor(100, Some(100), 100)]
+        )));
     }
 }

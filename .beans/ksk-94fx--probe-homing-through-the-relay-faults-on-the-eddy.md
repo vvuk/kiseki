@@ -23,3 +23,11 @@ Two separate things:
 - Investigation of the Eddy USB's clock quality split into ksk-y5oo.
 - Also: the kiseki-fwbuild tests that walk configs/printers no longer trip over a generated calibration file.
 - NOT yet: independent review; the hardware re-test (20 homings).
+
+## Review fix round 2026-12-02 (bookmark ksk-94fx-fix)
+
+- Sensorless (stall) homing now refuses on a clock model above the device's limit after the retries, like every other homing path (was a machine fault). Test sensorless `a_poor_clock_on_the_stall_device_is_a_refusal_not_a_fault` (fails on the old code with `Faulted`).
+- At-rest `StopUnconfirmed` in the eddy approach: predicate `every_motor_finished_before_the_trigger` with unit tests (mid-step trigger with the motor run to its end, stopped short, several Z motors: all still fault); the event and `stop_path_detail` go into the new `HomingReport::notes`, returned by `G28` as its reply and printed by `kiseki-cli machine home`. Reproduced on the simulator: the trigger after the step's wait has ended, between the mainboard's disarm and the eddy device's (mainboard replies slowed to 10 ms): `StopUnconfirmed([0])` with every motor at its planned end, the signature of the hardware event; test `eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes` (fails with the branch removed). PROPOSED row in docs/decisions.md; docs/eddy-probe.md "Approach bounds", docs/host-architecture.md.
+- Later-step clock refusal: `eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed` (Z moved down 4 mm, then refused; nothing armed, no route, X move lands). New test hooks: `Machine::leftover_stop_state` (group/list per device, hub route count), `Hub::route_count`, `SimPrinter::jitter`.
+- Message wording "Z moved down N mm"; `ClockPolicy::max_uncertainty` documented as replaced by a device's own limit.
+- NOT yet: the hardware re-test (20 homings).
