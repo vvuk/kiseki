@@ -181,7 +181,7 @@ impl Inner {
     pub(crate) fn faulted_tasks(&mut self) {
         self.thermal.process(&mut self.devs, false);
         if let Err(l) = self.run_periodic() {
-            eprintln!("machine: Faulted: {}", l.reason);
+            note!("machine: Faulted: {}", l.reason);
         }
     }
 
@@ -966,9 +966,31 @@ impl Inner {
         }
     }
 
+    /// An abort during an idle dwell: end the dwell and drop what is
+    /// queued behind it (see [`Self::step`]). Whether it did.
+    fn end_idle_dwell_on_abort(&mut self, q: &Queue, eng: &mut Engine) -> bool {
+        if eng.active() || eng.idle_until.is_none() || !self.abort.load(Ordering::SeqCst) {
+            return false;
+        }
+        eng.idle_until = None;
+        {
+            let mut s = q.lock();
+            s.dwelling = false;
+            s.skip_dwell = false;
+        }
+        let reason = self.abort_reason("aborted");
+        self.queue_stop(
+            q,
+            eng,
+            format!("dwell ended: {reason}; the rest of the queue was dropped"),
+        );
+        self.set_idle(q, eng);
+        true
+    }
+
     /// The queue part of any clean stop: `msg` is reported once.
     fn queue_stop(&mut self, q: &Queue, eng: &Engine, msg: String) {
-        eprintln!("machine: {msg}");
+        note!("machine: {msg}");
         let end = eng
             .window
             .back()
@@ -1011,20 +1033,7 @@ impl Inner {
         // An abort during an idle dwell (nothing moves, nothing runs): the
         // dwell ends and what is queued behind it is dropped as for a stop
         // request, without a fault (user decision 2026-12-03, ksk-gkco).
-        if !eng.active() && eng.idle_until.is_some() && self.abort.load(Ordering::SeqCst) {
-            eng.idle_until = None;
-            {
-                let mut s = q.lock();
-                s.dwelling = false;
-                s.skip_dwell = false;
-            }
-            let reason = self.abort_reason("aborted");
-            self.queue_stop(
-                q,
-                eng,
-                format!("dwell ended: {reason}; the rest of the queue was dropped"),
-            );
-            self.set_idle(q, eng);
+        if self.end_idle_dwell_on_abort(q, eng) {
             return Ok(None);
         }
         if eng.active() && self.abort.load(Ordering::SeqCst) {
@@ -1152,6 +1161,12 @@ impl Inner {
             }
             (flush, quiet)
         };
+        // An abort raised before the dwell was taken just above (its kick
+        // already consumed): the dwell ends now, not after its whole time
+        // (review finding 6).
+        if self.end_idle_dwell_on_abort(q, eng) {
+            return Ok(None);
+        }
         if eng.dirty {
             self.replan(eng);
         }
@@ -1190,7 +1205,7 @@ impl Inner {
         }
         if let Some(r) = eng.cold.take() {
             // Nothing more runs: drop what is pending and pull no more.
-            eprintln!("machine: cold extrusion while printing: {r}; decelerating, then faulting");
+            note!("machine: cold extrusion while printing: {r}; decelerating, then faulting");
             q.lock().pending.clear();
             eng.cold_fault = Some(r);
         }
@@ -1333,8 +1348,19 @@ impl Inner {
     /// of the dwell under way (the window's front, its first part
     /// committed) becomes a zero dwell, so the moves after it follow the
     /// committed part. A request with no such dwell is dropped.
+    ///
+    /// The run dwell's start (`dwell_from`, which `Machine::skip_dwell`
+    /// answers from) is cleared under the same lock as the request is
+    /// taken and set again only after this step's commit: a request that
+    /// comes while the commit may take the dwell's last piece is answered
+    /// `false` (nothing to skip) instead of `true` and then dropped
+    /// (review finding 7).
     fn skip_run_dwell(&mut self, q: &Queue, eng: &mut Engine) {
-        let asked = std::mem::take(&mut q.lock().skip_dwell);
+        let asked = {
+            let mut s = q.lock();
+            s.dwell_from = None;
+            std::mem::take(&mut s.skip_dwell)
+        };
         if !asked {
             return;
         }
@@ -1538,7 +1564,7 @@ impl Inner {
                 }
                 if !eng.warned[rd.dev] {
                     eng.warned[rd.dev] = true;
-                    eprintln!(
+                    note!(
                         "warning: device {}: queued motion fell to {:.1} ms, below the {:.0} ms guarantee (a host stall now could underrun the device; the segment rate is too high for this path)",
                         self.cfg.devices[rd.dev].name,
                         left * 1e3,
@@ -2280,7 +2306,7 @@ pub(crate) fn engine_loop(
     if let Some(p) = rt
         && let Err(e) = kiseki_host::relay::request_realtime(p)
     {
-        eprintln!("note: real-time priority refused for the motion thread ({e}); running normally");
+        note!("note: real-time priority refused for the motion thread ({e}); running normally");
     }
     let mut wake: Option<Instant> = None;
     loop {

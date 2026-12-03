@@ -440,3 +440,33 @@ fn exec_file_with_stats_and_the_sim_options() {
     assert_eq!(tmp.entries(), Vec::<String>::new());
     assert_eq!(rt.entries(), Vec::<String>::new());
 }
+
+/// Review finding 1: a one-shot whose stdout and stderr are closed (a
+/// reader that went away, `| head`) never panics on the failed write; it
+/// ends through the normal shutdown path (exit 0: the daemon's shutdown,
+/// every heater off and motor released, ran) and leaves no private
+/// directory behind.
+#[test]
+fn a_closed_stdout_and_stderr_end_by_the_shutdown_path() {
+    let (tmp, rt) = (Dir::new("epipe-tmp"), Dir::new("epipe-rt"));
+    let mut p = Proc::new(&mut cmd(
+        &tmp,
+        &rt,
+        &[
+            "--sim",
+            "exec",
+            "M104 S200",
+            "M105",
+            "M17",
+            "G4 S1",
+            "M105",
+            "M105",
+        ],
+    ));
+    // Close the read ends at once: every write of the child fails (EPIPE).
+    drop(p.child().stdout.take());
+    drop(p.child().stderr.take());
+    let o = finish(p, 120);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(tmp.entries().is_empty(), "left behind: {:?}", tmp.entries());
+}

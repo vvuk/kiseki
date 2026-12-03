@@ -25,7 +25,7 @@ Implementation: ksk-dhie
   ```sh
   CARGO_TARGET_DIR=target-bench5 cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
   cargo build-fw btt-skr-mini-e3-v3.0 --board           # normal SKR image
-  cargo build --release -p kiseki-cli        # matching kiseki-cli
+  cargo build --release -p kiseki-device     # matching kiseki-device
   ```
 - **Do:** (1) bench image: `identify` (`-bench`), then `bench stream
   --profile a|b|c|d` as in #163, and the 10 s log. (2) Compare with the

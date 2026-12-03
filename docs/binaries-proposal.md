@@ -2,8 +2,9 @@
 
 Status: ACCEPTED 2026-12-03 (ksk-jlr9). Every choice here is DECIDED by
 the user (2026-12-03) in `docs/decisions.md` ("Host binaries"), except the
-one OPEN point in section 5 (a heater neither extruder nor bed). Nothing
-here is built. Where this text and `docs/daemon-proposal.md` differ, this text wins
+one OPEN point in section 5 (a heater neither extruder nor bed). Slices
+0 to 5 are built on the simulator (sections 15 to 19; the review's fix
+round in section 20), none run on hardware. Where this text and `docs/daemon-proposal.md` differ, this text wins
 once accepted (section 10 lists the differences).
 
 ## 1. What it is and is not
@@ -680,3 +681,50 @@ console, no daemon 3; realtime test group); `kiseki-api` fixture test of
 the sensor/LED/event rendering. Not run on hardware (hardware test 253);
 the terminal Ctrl-C path of the binary (signal handler -> input) is not
 tested automatically (the tests inject the input).
+
+## 20. Review fix round (ksk-jlr9; simulator only)
+
+The review of slices 0 to 5 (5 should-fix, 6 minor) was acted on; two
+findings wait for the user and are unchanged: `exec` splitting on every
+`;` (a comment's text runs as a line) and a one-shot without `--data`
+not seeing the daemon's persisted estop latch.
+
+- **Output never panics in a one-shot.** Every line `kiseki-printer`
+  writes goes through `outln!`/`out!`/`errln!` (a write error ignored), and
+  the machine layer's stderr diagnostics through `note!` (they are written
+  on the fault-release and shutdown paths). A closed stdout or stderr
+  (`run FILE | head`) no longer panics; the run ends through the
+  daemon's shutdown (heaters off, motors released) with its usual code
+  and the private directory removed. A panic on the one-shot's own thread
+  is caught (`catch_unwind` around the run) and goes through the failed
+  thread path: halt, exit 70. Test: `tests/oneshot_bin.rs`
+  `a_closed_stdout_and_stderr_end_by_the_shutdown_path` (the real binary,
+  both pipes closed; failed with exit 101 before the fix).
+- **An abort just before a line's operation starts is not lost.** The
+  daemon looks at its abort mark again after each console and batch line
+  and raises the machine's flag again (the line's `begin_op` had cleared
+  it); the motion thread ends an idle dwell whose abort was raised before
+  it took the dwell (the kick was already consumed, so the dwell ran its
+  whole time). Tests: `tests/control.rs`
+  `abort_in_the_window_before_a_{console,batch}_dwell_starts_is_not_lost`,
+  placed by the test hook `DaemonHandle::inject_abort_in_window` (each
+  fails without either half of the fix).
+- **`skip_dwell` answers honestly on a run dwell**: the dwell's start is
+  cleared when the motion thread takes the request and set again after
+  its commit, so a request while the last piece may be committed answers
+  `false` instead of `true` and being dropped. No deterministic test (the
+  window is inside one motion step); argued in the code.
+- **`kiseki-cli batch` over the request limit** (1 MiB, the daemon's
+  `MAX_REQUEST`; the client's copy is checked against it by a test) is
+  refused before sending, exit 1, naming `print` and `exec --file`.
+- **`heater.calibrate`** restores the fan's duty from before, refuses a
+  heater-linked fan, and asks the caller's stop check outside the machine
+  lock (lock order: the daemon's queue lock, then the machine's). Tests:
+  `kiseki-machine` `periph` `calibration_refuses_a_heater_linked_fan`,
+  `calibration_asks_stop_outside_the_machine_lock` (deadlocks without
+  the fix), `thermal` `calibration_identifies_the_hotend` (duty restored).
+- Bookkeeping: slice 0's bean completed; the hwtest procedures 241, 089,
+  172, 083, 167 name the current tools; hardware test 254 covers the
+  run-dwell split; the `gaps.rs` rig removes its directory also when its
+  construction panics. The new user-visible choices are PROPOSED rows in
+  `docs/decisions.md`.

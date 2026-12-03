@@ -3761,7 +3761,7 @@ impl Inner {
                     DevRelease::Done
                 };
             }
-            eprintln!(
+            note!(
                 "machine: Faulted for {:?}: releasing every driver",
                 self.cfg.machine.faulted_release.unwrap_or_default()
             );
@@ -3811,7 +3811,7 @@ impl Inner {
         }
         if self.fault_released_at.is_none() && self.release.iter().all(|r| *r == DevRelease::Done) {
             self.fault_released_at = Some(now);
-            eprintln!("machine: every driver released");
+            note!("machine: every driver released");
         }
     }
 
@@ -5176,7 +5176,9 @@ impl Machine {
     /// `target`, coast half that time, hold that level with bang-bang
     /// (±1 °C) for the heating time (at least 60 s), then again with `fan`
     /// at full (if given); then fit. The device safety rules and the host
-    /// monitor stay active throughout. Leaves the heater off.
+    /// monitor stay active throughout. Leaves the heater off and `fan` at
+    /// the duty it had before. A `fan` set by a rule (`with-motors`,
+    /// `cool`) or linked to a heater is refused.
     ///
     /// [`Machine::abort`] ends it (no fault: the heater is left off and
     /// the machine keeps its state, as for an aborted heat wait); a halt
@@ -5233,9 +5235,32 @@ impl Machine {
                     "fan `{f}` is set by its {by} rule; calibrate with a manual fan"
                 )));
             }
+            if let Some(f) = fan
+                && let Some((h, _)) = g
+                    .thermal
+                    .fans
+                    .iter()
+                    .find(|x| x.cfg.name == f)
+                    .and_then(|x| x.cfg.heater.as_ref())
+            {
+                // Forced full while its heater is hot: the fan-off phase
+                // of the fit would not be off (review finding 10).
+                return Err(MachineError::Refused(format!(
+                    "fan `{f}` is linked to heater `{h}` (full power while it is hot); calibrate with a manual fan"
+                )));
+            }
             g.thermal.set_target(i, 0.0)?;
-            i
+            // The fan's duty before, restored afterwards.
+            let before = fan.and_then(|f| {
+                g.thermal
+                    .fans
+                    .iter()
+                    .find(|x| x.cfg.name == f)
+                    .map(|x| x.duty)
+            });
+            (i, before)
         };
+        let (i, fan_before) = i;
         let r = self.calibrate_run(i, target, fan, progress, stop);
         let mut g = lock(&self.inner);
         let h = &mut g.thermal.heaters[i];
@@ -5245,7 +5270,7 @@ impl Machine {
         if let Some(f) = fan
             && let Some(x) = g.thermal.fans.iter_mut().find(|x| x.cfg.name == f)
         {
-            x.duty = 0.0;
+            x.duty = fan_before.unwrap_or(0.0);
         }
         let (amb, secs) = r?;
         let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
@@ -5269,15 +5294,21 @@ impl Machine {
         // Every 250 ms: the machine state (a fault or halt ends it) and
         // the abort flag (ends it without a fault; the caller turns the
         // heater off).
+        // `stop` is the caller's and may take the caller's locks: it is
+        // asked with the machine lock released (lock order: a caller's
+        // lock, then the machine's; never the other way; review finding 9).
         let read = |m: &Machine| -> Result<Option<f64>, MachineError> {
-            let g = lock(&m.inner);
-            Self::thermal_state(&g, "calibrate a heater")?;
+            let temp = {
+                let g = lock(&m.inner);
+                Self::thermal_state(&g, "calibrate a heater")?;
+                g.thermal.heaters[i].temp
+            };
             if m.abort.load(Ordering::SeqCst) || stop() {
                 return Err(MachineError::Thermal(
                     "heater calibration aborted; the heater is off".into(),
                 ));
             }
-            Ok(g.thermal.heaters[i].temp)
+            Ok(temp)
         };
         progress("measuring the starting temperature (5 s)");
         // Ambient: a steady reading over 5 s.

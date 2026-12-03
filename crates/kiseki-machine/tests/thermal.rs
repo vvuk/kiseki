@@ -199,7 +199,12 @@ fn model_controller_on_the_machine() {
 fn calibration_identifies_the_hotend() {
     let cfg = config("calib", |t| t);
     let (m, _sim) = up(&cfg);
+    // The fan's duty before the calibration is restored afterwards
+    // (review finding 10).
+    m.set_fan("part", 0.4).unwrap();
     let c = m.calibrate_heater("hotend", 220.0, Some("part")).unwrap();
+    let part = m.fans().into_iter().find(|f| f.name == "part").unwrap();
+    assert!((part.duty - 0.4).abs() < 1e-9, "{part:?}");
     println!(
         "calibration ({:.0} s, {} samples): {} (rms {:.3} °C/s)",
         c.seconds,

@@ -55,5 +55,5 @@ Images in `fw/target/steptime-b/` (commands in the bean's round-C summary):
   on the 7/8 window; the mirror writes add to it). The model's tick at the
   limit (666) is asserted within the window budget at compile time; the
   measured one is not. Not a hazard (tripping is the safe direction).
-- [ ] 2, 5 and the catch-up counter (timing page 2 `catch_up`, `kiseki-cli
+- [ ] 2, 5 and the catch-up counter (timing page 2 `catch_up`, `kiseki-device
   bench stream`): not yet run. Expected `catch_up` 0 on every profile.

@@ -18,7 +18,7 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
 - [ ] **Closes:** the normal flashing path in `fw/README.md` ("Flash the
   EBB36").
 - **Do:** with the toolhead mounted and only the CAN cable connected:
-  build a new image (e.g. a changed `id=` in the `--config-node` link), `kiseki-cli
+  build a new image (e.g. a changed `id=` in the `--config-node` link), `kiseki-device
   bootloader` as in #88, `flashtool.py -i can0 -u <UUID> -f
   fw/kiseki-ebb36.bin`; then `kiseki-device devices --can can0` and a
   bring-up. Also cut power during a flash once, then power up.

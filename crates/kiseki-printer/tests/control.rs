@@ -572,6 +572,40 @@ fn abort_of_a_batch_dwell_drops_what_follows() {
     assert_eq!(homed(&c), [true; 3]);
 }
 
+/// Review finding 6: a `machine.abort` that lands after the daemon's look
+/// at its mark and before the dwell's operation start (which clears the
+/// machine's abort flag) is not lost: the dwell ends at once, cancelled.
+/// The hook places the abort in that window deterministically.
+#[test]
+fn abort_in_the_window_before_a_console_dwell_starts_is_not_lost() {
+    let (r, c) = Rig::up(44, &[]);
+    home(&c);
+    r.daemon.as_ref().unwrap().handle().inject_abort_in_window();
+    let t0 = r.clock.now();
+    let e = gcode(&c, "G4 S600").unwrap_err();
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(1));
+    assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// The same window for a batch line: the dwell ends at once and the rest
+/// of the batch is not run.
+#[test]
+fn abort_in_the_window_before_a_batch_dwell_starts_is_not_lost() {
+    let (r, c) = Rig::up(45, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    r.daemon.as_ref().unwrap().handle().inject_abort_in_window();
+    let t0 = r.clock.now();
+    let b = batch(&c, &["G4 S600", "G1 X80 F6000"]);
+    let res: BatchResult = serde_json::from_value(answer(&c, b, 5).unwrap()).unwrap();
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(1));
+    let f = res.failed.expect("failed");
+    assert_eq!(f.error.code, ErrorCode::Cancelled, "{f:?}");
+    r.sleep(500);
+    assert!((r.toolhead()[0] - 20.0).abs() < 0.1);
+}
+
 // ---- machine.skip_dwell ----
 
 #[test]

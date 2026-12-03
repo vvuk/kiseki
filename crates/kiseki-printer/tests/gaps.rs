@@ -30,6 +30,17 @@ fn root() -> PathBuf {
 
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
+/// A test directory, removed on drop: also when the rig's construction
+/// panics before the rig exists (review finding 11: such a run left its
+/// directory behind).
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "kiseki-printer-gaps-{}-{}",
@@ -77,12 +88,14 @@ struct Rig {
     _clock: Clock,
     daemon: Option<Daemon>,
     sim: SimSlot,
-    dir: PathBuf,
+    /// Dropped after the daemon is shut down (`Drop for Rig` runs first).
+    _dir: TempDir,
 }
 
 impl Rig {
     fn new(seed: u64, trident_cfg: bool) -> Rig {
-        let dir = temp_dir();
+        let guard = TempDir(temp_dir());
+        let dir = guard.0.clone();
         let clock = kiseki_time::World::new(seed);
         let (cfg, start) = if trident_cfg {
             (trident(&dir), Some([150.0, 150.0, 20.0]))
@@ -103,7 +116,7 @@ impl Rig {
             _clock: clock,
             daemon: Some(daemon),
             sim,
-            dir,
+            _dir: guard,
         }
     }
 
@@ -135,7 +148,6 @@ impl Drop for Rig {
                 d.shutdown();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

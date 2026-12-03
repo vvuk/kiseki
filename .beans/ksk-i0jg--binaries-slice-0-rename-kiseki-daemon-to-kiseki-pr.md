@@ -1,10 +1,11 @@
 ---
 # ksk-i0jg
 title: 'Binaries slice 0: rename kiseki-daemon to kiseki-printer'
-status: todo
+status: completed
 type: feature
+priority: normal
 created_at: 2026-12-03T18:23:26Z
-updated_at: 2026-12-03T18:23:26Z
+updated_at: 2026-12-03T20:03:00Z
 parent: ksk-jlr9
 ---
 

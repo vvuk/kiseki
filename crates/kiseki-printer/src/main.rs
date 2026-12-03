@@ -68,6 +68,29 @@
 //! SIGHUP: a `config.reload`, queued exactly as the API's (refused in the
 //! same states); its outcome is an event in the log.
 
+// Output never panics (review finding 1): `println!` panics on a closed
+// pipe, and in a one-shot that panic on the main thread would skip the
+// shutdown (heaters off, motors released). A failed write is ignored;
+// the run ends through its normal path.
+macro_rules! outln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($t)*);
+    }};
+}
+macro_rules! errln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
@@ -497,21 +520,21 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     let config = load();
     if let Err(e) = &config {
-        eprintln!("config: {}", e.join("\n"));
+        errln!("config: {}", e.join("\n"));
         if oneshot {
             return Ok(oneshot::EXIT_NOT_READY);
         }
     }
     if let Ok(c) = &config {
         for w in &c.warnings {
-            eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
+            errln!("{}", w.to_string().replace(": error: ", ": warning: "));
         }
     }
     if let Cmd::Run(f) = &o.cmd
         && !f.is_file()
     {
         // Before any device is touched.
-        eprintln!("kiseki-printer: {}: not a readable file", f.display());
+        errln!("kiseki-printer: {}: not a readable file", f.display());
         return Ok(oneshot::EXIT_FAILED);
     }
     // A one-shot without `--data`: a private temporary directory, removed
@@ -602,7 +625,7 @@ fn run(o: Opts) -> Result<i32, String> {
     let telemetry = match &o.telemetry {
         Some(l) => {
             if l.is_exposed() {
-                eprintln!(
+                errln!(
                     "warning: telemetry on {l} is reachable from the network and has no authentication"
                 );
             }
@@ -612,7 +635,7 @@ fn run(o: Opts) -> Result<i32, String> {
                 interval: kiseki_machine::telemetry::INTERVAL,
             })
             .map_err(|e| format!("--telemetry {l}: {e}"))?;
-            eprintln!("telemetry: listening on {l}");
+            errln!("telemetry: listening on {l}");
             Some(b)
         }
         None => None,
@@ -631,7 +654,7 @@ fn run(o: Opts) -> Result<i32, String> {
         dopts.reload = Some(Box::new(move || {
             let r = load();
             if let Err(e) = &r {
-                eprintln!("config reload: {}", e.join("\n"));
+                errln!("config reload: {}", e.join("\n"));
             }
             r
         }));
@@ -696,12 +719,12 @@ fn run(o: Opts) -> Result<i32, String> {
                     if sig == signal_hook::consts::SIGHUP {
                         // Queued as an API `config.reload`; before the
                         // daemon exists the config is being loaded anyway.
-                        eprintln!("signal: SIGHUP, config reload");
+                        errln!("signal: SIGHUP, config reload");
                         if let Some(h) = slot.get() {
                             h.reload_from_signal();
                         }
                     } else if sig == signal_hook::consts::SIGUSR1 {
-                        eprintln!("signal: SIGUSR1, emergency stop");
+                        errln!("signal: SIGUSR1, emergency stop");
                         // Before the daemon exists the stop waits in
                         // `early` and is applied right after the spawn.
                         early.store(true, Ordering::SeqCst);
@@ -716,7 +739,7 @@ fn run(o: Opts) -> Result<i32, String> {
                         // stale one).
                         std::process::exit(130);
                     } else {
-                        eprintln!("\nsignal: shutting down (again to exit at once)");
+                        errln!("\nsignal: shutting down (again to exit at once)");
                     }
                 }
             })
@@ -732,24 +755,24 @@ fn run(o: Opts) -> Result<i32, String> {
         (None, true) => None,
     };
     let pacer = if !o.sim {
-        eprintln!("devices: real, from the config");
+        errln!("devices: real, from the config");
         None
     } else if virtual_time {
         match pace {
             Some(p) => {
-                eprintln!("sim: virtual time, paced at {p}x real time");
+                errln!("sim: virtual time, paced at {p}x real time");
                 clock
                     .pace(p, Duration::from_millis(10), pace_stop.clone())
                     .transpose()
                     .map_err(|e| e.to_string())?
             }
             None => {
-                eprintln!("sim: virtual time, as fast as possible");
+                errln!("sim: virtual time, as fast as possible");
                 None
             }
         }
     } else {
-        eprintln!("sim: real time");
+        errln!("sim: real time");
         None
     };
     let daemon = Daemon::spawn(&clock, dopts).map_err(|e| e.to_string())?;
@@ -774,10 +797,10 @@ fn run(o: Opts) -> Result<i32, String> {
             ) {
                 Ok(s) => {
                     if let Some(p) = s.unix_path() {
-                        eprintln!("api: unix socket {} (mode 0600)", p.display());
+                        errln!("api: unix socket {} (mode 0600)", p.display());
                     }
                     if let Some(a) = s.tcp_addr() {
-                        eprintln!("api: ws://{a}/api/ws");
+                        errln!("api: ws://{a}/api/ws");
                     }
                     Some(s)
                 }
@@ -789,8 +812,16 @@ fn run(o: Opts) -> Result<i32, String> {
         } else {
             None
         };
-        let code = run_oneshot(&o, &daemon, &sigs, &clock, &failed);
+        // A panic on this thread (the one-shot's own loop) halts the
+        // machine and exits 70 as a failed daemon thread does; the panic
+        // hook has recorded it and started the exit timer.
+        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_oneshot(&o, &daemon, &sigs, &clock, &failed)
+        }));
         let handle = daemon.handle();
+        let Ok(code) = code else {
+            fail_exit(&handle, failed.get().unwrap_or("main"));
+        };
         daemon.shutdown();
         if let Some(t) = failed.get() {
             fail_exit(&handle, t);
@@ -821,29 +852,29 @@ fn run(o: Opts) -> Result<i32, String> {
             return Err(e);
         }
     };
-    eprintln!(
+    errln!(
         "printer `{printer}`; G-code files in {}",
         gcode_dir.display()
     );
     if let Some(p) = srv.unix_path() {
-        eprintln!("api: unix socket {} (mode 0600)", p.display());
+        errln!("api: unix socket {} (mode 0600)", p.display());
     }
     if let Some(a) = srv.tcp_addr() {
         if server::is_exposed(&a) {
-            eprintln!(
+            errln!(
                 "warning: the API on {a} is reachable from the network and has no authentication"
             );
-            eprintln!(
+            errln!(
                 "note: a browser page may connect when it was opened at the address it reaches this daemon on (http://<address>:{}); a host name or a forwarded port needs --allow-origin http://NAME:PORT",
                 a.port()
             );
         }
         match &static_dir {
-            Some(d) => eprintln!(
+            Some(d) => errln!(
                 "api: ws://{a}/api/ws; web app http://{a}/#/control (files from {})",
                 d.display()
             ),
-            None => eprintln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
+            None => errln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
         }
     }
     while !stop.load(Ordering::SeqCst) {
@@ -893,7 +924,7 @@ fn start_exit_timer() {
 /// [`FATAL_HALT_LIMIT`] whatever the halt does. When a guard's halt has
 /// already begun, `fatal` returns only once it has finished.
 fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
-    eprintln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
+    errln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
     start_exit_timer();
     h.fatal("kiseki-printer process");
     exit(EXIT_THREAD_FAILED);
@@ -920,7 +951,7 @@ fn main() -> std::process::ExitCode {
     let o = match parse(&args) {
         Ok(o) => o,
         Err(u) => {
-            eprintln!("kiseki-printer: {}", u.msg);
+            errln!("kiseki-printer: {}", u.msg);
             return code(u.code);
         }
     };
@@ -932,7 +963,7 @@ fn main() -> std::process::ExitCode {
     match r {
         Ok(c) => code(c),
         Err(e) => {
-            eprintln!("kiseki-printer: {e}");
+            errln!("kiseki-printer: {e}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -948,13 +979,13 @@ fn check(o: &Opts) -> i32 {
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
             for w in &cfg.warnings {
-                eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
+                errln!("{}", w.to_string().replace(": error: ", ": warning: "));
             }
-            print!("{}", cfg.summary());
+            out!("{}", cfg.summary());
             oneshot::EXIT_OK
         }
         Err(e) => {
-            eprintln!("{}", e.join("\n"));
+            errln!("{}", e.join("\n"));
             oneshot::EXIT_FAILED
         }
     }
@@ -1018,16 +1049,16 @@ fn oneshot_signal(
         }
     };
     match sig {
-        signal_hook::consts::SIGHUP => eprintln!("signal: SIGHUP ignored (one-shot)"),
+        signal_hook::consts::SIGHUP => errln!("signal: SIGHUP ignored (one-shot)"),
         signal_hook::consts::SIGUSR1 => {
-            eprintln!("signal: SIGUSR1, emergency stop");
+            errln!("signal: SIGUSR1, emergency stop");
             sigs.estop();
             estop();
         }
         _ => match sigs.stop() {
-            1 => eprintln!("\nsignal: stopping cleanly (again to halt at once)"),
+            1 => errln!("\nsignal: stopping cleanly (again to halt at once)"),
             2 => {
-                eprintln!("signal: emergency stop");
+                errln!("signal: emergency stop");
                 estop();
             }
             _ => exit(oneshot::EXIT_HALTED),
@@ -1047,7 +1078,7 @@ fn run_oneshot(
     use std::io::Write;
     let c = daemon.handle().client();
     if let Err((code, why)) = oneshot::wait_ready(&c, sigs) {
-        eprintln!("kiseki-printer: {why}");
+        errln!("kiseki-printer: {why}");
         return code;
     }
     if failed.get().is_some() {
@@ -1063,7 +1094,7 @@ fn run_oneshot(
             let term = std::io::stdout().is_terminal();
             let keys = term && !quiet && std::io::stdin().is_terminal();
             if keys {
-                eprintln!("keys: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt)");
+                errln!("keys: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt)");
                 tty::keys(daemon.handle());
             }
             let (mut last_state, mut last_plain) = (String::new(), None::<f64>);
@@ -1076,27 +1107,27 @@ fn run_oneshot(
                     last_state.clone_from(&st.state);
                     let line = kiseki_api::text::job_line(&st, &heaters);
                     if term {
-                        print!("\r{line}\x1b[K");
+                        out!("\r{line}\x1b[K");
                         if changed {
-                            println!();
+                            outln!();
                         }
                         let _ = std::io::stdout().flush();
                     } else if changed || last_plain.is_none_or(|t| st.elapsed_s >= t + 10.0) {
                         last_plain = Some(st.elapsed_s);
-                        println!("{line}");
+                        outln!("{line}");
                     }
                 }
                 Out::Text(t) => {
                     if !quiet {
-                        println!("{t}");
+                        outln!("{t}");
                     }
                 }
-                Out::Error(e) => eprintln!("{e}"),
+                Out::Error(e) => errln!("{e}"),
                 Out::Final(f) => {
                     if term && !quiet {
-                        println!();
+                        outln!();
                     }
-                    println!("{f}");
+                    outln!("{f}");
                 }
             };
             oneshot::run_job(&c, path, sigs, &mut out)
@@ -1105,14 +1136,14 @@ fn run_oneshot(
             let lines = match oneshot::split_lines(args, &mut std::io::stdin().lock()) {
                 Ok(l) => l,
                 Err(e) => {
-                    eprintln!("kiseki-printer: stdin: {e}");
+                    errln!("kiseki-printer: stdin: {e}");
                     return oneshot::EXIT_USAGE;
                 }
             };
             let mut out = |m: Out| match m {
-                Out::Text(t) if !quiet => println!("{t}"),
-                Out::Error(e) => eprintln!("{e}"),
-                Out::Final(f) => println!("{f}"),
+                Out::Text(t) if !quiet => outln!("{t}"),
+                Out::Error(e) => errln!("{e}"),
+                Out::Final(f) => outln!("{f}"),
                 _ => {}
             };
             oneshot::exec_lines(&c, &lines, sigs, &mut out)
@@ -1127,15 +1158,15 @@ fn run_oneshot(
             let text = match text {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("kiseki-printer: {}: {e}", path.display());
+                    errln!("kiseki-printer: {}: {e}", path.display());
                     return oneshot::EXIT_FAILED;
                 }
             };
             let lines: Vec<String> = text.lines().map(String::from).collect();
             let mut out = |m: Out| match m {
-                Out::Text(t) if !quiet => println!("{t}"),
-                Out::Error(e) => eprintln!("{e}"),
-                Out::Final(f) => println!("{f}"),
+                Out::Text(t) if !quiet => outln!("{t}"),
+                Out::Error(e) => errln!("{e}"),
+                Out::Final(f) => outln!("{f}"),
                 _ => {}
             };
             oneshot::exec_batch(&c, lines, *stats, sigs, &mut out)
@@ -1147,7 +1178,7 @@ fn run_oneshot(
         let machine = clock.elapsed(t0).as_secs_f64();
         #[allow(clippy::disallowed_methods)] // wall time, for the footer only
         let wall = wall0.elapsed().as_secs_f64().max(1e-9);
-        eprintln!(
+        errln!(
             "machine time {machine:.1} s, wall time {wall:.1} s, {:.1}x real time",
             machine / wall
         );

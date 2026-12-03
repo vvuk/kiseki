@@ -322,7 +322,7 @@ socket:
 |---|---|---|
 | `machine.skip_dwell` | ends the `G4` being waited out (console, a batch or a print, also while printing) and goes on with the next line; nothing else is dropped. A heat wait is not ended. Answers `{"skipped":true}`, or `false` when no dwell was running (nothing is remembered for a later one) | none |
 | `machine.endstops` | every endstop's level and whether it counts as triggered, read now (no motion) | `endstops` |
-| `heater.calibrate {"heater":"hotend","target":200,"fan":"part"}` | identifies the heater's model: several minutes with the heater on; answers with the `control "model" { ... }` text to put in the config. Each phase is an `event` with `"progress":"heater-calibrate"`. Start from a cold, steady heater. `machine.abort` ends it with the heater off (the machine stays as it was); `estop` halts everything | `calibrate H T [fan]` |
+| `heater.calibrate {"heater":"hotend","target":200,"fan":"part"}` | identifies the heater's model: several minutes with the heater on; answers with the `control "model" { ... }` text to put in the config. Each phase is an `event` with `"progress":"heater-calibrate"`. Start from a cold, steady heater. The fan is back at its previous duty afterwards; a fan set by a rule or linked to a heater is refused. `machine.abort` ends it with the heater off (the machine stays as it was); `estop` halts everything | `calibrate H T [fan]` |
 | `probe.at {"x":150,"y":150}` | one switch-probe measurement with the nozzle at X/Y (X, Y, Z homed) | `probe-at X Y` |
 | `mesh.get` | the bed mesh held: grid, values (one row per Y), statistics, whether it is in force; `null` without one | `mesh show` |
 | G-code `SET_FAN FAN=name SPEED=0.5` | a fan by name | `fan F D` |
@@ -372,7 +372,7 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | `endstops` | every endstop's level and whether it counts as triggered, read now |
 | `mesh [show]` | the bed mesh held (`mesh calibrate`, `mesh clear`: `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`) |
 | `gcode LINE` | one console line; returns when its motion has ended (during a print: see "The console during a print"); progress lines of `Z_TILT_ADJUST` and `BED_MESH_CALIBRATE` are printed as they come |
-| `batch FILE [--stats]` | the file's lines (`-`: stdin) as console G-code with lookahead across them, no print job; stops at the first line that fails (exit 1); `--stats` adds the motion statistics, as `kiseki-printer exec --file` |
+| `batch FILE [--stats]` | the file's lines (`-`: stdin) as console G-code with lookahead across them, no print job; stops at the first line that fails (exit 1); `--stats` adds the motion statistics, as `kiseki-printer exec --file`. The whole file goes as one request of at most 1 MiB; a larger file is refused before it is sent (exit 1): upload it and `print` it, or use `kiseki-printer exec --file` |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
 | `force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` | relative move, homed or not, no limit check; every moved axis becomes unhomed |
 | `reconnect` | end the session (motors released, heaters off) and bring the devices up again |

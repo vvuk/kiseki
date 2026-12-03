@@ -830,7 +830,7 @@ impl Thermal {
                             Some(m) => format!("temperature-sensor `{}`: {m}", t.cfg.name),
                             None => format!("temperature-sensor `{}`: reading again", t.cfg.name),
                         };
-                        eprintln!("machine: WARNING: {w}");
+                        note!("machine: WARNING: {w}");
                         self.warnings.push(w);
                     }
                     t.temp = if fault.is_some() { None } else { temp };
@@ -926,7 +926,7 @@ impl Thermal {
                             } else {
                                 format!("fan `{}`: reading again, back to control", f.cfg.name)
                             };
-                            eprintln!("machine: WARNING: {w}");
+                            note!("machine: WARNING: {w}");
                             self.warnings.push(w);
                         }
                         if out.over_max && control {

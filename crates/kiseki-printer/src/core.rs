@@ -455,6 +455,10 @@ struct Shared {
     /// Test hook: the thread named here panics at its next look
     /// ([`DaemonHandle::inject_panic`]).
     inject: Mutex<Option<&'static str>>,
+    /// Test hook ([`DaemonHandle::inject_abort_in_window`]): the next
+    /// console line or batch line sees a `machine.abort` land after the
+    /// daemon's check of its mark and before the line's operation starts.
+    abort_in_window: AtomicBool,
 }
 
 /// Prefix of the latch reason when the latch file could not be read.
@@ -1130,6 +1134,7 @@ impl Daemon {
             halt_done: Monitor::new(clock, false),
             on_fatal,
             inject: Mutex::new(None),
+            abort_in_window: AtomicBool::new(false),
         });
         match &restored_job {
             Some(Ok(Some(r))) if r.status.state == journal::INTERRUPTED => {
@@ -1456,6 +1461,15 @@ impl DaemonHandle {
     /// Whether the halt after a failed thread has finished.
     pub fn halt_done(&self) -> bool {
         *self.shared.halt_done.lock()
+    }
+
+    /// Test hook (review finding 6): the next console line or batch line
+    /// gets a `machine.abort` (the mark and the machine's flag) after the
+    /// daemon looked at the mark and before the line's operation starts,
+    /// the window in which the operation's start would clear the flag.
+    #[doc(hidden)]
+    pub fn inject_abort_in_window(&self) {
+        self.shared.abort_in_window.store(true, Ordering::SeqCst);
     }
 
     /// Test hook: the daemon thread `thread` (`daemon-intake`,
@@ -3790,11 +3804,37 @@ impl CommandThread {
         machine_error(m, e)
     }
 
+    /// Run one console or batch line through the interpreter. The line's
+    /// operation start (`begin_op`) clears the machine's abort flag; a
+    /// `machine.abort` whose mark was set before that clear would then be
+    /// lost and, for a dwell, the whole dwell would run (review finding 6).
+    /// So after the line the mark is looked at again and, when set, the
+    /// flag raised again. Sound by order: `machine.abort` sets the mark
+    /// (under the queue lock) before it raises the flag, so an abort either
+    /// set its mark before this look (raised again here) or raises the
+    /// flag after it, which is after the clear.
+    #[allow(clippy::result_large_err)] // the interpreter's own error, passed through
+    fn run_console_line(
+        &mut self,
+        m: &Machine,
+        line: &str,
+        n: usize,
+    ) -> Result<Vec<String>, kiseki_gcode::GcodeError> {
+        if self.s.abort_in_window.swap(false, Ordering::SeqCst) {
+            self.s.queue.lock().aborted = true;
+            m.abort();
+        }
+        let r = self.it.run_line(m, line, n);
+        if self.s.queue.lock().aborted {
+            m.abort();
+        }
+        r.map(|o| o.into_iter().collect())
+    }
+
     /// One console line: executed, then its motion runs to its end.
     fn console_line(&mut self, m: &Machine, line: &str) -> Result<OutputResult, ApiError> {
         let out = self
-            .it
-            .run_line(m, line, 1)
+            .run_console_line(m, line, 1)
             .map_err(|e| gcode_error(m, &e))?;
         m.wait_idle().map_err(|e| self.wait_error(m, &e))?;
         Ok(OutputResult {
@@ -3845,7 +3885,7 @@ impl CommandThread {
                 });
                 break;
             }
-            match self.it.run_line(m, line, n) {
+            match self.run_console_line(m, line, n) {
                 Ok(o) => {
                     ok += 1;
                     output.extend(o.into_iter().map(|text| BatchOutput { line: n, text }));
@@ -3950,6 +3990,8 @@ impl CommandThread {
         // machine's abort flag every 250 ms: an abort that lands between
         // the check above and the operation's start (which clears the
         // machine's flag) is not lost.
+        // Asked by the machine with its own lock released (lock order:
+        // the daemon queue before the machine's, never inside it).
         let stop = || s.queue.lock().aborted || s.estopped_since(estop_seq);
         let mut started = false;
         let r = m.calibrate_heater_with(

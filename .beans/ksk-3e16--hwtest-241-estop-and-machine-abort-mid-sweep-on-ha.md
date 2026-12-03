@@ -17,7 +17,7 @@ Implementation: ksk-ffhm
 - [ ] **Closes:** the sweep ends within one point (under 0.5 s in virtual
   time on the simulator); no file written; Z unhomed; the session closed
   with the reason in the state.
-- **Do:** run 239 up to accept; during the sweep `kiseki-cli --daemon
+- **Do:** run 239 up to accept; during the sweep `kiseki-cli
   abort` (once), repeat the procedure and `estop`; time from the command
   to motion stopping (by eye or a log).
 - **Expected:** motion stops within about 0.5 s; `eddy status` shows the

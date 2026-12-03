@@ -269,6 +269,42 @@ fn calibration_refuses_a_bound_fan() {
     m.shutdown().unwrap();
 }
 
+/// Review finding 10: a heater-linked fan is forced full while its heater
+/// is hot, so the calibration's fan-off phase would not be off: refused.
+#[test]
+fn calibration_refuses_a_heater_linked_fan() {
+    let cfg = config("calib-linked", "");
+    let (m, _sim) = up(&cfg);
+    let e = m
+        .calibrate_heater("hotend", 60.0, Some("hotend-fan"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("linked to heater `hotend`") && e.contains("manual fan"),
+        "{e}"
+    );
+    m.shutdown().unwrap();
+}
+
+/// Review finding 9: the caller's `stop` is asked with the machine lock
+/// released, so it may look at the machine (here `state()`, which takes
+/// the machine lock; asked under it, this would deadlock).
+#[test]
+fn calibration_asks_stop_outside_the_machine_lock() {
+    let cfg = config("calib-stop", "");
+    let (m, _sim) = up(&cfg);
+    let e = m
+        .calibrate_heater_with("hotend", 60.0, None, &mut |_| {}, &|| {
+            let _ = m.state();
+            true
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("aborted"), "{e}");
+    assert_eq!(m.temperatures()[0].target, 0.0);
+    m.shutdown().unwrap();
+}
+
 #[test]
 fn motor_fan_config_errors() {
     let load = |extra: &str| {

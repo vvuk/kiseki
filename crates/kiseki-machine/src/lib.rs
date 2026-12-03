@@ -17,6 +17,16 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+/// A diagnostic line on stderr that never panics: `eprintln!` panics when
+/// stderr is closed, and these lines are written on the fault and
+/// shutdown paths (a panic there would skip the release).
+macro_rules! note {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 pub mod devices;
 mod error;
 mod health;

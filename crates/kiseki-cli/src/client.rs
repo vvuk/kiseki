@@ -839,6 +839,14 @@ pub fn gcode(c: &mut Conn, line: &str, out: &mut dyn Write) -> Res {
 }
 
 /// `batch FILE|- [--stats]`.
+/// Room left in a request for the envelope around a batch's call (id,
+/// method name, framing).
+const BATCH_ENVELOPE: usize = 256;
+
+/// The daemon's limit on one request (`kiseki_printer::server::MAX_REQUEST`;
+/// a test checks they agree).
+pub const DAEMON_MAX_REQUEST: usize = 1 << 20;
+
 fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res<u8> {
     const U: &str = "batch FILE|- [--stats]";
     let stats = rest.contains(&"--stats");
@@ -857,7 +865,19 @@ fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
         std::fs::read_to_string(file).map_err(|e| Fail::failed(format!("{file}: {e}")))?
     };
     let lines: Vec<String> = text_in.lines().map(String::from).collect();
-    let b: BatchResult = call_live(c, &Call::GcodeBatch(GcodeBatchParams { lines, stats }), out)?;
+    let call = Call::GcodeBatch(GcodeBatchParams { lines, stats });
+    // One request carries the whole file; the daemon ends a connection
+    // whose request is longer than its limit (review finding 8), so a
+    // file that would not fit is refused here with the way round.
+    let size = serde_json::to_vec(&call.request(0)).map_or(usize::MAX, |v| v.len());
+    if size + BATCH_ENVELOPE > DAEMON_MAX_REQUEST {
+        return Err(Fail::failed(format!(
+            "batch {file}: {size} bytes as a request, over the daemon's limit of {} bytes; \
+             upload it and `print` it, or run it with `kiseki-printer exec --file` without a daemon",
+            DAEMON_MAX_REQUEST - BATCH_ENVELOPE
+        )));
+    }
+    let b: BatchResult = call_live(c, &call, out)?;
     for o in &b.output {
         writeln!(out, "{}", o.text)?;
     }

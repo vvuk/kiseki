@@ -180,6 +180,14 @@ fn line(s: &str) -> Input {
 }
 
 #[test]
+fn the_batch_limit_is_the_daemons() {
+    assert_eq!(
+        client::DAEMON_MAX_REQUEST,
+        kiseki_printer::server::MAX_REQUEST
+    );
+}
+
+#[test]
 fn commands_map_to_requests_and_render() {
     let r = Rig::up(1);
     let mut c = r.conn();
@@ -222,6 +230,20 @@ fn commands_map_to_requests_and_render() {
     let e = res.unwrap_err();
     assert_eq!(e.code, EXIT_FAILED);
     assert!(e.msg.starts_with("line 2 `FOO`: "), "{e}");
+    // A batch over the daemon's request limit is refused before it is
+    // sent (exit 1, not a lost connection), and the connection still
+    // answers (review finding 8).
+    std::fs::write(
+        &f,
+        "G1 X50 F6000 ; padding padding padding\n".repeat(40_000),
+    )
+    .unwrap();
+    let (res, _) = r.run(&mut c, &["batch", fs]);
+    let e = res.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(e.msg.contains("over the daemon's limit"), "{e}");
+    let (res, out) = r.run(&mut c, &["gcode", "M114"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
     // Usage errors.
     for bad in [
         &["probe-at", "1"][..],

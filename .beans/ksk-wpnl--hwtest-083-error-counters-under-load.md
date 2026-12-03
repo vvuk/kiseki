@@ -15,7 +15,7 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
 
 - [ ] **Closes:** receive-overrun and throughput claims.
 - **Do:** a print-like stream to the EBB36 extruder at the step-rate
-  limit (#70) with full thermal reporting for 10 minutes (or `kiseki-cli
+  limit (#70) with full thermal reporting for 10 minutes (or `kiseki-device
   move` loops at that rate), with `candump` running. Also the `motion tick
   max cost` line, which now also carries `max entry lateness` (the
   largest delay of the motion tick's entry versus its expected time, in
