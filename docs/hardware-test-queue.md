@@ -2427,7 +2427,7 @@ instead.)
 
 **Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` for `ender3-eddy-hwtest.kdl`, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`; they derive different options, so reflash when you switch (Common setup).
 
-- [ ] **Closes:** the PLACEHOLDER `invert-direction` of stepper "z" in
+- [ ] **Closes:** the PLACEHOLDER `invert-direction` of stepper "stepper-z" (named "z" before ksk-xnrj) in
   `configs/printers/ender3-eddy-hwtest.kdl` and a check of the user-stated
   `rotation-distance 8` (Z is belted through a reduction gear; the
   2026-11-30 session never moved Z). **Precondition of every test that
@@ -6377,6 +6377,10 @@ does not show which of the two runs.
 
 - **Energised:** nothing moves; the Eddy USB on its own USB cable, not
   mounted (as 213/217).
+- **ksk-xnrj (2026-12-02):** the board's bus is now `i2c-bus "LDC-I2C"`
+  (one namespace per board) and the bench config's probe `eddy-probe
+  "probe"`; the image hash is now `0xfcc9680d7f4dea56` (same `--print`
+  command), so reflash once more before the host connects.
 - **ksk-i5di (2026-12-02):** the board file's bus settings moved to
   `i2c-bus "LDC" { speed-khz 400; internal-pull-ups #false }`, which
   changes the board hash again: the bench config's image now reports
@@ -6444,7 +6448,7 @@ does not show which of the two runs.
   the clock in each run.
 - **Do (Eddy USB):** the bench config as is (board bus, 400 kHz, pull-ups
   off): chip ids and 60 s of readings; then add `i2c-bus "ldc"
-  from="eddy:LDC" { speed-khz 100; internal-pull-ups #true; }` and repeat
+  from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }` and repeat
   without reflashing; then remove it again.
 - **Expected:** every run reads chip ids 0x5449 0x3055 and steady readings,
   no reflash between runs, and the same build hash reported each time.
@@ -6458,3 +6462,21 @@ does not show which of the two runs.
   the boot log may carry one `SdaStuck`/`SclStuck` bus warning: the task
   clears the (floating) bus once before the host's first configuration;
   nothing is read or pushed meanwhile (not a fault).
+
+## 247. Renamed board objects and config names after ksk-xnrj (needs the user)
+
+- **Energised:** nothing moves beyond what the tests that follow it ask.
+- [ ] **Closes:** ksk-xnrj (one namespace per board and per config): the
+  board hashes of the SKR Mini E3 V3.0 (`0x583d05fa6f9f6104`), the EBB36
+  (`0x6ab66634a7f1c94d`) and the Eddy USB changed with the renames
+  (`spi-bus "SPI1-BUS"`, `input "ENDSTOP-PB6"`.., `i2c-bus "LDC-I2C"`),
+  so every image built before it is refused at connect.
+- **Do:** reflash the SKR with `cargo build-fw
+  configs/printers/ender3-hwtest.kdl --device main` (Katapult; the
+  recovery as in Common setup), then `kiseki-cli --config
+  configs/printers/ender3-hwtest.kdl machine status` (or the session the
+  next test needs). Repeat for the Eddy USB with the 245 command.
+- **Expected:** the host connects and reports the new build hash
+  (`cargo build-fw ... --print` shows the expected one); an old image is
+  refused at connect with the build-hash message. The steppers now report
+  as `stepper-x`, `stepper-y`, `stepper-z` in the summary and logs.

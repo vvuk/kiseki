@@ -61,11 +61,51 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | only `chip`, `reference-clock` (each once; the bus's clock and pull-ups are children of the `i2c-bus`, and `i2c-khz`/`i2c-internal-pull-ups` here are refused with that pointer; the printer config's grammar, `docs/config.md` "Eddy-current probe") | an eddy-current probe fitted to the board (ksk-m73k). At most one. Board facts only: every other child (`offset`, coil settings, calibration) is refused as a printer setting. `kiseki-board` checks the names; the values are read by the printer config's parser (at printer load, in board mode and by `kiseki-cli board check`). Not a printer object until a printer config names it with `eddy-probe "<n>" from="<device>:<name>"`; a board-mode build (`cargo build-fw <board> --board`) compiles it in. In the hash as its children in a canonical text (formatting and comments do not count); absent from the hash when the board has none. Replaceable and removable in a `based-on` file |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
 
-Names may not contain `.`, `:` or `@`. Resource nodes (`stepper` through `header`)
-share one namespace; buses, links, jumpers and `shared` nodes each have their own,
-because they are referred to only from a typed context (`uart-bus "TMC"`,
-`spi-bus="SPI1"`, `jumper=`) and a bus is often named like the header that breaks
-it out (`spi-bus "SPI1"` and `header "SPI1"`).
+Names may not contain `.`, `:` or `@`.
+
+### One namespace per board
+
+User decision 2026-12-02 (ksk-xnrj): every named node of a board file
+shares one namespace, so a name alone says which object it is. After
+`based-on` layering (a node of the same type and name replaces the
+earlier one and is one node; a `remove` frees the name), no two nodes may
+share a name, whatever their types. A clash is refused at the later node,
+naming both nodes with their file and line:
+
+```text
+error: name `S` is used twice: spi-bus "S" at base.board.kdl:7:1 and i2c-bus "S" here
+  help: every named node of a board shares one namespace; rename one of them
+```
+
+What is in the namespace (the inventory, from `crates/kiseki-board/src/parse.rs`
+`NAMED_TYPES`):
+
+| kind | nodes |
+|---|---|
+| links | `link` |
+| buses | `uart-bus`, `spi-bus`, `i2c-bus` |
+| resources | `stepper`, `heater`, `fan`, `thermistor`, `rtd`, `input`, `output`, `led`, `neopixel`, `eeprom`, `sd-card`, `accelerometer`, `header` |
+| wiring | `jumper`, `shared` |
+| devices | `eddy-probe` |
+| MCU pins | every well-formed MCU pin name (`PA9`, `GPIO21`, `USB_DP`): no node may be named like a pin, whether or not the chip has it |
+
+Not names of the namespace: `board` and `mcu` (singletons); a header's
+pins, which are numbered inside the header (`EXP1.8`: pin 8 of the object
+`EXP1`; named header pins `EXP1.foo` would live inside the header too);
+the parts of a stepper (`X.diag`); the chip peripheral named inside a bus
+(`spi "SPI1"`), which is a fact about the chip, not an object; jumper
+positions. A reference resolves by name alone and still checks the kind:
+`sd-card ... spi-bus="SD"` where `SD` is the card says ``"`SD` is an
+sd-card on board <id>, not a spi-bus"``, and a printer reference to a pin
+without `@` says it is an MCU pin. The check is `kiseki_kdl::check_namespace`,
+shared with the printer config (`docs/config.md` "One namespace per
+config").
+
+Renamed for the rule: the SKR Mini E3 V3.0's `spi-bus "SPI1"` is
+`"SPI1-BUS"` (the header `SPI1` keeps its silkscreen name), the Eddy
+USB's `i2c-bus "LDC"` is `"LDC-I2C"` (the probe keeps `LDC`), and the
+EBB36's inputs `PB6`, `PB5`, `PB7` are `ENDSTOP-PB6`, `ENDSTOP-PB5`,
+`ENDSTOP-PB7` (PROPOSED names).
 
 The jumper named by `diag jumper=` must be a top-level `jumper` node. A
 `termination jumper=` and a thermistor's `jumper` child *declare* their jumper;
@@ -109,7 +149,7 @@ device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" id="toolhead"
 }
 
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     microsteps 16
     rotation-distance 40
     run-current 0.8                // amps, sent to the TMC2209 over main:TMC

@@ -437,6 +437,35 @@ Rules (all PROPOSED unless noted):
 * Reserved for later format versions (refused as "not supported yet"):
   `macro`.
 
+### One namespace per config (DECIDED by the user 2026-12-02, ksk-xnrj)
+
+Every named top-level node of a printer config shares one namespace, so
+a name alone says which object it is. After include/replace/remove
+layering (a node of the same type and name in a later layer replaces the
+earlier one and is one node; a `remove` frees the name), no two nodes may
+share a name, whatever their types. A clash is refused at the later node,
+naming both nodes with their file and line (`name `x` is used twice:
+stepper "x" at p.kdl:15:1 and axis "x" here`).
+
+The inventory (`crates/kiseki-config/src/parse.rs` `NAMED_TYPES`):
+`device`, `stepper`, `axis`, `heater`, `fan`, `temperature-sensor`,
+`led`, `neopixel`, `i2c-bus`, `eddy-probe`. Not in it: the singleton
+nodes (`machine`, `kinematics`, `extruder`, `probing`, `z-tilt`,
+`bed-mesh`) and children (a kinematics role, a `homing` block). Macros
+(design only, "Macros" below) would join it when they are built.
+Board objects are not in the config's namespace: they live in the
+board's (`docs/board-definition.md` "One namespace per board") and are
+referenced as `<device>:<name>`.
+
+A reference resolves by name alone and still checks the kind: a
+reference that finds the name on another kind says what it found
+(`kinematics role `x`: no stepper named `x` (`x` is an axis)`, `board
+`btt-skr-mini-e3-v3.0` has no stepper `SPI1-BUS` (`SPI1-BUS` is a
+spi-bus)`). Since axes are named by their letter, the example configs
+name their steppers `stepper-x`, `stepper-y`, `stepper-z` (PROPOSED
+convention); the Eddy USB bench config's probe is `eddy-probe "probe"`
+(its device is `eddy`).
+
 ### Device ids, `previous-id` and the `firmware` node (ksk-i0s8)
 
 The `id=` of a device's `link` is the id the device has. The host finds and checks
@@ -719,7 +748,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 fan "part" output="main:FAN0" { max-power 1.0; }
 fan "hotend-fan" output="main:FAN1" { heater "hotend"; on-above 50; }   // heater-linked
 fan "controller" output="main:FAN2" {                                   // motor-linked
-    with-motors { steppers "x" "y"; duty 1.0; idle-duty 0; off-delay 30; }
+    with-motors { steppers "stepper-x" "stepper-y"; duty 1.0; idle-duty 0; off-delay 30; }
 }
 temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; min-temp -20; max-temp 150; }
 fan "bay-fan" output="main:FAN1" {                                      // temperature-controlled
@@ -862,10 +891,10 @@ printer config names is not compiled into a printer-config image and is
 invisible to the machine.
 
 ```kdl
-i2c-bus "ldc" from="eddy:LDC" {       // the Eddy USB's bus: its settings overridden
+i2c-bus "ldc" from="eddy-usb:LDC-I2C" {   // the Eddy USB's bus (device "eddy-usb"): its settings overridden
     speed-khz 100                     // replaces the board's 400; internal-pull-ups stays the board's
 }
-eddy-probe "eddy" from="eddy:LDC" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl)
+eddy-probe "eddy" from="eddy-usb:LDC" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl)
     drive-current 15
     offset x=0 y=20
 }

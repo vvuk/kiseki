@@ -123,13 +123,13 @@ on hardware.
 kinematics "cartesian" {
     max-velocity 200
     max-accel 2000
-    x "x"
-    y "y"
-    z "z"
+    x "stepper-x"     // stepper names: unique in the config, so not "x" (the axis)
+    y "stepper-y"
+    z "stepper-z"
     e "extruder"
 }
 
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     rotation-distance 40
     microsteps 16
     run-current 0.58
@@ -211,7 +211,7 @@ Endstops belong to the axis, not to a motor. Three kinds:
 | form | homes against |
 |---|---|
 | `endstop "main:X-STOP" trigger="high" [pull="up"]` | a switch or probe on any free input pin the board breaks out (a board `input`, a header pin such as `main:EXP1.8`, or a raw pin `main:@PC14`) |
-| `endstop stall="x" threshold=80` | sensorless: the named stepper's TMC2209 stall output |
+| `endstop stall="stepper-x" threshold=80` | sensorless: the named stepper's TMC2209 stall output |
 | `endstop eddy-probe="eddy"` | the eddy probe |
 
 `trigger` is the electrical level that means "triggered". **Check it before
@@ -280,10 +280,11 @@ fan "hotend-fan" output="main:FAN1" {
 
 * A board that carries its own probe (the BTT Eddy USB) declares it in its
   board file; name it with `from=` instead of the pins:
-  `eddy-probe "eddy" from="eddy:LDC" { offset x=0 y=20; ... }`. The board
+  `eddy-probe "eddy" from="eddy-usb:LDC" { offset x=0 y=20; ... }`
+  (device `eddy-usb`: names are unique within a config). The board
   gives `chip` and `reference-clock` (any you write replaces the board's)
   and its bus with its clock and pull-ups; to change those, write
-  `i2c-bus "ldc" from="eddy:LDC" { speed-khz 100; }` (each child you write
+  `i2c-bus "ldc" from="eddy-usb:LDC-I2C" { speed-khz 100; }` (each child you write
   replaces the board's). `from=` cannot be combined with `bus=`.
   Simulator only so far.
 * The bus clock and pull-ups are set by the device when the probe is
@@ -306,7 +307,7 @@ fan "hotend-fan" output="main:FAN1" {
 * A fan with `with-motors` runs while the stepper drivers are enabled, for
   an electronics-bay fan: `fan "controller" output="main:FAN2" {
   with-motors { duty 1.0; idle-duty 0; off-delay 30; } }`. All four
-  settings are optional (`steppers "x" "y"` limits it to some steppers;
+  settings are optional (`steppers "stepper-x" "stepper-y"` limits it to some steppers;
   default every stepper). It runs whenever the motors hold, also outside a
   print, keeps running for `off-delay` seconds after they are released,
   and cannot be set with M106. It follows the drivers themselves: if the
