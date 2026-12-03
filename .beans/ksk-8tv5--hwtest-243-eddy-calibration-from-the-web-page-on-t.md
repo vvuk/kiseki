@@ -20,12 +20,18 @@ Implementation: ksk-z7rn
   built (`cd web && npm ci && npm run build`).
 - **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
   open `http://127.0.0.1:8780/#/calibration` (or the printer's address
-  with `--listen` and `--allow-origin`); Check the probe, Enable motors,
-  Home X Y, Start calibration, "Up 1 mm" (watch: the nozzle must go UP;
-  answer "Did Z go up on the Up jog?": the Down buttons appear only after
-  "Yes"; "No" would end the session without an emergency stop), lower with the Down buttons onto paper, "The paper
-  just drags: accept", then Home Z on the result.
-- **Expected:** one click moves once (buttons greyed until the answer and
-  the reading are in); the budget line counts down; the sweep's progress
-  advances; the result shows points, range, RMS, largest residual and the
-  file; Home Z succeeds at once.
+  with `--listen` and `--allow-origin`); the page since ksk-nbu7 has
+  three steps: step 1 "Move the sensor over the bed, then start" (Home X
+  Y first if offered), "Start eddy sensor calibration"; step 2 the Z
+  button grid (+0.05 to +25 and -0.05 to -25 mm): bring the nozzle just
+  down to the bed with them, then "Confirm: the nozzle touches the bed";
+  step 3 the calibration runs; then Home Z on the result. Also press
+  Abort once in step 2 of a second run.
+- **Speed:** each click runs at the force-move default speed, 5 mm/s (DECIDED
+  2026-12-02), capped by Z's limits; the small steps near the bed stay
+  slow, a 25 mm click takes about 5 s.
+- **Expected:** each click is one Z move of its distance (several quick
+  clicks all run, in order); Confirm stays grey until the moves sent have
+  finished; the sweep's progress advances; the result shows points,
+  range, RMS, largest residual and the file; Home Z succeeds at once;
+  Abort returns the page to step 1 with the reason.

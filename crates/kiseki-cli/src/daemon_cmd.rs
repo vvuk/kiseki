@@ -10,7 +10,7 @@
 //! kiseki-cli --daemon [SOCK] status            state summary, machine, heaters, job
 //! kiseki-cli --daemon [SOCK] gcode LINE...     one console line (answered when its motion ended)
 //! kiseki-cli --daemon [SOCK] home [x] [y] [z]  home (all axes without arguments)
-//! kiseki-cli --daemon [SOCK] force-move [x=MM] [y=MM] [z=MM]
+//! kiseki-cli --daemon [SOCK] force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
 //!                                              relative move, homed or not, no limit check;
 //!                                              every moved axis becomes unhomed
 //! kiseki-cli --daemon [SOCK] enable | disable | recover | reconnect
@@ -79,7 +79,7 @@ const COMMANDS: [&str; 21] = [
 ];
 
 const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
-force-move [x=MM] [y=MM] [z=MM] | \
+force-move [x=MM] [y=MM] [z=MM] [speed=MM/S] | \
 enable | disable | recover | reconnect | files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME | print FILE [--no-wait] | pause | resume | cancel | estop | \
 reload | abort | clear-queue | log [--after SEQ] [--limit N] | \
 eddy status|start|accept|abort";
@@ -697,6 +697,9 @@ mod upload_tests {
     fn force_move_arguments() {
         let p = super::parse_force_move(&["z=-120", "X=5"]).unwrap();
         assert_eq!((p.x, p.y, p.z), (Some(5.0), None, Some(-120.0)));
+        assert_eq!(p.speed, None);
+        let p = super::parse_force_move(&["z=-1", "SPEED=2.5"]).unwrap();
+        assert_eq!(p.speed, Some(2.5));
         for bad in [
             &[][..],
             &["z"],
@@ -704,6 +707,11 @@ mod upload_tests {
             &["e=1"],
             &["z=1", "z=2"],
             &["z=inf"],
+            &["z=1", "speed=0"],
+            &["z=1", "speed=-3"],
+            &["z=1", "speed=nan"],
+            &["z=1", "speed=1", "speed=2"],
+            &["speed=5"],
         ] {
             assert!(super::parse_force_move(bad).is_err(), "{bad:?}");
         }
@@ -719,22 +727,30 @@ mod upload_tests {
 /// `force-move` arguments: `x=MM`, `y=MM`, `z=MM`, each at most once, at
 /// least one.
 fn parse_force_move(rest: &[&str]) -> Result<ForceMoveParams, String> {
-    const U: &str = "force-move [x=MM] [y=MM] [z=MM]";
+    const U: &str = "force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]";
     let mut p = ForceMoveParams::default();
     for a in rest {
         let (k, v) = a
             .split_once('=')
             .ok_or_else(|| format!("`{a}` is not AXIS=MM ({U})"))?;
+        let speed = k.eq_ignore_ascii_case("speed");
         let v: f64 = v
             .parse()
             .ok()
-            .filter(|v: &f64| v.is_finite())
-            .ok_or_else(|| format!("`{a}`: not a distance in mm ({U})"))?;
+            .filter(|v: &f64| v.is_finite() && (!speed || *v > 0.0))
+            .ok_or_else(|| {
+                if speed {
+                    format!("`{a}`: not a speed above 0 mm/s ({U})")
+                } else {
+                    format!("`{a}`: not a distance in mm ({U})")
+                }
+            })?;
         let slot = match k.to_ascii_lowercase().as_str() {
             "x" => &mut p.x,
             "y" => &mut p.y,
             "z" => &mut p.z,
-            _ => return Err(format!("`{a}`: the axis is x, y or z ({U})")),
+            "speed" => &mut p.speed,
+            _ => return Err(format!("`{a}`: the key is x, y, z or speed ({U})")),
         };
         if slot.replace(v).is_some() {
             return Err(format!("`{k}` given twice ({U})"));

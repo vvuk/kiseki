@@ -463,9 +463,9 @@ jogs of at most 5 mm and three budget resets). Rows in
 
 * **Force-move** is a general machine command: `Machine::force_move([x,
   y, z])`, relative, homed or not, no limit, budget or direction check;
-  every axis given a nonzero distance becomes unhomed; 25 mm/s capped by
+  every axis given a nonzero distance becomes unhomed; 5 mm/s by default (optional `speed`, mm/s) capped by
   the config's toolhead and axis limits. Fronts: G-code `FORCE_MOVE X= Y=
-  Z=`, `kiseki-cli ... machine "force-move z=-5"`, the daemon's
+  Z= SPEED=`, `kiseki-cli ... machine "force-move z=-5"`, the daemon's
   `machine.force_move {x?, y?, z?}` (class queued, answered with an
   `OutputResult`; refused like any queued command during a print, while
   faulted or with the estop latched; none given: `bad-request`), and

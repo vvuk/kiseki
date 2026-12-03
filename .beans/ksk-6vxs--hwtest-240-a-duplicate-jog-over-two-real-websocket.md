@@ -1,6 +1,6 @@
 ---
 # ksk-6vxs
-title: "hwtest 240: A duplicate jog over two real WebSocket clients (ksk-ffhm) (needs the user)"
+title: "hwtest 240: Force-moves from two real WebSocket clients (ksk-ffhm, reworked by ksk-nbu7) (needs the user)"
 status: todo
 type: task
 priority: normal
@@ -14,10 +14,10 @@ Hardware test 240 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 Implementation: ksk-ffhm
 
 - **Energised:** as 239.
-- [ ] **Closes:** the stale-jog rule over real sockets: two clients sending
-  the same `eddy.jog` (same `session`, `jogs`) move Z once (one answer ok,
-  the other `busy` or `stale`).
-- **Do:** during an open session of 239, send the same `eddy.jog` request
-  (`mm` 0.1) from two WebSocket clients at once (e.g. two `websocat`
-  shells), then `eddy status`.
-- **Expected:** Z moved 0.1 mm (count up by one).
+- [ ] **Closes:** `machine.force_move` over real sockets: requests from
+  two clients are queued and each runs once, in arrival order (the
+  stale-jog rule this test used to check is gone, ksk-nbu7).
+- **Do:** during an open session of 239, send `{"method":
+  "machine.force_move", "params": {"z": 0.1}}` from two WebSocket clients
+  at once (e.g. two `websocat` shells).
+- **Expected:** both answer ok; Z moved 0.2 mm in total.

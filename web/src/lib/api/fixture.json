@@ -389,6 +389,7 @@
       "id": 25,
       "method": "machine.force_move",
       "params": {
+        "speed": 2.5,
         "x": -10.0,
         "y": 5.0,
         "z": -0.05

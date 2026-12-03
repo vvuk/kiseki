@@ -1,11 +1,11 @@
 ---
 # ksk-nbu7
 title: force-move (any axis, unhomes, no budget) replaces eddy jog; simplified calibration page
-status: in-progress
+status: completed
 type: feature
 priority: high
 created_at: 2026-12-03T04:08:47Z
-updated_at: 2026-12-03T07:07:43Z
+updated_at: 2026-12-03T18:00:00Z
 ---
 
 User request 2026-12-02, from the first calibration on hardware (session ksk-5ocr: Ender 3, SKR + Eddy USB). Getting an unhomed Z to the bed took ~74 mm: fourteen+ jogs of at most 5 mm and three budget resets.
@@ -39,4 +39,4 @@ Branch `nbu7` (simulator only; hardware tests 95, 193, 239, 240, 243, 244 rewrit
 - G-code `FORCE_MOVE X= Y= Z=` (resets the G92 offset of moved axes; refused from the console during a print); `kiseki-cli machine force-move x=.. z=..`; `zjog` and `eddy-probe-calibrate reset-jog` removed.
 - Daemon/API: `machine.force_move {x?,y?,z?}` (queued); removed `eddy.jog`, `eddy.reset-jog`, jog count, budget, the 1 s pickup rule, `ErrorCode::Stale`, the `hold_take` test hook; `eddy.accept {session}` refuses another session with `state`. `kiseki-cli --daemon force-move z=-5`; `eddy jog`/`reset-jog` removed.
 - Web `#/calibration` rewritten: step 1 start, step 2 Z grid (+/-0.05..25) with Confirm/Abort, step 3 progress and result; no direction check, no budget, no stale handling.
-- Docs: eddy-probe.md "User procedure", eddy-calibration-daemon-proposal.md (superseded note, section 16), decisions.md (new section, 14 rows marked SUPERSEDED), user guide 05/06/07/09, host-architecture, dev 08, AGENTS.md, hardware-test-queue (95, 96, 97, 191, 193, 194, 239, 240, 243, 244, the Z session rule).
+- Docs: eddy-probe.md "User procedure", eddy-calibration-daemon-proposal.md (superseded note, section 16), decisions.md (new section, 14 rows marked SUPERSEDED), user guide 05/06/07/09, host-architecture, dev 08, AGENTS.md, hwtest beans 95, 96, 97, 191, 193, 194, 239, 240, 243, 244 and the Z session rule in the probe hwtest parent bean ksk-jnvq.

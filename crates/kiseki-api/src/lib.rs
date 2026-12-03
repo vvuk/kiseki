@@ -266,6 +266,10 @@ pub struct ForceMoveParams {
     /// Z distance, mm (negative: down).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z: Option<f64>,
+    /// Speed, mm/s (finite, above 0; absent: 5 mm/s), still capped by the
+    /// configured axis limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
 }
 
 /// `eddy.accept` parameters.
@@ -1241,6 +1245,7 @@ mod tests {
                 x: Some(-10.0),
                 y: None,
                 z: Some(-0.05),
+                speed: Some(2.5),
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

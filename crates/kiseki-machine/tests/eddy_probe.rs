@@ -72,7 +72,7 @@ fn height(sim: &SimPrinter) -> f64 {
 fn paper(m: &Machine, sim: &SimPrinter) -> f64 {
     for step in [1.0, 0.1, 0.02] {
         while height(sim) > step * 1.2 {
-            m.force_move([None, None, Some(-step)]).unwrap();
+            m.force_move([None, None, Some(-step)], None).unwrap();
         }
     }
     let h = height(sim);
@@ -100,7 +100,7 @@ fn calibrate_then_home_z_within_tolerance() {
     // X/Y stay at the calibration point during the session.
     let before = sim.motor_steps();
     assert!(matches!(
-        m.force_move([Some(1.0), None, None]),
+        m.force_move([Some(1.0), None, None], None),
         Err(MachineError::Refused(_))
     ));
     assert_eq!(sim.motor_steps(), before);
@@ -169,15 +169,15 @@ fn force_move_any_distance_unhomes_the_moved_axes() {
     let (m, sim) = bring_up(&cfg, &opts(40.0));
     // Unhomed Z: one 30 mm move down, then 25 up, no budget.
     let z0 = sim.toolhead()[2];
-    m.force_move([None, None, Some(-30.0)]).unwrap();
+    m.force_move([None, None, Some(-30.0)], None).unwrap();
     assert!((z0 - sim.toolhead()[2] - 30.0).abs() < 0.01);
-    m.force_move([None, None, Some(25.0)]).unwrap();
+    m.force_move([None, None, Some(25.0)], None).unwrap();
     assert!((z0 - sim.toolhead()[2] - 5.0).abs() < 0.01);
     // Homed X and Y: a combined X/Y move unhomes both, Z untouched.
     m.home(&[Axis::X, Axis::Y]).unwrap();
     assert!(m.homed()[0] && m.homed()[1]);
     let t = sim.toolhead();
-    m.force_move([Some(-10.0), Some(5.0), None]).unwrap();
+    m.force_move([Some(-10.0), Some(5.0), None], None).unwrap();
     let t2 = sim.toolhead();
     assert!((t2[0] - t[0] + 10.0).abs() < 0.01, "{t:?} {t2:?}");
     assert!((t2[1] - t[1] - 5.0).abs() < 0.01, "{t:?} {t2:?}");
@@ -185,12 +185,12 @@ fn force_move_any_distance_unhomes_the_moved_axes() {
     assert!(!m.homed()[0] && !m.homed()[1]);
     // Only X moved: Y stays homed.
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.force_move([Some(-2.0), None, None]).unwrap();
+    m.force_move([Some(-2.0), None, None], None).unwrap();
     assert!(!m.homed()[0] && m.homed()[1]);
     // Not a number: refused before motion.
     let a = sim.motor_steps();
     assert!(matches!(
-        m.force_move([None, None, Some(f64::NAN)]),
+        m.force_move([None, None, Some(f64::NAN)], None),
         Err(MachineError::Refused(_))
     ));
     assert_eq!(a, sim.motor_steps());
@@ -199,13 +199,35 @@ fn force_move_any_distance_unhomes_the_moved_axes() {
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let a = sim.motor_steps();
     assert!(matches!(
-        m.force_move([Some(1e300), None, None]),
+        m.force_move([Some(1e300), None, None], None),
         Err(MachineError::Refused(_))
     ));
     assert!(m.homed()[0], "a refused force-move must not unhome");
     assert_eq!(a, sim.motor_steps());
+    // Speed: default 5 mm/s, `speed` overrides (capped by the axis limits),
+    // zero, negative and non-finite are refused before motion.
+    let d = m
+        .force_move([Some(-1.0), None, None], None)
+        .unwrap()
+        .duration;
+    let f = m
+        .force_move([Some(1.0), None, None], Some(10.0))
+        .unwrap()
+        .duration;
+    assert!(d > 1.5 * f, "default {d} s vs 10 mm/s {f} s");
+    let a = sim.motor_steps();
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                m.force_move([Some(1.0), None, None], Some(bad)),
+                Err(MachineError::Refused(_))
+            ),
+            "{bad}"
+        );
+    }
+    assert_eq!(a, sim.motor_steps());
     // Nothing to move: fine, nothing moves.
-    m.force_move([None, None, None]).unwrap();
+    m.force_move([None, None, None], None).unwrap();
     assert_eq!(a, sim.motor_steps());
     drop(m);
     sim.stop();

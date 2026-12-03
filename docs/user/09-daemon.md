@@ -364,8 +364,8 @@ kiseki-cli --daemon eddy accept         # this is Z = 0: sweep, fit, write the f
 kiseki-cli --daemon home z              # works at once with the new calibration
 ```
 
-`force-move [x=MM] [y=MM] [z=MM]` (API `machine.force_move`, G-code
-`FORCE_MOVE X= Y= Z=`) moves the named axes by that much, homed or not,
+`force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` (API `machine.force_move`, G-code
+`FORCE_MOVE X= Y= Z= SPEED=`) moves the named axes by that much, homed or not,
 with no limit check, no budget and no direction check (user decision
 2026-12-02): it goes exactly as far as you type. Every axis it moves
 becomes unhomed. It is a normal queued command: refused during a print,

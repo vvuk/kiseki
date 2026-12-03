@@ -643,7 +643,7 @@ trigger height, else `Homing` error); retract to trigger height + retract
 (absolute). Calibration: `eddy_probe_calibrate_start` (X/Y homed, move to
 `calibration-xy`, Z unhomed), then Z brought to the bed by
 `Machine::force_move` (any axis, relative, homed or not, no limit, budget
-or direction check, every moved axis unhomed, 25 mm/s capped by the
+or direction check, every moved axis unhomed, 5 mm/s by default (optional `speed`), capped by the
 config's limits; user decision 2026-12-02, ksk-nbu7; X/Y refused during
 the session), `eddy_probe_calibrate_accept`
 (Z = 0 here, one move up to the top + 0.5 mm, then sampling every step

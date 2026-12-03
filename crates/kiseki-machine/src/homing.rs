@@ -462,7 +462,11 @@ impl Inner {
 
     /// [`crate::Machine::force_move`] under the lock: relative motor move
     /// by toolhead-axis distances `d`, no limits; moved axes unhomed.
-    pub(crate) fn force_move(&mut self, d: [f64; 3]) -> Result<MoveReport, MachineError> {
+    pub(crate) fn force_move(
+        &mut self,
+        d: [f64; 3],
+        speed: f64,
+    ) -> Result<MoveReport, MachineError> {
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let targets: Vec<(usize, i128)> = (0..self.motors.len())
             .filter(|&i| self.motors[i].e == 0.0)
@@ -480,7 +484,7 @@ impl Inner {
             None
         } else {
             let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-            let (v, a) = self.limits(u, crate::machine::FORCE_MOVE_SPEED, None);
+            let (v, a) = self.limits(u, speed, None);
             Some(planner::plan(dist, v, a).map_err(MachineError::Refused)?)
         };
         for a in Axis::ALL {

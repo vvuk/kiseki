@@ -31,7 +31,7 @@
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the fan named `part` | `set_fan` |
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
-//! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>]` | relative move of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
+//! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
@@ -147,8 +147,8 @@ pub enum Command {
         /// Duty.
         duty: f64,
     },
-    /// FORCE_MOVE X= Y= Z=: relative distances, mm.
-    ForceMove([Option<f64>; 3]),
+    /// FORCE_MOVE X= Y= Z= SPEED=: relative distances, mm; speed, mm/s.
+    ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
     ZTiltAdjust,
     /// BED_MESH_CALIBRATE, G29.
@@ -612,11 +612,13 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
     }
 }
 
-/// `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>]`: keys in any case and order,
-/// each at most once, at least one.
+/// `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]`: keys in any
+/// case and order, each at most once, at least one distance; `SPEED`
+/// must be finite and above 0.
 fn parse_force_move(args: &str) -> Result<Command, String> {
-    const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>]";
+    const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
+    let mut speed: Option<f64> = None;
     for tok in args.split_whitespace() {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("FORCE_MOVE: `{tok}` is not KEY=VALUE ({USAGE})"));
@@ -625,6 +627,20 @@ fn parse_force_move(args: &str) -> Result<Command, String> {
             "X" => 0,
             "Y" => 1,
             "Z" => 2,
+            "SPEED" => {
+                if speed.is_some() {
+                    return Err(format!("FORCE_MOVE: `{k}` given twice"));
+                }
+                let s = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .ok_or_else(|| {
+                        format!("FORCE_MOVE: SPEED must be a speed above 0 mm/s, got `{v}`")
+                    })?;
+                speed = Some(s);
+                continue;
+            }
             _ => return Err(format!("FORCE_MOVE: unexpected `{tok}` ({USAGE})")),
         };
         if d[i].is_some() {
@@ -640,7 +656,7 @@ fn parse_force_move(args: &str) -> Result<Command, String> {
     if d.iter().all(Option::is_none) {
         return Err(format!("FORCE_MOVE: no distance given ({USAGE})"));
     }
-    Ok(Command::ForceMove(d))
+    Ok(Command::ForceMove(d, speed))
 }
 
 /// Which light a `SET_LED` form addresses: the BRIGHTNESS form an `led`,
@@ -1190,9 +1206,9 @@ impl Interpreter {
                     return Ok(Some(notes.join("\n")));
                 }
             }
-            Command::ForceMove(d) => {
+            Command::ForceMove(d, speed) => {
                 // `force_move` waits for queued motion first (a flush point).
-                let r = m.force_move(d);
+                let r = m.force_move(d, speed);
                 // A moved axis is unhomed, also after a fault or abort
                 // mid-move: its G92 offset no longer applies. A refusal
                 // that never started leaves the axis homed, offset kept.
@@ -1610,11 +1626,28 @@ mod tests {
         assert!(parse_line("Z_TILT_ADJUST RETRIES=3").is_err());
         assert_eq!(
             parse_line("FORCE_MOVE X=-10 y=5 Z=-5 ; down").unwrap(),
-            Some(Command::ForceMove([Some(-10.0), Some(5.0), Some(-5.0)]))
+            Some(Command::ForceMove(
+                [Some(-10.0), Some(5.0), Some(-5.0)],
+                None
+            ))
         );
         assert_eq!(
+            parse_line("force_move z=-1 Speed=2.5").unwrap(),
+            Some(Command::ForceMove([None, None, Some(-1.0)], Some(2.5)))
+        );
+        for bad in [
+            "FORCE_MOVE Z=1 SPEED=0",
+            "FORCE_MOVE Z=1 SPEED=-1",
+            "FORCE_MOVE Z=1 SPEED=nan",
+            "FORCE_MOVE Z=1 SPEED=abc",
+            "FORCE_MOVE Z=1 SPEED=1 SPEED=2",
+            "FORCE_MOVE SPEED=5",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
             parse_line("force_move Z=-120").unwrap(),
-            Some(Command::ForceMove([None, None, Some(-120.0)]))
+            Some(Command::ForceMove([None, None, Some(-120.0)], None))
         );
         for bad in [
             "FORCE_MOVE",

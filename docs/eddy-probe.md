@@ -940,9 +940,9 @@ G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, `kiseki-cli ... machine
 `kiseki-cli --daemon force-move z=-5`. Distances are relative, homed or
 not; there is no budget, no per-move limit and no direction check: any
 value is accepted and the user answers for it. Every axis it moves
-becomes unhomed. It moves at 25 mm/s capped by the configured axis and
-toolhead limits (PROPOSED; on the Ender 3 Z that is the Z axis's
-`max-velocity`). During a calibration session X/Y force-moves are
+becomes unhomed. It moves at 5 mm/s by default (`speed=MM/S` overrides it on every
+surface; user decision 2026-12-02), capped by the configured axis and
+toolhead limits (on the Ender 3 Z that is the Z axis's `max-velocity`). During a calibration session X/Y force-moves are
 refused like other X/Y motion (the sweep runs at the calibration X/Y).
 
 **Through the web page** `#/calibration` (simulator only, hardware test

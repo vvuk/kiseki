@@ -16,8 +16,8 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
 - [ ] **Closes:** probe Z homing accuracy.
 - **Do:** one session (Z session rule). Unhomed starts must be below
   the config's `home-max-approach` (10 mm, a first-run setting): home Z 5 times from unhomed starts of 3,
-  5 and 8 mm (raise with `eddy-probe-calibrate start; zjog <mm>;
-  eddy-probe-calibrate abort`, which leaves Z unhomed), then 5 times with Z
+  5 and 8 mm (raise with `force-move z=<mm>`, which leaves Z
+  unhomed), then 5 times with Z
   homed from 5, 10, 20 and 28 mm (`move Z..`; `position-max` is 30; the
   homed path is bounded by the known-Z floor, not by 10 mm). After each,
   record Z and a dial indicator / feeler reading at the same XY. End

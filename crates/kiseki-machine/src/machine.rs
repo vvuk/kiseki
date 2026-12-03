@@ -26,10 +26,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Requested speed of a force-move, mm/s, before the configured axis and
-/// toolhead limits cap it (PROPOSED 2026-12-02: slow enough to watch and
-/// stop a blind move, fast enough for 100 mm of Z in a few seconds where
-/// the axis allows it).
-pub const FORCE_MOVE_SPEED: f64 = 25.0;
+/// toolhead limits cap it (default, DECIDED 2026-12-02 (user): 5 mm/s,
+/// slow enough to watch and stop a blind move; every surface takes a
+/// `speed` to override it).
+pub const FORCE_MOVE_SPEED: f64 = 5.0;
 
 /// Machine life cycle (see `docs/host-architecture.md`, "Machine").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1787,10 +1787,24 @@ impl Machine {
     /// or not the axes are homed. No limit, budget or direction check
     /// applies (user decision 2026-12-02): the user answers for where the
     /// toolhead goes. Every axis given a nonzero distance becomes unhomed.
-    /// Speed [`FORCE_MOVE_SPEED`] capped by the configured velocity and
+    /// Speed `speed` mm/s (finite and positive, else refused; default
+    /// [`FORCE_MOVE_SPEED`]) capped by the configured velocity and
     /// acceleration limits. X/Y are still refused during an eddy probe
     /// calibration session (the sweep runs at the calibration X/Y).
-    pub fn force_move(&self, d: [Option<f64>; 3]) -> Result<MoveReport, MachineError> {
+    pub fn force_move(
+        &self,
+        d: [Option<f64>; 3],
+        speed: Option<f64>,
+    ) -> Result<MoveReport, MachineError> {
+        let speed = match speed {
+            None => FORCE_MOVE_SPEED,
+            Some(s) if s.is_finite() && s > 0.0 => s,
+            Some(s) => {
+                return Err(MachineError::Refused(format!(
+                    "force-move speed={s}: must be a finite speed above 0 mm/s"
+                )));
+            }
+        };
         let mut v = [0.0; 3];
         for a in Axis::ALL {
             if let Some(x) = d[a.index()] {
@@ -1809,7 +1823,7 @@ impl Machine {
         g.begin_op()?;
         g.eddy_probe_refuse_xy("force-move", v[0] != 0.0 || v[1] != 0.0)?;
         self.forget_tail();
-        g.force_move(v)
+        g.force_move(v, speed)
     }
 
     /// Move the toolhead in a straight line to `target` (absent axes keep

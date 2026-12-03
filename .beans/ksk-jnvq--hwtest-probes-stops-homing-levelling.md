@@ -43,10 +43,9 @@ configs/printers/ender3-eddy-hwtest.kdl machine`, one command per line; it
 warns before anything that releases and asks for `quit` twice).
 **Start:** carriage supported (resting on the bed or a block), bed
 clear; lift the carriage by hand to **20 mm above the bed measured with
-a ruler (never above 22 mm)** and hold it, `enable`. (The first-run
-`max-descent` 25 = 22 + 3: the budget covers that lift and no more; it
-is a last guard against a runaway sequence, not a stop at the bed. Every
-test below that lowers Z blind starts from that measured lift.) **End:** Z
+a ruler (never above 22 mm)** and hold it, `enable`. (Since ksk-nbu7,
+2026-12-02, Z is lowered blind by `force-move z=...`, which has no budget
+and no limit: every move goes exactly as far as typed.) **End:** Z
 lowered to a few mm or a block under the carriage, hand under it,
 `quit`, `quit`. Do not press Ctrl-C with the carriage over the bed (it
 releases 5 s later).

@@ -3014,8 +3014,13 @@ impl CommandThread {
                         ErrorCode::BadRequest,
                         "machine.force_move: no distance given (x, y, z in mm)",
                     ))
+                } else if p.speed.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+                    Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        "machine.force_move: speed must be finite and above 0 (mm/s)",
+                    ))
                 } else {
-                    self.typed(&m, Command::ForceMove([p.x, p.y, p.z]))
+                    self.typed(&m, Command::ForceMove([p.x, p.y, p.z], p.speed))
                 };
                 s.refresh(true);
                 s.respond(client, Some(id), r);

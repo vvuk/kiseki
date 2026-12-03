@@ -33,7 +33,7 @@ Implementation: ksk-qp36, ksk-k3gr
   check), restart the session and `home z`: refused before any motion
   with "plausible" in the message; restore the calibration.
   (b) No metal / coil lifted: the nozzle about 12 mm above the bed (193's
-  jogs, then `eddy-probe-calibrate abort`; above the config's explicit
+  force-moves, then `eddy-probe-calibrate abort`; above the config's explicit
   10 mm bound on purpose, so the bound ends the approach before the bed;
   without that line the approach would run the Z travel, the accepted
   trade-off); lift the coil off its mount and hold it in free air, `home z`.

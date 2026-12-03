@@ -14,11 +14,11 @@ Hardware test 96 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z probe: LDC1612 (90-105, 190-195)"; the test itself names no bean)
 
 - [ ] **Closes:** the calibration procedure and fit (`eddy-probe-calibrate`).
-- **Do:** one session (Z session rule: carriage lifted to 20 mm, ruler,
-  first-run `max-descent` 25): home X Y, `eddy-probe-calibrate
-  start`, `zjog 1` (must go up), bring the nozzle to the paper with
-  guarded jogs of your choosing (`zjog -5` while far, then smaller),
-  `eddy-probe-calibrate accept`. End with the carriage supported.
+- **Do:** one session (Z session rule: carriage lifted to 20 mm, ruler):
+  home X Y, `eddy-probe-calibrate start`, bring the nozzle down until it
+  just touches the bed with `force-move z=-<mm>` of your choosing
+  (large while far, then `z=-0.1`, `z=-0.05`), `eddy-probe-calibrate
+  accept`. End with the carriage supported.
 - **Expected:** fit RMS <= 0.05 mm (eddy-ng typically reports a few µm),
   monotonic, the generated `<printer>.eddy-probe.kdl` written next to the
   config; a reading after moving to Z 2 agrees with 2.0 within ±0.025 mm.

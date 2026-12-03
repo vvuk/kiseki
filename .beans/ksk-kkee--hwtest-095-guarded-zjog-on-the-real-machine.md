@@ -1,6 +1,6 @@
 ---
 # ksk-kkee
-title: "hwtest 095: Guarded zjog on the real machine"
+title: "hwtest 095: Force-move on the real machine (ksk-nbu7)"
 status: todo
 type: task
 priority: normal
@@ -13,36 +13,24 @@ Hardware test 95 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z probe: LDC1612 (90-105, 190-195)"; the test itself names no bean)
 
-- [ ] **Closes:** the manual jog bounds (`zjog`, fix round budget; 5 mm
-  per jog since 2026-12-01).
-- **Do:** **a copy of the first-run config with `calibrate { max-descent
-  8 }`** (the budget is exercised with this small value so the nozzle is
-  never commanded blind below a safe height; never exhaust the first-run
-  25 on the real bed). One session (Z session rule, but the carriage
-  lifted to **15 mm above the bed, measured with a ruler**). The lowest
-  height this test commands is 15 + 1 - 8 = **8 mm above the bed**; check
-  the ruler before the first downward jog. `home x y; eddy-probe-calibrate
-  start`, then:
-  1. `zjog 1` (must go up: 16 mm);
-  2. `zjog -5.5` (refused: over 5 mm per jog);
-  3. `zjog -5` (moves exactly 5: 11 mm), `zjog -2.5` (8.5 mm; down 7.5
-     of 8);
-  4. `zjog -1` (refused: 8.5 > the budget of 8, nothing moves), `zjog
-     -0.5` (accepted: 8 mm above the bed, down 8 of 8), `zjog -0.1`
-     (refused);
-  5. `eddy-probe-calibrate abort`, `eddy-probe-calibrate start`, `zjog -0.1`
-     (refused: the budget survives the abort);
-  6. `zjog 5` three times (13, 18, 23 mm: up 16 = 2 x 8, net up 8), then
-     `zjog 0.5` (refused: net up and total up bounds);
-  7. `eddy-probe-calibrate reset-jog` (prints the warning; the nozzle is 23 mm
-     up and visibly clear), `eddy-probe-calibrate abort`, `zjog -0.1`
-     (refused: no session).
-- **Expected:** each refusal says why and moves nothing; every accepted
-  step moves Z by exactly the asked amount (feeler / ruler); the nozzle
-  is never below 8 mm above the bed.
-- **Also (top of the axis):** with Z homed before `start`, an up jog past
-  the axis top is refused. With Z unhomed the top is unknown: starting
-  near the top (say 240 of 250 mm) the net-up allowance (8 mm here, 25
-  in the first-run config) can reach it and the carriage stalls against
-  the top (not the bed); do this part from mid-travel only and check the
-  refusal at the net-up bound.
+- [ ] **Closes:** force-move (user decision 2026-12-02; replaces the
+  guarded `zjog` and its budget): relative moves of unhomed and homed
+  axes, any distance, every moved axis unhomed afterwards.
+- **Do:** one session (Z session rule, carriage lifted to 20 mm, ruler).
+  `enable`, `home x y`, then:
+  1. `force-move z=1` (must go up: 21 mm), `force-move z=-10` (11 mm,
+     one move), `force-move z=-0.5` (10.5 mm): measure each with the
+     ruler or a feeler;
+  2. `force-move x=10 y=-5`: the head moves +10 in X and -5 in Y in one
+     straight move; `position` then shows X and Y unhomed;
+  3. `G1 X50` is refused (X not homed); `home x y` again;
+  4. `eddy-probe-calibrate start`, `force-move x=1` (refused: X/Y stay
+     at the calibration point), `force-move z=-1` (moves), `eddy-probe-
+     calibrate abort`;
+  5. through the daemon: `kiseki-cli --daemon force-move z=2` moves 2 mm
+     up.
+- **Speed:** 5 mm/s by default (DECIDED 2026-12-02), capped by the config's axis limits; `speed=` (mm/s, above 0) overrides it on every surface: try `force-move z=2 speed=2` once, and a `speed=0` is refused with nothing moving.
+- **Expected:** every accepted move goes exactly the asked distance at
+  no more than the config's axis speed (Z `max-velocity`); nothing
+  refuses a distance; each moved axis is unhomed afterwards and the
+  others keep their homing; the refusals move nothing.

@@ -333,7 +333,7 @@ export interface Methods {
   'gcode.run': { params: { line: string }; result: OutputResult };
   'machine.home': { params: { axes: string[] }; result: OutputResult };
   /** Relative distances in mm (absent: that axis stays); homed or not, no limit check; moved axes unhomed. */
-  'machine.force_move': { params: { x?: number; y?: number; z?: number }; result: OutputResult };
+  'machine.force_move': { params: { x?: number; y?: number; z?: number; speed?: number }; result: OutputResult };
   'machine.enable': { params: Empty; result: OutputResult };
   'machine.disable': { params: Empty; result: OutputResult };
   'machine.recover': { params: Empty; result: OutputResult };

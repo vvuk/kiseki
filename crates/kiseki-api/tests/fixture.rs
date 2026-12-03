@@ -309,6 +309,7 @@ fn fixture() -> Value {
             x: Some(-10.0),
             y: Some(5.0),
             z: Some(-0.05),
+            speed: Some(2.5),
         }),
     ];
     let output = OutputResult {

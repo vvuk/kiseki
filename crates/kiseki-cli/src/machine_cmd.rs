@@ -55,7 +55,7 @@
 //! every endstop: check the polarity with the switch open and pressed
 //! before the first homing), `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
-//! `shutdown`, `sleep <s>`, `force-move [x=<mm>] [y=<mm>] [z=<mm>]`
+//! `shutdown`, `sleep <s>`, `force-move [x=<mm>] [y=<mm>] [z=<mm>] [speed=<mm/s>]`
 //! (relative, homed or not, no limit check; every moved axis becomes
 //! unhomed; same as G-code `FORCE_MOVE`), or any G-code line of the supported subset
 //! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `eddy-probe`

@@ -168,6 +168,7 @@ fn fz_call(mm: f64) -> Call {
         x: None,
         y: None,
         z: Some(mm),
+        speed: None,
     })
 }
 
@@ -384,11 +385,13 @@ fn xy_motion_is_refused_during_a_session() {
             x: Some(1.0),
             y: None,
             z: None,
+            speed: None,
         },
         ForceMoveParams {
             x: None,
             y: Some(-1.0),
             z: Some(-0.1),
+            speed: None,
         },
     ] {
         let e = c.call(Call::MachineForceMove(p)).unwrap_err();
@@ -539,10 +542,31 @@ fn force_move_without_a_distance_is_a_bad_request() {
         x: Some(5.0),
         y: None,
         z: Some(2.0),
+        speed: None,
     }))
     .unwrap();
     let h = c.state().unwrap().machine.unwrap().homed;
     assert_eq!(h, [false, true, false]);
+    // A speed that is not above 0 or not finite is a bad request (the
+    // JSON transport cannot carry NaN; 0 and negatives it can).
+    let steps = r.motor_steps();
+    for bad in [0.0, -2.0] {
+        let e = c
+            .call(Call::MachineForceMove(ForceMoveParams {
+                z: Some(1.0),
+                speed: Some(bad),
+                ..ForceMoveParams::default()
+            }))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest, "{e}");
+    }
+    assert_eq!(r.motor_steps(), steps);
+    c.call(Call::MachineForceMove(ForceMoveParams {
+        z: Some(1.0),
+        speed: Some(2.0),
+        ..ForceMoveParams::default()
+    }))
+    .unwrap();
 }
 
 /// Review finding 3: a real machine fault while the command thread is

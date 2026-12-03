@@ -39,9 +39,9 @@ Implementation: ksk-xnrj
   `offset x= y=` too, e.g. 0 0, nothing in this test uses it), and then
   do the distance part in the interactive session with that config
   (carriage resting on the 30 mm block, `enable`, `home x y`,
-  `eddy-probe-calibrate start`, `zjog 1` first: it must go **up**; then
-  `zjog 5` four times = 20 mm believed, measure). A wrong guess for
-  `invert-direction` moves that first 1 mm jog down, harmless with the
+  `force-move z=1` first: it must go **up**; then `force-move z=20` =
+  20 mm believed, measure). A wrong guess for
+  `invert-direction` moves that first 1 mm down, harmless with the
   carriage 30 mm above the bed (the block is under it, not the bed).
   Replace the provisional `offset` with the measured one afterwards.
 - **Expected:** 8 mm of carriage travel per revolution (user-stated;
