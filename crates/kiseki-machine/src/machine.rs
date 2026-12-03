@@ -2042,12 +2042,38 @@ impl Machine {
     /// thread does not wait.
     pub fn queue_dwell(&self, d: Duration) -> Result<(), MachineError> {
         let (pose, g0) = {
-            let g = lock(&self.inner);
+            let mut g = lock(&self.inner);
             g.require_ready("dwell")?;
+            // As for a move: an abort requested while the queue was idle
+            // is dropped (it would otherwise end this dwell at once).
+            if !g.engine.active() && self.queue.lock().idle {
+                g.begin_op()?;
+            }
             (g.queued_pose(), self.queue.lock().fault_gen)
         };
         self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0, None)
             .map(|_| ())
+    }
+
+    /// End the dwell (G4) being waited out now and go on with what is
+    /// queued after it: nothing is dropped, no fault (`machine.skip_dwell`,
+    /// user decision 2026-12-03). An idle dwell ends at once; a dwell
+    /// inside a run of moves (committed in parts as print time reaches
+    /// it) ends after its committed part, within about half a second. A
+    /// dwell not yet reached is not touched. Heat waits and other
+    /// waits are untouched. Returns whether a dwell was being waited out;
+    /// with none it does nothing and does not arm itself for a later one.
+    pub fn skip_dwell(&self) -> bool {
+        let now = self.clock.now();
+        let mut s = self.queue.lock();
+        if !(s.dwelling || s.dwell_from.is_some_and(|t| now >= t)) {
+            return false;
+        }
+        s.skip_dwell = true;
+        s.kicked = true;
+        drop(s);
+        self.queue.notify_all();
+        true
     }
 
     /// Run `f` on the motion thread when print time reaches the end of the

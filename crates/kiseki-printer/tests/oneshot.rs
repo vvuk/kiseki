@@ -313,3 +313,36 @@ fn a_failed_bring_up_is_not_ready_once_with_the_owner_hint() {
     assert_eq!(code, oneshot::EXIT_NOT_READY);
     assert!(!why.contains("hint"), "{why}");
 }
+
+/// ksk-gkco: the first stop during `exec 'G4 S600'` ends the idle dwell
+/// at once (no fault): exit 130 promptly, the machine stays ready.
+#[test]
+fn a_first_stop_ends_an_exec_dwell_promptly() {
+    let r = Rig::new(8, None);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    c.call(Call::MachineEnable).unwrap();
+    let clock = c.handle().clock().clone();
+    let s2 = std::sync::Arc::new(Signals::default());
+    let s3 = s2.clone();
+    let k = clock.clone();
+    let t = clock
+        .spawn("stopper", move || {
+            k.sleep(Duration::from_secs(5));
+            s3.stop();
+        })
+        .unwrap();
+    let t0 = clock.now();
+    let lines: Vec<String> = ["G4 S600", "M114"].map(String::from).to_vec();
+    let code = oneshot::exec_lines(&c, &lines, &s2, &mut |o| {
+        if let Out::Error(e) = o {
+            eprintln!("{e}");
+        }
+    });
+    t.join().unwrap();
+    assert_eq!(code, oneshot::EXIT_SIGNAL);
+    let took = clock.elapsed(t0);
+    assert!(took < Duration::from_secs(7), "{took:?}");
+    let d = c.state().unwrap();
+    assert_ne!(d.summary, Summary::Faulted, "{d:?}");
+}

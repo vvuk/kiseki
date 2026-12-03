@@ -687,7 +687,7 @@ else), repeated every 20 ms until the command thread has left it, so a
 `job.start` caught between being taken and its job existing is not
 missed; a command taken from the queue after the shutdown began is
 answered `cancelled`. Bounded (DECIDED 2026-11-30, user): if the command has not ended
-after 1 s of that (a console dwell, which an abort does not end; a job
+after 1 s of that (a job
 whose homing would finish first), the machine is halted
 (`Machine::halt("daemon shutting down")`), which ends it; after 5 s the
 daemon stops repeating and goes on closing (it still joins the command
@@ -1113,8 +1113,9 @@ updated).
 | method | class | answer | what it does |
 |---|---|---|---|
 | `config.reload` | queued (also `SIGHUP`) | `{outcome, errors, output, machine}`, `outcome` one of `unchanged`, `invalid`, `reloaded` | section 6: the file is loaded again (`DaemonOptions::reload`, a `ConfigLoader`; `kiseki-daemon` uses the start-up loader: same file, board directories and `--sim` adjustments). Invalid: `errors` holds the diagnostics, nothing changes (with no config loaded yet the state's diagnostics are replaced). Equal to the running config (`same_config`: `Debug` without warnings and without the board files' `origins` positions, cut out with a scanner that knows the string literals; text that cannot be cut cleanly counts as changed): nothing happens. Changed: the session ends as for `session.reconnect` (`Machine::shutdown`: heaters off, every device halted, motors released; the telemetry tap keeps its sockets), the new config is taken (state `config` updated, `config-error` left), a fresh console interpreter, and a bring-up; a failed bring-up is `reloaded` with `machine: null` and the 2 s retry continues with the new config. Allowed in `config-error`, `no-device`, `idle`, `faulted`, `shutdown` (section 3's table), and while an estop is latched |
-| `machine.abort` | immediate | `{running, effect}`: the queued method that was running (`null`: none) and `effect`: `nothing`, `signalled` (passed on; it ends at its next check, a dwell does not look: not a guarantee) or `not-abortable` (`config.reload`, `session.reconnect`, `machine.recover`: nothing was done, no mark set, no `Machine::abort`) | `Machine::abort` on the running console or typed command (see below). Refused while `printing` or `paused`. `estop` is the reliable stop |
+| `machine.abort` | immediate | `{running, effect}`: the queued method that was running (`null`: none) and `effect`: `nothing`, `signalled` (passed on; it ends at its next check; an idle dwell is now ended, user decision 2026-12-03) or `not-abortable` (`config.reload`, `session.reconnect`, `machine.recover`: nothing was done, no mark set, no `Machine::abort`) | `Machine::abort` on the running console or typed command (see below). Refused while `printing` or `paused`. `estop` is the reliable stop |
 | `queue.clear` | immediate | `{dropped}` | every queued command not yet started, of every client, is answered `cancelled` ("cancelled by queue.clear") and dropped; the running one goes on; a dropped `job.start` unblocks the queue. Every state |
+| `machine.skip_dwell` | immediate | `{skipped}` | ends the dwell (`G4`) being waited out and goes on with the next line: console line, `gcode.batch`, a job (also while `printing`/`paused`; not an abort); nothing dropped, no fault, no abort mark. An idle dwell ends at once; a dwell inside a run of moves is committed in parts of 250 ms as print time reaches it, and skip turns its uncommitted rest into nothing (it ends within about 0.5 s). A dwell not yet reached, a heat wait (`M109`/`M190`) or any other wait is untouched; `skipped: false` then, and nothing is armed for a later dwell (DECIDED 2026-12-03; ksk-autx) |
 | `log.get` | read | `{events, more, first_seq}` | a page of the kept event log (500, the `event` topic's), oldest first: `after` (a `seq`), `limit` (default 100, at most 500). Copied under the publisher's short lock; no machine lock, no file access. It shows nothing a subscriber to `event` does not already get; the console log is not served. Values out of range or of the wrong type are `bad-request`; `limit` 0 gives 1; an `after` past the end gives an empty page; a positional `params` array is read as `[after, limit]` (serde's sequence form, harmless, not a supported form) |
 
 **Abort, cancel and the emergency stop.** Three different things:
@@ -1125,7 +1126,7 @@ updated).
 | refused | never | while printing or paused (PROPOSED) | without a job |
 | motion | halted on every device | a move, homing or probing ends on the abort flag and **faults** the machine (every device halted, homing lost) | stopped cleanly at the job's end of motion |
 | heaters | off | off when the operation faults; a heat wait (M109/M190) ends with every target 0 and no fault; otherwise unchanged | off (the job's end) |
-| a dwell (`G4`) | ended (the halt) | **not ended**: runs to its end | the job's |
+| a dwell (`G4`) | ended (the halt) | an idle dwell (nothing moving) is **ended without a fault**: the motion queued behind it is dropped as for a stop request, the line or batch is answered `cancelled`, the machine stays ready (DECIDED 2026-12-03, ksk-gkco); a dwell inside a run of moves faults as an aborted move does | the job's |
 | reload, reconnect running | the new machine halted as it comes up | not ended (both are bounded; nothing moves); answered `effect: not-abortable` | n/a |
 | queued commands | all cancelled | **kept**: they run next (refused while faulted); `queue.clear` drops them | n/a (nothing queues during a job) |
 | latch | set; only a later `machine.recover` clears it | none: `machine.recover` (or nothing, after a heat wait) | none |
@@ -1185,7 +1186,7 @@ it up, a second reload or a reconnect leaves `no-device`). `queue.clear` with fo
 the fixture.
 
 **Known and left**: the abort window above (ksk-3qge); `machine.abort`
-does not end a dwell (ksk-3qge); `files.list` on the intake thread,
+did not end a dwell (ended since: ksk-gkco, below); `files.list` on the intake thread,
 server threads not joined and no CAN test (ksk-2j7t's other items, now
 bean ksk-e8bj).
 
@@ -1354,6 +1355,7 @@ paused; everything else is refused `refused`, nothing done):
 |---|---|
 | `M104`, `M140` (no wait) | `Machine::set_temperature` at once (not queued at the planning point). While printing (running or pausing), a target below the extrusion minimum for the extruder's heater is refused: the next extruding move would fault the machine (cold extrusion at commit). Paused, any target is allowed |
 | `M106`, `M107` | `Machine::set_fan` at once, the same fan rule as the file's `M106` (`P` index among the manual fans, else `part`) |
+| `SET_FAN FAN= SPEED=` | `Machine::set_fan` at once, as `M106` (a fan bound by `with-motors` or `cool`, or an unknown fan, refused; DECIDED 2026-12-03) |
 | `M105`, `M114` | report (M114 in the job's coordinates) |
 | `M220`, `M221` | change the job's speed and flow factors: the stated intent of those lines during a print; they apply from the planning point on and stay for the rest of the job |
 | `SET_LED` | queued at the planning point, as from the file |

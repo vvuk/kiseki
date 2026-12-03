@@ -410,6 +410,15 @@ pub(crate) struct QueueState {
     /// A stop requested by the command thread ([`crate::Machine::stop_motion`]):
     /// handled by the motion thread like a cold-extrusion stop.
     pub stop_req: Option<String>,
+    /// An idle dwell (G4 with nothing running, `Engine::idle_until`) is
+    /// being waited out: set and cleared by the motion thread only.
+    pub dwelling: bool,
+    /// [`crate::Machine::skip_dwell`] asked to end the idle dwell in
+    /// progress (taken by the motion thread; never outlives that dwell).
+    pub skip_dwell: bool,
+    /// A dwell inside a run is under way from this instant (its rest not
+    /// yet committed, so it can still be ended): set by the motion thread.
+    pub dwell_from: Option<Instant>,
     /// With pressure advance: the extruder's junction speed step and the
     /// advance window, `(e_jump, e_window)` of the cornering parameters
     /// (`Inner::advance_limits`); `None` without (the config's
@@ -444,6 +453,9 @@ impl QueueState {
             fault: None,
             stopped: None,
             stop_req: None,
+            dwelling: false,
+            skip_dwell: false,
+            dwell_from: None,
             e_jump: None,
             shaping_gen: 0,
         }
@@ -457,7 +469,17 @@ struct WinItem {
     exempt: bool,
     spec: MoveSpec,
     after: Vec<(Duration, PrintAction)>,
+    /// The rest of a dwell inside a run whose first part is committed:
+    /// the print time the dwell started at (`machine.skip_dwell` may end
+    /// it; [`DWELL_PIECE`]).
+    dwell_start: Option<f64>,
 }
+
+/// A dwell inside a run longer than this past the commit horizon is
+/// committed in parts of at least this length as print time reaches it,
+/// so `Machine::skip_dwell` can end it (the committed part still runs:
+/// at most this plus the horizon). impl.
+const DWELL_PIECE: Duration = Duration::from_millis(250);
 
 /// One motor's stream log: the segments not known to be completed, for
 /// probes and the final check (bit-exact, like `Mirror`).
@@ -810,6 +832,9 @@ impl Inner {
         s.pending.clear();
         s.stopped = None;
         s.stop_req = None;
+        s.dwelling = false;
+        s.skip_dwell = false;
+        s.dwell_from = None;
         s.tail = None;
         s.last = None;
         s.idle = true;
@@ -922,6 +947,7 @@ impl Inner {
                 exempt: true,
                 spec: MoveSpec::dwell(pose, 0.0),
                 after: Vec::new(),
+                dwell_start: None,
             });
         }
         eng.window = kept;
@@ -982,6 +1008,25 @@ impl Inner {
             eng.stalled = true;
             clk.sleep(d);
         }
+        // An abort during an idle dwell (nothing moves, nothing runs): the
+        // dwell ends and what is queued behind it is dropped as for a stop
+        // request, without a fault (user decision 2026-12-03, ksk-gkco).
+        if !eng.active() && eng.idle_until.is_some() && self.abort.load(Ordering::SeqCst) {
+            eng.idle_until = None;
+            {
+                let mut s = q.lock();
+                s.dwelling = false;
+                s.skip_dwell = false;
+            }
+            let reason = self.abort_reason("aborted");
+            self.queue_stop(
+                q,
+                eng,
+                format!("dwell ended: {reason}; the rest of the queue was dropped"),
+            );
+            self.set_idle(q, eng);
+            return Ok(None);
+        }
         if eng.active() && self.abort.load(Ordering::SeqCst) {
             return Err(Lost {
                 device: None,
@@ -1004,6 +1049,11 @@ impl Inner {
                  queue was dropped"
             );
             eng.idle_until = None;
+            {
+                let mut s = q.lock();
+                s.dwelling = false;
+                s.skip_dwell = false;
+            }
             if eng.run.is_some() && !eng.window.is_empty() {
                 self.stop_window(eng);
                 eng.req_stop = Some(msg);
@@ -1032,12 +1082,18 @@ impl Inner {
             let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
             let mut pulled_time = 0.0;
             loop {
+                if s.skip_dwell && eng.idle_until.is_some() {
+                    // `Machine::skip_dwell`: the idle dwell ends now.
+                    s.skip_dwell = false;
+                    eng.idle_until = None;
+                }
                 if eng.idle_until.is_some_and(|t| now < t) && eng.run.is_none()
                     || eng.cold_fault.is_some()
                 {
                     break;
                 }
                 eng.idle_until = None;
+                s.dwelling = false;
                 // The plan is stale for items pulled in this pass: count
                 // them at their shortest possible duration until replanned.
                 // At least two moves are always taken: the front one is not
@@ -1061,12 +1117,15 @@ impl Inner {
                         {
                             // Nothing moves: just wait.
                             eng.idle_until = Some(now + secs(d));
+                            s.dwelling = true;
+                            s.skip_dwell = false;
                             continue;
                         }
                         eng.window.push_back(WinItem {
                             exempt: false,
                             spec,
                             after: Vec::new(),
+                            dwell_start: None,
                         });
                         eng.dirty = true;
                     }
@@ -1119,7 +1178,16 @@ impl Inner {
             }
             self.start_run(eng)?;
         }
+        self.skip_run_dwell(q, eng);
         self.commit(eng)?;
+        {
+            // The dwell under way inside the run, for `Machine::skip_dwell`.
+            let from = match (&eng.run, eng.window.front()) {
+                (Some(r), Some(w)) => w.dwell_start.map(|t| at_pt(r.epoch, t)),
+                _ => None,
+            };
+            q.lock().dwell_from = from;
+        }
         if let Some(r) = eng.cold.take() {
             // Nothing more runs: drop what is pending and pull no more.
             eprintln!("machine: cold extrusion while printing: {r}; decelerating, then faulting");
@@ -1259,6 +1327,25 @@ impl Inner {
             self.fire(f, at_pt(epoch, t), &mut eng.stats)?;
         }
         Ok(())
+    }
+
+    /// `Machine::skip_dwell` for a dwell inside a run: the uncommitted rest
+    /// of the dwell under way (the window's front, its first part
+    /// committed) becomes a zero dwell, so the moves after it follow the
+    /// committed part. A request with no such dwell is dropped.
+    fn skip_run_dwell(&mut self, q: &Queue, eng: &mut Engine) {
+        let asked = std::mem::take(&mut q.lock().skip_dwell);
+        if !asked {
+            return;
+        }
+        if let Some(w) = eng.window.front_mut()
+            && w.dwell_start.is_some()
+            && let Kind::Dwell(_) = w.spec.kind
+        {
+            w.spec.kind = Kind::Dwell(0.0);
+            w.dwell_start = None;
+            eng.dirty = true;
+        }
     }
 
     /// Lookahead over the window from the committed exit speed.
@@ -1514,6 +1601,47 @@ impl Inner {
                 break;
             }
             let (spec, exempt) = (front.spec, front.exempt);
+            // A long dwell is committed in parts as print time reaches it
+            // (`DWELL_PIECE`): its rest stays at the window's front.
+            if let Kind::Dwell(d) = spec.kind
+                && !exempt
+            {
+                let piece = DWELL_PIECE.as_secs_f64();
+                let part = (npt + horizon - run.committed_end).max(piece);
+                if d > part + piece {
+                    let start = front.dwell_start.unwrap_or(run.committed_end);
+                    let mut head = spec;
+                    head.kind = Kind::Dwell(part);
+                    let first = front.dwell_start.is_none();
+                    if let Some(f) = eng.window.front_mut() {
+                        f.spec.kind = Kind::Dwell(d - part);
+                        f.dwell_start = Some(start);
+                    }
+                    if let Some(p) = eng.plan.first_mut() {
+                        p.1.tc = d - part;
+                    }
+                    let tr = Trapezoid {
+                        v0: 0.0,
+                        vp: 0.0,
+                        v1: 0.0,
+                        accel: 1.0,
+                        t1: 0.0,
+                        tc: part,
+                        t3: 0.0,
+                        length: 0.0,
+                    };
+                    let sp = eng.plan.first().map(|p| p.0).unwrap_or_default();
+                    let w = WinItem {
+                        exempt: false,
+                        spec: head,
+                        after: Vec::new(),
+                        dwell_start: (!first).then_some(start),
+                    };
+                    self.commit_move(eng, w, sp, tr, false)?;
+                    committed_any = true;
+                    continue;
+                }
+            }
             if !exempt
                 && run.last_spec.is_some()
                 && let Err(r) = self.commit_guard(&spec)
@@ -1582,7 +1710,9 @@ impl Inner {
                     st.stops += 1;
                 }
             }
-            Kind::Dwell(_) => st.dwells += 1,
+            // A dwell committed in parts counts once (its first part).
+            Kind::Dwell(_) if w.dwell_start.is_none() => st.dwells += 1,
+            Kind::Dwell(_) => {}
         }
         st.planned_s += tr.duration();
         let epoch = run.epoch;

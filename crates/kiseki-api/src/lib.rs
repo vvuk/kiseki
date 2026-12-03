@@ -411,11 +411,16 @@ pub enum Call {
     /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
     /// look at the machine.
     MeshGet,
+    /// `machine.skip_dwell` -> [`SkipDwellResult`]: end the dwell (`G4`)
+    /// being waited out now and go on with the next line (console, batch
+    /// or job; also while printing). Nothing dropped, no fault; heat waits
+    /// are not ended. With no dwell it does nothing.
+    MachineSkipDwell,
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 30] = [
+pub const METHODS: [(&str, Class); 31] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -433,6 +438,7 @@ pub const METHODS: [(&str, Class); 30] = [
     ("estop", Class::Immediate),
     ("config.reload", Class::Queued),
     ("machine.abort", Class::Immediate),
+    ("machine.skip_dwell", Class::Immediate),
     ("queue.clear", Class::Immediate),
     ("log.get", Class::Read),
     ("files.delete", Class::Immediate),
@@ -470,6 +476,7 @@ impl Call {
             Self::Estop => "estop",
             Self::ConfigReload => "config.reload",
             Self::MachineAbort => "machine.abort",
+            Self::MachineSkipDwell => "machine.skip_dwell",
             Self::QueueClear => "queue.clear",
             Self::LogGet(_) => "log.get",
             Self::FilesDelete(_) => "files.delete",
@@ -545,6 +552,7 @@ impl Call {
             "estop" => Self::Estop,
             "config.reload" => Self::ConfigReload,
             "machine.abort" => Self::MachineAbort,
+            "machine.skip_dwell" => Self::MachineSkipDwell,
             "queue.clear" => Self::QueueClear,
             "log.get" => Self::LogGet(p(method, params)?),
             "files.delete" => Self::FilesDelete(p(method, params)?),
@@ -767,8 +775,8 @@ pub enum AbortEffect {
     Nothing,
     /// The abort was passed to the running console or typed command (or
     /// stopped a taken command from starting). The operation ends at its
-    /// next check: a dwell (`G4`) does not look, so even this is not a
-    /// guarantee; `estop` is the reliable stop.
+    /// next check (a dwell with nothing moving ends without a fault, the
+    /// rest of the queue dropped); `estop` is the reliable stop.
     Signalled,
     /// A command is running that an abort cannot end (`config.reload`,
     /// `session.reconnect`, `machine.recover`: each is bounded): nothing
@@ -783,6 +791,14 @@ pub struct AbortResult {
     pub running: Option<String>,
     /// Whether the abort was passed on to it.
     pub effect: AbortEffect,
+}
+
+/// Result of `machine.skip_dwell`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkipDwellResult {
+    /// A dwell was being waited out and was ended (`false`: none was; a
+    /// dwell planned inside a run of moves is not ended either).
+    pub skipped: bool,
 }
 
 /// Result of `queue.clear`.
@@ -1554,6 +1570,7 @@ mod tests {
             Call::Estop,
             Call::ConfigReload,
             Call::MachineAbort,
+            Call::MachineSkipDwell,
             Call::QueueClear,
             Call::LogGet(LogGetParams {
                 after: Some(3),

@@ -346,6 +346,10 @@ export interface ReloadResult {
   output: string[];
   machine: S;
 }
+export interface SkipDwellResult {
+  /** A dwell (G4) being waited out was ended; false: none was. */
+  skipped: boolean;
+}
 export interface AbortResult {
   /** The queued command that was running; null: none. */
   running: S;
@@ -472,6 +476,7 @@ export interface Methods {
   estop: { params: Empty; result: EstopResult };
   'config.reload': { params: Empty; result: ReloadResult };
   'machine.abort': { params: Empty; result: AbortResult };
+  'machine.skip_dwell': { params: Empty; result: SkipDwellResult };
   'queue.clear': { params: Empty; result: QueueClearResult };
   'log.get': { params: { after: N; limit: N }; result: LogResult };
   'files.delete': { params: { name: string }; result: FilesDeleteResult };

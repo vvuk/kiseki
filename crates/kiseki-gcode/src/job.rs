@@ -853,6 +853,12 @@ impl Runner<'_> {
                 self.m.set_fan(&name, duty).map_err(failed)?;
                 Ok(Vec::new())
             }
+            // SET_FAN (user decision 2026-12-03): as M106, at once; a fan
+            // bound by `with-motors` or `cool` is refused by `set_fan`.
+            Command::NamedFan { name, duty } => {
+                self.m.set_fan(&name, duty).map_err(failed)?;
+                Ok(Vec::new())
+            }
             // Read only, or the job's own factors (the stated intent of
             // M220/M221 during a print): through the job's interpreter.
             c @ (Command::ReportTemps
@@ -866,7 +872,7 @@ impl Runner<'_> {
                 "M109/M190 wait for the heater: not from the console while a job prints or is paused (M104/M140 set the target at once)".into(),
             )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_LED); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED); cancel the job first",
                 command_name(&c)
             ))),
         }

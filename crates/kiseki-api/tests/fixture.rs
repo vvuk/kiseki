@@ -302,6 +302,7 @@ fn fixture() -> Value {
         Call::Estop,
         Call::ConfigReload,
         Call::MachineAbort,
+        Call::MachineSkipDwell,
         Call::QueueClear,
         Call::LogGet(LogGetParams {
             after: Some(2),
@@ -385,6 +386,7 @@ fn fixture() -> Value {
                 running: Some("gcode.run".into()),
                 effect: AbortEffect::Signalled,
             }),
+            Call::MachineSkipDwell => serde_json::to_value(SkipDwellResult { skipped: true }),
             Call::QueueClear => serde_json::to_value(QueueClearResult { dropped: 3 }),
             Call::LogGet(_) => serde_json::to_value(LogResult {
                 events: vec![Event {

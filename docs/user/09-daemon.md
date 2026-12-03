@@ -172,7 +172,7 @@ with the default action.
 running now (a slow move, a homing, a probing run, a heat wait) to end.
 It says what it did: abort requested, or the command cannot be aborted (a
 reload, reconnect or recover), or nothing was running. It is a request,
-not a guarantee (a dwell does not end); the emergency stop is the
+not a guarantee; the emergency stop is the
 reliable stop:
 
 * a move, homing or probing stops, and the machine is `faulted` (every
@@ -183,8 +183,10 @@ reliable stop:
   waits behind: those commands run next (and are refused while the
   machine is faulted). `clear-queue` drops them first if they should not
   run;
-* it does **not** end a dwell (`G4`): that runs to its end; use the
-  emergency stop;
+* a dwell (`G4`) with nothing moving ends at once without a fault: the
+  motion queued behind it is dropped, the line is answered `cancelled`
+  and the machine stays ready (a dwell between moves of a run faults as
+  a move does);
 * it is refused during a print (use `cancel`, or the emergency stop);
 * with nothing running it does nothing.
 
@@ -298,8 +300,7 @@ before a byte is sent, with a hint to use `kiseki-cli`.
 | 130 | the first Ctrl-C / SIGTERM: the job cancelled cleanly or the line aborted |
 | 131 | a second one: emergency stop; a third exits at once |
 
-SIGHUP is ignored. A first signal during a long `G4` takes effect when the
-dwell ends.
+SIGHUP is ignored. A first signal during a long `G4` ends it at once.
 
 Options of the daemon and every command (before the command):
 `--unknown POLICY` (unknown G-code: `harmless`, `error`, `warn`,
@@ -318,6 +319,7 @@ the socket:
 
 | request | does | standalone |
 |---|---|---|
+| `machine.skip_dwell` | ends the `G4` being waited out (console, a batch or a print, also while printing) and goes on with the next line; nothing else is dropped. A heat wait is not ended. Answers `{"skipped":true}`, or `false` when no dwell was running (nothing is remembered for a later one) | none |
 | `machine.endstops` | every endstop's level and whether it counts as triggered, read now (no motion) | `endstops` |
 | `heater.calibrate {"heater":"hotend","target":200,"fan":"part"}` | identifies the heater's model: several minutes with the heater on; answers with the `control "model" { ... }` text to put in the config. Each phase is an `event` with `"progress":"heater-calibrate"`. Start from a cold, steady heater. `machine.abort` ends it with the heater off (the machine stays as it was); `estop` halts everything | `calibrate H T [fan]` |
 | `probe.at {"x":150,"y":150}` | one switch-probe measurement with the nozzle at X/Y (X, Y, Z homed) | `probe-at X Y` |
@@ -394,6 +396,7 @@ the web page's console) still works, for a short list of lines:
 |---|---|
 | `M104 S..`, `M140 S..` | the heater target changes **at once**, not after the motion already queued |
 | `M106 S..`, `M107` | the fan changes at once |
+| `SET_FAN FAN=.. SPEED=..` | that fan changes at once (a fan run by the motors or by a temperature is refused) |
 | `M105`, `M114` | temperatures, position |
 | `M220 S..`, `M221 S..` | the print's speed and flow factors, from where the print has been read to (about 2 s ahead of the nozzle) for the rest of the job |
 | `SET_LED ...` | as from the file |

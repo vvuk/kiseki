@@ -2515,6 +2515,19 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 },
             );
         }
+        Call::MachineSkipDwell => {
+            // Any dwell being waited out (console line, batch, job; also
+            // while printing): ended, the next line goes on. Nothing else
+            // (heat waits included) is touched.
+            let skipped = s.machine().is_some_and(|m| m.skip_dwell());
+            if skipped {
+                s.event(
+                    Level::Info,
+                    format!("machine.skip_dwell by client {}: the dwell was ended", c.0),
+                );
+            }
+            s.respond_ok(c, id, &kiseki_api::SkipDwellResult { skipped });
+        }
         call => {
             debug_assert_eq!(call.class(), Class::Queued);
             let summary = s.quick_summary();
@@ -3764,13 +3777,26 @@ impl CommandThread {
         }
     }
 
+    /// The error of the wait for a console line's or batch's motion: a
+    /// `machine.abort` that ended it (an idle dwell ends without a fault)
+    /// is answered `cancelled`.
+    fn wait_error(&self, m: &Machine, e: &MachineError) -> ApiError {
+        if !matches!(m.state(), State::Faulted(_)) && self.s.queue.lock().aborted {
+            return ApiError::new(
+                ErrorCode::Cancelled,
+                format!("aborted (machine.abort): {e}"),
+            );
+        }
+        machine_error(m, e)
+    }
+
     /// One console line: executed, then its motion runs to its end.
     fn console_line(&mut self, m: &Machine, line: &str) -> Result<OutputResult, ApiError> {
         let out = self
             .it
             .run_line(m, line, 1)
             .map_err(|e| gcode_error(m, &e))?;
-        m.wait_idle().map_err(|e| machine_error(m, &e))?;
+        m.wait_idle().map_err(|e| self.wait_error(m, &e))?;
         Ok(OutputResult {
             output: out.into_iter().collect(),
             machine: m.state().to_string(),
@@ -3842,7 +3868,7 @@ impl CommandThread {
             failed = Some(BatchFailure {
                 line: p.lines.len(),
                 text: p.lines.last().cloned().unwrap_or_default(),
-                error: machine_error(m, &e),
+                error: self.wait_error(m, &e),
             });
         }
         let stats = p.stats.then(|| {

@@ -13,3 +13,5 @@ blocked_by:
 ---
 
 docs/binaries-proposal.md section 6, slice 5.
+
+- [ ] a `kiseki-cli` command for `machine.skip_dwell` (ksk-autx, user decision 2026-12-03: comes with this slice)

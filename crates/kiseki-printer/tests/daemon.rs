@@ -1875,6 +1875,27 @@ fn console_lines_during_a_print() {
     assert_eq!(d.last_job.unwrap().status.state, "done");
 }
 
+/// Section 16 (user decision 2026-12-03): `SET_FAN` is on the allow-list
+/// during a print, applied at once as `M106`; an unknown fan is refused.
+#[test]
+fn set_fan_during_a_print() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (r, c) = Rig::up(33, &[("ring.gcode", &text)]);
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+    let t0 = r.clock.now();
+    gcode(&c, "SET_FAN FAN=part SPEED=0.5").unwrap();
+    assert!(r.clock.elapsed(t0) < Duration::from_millis(300));
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Printing);
+    let part = d.fans.iter().find(|f| f.name == "part").unwrap();
+    assert!((part.duty - 0.5).abs() < 1e-3, "{part:?}");
+    let e = gcode(&c, "SET_FAN FAN=nope SPEED=0.5").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    c.call(Call::JobCancel).unwrap();
+}
+
 /// Console lines sent together with an emergency stop or a queue.clear
 /// are each answered (run, or `cancelled`), never lost; the stop halts.
 #[test]

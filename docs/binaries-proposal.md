@@ -407,8 +407,10 @@ user 2026-12-03, `docs/decisions.md` "Host binaries"):
   subcommand, and `--socket`/`--listen`/`--data`/`--telemetry`/`--quiet`
   with `check`, are usage errors (64). Without a subcommand a usage error
   stays exit 1, as before.
-- `machine.abort` does not end a console dwell (`G4`): a first signal during
-  a long `G4` in `exec` takes effect when the dwell ends.
+- `machine.abort` did not end a console dwell (`G4`); since ksk-gkco (user
+  decision 2026-12-03) it ends an idle dwell without a fault, so a first
+  signal during a long `G4` in `exec` exits 130 at once
+  (`a_first_stop_ends_an_exec_dwell_promptly`).
 - `--sim-pty`, `--sim-scale` and the other slice-2 options do not exist yet
   (built in slice 2, section 16).
 
@@ -475,7 +477,7 @@ and every subcommand. A `--sim-*` option without `--sim`, `--sim-pty` or
 are usage errors (64 with a subcommand, 1 for the daemon).
 
 Differences from sections 4 and 5 (smaller options taken; DECIDED by the
-user 2026-12-03 except the `G4` point, which stays open in ksk-gkco):
+user 2026-12-03; the `G4` point since decided, ksk-gkco):
 
 - The statistics have no simulated-CAN-bus line (frames counted on the
   simulator's bus, today's `gcode` on a CAN config) and no heater-hold
@@ -494,8 +496,10 @@ user 2026-12-03 except the `G4` point, which stays open in ksk-gkco):
   lookahead's effect instead (ten collinear moves are one run with no stop
   and a non-zero mean junction speed; the same moves with `M400` between
   them are ten runs).
-- `machine.abort` still does not end an idle console dwell (`G4` with
-  nothing moving; section 15, daemon proposal section 14): bean ksk-gkco.
+- `machine.abort` ends an idle dwell (`G4` with nothing moving) without a
+  fault, the batch's later motion dropped and the batch answered
+  `cancelled` (ksk-gkco, user decision 2026-12-03; daemon proposal
+  section 14).
 
 Tests: `crates/kiseki-printer/tests/batch.rs` (in process, virtual time:
 lookahead and the statistics, the first-error stop and `exec_batch`'s exit
@@ -559,7 +563,9 @@ Differences from section 4 (smaller options taken; PROPOSED rows in
   `colors` are as set, before the brightness cap.
 - `mesh.get` answers from the publisher's last look (`age_s`); while an
   operation holds the machine it may be that old.
-- `SET_FAN` is not on the console allow-list during a print.
+- `SET_FAN` was not on the console allow-list during a print; changed by
+  the user 2026-12-03: it is, applied at once like `M106`
+  (`set_fan_during_a_print`).
 - `machine.endstops` is refused while faulted (the standalone prompt reads
   it there).
 

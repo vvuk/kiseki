@@ -72,6 +72,7 @@
       "estop",
       "config.reload",
       "machine.abort",
+      "machine.skip_dwell",
       "queue.clear",
       "log.get",
       "files.delete",
@@ -323,24 +324,24 @@
       "params": {}
     },
     "eddy.abort": {
-      "id": 24,
+      "id": 25,
       "method": "eddy.abort",
       "params": {}
     },
     "eddy.accept": {
-      "id": 23,
+      "id": 24,
       "method": "eddy.accept",
       "params": {
         "session": 4503599627370495
       }
     },
     "eddy.start": {
-      "id": 22,
+      "id": 23,
       "method": "eddy.start",
       "params": {}
     },
     "eddy.status": {
-      "id": 21,
+      "id": 22,
       "method": "eddy.status",
       "params": {}
     },
@@ -350,7 +351,7 @@
       "params": {}
     },
     "files.delete": {
-      "id": 20,
+      "id": 21,
       "method": "files.delete",
       "params": {
         "name": "benchy.gcode"
@@ -362,7 +363,7 @@
       "params": {}
     },
     "gcode.batch": {
-      "id": 26,
+      "id": 27,
       "method": "gcode.batch",
       "params": {
         "lines": [
@@ -381,7 +382,7 @@
       }
     },
     "heater.calibrate": {
-      "id": 28,
+      "id": 29,
       "method": "heater.calibrate",
       "params": {
         "fan": "part",
@@ -412,7 +413,7 @@
       }
     },
     "log.get": {
-      "id": 19,
+      "id": 20,
       "method": "log.get",
       "params": {
         "after": 2,
@@ -435,12 +436,12 @@
       "params": {}
     },
     "machine.endstops": {
-      "id": 27,
+      "id": 28,
       "method": "machine.endstops",
       "params": {}
     },
     "machine.force_move": {
-      "id": 25,
+      "id": 26,
       "method": "machine.force_move",
       "params": {
         "speed": 2.5,
@@ -464,13 +465,18 @@
       "method": "machine.recover",
       "params": {}
     },
+    "machine.skip_dwell": {
+      "id": 18,
+      "method": "machine.skip_dwell",
+      "params": {}
+    },
     "mesh.get": {
-      "id": 30,
+      "id": 31,
       "method": "mesh.get",
       "params": {}
     },
     "probe.at": {
-      "id": 29,
+      "id": 30,
       "method": "probe.at",
       "params": {
         "x": 100.0,
@@ -478,7 +484,7 @@
       }
     },
     "queue.clear": {
-      "id": 18,
+      "id": 19,
       "method": "queue.clear",
       "params": {}
     },
@@ -798,6 +804,9 @@
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
+    },
+    "machine.skip_dwell": {
+      "skipped": true
     },
     "mesh.get": {
       "age_s": 0.25,

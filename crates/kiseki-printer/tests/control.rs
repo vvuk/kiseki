@@ -8,9 +8,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
-    AbortEffect, AbortResult, ApiError, Call, ErrorCode, EstopResult, GcodeRunParams, HomeParams,
-    JobStartParams, LogGetParams, LogResult, QueueClearResult, ReloadOutcome, ReloadResult,
-    StateDoc, Summary,
+    AbortEffect, AbortResult, ApiError, BatchResult, Call, ErrorCode, EstopResult,
+    GcodeBatchParams, GcodeRunParams, HomeParams, JobStartParams, LogGetParams, LogResult,
+    QueueClearResult, ReloadOutcome, ReloadResult, SkipDwellResult, StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
@@ -507,6 +507,157 @@ fn sighup_reload_is_logged() {
 }
 
 // ---- machine.abort ----
+
+fn batch(c: &LocalClient, lines: &[&str]) -> u64 {
+    c.send(Call::GcodeBatch(GcodeBatchParams {
+        lines: lines.iter().map(|l| l.to_string()).collect(),
+        stats: false,
+    }))
+}
+
+fn skip(c: &LocalClient) -> bool {
+    let r: SkipDwellResult =
+        serde_json::from_value(c.call(Call::MachineSkipDwell).unwrap()).unwrap();
+    r.skipped
+}
+
+/// ksk-gkco (user decision 2026-12-03): an abort during an idle console
+/// dwell ends it at once without a fault; the line is answered cancelled.
+#[test]
+fn abort_ends_an_idle_console_dwell_without_a_fault() {
+    let (r, c) = Rig::up(40, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let w = send_gcode(&c, "G4 S600");
+    r.sleep(1000);
+    let t0 = r.clock.now();
+    let a = abort(&c).unwrap();
+    assert_eq!(a.effect, AbortEffect::Signalled);
+    let e = answer(&c, w, 5).unwrap_err();
+    let took = r.clock.elapsed(t0);
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle, "{d:?}");
+    assert_eq!(homed(&c), [true; 3]);
+    // The machine goes on as usual; the next dwell runs its time.
+    let t1 = r.clock.now();
+    gcode(&c, "G4 S2").unwrap();
+    assert!(r.clock.elapsed(t1) >= Duration::from_secs(2));
+    gcode(&c, "G1 X30 F6000").unwrap();
+}
+
+/// The motion queued behind an aborted idle dwell (a batch's later lines)
+/// is dropped; no fault.
+#[test]
+fn abort_of_a_batch_dwell_drops_what_follows() {
+    let (r, c) = Rig::up(41, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let b = batch(&c, &["G4 S600", "G1 X80 F6000", "G1 Y80 F6000"]);
+    r.sleep(1000);
+    let t0 = r.clock.now();
+    abort(&c).unwrap();
+    let res: BatchResult = serde_json::from_value(answer(&c, b, 5).unwrap()).unwrap();
+    assert!(r.clock.elapsed(t0) < Duration::from_millis(500));
+    let f = res.failed.expect("failed");
+    assert_eq!(f.error.code, ErrorCode::Cancelled, "{f:?}");
+    r.sleep(1000);
+    let p = r.toolhead();
+    assert!(
+        (p[0] - 20.0).abs() < 0.1 && (p[1] - 20.0).abs() < 0.1,
+        "{p:?}"
+    );
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    assert_eq!(homed(&c), [true; 3]);
+}
+
+// ---- machine.skip_dwell ----
+
+#[test]
+fn skip_ends_a_console_dwell() {
+    let (r, c) = Rig::up(42, &[]);
+    home(&c);
+    let w = send_gcode(&c, "G4 S600");
+    r.sleep(1000);
+    let t0 = r.clock.now();
+    assert!(skip(&c));
+    answer(&c, w, 5).unwrap();
+    assert!(r.clock.elapsed(t0) < Duration::from_millis(500));
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+#[test]
+fn skip_ends_a_batch_dwell_and_the_next_line_runs() {
+    let (r, c) = Rig::up(43, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let b = batch(&c, &["G4 S600", "G1 X80 F6000"]);
+    r.sleep(1000);
+    let t0 = r.clock.now();
+    assert!(skip(&c));
+    let res: BatchResult = serde_json::from_value(answer(&c, b, 10).unwrap()).unwrap();
+    assert!(res.failed.is_none(), "{res:?}");
+    assert_eq!(res.lines, 2);
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(5));
+    assert!((r.toolhead()[0] - 80.0).abs() < 0.1);
+}
+
+/// With nothing dwelling it does nothing and is not armed for the next
+/// dwell; a heat wait is not ended by it.
+#[test]
+fn skip_with_no_dwell_does_nothing() {
+    let (r, c) = Rig::up(44, &[]);
+    home(&c);
+    assert!(!skip(&c));
+    let t0 = r.clock.now();
+    gcode(&c, "G4 S3").unwrap();
+    assert!(r.clock.elapsed(t0) >= Duration::from_secs(3));
+    // M109: not a dwell.
+    let w = send_gcode(&c, "M109 S200");
+    r.sleep(500);
+    assert!(!skip(&c));
+    r.sleep(1000);
+    assert!(!c.answered(w), "the heat wait ended");
+    assert_eq!(
+        c.state().unwrap().queue.running.as_deref(),
+        Some("gcode.run")
+    );
+    abort(&c).unwrap();
+    let _ = answer(&c, w, 5);
+}
+
+/// A job's dwell: skipped while printing (not an abort), the job goes on
+/// to its end with every line run.
+#[test]
+fn skip_ends_a_job_dwell_and_the_job_continues() {
+    let text = "G90\nG1 X20 Y20 F6000\nG4 S600\nG1 X40 Y30 F6000\nM114\n";
+    let (r, c) = Rig::up(45, &[("dwell.gcode", text)]);
+    home(&c);
+    let t0 = r.clock.now();
+    c.call(Call::JobStart(JobStartParams {
+        file: "dwell.gcode".into(),
+    }))
+    .unwrap();
+    // Wait (bounded) until the dwell is being waited out.
+    let mut n = 0;
+    while !skip(&c) {
+        n += 1;
+        assert!(n < 100, "the job's dwell never started");
+        r.sleep(100);
+    }
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    let d = wait(&c, 30, |d| d.job.is_none() && d.last_job.is_some());
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(60));
+    let last = d.last_job.unwrap();
+    assert_eq!(last.status.state, "done", "{:?}", last.output);
+    assert_eq!(last.status.line, 5);
+    let p = r.toolhead();
+    assert!(
+        (p[0] - 40.0).abs() < 0.1 && (p[1] - 30.0).abs() < 0.1,
+        "{p:?}"
+    );
+}
 
 #[test]
 fn abort_mid_move_ends_it_without_a_latch() {
