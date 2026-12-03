@@ -346,7 +346,12 @@ fn every_device_of_every_example_printer_resolves() {
     let mut n = 0;
     for f in std::fs::read_dir(dir).unwrap().flatten() {
         let path = f.path();
-        if path.extension().is_none_or(|e| e != "kdl") {
+        // Printer configs only: a calibration generated next to one by a
+        // hardware session (`<printer>.eddy-probe.kdl`, ignored by the
+        // repository) is not a config.
+        if path.extension().is_none_or(|e| e != "kdl")
+            || path.to_string_lossy().ends_with(".eddy-probe.kdl")
+        {
             continue;
         }
         let view = kiseki_config::PrinterConfig::load_firmware(
@@ -398,7 +403,12 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
     let mut full = 0;
     for f in std::fs::read_dir(dir).unwrap().flatten() {
         let path = f.path();
-        if path.extension().is_none_or(|e| e != "kdl") {
+        // Printer configs only: a calibration generated next to one by a
+        // hardware session (`<printer>.eddy-probe.kdl`, ignored by the
+        // repository) is not a config.
+        if path.extension().is_none_or(|e| e != "kdl")
+            || path.to_string_lossy().ends_with(".eddy-probe.kdl")
+        {
             continue;
         }
         let view = kiseki_config::PrinterConfig::load_firmware(&path, &opts).unwrap();

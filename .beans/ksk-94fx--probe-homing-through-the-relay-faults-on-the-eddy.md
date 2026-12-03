@@ -1,11 +1,11 @@
 ---
 # ksk-94fx
 title: Probe homing through the relay faults on the Eddy USB's clock model (uncertainty above 250 us)
-status: todo
+status: in-progress
 type: bug
 priority: high
 created_at: 2026-12-03T04:10:57Z
-updated_at: 2026-12-03T04:10:57Z
+updated_at: 2026-12-03T04:19:12Z
 ---
 
 Hardware session 2026-12-02 (ksk-5ocr): Ender 3, SKR Mini E3 as main, BTT Eddy USB as eddy on its own USB cable, daemon without real-time priority (refused, OS(1)), Z homing by the probe at 3 mm/s. 2 of 8 'home z' ended with the machine FAULTED: 'homing z: triggered move failed: clock model of device 1 too poor: uncertainty 348.428us' and '... 289.151us'. The 6 others homed and repeated within 4 um.
@@ -15,3 +15,11 @@ Two separate things:
 - [ ] Fault instead of refusal. crates/kiseki-machine/src/eddy_probe.rs (the stepped approach, about line 1125): HostError::ClockQuality is retried 3 times, then falls into the generic TrigErr::Host arm, which faults the machine (every device halted, homing of X and Y lost). The switch-endstop path (homing.rs approach) and ztilt.rs return a refusal there ('try again'; nothing was armed or sent). The retry count also looks shared by all the 1 mm steps of one approach (check). The message names 'device 1' instead of the device name.
 - [ ] The Eddy USB's clock model is too close to the limit. ClockPolicy::max_uncertainty is 250 us (PROPOSED default, kiseki-host trigger.rs; MachineOptions too). Measured on this board earlier the same day (test 214): eddy 191 us after 30 s (387 us at first), main 75 us. Find out why the RP2040's clock exchange is that much worse than the G0's on the same hub (candidates, none checked: the reply waits behind an LDC1612 poll of 0.5 to 2.9 ms, test 213; the 250 samples/s stream shares the link; host threads without real-time priority) and either improve it or set the limit from what a relayed probe stop needs. For probe homing Z is set from a stationary reading afterwards, so the trigger tick's clock mapping does not set the accuracy (350 us at 3 mm/s is 1 um).
 - [ ] Hardware re-test: 20 homings without a clock fault (test 216).
+
+## Fix round 2026-12-02 (session ksk-5ocr, branch eddy-usb-hw2)
+
+- Refusal instead of fault: eddy_probe.rs returns a homing error for ClockQuality after the retries (nothing armed; X/Y stay homed), with the device name and the limit; each approach step has its own three retries. Simulator test eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault (jitter on the probe device's link).
+- Limit 350 us by default and per device: device child max-clock-uncertainty-us (50 to 5000) in kiseki-config; kiseki-host Device::max_uncertainty; the machine's move check uses the same per-device value (user decision 2026-12-02; docs/decisions.md, config.md, triggered-stops.md).
+- Investigation of the Eddy USB's clock quality split into ksk-y5oo.
+- Also: the kiseki-fwbuild tests that walk configs/printers no longer trip over a generated calibration file.
+- NOT yet: independent review; the hardware re-test (20 homings).

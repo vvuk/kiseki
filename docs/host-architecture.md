@@ -402,7 +402,8 @@ Details: [thermal.md](thermal.md).
   waits for an operation; an operation in progress (a move) runs the same
   service pass from its own wait loop. A model is therefore never older
   than about 100 ms, which satisfies the triggered-move `ClockPolicy`
-  (1 s, 250 µs) and the move check (same values, `MachineOptions`) without
+  (1 s, 350 µs; the uncertainty limit is per device, `max-clock-uncertainty-us`
+  in the config) and the move check (same values) without
   explicit re-syncs; the re-sync in those checks remains as a backstop.
 * With the 64-sample window that is 6.4 s of history (lower-RTT half
   used).

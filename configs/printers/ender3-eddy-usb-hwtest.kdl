@@ -36,6 +36,11 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 
 device "eddy" board="btt-eddy-usb" {
     link "usb" id="eddy"
+    // The default 350 us written out (user decision 2026-12-02). This
+    // board's clock model measured 190 to 390 us in the sessions of
+    // 2026-12-02 (ksk-94fx); raise it here if homing is refused with
+    // "clock model ... too poor".
+    max-clock-uncertainty-us 350
 }
 
 kinematics "cartesian" {

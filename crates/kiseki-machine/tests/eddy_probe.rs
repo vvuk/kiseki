@@ -764,6 +764,58 @@ fn eddy_usb_config(text: &str) -> String {
     )
 }
 
+/// A probe device whose clock model stays above its own limit
+/// (`max-clock-uncertainty-us` of the device, here far below what its link
+/// gives): Z homing is refused as a homing error, not a machine fault
+/// (hardware session 2026-12-02, ksk-94fx: the Eddy USB's model at 290 to
+/// 350 us against 250 us faulted the machine and lost X/Y). Nothing was
+/// armed; X and Y stay homed and the machine takes the next command. The
+/// mainboard keeps the default limit, so its own moves are not refused.
+#[test]
+fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    )
+    .replace(
+        "    link \"usb\" id=\"eddy-usb\"\n",
+        "    link \"usb\" id=\"eddy-usb\"\n    max-clock-uncertainty-us 100\n",
+    );
+    let cfg = config_text("eddy-probe-clock-too-poor", &t);
+    let p = cfg.eddy_probe.as_ref().unwrap();
+    assert_eq!(cfg.devices[p.device].max_clock_uncertainty_us, 100);
+    assert_eq!(
+        cfg.devices[1 - p.device].max_clock_uncertainty_us,
+        kiseki_config::CLOCK_UNCERTAINTY_DEFAULT_US
+    );
+    let mut so = opts(BED_Z + 15.0);
+    // Jitter on the probe device's link (the mainboard's stays clean):
+    // its model cannot get under 100 us.
+    so.jitter = vec![Duration::ZERO, Duration::from_micros(400)];
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    let msg = e.to_string();
+    println!("{msg}");
+    assert!(
+        matches!(e, kiseki_machine::MachineError::Homing { .. }),
+        "{e:?}"
+    );
+    assert!(
+        msg.contains("too poor") && msg.contains("eddy-usb"),
+        "{msg}"
+    );
+    let pos = m.position();
+    assert!(
+        pos.toolhead[0].is_some() && pos.toolhead[1].is_some(),
+        "{pos:?}"
+    );
+    assert!(pos.toolhead[2].is_none(), "{pos:?}");
+    // Not faulted: the next command runs.
+    m.home(&[Axis::X]).unwrap();
+    drop(m);
+    sim.stop();
+}
+
 #[test]
 fn eddy_probe_on_an_eddy_probe_only_usb_device() {
     let t = eddy_usb_config(

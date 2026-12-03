@@ -31,6 +31,10 @@ pub struct Device<L> {
     pub info: DeviceInfo,
     /// Clock model (keep it fresh with [`Device::sync_clock`]).
     pub clock: ClockModel,
+    /// This device's own uncertainty limit for a triggered move, instead
+    /// of the move's [`ClockPolicy::max_uncertainty`] (`None`: the
+    /// policy's).
+    pub max_uncertainty: Option<Duration>,
 }
 
 impl<L: BlockingLink> Device<L>
@@ -59,6 +63,7 @@ where
             client,
             info,
             clock,
+            max_uncertainty: None,
         };
         d.sync_clock(samples, Duration::from_millis(2))?;
         Ok(d)
@@ -101,8 +106,9 @@ impl Default for Keepalive {
 }
 
 /// When a device's clock model is good enough for a triggered move.
-/// PROPOSED defaults: re-sync when the newest sample is older than 1 s or
-/// the estimated uncertainty is above 250 µs; give up (error) if 3 re-syncs
+/// Defaults: re-sync when the newest sample is older than 1 s (PROPOSED) or
+/// the estimated uncertainty is above 350 µs (user decision 2026-12-02; a
+/// device may carry its own limit, [`Device::max_uncertainty`]); give up (error) if 3 re-syncs
 /// of 8 samples do not get it under the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockPolicy {
@@ -125,7 +131,7 @@ impl Default for ClockPolicy {
     fn default() -> Self {
         Self {
             max_age: Duration::from_secs(1),
-            max_uncertainty: Duration::from_micros(250),
+            max_uncertainty: Duration::from_micros(350),
             resync_samples: 8,
             attempts: 3,
             post_samples: 8,
@@ -623,7 +629,8 @@ where
             let c = &devs[d].clock;
             let now = c.host_clock().now();
             let u = c.uncertainty(now);
-            if c.age(now) <= p.max_age && u <= p.max_uncertainty {
+            let limit = devs[d].max_uncertainty.unwrap_or(p.max_uncertainty);
+            if c.age(now) <= p.max_age && u <= limit {
                 break;
             }
             if tries >= p.attempts {

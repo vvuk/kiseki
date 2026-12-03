@@ -1,0 +1,19 @@
+---
+# ksk-y5oo
+title: 'Eddy USB (RP2040): why is its clock model 2 to 5 times worse than the SKR''s?'
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-03T04:19:12Z
+updated_at: 2026-12-03T04:19:12Z
+---
+
+Split from ksk-94fx (user 2026-12-02: file the investigation). Hardware, 2026-12-02, same hub: the host's clock model of the BTT Eddy USB settles near 190 us uncertainty and reaches 290 to 390 us, the SKR Mini E3 (G0B1) 75 us. The limit is now 350 us by default and per device (max-clock-uncertainty-us), which hides it but does not explain it.
+
+Candidates, none checked:
+- [ ] the clock reply waits behind an LDC1612 poll (0.5 to 2.9 ms per poll, test 213) or behind the 250 samples/s stream on the same link
+- [ ] the RP2040 firmware's link task or USB endpoint service period
+- [ ] host side: link threads without real-time priority (refused, OS(1)); compare with rtprio granted
+- [ ] the first poll window after bring-up being longer (test 213)
+
+Measure: round-trip times of the clock exchange per device (min, typical, max) with the probe unconfigured, configured and streaming; with and without real-time priority. Then fix the cause or set the Eddy USB's limit from what a relayed probe stop needs. Related: ksk-ggwt (relayed stop budget).

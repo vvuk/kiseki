@@ -320,6 +320,16 @@ Rules (all PROPOSED unless noted):
   point of the print (print time), not when the reader passes them;
   M109/M190 flush the queue (M400), set the target and wait; temperature
   readings (M105, the cold-extrusion guard) are instantaneous.
+* **`max-clock-uncertainty-us`** (device node, whole microseconds 50 to
+  5000; default 350, user decision 2026-12-02): the largest uncertainty of
+  this device's clock model with which it may start a move or take part in
+  a triggered move (homing, probing). Above it the host re-syncs the clock
+  (3 times), then refuses the operation ("try again"); it never faults the
+  machine. Raise it for a device whose link gives a noisier clock exchange
+  (the BTT Eddy USB measured 190 to 390 µs on hardware, the SKR 75 µs);
+  the uncertainty enters the trigger reference of a homing move (350 µs
+  at 5 mm/s is 1.75 µm), not a probe homing's final Z, which comes from a
+  stationary reading.
 * **`merge-tolerance`** (device node, microsteps 0 to 1; default 0.25 for a
   device on a CAN link (user decision 2026-11-27), 0.1 on USB/UART
   (PROPOSED)): how far a merged segment of this device's motors may deviate

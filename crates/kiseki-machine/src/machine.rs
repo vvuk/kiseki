@@ -351,8 +351,10 @@ pub struct MachineOptions {
     /// `max_uncertainty` before a move (normally the service keeps it
     /// fresh; this is the backstop).
     pub max_age: Duration,
-    /// See `max_age`.
-    pub max_uncertainty: Duration,
+    /// See `max_age`. `None` (the default): each device's config value
+    /// (`max-clock-uncertainty-us`, default 350 us); `Some` overrides
+    /// every device (tests).
+    pub max_uncertainty: Option<Duration>,
     /// Hub (link threads) options. Default: normal scheduling; the CLI
     /// sets [`HubConfig::realtime`] for real devices unless the printer
     /// config says `realtime-priority #false` or `--no-rt` is given. Always
@@ -380,7 +382,7 @@ impl Default for MachineOptions {
             lead: Duration::from_millis(100),
             clock_interval: Duration::from_millis(100),
             max_age: Duration::from_secs(1),
-            max_uncertainty: Duration::from_micros(250),
+            max_uncertainty: None,
             hub: HubConfig::default(),
             settle: kiseki_host::tmc2209::ENABLE_SETTLE,
             connect_samples: 24,
@@ -1031,6 +1033,12 @@ impl Machine {
                     client,
                     info,
                     clock,
+                    max_uncertainty: Some(
+                        opts.max_uncertainty
+                            .unwrap_or(Duration::from_micros(u64::from(
+                                d.max_clock_uncertainty_us,
+                            ))),
+                    ),
                 });
                 let Some(dev) = devs.last_mut() else {
                     continue;
@@ -3824,7 +3832,7 @@ impl Inner {
         for i in 0..=3 {
             let now = self.clock().now();
             let c = &self.devs[d].clock;
-            if c.age(now) <= self.opts.max_age && c.uncertainty(now) <= self.opts.max_uncertainty {
+            if c.age(now) <= self.opts.max_age && c.uncertainty(now) <= self.clock_limit(d) {
                 return Ok(());
             }
             if i == 3 {
@@ -3845,8 +3853,18 @@ impl Inner {
         Err(Err(format!(
             "device `{}`: clock model too poor ({u:?} after 3 re-syncs, limit {:?}); try again",
             self.dname(d),
-            self.opts.max_uncertainty
+            self.clock_limit(d)
         )))
+    }
+
+    /// Device `d`'s clock uncertainty limit (its config's
+    /// `max-clock-uncertainty-us`, or the options' override).
+    pub(crate) fn clock_limit(&self, d: usize) -> Duration {
+        self.opts
+            .max_uncertainty
+            .unwrap_or(Duration::from_micros(u64::from(
+                self.cfg.devices[d].max_clock_uncertainty_us,
+            )))
     }
 
     /// Enter [`State::Faulted`]: halt every reachable device, lose homing.

@@ -86,6 +86,7 @@ pub(crate) struct RawDevice {
     pub host_loss_timeout: Option<HostLossTimeout>,
     pub heat_without_watchdog: bool,
     pub merge_tolerance: Option<f64>,
+    pub max_clock_uncertainty_us: Option<u32>,
     pub firmware: FirmwareConfig,
 }
 
@@ -353,6 +354,15 @@ pub enum Chopper {
 /// Default CAN bit rate (PROPOSED): 1 Mbit/s.
 pub const DEFAULT_CAN_BITRATE: u32 = 1_000_000;
 
+/// Default `max-clock-uncertainty-us` of a device, microseconds (user
+/// decision 2026-12-02: 350, raised from 250 after the BTT Eddy USB's
+/// model measured 190 to 390 us on hardware).
+pub const CLOCK_UNCERTAINTY_DEFAULT_US: u32 = 350;
+/// Smallest `max-clock-uncertainty-us`.
+pub const CLOCK_UNCERTAINTY_MIN_US: u32 = 50;
+/// Largest `max-clock-uncertainty-us`.
+pub const CLOCK_UNCERTAINTY_MAX_US: u32 = 5000;
+
 /// Default `merge-tolerance` of a device on a CAN link, microsteps
 /// (user decision 2026-11-27).
 pub const MERGE_TOLERANCE_CAN: f64 = 0.25;
@@ -519,6 +529,12 @@ pub struct DeviceConfig {
     /// only). Default [`MERGE_TOLERANCE_CAN`] on CAN links,
     /// [`MERGE_TOLERANCE_OTHER`] otherwise.
     pub merge_tolerance: f64,
+    /// Largest clock-model uncertainty, microseconds of host time, with
+    /// which this device may take part in a triggered move (homing,
+    /// probing) or start a move (`max-clock-uncertainty-us`; default
+    /// [`CLOCK_UNCERTAINTY_DEFAULT_US`]). Above it the host re-syncs the
+    /// clock, then refuses.
+    pub max_clock_uncertainty_us: u32,
     /// CAN bit rate of its link (CAN devices, simulated ones included:
     /// `bitrate=`, default [`DEFAULT_CAN_BITRATE`]); `None` for other links.
     pub can_bitrate: Option<u32>,
@@ -1119,6 +1135,13 @@ impl PrinterConfig {
                 d.host_loss_timeout,
                 self.expected_build(i).hash
             );
+            if d.max_clock_uncertainty_us != CLOCK_UNCERTAINTY_DEFAULT_US {
+                let _ = writeln!(
+                    s,
+                    "    clock uncertainty limit {} us",
+                    d.max_clock_uncertainty_us
+                );
+            }
             let _ = writeln!(s, "    board file: {}", d.board_file.display());
         }
         for st in &self.steppers {
@@ -1902,6 +1925,9 @@ fn build_devices(
             } else {
                 MERGE_TOLERANCE_OTHER
             }),
+            max_clock_uncertainty_us: d
+                .max_clock_uncertainty_us
+                .unwrap_or(CLOCK_UNCERTAINTY_DEFAULT_US),
             can_bitrate: (class == LinkClass::Can).then(|| {
                 d.link
                     .as_ref()

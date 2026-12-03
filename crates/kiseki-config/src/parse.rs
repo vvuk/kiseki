@@ -89,7 +89,7 @@ pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, de
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &["macro"];
 
-const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, firmware";
+const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware";
 
 /// The children a `device` node takes (the same list as its diagnostics).
 pub const DEVICE_CHILD_NAMES: &[&str] = &[
@@ -100,6 +100,7 @@ pub const DEVICE_CHILD_NAMES: &[&str] = &[
     "host-loss-timeout",
     "heat-without-watchdog",
     "merge-tolerance",
+    "max-clock-uncertainty-us",
     "firmware",
 ];
 const FIRMWARE_CHILDREN: &str =
@@ -496,6 +497,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         host_loss_timeout: None,
         heat_without_watchdog: false,
         merge_tolerance: None,
+        max_clock_uncertainty_us: None,
         firmware: FirmwareConfig::default(),
     };
     let mut seen = Vec::new();
@@ -620,6 +622,32 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
             },
             "firmware" => match firmware(ctx, c) {
                 Some(f) => d.firmware = f,
+                None => ok = false,
+            },
+            "max-clock-uncertainty-us" => match child_f64(ctx, c) {
+                Some(v)
+                    if v.fract() == 0.0
+                        && (f64::from(crate::CLOCK_UNCERTAINTY_MIN_US)
+                            ..=f64::from(crate::CLOCK_UNCERTAINTY_MAX_US))
+                            .contains(&v) =>
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    {
+                        d.max_clock_uncertainty_us = Some(v as u32);
+                    }
+                }
+                Some(v) => {
+                    ctx.err(
+                        c.span().offset(),
+                        format!(
+                            "`max-clock-uncertainty-us` must be a whole number of microseconds, {} to {}, not {}",
+                            crate::CLOCK_UNCERTAINTY_MIN_US,
+                            crate::CLOCK_UNCERTAINTY_MAX_US,
+                            show(v)
+                        ),
+                    );
+                    ok = false;
+                }
                 None => ok = false,
             },
             "merge-tolerance" => match number(ctx, c) {

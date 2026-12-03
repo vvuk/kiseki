@@ -1080,7 +1080,10 @@ impl Inner {
             _ => None,
         };
         let mut ran = 0.0f64;
+        // Clock re-sync retries: all of the approach (reported), and of
+        // the current step (each step gets its own three).
         let mut clock_retries = 0;
+        let mut step_clock_retries = 0;
         let mut retried_trigger = false;
         let rep = loop {
             // Z homed before: never below `floor` of the known Z. Unhomed:
@@ -1126,9 +1129,25 @@ impl Inner {
             ) {
                 Ok(r) => r,
                 Err(TrigErr::Refused(e)) => return Err(e),
-                Err(TrigErr::Host(HostError::ClockQuality { .. })) if clock_retries < 3 => {
+                Err(TrigErr::Host(HostError::ClockQuality { .. })) if step_clock_retries < 3 => {
                     clock_retries += 1;
+                    step_clock_retries += 1;
                     continue;
+                }
+                Err(TrigErr::Host(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                })) => {
+                    // The clock check runs before anything is armed or
+                    // sent: this step did not start and nothing moves. Not
+                    // a fault (as the switch-endstop approach): Z stays
+                    // where the earlier steps left it, energised and
+                    // unhomed.
+                    return Err(self.homing_error(format!(
+                        "clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {step_clock_retries} retries; nothing was armed, Z stopped {ran:.3} mm into the approach; try again",
+                        self.dname(device),
+                        self.clock_limit(device)
+                    )));
                 }
                 Err(TrigErr::Host(HostError::Group(GroupError::EddyProbeNotReady)))
                     if ran == 0.0 =>
@@ -1145,6 +1164,7 @@ impl Inner {
                 }
             };
             *moved = true;
+            step_clock_retries = 0;
             for (r, &i) in rep.motors.iter().zip(&members) {
                 self.motors[i].raw = r.final_position;
             }

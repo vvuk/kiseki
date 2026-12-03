@@ -264,7 +264,7 @@ covers:
 The real-time machine tests live in their own binary (`tests/realtime.rs`),
 run one at a time, so no heavy virtual test competes with them for the CPU,
 and retry an operation the clock policy refused ("try again") at most three
-times, as a real caller would; the 250 us limit is unchanged.
+times, as a real caller would; the limit (350 us by default) is unchanged.
 | relay unit tests in `kiseki-host/src/relay.rs`, link unit tests | real reader/writer threads, real link timing |
 
 `pty_relay_latency_distribution` is the **only** measurement of the real

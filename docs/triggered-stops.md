@@ -266,8 +266,11 @@ groups}`.
      `0 < interval < timeout`; each move must fit the queue (at most
      `queue_depth` segments; a homing move is 3; longer: blt-em7r);
   2. checks every involved clock model against `ClockPolicy` (PROPOSED: age
-     <= 1 s and uncertainty <= 250 µs, else re-sync 8 samples, up to 3
-     times, then `HostError::ClockQuality`);
+     <= 1 s and uncertainty <= 350 µs (user decision 2026-12-02; each
+     device's own limit where its config sets `max-clock-uncertainty-us`),
+     else re-sync 8 samples, up to 3 times, then `HostError::ClockQuality`:
+     every homing path turns that into a refusal ("try again"), never a
+     machine fault, because nothing was armed or sent);
   3. recovery: lists the armings every involved device holds
      (`kiseki/group/list`) and disarms them; runs are serialised over the
      devices, so any arming found is a leftover whose disarm was lost
