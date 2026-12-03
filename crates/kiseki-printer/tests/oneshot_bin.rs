@@ -170,7 +170,7 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     let o = run(
         &tmp,
         &rt,
-        &["--sim", "exec", "M17; G28", "G1 X9999", "M114"],
+        &["--sim", "exec", "M17", "G28", "G1 X9999", "M114"],
     );
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let out = String::from_utf8_lossy(&o.stdout);
@@ -183,7 +183,15 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     let o = run(
         &tmp,
         &rt,
-        &["--sim", "--quiet", "exec", "M17; G28; G1 X33 F6000; M114"],
+        &[
+            "--sim",
+            "--quiet",
+            "exec",
+            "M17",
+            "G28",
+            "G1 X33 F6000",
+            "M114",
+        ],
     );
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     // `--quiet`: no output lines.
@@ -191,13 +199,33 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     let o = run(
         &tmp,
         &rt,
-        &["--sim", "exec", "M17; G28; G1 X33 F6000; M114"],
+        &["--sim", "exec", "M17", "G28", "G1 X33 F6000", "M114"],
     );
     assert!(
         String::from_utf8_lossy(&o.stdout).contains("X:33.0000"),
         "{}",
         text(&o)
     );
+
+    // A `;` starts a comment, never a new line (user decision 2026-12-03):
+    // the commented-out heater lines set no heater.
+    let o = run(
+        &tmp,
+        &rt,
+        &[
+            "--sim",
+            "exec",
+            "M17",
+            "G28",
+            "G1 X1 ; M104 S200",
+            "M105 ; M104 S240",
+            "M105",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(!out.contains("/200") && !out.contains("/240"), "{out}");
+    assert!(out.contains("/0.0"), "{out}");
 
     // Nothing left behind: no private data directory, no socket.
     assert_eq!(tmp.entries(), Vec::<String>::new());
@@ -247,7 +275,7 @@ fn listening(pid: u32) -> Vec<String> {
 #[test]
 fn two_oneshots_in_parallel_listen_nowhere_and_leave_nothing() {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
-    let args = ["--sim", "--pace", "10", "exec", "M17; G4 S10; M105"];
+    let args = ["--sim", "--pace", "10", "exec", "M17", "G4 S10", "M105"];
     let a = Proc::new(&mut cmd(&tmp, &rt, &args));
     let b = Proc::new(&mut cmd(&tmp, &rt, &args));
     // Look while both run (the dwell is 1 s of real time at 10x).
@@ -469,4 +497,55 @@ fn a_closed_stdout_and_stderr_end_by_the_shutdown_path() {
     let o = finish(p, 120);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(tmp.entries().is_empty(), "left behind: {:?}", tmp.entries());
+}
+
+/// On real devices (no `--sim`) a one-shot without `--data` refuses when
+/// the daemon's persisted latch is set, before any device is opened (user
+/// decision 2026-12-03); it reads the file and never changes it. Without
+/// the file it goes on to the devices (none here: not ready, exit 3 too,
+/// but for that reason).
+#[test]
+fn a_real_one_shot_refuses_on_the_persisted_latch() {
+    let (tmp, rt, xdg) = (
+        Dir::new("latch-t"),
+        Dir::new("latch-r"),
+        Dir::new("latch-x"),
+    );
+    let dir = xdg.0.join("kiseki/ender3-skr-mini");
+    std::fs::create_dir_all(&dir).unwrap();
+    let latch = dir.join("estop-latched");
+    std::fs::write(&latch, "estop from the API\n").unwrap();
+    let o = cmd(&tmp, &rt, &["exec", "M105"])
+        .env("XDG_DATA_HOME", &xdg.0)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("emergency-stop latch"), "{err}");
+    assert!(err.contains("kiseki-cli recover"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&latch).unwrap(),
+        "estop from the API\n"
+    );
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+
+    // The simulator does not look at it.
+    let o = cmd(&tmp, &rt, &["--sim", "exec", "M105"])
+        .env("XDG_DATA_HOME", &xdg.0)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+
+    // No latch: past the check, to the (absent) device.
+    std::fs::remove_file(&latch).unwrap();
+    let o = cmd(&tmp, &rt, &["exec", "M105"])
+        .env("XDG_DATA_HOME", &xdg.0)
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&o.stderr).contains("emergency-stop latch"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }

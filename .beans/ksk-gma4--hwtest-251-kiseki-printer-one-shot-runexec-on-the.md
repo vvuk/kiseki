@@ -4,11 +4,11 @@ title: 'hwtest 251: kiseki-printer one-shot run/exec on the SKR, end state (ksk-
 status: todo
 type: task
 created_at: 2026-12-03T18:55:58Z
-updated_at: 2026-12-03T18:55:58Z
+updated_at: 2026-12-03T22:00:00Z
 parent: ksk-esyi
 ---
 
-Hardware test 251. Implementation: ksk-ifx4, ksk-ljpg (docs/binaries-proposal.md sections 15 and 16, docs/user/09-daemon.md "One-shot commands").
+Hardware test 251. Implementation: ksk-ifx4, ksk-ljpg, ksk-jlr9 (docs/binaries-proposal.md sections 15, 16 and 21, docs/user/09-daemon.md "One-shot commands").
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main`.
 
@@ -18,12 +18,12 @@ Hardware test 251. Implementation: ksk-ifx4, ksk-ljpg (docs/binaries-proposal.md
 - **Do:**
 
 ```sh
-cargo build --release -p kiseki-printer
+cargo build --release -p kiseki-printer -p kiseki-cli
 P="target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl"
 # (a)
-$P exec "M17; G28 X Y" "G1 X50 Y50 F3000" M114; echo $?   # then push X/Y by hand: free (released)
+$P exec M17 "G28 X Y" "G1 X50 Y50 F3000" M114; echo $?   # then push X/Y by hand: free (released)
 # (b)
-$P exec "M17; G28 X Y" "G1 X9999" "G1 X20"; echo $?
+$P exec M17 "G28 X Y" "G1 X9999" "G1 X20"; echo $?
 # (c)
 $P run configs/printers/hwtest-xy-square.gcode; echo $?
 # (d) run (c) again, Ctrl-C once while it moves
@@ -34,7 +34,14 @@ $P & sleep 3; $P exec M114; echo $?; kill %1
 $P exec M114; echo $?
 # (g) a file as one batch, with statistics (ksk-ljpg)
 (printf 'M17\nG28 X Y\n'; cat configs/printers/hwtest-xy-square.gcode) | $P exec --file - --stats; echo $?
+# (h) a persisted latch refuses a one-shot (user decision 2026-12-03)
+$P & sleep 3; target/release/kiseki-cli estop; kill %1; wait
+$P exec M114; echo $?                                     # refused
+$P & sleep 3; target/release/kiseki-cli recover; kill %1; wait
+$P exec M114; echo $?
+# (i) `;` is a comment in exec, not a separator
+$P exec "M105 ; M104 S200" M105; echo $?
 ```
 
-- **Pass:** (a) 0, M114 shows X50 Y50, carriages free afterwards; (b) 1, the error names `G1 X9999`, X never goes to 20; (c) 0, job done, motors released at the end; (d) 130, job cancelled, heaters and fans off, motors released; (e) 3 with "in use by another Kiseki process" and the kiseki-cli hint, the daemon unaffected; (f) 3 within a few seconds, no retry; (g) 0, the square drawn as one run up to the M400 (no pause between lines other than the corners), the M114 output, `12 lines ok`, the `motion:` line with `6 moves`, `1 runs` and per-device lines for `main` (segments, bytes, least queued motion), motors released at the end.
+- **Pass:** (a) 0, M114 shows X50 Y50, carriages free afterwards; (b) 1, the error names `G1 X9999`, X never goes to 20; (c) 0, job done, motors released at the end; (d) 130, job cancelled, heaters and fans off, motors released; (e) 3 with "in use by another Kiseki process" and the kiseki-cli hint, the daemon unaffected; (f) 3 within a few seconds, no retry; (g) 0, the square drawn as one run up to the M400 (no pause between lines other than the corners), the M114 output, `12 lines ok`, the `motion:` line with `6 moves`, `1 runs` and per-device lines for `main` (segments, bytes, least queued motion), motors released at the end; (h) the first exec 3 at once with "emergency-stop latch", the latch file named and `kiseki-cli recover`, the board not opened (no USB traffic, the board's state unchanged) and `estop-latched` still in `~/.local/share/kiseki/ender3-hwtest/`; after the recover the exec 0; (i) 0, both M105 show the hotend target 0, nothing heats.
 - **Result:** not run.

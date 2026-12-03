@@ -266,7 +266,7 @@ halted, heaters off, motors released).
 kiseki-printer --config configs/printers/ender3-skr-mini.kdl check
 kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/small-print.gcode
 kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim print configs/printers/small-print.gcode   # the same
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec "M17; G28" "G1 X50 Y50 F6000" M114
+kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec M17 G28 "G1 X50 Y50 F6000" M114
 echo M105 | kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec -
 ```
 
@@ -274,7 +274,7 @@ echo M105 | kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim e
 |---|---|
 | `check` | load and check the config, print its summary; opens no device |
 | `run FILE`, `print FILE` | FILE (any path; not copied anywhere) as a print job. On a terminal one live line and the keys `p` pause, `r` resume, `c` cancel; otherwise a line every 10 s of machine time |
-| `exec LINE...` | console lines in order (`;` separates lines in one argument, `-` reads stdin); each line's output as it is answered; stops at the first line that fails. Moves need the motors enabled: start with `M17` |
+| `exec LINE...` | console lines in order (each argument is one line, `;` starts a comment as in G-code and never separates lines, `-` reads stdin); each line's output as it is answered; stops at the first line that fails. Moves need the motors enabled: start with `M17` |
 | `exec --file FILE [--stats]` | the file's lines (`-`: stdin) as console G-code with lookahead across them, no print job (API `gcode.batch`); stops at the first line that fails (`line N`...); `--stats` adds the motion statistics (moves, runs, full stops, junction speeds, per device the least queued motion, segments, bytes, CAN frames and their rates). Replaces `kiseki-cli --config ... gcode FILE` |
 
 Options go before the command. Unlike the daemon a one-shot listens on
@@ -282,7 +282,10 @@ nothing unless `--socket PATH` or `--listen ADDR:PORT` is given (then
 `kiseki-cli --socket PATH` can watch or cancel it), keeps its data in a
 private temporary directory removed at exit unless `--data DIR` is given
 (then the emergency-stop latch and job journal there count, as for the
-daemon), tries the bring-up once, and under `--sim` runs virtual time as
+daemon; without it, on real devices, a latch the daemon left set in its
+default data directory refuses the run with exit 3 before any device is
+opened: start the daemon and `kiseki-cli recover` first; the latch file
+is only read, never cleared), tries the bring-up once, and under `--sim` runs virtual time as
 fast as the computer allows (`--pace N`: N times real time;
 `--realtime`: the real clock). `--quiet` prints only errors and the final
 line. Two `--sim` one-shots never collide. On real devices it takes the

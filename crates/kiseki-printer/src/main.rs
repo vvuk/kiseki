@@ -540,6 +540,15 @@ fn run(o: Opts) -> Result<i32, String> {
     // A one-shot without `--data`: a private temporary directory, removed
     // at exit; no latch file and no journal in it (decision 5).
     let private = oneshot && o.data.is_none();
+    // On real devices it still honours the daemon's persisted latch: read
+    // only, refused before any device is opened (user decision 2026-12-03).
+    if private && !o.sim {
+        let latch = latch_file(&default_data(&printer), false);
+        if let Err(e) = oneshot::check_persisted_latch(&latch) {
+            errln!("kiseki-printer: {e}");
+            return Ok(oneshot::EXIT_NOT_READY);
+        }
+    }
     let data = match &o.data {
         Some(d) => d.clone(),
         None if private => make_private_dir()?,

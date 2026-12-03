@@ -374,9 +374,39 @@ pub fn exec_batch(
     EXIT_OK
 }
 
-/// The console lines of `exec`'s arguments: each argument is one or more
-/// lines separated by `;`; `-` stands for the lines of `stdin`. Blank
-/// lines are dropped.
+/// The daemon's persisted emergency-stop latch as a one-shot on real
+/// devices without `--data` sees it (user decision 2026-12-03): `latch` is
+/// the file the daemon would use by default. Read only: never written,
+/// cleared or created. `Ok(())`: clear (the file, or a directory on its
+/// path, does not exist: no daemon kept a latch). `Err(message)`: refuse
+/// before any device is opened, exit [`EXIT_NOT_READY`]; a latch that is
+/// set, and also one that cannot be read (no permission, an I/O error, a
+/// directory at the path), which fails safe as the daemon's own read does.
+pub fn check_persisted_latch(latch: &std::path::Path) -> Result<(), String> {
+    let why = match std::fs::read_to_string(latch) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(t) => {
+            let t = t.trim();
+            if t.is_empty() {
+                "emergency stop".to_string()
+            } else {
+                t.to_string()
+            }
+        }
+        Err(e) => format!("the latch file could not be read ({e}); assumed latched"),
+    };
+    Err(format!(
+        "the emergency-stop latch of this printer is set ({}: {why}); a one-shot \
+         never clears it: start the daemon (kiseki-printer --config FILE) and run \
+         `kiseki-cli recover`, or give --data DIR to come up latched",
+        latch.display()
+    ))
+}
+
+/// The console lines of `exec`'s arguments: each argument is one line,
+/// passed as written (a `;` starts a G-code comment, which the interpreter
+/// handles; it is not a separator, user decision 2026-12-03); `-` stands
+/// for the lines of `stdin`. Blank lines are dropped.
 pub fn split_lines(
     args: &[String],
     stdin: &mut dyn std::io::BufRead,
@@ -393,12 +423,10 @@ pub fn split_lines(
                     .map(String::from),
             );
         } else {
-            v.extend(
-                a.split(';')
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(String::from),
-            );
+            let l = a.trim();
+            if !l.is_empty() {
+                v.push(l.to_string());
+            }
         }
     }
     Ok(v)
@@ -409,14 +437,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exec_arguments_split_on_semicolons_and_read_stdin() {
-        let mut stdin = std::io::Cursor::new("G28\n\n  M114 \n");
+    fn exec_arguments_are_one_line_each_and_read_stdin() {
+        let mut stdin = std::io::Cursor::new("G28 ; home\n\n  M114 \n");
         let v = split_lines(
-            &["G90; G1 X10".into(), "-".into(), " ; ".into(), "M84".into()],
+            &[
+                "G90".into(),
+                "G1 X1 ; M104 S200".into(),
+                "-".into(),
+                "  ".into(),
+                "M84".into(),
+            ],
             &mut stdin,
         )
         .unwrap();
-        assert_eq!(v, ["G90", "G1 X10", "G28", "M114", "M84"]);
+        assert_eq!(v, ["G90", "G1 X1 ; M104 S200", "G28 ; home", "M114", "M84"]);
+    }
+
+    #[test]
+    fn a_persisted_latch_refuses_a_real_one_shot() {
+        let d = std::env::temp_dir().join(format!("kiseki-latch-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // No directory at all (no daemon ever ran): clear, and nothing created.
+        let f = d.join("estop-latched");
+        assert_eq!(check_persisted_latch(&f), Ok(()));
+        assert!(!d.exists());
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(check_persisted_latch(&f), Ok(()));
+        // Set: refused, the reason and the recover named; the file stays.
+        std::fs::write(&f, "estop from the API\n").unwrap();
+        let e = check_persisted_latch(&f).unwrap_err();
+        assert!(e.contains("estop from the API"), "{e}");
+        assert!(e.contains("kiseki-cli recover"), "{e}");
+        assert!(f.exists());
+        std::fs::write(&f, "").unwrap();
+        assert!(
+            check_persisted_latch(&f)
+                .unwrap_err()
+                .contains("emergency stop")
+        );
+        // Unreadable (a directory at the path): refused, never assumed clear.
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(
+            check_persisted_latch(&f)
+                .unwrap_err()
+                .contains("could not be read")
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

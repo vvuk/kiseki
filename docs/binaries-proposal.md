@@ -30,7 +30,7 @@ telemetry-over-WebSocket merge (future bean ksk-039p).
 kiseki-printer --config FILE [COMMON] [DAEMON]                 daemon (default)
 kiseki-printer --config FILE [COMMON] check                    load and check the config, print the summary
 kiseki-printer --config FILE [COMMON] [ONESHOT] run FILE       FILE as a print job (alias: print FILE)
-kiseki-printer --config FILE [COMMON] [ONESHOT] exec LINE...   console lines (';' or one per argument; '-' = stdin)
+kiseki-printer --config FILE [COMMON] [ONESHOT] exec LINE...   console lines (one per argument, ';' starts a comment; '-' = stdin)
 kiseki-printer --config FILE [COMMON] [ONESHOT] exec --file FILE [--stats]
                                                               a G-code file as console G-code, no job (today's `gcode`)
 
@@ -240,7 +240,7 @@ stays here. `kiseki-device` and `kiseki-printer` take the same device locks
 | estop (API, SIGUSR1) | latch, persisted | latch in memory, run ends exit 1 |
 | link lost | fault, `session.reconnect` | exit 1 |
 | process killed | device host-loss timeout releases drivers (unchanged) | same |
-| restart | journal reports `interrupted`, latch file honoured | nothing kept with the temp dir; with `--data DIR` the same files as the daemon, so a one-shot after a latched daemon comes up latched (exit 3) |
+| restart | journal reports `interrupted`, latch file honoured | nothing kept with the temp dir; with `--data DIR` the same files as the daemon, so a one-shot after a latched daemon comes up latched (exit 3); without `--data` on real devices it reads (never writes or clears) the latch file of the default data directory and refuses before any device is opened while it is set or unreadable (exit 3, naming `kiseki-cli recover`; user decision 2026-12-03); `--sim` and `check` do not look at it |
 | thread panic | halt, exit 70 | same |
 
 The safety argument of `docs/daemon-proposal.md` sections 13 and 16 is
@@ -551,8 +551,8 @@ calibration ends on the fault (`fault`). A daemon shutdown aborts it
 through the same flag, then shuts the machine down. Tests below show the
 simulated heater output off after each.
 
-Differences from section 4 (smaller options taken; PROPOSED rows in
-`docs/decisions.md`):
+Differences from section 4 (smaller options taken; DECIDED by the user
+2026-12-03, `docs/decisions.md`):
 
 - Progress events carry `progress` (`z-tilt`, `bed-mesh`,
   `heater-calibrate`) on the ordinary `event` topic; the lines also stay in
@@ -642,7 +642,7 @@ and print the progress events of their call as they arrive (events
 already kept are skipped by `seq`). Rendering lives in `kiseki_api::text`
 (`status_text`, `temps_text`, `job_summary`, `log_line`, `event_line`,
 `batch_failure_line`). Exit codes: 0, 1 (an error answer), 2 (followed
-job cancelled), 3 (no daemon or connection lost), 64 (usage); PROPOSED.
+job cancelled), 3 (no daemon or connection lost), 64 (usage); DECIDED (user, 2026-12-03).
 
 Structure: a `Transport` trait (the socket with a read timeout; in the
 tests an in-process `LocalClient`, so commands and the console run in
@@ -659,8 +659,8 @@ for progress. From a pipe or file the lines run strictly in order, no
 prompt, and the first failing line ends the console with exit 1.
 `print` in the console starts the job without following it. The words of
 the old prompt that became G-code answer with the replacement
-(`position` -> `M114`, ...). The user-visible choices are PROPOSED rows
-in `docs/decisions.md` ("Host binaries").
+(`position` -> `M114`, ...). The user-visible choices are rows in
+`docs/decisions.md` ("Host binaries"), DECIDED by the user 2026-12-03.
 
 Differences from section 6: the immediate words typed while a line runs
 (section 6 only said estop stays the command `estop`); scripts stop at
@@ -726,5 +726,32 @@ not seeing the daemon's persisted estop latch.
 - Bookkeeping: slice 0's bean completed; the hwtest procedures 241, 089,
   172, 083, 167 name the current tools; hardware test 254 covers the
   run-dwell split; the `gaps.rs` rig removes its directory also when its
-  construction panics. The new user-visible choices are PROPOSED rows in
-  `docs/decisions.md`.
+  construction panics. The new user-visible choices are rows in
+  `docs/decisions.md`, DECIDED by the user 2026-12-03.
+
+## 21. Second fix round (ksk-jlr9; user decisions 2026-12-03; simulator and host only)
+
+- **`exec` lines**: each argument of `exec LINE...` is one line, passed
+  to the interpreter as written; `;` is no longer a separator and starts
+  a comment as in G-code (`exec 'G28' 'G1 X10'`). A commented-out heater
+  line copied from a slicer file no longer heats. `exec --file`/`batch`,
+  `kiseki-cli console` and `kiseki-cli gcode` never split on `;` (checked).
+  Tests: `oneshot` `exec_arguments_are_one_line_each_and_read_stdin`;
+  `oneshot_bin` `exit_codes_of_check_run_print_exec_and_usage`
+  (`exec ... 'G1 X1 ; M104 S200' 'M105 ; M104 S240' M105` sets no heater;
+  order and the first-error stop as before).
+- **The persisted latch on real devices**: a one-shot without `--data`
+  and without `--sim` reads `<default data dir>/estop-latched` (read only)
+  after the config loads and before any device is opened; set, or
+  unreadable for any reason but "not found" (a missing directory counts as
+  not found), it refuses with exit 3 naming the file, the reason and
+  `kiseki-cli recover` (`oneshot::check_persisted_latch`). `--data` comes
+  up latched as before; `--sim` and `check` do not look. Tests: `oneshot`
+  `a_persisted_latch_refuses_a_real_one_shot` (absent directory, absent
+  file, set, empty, a directory at the path); `oneshot_bin`
+  `a_real_one_shot_refuses_on_the_persisted_latch` (the real binary
+  without `--sim`, `XDG_DATA_HOME` in a temporary directory: refused, file
+  unchanged; `--sim` unaffected; without the file it goes past the check).
+  Hardware test 251 has the step.
+- Every PROPOSED row of "Host binaries" is DECIDED (user, 2026-12-03);
+  the heater G-code point stays OPEN.
