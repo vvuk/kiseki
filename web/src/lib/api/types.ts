@@ -115,6 +115,21 @@ export interface FanState {
   duty: number;
 }
 
+/** A temperature sensor without a heater. */
+export interface SensorState {
+  name: string;
+  temp: N;
+  fault: S;
+}
+
+/** A single-colour `led` (brightness) or a `neopixel` chain (colors, [r, g, b, w] per LED). */
+export interface LedState {
+  name: string;
+  kind: string;
+  brightness: N;
+  colors: [number, number, number, number][];
+}
+
 export interface JobStatus {
   name: string;
   /** idle, running, pausing, paused, cancelling, done, cancelled, failed;
@@ -156,6 +171,8 @@ export interface StateDoc {
   machine_age_s: number;
   heaters: HeaterState[];
   fans: FanState[];
+  sensors: SensorState[];
+  leds: LedState[];
   job: JobStatus | null;
   last_job: JobReport | null;
   queue: QueueState;
@@ -224,6 +241,8 @@ export interface Event {
   t_s: number;
   level: Level;
   message: string;
+  /** A progress line of a long operation (`z-tilt`, `bed-mesh`, `heater-calibrate`); null otherwise. */
+  progress: S;
 }
 
 export interface ConsoleEntry {
@@ -360,6 +379,70 @@ export interface EddyAcceptResult {
 export interface EddyAbortResult {
   was_open: boolean;
 }
+export interface EndstopState {
+  axis: string;
+  device: string;
+  input: string;
+  pull: string;
+  pull_from_config: boolean;
+  external_pull: string;
+  floating: boolean;
+  level_high: boolean;
+  triggered: boolean;
+}
+export interface EndstopsResult {
+  endstops: EndstopState[];
+  output: string[];
+}
+export interface HeaterModel {
+  gain: number;
+  time_constant: number;
+  dead_time: number;
+  fan_loss: number;
+  ambient: number;
+}
+export interface HeaterCalibrateResult {
+  heater: string;
+  model: HeaterModel;
+  rms: number;
+  seconds: number;
+  samples: number;
+  config_text: string;
+  output: string[];
+}
+export interface ProbeAtResult {
+  nozzle: [number, number];
+  probe: [number, number];
+  z: number;
+  samples: number[];
+  spread: number;
+  output: string[];
+  machine: string;
+}
+export interface MeshStatsState {
+  min: number;
+  max: number;
+  range: number;
+  rms_from_plane: number;
+  mean: number;
+}
+export interface MeshState {
+  min: [number, number];
+  max: [number, number];
+  count: [number, number];
+  /** One row per Y. */
+  z: number[][];
+  reference: [number, number];
+  shift: number;
+  fade: [number, number];
+  stats: MeshStatsState;
+  active: boolean;
+  text: string[];
+}
+export interface MeshGetResult {
+  mesh: MeshState | null;
+  age_s: number;
+}
 export interface JobStartResult {
   file: string;
   total_bytes: N;
@@ -397,6 +480,11 @@ export interface Methods {
   /** Names the open session; another is refused `state`. */
   'eddy.accept': { params: { session: number }; result: EddyAcceptResult };
   'eddy.abort': { params: Empty; result: EddyAbortResult };
+  'machine.endstops': { params: Empty; result: EndstopsResult };
+  /** Several minutes with the heater energised; progress as `progress` events; machine.abort ends it, heater off. */
+  'heater.calibrate': { params: { heater: string; target: number; fan?: string }; result: HeaterCalibrateResult };
+  'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
+  'mesh.get': { params: Empty; result: MeshGetResult };
 }
 export type Method = keyof Methods;
 

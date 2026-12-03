@@ -80,7 +80,11 @@
       "eddy.accept",
       "eddy.abort",
       "machine.force_move",
-      "gcode.batch"
+      "gcode.batch",
+      "machine.endstops",
+      "heater.calibrate",
+      "probe.at",
+      "mesh.get"
     ],
     "printer": "trident",
     "type": "hello"
@@ -107,6 +111,7 @@
       "data": {
         "level": "error",
         "message": "machine faulted: emergency stop (api)",
+        "progress": "bed-mesh",
         "seq": 3,
         "t_s": 12.5
       },
@@ -253,6 +258,21 @@
             "z_mm": 0.4
           }
         },
+        "leds": [
+          {
+            "brightness": 0.5,
+            "colors": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "kind": "led",
+            "name": "caselight"
+          }
+        ],
         "machine": {
           "devices": [
             {
@@ -282,6 +302,13 @@
           "pending": 1,
           "running": "job.start"
         },
+        "sensors": [
+          {
+            "fault": "open circuit",
+            "name": "chamber",
+            "temp": 31.5
+          }
+        ],
         "session": "up",
         "summary": "printing",
         "t_s": 12.5
@@ -353,6 +380,15 @@
         "line": "G28 X"
       }
     },
+    "heater.calibrate": {
+      "id": 28,
+      "method": "heater.calibrate",
+      "params": {
+        "fan": "part",
+        "heater": "hotend",
+        "target": 200.0
+      }
+    },
     "job.cancel": {
       "id": 14,
       "method": "job.cancel",
@@ -398,6 +434,11 @@
       "method": "machine.enable",
       "params": {}
     },
+    "machine.endstops": {
+      "id": 27,
+      "method": "machine.endstops",
+      "params": {}
+    },
     "machine.force_move": {
       "id": 25,
       "method": "machine.force_move",
@@ -422,6 +463,19 @@
       "id": 9,
       "method": "machine.recover",
       "params": {}
+    },
+    "mesh.get": {
+      "id": 30,
+      "method": "mesh.get",
+      "params": {}
+    },
+    "probe.at": {
+      "id": 29,
+      "method": "probe.at",
+      "params": {
+        "x": 100.0,
+        "y": 120.5
+      }
     },
     "queue.clear": {
       "id": 18,
@@ -655,6 +709,23 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "heater.calibrate": {
+      "config_text": "control \"model\" { gain 300; }",
+      "heater": "hotend",
+      "model": {
+        "ambient": 22.0,
+        "dead_time": 4.5,
+        "fan_loss": 0.15,
+        "gain": 300.0,
+        "time_constant": 120.0
+      },
+      "output": [
+        "done in 420 s"
+      ],
+      "rms": 0.05,
+      "samples": 1600,
+      "seconds": 420.0
+    },
     "job.cancel": {},
     "job.pause": {},
     "job.resume": {},
@@ -668,6 +739,7 @@
         {
           "level": "info",
           "message": "state: connecting -> idle",
+          "progress": "z-tilt",
           "seq": 3,
           "t_s": 12.5
         }
@@ -691,6 +763,24 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "machine.endstops": {
+      "endstops": [
+        {
+          "axis": "x",
+          "device": "main",
+          "external_pull": "none",
+          "floating": false,
+          "input": "X-STOP",
+          "level_high": true,
+          "pull": "up",
+          "pull_from_config": true,
+          "triggered": false
+        }
+      ],
+      "output": [
+        "endstop X (main:X-STOP, MCU pull up, board pull none): high -> open"
+      ]
+    },
     "machine.force_move": {
       "machine": "ready (motors enabled)",
       "output": [
@@ -708,6 +798,73 @@
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
+    },
+    "mesh.get": {
+      "age_s": 0.25,
+      "mesh": {
+        "active": true,
+        "count": [
+          2,
+          2
+        ],
+        "fade": [
+          1.0,
+          10.0
+        ],
+        "max": [
+          200.0,
+          200.0
+        ],
+        "min": [
+          20.0,
+          20.0
+        ],
+        "reference": [
+          117.5,
+          117.5
+        ],
+        "shift": 0.03,
+        "stats": {
+          "max": 0.1,
+          "mean": 0.0175,
+          "min": -0.05,
+          "range": 0.15,
+          "rms_from_plane": 0.01
+        },
+        "text": [
+          "in force"
+        ],
+        "z": [
+          [
+            0.0,
+            0.1
+          ],
+          [
+            -0.05,
+            0.02
+          ]
+        ]
+      }
+    },
+    "probe.at": {
+      "machine": "ready (motors enabled)",
+      "nozzle": [
+        100.0,
+        120.5
+      ],
+      "output": [
+        "probe at X75.000 Y102.500"
+      ],
+      "probe": [
+        75.0,
+        102.5
+      ],
+      "samples": [
+        0.011,
+        0.013
+      ],
+      "spread": 0.002,
+      "z": 0.012
     },
     "queue.clear": {
       "dropped": 3
@@ -838,6 +995,21 @@
           "z_mm": 0.4
         }
       },
+      "leds": [
+        {
+          "brightness": 0.5,
+          "colors": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "kind": "led",
+          "name": "caselight"
+        }
+      ],
       "machine": {
         "devices": [
           {
@@ -867,6 +1039,13 @@
         "pending": 1,
         "running": "job.start"
       },
+      "sensors": [
+        {
+          "fault": "open circuit",
+          "name": "chamber",
+          "temp": 31.5
+        }
+      ],
       "session": "up",
       "summary": "printing",
       "t_s": 12.5

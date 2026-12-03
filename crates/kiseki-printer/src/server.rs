@@ -1168,6 +1168,7 @@ mod tests {
             t_s: 0.0,
             level: Level::Info,
             message: "x".repeat(1000),
+            progress: None,
         })));
         for _ in 0..2000 {
             out.send(&ev);

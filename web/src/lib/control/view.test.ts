@@ -145,7 +145,7 @@ describe('control view', () => {
     expect(view.files).toEqual([]);
     // Another client's upload (an event) lists again.
     const n = lists();
-    s.push({ topic: 'event', data: { seq: 50, t_s: 1, level: 'info', message: 'file x.gcode uploaded (4 bytes)' } });
+    s.push({ topic: 'event', data: { seq: 50, t_s: 1, level: 'info', message: 'file x.gcode uploaded (4 bytes)', progress: null } });
     expect(lists()).toBe(n + 1);
     view.stop();
   });

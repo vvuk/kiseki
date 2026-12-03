@@ -309,6 +309,29 @@ with `--sim` only: `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
 `--sim-bed-surface BOWL,TWIST,BUMPS`, and with `--sim --realtime` only
 `--sim-pty` (the simulated devices on pseudo-terminals) and `--sim-scale S`.
 
+## Calibration and readings through the API
+
+These requests reach what the standalone `kiseki-cli --config ... machine`
+prompt does (binaries slice 3; simulator only so far, hardware test 252;
+the `kiseki-cli` commands for them come later). Send them as JSON lines on
+the socket:
+
+| request | does | standalone |
+|---|---|---|
+| `machine.endstops` | every endstop's level and whether it counts as triggered, read now (no motion) | `endstops` |
+| `heater.calibrate {"heater":"hotend","target":200,"fan":"part"}` | identifies the heater's model: several minutes with the heater on; answers with the `control "model" { ... }` text to put in the config. Each phase is an `event` with `"progress":"heater-calibrate"`. Start from a cold, steady heater. `machine.abort` ends it with the heater off (the machine stays as it was); `estop` halts everything | `calibrate H T [fan]` |
+| `probe.at {"x":150,"y":150}` | one switch-probe measurement with the nozzle at X/Y (X, Y, Z homed) | `probe-at X Y` |
+| `mesh.get` | the bed mesh held: grid, values (one row per Y), statistics, whether it is in force; `null` without one | `mesh show` |
+| G-code `SET_FAN FAN=name SPEED=0.5` | a fan by name | `fan F D` |
+
+The state document also lists `sensors` (temperature sensors without a
+heater: name, temperature, or the sensor fault) and `leds` (each `led` with
+its brightness, each `neopixel` with the colour of every LED). `Z_TILT_ADJUST`
+and `BED_MESH_CALIBRATE` send each probing pass or point as an `event` with
+`"progress":"z-tilt"` or `"bed-mesh"` while they run (the same lines are in
+the answer). A heater that is neither the extruder nor the bed still has no
+G-code to heat it (`heat H T` of the standalone prompt): open.
+
 ## The command-line client
 
 `kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's

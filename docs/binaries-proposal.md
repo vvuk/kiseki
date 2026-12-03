@@ -392,7 +392,8 @@ the first. A third SIGINT/SIGTERM exits at once (131, no shutdown path; the
 devices' host-loss timeout is the backstop). A signal during bring-up lets
 it finish, then the run ends through the shutdown path with 130/131.
 
-Differences from sections 2 and 3 (smaller options taken):
+Differences from sections 2 and 3 (smaller options taken; DECIDED by the
+user 2026-12-03, `docs/decisions.md` "Host binaries"):
 
 - The progress line has the job fields and the heaters (from the `state`
   topic) but not the queue figures of today's `print` line: they are not
@@ -473,7 +474,8 @@ and every subcommand. A `--sim-*` option without `--sim`, `--sim-pty` or
 `--sim-scale` without `--realtime`, and `--force-can-reset` with `--sim`
 are usage errors (64 with a subcommand, 1 for the daemon).
 
-Differences from sections 4 and 5 (smaller options taken):
+Differences from sections 4 and 5 (smaller options taken; DECIDED by the
+user 2026-12-03 except the `G4` point, which stays open in ksk-gkco):
 
 - The statistics have no simulated-CAN-bus line (frames counted on the
   simulator's bus, today's `gcode` on a CAN config) and no heater-hold
@@ -503,3 +505,74 @@ an emergency stop ending a batch with the machine faulted and heaters off);
 binary, `--sim`: `--stats` output, the first-error stop, an unreadable file,
 stdin, the new options accepted and their usage errors 64). Hardware: test
 251 (ksk-gma4) gained an `exec --file --stats` step; not run.
+
+## 17. Slice 3 as built (ksk-uwtq; simulator only)
+
+Built: every section 4 addition but `gcode.batch` (slice 2), so everything
+the standalone `machine` prompt does is reachable through `kiseki-printer`
+(section 5's table), except heating a heater that is neither extruder nor
+bed (OPEN, unchanged). `kiseki-cli` is unchanged (client commands: slice 5);
+no web page shows the new data (types and fixture in step only).
+
+| piece | where |
+|---|---|
+| `machine.endstops` (queued) -> `{endstops[...], output}`; `heater.calibrate {heater, target, fan?}` (queued) -> `{heater, model, rms, seconds, samples, config_text, output}`; `probe.at {x, y}` (queued) -> `{nozzle, probe, z, samples, spread, output, machine}`; `mesh.get` (read) -> `{mesh, age_s}`; `StateDoc.sensors[]`, `StateDoc.leds[]`; `Event.progress` | `crates/kiseki-api/src/lib.rs` (30 methods); `web/src/lib/api/types.ts`, fixture regenerated |
+| the methods on the command thread (`execute`, `CommandThread::calibrate`), `mesh.get` on the intake from the last look, the `progress` events (`Shared::progress_event`), the new state arrays (`build_doc`) | `crates/kiseki-printer/src/core.rs`; conversions and the standalone texts in `convert.rs` |
+| `Status` carries sensors, LEDs, neopixels and the mesh (the publisher's one look); `Machine::calibrate_heater_with` (progress per phase, a stop check) and the calibration looking at the abort flag | `crates/kiseki-machine/src/machine.rs` |
+| G-code `SET_FAN FAN= SPEED=` (`Command::NamedFan` -> `queue_fan`); `Interpreter::progress` (Z tilt and mesh lines as they happen) | `crates/kiseki-gcode/src/lib.rs` |
+
+Classes and refusals: as section 4. The queued three go through the
+intake's rules (idle or faulted only, refused with the latch set, queue
+bound) and the command thread's (refused while faulted or shut down, a
+`machine.abort` before the start cancels them); then the machine's own
+guards apply unchanged (endstops: any state from Connected; `probe.at`:
+X, Y, Z homed, nothing queued, inside the travel, not during an eddy
+calibration session; the calibration: Connected, Configured or Ready, a
+heater of the config, target in `(0, max-target]`, a manual fan).
+`machine.abort` can end `heater.calibrate`, `probe.at` and
+`machine.endstops` (`is_abortable`).
+
+Heater calibration safety (the part that energises a heater): it is the
+machine's `calibrate_heater` (the standalone command's code), so the
+device's thermal rules and the host's runaway monitor stay in force
+throughout. New: every 250 ms it looks at the machine's abort flag and at
+the daemon's stop check (the queue's abort mark, an emergency stop since
+the request was queued); either ends it with the heater's manual duty
+dropped and its target 0 (answer `refused`, "aborted; the heater is off",
+no fault). The stop check closes the window where an abort lands between
+the command's start and the calibration clearing the machine's flag. An
+emergency stop halts the machine (every heater off, faulted) and the
+calibration ends on the fault (`fault`). A daemon shutdown aborts it
+through the same flag, then shuts the machine down. Tests below show the
+simulated heater output off after each.
+
+Differences from section 4 (smaller options taken; PROPOSED rows in
+`docs/decisions.md`):
+
+- Progress events carry `progress` (`z-tilt`, `bed-mesh`,
+  `heater-calibrate`) on the ordinary `event` topic; the lines also stay in
+  the answer (Z tilt, mesh) as before. Heater calibration emits one line per
+  phase (starting temperature, heating, coasting, each hold) and, if it
+  ends early after starting, `ended: <reason>`; a refusal before the start
+  is only the answer.
+- `leds[]` holds both `led`s and `neopixel` chains (`kind`); a neopixel's
+  `colors` are as set, before the brightness cap.
+- `mesh.get` answers from the publisher's last look (`age_s`); while an
+  operation holds the machine it may be that old.
+- `SET_FAN` is not on the console allow-list during a print.
+- `machine.endstops` is refused while faulted (the standalone prompt reads
+  it there).
+
+Tests: `crates/kiseki-printer/tests/gaps.rs` (virtual time, in process):
+the state arrays on the Trident example with a neopixel added (`led` and
+neopixel values after `SET_LED`, sensors reading, `SET_FAN` and its
+refusals); `machine.endstops`, `probe.at` (refused unhomed and outside the
+travel), `Z_TILT_ADJUST` progress events in the answer's order,
+`BED_MESH_CALIBRATE` progress and `mesh.get` (none, then the grid, in
+force), refusals while faulted and `mesh.get` answered then; a full
+`heater.calibrate` on the Ender 3 (result shape, the four phase events in
+order, the heater off after) and its refusals (unknown heater, target out
+of range, unknown fan); abort, emergency stop and shutdown in the hold
+phase, each with the simulated heater output off and target and duty 0
+afterwards. `kiseki-gcode` `set_fan_parses`. Hardware: test 252 (ksk-xkyc);
+not run.

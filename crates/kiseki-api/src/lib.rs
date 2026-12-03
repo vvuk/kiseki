@@ -292,6 +292,27 @@ pub struct EddyAcceptParams {
     pub session: u64,
 }
 
+/// `heater.calibrate` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterCalibrateParams {
+    /// The heater's config name.
+    pub heater: String,
+    /// Calibration target, °C (above 0, at most the heater's `max-target`).
+    pub target: f64,
+    /// A manual fan to run at full in a second hold phase (its fan loss).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan: Option<String>,
+}
+
+/// `probe.at` parameters: the nozzle X/Y, mm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeAtParams {
+    /// Nozzle X, mm.
+    pub x: f64,
+    /// Nozzle Y, mm.
+    pub y: f64,
+}
+
 /// `log.get` page size without a `limit`.
 pub const LOG_PAGE_DEFAULT: u32 = 100;
 /// The largest `log.get` page (the whole kept log).
@@ -376,11 +397,25 @@ pub enum Call {
     /// `eddy.abort` -> [`EddyAbortResult`]: close the session without a
     /// result.
     EddyAbort,
+    /// `machine.endstops` -> [`EndstopsResult`]: every endstop's level and
+    /// whether it counts as triggered, read now (no motion).
+    MachineEndstops,
+    /// `heater.calibrate` -> [`HeaterCalibrateResult`]: identify a heater's
+    /// thermal model (several minutes, the heater energised; progress as
+    /// `progress` events). `machine.abort` ends it with the heater off;
+    /// `estop` halts the machine (every heater off).
+    HeaterCalibrate(HeaterCalibrateParams),
+    /// `probe.at` -> [`ProbeAtResult`]: one switch-probe measurement with
+    /// the nozzle at X/Y (X, Y, Z homed).
+    ProbeAt(ProbeAtParams),
+    /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
+    /// look at the machine.
+    MeshGet,
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 26] = [
+pub const METHODS: [(&str, Class); 30] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -407,6 +442,10 @@ pub const METHODS: [(&str, Class); 26] = [
     ("eddy.abort", Class::Queued),
     ("machine.force_move", Class::Queued),
     ("gcode.batch", Class::Queued),
+    ("machine.endstops", Class::Queued),
+    ("heater.calibrate", Class::Queued),
+    ("probe.at", Class::Queued),
+    ("mesh.get", Class::Read),
 ];
 
 impl Call {
@@ -439,6 +478,10 @@ impl Call {
             Self::EddyAccept(_) => "eddy.accept",
             Self::EddyAbort => "eddy.abort",
             Self::MachineForceMove(_) => "machine.force_move",
+            Self::MachineEndstops => "machine.endstops",
+            Self::HeaterCalibrate(_) => "heater.calibrate",
+            Self::ProbeAt(_) => "probe.at",
+            Self::MeshGet => "mesh.get",
         }
     }
 
@@ -463,6 +506,8 @@ impl Call {
             Self::FilesDelete(p) => serde_json::to_value(p),
             Self::EddyAccept(p) => serde_json::to_value(p),
             Self::MachineForceMove(p) => serde_json::to_value(p),
+            Self::HeaterCalibrate(p) => serde_json::to_value(p),
+            Self::ProbeAt(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -508,6 +553,10 @@ impl Call {
             "eddy.accept" => Self::EddyAccept(p(method, params)?),
             "eddy.abort" => Self::EddyAbort,
             "machine.force_move" => Self::MachineForceMove(p(method, params)?),
+            "machine.endstops" => Self::MachineEndstops,
+            "heater.calibrate" => Self::HeaterCalibrate(p(method, params)?),
+            "probe.at" => Self::ProbeAt(p(method, params)?),
+            "mesh.get" => Self::MeshGet,
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -858,6 +907,142 @@ pub struct BatchResult {
     pub machine: String,
 }
 
+/// One endstop as read by `machine.endstops`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndstopState {
+    /// The axis it homes (`x`, `y`, `z`).
+    pub axis: String,
+    /// Device name.
+    pub device: String,
+    /// Board input name.
+    pub input: String,
+    /// Effective MCU pull: `up`, `down` or `none`.
+    pub pull: String,
+    /// `pull` comes from the printer config (not the board default).
+    pub pull_from_config: bool,
+    /// Pull resistor fitted on the board: `up`, `down` or `none`.
+    pub external_pull: String,
+    /// Nothing pulls the input: an open contact's reading means nothing.
+    pub floating: bool,
+    /// The line reads high.
+    pub level_high: bool,
+    /// That level means triggered (`trigger=`).
+    pub triggered: bool,
+}
+
+/// Result of `machine.endstops`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndstopsResult {
+    /// Every configured endstop, X, Y, Z order.
+    pub endstops: Vec<EndstopState>,
+    /// The CLI's `endstops` text.
+    pub output: Vec<String>,
+}
+
+/// A fitted heater model (`control "model"` of the config).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterModel {
+    /// °C per unit of duty at steady state.
+    pub gain: f64,
+    /// s.
+    pub time_constant: f64,
+    /// s.
+    pub dead_time: f64,
+    /// Fraction of the gain lost with the fan at full.
+    pub fan_loss: f64,
+    /// °C.
+    pub ambient: f64,
+}
+
+/// Result of `heater.calibrate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterCalibrateResult {
+    /// The heater.
+    pub heater: String,
+    /// The fitted model.
+    pub model: HeaterModel,
+    /// Fit residual, °C/s.
+    pub rms: f64,
+    /// Duration of the run, s.
+    pub seconds: f64,
+    /// Samples used.
+    pub samples: u64,
+    /// The `control "model" { ... }` text to put in the heater's config.
+    pub config_text: String,
+    /// For people.
+    pub output: Vec<String>,
+}
+
+/// Result of `probe.at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeAtResult {
+    /// Nozzle X/Y, mm.
+    pub nozzle: [f64; 2],
+    /// Probe X/Y (nozzle + probe offset): where the bed was measured, mm.
+    pub probe: [f64; 2],
+    /// Measured height (mean of the samples), mm.
+    pub z: f64,
+    /// Every sample, mm.
+    pub samples: Vec<f64>,
+    /// Max - min of the samples, mm.
+    pub spread: f64,
+    /// The CLI's `probe-at` text.
+    pub output: Vec<String>,
+    /// The machine state afterwards, as text.
+    pub machine: String,
+}
+
+/// Statistics of a bed mesh (of the zero-shifted grid), mm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshStatsState {
+    /// Lowest value.
+    pub min: f64,
+    /// Highest value.
+    pub max: f64,
+    /// max - min.
+    pub range: f64,
+    /// RMS distance from the least-squares plane.
+    pub rms_from_plane: f64,
+    /// Mean.
+    pub mean: f64,
+}
+
+/// The bed mesh held.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshState {
+    /// Lower grid corner, bed X/Y, mm.
+    pub min: [f64; 2],
+    /// Upper grid corner, mm.
+    pub max: [f64; 2],
+    /// Points along X and Y.
+    pub count: [u32; 2],
+    /// Values, mm, one row per Y (`z[j][i]`, X index `i`), zero at
+    /// `reference`.
+    pub z: Vec<Vec<f64>>,
+    /// The nozzle X/Y where the mesh is zero, mm.
+    pub reference: [f64; 2],
+    /// What was subtracted to make it zero there, mm.
+    pub shift: f64,
+    /// Fade start and end, logical Z, mm.
+    pub fade: [f64; 2],
+    /// Statistics.
+    pub stats: MeshStatsState,
+    /// In force now (false: held, but an axis is not homed).
+    pub active: bool,
+    /// The CLI's `mesh show` text.
+    pub text: Vec<String>,
+}
+
+/// Result of `mesh.get`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshGetResult {
+    /// The mesh (`null`: none, or no machine).
+    pub mesh: Option<MeshState>,
+    /// Seconds since the look at the machine it comes from (as
+    /// `machine_age_s` of the state document).
+    pub age_s: f64,
+}
+
 /// A file in the G-code directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -990,6 +1175,31 @@ pub struct FanState {
     pub duty: f64,
 }
 
+/// A temperature sensor without a heater (`temperature-sensor`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SensorState {
+    /// Name.
+    pub name: String,
+    /// Temperature, °C (`null`: no reading yet, or a sensor fault).
+    pub temp: Option<f64>,
+    /// Why there is no reading, if a sensor fault.
+    pub fault: Option<String>,
+}
+
+/// A light: a single-colour `led` or an addressable `neopixel` chain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedState {
+    /// Name.
+    pub name: String,
+    /// `led` or `neopixel`.
+    pub kind: String,
+    /// The last brightness set, 0..1 (`led`; `null` for a neopixel).
+    pub brightness: Option<f64>,
+    /// The last colour of each LED, `[r, g, b, w]` 0..1 (`neopixel`;
+    /// empty for an `led`).
+    pub colors: Vec<[f64; 4]>,
+}
+
 /// Job progress (`kiseki_gcode::job::JobStatus`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobStatus {
@@ -1071,6 +1281,12 @@ pub struct StateDoc {
     pub heaters: Vec<HeaterState>,
     /// Fans.
     pub fans: Vec<FanState>,
+    /// Temperature sensors without a heater.
+    #[serde(default)]
+    pub sensors: Vec<SensorState>,
+    /// LEDs and neopixel chains with their last value.
+    #[serde(default)]
+    pub leds: Vec<LedState>,
     /// The running job.
     pub job: Option<JobStatus>,
     /// The last finished job, until the next start.
@@ -1248,6 +1464,10 @@ pub struct Event {
     pub level: Level,
     /// The text.
     pub message: String,
+    /// A progress line of a long operation: its name (`z-tilt`,
+    /// `bed-mesh`, `heater-calibrate`); `null` for any other event.
+    #[serde(default)]
+    pub progress: Option<String>,
 }
 
 /// One console line with its outcome (topic `console`).
@@ -1358,6 +1578,14 @@ mod tests {
                 lines: vec!["G28".into(), "M114".into()],
                 stats: true,
             }),
+            Call::MachineEndstops,
+            Call::HeaterCalibrate(HeaterCalibrateParams {
+                heater: "hotend".into(),
+                target: 200.0,
+                fan: Some("part".into()),
+            }),
+            Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
+            Call::MeshGet,
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {
@@ -1385,6 +1613,7 @@ mod tests {
             t_s: 0.5,
             level: Level::Warn,
             message: "x".into(),
+            progress: None,
         }));
         let line = n.to_line();
         assert!(line.starts_with(r#"{"topic":"event","data":{"#), "{line}");

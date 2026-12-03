@@ -656,6 +656,16 @@ impl Shared {
     }
 
     fn event(&self, level: Level, message: impl Into<String>) {
+        self.event_of(level, message.into(), None);
+    }
+
+    /// A progress line of the long operation `op` (an `info` event with
+    /// `progress` set).
+    fn progress_event(&self, op: &str, line: &str) {
+        self.event_of(Level::Info, format!("{op}: {line}"), Some(op.to_string()));
+    }
+
+    fn event_of(&self, level: Level, message: String, progress: Option<String>) {
         let ev = {
             let mut p = lock(&self.published);
             p.event_seq += 1;
@@ -663,7 +673,8 @@ impl Shared {
                 seq: p.event_seq,
                 t_s: self.t_s(),
                 level,
-                message: message.into(),
+                message,
+                progress,
             };
             p.events.push_back(ev.clone());
             while p.events.len() > EVENT_LOG {
@@ -749,7 +760,7 @@ impl Shared {
             }
         };
         let job = job.as_ref().map(convert::job_status);
-        let (machine, heaters, fans, machine_age_s) = match snap {
+        let (machine, heaters, fans, sensors, leds, machine_age_s) = match snap {
             Some(s) => (
                 Some(kiseki_api::MachineState {
                     lock_hold_max_s: s.lock_hold.as_secs_f64(),
@@ -757,12 +768,14 @@ impl Shared {
                 }),
                 s.status.heaters.iter().map(convert::heater).collect(),
                 s.fans.iter().map(convert::fan).collect(),
+                s.status.sensors.iter().map(convert::sensor).collect(),
+                convert::leds(&s.status),
                 self.clock
                     .now()
                     .saturating_duration_since(s.at)
                     .as_secs_f64(),
             ),
-            None => (None, Vec::new(), Vec::new(), 0.0),
+            None => (None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0),
         };
         let busy = queue.running.is_some();
         let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
@@ -776,6 +789,8 @@ impl Shared {
             machine_age_s,
             heaters,
             fans,
+            sensors,
+            leds,
             job,
             last_job,
             queue,
@@ -1037,6 +1052,8 @@ impl Daemon {
             machine_age_s: 0.0,
             heaters: Vec::new(),
             fans: Vec::new(),
+            sensors: Vec::new(),
+            leds: Vec::new(),
             job: None,
             last_job: None,
             queue: QueueState {
@@ -2229,6 +2246,9 @@ fn is_abortable(method: &str) -> bool {
             | "eddy.start"
             | "machine.force_move"
             | "eddy.accept"
+            | "heater.calibrate"
+            | "probe.at"
+            | "machine.endstops"
     )
 }
 
@@ -2239,6 +2259,29 @@ fn is_abortable(method: &str) -> bool {
 /// own). Every other fault latches the daemon.
 pub fn bring_up_fault_is_benign(f: &kiseki_proto::Fault) -> bool {
     f.code == kiseki_proto::FaultCode::HostLost
+}
+
+/// `mesh.get`: from the last look at the machine (never waits for it).
+fn mesh_get(s: &Shared) -> kiseki_api::MeshGetResult {
+    let p = lock(&s.published);
+    match &p.snap {
+        Some(snap) => kiseki_api::MeshGetResult {
+            mesh: snap
+                .status
+                .mesh
+                .as_ref()
+                .map(|(m, active)| convert::mesh(m, *active)),
+            age_s: s
+                .clock
+                .now()
+                .saturating_duration_since(snap.at)
+                .as_secs_f64(),
+        },
+        None => kiseki_api::MeshGetResult {
+            mesh: None,
+            age_s: 0.0,
+        },
+    }
 }
 
 /// One request on the intake thread: reads and immediate commands are
@@ -2393,6 +2436,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             s.respond_ok(c, id, &r);
         }
         Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
+        Call::MeshGet => s.respond_ok(c, id, &mesh_get(s)),
         Call::QueueClear => {
             let why = format!("cancelled by queue.clear (client {})", c.0);
             let mut n = drop_queued(s, &why);
@@ -2742,6 +2786,14 @@ struct CommandThread {
 impl CommandThread {
     fn run(mut self) {
         self.it.unknown = self.s.unknown.clone();
+        // Z tilt and bed mesh progress as events while they run (the
+        // lines are in the command's output as well).
+        let weak = Arc::downgrade(&self.s);
+        self.it.progress = Some(kiseki_gcode::ProgressSink(Arc::new(move |op, line| {
+            if let Some(s) = weak.upgrade() {
+                s.progress_event(op, line);
+            }
+        })));
         self.bring_up(false);
         self.s.refresh(true);
         loop {
@@ -3199,6 +3251,34 @@ impl CommandThread {
                 s.respond(client, Some(id), r);
             }
             Call::JobStart(p) => self.job(&m, client, id, &p.file, estop_seq),
+            Call::MachineEndstops => {
+                let r = m
+                    .endstops()
+                    .map_err(|e| machine_error(&m, &e))
+                    .and_then(|v| to_value(&convert::endstops(&v)));
+                s.respond(client, Some(id), r);
+            }
+            Call::ProbeAt(p) => {
+                let r = if !(p.x.is_finite() && p.y.is_finite()) {
+                    Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        "probe.at: x and y must be finite numbers (mm)",
+                    ))
+                } else {
+                    m.probe_point(p.x, p.y)
+                        .map_err(|e| machine_error(&m, &e))
+                        .and_then(|r| {
+                            to_value(&convert::probe_at(p.x, p.y, &r, m.state().to_string()))
+                        })
+                };
+                s.refresh(true);
+                s.respond(client, Some(id), r);
+            }
+            Call::HeaterCalibrate(p) => {
+                let r = self.calibrate(&m, &p, estop_seq);
+                s.refresh(true);
+                s.respond(client, Some(id), r);
+            }
             // Reads and immediate commands never reach the queue.
             _ => s.respond(
                 client,
@@ -3810,6 +3890,62 @@ impl CommandThread {
             failed,
             stats,
             machine: m.state().to_string(),
+        }
+    }
+
+    /// `heater.calibrate`: the machine's calibration with its phases as
+    /// `progress` events. Its own guards (machine state, target range,
+    /// fan) and the thermal supervision apply as for the standalone
+    /// command; `machine.abort` ends it (heater off, no fault) and `estop`
+    /// through the halt (every heater off).
+    fn calibrate(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::HeaterCalibrateParams,
+        estop_seq: u64,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        if !p.target.is_finite() {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "heater.calibrate: target must be a number (°C)",
+            ));
+        }
+        // An abort that came before the operation cleared the machine's
+        // flag (it would otherwise be lost).
+        if s.queue.lock().aborted {
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "heater.calibrate: aborted (machine.abort) before it started",
+            ));
+        }
+        let fan = p.fan.as_deref();
+        // The queue's abort mark and the estop count are asked with the
+        // machine's abort flag every 250 ms: an abort that lands between
+        // the check above and the operation's start (which clears the
+        // machine's flag) is not lost.
+        let stop = || s.queue.lock().aborted || s.estopped_since(estop_seq);
+        let mut started = false;
+        let r = m.calibrate_heater_with(
+            &p.heater,
+            p.target,
+            fan,
+            &mut |line| {
+                started = true;
+                s.progress_event("heater-calibrate", line);
+            },
+            &stop,
+        );
+        match r {
+            Ok(c) => to_value(&convert::calibration(&p.heater, fan, &c)),
+            Err(e) => {
+                // A refusal before the run started (bad heater, target,
+                // fan) is only the answer.
+                if started {
+                    s.progress_event("heater-calibrate", &format!("ended: {e}"));
+                }
+                Err(machine_error(m, &e))
+            }
         }
     }
 

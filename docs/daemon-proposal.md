@@ -596,6 +596,10 @@ socket).
 | `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
 | `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
 | `gcode.batch` `{lines, stats}` | queued | `{lines, output[{line,text}], failed, stats, machine}` | added by binaries slice 2 (`docs/binaries-proposal.md` section 16): lines with lookahead across them, one wait at the end; refused while a job prints or is paused |
+| `machine.endstops` | queued | `{endstops[{axis,device,input,pull,pull_from_config,external_pull,floating,level_high,triggered}], output}` | added by binaries slice 3 (`docs/binaries-proposal.md` section 17): read now, no motion |
+| `heater.calibrate` `{heater, target, fan?}` | queued | `{heater, model{gain,time_constant,dead_time,fan_loss,ambient}, rms, seconds, samples, config_text, output}` | slice 3: several minutes, heater energised, `progress` events; `machine.abort` ends it with the heater off (no fault), `estop` through the halt |
+| `probe.at` `{x, y}` | queued | `{nozzle, probe, z, samples, spread, output, machine}` | slice 3: one switch-probe measurement, X/Y/Z homed |
+| `mesh.get` | read | `{mesh, age_s}` | slice 3: the bed mesh from the last look at the machine (`null`: none) |
 | `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
 | `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
 | `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; answered from what was asked of the job so far, not from the runner's status (which follows up to 100 ms later): a resume right after a pause is taken, a pause or resume after a cancel is refused "cancelling", a second cancel is accepted; refused `state` when there is nothing to act on |

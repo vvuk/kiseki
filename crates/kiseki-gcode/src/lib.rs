@@ -30,6 +30,7 @@
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the fan named `part` | `set_fan` |
+//! | `SET_FAN FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
@@ -145,6 +146,13 @@ pub enum Command {
         /// `P` word.
         index: Option<u8>,
         /// Duty.
+        duty: f64,
+    },
+    /// SET_FAN FAN= SPEED=: a fan by name, duty 0..1.
+    NamedFan {
+        /// `FAN=`.
+        name: String,
+        /// `SPEED=`.
         duty: f64,
     },
     /// FORCE_MOVE X= Y= Z= SPEED=: relative distances, mm; speed, mm/s.
@@ -615,6 +623,34 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
 /// `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]`: keys in any
 /// case and order, each at most once, at least one distance; `SPEED`
 /// must be finite and above 0.
+/// `SET_FAN FAN=<name> SPEED=<0..1>`.
+fn parse_set_fan(args: &str) -> Result<Command, String> {
+    const USAGE: &str = "SET_FAN FAN=<name> SPEED=<0..1>";
+    let (mut name, mut duty) = (None, None);
+    for tok in args.split_whitespace() {
+        let Some((k, v)) = tok.split_once('=') else {
+            return Err(format!("SET_FAN: `{tok}` is not KEY=VALUE ({USAGE})"));
+        };
+        match k.to_ascii_uppercase().as_str() {
+            "FAN" if name.is_none() && !v.is_empty() => name = Some(v.to_string()),
+            "SPEED" if duty.is_none() => {
+                duty = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|d| (0.0..=1.0).contains(d))
+                        .ok_or_else(|| format!("SET_FAN: SPEED must be 0..1, got `{v}`"))?,
+                );
+            }
+            "FAN" | "SPEED" => return Err(format!("SET_FAN: `{k}` given twice or empty")),
+            _ => return Err(format!("SET_FAN: unexpected `{tok}` ({USAGE})")),
+        }
+    }
+    match (name, duty) {
+        (Some(name), Some(duty)) => Ok(Command::NamedFan { name, duty }),
+        _ => Err(format!("SET_FAN: FAN and SPEED are both needed ({USAGE})")),
+    }
+}
+
 fn parse_force_move(args: &str) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
@@ -757,6 +793,7 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "SET_PRESSURE_ADVANCE",
         "SET_INPUT_SHAPER",
         "SET_LED",
+        "SET_FAN",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -793,6 +830,10 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     if cname == "SET_LED" {
         let t = body.trim_start();
         return parse_set_led(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
+    }
+    if cname == "SET_FAN" {
+        let t = body.trim_start();
+        return parse_set_fan(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
     }
     if cname == "FORCE_MOVE" {
         let t = body.trim_start();
@@ -1020,6 +1061,23 @@ pub struct Interpreter {
     pub noted: Vec<String>,
     /// Moves queued.
     pub moves: usize,
+    /// Told every progress line of a long operation (Z tilt, bed mesh) as
+    /// it happens; the lines are also in the command's output.
+    pub progress: Option<ProgressSink>,
+}
+
+/// A receiver of progress lines ([`Interpreter::progress`]): the
+/// operation (`z-tilt`, `bed-mesh`) and the line.
+#[derive(Clone)]
+pub struct ProgressSink(pub std::sync::Arc<ProgressFn>);
+
+/// The function behind a [`ProgressSink`].
+pub type ProgressFn = dyn Fn(&str, &str) + Send + Sync;
+
+impl std::fmt::Debug for ProgressSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProgressSink")
+    }
 }
 
 impl Default for Interpreter {
@@ -1039,6 +1097,7 @@ impl Default for Interpreter {
             skipped: 0,
             noted: Vec::new(),
             moves: 0,
+            progress: None,
         }
     }
 }
@@ -1228,7 +1287,14 @@ impl Interpreter {
                 // A flush point like G28: queued motion runs to its end.
                 m.wait_idle()?;
                 let mut out = Vec::new();
-                let r = m.z_tilt_adjust(&mut |ev| out.push(format_ztilt_event(ev)));
+                let sink = self.progress.clone();
+                let r = m.z_tilt_adjust(&mut |ev| {
+                    let l = format_ztilt_event(ev);
+                    if let Some(p) = &sink {
+                        (p.0)("z-tilt", &l);
+                    }
+                    out.push(l);
+                });
                 // Z was re-homed (or is unhomed after a failure): the
                 // Z offset of G92 no longer applies.
                 self.offset[2] = 0.0;
@@ -1240,7 +1306,14 @@ impl Interpreter {
                 m.wait_idle()?;
                 let mut out = Vec::new();
                 // An error names the failing point.
-                let mesh = m.bed_mesh_calibrate(&mut |ev| out.push(format_mesh_event(ev)))?;
+                let sink = self.progress.clone();
+                let mesh = m.bed_mesh_calibrate(&mut |ev| {
+                    let l = format_mesh_event(ev);
+                    if let Some(p) = &sink {
+                        (p.0)("bed-mesh", &l);
+                    }
+                    out.push(l);
+                })?;
                 out.push(mesh.dump().trim_end().to_string());
                 out.push("bed-mesh: applied".into());
                 return Ok(Some(out.join("\n")));
@@ -1371,6 +1444,10 @@ impl Interpreter {
             Command::Fan { index, duty } => {
                 let name = fan_name(m, index)?;
                 // Queued state: at the print time of this line.
+                m.queue_fan(&name, duty)?;
+            }
+            Command::NamedFan { name, duty } => {
+                // Queued state: at the print time of this line (as M106).
                 m.queue_fan(&name, duty)?;
             }
             Command::Nothing => {}
@@ -1551,6 +1628,37 @@ impl Interpreter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_fan_parses() {
+        assert_eq!(
+            parse_line("SET_FAN FAN=exhaust SPEED=0.5").unwrap(),
+            Some(Command::NamedFan {
+                name: "exhaust".into(),
+                duty: 0.5
+            })
+        );
+        assert_eq!(
+            parse_line("set_fan speed=1 fan=bay-fan ; c").unwrap(),
+            Some(Command::NamedFan {
+                name: "bay-fan".into(),
+                duty: 1.0
+            })
+        );
+        for bad in [
+            "SET_FAN",
+            "SET_FAN FAN=x",
+            "SET_FAN SPEED=0.5",
+            "SET_FAN FAN=x SPEED=1.5",
+            "SET_FAN FAN=x SPEED=-0.1",
+            "SET_FAN FAN=x SPEED=nan",
+            "SET_FAN FAN=x FAN=y SPEED=1",
+            "SET_FAN FAN=x SPEED=1 INDEX=2",
+            "SET_FAN FAN=x 1",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_the_shaping_commands() {

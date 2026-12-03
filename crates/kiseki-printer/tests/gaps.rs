@@ -1,0 +1,516 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Binaries slice 3 (ksk-uwtq): the API gaps on the simulator in virtual
+//! time, through an in-process client: `machine.endstops`, `probe.at`,
+//! `mesh.get`, `heater.calibrate` (with abort, estop and shutdown in the
+//! middle: the heater ends at zero), the state document's `sensors[]` and
+//! `leds[]`, `progress` events of Z tilt, bed mesh and heater calibration,
+//! and `SET_FAN`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_api::{
+    AbortEffect, AbortResult, Call, EndstopsResult, ErrorCode, GcodeRunParams,
+    HeaterCalibrateParams, HeaterCalibrateResult, MeshGetResult, Notification, ProbeAtParams,
+    ProbeAtResult, Summary, Topic, TopicsParams,
+};
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_machine::sim::SimOptions;
+use kiseki_printer::oneshot::{self, Signals};
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
+use kiseki_time::Clock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "kiseki-printer-gaps-{}-{}",
+        std::process::id(),
+        DIRS.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The Ender 3 example (one heater pair, a part fan).
+fn ender3() -> PrinterConfig {
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/printers/ender3-skr-mini.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    )
+}
+
+/// The Trident example (switch probe, Z tilt, bed mesh, two
+/// `temperature-sensor`s, an `led`) with a `neopixel` chain added on the
+/// EBB36 RGB header.
+fn trident(dir: &Path) -> PrinterConfig {
+    let text = std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
+        .unwrap()
+        + "\nneopixel \"strip\" output=\"tool:RGB\" {\n    count 3\n    default 0 0 0.2\n}\n";
+    let f = dir.join("trident.kdl");
+    std::fs::write(&f, text).unwrap();
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &f,
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    )
+}
+
+struct Rig {
+    _clock: Clock,
+    daemon: Option<Daemon>,
+    sim: SimSlot,
+    dir: PathBuf,
+}
+
+impl Rig {
+    fn new(seed: u64, trident_cfg: bool) -> Rig {
+        let dir = temp_dir();
+        let clock = kiseki_time::World::new(seed);
+        let (cfg, start) = if trident_cfg {
+            (trident(&dir), Some([150.0, 150.0, 20.0]))
+        } else {
+            (ender3(), None)
+        };
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start,
+            bed_tilt: [0.0, 0.002, -0.001],
+            ..SimOptions::default()
+        });
+        let mut opts = DaemonOptions::new("gaps", Ok(cfg), source, &dir);
+        opts.retry = None;
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        Rig {
+            _clock: clock,
+            daemon: Some(daemon),
+            sim,
+            dir,
+        }
+    }
+
+    fn client(&self) -> LocalClient {
+        self.daemon.as_ref().unwrap().handle().client()
+    }
+
+    /// Any heater output of the simulated mainboard driven.
+    fn heaters_on(&self) -> bool {
+        let g = self.sim.lock().unwrap();
+        g.as_ref().is_some_and(|s| {
+            s.device(0)
+                .thermal()
+                .lock()
+                .unwrap()
+                .heater_on
+                .iter()
+                .any(|h| *h)
+        })
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            if std::thread::panicking() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.shutdown()));
+            } else {
+                d.shutdown();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn run(c: &LocalClient, line: &str) -> Vec<String> {
+    let v = c
+        .call(Call::GcodeRun(GcodeRunParams { line: line.into() }))
+        .unwrap_or_else(|e| panic!("{line}: {e}"));
+    serde_json::from_value::<kiseki_api::OutputResult>(v)
+        .unwrap()
+        .output
+}
+
+fn subscribe_events(c: &LocalClient) {
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event],
+    }))
+    .unwrap();
+    c.take_notifications();
+}
+
+/// The `progress` events received so far: (operation, message).
+fn progress(c: &LocalClient) -> Vec<(String, String)> {
+    c.take_notifications()
+        .into_iter()
+        .filter_map(|n| match n {
+            Notification::Event(e) => e.progress.map(|p| (p, e.message)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Wait (virtual time) for a progress event whose message contains `what`.
+fn wait_progress(c: &LocalClient, what: &str) {
+    for _ in 0..10_000 {
+        match c.next_notification(Duration::from_secs(600)) {
+            Some(Notification::Event(e)) if e.progress.is_some() && e.message.contains(what) => {
+                return;
+            }
+            Some(_) => {}
+            None => panic!("no progress event with `{what}`"),
+        }
+    }
+    panic!("no progress event with `{what}` in 10000 notifications");
+}
+
+#[test]
+fn state_document_has_sensors_and_leds_and_set_fan_works() {
+    let r = Rig::new(31, true);
+    let c = r.client();
+    let d = oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    let names: Vec<&str> = d.sensors.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["chamber", "bay"], "{:?}", d.sensors);
+    let leds: Vec<(&str, &str)> = d
+        .leds
+        .iter()
+        .map(|l| (l.name.as_str(), l.kind.as_str()))
+        .collect();
+    assert_eq!(
+        leds,
+        [("case", "led"), ("strip", "neopixel")],
+        "{:?}",
+        d.leds
+    );
+    assert_eq!(d.leds[0].brightness, Some(0.0));
+    assert_eq!(d.leds[1].brightness, None);
+    assert_eq!(d.leds[1].colors, vec![[0.0, 0.0, 0.2, 0.0]; 3]);
+
+    run(&c, "SET_LED LED=case BRIGHTNESS=0.5");
+    run(&c, "SET_LED LED=strip RED=1 GREEN=0 BLUE=0 INDEX=2");
+    run(&c, "SET_FAN FAN=exhaust SPEED=0.5");
+    // Refused: a fan another rule drives, a fan that does not exist, a
+    // speed out of range.
+    for bad in [
+        "SET_FAN FAN=bay-fan SPEED=0.5",
+        "SET_FAN FAN=nope SPEED=0.5",
+        "SET_FAN FAN=exhaust SPEED=2",
+        "SET_FAN SPEED=0.5",
+    ] {
+        let e = c
+            .call(Call::GcodeRun(GcodeRunParams { line: bad.into() }))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused, "{bad}: {e:?}");
+    }
+    let d = c
+        .wait_state(Duration::from_secs(5), |d| {
+            d.leds.first().and_then(|l| l.brightness) == Some(0.5)
+        })
+        .unwrap();
+    assert_eq!(d.leds[1].colors[1], [1.0, 0.0, 0.0, 0.0], "{:?}", d.leds);
+    assert_eq!(d.leds[1].colors[0], [0.0, 0.0, 0.2, 0.0]);
+    let fan = d.fans.iter().find(|f| f.name == "exhaust").unwrap();
+    assert!((fan.duty - 0.5).abs() < 1e-9, "{:?}", d.fans);
+    // The sensors read once the thermal service has had a report.
+    let d = c
+        .wait_state(Duration::from_secs(10), |d| {
+            d.sensors
+                .iter()
+                .all(|s| s.temp.is_some() || s.fault.is_some())
+        })
+        .unwrap_or_else(|| panic!("{:?}", c.state().unwrap().sensors));
+    assert!(
+        d.sensors
+            .iter()
+            .any(|s| s.temp.is_some_and(|t| t > 0.0 && t < 60.0)),
+        "{:?}",
+        d.sensors
+    );
+}
+
+#[test]
+fn endstops_probe_at_mesh_and_z_tilt_progress() {
+    let r = Rig::new(32, true);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    subscribe_events(&c);
+
+    // Endstops: read with the motors released.
+    let e: EndstopsResult = serde_json::from_value(c.call(Call::MachineEndstops).unwrap()).unwrap();
+    assert!(!e.endstops.is_empty(), "{e:?}");
+    assert_eq!(e.endstops[0].axis, "x");
+    assert!(
+        e.endstops.iter().all(|x| !x.triggered),
+        "nothing pressed: {e:?}"
+    );
+    assert!(e.output[0].starts_with("endstop X ("), "{:?}", e.output);
+
+    // No mesh yet; probe.at refused unhomed (the machine refuses: nothing
+    // moved).
+    let m: MeshGetResult = serde_json::from_value(c.call(Call::MeshGet).unwrap()).unwrap();
+    assert!(m.mesh.is_none());
+    let err = c
+        .call(Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "{err:?}");
+    let err = c
+        .call(Call::ProbeAt(ProbeAtParams {
+            x: f64::NAN,
+            y: 1.0,
+        }))
+        .unwrap_err();
+    // NaN does not survive JSON in-process either way: refused one way or
+    // the other, nothing moved.
+    assert!(
+        matches!(err.code, ErrorCode::BadRequest | ErrorCode::Refused),
+        "{err:?}"
+    );
+
+    run(&c, "M17");
+    run(&c, "G28");
+    let p: ProbeAtResult = serde_json::from_value(
+        c.call(Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(p.nozzle, [150.0, 150.0]);
+    assert!(p.z.abs() < 1.0 && !p.samples.is_empty(), "{p:?}");
+    assert!(p.output[0].starts_with("probe at X"), "{p:?}");
+    // Outside the travel: refused.
+    let err = c
+        .call(Call::ProbeAt(ProbeAtParams {
+            x: 9999.0,
+            y: 150.0,
+        }))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "{err:?}");
+
+    // Z tilt: its passes as progress events, in order, before the answer.
+    progress(&c);
+    let out = run(&c, "Z_TILT_ADJUST");
+    let ev = progress(&c);
+    assert!(ev.len() >= 2, "{ev:?}");
+    assert!(ev.iter().all(|(op, _)| op == "z-tilt"), "{ev:?}");
+    // Every event's line is in the command's output, in the same order.
+    let lines: Vec<&str> = ev
+        .iter()
+        .map(|(_, m)| m.strip_prefix("z-tilt: ").unwrap())
+        .collect();
+    let mut at = 0;
+    for l in &lines {
+        let i = out[at..]
+            .iter()
+            .position(|o| o.contains(l))
+            .unwrap_or_else(|| panic!("`{l}` not in order in {out:?}"));
+        at += i;
+    }
+
+    // Bed mesh: one progress event per point, numbered in order.
+    run(&c, "G28 Z");
+    run(&c, "BED_MESH_CALIBRATE");
+    let ev = progress(&c);
+    assert!(ev.iter().all(|(op, _)| op == "bed-mesh"), "{ev:?}");
+    let m: MeshGetResult = serde_json::from_value(c.call(Call::MeshGet).unwrap()).unwrap();
+    let mesh = m.mesh.expect("a mesh after BED_MESH_CALIBRATE");
+    let points = (mesh.count[0] * mesh.count[1]) as usize;
+    assert!(
+        ev.len() >= points,
+        "{} events for {points} points",
+        ev.len()
+    );
+    assert_eq!(mesh.z.len(), mesh.count[1] as usize);
+    assert!(mesh.z.iter().all(|r| r.len() == mesh.count[0] as usize));
+    assert!(mesh.active);
+    assert!(mesh.text.last().unwrap() == "in force", "{:?}", mesh.text);
+    assert!(m.age_s >= 0.0);
+
+    // Refused while faulted (queued class, command thread check).
+    c.call(Call::Estop).unwrap();
+    for call in [
+        Call::MachineEndstops,
+        Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }),
+        Call::HeaterCalibrate(HeaterCalibrateParams {
+            heater: "hotend".into(),
+            target: 100.0,
+            fan: None,
+        }),
+    ] {
+        let e = c.call(call.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::State, "{}: {e:?}", call.method());
+    }
+    // mesh.get is a read: answered while faulted (the mesh is still held).
+    let m: MeshGetResult = serde_json::from_value(c.call(Call::MeshGet).unwrap()).unwrap();
+    assert!(m.mesh.is_some());
+}
+
+fn calibrate(heater: &str, target: f64) -> Call {
+    Call::HeaterCalibrate(HeaterCalibrateParams {
+        heater: heater.into(),
+        target,
+        fan: None,
+    })
+}
+
+#[test]
+fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
+    let r = Rig::new(33, false);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    subscribe_events(&c);
+    for (call, code) in [
+        (calibrate("nope", 100.0), ErrorCode::Refused),
+        (calibrate("hotend", 9999.0), ErrorCode::Refused),
+        (calibrate("hotend", -5.0), ErrorCode::Refused),
+        (
+            Call::HeaterCalibrate(HeaterCalibrateParams {
+                heater: "hotend".into(),
+                target: 100.0,
+                fan: Some("nope".into()),
+            }),
+            ErrorCode::Refused,
+        ),
+    ] {
+        let e = c.call(call).unwrap_err();
+        assert_eq!(e.code, code, "{e:?}");
+    }
+    let clock = c.handle().clock().clone();
+    let id = c.send(calibrate("hotend", 150.0));
+    let v = c
+        .wait(Some(id), Duration::from_secs(3600))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    let res: HeaterCalibrateResult = serde_json::from_value(v).unwrap();
+    assert_eq!(res.heater, "hotend");
+    assert!(res.model.gain > 0.0 && res.samples > 100, "{res:?}");
+    assert!(res.config_text.starts_with("control \"model\""), "{res:?}");
+    let ev: Vec<String> = progress(&c)
+        .into_iter()
+        .map(|(op, m)| {
+            assert_eq!(op, "heater-calibrate");
+            m
+        })
+        .collect();
+    let order = [
+        "starting temperature",
+        "heating at full power",
+        "coasting",
+        "holding",
+    ];
+    assert_eq!(ev.len(), order.len(), "{ev:?}");
+    for (e, want) in ev.iter().zip(order) {
+        assert!(e.contains(want), "`{e}` should contain `{want}`: {ev:?}");
+    }
+    let _ = clock;
+    let d = c.state().unwrap();
+    let h = d.heaters.iter().find(|h| h.name == "hotend").unwrap();
+    assert_eq!((h.target, h.duty), (0.0, 0.0), "{h:?}");
+    assert_eq!(d.summary, Summary::Idle);
+}
+
+/// How a calibration is ended in the middle of its hold phase.
+enum End {
+    Abort,
+    Estop,
+    Shutdown,
+}
+
+fn ended_mid_calibration(seed: u64, end: End) {
+    let mut r = Rig::new(seed, false);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    subscribe_events(&c);
+    let id = c.send(calibrate("hotend", 150.0));
+    wait_progress(&c, "coasting");
+    wait_progress(&c, "holding");
+    // Heating (the hold's bang-bang switches the heater on and off): wait
+    // until it is driven once, so the end is seen to switch it off.
+    let clock = c.handle().clock().clone();
+    let mut on = false;
+    for _ in 0..600 {
+        if r.heaters_on() {
+            on = true;
+            break;
+        }
+        clock.sleep(Duration::from_millis(100));
+    }
+    assert!(on, "the heater was never driven in the hold phase");
+    match end {
+        End::Abort => {
+            let a: AbortResult =
+                serde_json::from_value(c.call(Call::MachineAbort).unwrap()).unwrap();
+            assert_eq!(a.effect, AbortEffect::Signalled, "{a:?}");
+            assert_eq!(a.running.as_deref(), Some("heater.calibrate"));
+            let e = c
+                .wait(Some(id), Duration::from_secs(5))
+                .expect("the calibration ends within 5 s of the abort")
+                .into_result()
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+            assert!(e.message.contains("aborted"), "{e:?}");
+            // No fault: the machine keeps its state.
+            let d = c.state().unwrap();
+            assert_eq!(d.summary, Summary::Idle, "{d:?}");
+        }
+        End::Estop => {
+            c.call(Call::Estop).unwrap();
+            let e = c
+                .wait(Some(id), Duration::from_secs(5))
+                .expect("the calibration ends within 5 s of the estop")
+                .into_result()
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Fault, "{e:?}");
+            assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+        }
+        End::Shutdown => {
+            let t0 = clock.now();
+            drop(c);
+            r.daemon.take().unwrap().shutdown();
+            assert!(clock.elapsed(t0) < Duration::from_secs(10));
+            clock.sleep(Duration::from_secs(1));
+            assert!(!r.heaters_on(), "heater driven after the shutdown");
+            return;
+        }
+    }
+    clock.sleep(Duration::from_secs(1));
+    assert!(!r.heaters_on(), "heater driven after the end");
+    let d = c.state().unwrap();
+    for h in &d.heaters {
+        assert_eq!((h.target, h.duty), (0.0, 0.0), "{h:?}");
+    }
+    // It stays off.
+    clock.sleep(Duration::from_secs(30));
+    assert!(!r.heaters_on());
+}
+
+#[test]
+fn an_abort_mid_calibration_leaves_the_heater_off() {
+    ended_mid_calibration(34, End::Abort);
+}
+
+#[test]
+fn an_estop_mid_calibration_leaves_the_heater_off() {
+    ended_mid_calibration(35, End::Estop);
+}
+
+#[test]
+fn a_shutdown_mid_calibration_leaves_the_heater_off() {
+    ended_mid_calibration(36, End::Shutdown);
+}

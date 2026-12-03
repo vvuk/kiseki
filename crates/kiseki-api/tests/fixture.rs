@@ -85,6 +85,17 @@ fn state() -> StateDoc {
             name: "part".into(),
             duty: 0.5,
         }],
+        sensors: vec![SensorState {
+            name: "chamber".into(),
+            temp: Some(31.5),
+            fault: Some("open circuit".into()),
+        }],
+        leds: vec![LedState {
+            name: "caselight".into(),
+            kind: "led".into(),
+            brightness: Some(0.5),
+            colors: vec![[0.0, 0.0, 0.0, 0.0]],
+        }],
         job: Some(job_status()),
         last_job: Some(JobReport {
             status: job_status(),
@@ -315,6 +326,14 @@ fn fixture() -> Value {
             lines: vec!["G28".into(), "G1 X10 F6000".into(), "G1 X9999".into()],
             stats: true,
         }),
+        Call::MachineEndstops,
+        Call::HeaterCalibrate(HeaterCalibrateParams {
+            heater: "hotend".into(),
+            target: 200.0,
+            fan: Some("part".into()),
+        }),
+        Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
+        Call::MeshGet,
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -373,6 +392,7 @@ fn fixture() -> Value {
                     t_s: 12.5,
                     level: Level::Info,
                     message: "state: connecting -> idle".into(),
+                    progress: Some("z-tilt".into()),
                 }],
                 more: true,
                 first_seq: 1,
@@ -397,6 +417,67 @@ fn fixture() -> Value {
                 output: vec!["Z is not homed: home it with the eddy probe now".into()],
             }),
             Call::EddyAbort => serde_json::to_value(EddyAbortResult { was_open: true }),
+            Call::MachineEndstops => serde_json::to_value(EndstopsResult {
+                endstops: vec![EndstopState {
+                    axis: "x".into(),
+                    device: "main".into(),
+                    input: "X-STOP".into(),
+                    pull: "up".into(),
+                    pull_from_config: true,
+                    external_pull: "none".into(),
+                    floating: false,
+                    level_high: true,
+                    triggered: false,
+                }],
+                output: vec![
+                    "endstop X (main:X-STOP, MCU pull up, board pull none): high -> open".into(),
+                ],
+            }),
+            Call::HeaterCalibrate(_) => serde_json::to_value(HeaterCalibrateResult {
+                heater: "hotend".into(),
+                model: HeaterModel {
+                    gain: 300.0,
+                    time_constant: 120.0,
+                    dead_time: 4.5,
+                    fan_loss: 0.15,
+                    ambient: 22.0,
+                },
+                rms: 0.05,
+                seconds: 420.0,
+                samples: 1600,
+                config_text: "control \"model\" { gain 300; }".into(),
+                output: vec!["done in 420 s".into()],
+            }),
+            Call::ProbeAt(_) => serde_json::to_value(ProbeAtResult {
+                nozzle: [100.0, 120.5],
+                probe: [75.0, 102.5],
+                z: 0.012,
+                samples: vec![0.011, 0.013],
+                spread: 0.002,
+                output: vec!["probe at X75.000 Y102.500".into()],
+                machine: "ready (motors enabled)".into(),
+            }),
+            Call::MeshGet => serde_json::to_value(MeshGetResult {
+                mesh: Some(MeshState {
+                    min: [20.0, 20.0],
+                    max: [200.0, 200.0],
+                    count: [2, 2],
+                    z: vec![vec![0.0, 0.1], vec![-0.05, 0.02]],
+                    reference: [117.5, 117.5],
+                    shift: 0.03,
+                    fade: [1.0, 10.0],
+                    stats: MeshStatsState {
+                        min: -0.05,
+                        max: 0.1,
+                        range: 0.15,
+                        rms_from_plane: 0.01,
+                        mean: 0.0175,
+                    },
+                    active: true,
+                    text: vec!["in force".into()],
+                }),
+                age_s: 0.25,
+            }),
             Call::GcodeBatch(_) => serde_json::to_value(BatchResult {
                 lines: 2,
                 output: vec![BatchOutput {
@@ -471,6 +552,7 @@ fn fixture() -> Value {
                 t_s: 12.5,
                 level: Level::Error,
                 message: "machine faulted: emergency stop (api)".into(),
+                progress: Some("bed-mesh".into()),
             })),
             "console": note(Notification::Console(ConsoleEntry {
                 seq: 4,

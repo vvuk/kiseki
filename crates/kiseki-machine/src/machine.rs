@@ -495,6 +495,14 @@ pub struct Status {
     pub unreleased: Vec<String>,
     /// Heaters.
     pub heaters: Vec<crate::HeaterStatus>,
+    /// Temperature sensors without a heater (`temperature-sensor`).
+    pub sensors: Vec<crate::SensorStatus>,
+    /// Single-colour LEDs (`led`).
+    pub leds: Vec<crate::LedStatus>,
+    /// Addressable LED chains (`neopixel`).
+    pub neopixels: Vec<crate::NeopixelStatus>,
+    /// The bed mesh held and whether it is in force ([`Machine::bed_mesh`]).
+    pub mesh: Option<(crate::BedMesh, bool)>,
 }
 
 /// Faulted release of one device.
@@ -1732,6 +1740,10 @@ impl Machine {
                 .map(|i| g.cfg.devices[i].name.clone())
                 .collect(),
             heaters: g.thermal.status(),
+            sensors: g.thermal.sensor_status(),
+            leds: g.thermal.led_status(),
+            neopixels: g.thermal.pixels.iter().map(|p| p.status()).collect(),
+            mesh: g.mesh.clone().map(|m| (m, g.comp().is_some())),
         }
     }
 
@@ -5139,15 +5151,37 @@ impl Machine {
     /// (±1 °C) for the heating time (at least 60 s), then again with `fan`
     /// at full (if given); then fit. The device safety rules and the host
     /// monitor stay active throughout. Leaves the heater off.
+    ///
+    /// [`Machine::abort`] ends it (no fault: the heater is left off and
+    /// the machine keeps its state, as for an aborted heat wait); a halt
+    /// or fault ends it through the fault path (every heater off).
     pub fn calibrate_heater(
         &self,
         heater: &str,
         target: f64,
         fan: Option<&str>,
     ) -> Result<Calibration, MachineError> {
+        self.calibrate_heater_with(heater, target, fan, &mut |_| {}, &|| false)
+    }
+
+    /// [`Machine::calibrate_heater`], telling `progress` each phase as it
+    /// starts (one line of text); `stop` is asked every 250 ms with the
+    /// abort flag and ends it the same way (a caller's own abort mark,
+    /// which an abort asked just before the start cannot be cleared from).
+    pub fn calibrate_heater_with(
+        &self,
+        heater: &str,
+        target: f64,
+        fan: Option<&str>,
+        progress: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Calibration, MachineError> {
         let i = {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "calibrate a heater")?;
+            // A pending halt refuses the start; an abort asked before this
+            // point belongs to an earlier operation (impl, as `begin_op`).
+            g.begin_op()?;
             let i = g.thermal.heater(heater)?;
             let max = g.thermal.heaters[i].cfg.max_target;
             if !(target > 0.0 && target <= max) {
@@ -5176,7 +5210,7 @@ impl Machine {
             g.thermal.set_target(i, 0.0)?;
             i
         };
-        let r = self.calibrate_run(i, target, fan);
+        let r = self.calibrate_run(i, target, fan, progress, stop);
         let mut g = lock(&self.inner);
         let h = &mut g.thermal.heaters[i];
         h.manual = None;
@@ -5202,13 +5236,24 @@ impl Machine {
         i: usize,
         target: f64,
         fan: Option<&str>,
+        progress: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
     ) -> Result<(f64, f64), MachineError> {
         let clk = self.clock.clone();
+        // Every 250 ms: the machine state (a fault or halt ends it) and
+        // the abort flag (ends it without a fault; the caller turns the
+        // heater off).
         let read = |m: &Machine| -> Result<Option<f64>, MachineError> {
             let g = lock(&m.inner);
             Self::thermal_state(&g, "calibrate a heater")?;
+            if m.abort.load(Ordering::SeqCst) || stop() {
+                return Err(MachineError::Thermal(
+                    "heater calibration aborted; the heater is off".into(),
+                ));
+            }
             Ok(g.thermal.heaters[i].temp)
         };
+        progress("measuring the starting temperature (5 s)");
         // Ambient: a steady reading over 5 s.
         let mut samples = Vec::new();
         let t0 = clk.now();
@@ -5229,6 +5274,9 @@ impl Machine {
         }
         let amb = samples.iter().sum::<f64>() / samples.len() as f64;
         let level = amb + 0.6 * (target - amb);
+        progress(&format!(
+            "start {amb:.1} °C; heating at full power to {level:.1} °C"
+        ));
         {
             let mut g = lock(&self.inner);
             let fi = fan.and_then(|f| g.thermal.fans.iter().position(|x| x.cfg.name == f));
@@ -5257,6 +5305,10 @@ impl Machine {
         }
         let heat = clk.elapsed(start);
         // Coast.
+        progress(&format!(
+            "reached {level:.1} °C after {:.0} s; coasting",
+            heat.as_secs_f64()
+        ));
         set(self, 0.0);
         let c0 = clk.now();
         while clk.elapsed(c0) < heat / 2 {
@@ -5277,6 +5329,15 @@ impl Machine {
                     x.duty = if with_fan { 1.0 } else { 0.0 };
                 }
             }
+            progress(&format!(
+                "holding {level:.1} °C for {:.0} s{}",
+                hold.as_secs_f64(),
+                if with_fan {
+                    " with the fan at full"
+                } else {
+                    ""
+                }
+            ));
             let mut bb = kiseki_thermal::control::BangBang::new(1.0);
             let p0 = clk.now();
             while clk.elapsed(p0) < hold {
