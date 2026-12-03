@@ -25,11 +25,13 @@ flowchart LR
 ```
 
 * **Host.** One process, which owns its devices exclusively (a lock per
-  device). It is either a debug tool (`kiseki-device` against one device, `kiseki-cli`
-  standalone) or the host daemon
-  `kiseki-printer`, which serves a JSON API over a Unix socket and a
-  WebSocket to the CLI and the web control page (simulator only so far;
-  [`docs/daemon-proposal.md`](../daemon-proposal.md)). The host owns the
+  device). It is either the device-level debug tool (`kiseki-device`
+  against one device) or `kiseki-printer`, which runs a whole printer:
+  as the host daemon serving a JSON API over a Unix socket and a
+  WebSocket to the `kiseki-cli` client and the web pages, or as a one-shot
+  command (`check`, `run`, `exec`) through the same core
+  ([`docs/daemon-proposal.md`](../daemon-proposal.md),
+  [`docs/binaries-proposal.md`](../binaries-proposal.md)). The host owns the
   printer configuration, parses G-code, plans motion, and sends every motor
   its own stream of short polynomial pieces called *segments*. It runs the
   heater controllers and sends duty cycles with deadlines.

@@ -69,7 +69,8 @@ A simulated device runs in one of two ways:
 `kiseki_machine::sim::SimPrinter` (feature `sim`) builds every device of a
 printer config, connects simulated toolhead position to the endstop inputs
 and the probe, and optionally models a tilted or uneven bed. This is what
-`kiseki-cli --sim` uses.
+`kiseki-printer --sim` (and the hidden standalone `kiseki-cli --config
+FILE --sim`) uses.
 
 ### Scheduling the cores
 
@@ -110,7 +111,8 @@ or real file descriptors: the serial link over a pty
 (`kiseki-host/tests/serial_pty.rs`), the relay over ptys
 (`triggered_links.rs`), and two whole-machine runs (`kiseki-machine`
 `tests/realtime.rs`), the daemon binary over a pty (`kiseki-printer`
-`tests/real_device.rs`, `ownership.rs`, `signal.rs`) and the flash tool
+`tests/real_device.rs`, `ownership.rs`, `signal.rs`, `oneshot_bin.rs`), the
+client binary against a daemon (`kiseki-cli` `tests/`) and the flash tool
 against fakes over ptys (`kiseki-flash` `tests/`). nextest runs them one at
 a time (the `realtime` test group in `.config/nextest.toml`).
 
@@ -125,10 +127,11 @@ a time (the `realtime` test group in `.config/nextest.toml`).
 | host and one or two simulated devices | `crates/kiseki-host/tests/` (`e2e.rs`, `triggered.rs`, `thermal.rs`, `tmc.rs`, `can_discovery.rs`, `host_loss.rs`, `tick_overrun.rs`, ...) |
 | whole simulated printers | `crates/kiseki-machine/tests/` (bring-up, planner, lookahead, continuous motion, extruder, homing, probe, Z tilt, mesh, thermal, telemetry) |
 | G-code and jobs | `crates/kiseki-gcode/tests/` (`gcode.rs`, `print.rs`, `job.rs`, `job_console.rs`, `safety.rs`, `mesh.rs`) |
-| the daemon | `crates/kiseki-printer/tests/` (core in virtual time through `LocalClient`: `daemon.rs`, `devices.rs`, `control.rs`, `files.rs`, `fatal.rs`, `failed_bringup.rs`; real sockets and the binary: `server.rs`, `upload.rs`, `real_device.rs`, `ownership.rs`, `signal.rs`, `panic_hook.rs`) |
+| the daemon | `crates/kiseki-printer/tests/` (core in virtual time through `LocalClient`: `daemon.rs`, `devices.rs`, `control.rs`, `files.rs`, `batch.rs`, `gaps.rs`, `eddy.rs`, `oneshot.rs`, `fatal.rs`, `failed_bringup.rs`, `outside_wake.rs`; real sockets and the binary: `server.rs`, `upload.rs`, `real_device.rs`, `ownership.rs`, `signal.rs`, `panic_hook.rs`, `oneshot_bin.rs`) |
+| the client | `crates/kiseki-cli/src/tests_client.rs` (commands and console over an in-process daemon), `crates/kiseki-cli/tests/` (`client_bin.rs`, `eddy_session.rs`, `interactive_liveness.rs`) |
 | the firmware build tool | `crates/kiseki-fwbuild/tests/` (`tool.rs`, `printer.rs`, `pinned_hash.rs`: the options and build hash a config derives) |
 | config and board loaders | `crates/kiseki-config/tests/config.rs`, `crates/kiseki-board/src/tests.rs` |
-| the flash step (`cargo build-fw --flash`): flow, refusals, identity rules, faults at each stage, interrupts | `crates/kiseki-flash/src/tests.rs` (probe-rs), `tests_katapult.rs` (Katapult, over a simulated Katapult), `tests_rp2040.rs` (RP2040 ROM: a fake Eddy USB that re-enumerates as the simulated ROM on the same fake port path; the terminal x `--yes` matrix, the `--uf2-dir` drive that vanishes after the last byte, a replugged boot device), `picoboot/` (command vectors, client against `SimRom` with NOR semantics and faults, sysfs scan); all in virtual time; `tests/pty.rs`, `katapult_pty.rs`, `katapult_interrupt.rs` (the `realtime` group) and `dead_host.rs` run the tool end to end against fakes with private roots, never a real device; nothing constructs the real USB backend |
+| the flash step (`cargo build-fw --flash`): flow, refusals, identity rules, faults at each stage, interrupts | `crates/kiseki-flash/src/tests.rs` (probe-rs), `tests_katapult.rs` (Katapult, over a simulated Katapult), `tests_can.rs` (Katapult over CAN, on an in-memory bus with a simulated Katapult node), `tests_rp2040.rs` (RP2040 ROM: a fake Eddy USB that re-enumerates as the simulated ROM on the same fake port path; the terminal x `--yes` matrix, the `--uf2-dir` drive that vanishes after the last byte, a replugged boot device), `picoboot/` (command vectors, client against `SimRom` with NOR semantics and faults, sysfs scan); all in virtual time; `tests/pty.rs`, `katapult_pty.rs`, `katapult_interrupt.rs` (the `realtime` group) and `dead_host.rs` run the tool end to end against fakes with private roots, never a real device; nothing constructs the real USB backend |
 | UF2 and ELF image handling | `crates/kiseki-uf2/src/lib.rs` (segments, E14 fill and check, hostile input) |
 | firmware support code | `fw/kiseki-fw-support/src/` (unit tests in each module) |
 

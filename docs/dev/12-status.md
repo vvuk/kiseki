@@ -2,7 +2,7 @@
 
 This chapter states plainly what has run on real hardware, what has run only
 on the simulator, and which problems are known. It is a snapshot of `main`
-at the time of writing (last updated 2026-12-02); the sources are
+at the time of writing (last updated 2026-12-03); the sources are
 the hwtest beans (`beans list -S hwtest`), the other beans in
 `.beans/` and the code. For decisions and their status see
 [`docs/decisions.md`](../decisions.md).
@@ -13,26 +13,33 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   homing (switch, sensorless, eddy probe), continuous motion with lookahead,
   extrusion, heated prints, print jobs with pause and cancel, Z tilt, bed
   mesh, input shaping and pressure advance, telemetry and the monitor, the
-  host daemon (slices 1 to 3b) with its CLI client and web control page,
+  host daemon (slices 1 to 3b, eddy calibration) with its one-shot modes,
+  its CLI client and console and the web control and calibration pages,
   and the firmware build and flash tool (`cargo build-fw`, `--flash`
   against simulated bootloaders).
-* **Hardware:** one board, the SKR Mini E3 V3.0 in an Ender 3, with the
-  normal image (`configs/printers/ender3-hwtest.kdl`, session of
-  2026-11-30): two fans switched on hardware PWM, both thermistors read at
-  room temperature, the TMC2209s set up and read back over UART, X/Y/Z
-  enabled and holding, X and Y moved and homed, a 40 mm XY square run from
-  G-code. **No heater has been switched, E and Z have never moved, nothing
-  has been printed**, and the daemon and the flash tool have never run
-  against a board.
-* The EBB36 (CAN), Octopus H723 and Eddy USB (RP2040) firmware images build
-  but have never run.
+* **Hardware:** the SKR Mini E3 V3.0 in an Ender 3 and a BTT Eddy USB
+  (RP2040) on the same printer. Session of 2026-11-30
+  (`configs/printers/ender3-hwtest.kdl`): two fans on hardware PWM, both
+  thermistors, the TMC2209s over UART, X/Y/Z holding, X and Y moved and
+  homed, a 40 mm XY square from G-code. Sessions of 2026-12-02
+  (`ender3-heat-hwtest.kdl`, `ender3-eddy-usb-hwtest.kdl`): the watchdog
+  does not survive the reset into Katapult, Kiseki's Katapult client and
+  RP2040 ROM client flashed the boards, hotend held at 200 °C and bed at
+  60 °C on bang-bang, the extruder direction fixed and 100 mm of filament
+  fed exact, Z moved, the eddy probe calibrated and Z homed by it through
+  the host relay (60 of 60 with the stepped approach after two fixes); the
+  eddy calibration and Z homing ran through the daemon.
+  **Nothing has been printed.**
+* The EBB36 (CAN) and Octopus H723 firmware images build but have never
+  run.
 
 ## What has run on hardware
 
-All on the SKR Mini E3 V3.0 (STM32G0B1) over USB. The queue records these
-observations inside its entries ("Result" paragraphs); the bench
-measurements ran with drivers held off, the session of 2026-11-30 with the
-normal image in the Ender 3.
+The SKR Mini E3 V3.0 (STM32G0B1) over USB and, from 2026-12-02, the BTT
+Eddy USB (RP2040) over USB. Each hwtest bean records its observations in
+"Result" paragraphs; the bench measurements ran with drivers held off,
+the sessions of 2026-11-30 and 2026-12-02 with normal images in the
+Ender 3.
 
 | what | evidence | queue entry |
 |---|---|---|
@@ -44,7 +51,8 @@ normal image in the Ender 3.
 | motion tick cost with motors streaming, **bench image, drivers held off** | one motor: typical about 100 to 105 ticks; four motors replaying a print: typical 176 to 187, maximum 528 to 730, some ticks over the period | 163, 164, 167 |
 | streams stay bit-exact over USB | bench profiles a, b and d end with final positions bit-exact and no reply lost | 164, 167 |
 | tick code from SRAM | image boots and identifies; one moving motor's tick is typically 98 ticks from SRAM against 124 from flash | 163, 165 |
-| step rate at 20 kHz, **bench image, drivers held off** | one motor clean to 14 steps/tick, two 7, three 2, four none: led to the 10 kHz G0 burst tick; at 10 kHz four motors reversing lost ticks at 14 (#186, fixed in ksk-dphk, re-run owed) | 73, 186 |
+| step rate at 20 kHz, **bench image, drivers held off** | one motor clean to 14 steps/tick, two 7, three 2, four none: led to the 10 kHz G0 burst tick; at 10 kHz four motors reversing lost ticks at 14 (#186), fixed by the two-bursts-per-tick rule (ksk-dphk) | 73, 186 |
+| step rate at 10 kHz with two bursts per tick, **bench, drivers held off** | four reversing motors at 12 and 14 steps/tick: no tick lost, bit-exact; sweep to 25 clean; no run produced a two-sample tick, so the two-burst path and the reversal-tick term (limit 12) are untested; cost model term not refitted | 188, 189 |
 | timed step output, **bench, drivers held off** | measured with the analyser mirror pins | 171, 172 |
 | identify and clock against `ender3-hwtest.kdl` | identify and hashes accepted; clock rate runs disagree by more than a few ppm (ksk-l02j) | 5, 7 |
 | fans FAN0 and FAN2 on hardware PWM | 25, 50, 100 % and off by ear; audible warble at 100 Hz (ksk-vr0m); frequency not measured | 175 |
@@ -54,6 +62,15 @@ normal image in the Ender 3.
 | X and Y moved | 5 mm each way, bit-exact, directions found (both inverted on this Ender) | 31 |
 | endstops and homing | X/Y endstops read; `home x`, `home y` once each, overshoot 0 (repeatability not done) | 36, 39 |
 | G-code motion | a 40 mm XY square at F1200 from G-code in one `machine` session, no fault | 62 |
+| host loss with the heater at 200 °C (`kill -KILL` only) | HostLost held and cleared at the next bring-up, 0.36 s; the 2 s deadline not measured | 54 |
+| watchdog and Katapult | the IWDG does not survive the reset into Katapult on the G0 (the build default is not flipped yet, ksk-6yzp); the SKR flashed four times with Kiseki's own Katapult client | 45 |
+| heaters | outputs switch the right heaters; hotend to 200 °C in about 100 s and held 196.5 to 201.1 °C on bang-bang; bed to 60 °C, held 59.0 to 61.4 °C; heat-break fan forced on above 50 °C | 52, 55 |
+| extruder | direction found (inverted), 100 mm fed measured exact at rotation distance 33.5 (hot, guard on) | 63 |
+| Z | direction found, moved and held; brought to the bed by hand jogs through the daemon (since replaced by force-move) | 191, 193 |
+| Eddy USB (RP2040) | LDC1612 ids read on GPIO20/GPIO21, external I2C pull-ups present, about 250 readings per second; brought up with the SKR from one config | 213, 214, 217 |
+| RP2040 ROM flash through `cargo build-fw --flash` | from BOOTSEL and through the running image's reboot request: 408 pages written and read back, came back under its id | 233, 234 |
+| eddy calibration and Z homing by the probe through the host relay | 51-point calibration through the daemon, fit RMS 0.0025 mm; homing with the stepped approach (the continuous approach of ksk-k3gr is simulator only) 40 of 40 at 3 mm/s and 20 of 20 at 5 mm/s after the per-device clock limit and the at-rest stop fix (ksk-94fx); no latency or overshoot figures | 96, 216 |
+| the daemon against real devices | enable, home X/Y, X/Y and Z moves from console G-code | 197 |
 
 Two real defects were found this way and fixed:
 
@@ -73,21 +90,21 @@ Everything else. In particular:
 
 | area | state | queue entries |
 |---|---|---|
-| STEP, DIR and ENABLE signals on an analyser; Z and E moving | not run | 13 to 15, 38, 62 |
-| step rate at 10 kHz after ksk-dphk | re-run owed | 188, 189 |
-| relayed stops, homing repeatability, Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
-| host-loss release, signals, watchdog | not run | 40 to 46 |
-| heaters, thermistors, fans | not run; default images cannot heat (no watchdog) | 51 to 61 |
+| STEP, DIR and ENABLE signals on an analyser | not run | 13 to 15, 38 |
+| homing repeatability, switch-probe Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
+| host-loss release, signals, watchdog on a running image | not run (54 partly, above) | 40 to 44, 46 |
+| heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above); default Katapult images still cannot heat (watchdog off until ksk-6yzp flips it) | 53, 54, 56 to 61 |
 | a print | not run | 62 to 68 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
-| eddy probe | not run | 90 to 105 |
+| eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
 | input shaping, pressure advance | not run | 176 to 178 |
-| Eddy USB (RP2040): boot, probe, flash | not run | 190 to 195, 233 to 235 |
-| host daemon against real devices: retry, reconnect, reload, files, console during a print | not run | 196 to 201, 220, 221, 225, 226 |
+| Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
+| host daemon against real devices: retry, reconnect, reload, files, console during a print, eddy calibration session rules, one-shot and client binaries | not run | 196, 198 to 201, 220, 221, 225, 226, 239 to 244, 251 to 254 |
 | device ownership locks, host liveness, bring-up refusal making boards safe | not run | 224, 227, 228 |
-| `cargo build-fw --flash`: probe-rs, Katapult over USB, RP2040 ROM | not run | 229 to 235 |
+| `cargo build-fw --flash`: probe-rs, Katapult over USB and CAN (the Katapult client itself flashed the SKR in test 45) | not run | 229 to 232, 236 to 238 |
+| image's build options checked at connect | not run | 223 |
 | overrun guard, boot checks, lock-outs, logger flood on purpose-built test images | not run | 149, 154, 156, 157, 168 |
 
 ## Firmware images
@@ -116,7 +133,7 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | print-time queue with lookahead, extruder as a motion axis | 4, 9 | `docs/host-architecture.md` |
 | cartesian and CoreXY kinematics | 4 | `kinematics.rs` |
 | triggered stops, local and relayed; homing; sensorless homing | 8 | `docs/triggered-stops.md` |
-| eddy probe: calibration, Z homing, mesh by static readings | 8 | `docs/eddy-probe.md` |
+| eddy probe: mesh by static readings (calibration and Z homing have run on hardware, 96 and 216, see above) | 8 | `docs/eddy-probe.md` |
 | Z tilt, bed mesh | 8 | `docs/host-architecture.md` |
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
@@ -124,15 +141,19 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
 | fans tied to motor enable, temperature sensors, cooling fans, single-colour LEDs | 7 | `docs/thermal.md` "Bound fans", "LEDs" |
 | cubic segments for dense stretches | 4 | `docs/motion.md` "Cubic fit of dense stretches" |
-| RP2040 probe-only device (Eddy USB): Z homing through the host relay | 5, 8 | `docs/rp2040.md` |
+| RP2040 probe-only device (Eddy USB): Z homing through the host relay (hardware: 216, stepped approach; the continuous approach is simulator only) | 5, 8 | `docs/rp2040.md` |
 | firmware build tool (`cargo build-fw`): options from a board or a printer config, options in the build hash | 11 | `docs/firmware-build-proposal.md` |
 | one host process per device (lock files), host liveness (reads never restart the host-loss timer) | 3, 9 | `docs/daemon-proposal.md` section 13, `docs/protocol.md` "Host liveness" (hardware tests 227, 228) |
-| firmware flash step (`cargo build-fw --flash`): probe-rs, Katapult over USB, RP2040 ROM bootloader (PICOBOOT and `--uf2-dir`); simulator and fakes only (hardware tests 231 to 235) | 11 | `docs/firmware-flash-proposal.md` |
+| firmware flash step (`cargo build-fw --flash`): probe-rs, Katapult over USB and over CAN, RP2040 ROM bootloader (PICOBOOT and `--uf2-dir`); the RP2040 path (233, 234) and the Katapult-over-USB client (45) have run on hardware, the rest on the simulator and fakes only (hardware tests 229 to 232, 235 to 238) | 11 | `docs/firmware-flash-proposal.md` |
+| board mode as an in-memory config (`--config-node`), board-level `eddy-probe` named by `from=`, I2C bus speed and pull-ups set at run time (hardware tests 245, 246) | 11 | `docs/board-mode-config-proposal.md` |
 | host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
 | host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
 | host daemon slice 2b: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (simulator only; hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |
 | host daemon slice 3a: upload (`PUT /api/files/NAME`), `files.delete`, job journal with the `interrupted` last job after a restart, file requests off the intake, server threads joined; web Files panel (simulator and real sockets only; hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |
 | host daemon slice 3b: console lines during a print and while paused, under an allow-list (hardware test 226) | 9 | `docs/daemon-proposal.md` section 16 |
+| host binaries: `kiseki-printer` one-shot `check`/`run`/`print`/`exec`/`exec --file` through the daemon core, `gcode.batch`, the API reaching the standalone `machine` prompt (endstops, heater calibration, probe-at, mesh, sensors, LEDs, progress events), `kiseki-cli` as the daemon's client with `console`, the device tool `kiseki-device` (hardware tests 251 to 254) | 9 | `docs/binaries-proposal.md` sections 15 to 19 |
+| eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
+| `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
 
 ## Design only
 
@@ -146,7 +167,8 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 
 ## In progress
 
-* **Precisely timed step output** (bean ksk-3kkc). Design
+* **Precisely timed step output** (bean ksk-3kkc, completed as an
+  experimental option). Design
   `docs/step-timing-proposal.md`; on the STM32G0 it is an experimental build
   option (`KISEKI_STEP_OUTPUT=timed`, chapter 6), measured on the SKR on the
   bench with drivers off (queue entries 171, 172); burst output is the
@@ -160,14 +182,16 @@ defects.
 
 | bean | problem |
 |---|---|
-| hardware tests 188, 189 | the G0 burst tick at 10 kHz with the ksk-dphk fix (two bursts per tick at most, SKR limit 12) is not yet confirmed on the bench; ksk-l9ro (cheaper `emit`) and ksk-ga4u (total step budget) remain |
+| ksk-l9ro, ksk-ga4u | the G0 burst tick: a cheaper `emit` and a total step budget per tick remain open (the bench runs 188 and 189 ran clean but never exercised the two-burst path or the reversal-tick term) |
 | ksk-4h5c | the fast unshaped Sovol Zero simulation holds 77 ms instead of 100 ms of queued motion (the speed limiter's lag) |
 | ksk-l02j | clock-rate estimates on the SKR disagree between runs more than expected |
 | ksk-zp13 | no addressable-LED driver on the H723 |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
-| ksk-dxqj | homing reports "did not trigger" and stays `Ready` when the device was halted from outside mid-approach |
+| ksk-38qu | a trigger that arrives after a triggered move's wait loop has ended can reach a motor device already disarmed (`StopUnconfirmed`) |
+| ksk-y5oo | the Eddy USB's clock model is 2 to 5 times less certain than the SKR's |
+| ksk-1afb | residual shutdown and halt races in `kiseki-printer` |
 | ksk-tx09 | unbounded clock waits inside Embassy's init can keep the link down on a chip fault |
-| ksk-01vg | the EBB36 image with the eddy probe is above its flash budget (an exception in `fw/README.md` "Size") |
+| ksk-k1u0 | the EBB36 image with the eddy probe bus no longer fits the Katapult region (60 B over) |
 | ksk-ppyp | periodic topics (thermal reports, sensor batches) can starve under a flood of requests |
 | ksk-jlm3 | no output is bound to the thermal power cut-off: a shorted heater switch cannot be disconnected |
 | ksk-jtlj | no stack high-water mark or overflow guard in the firmware |
@@ -176,10 +200,11 @@ defects.
 | ksk-7q0o | virtual time cannot model a slow host |
 | ksk-bzol | a device that resets mid-session is not re-discovered on CAN by `recover` |
 | ksk-rm47, ksk-no9u, ksk-19g5, ksk-fqp8 | Octopus: no F4 family; H723 has no CAN, no probe bus, and only four heaters, fans and thermistors |
-| hardware test 45 | whether resetting into Katapult stops a running watchdog is unverified, so Katapult builds have the watchdog off and therefore cannot heat |
+| ksk-6yzp | test 45 showed the watchdog does not survive the reset into Katapult, but the build default for Katapult boards is not flipped yet, so default images still have the watchdog off and cannot heat (the hwtest configs turn it on) |
 
 ## Documents that disagree with the code
 
 None known. The eleven disagreements found while writing these guides
 (bean ksk-uzlr) were fixed in the documents (bean ksk-uf92); the guides
-were brought up to date with `main` again on 2026-12-02.
+were brought up to date with `main` again on 2026-12-02 and on
+2026-12-03 (host binaries, recent hardware results).

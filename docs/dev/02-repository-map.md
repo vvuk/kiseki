@@ -14,7 +14,7 @@ reading for each area.
 | `configs/boards/` | real board definition files, `<id>.board.kdl` |
 | `configs/printers/` | printer configs for real hardware, test G-code |
 | `configs/sim/` | simulator-only boards and the example printers that need them |
-| `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-printer`) |
+| `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`), the control page (`#/control`) and the eddy calibration page (`#/calibration`), both fed by `kiseki-printer` |
 | `.cargo/config.toml` | the `cargo build-fw` alias (also `build-firmware`) and the `cargo test-quick` / `test-gate` aliases |
 | `.config/nextest.toml` | the test runner configuration: the slow tests, the real-time group, the 300 s kill |
 | `docs/` | design documents and decisions; `docs/dev/` and `docs/user/` are these guides |
@@ -88,6 +88,8 @@ flowchart BT
     dev --> machine
     dev --> config
     dev --> board
+    dev --> gcode
+    dev --> sim
     fwb --> config
     fwb --> flash
     fwb --> uf2
@@ -98,7 +100,7 @@ flowchart BT
 Not drawn, to keep the pictures readable: the firmware and the simulator also
 use `kiseki-fw-support` directly; `kiseki-host` uses `kiseki-proto`,
 `kiseki-motion-eval`, `kiseki-link` and `kiseki-time`; every host crate that
-waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
+waits or sleeps uses `kiseki-time`; `kiseki-machine`, `kiseki-device` and `kiseki-printer` use
 `kiseki-sim` (the machine only behind its `sim` feature); the firmware's
 `build.rs` uses `kiseki-board` through `kiseki-fw-support`'s `build` feature.
 `kiseki-monitor` depends on `kiseki-telemetry` and `kiseki-httpd` only: it is
@@ -153,8 +155,8 @@ The firmware source files, one line each, are listed in chapter 5.
 | [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | wire types of the daemon API: envelope, methods and their classes, results, errors, topics, the state document; fixture for the web types | `lib.rs`, `tests/fixture.rs` |
 | [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | `cargo build-fw`: resolves a board's or a printer config device's build options into an options file, picks crate, target and profile, runs cargo in `fw/` (UF2 for the RP2040); `--print` builds nothing; `--flash` hands the image to `kiseki-flash` | `fw/README.md` "The build tool", chapter 11 |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | `kiseki-uf2 IN.elf OUT.uf2` and a library: the ELF's `PT_LOAD` segments (`load_segments`), the RP2040's flash pages with erratum RP2040-E14 filled (`flash_pages`, `rp2040_pages`), the UF2 file (`to_uf2`, `rp2040_uf2`), a structure check (`check`; E14 only for the RP2040 family id); no dependencies | `lib.rs` |
-| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | the flash step behind `cargo build-fw --flash`, a library with no CLI: `plan` and `flash` over an `Env` trait (the one place that touches the system). Slice 1 probe-rs (`flow.rs`), slice 2 Katapult over USB (`katflow.rs`, `katapult/`: protocol, client, simulated Katapult), slice 3 the RP2040 ROM bootloader (`rpflow.rs`; `picoboot/`: PICOBOOT encoding `proto.rs`, client and `write_image` `client.rs`, simulated ROM `sim.rs`, the real nusb backend `usb.rs`; `usb.rs` the sysfs scan and the `--uf2-dir` write). Simulator and fakes only: `docs/firmware-flash-proposal.md` | `lib.rs`, then `flow.rs` |
-| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | the host daemon, slices 1 to 3b (simulator, or real devices not yet run on hardware): command, intake, files, journal and publisher threads on `kiseki-time`, Unix socket and WebSocket server, uploads, the job journal, the `kiseki-printer` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
+| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | the flash step behind `cargo build-fw --flash`, a library with no CLI: `plan` and `flash` over an `Env` trait (the one place that touches the system). Slice 1 probe-rs (`flow.rs`), slice 2 Katapult over USB (`katflow.rs`, `katapult/`: protocol, client, simulated Katapult), slice 3 the RP2040 ROM bootloader (`rpflow.rs`; `picoboot/`: PICOBOOT encoding `proto.rs`, client and `write_image` `client.rs`, simulated ROM `sim.rs`, the real nusb backend `usb.rs`; `usb.rs` the sysfs scan and the `--uf2-dir` write), slice 4 Katapult over CAN (`canflow.rs`; `katapult/can.rs`: admin ids, query, set node id, the node byte stream; `katapult/cansim.rs`: a simulated Katapult CAN node). The RP2040 path and the Katapult-over-USB client (test 45) have run on hardware, the others on the simulator and fakes only: `docs/firmware-flash-proposal.md` | `lib.rs`, then `flow.rs` |
+| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | the host daemon, slices 1 to 3b and eddy calibration (simulator or real devices; only a few paths run on hardware, chapter 12): command, intake, files, journal and publisher threads on `kiseki-time`, Unix socket and WebSocket server, uploads, the job journal, eddy sessions (`eddy.rs`), API values of machine data (`convert.rs`), the one-shot `check`/`run`/`exec` loops with their exit codes and signals (`oneshot.rs`), the `kiseki-printer` binary (daemon by default) | `core.rs`, `oneshot.rs`, `server.rs`, `main.rs` |
 
 ### Simulator
 
@@ -174,7 +176,7 @@ printer from a printer config. Chapter 10 has the details.
 | `configs/boards/*.board.kdl` | board definition ([`docs/board-definition.md`](../board-definition.md)) | `kiseki-board`; through it the firmware `build.rs` and `kiseki-config` |
 | `configs/printers/*.kdl` | printer config, format 1 ([`docs/config.md`](../config.md)) | `kiseki-config` |
 | `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need them (`corexy-4z-ebb36.kdl`, `sovol-zero-sim.kdl` with its dense test jobs) | `kiseki-config`; a bare board id is searched in `--board-dir`, the config's directory, `boards/`, `../boards/` |
-| `configs/printers/*.gcode` | test programs; `test-print.gcode` is generated by `cargo run -p kiseki-gcode --example gen_test_print` | `kiseki-cli`, tests |
+| `configs/printers/*.gcode` | test programs; `test-print.gcode` is generated by `cargo run -p kiseki-gcode --example gen_test_print` | `kiseki-printer run`/`exec --file`, tests |
 | `schema-out/` (ignored) | schema files written by `kiseki-schema-dump`, used by `kiseki-device call` | `kiseki_host::load_schema` |
 
 A board file's id is its file stem. The firmware is built from one board file

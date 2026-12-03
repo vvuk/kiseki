@@ -5,9 +5,11 @@ knowledge on the host, enforcement that must not depend on the host on the
 device. The device works entirely in raw ADC units and never computes a
 temperature; the host converts, controls and decides limits.
 
-Everything in this chapter runs on the simulator. **No heater has been
-switched by Kiseki on real hardware**; the owed tests are hwtest 51 to 61
-(hwtest beans).
+Everything in this chapter runs on the simulator. On hardware, the SKR in
+the Ender 3 has held the hotend at 200 °C and the bed at 60 °C on
+bang-bang with the watchdog on (hardware tests 52 and 55, chapter 12); the
+model-based controller, runaway detection and the thermal faults are
+still owed (hwtest 53, 54 partly done, 56 to 61).
 
 Reference: [`docs/thermal.md`](../thermal.md), which holds the full safety
 argument, the sensor sources and the controller details.
@@ -152,8 +154,11 @@ A thermal fuse or the user's power switch is the only protection there.
 ## The watchdog and heating
 
 Every board file assumes the Katapult bootloader, and a Katapult build has
-the independent watchdog off by default, because it is not yet verified that
-resetting into Katapult stops a running watchdog (hardware test 45).
+the independent watchdog off by default. Hardware test 45 has since shown
+on the SKR that the watchdog does not survive the reset into Katapult, but
+the default is not flipped yet (bean ksk-6yzp); a printer config turns it
+on for a device with `firmware { watchdog #true; }`, as
+`configs/printers/ender3-heat-hwtest.kdl` does.
 Without the watchdog fw-core refuses `kiseki/heater/cfg` with `NoWatchdog`.
 
 So **a default firmware image today cannot heat.** Two switches must both be

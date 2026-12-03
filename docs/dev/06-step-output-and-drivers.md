@@ -61,16 +61,22 @@ pins and, on the G0, the number of driven motors
 
 | build | motion tick | STEP ports | driven motors | steps per tick | steps per second per motor |
 |---|---|---|---|---|---|
-| STM32G0B1, SKR Mini E3 V3.0 | 10 kHz | 1 | 4 | 14 | 140 000 |
+| STM32G0B1, SKR Mini E3 V3.0 | 10 kHz | 1 | 4 | 12 | 120 000 |
 | STM32G0B1, EBB36 | 10 kHz | 1 | 1 | 25 | 250 000 |
 | STM32H723 (Octopus V1.1) | 20 kHz | 4 | 8 | 16 | 320 000 |
 
 A G0 board with STEP pins on more than one port is refused at build time.
 The G0 figures come from a cost model of the burst tick fitted to the bench
-sweep at 20 kHz (hardware test #73, `step::G0_BURST_COST`,
-`docs/motion.md` "Burst cost model"): the limit keeps the modelled tick at
-or below 3/4 of the period (PROPOSED, to be confirmed at 10 kHz by
-hardware test #186). At 20 kHz the measured limits were 14, 7 and 2 for
+sweep at 20 kHz (hardware test #73) with one term derived from the
+10 kHz bench run (#186) (`step::G0_BURST_COST`, `docs/motion.md` "Burst
+cost model"): the limit keeps the modelled tick at or below 3/4 of the
+period and a catch-up tick (two samples per motor, merged or reversing)
+within 3/2 of it; for four motors the reversal tick decides, 12 steps
+(PROPOSED). On the bench with drivers off (hardware tests #188 and
+#189) four motors reversing at 12 and at 14 steps per tick, and a sweep to
+25, ran clean with no tick lost; but no run produced a two-sample tick, so
+the two-burst path, the reversal-tick term and with it the limit 12 are
+untested on hardware; the `segment` term is not refitted. At 20 kHz the measured limits were 14, 7 and 2 for
 one, two and three motors and none for four, which is why the G0 burst
 tick was lowered to 10 kHz (user decision 2026-11-30). The H7 figure is an
 upper-end estimate. The device reports the limit in
@@ -81,7 +87,7 @@ evaluator's count, and then the motor raises `Late` (`StopMotion`,
 sample of a catch-up tick into the same burst when the direction is the
 same (`step::StepBuffer`); a second sample in the other direction goes
 to a second burst, so a catch-up tick is at most two bursts however many
-motors reverse (ksk-dphk). fw-core decides which samples are due against
+motors reverse. fw-core decides which samples are due against
 the tick's scheduled time (`Clock::tick_time`), so intake work never
 doubles a sample up.
 
@@ -108,7 +114,7 @@ compare interrupt, motion tick 5 kHz since 2026-11-30, handler
 hand-shaped for the Cortex-M0+); see `docs/motion.md` "Timed step
 output" and `fw/README.md`. Earlier pieces: the hooks in fw-core's
 `StepOutput` trait (`step_lead`, `step_timed`, `discard_steps`), a placement
-library in `fw/kiseki-fw-support/src/step_time.rs`, a simulator back end
+library in `fw/kiseki-fw-support/src/step_interval.rs`, a simulator back end
 (`crates/kiseki-sim/src/timed.rs`) and a benchmark crate
 (`fw/step-time-bench`). No firmware image calls them: `BoardHal` keeps the
 trait's default `step_lead` of 0, which selects the burst path. Positions, step counts and the

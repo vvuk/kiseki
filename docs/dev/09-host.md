@@ -1,9 +1,18 @@
 # 9. Host
 
-The host side is a set of library crates with two front ends: the debug
-tool `kiseki-cli` and the host daemon `kiseki-printer` (slices 1 to 3b, see
-"The daemon" below; run on the simulator, not yet on hardware). Both call
-the same `Machine` methods. Tokens, extensions and the object model are
+The host side is a set of library crates with one front end for a whole
+printer, the host daemon `kiseki-printer` (slices 1 to 3b and eddy
+calibration, see "The daemon" below). It runs as a long-lived daemon or
+as a one-shot command (`check`, `run`/`print`, `exec`, `exec --file`)
+through the same core. `kiseki-cli` is the daemon's client, and
+`kiseki-device` the device-level debug tool, which talks to one device
+without a printer config. Until slice 6 of
+[`docs/binaries-proposal.md`](../binaries-proposal.md) `kiseki-cli` keeps a
+hidden standalone path (`--config FILE [--sim] config|machine|gcode|print`,
+`machine_cmd.rs`) that drives a whole printer in-process; it calls the
+same `Machine` methods. The daemon has run against the SKR and the Eddy
+USB for moves, eddy calibration and Z homing (chapter 12); most of its
+paths are tested on the simulator only. Tokens, extensions and the object model are
 design only ([`docs/extensions-and-api.md`](../extensions-and-api.md),
 [`docs/daemon-proposal.md`](../daemon-proposal.md) slices 4 and 5).
 
@@ -13,7 +22,7 @@ Reference: [`docs/host-architecture.md`](../host-architecture.md).
 
 ```mermaid
 flowchart TB
-    CLI["kiseki-cli, kiseki-printer<br/>front ends"]:::host
+    CLI["kiseki-printer (daemon, one-shot),<br/>kiseki-device, kiseki-cli standalone"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
@@ -33,7 +42,7 @@ flowchart TB
 | `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out; no device I/O | devices at run time |
 | `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, thermal control | G-code syntax |
 | `kiseki-gcode` | G-code words and modal state; print jobs | anything below `Machine` |
-| `kiseki-cli`, `kiseki-printer` | argument parsing, printing, signals; the daemon's API, command queue, files and journal | |
+| `kiseki-printer`, `kiseki-device`, `kiseki-cli` | argument parsing, printing, signals; the daemon's API, command queue, files and journal; the client of the API | |
 
 Every G-code command maps to one or a few `Machine` calls, so G-code is one
 front end of the core API and not a special path.
@@ -103,10 +112,10 @@ host left energised.
 **One owner per device.** Every host open of a device goes through
 `kiseki_link::owner` first: an exclusive non-blocking `flock` on a lock file
 per device node, USB identity, CAN interface and CAN id, in
-`$KISEKI_LOCK_DIR` (default `/run/lock/kiseki`). `SerialLink::open` and
+`$KISEKI_LOCK_DIR` (else `/run/lock/kiseki` for root, else `$XDG_RUNTIME_DIR/kiseki`; an unset one refuses). `SerialLink::open` and
 `SocketCanIo::open` take it themselves; `open_links_with` claims every
 device of the config, all or nothing, before opening any. A second daemon or
-`kiseki-cli` is refused before it sends a byte. The kernel drops the lock
+`kiseki-device` is refused before it sends a byte. The kernel drops the lock
 with the owner's last descriptor, so there is no stale lock to clean up
 (ksk-67fo, `docs/daemon-proposal.md` section 13; simulator and ptys only,
 hardware test 227).
@@ -122,7 +131,16 @@ do, so a monitoring tool cannot keep a dead host's motors energised
 
 Input pulls, heaters, fans and the probe are also configured on the devices
 during bring-up. Moves and homing need `Ready`. A move refuses unhomed axes and targets
-outside the axis limits.
+outside the axis limits. The exception is a force-move
+(`Machine::force_move`, G-code `FORCE_MOVE X= Y= Z=`, daemon
+`machine.force_move`): a relative X/Y/Z move, homed or not, with no limit
+check, that unhomes every axis it moves; it is how Z is brought to the bed
+for eddy calibration. Toolhead velocity and acceleration can be lowered at
+run time for later moves (`Machine::set_toolhead_limits`, G-code
+`SET_VELOCITY_LIMIT`), capped at the config's values; homing, probing and
+other moves the machine makes itself keep the config's values
+([`docs/host-architecture.md`](../host-architecture.md) "Toolhead limits
+at run time").
 
 **Refused versus faulted.** Anything that can be decided before the first
 segment is sent is a *refusal* (`MachineError::Refused`, `OutOfLimits`,
@@ -174,8 +192,8 @@ next move starts a new run.
 device still holds. The planner merges segments, emits them ahead of time,
 and where a device's queue could not hold 100 ms of motion
 (`QueueOptions::min_queue_time`) at the current segment density it lowers the
-path speed. `MotionStats` records the least queued motion per device; the CLI
-prints it after a run.
+path speed. `MotionStats` records the least queued motion per device; `kiseki-printer exec --file --stats` and
+`kiseki-cli batch --stats` print it after a run.
 
 **Flush points.** `wait_idle` (G-code `M400`), `home`, `move_to` and
 `disable` wait for the queue to run out first.
@@ -263,7 +281,7 @@ streams, and serves a WebSocket feed plus the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
 
-## The daemon (slices 1 to 3b)
+## The daemon (slices 1 to 3b, binaries, eddy calibration)
 
 Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
 [`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
@@ -271,13 +289,14 @@ Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
 
 `kiseki-printer` wraps the layers above in a long-running process: it owns
 one `Machine` (on a simulated printer with `--sim`, else on the config's
-devices; the real path is not yet run on hardware), the console's
+devices; the real path has run on hardware only for moves, eddy calibration and Z homing, chapter 12), the console's
 `Interpreter` and the running `Job`, and serves a JSON API to several
 clients. It adds no motion, thermal or protocol behaviour.
 
 ```mermaid
 flowchart LR
-    cli["kiseki-cli"] -- "Unix socket, JSON lines" --> srv
+    cli["kiseki-cli<br>(client, console)"] -- "Unix socket, JSON lines" --> srv
+    oneshot["one-shot run / exec<br>(oneshot.rs)"] -- "LocalClient" --> intake
     web["web #/control"] -- "WebSocket /api/ws" --> srv
     srv["server threads<br>(real time)"] -- "inbox" --> intake
     intake["intake<br>reads, estop,<br>job pause/resume/cancel"] -- "queue (64)" --> command
@@ -301,6 +320,31 @@ flowchart LR
   its threads never touch the machine and never wake a virtual world: they
   push into an inbox the intake polls every 10 ms (on a real clock the
   push wakes it at once).
+* **Daemon or one-shot (binaries slices 1 and 2).** `main.rs` is the
+  daemon by default. `check`, `run FILE` (alias `print`), `exec LINE...`
+  and `exec --file FILE [--stats]` bring the same core up with no
+  listener unless `--socket`/`--listen` is given, in a private temporary
+  data directory unless `--data` is, wait for the session, run one
+  command over an in-process `LocalClient` (`oneshot.rs`: `run_job`,
+  `exec_lines`, `exec --file` through `gcode.batch`, lookahead across
+  lines, no job) and end through the daemon's shutdown. Exit codes are
+  constants in `oneshot.rs` (0 done, 1 failed, 2 cancelled, 3 not ready,
+  64 usage, 70 a daemon thread failed, 130/131 signals); the first
+  SIGINT/SIGTERM cancels or aborts, the second sends an emergency stop.
+  Under `--sim` the one-shot modes run virtual time as fast as possible.
+* **API beyond G-code (binaries slice 3).** `convert.rs` turns machine
+  data into API values for what the old standalone `machine` prompt did:
+  `machine.endstops`, `heater.calibrate` (progress events; `machine.abort`
+  ends it with the heater off), `probe.at`, `mesh.get`, `sensors[]` and
+  `leds[]` in the state document, and `progress` events from Z tilt and
+  bed mesh.
+* **Eddy calibration (`eddy.rs`).** `eddy.start`, `eddy.status`,
+  `eddy.accept` and `eddy.abort` run a calibration session (no G-code);
+  its state is the `eddy` object of the state document. During a session
+  X/Y motion is refused in the machine layer; Z is brought to the bed with
+  `machine.force_move`; disable, reload and reconnect end a session. The
+  clients are `kiseki-cli eddy ...` and the web `#/calibration` page
+  ([`docs/eddy-calibration-daemon-proposal.md`](../eddy-calibration-daemon-proposal.md)).
 * **The client (`kiseki-cli`, binaries slice 5).** `client.rs` puts one
   command on a `Conn` over a `Transport` (the Unix socket; in the tests an
   in-process `LocalClient` in virtual time) and renders with
@@ -386,10 +430,19 @@ flowchart LR
   files and the journal in
   [`tests/files.rs`](../../crates/kiseki-printer/tests/files.rs), uploads
   and the server's shutdown on real sockets in
-  [`tests/upload.rs`](../../crates/kiseki-printer/tests/upload.rs)); one
+  [`tests/upload.rs`](../../crates/kiseki-printer/tests/upload.rs);
+  `gcode.batch` in [`tests/batch.rs`](../../crates/kiseki-printer/tests/batch.rs),
+  slice 3's methods in [`tests/gaps.rs`](../../crates/kiseki-printer/tests/gaps.rs),
+  eddy sessions in [`tests/eddy.rs`](../../crates/kiseki-printer/tests/eddy.rs),
+  the one-shot loops in [`tests/oneshot.rs`](../../crates/kiseki-printer/tests/oneshot.rs)
+  and the binary's one-shot modes in
+  [`tests/oneshot_bin.rs`](../../crates/kiseki-printer/tests/oneshot_bin.rs)); one
   real-time test runs the binary without `--sim` against the simulated
   printer on a pty
   ([`tests/real_device.rs`](../../crates/kiseki-printer/tests/real_device.rs)).
+  The client is tested in `crates/kiseki-cli/src/tests_client.rs` and
+  `crates/kiseki-cli/tests/` (the binary against a daemon, eddy sessions,
+  the console's liveness).
 
 The web types are checked against the Rust types through a fixture, as the
 telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
@@ -397,7 +450,8 @@ telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
 `web/src/lib/api/schema.test.ts` for enum values).
 
 Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), sections 12
-to 16 for what is built; [user guide page 9](../user/09-daemon.md).
+to 16 for what is built; [`docs/binaries-proposal.md`](../binaries-proposal.md)
+sections 15 to 19 for the binaries; [user guide page 9](../user/09-daemon.md).
 
 ## Virtual time
 

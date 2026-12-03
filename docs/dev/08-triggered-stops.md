@@ -181,24 +181,33 @@ flowchart LR
   procedure: the user moves the nozzle down to the bed with `force-move`
   (any distance, no limit), then the machine lifts to the top of the calibration
   range and samples frequency at every height on the way down, fits the map and
-  writes `<printer>.eddy-probe.kdl` next to the config. Homing picks the raw
+  writes `<printer>.eddy-probe.kdl` next to the config. The daemon runs
+  the same procedure as a session of typed `eddy.*` requests (chapter 9). Homing picks the raw
   threshold for the configured trigger height from that map, then takes Z
   from a stationary averaged reading after the stop.
-* **Approach bounds** (ksk-qp36). Probe homing refuses an implausible
+* **Approach bounds.** Probe homing refuses an implausible
   starting reading (already near the bed, or no signal), moves down in
   one continuous triggered move until the reading enters the calibrated
   range (trigger at the range entry height), then in checked steps of at
   most 1 mm with a read between them; with Z unhomed the bound is the Z
-  travel (ksk-k3gr, user decision 2026-12-02), so a probe that never
+  travel (user decision 2026-12-02), so a probe that never
   triggers can drive the nozzle into the bed: the accepted trade-off
   (`docs/eddy-probe.md` "Approach bounds").
 * **Probe on its own device.** The Eddy USB is an RP2040 board with no
   motors (`fw/kiseki-fw-rp`); its trigger reaches the Z motors on the
-  mainboard through the host relay above. On the simulator Z homes this way
-  ([`docs/rp2040.md`](../rp2040.md)).
-* **Bus choice.** The probe's I2C bus is chosen when the firmware is built
-  (`KISEKI_EDDY_PROBE`); the config names it too and the device refuses a bus it
-  was not built for.
+  mainboard through the host relay above. Z homes this way on the
+  simulator; through the relay on the Ender 3 it ran with the stepped
+  approach (40 of 40 at 3 mm/s and 20 of 20 at 5 mm/s after the per-device
+  clock limit and the at-rest stop fix; earlier runs faulted 2 of 9 and 1 of
+  16, ksk-38qu open); the continuous approach is simulator only (chapter 12;
+  [`docs/rp2040.md`](../rp2040.md)).
+* **Bus choice.** The probe's I2C bus pins are chosen when the firmware is
+  built (`KISEKI_EDDY_PROBE`, or a board-level `eddy-probe` as on the Eddy
+  USB); the config names the bus too and the device refuses a bus it was
+  not built for. The bus clock (400 or 100 kHz) and the MCU's internal
+  pull-ups are settings of the `i2c-bus` node, sent by the host and applied
+  by the device at run time; they are in no image and no build hash
+  (power-on default 400 kHz, pull-ups off).
 
 The reading drifts with temperature and nothing compensates for it yet. The
 model, the latency budget and every chip fact with its datasheet reference

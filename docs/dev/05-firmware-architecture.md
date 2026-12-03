@@ -17,8 +17,10 @@ The RP2040 crate (stage 1, the BTT Eddy USB) runs the same fw-core contexts
 with no motors: a 1 MHz device tick from the system timer, USB CDC-ACM, the
 LDC1612 on I2C0 through the shared `kiseki_fw_support::ldc1612_task`, the
 coil thermistor on ADC0, and a reboot into the ROM's USB bootloader for
-flashing. It builds and runs on the simulator, not yet on hardware
-([`docs/rp2040.md`](../rp2040.md)). The rest of this chapter describes the
+flashing. It runs on the simulator and on the Eddy USB: chip ids and
+readings on its bus, a calibration, Z homing through the host relay and
+flashing through the ROM bootloader (chapter 12;
+[`docs/rp2040.md`](../rp2040.md)). The rest of this chapter describes the
 STM32 crate.
 
 ## The three cores
@@ -210,7 +212,7 @@ resets the chip then, if it is on.
 
 | guard | mechanism | where |
 |---|---|---|
-| independent watchdog (IWDG) | 500 ms timeout, fed every 50 ms by the supervisor task **only if the motion interrupt ran since the last feed**; so an executor hang, a dead motion interrupt, a panic and a HardFault all end in a reset. Off by default in Katapult builds (hardware test 45 owed) | `status.rs` |
+| independent watchdog (IWDG) | 500 ms timeout, fed every 50 ms by the supervisor task **only if the motion interrupt ran since the last feed**; so an executor hang, a dead motion interrupt, a panic and a HardFault all end in a reset. Off by default in Katapult builds (hardware test 45 passed on the SKR; the default is not flipped yet), on with the device's `firmware { watchdog #true; }` | `status.rs` |
 | motion stall | the supervisor sees the motion-tick counter frozen for 100 ms (`MOTION_STALL_MS`): forces the safe levels, latches `MotionStalled` | `status.rs` |
 | supervisor stall | the motion interrupt sees the supervisor's beat frozen for 300 ms (`SUPERVISOR_STALL_MS`): `SupervisorLost`, heaters off and disarmed | `MotionSide::supervisor_stalled` |
 | no watchdog, no heating | without the IWDG fw-core refuses every heater configuration (`NoWatchdog`) unless the image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` | fw-core `thermal.rs`, `build.rs` |

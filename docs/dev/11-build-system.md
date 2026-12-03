@@ -241,7 +241,11 @@ design and slices: [`docs/firmware-build-proposal.md`](../firmware-build-proposa
   link) plus the `--config-node` layers (device children merged into the
   device, other nodes as include layers), then the same derivation as
   printer-config mode (`crates/kiseki-fwbuild/src/board.rs`,
-  `PrinterConfig::load_firmware_layers`; `docs/board-mode-config-proposal.md`);
+  `PrinterConfig::load_firmware_layers`; `docs/board-mode-config-proposal.md`).
+  A board file may declare a probe as a board object (`eddy-probe "LDC"
+  bus="LDC-I2C"` in the Eddy USB's file); board mode compiles it in, and a
+  printer config names it with `eddy-probe ... from="eddy:LDC"`, child by
+  child overridable;
 * **printer-config mode**, `cargo build-fw <printer.kdl> --device <name>`:
   the options are derived from that device in the config, including its
   `firmware { }` node, and the config's `link id=` is baked in as the device
@@ -262,7 +266,7 @@ other options than the config asks for is refused (hardware test 223).
 
 Code: [`crates/kiseki-flash`](../../crates/kiseki-flash/src/lib.rs);
 [`docs/firmware-flash-proposal.md`](../firmware-flash-proposal.md) sections
-11 to 13.
+11 to 14.
 
 `--flash` hands the built image to `kiseki-flash`, a library whose only
 contact with the system is its `Env` trait. The flow is the same for every
@@ -302,8 +306,12 @@ method:
 
 A board whose identity cannot be checked (`--usb-path`, `--uf2-dir`,
 `--katapult-uuid`, a probe that cannot read the UID) needs the
-unchecked-identity confirmation. All of it runs on the simulator and fakes
-only (CAN: an in-memory bus); real runs are hardware tests 229 to 238.
+unchecked-identity confirmation. The RP2040 ROM method has flashed the
+Eddy USB on hardware, from BOOTSEL and through the reboot request
+(hardware tests 233, 234); Kiseki's Katapult client has flashed the SKR
+(hardware test 45). The tool's other paths run on the simulator and fakes
+only (CAN: an in-memory bus); their hardware runs are tests 229 to 232
+and 235 to 238.
 
 ## Invariants
 
