@@ -26,8 +26,9 @@ understood. Nothing is connected. From the example:
 printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
   machine: release drivers after 600 s Faulted, real-time relay priority requested
   device main: board btt-skr-mini-e3-v3.0 (hash 583d05fa6f9f6104), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash a64d6258a34481a8
-  stepper x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
-  stepper z (z): main:Z (motor 2), 400.000 usteps/mm, inverted, TMC2209 0.58 A
+  stepper stepper-x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
+  stepper stepper-y (y): main:Y (motor 1), 80.000 usteps/mm, TMC2209 0.58 A
+  stepper stepper-z (z): main:Z (motor 2), 400.000 usteps/mm, inverted, TMC2209 0.58 A
   stepper extruder (e): main:E (motor 3), 93.023 usteps/mm, TMC2209 0.58 A
   axis X: 0..235 mm, max 200 mm/s, 2000 mm/s^2, endstop main:X-STOP (input 0) trigger high pull none (board default), homes Min at 0 (50 mm/s then 5 mm/s, retract 5 mm)
   axis Z: homes against probe eddy

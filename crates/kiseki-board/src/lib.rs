@@ -677,10 +677,10 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
             Some(x) => err(
                 o("eddy-probe", &p.name),
                 format!(
-                    "eddy-probe `{}`: bus `{}` is a {}, not an i2c-bus",
+                    "eddy-probe `{}`: bus `{}` is {}, not an i2c-bus",
                     p.name,
                     p.bus,
-                    x.kind.node_type()
+                    kiseki_kdl::a_kind(x.kind.node_type())
                 ),
                 None,
             ),

@@ -1343,7 +1343,11 @@ pub(crate) fn resolve(
                 if !names.contains(h) {
                     e.at(
                         &f.origin,
-                        format!("fan `{}`: no heater named `{h}`{}", f.name, e.found(h)),
+                        format!(
+                            "fan `{}`: no heater named `{h}`{}",
+                            f.name,
+                            e.found(h, "heater")
+                        ),
                         Some(format!(
                             "{}heaters: {}",
                             did_you_mean(h, names.iter().map(String::as_str)),
@@ -1519,10 +1523,10 @@ fn lookup(
         e.at(
             &r.origin,
             format!(
-                "`{}:{}` is a {}, not a {ty}",
+                "`{}:{}` is {}, not a {ty}",
                 r.device,
                 r.resource,
-                res.kind.node_type()
+                kiseki_kdl::a_kind(res.kind.node_type())
             ),
             None,
         );

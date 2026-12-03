@@ -1231,7 +1231,7 @@ pub(crate) fn resolve_bus(
             let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
             e.at(
                 o,
-                format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config{}", r.name, e.found(name)),
+                format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config{}", r.name, e.found(name, "i2c-bus")),
                 Some(format!(
                     "{}define it: `i2c-bus \"{name}\" scl=\"<device>:<pin>\" sda=\"<device>:<pin>\"` or `i2c-bus \"{name}\" from=\"<device>:<board i2c-bus>\"`{}",
                     did_you_mean(name, names.iter().copied()),

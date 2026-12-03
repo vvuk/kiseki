@@ -279,10 +279,10 @@ pub(crate) fn resolve(
             e.at(
                 &o.origin,
                 format!(
-                    "`{}:{}` is a {}, not a neopixel",
+                    "`{}:{}` is {}, not a neopixel",
                     o.device,
                     o.resource,
-                    res.kind.node_type()
+                    kiseki_kdl::a_kind(res.kind.node_type())
                 ),
                 Some(format!("neopixels on this board: {}", pixels.join(", "))),
             );

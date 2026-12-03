@@ -309,17 +309,29 @@ stepper "x" motor="main:X" rotation-distance="PLACEHOLDER"
 
 #[test]
 fn includes_layer_in_the_view() {
-    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"base-id\"\n}\n";
-    let top = "format-version 1\ninclude \"base.kdl\"\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"top-id\"\n    firmware {\n        watchdog #false\n    }\n}\nremove \"stepper\" \"nothing-here\"\n";
-    // `remove` of a type the view skips is dropped with the node
+    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"base-id\"\n}\nstepper \"s\" motor=\"main:X\"\n";
+    let top = "format-version 1\ninclude \"base.kdl\"\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"top-id\"\n    firmware {\n        watchdog #false\n    }\n}\nremove \"stepper\" \"s\"\n";
+    // `remove` of a node the view skips frees its name as in the full load
     let v = PrinterConfig::load_firmware(
         write("inc", &[("top.kdl", top), ("base.kdl", base)]),
         &opts(),
     );
-    // (removing a stepper that no included file has is an error in the full load only)
     let v = v.unwrap();
     assert_eq!(v.devices[0].link.device_id.as_deref(), Some("top-id"));
     assert!(v.devices[0].firmware.watchdog.is_some());
+}
+
+#[test]
+fn a_remove_of_a_skipped_node_that_is_not_there_is_refused_as_in_the_full_load() {
+    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"base-id\"\n}\n";
+    let top = "format-version 1\ninclude \"base.kdl\"\nremove \"stepper\" \"nothing-here\"\n";
+    let e = PrinterConfig::load_firmware(
+        write("rm-missing", &[("top.kdl", top), ("base.kdl", base)]),
+        &opts(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("nothing-here"), "{e}");
 }
 
 #[test]
@@ -349,4 +361,27 @@ fn the_full_load_reads_the_node_and_the_property_too() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("did you mean `spare-pins`"), "{e}");
+}
+
+#[test]
+fn the_firmware_view_refuses_a_name_clash_with_a_node_it_skips() {
+    // `fan "main"` is not read by a firmware build, but its name is in the
+    // one namespace: the same refusal as the full load.
+    let text = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="a"
+}
+fan "main" { pin "main:FAN0"; }
+"#;
+    let e = PrinterConfig::load_firmware(write("skipclash", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("main"), "{e}");
+    assert!(e.contains("p.kdl:5") || e.contains("p.kdl:2"), "{e}");
+    // a skipped node of another name is still skipped unread
+    let ok = text.replace(
+        "fan \"main\" { pin \"main:FAN0\"; }",
+        "fan \"f\" { bogus 1 }",
+    );
+    PrinterConfig::load_firmware(write("skipok", &[("p.kdl", &ok)]), &opts()).unwrap();
 }

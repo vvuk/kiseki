@@ -34,6 +34,9 @@ pub(crate) enum Top {
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::ProbingConfig),
     BedMesh(crate::mesh::RawMesh),
+    /// A named node a firmware build does not read: kept by name only, so the
+    /// one-namespace check sees it (`Mode::Firmware`).
+    Skipped,
 }
 
 /// A top-level node with its identity and origin.
@@ -181,9 +184,7 @@ pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version
                 }
             }
             "remove" => {
-                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES)
-                    && (mode == Mode::Full || FIRMWARE_TYPES.contains(&r.ty.as_str()))
-                {
+                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
                     out.removes.push(r);
                 }
             }
@@ -191,7 +192,26 @@ pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version
             // checked against the full set (a typo is still found).
             _ if mode == Mode::Firmware
                 && !FIRMWARE_TYPES.contains(&ty)
-                && TOP_TYPES.split(", ").any(|t| t == ty) => {}
+                && TOP_TYPES.split(", ").any(|t| t == ty) =>
+            {
+                // A named one stays as a name-only item: it takes part in the
+                // layering and in the one-namespace check.
+                if let Some(nt) = NAMED_TYPES.iter().find(|t| **t == ty)
+                    && let Some(name) = node
+                        .entries()
+                        .iter()
+                        .find(|e| e.name().is_none())
+                        .and_then(|e| e.value().as_string())
+                {
+                    out.items.push(Item {
+                        ty: nt,
+                        name: Some(name.to_string()),
+                        top: Top::Skipped,
+                        offset: off,
+                        origin: ctx.origin(off),
+                    });
+                }
+            }
             _ => {
                 if let Some(item) = parse_top(ctx, node, mode) {
                     out.items.push(item);

@@ -55,7 +55,7 @@ pub(crate) fn resolve_stall(
             format!(
                 "axis {ax}: `stall=\"{}\"`: no such stepper{}",
                 rs.stepper,
-                e.found(&rs.stepper)
+                e.found(&rs.stepper, "stepper")
             ),
             Some(format!(
                 "{}steppers: {}",

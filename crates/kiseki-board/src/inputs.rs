@@ -104,8 +104,8 @@ impl Device<'_> {
             }
             Target::Resource(r) => {
                 return Err(format!(
-                    "`{reference}` is a {}, not an input",
-                    r.kind.node_type()
+                    "`{reference}` is {}, not an input",
+                    kiseki_kdl::a_kind(r.kind.node_type())
                 ));
             }
             Target::StepperPin { part, .. } => {

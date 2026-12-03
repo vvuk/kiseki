@@ -1577,10 +1577,12 @@ impl Errs {
 
     /// `" (`name` is a <type>)"` when `name` names a node of the config
     /// (of a kind the reference did not want), else empty.
-    fn found(&self, name: &str) -> String {
+    fn found(&self, name: &str, wanted: &str) -> String {
+        // A node of the wanted kind that is named here but did not resolve
+        // failed to build (its own error is reported): no second claim.
         self.1
             .iter()
-            .find(|(n, _)| n == name)
+            .find(|(n, t)| n == name && *t != wanted)
             .map_or(String::new(), |(_, t)| {
                 format!(" (`{name}` is {})", kiseki_kdl::a_kind(t))
             })
@@ -1971,6 +1973,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::ZTilt(z) => raw_ztilt = Some(z),
             Top::Probing(p) => raw_probing = Some(p),
             Top::BedMesh(m) => raw_mesh = Some(m),
+            Top::Skipped => {}
         }
     }
 
@@ -2091,7 +2094,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         format!(
                             "kinematics role `{}`: no stepper named `{n}`{}",
                             r.role,
-                            e.found(n)
+                            e.found(n, "stepper")
                         ),
                         Some(format!(
                             "{}steppers: {}",
@@ -2197,10 +2200,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             e.at(
                 &mref.origin,
                 format!(
-                    "`{}:{}` is a {}, not a stepper",
+                    "`{}:{}` is {}, not a stepper",
                     mref.device,
                     mref.resource,
-                    res.kind.node_type()
+                    kiseki_kdl::a_kind(res.kind.node_type())
                 ),
                 None,
             );

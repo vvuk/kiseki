@@ -447,6 +447,9 @@ share a name, whatever their types. A clash is refused at the later node,
 naming both nodes with their file and line (`name `x` is used twice:
 stepper "x" at p.kdl:15:1 and axis "x" here`).
 
+The firmware view (`cargo build-fw`) reads only some node types, but it keeps
+every other named node by name, so the same check refuses the same clashes there.
+
 The inventory (`crates/kiseki-config/src/parse.rs` `NAMED_TYPES`):
 `device`, `stepper`, `axis`, `heater`, `fan`, `temperature-sensor`,
 `led`, `neopixel`, `i2c-bus`, `eddy-probe`. Not in it: the singleton

@@ -765,7 +765,9 @@ pub fn apply_layer<T, P: Keyed>(
 
 /// `word` with its indefinite article (`a fan`, `an axis`, `an MCU pin`).
 pub fn a_kind(word: &str) -> String {
-    let an = word.starts_with(['a', 'e', 'i', 'o', 'u', 'M']);
+    // `u` words pronounced "you" (`uart-bus`, `usb`) take "a".
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'M'])
+        || (word.starts_with('u') && !["uart", "usb", "uni"].iter().any(|p| word.starts_with(p)));
     format!("{} {word}", if an { "an" } else { "a" })
 }
 
@@ -819,6 +821,15 @@ pub fn check_namespace(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kind_articles() {
+        assert_eq!(super::a_kind("uart-bus"), "a uart-bus");
+        assert_eq!(super::a_kind("input"), "an input");
+        assert_eq!(super::a_kind("i2c-bus"), "an i2c-bus");
+        assert_eq!(super::a_kind("stepper"), "a stepper");
+        assert_eq!(super::a_kind("MCU pin"), "an MCU pin");
+    }
+
     use super::*;
 
     #[test]

@@ -229,7 +229,10 @@ pub(crate) fn resolve(
             ),
             None => e.at(
                 po,
-                format!("z-tilt: no stepper named `{name}`{}", e.found(name)),
+                format!(
+                    "z-tilt: no stepper named `{name}`{}",
+                    e.found(name, "stepper")
+                ),
                 Some(format!(
                     "{}the Z motors are {}",
                     did_you_mean(name, zs.iter().map(|&i| steppers[i].name.as_str())),

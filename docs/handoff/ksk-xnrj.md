@@ -65,9 +65,9 @@ renamed to the new names.
   USB), H723, timed bench/clippy/build + tick check, clippy G0/EBB36/H7/RP,
   build-rp + UF2, fw-support tests (230): ok. NOT run: the EBB36 eddy-probe
   line (ksk-k1u0, per brief); flash `--print` lines (brief: no --flash).
-  FAIL, pre-existing: the two lines that still set the removed
-  `KISEKI_EDDY_PROBE_KHZ`/`_PULLUPS` (build.rs refuses them since ksk-i5di);
-  the same builds without those variables pass. Bean ksk-8l3k.
+  (Before the rebase onto main the two AGENTS.md lines that set the
+  removed `KISEKI_EDDY_PROBE_KHZ`/`_PULLUPS` failed; main's AGENTS.md no
+  longer has them, so that claim and bean ksk-8l3k are scrapped.)
 
 ## Untested / open
 
@@ -77,3 +77,13 @@ renamed to the new names.
   `docs/firmware-build-proposal.md`) and handoffs keep the old names.
 - Main moved after the base (i2c-bus work landed): expect conflicts in
   kiseki-config/i2c_bus and the eddy tests when rebasing.
+
+## Fix round
+
+- 1 (and 6): `Errs::found(name, wanted)` says nothing when the node found is of the wanted kind (it failed to build, its own error is reported). Test `a_reference_to_a_node_that_failed_to_build_makes_no_kind_claim` (board_probe.rs). The position-less cascade of note 6 is not removed, only no longer contradictory.
+- 2: the firmware view keeps every named node it skips as a name-only item (`Top::Skipped`), so `check_namespace` runs over all of them; `remove` of any named type is now kept in the firmware view (frees the name; a remove of a missing node is refused as in the full load, a stricter behaviour than before for skipped types). Tests in tests/firmware.rs. `docs/config.md` says so.
+- 3, 4: user guide sample output and the ender3-eddy-hwtest comment fixed; grep for old stepper names found nothing else (axes keep `x`/`y`/`z`, correct).
+- 5: `a_kind` gives "a" for uart/usb/uni words (unit test); the five "is a {}" messages now use `a_kind`.
+- 7: left as PROPOSED.
+- Bean edits from the rebase agent (ksk-8l3k scrapped, ksk-xnrj summary) included.
+- Checks: `cargo test-quick` 1419 passed, 19 skipped; `cargo test --workspace --doc` ok; clippy clean; fmt clean; build-fw --print block ok (no --flash). No new PROPOSED choices. Not run: fw/ block, web, Miri/gate.

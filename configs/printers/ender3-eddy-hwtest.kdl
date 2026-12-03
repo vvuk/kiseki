@@ -8,7 +8,7 @@
 // and are written as the string "PLACEHOLDER" where a number or a boolean
 // belongs, so the loader stops at each one. Measure them (test 191; the
 // probe offset with a ruler) and replace each PLACEHOLDER; never guess:
-//   1. stepper "z" invert-direction   (#true or #false so that + moves the
+//   1. stepper "stepper-z" invert-direction   (#true or #false so that + moves the
 //      nozzle AWAY from the bed; test 191)
 //   2. probe offset x= y=             (coil centre minus nozzle, mm)
 // Every other "VERIFY" below is a check, not a blank.

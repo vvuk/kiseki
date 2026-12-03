@@ -39,4 +39,4 @@ User decision 2026-12-02: every named object in a board file must have a name un
   hashes updated; tests and docs follow.
 - Docs: board-definition.md and config.md inventories, decisions rows,
   hardware tests 245 (note) and 247, user guide examples.
-- Deferred: ksk-8l3k (stale AGENTS.md fw lines, pre-existing).
+- ksk-8l3k (stale AGENTS.md fw lines) scrapped: main already fixed them.

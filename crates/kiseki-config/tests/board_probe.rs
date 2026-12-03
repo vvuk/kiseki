@@ -515,3 +515,21 @@ fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
         c.summary()
     );
 }
+
+#[test]
+fn a_reference_to_a_node_that_failed_to_build_makes_no_kind_claim() {
+    // The bus exists but its pin is wrong: its own error is reported, the
+    // probe's reference to it never says "`probe` is an i2c-bus".
+    let e = errs(load(
+        "failed-bus",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                "i2c-bus \"probe\" scl=\"main:EXP9.4\" sda=\"main:EXP1.5\"\neddy-probe \"e\" bus=\"probe\" { chip \"ldc1612\" address=0x2a; calibration-xy 100 100; }",
+            ),
+        )],
+    ));
+    assert!(has(&e, "no resource named `EXP9`"), "{e:?}");
+    assert!(!has(&e, "`probe` is an i2c-bus"), "{e:?}");
+}
