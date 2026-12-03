@@ -151,6 +151,11 @@ axis "z" {
         // and never moves X or Y (user decision 2026-12-02); refused
         // unless X/Y are homed and the coil (toolhead plus the probe
         // `offset`) lies inside the X/Y limits.
+        // At the X/Y home corner (after `home x y`, or inside a plain
+        // `home`/G28) the coil is outside the limits, so `home z` there is
+        // refused: move first (to X/Y 117.5 minus the `offset`, the refusal
+        // names the move), then `home z`. An
+        // automatic move will come with pre-home commands (bean ksk-omuz).
     }
 }
 

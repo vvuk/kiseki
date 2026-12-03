@@ -120,8 +120,12 @@ pub fn coil_in_limits(
     if (xlim.0..=xlim.1).contains(&cx) && (ylim.0..=ylim.1).contains(&cy) {
         return Ok(());
     }
+    // A toolhead position that puts the coil over the middle of the X/Y
+    // limits (clamped so the toolhead itself stays inside them).
+    let mid = |l: (f64, f64), o: f64| ((l.0 + l.1) / 2.0 - o).clamp(l.0, l.1);
+    let (sx, sy) = (mid(xlim, offset.0), mid(ylim, offset.1));
     Err(format!(
-        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}: move the toolhead so the coil is over the bed, or set `xy-position` in the Z homing block",
+        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}; nothing moved. Without `xy-position` Z homes where the toolhead is (after homing X and Y it is at their home corner): move the toolhead so the coil is over the bed first (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z; or set `xy-position` in the Z homing block",
         nozzle.0, nozzle.1, offset.0, offset.1, xlim.0, xlim.1, ylim.0, ylim.1
     ))
 }
@@ -170,6 +174,22 @@ pub(crate) fn every_motor_finished_before_the_trigger(
             .motors
             .iter()
             .all(|m| m.final_position == m.planned_end && m.at_trigger == Some(m.planned_end))
+}
+
+/// Whether a move ended at (or past) the range entry height, so the
+/// stationary reading and the checked steps follow: only for the far move
+/// (armed at the entry height, not the trigger height), when its entry
+/// trigger fired, the reading was past the entry at arm, or the trigger
+/// came with every motor already at rest at the end of the move
+/// ([`every_motor_finished_before_the_trigger`]; review ksk-k3gr finding
+/// 3: that case is the entry height, not the trigger height).
+pub(crate) fn far_move_entered(
+    far_move: bool,
+    rep: &kiseki_host::trigger::TriggeredReport,
+) -> bool {
+    far_move
+        && (matches!(rep.outcome, Outcome::Triggered | Outcome::AlreadyTriggered)
+            || every_motor_finished_before_the_trigger(rep))
 }
 
 /// What a reading between approach steps says.
@@ -1358,8 +1378,17 @@ impl Inner {
             // The far move ended by its entry trigger (or the reading was
             // past the entry height at arm: nothing moved): a stationary
             // reading follows, as after a step.
-            let entered =
-                far_move && matches!(rep.outcome, Outcome::Triggered | Outcome::AlreadyTriggered);
+            let entered = far_move_entered(far_move, &rep);
+            if entered && matches!(rep.outcome, Outcome::StopUnconfirmed(_)) {
+                // At rest at the end of the far move when the entry
+                // trigger came: absorbed as the entry stop, but reported
+                // (ksk-38qu).
+                notes.push(format!(
+                    "homing z: the eddy probe entry trigger came after the motors had finished the far move (stop not confirmed: {:?}; taken as the range entry): {}",
+                    rep.outcome,
+                    self.stop_path_detail(&rep, &members)
+                ));
+            }
             let measure =
                 entered || matches!(rep.outcome, Outcome::NotTriggered) && !Self::ended_early(&rep);
             if measure {
@@ -1662,6 +1691,7 @@ mod tests {
         assert!(coil_in_limits((100.0, 100.0), (-40.0, -10.0), l, l).is_ok());
         let e = coil_in_limits((20.0, 100.0), (-40.0, -10.0), l, l).unwrap_err();
         assert!(e.contains("X-20.00") && e.contains("xy-position"), "{e}");
+        assert!(e.contains("`G1 X157.5 Y127.5`"), "{e}");
         assert!(coil_in_limits((100.0, 5.0), (0.0, -10.0), l, l).is_err());
     }
 
@@ -1876,5 +1906,46 @@ mod at_rest_tests {
             Outcome::StoppedAtDeadline,
             vec![motor(100, Some(100), 100)]
         )));
+    }
+
+    #[test]
+    fn far_move_at_rest_is_the_range_entry_not_the_end() {
+        let at_rest = || {
+            report(
+                Outcome::StopUnconfirmed(vec![0]),
+                vec![motor(100, Some(100), 100)],
+            )
+        };
+        // The far move: an at-rest unconfirmed stop goes on to the
+        // stationary reading and the checked steps like an entry stop.
+        assert!(far_move_entered(true, &at_rest()));
+        assert!(far_move_entered(true, &report(Outcome::Triggered, vec![])));
+        assert!(far_move_entered(
+            true,
+            &report(Outcome::AlreadyTriggered, vec![])
+        ));
+        // Not at rest, or not a stop: not an entry.
+        assert!(!far_move_entered(
+            true,
+            &report(
+                Outcome::StopUnconfirmed(vec![0]),
+                vec![motor(100, Some(60), 100)]
+            )
+        ));
+        assert!(!far_move_entered(
+            true,
+            &report(Outcome::NotTriggered, vec![])
+        ));
+        assert!(!far_move_entered(
+            true,
+            &report(Outcome::StoppedAtDeadline, vec![])
+        ));
+        // A step (armed at the trigger height) is never an entry: its
+        // at-rest case is the end of the approach (ksk-94fx).
+        assert!(!far_move_entered(false, &at_rest()));
+        assert!(!far_move_entered(
+            false,
+            &report(Outcome::Triggered, vec![])
+        ));
     }
 }

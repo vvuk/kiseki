@@ -1,11 +1,11 @@
 ---
 # ksk-k3gr
 title: 'Probe Z homing from any height: drop the 10 mm unhomed approach bound'
-status: completed
+status: in-progress
 type: feature
 priority: high
 created_at: 2026-12-03T04:43:46Z
-updated_at: 2026-12-03T04:48:33Z
+updated_at: 2026-12-03T05:20:29Z
 ---
 
 User decision 2026-12-02 (hardware session ksk-5ocr): 'the 10mm limit is not good, we need to remove that. The toolhead will routinely be higher than that -- at the end of a print it'll be at whatever height the print ended at. We need to be able to reliably home from 200+mm.'
@@ -16,7 +16,7 @@ Today (ksk-qp36, docs/eddy-probe.md 'Approach bounds', PROPOSED): with Z unhomed
 - [x] The far part of the approach: 1 mm stop-and-go steps over 200 mm is slow and noisy (the user also asked why Z homing moves in steps). Design a continuous approach while the probe reads above its range, with the trigger armed, and the checked steps only once the reading is in range; say what protection remains against a probe that never sees the bed (none by distance; the in-range progress and plausibility checks stay) and record that as the accepted trade-off
 - [x] After a fault or a refusal mid-approach, homing again must just work from where Z stopped (no 'raise Z first' rule)
 - [x] docs/eddy-probe.md 'Approach bounds', decisions rows (the 10 mm bound was PROPOSED; this is DECIDED by the user), hardware tests 194, 216 rewritten
-- [x] Hardware test: home from 200 mm on the Ender 3
+- [ ] Hardware test: home from 200 mm on the Ender 3 (queued as hardware test 248, not run; 249 and 250 also open)
 
 Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/eddy_probe.rs).
 
@@ -29,3 +29,4 @@ Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/e
 - Tests: 200 mm homing on one device and on the Eddy USB (42.3 s / 42.5 s simulated), trigger never comes, coil lifted during far move, probe device lost mid move, far then in range, start in range, in-place homing; shaping digests re-recorded.
 - Docs: eddy-probe.md (far move, accepted trade-off, coil position), config.md, user guide, dev guide, host-architecture, decisions (DECIDED + PROPOSED rows), hardware tests 194/216/97 rewritten, 248-250 added, AGENTS.md status.
 - Also folded in: ksk-94fx delta review nits (separate commit).
+- Fix round (review ksk-k3gr): the wrong-Z-direction-from-a-far-start clause moved out of the user's DECIDED row into its own PROPOSED row (question to the user); in-place homing at the X/Y home corner documented (plain `home`/G28 refuses Z there; the refusal names a `G1` move; test `home_z_in_place_at_the_home_corner_refuses_until_moved`; automatic move: ksk-omuz); a far move's at-rest `StopUnconfirmed` goes on to the stationary reading and the steps (`far_move_entered`); host-stall distances written down; a frozen-reading case from a far start; bench config's `home-max-approach 250` dropped. Hardware tests 248 to 250 still open, so this bean stays in progress.

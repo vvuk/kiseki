@@ -662,6 +662,25 @@ fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
     assert!(lowest < trig / 2.0 + 0.2, "sweep too coarse: {lowest:.3}");
 }
 
+/// The sequence far move -> entry stop -> checked steps (review ksk-k3gr
+/// finding 6): from 30 mm the far move stops at the range entry height,
+/// and a reading that freezes during the steps after it (3.0 to 3.5 mm)
+/// still stops Z at least half the trigger height above the bed.
+#[test]
+fn reading_frozen_after_a_far_start_stops_above_half_the_trigger_height() {
+    let trig = ender().eddy_probe.unwrap().trigger_height;
+    for i in 0..6 {
+        let at = 3.5 - f64::from(i) * 0.1;
+        let (e, z_at, stop) = fault_in_range_from(SimEddyProbeFault::Stuck, at, 30.0);
+        assert!(e.to_string().contains("stuck"), "{at}: {e}");
+        assert!(z_at >= trig, "{at}: froze at {z_at:.3}");
+        assert!(
+            stop >= trig / 2.0 - 1e-3,
+            "far start, freeze at {z_at:.3}: stopped at {stop:.3}"
+        );
+    }
+}
+
 /// In range, then every reading far (the coil lifted away, pulled off its
 /// mount): stopped at the end of the step. (Injected below the range
 /// entry height, where the checked steps run; a coil lifted during the
@@ -706,20 +725,25 @@ fn zjog_budget_survives_abort_and_bounds_up() {
     sim.stop();
 }
 
+/// The CoreXY 4Z example with the eddy probe on its EBB36 toolhead (CAN),
+/// the Z motors on the mainboard.
+fn ebb36_probe_text() -> String {
+    let t = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
+    let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
+    let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
+    format!(
+        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\ni2c-bus \"probe\" scl=\"tool:@PB8\" sda=\"tool:@PB9\"\neddy-probe \"eddy\" bus=\"probe\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
+        &t[..a],
+        &t[b..]
+    )
+}
+
 /// The eddy probe on another device than the Z motors (EBB36 toolhead on CAN,
 /// Z on the mainboard): the stop goes through the host relay. Homes Z
 /// within tolerance on the simulator.
 #[test]
 fn eddy_probe_on_another_device_than_the_z_motors() {
-    let t = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
-    let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
-    let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
-    let text = format!(
-        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\ni2c-bus \"probe\" scl=\"tool:@PB8\" sda=\"tool:@PB9\"\neddy-probe \"eddy\" bus=\"probe\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
-        &t[..a],
-        &t[b..]
-    );
-    let cfg = config_text("eddy-probe-other-device", &text);
+    let cfg = config_text("eddy-probe-other-device", &ebb36_probe_text());
     let p = cfg.eddy_probe.as_ref().unwrap();
     let zdev: Vec<usize> = cfg
         .steppers
@@ -1426,6 +1450,35 @@ fn home_from_200_mm_with_the_probe_on_a_motorless_usb_device() {
     home_from_200("eddy-probe-200-usb", &t, vec![150.0, -150.0]);
 }
 
+/// The probe on a CAN toolhead (EBB36), the four Z motors on the
+/// mainboard: the far move from 200 mm with the stop relayed from a CAN
+/// device (review ksk-k3gr item 6; no example has a Z motor on CAN).
+#[test]
+fn home_from_200_mm_with_the_probe_on_a_can_toolhead() {
+    home_from_200("eddy-probe-200-can", &ebb36_probe_text(), vec![]);
+}
+
+/// Exactly 1600 microsteps per mm on Z (64 microsteps on the T8 lead
+/// screw): the 200 mm far move fits the queues and homes (review ksk-k3gr
+/// item 6).
+#[test]
+fn home_from_200_mm_at_1600_steps_per_mm() {
+    let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+    let t = t.replacen(
+        "rotation-distance 8     // T8 lead screw\n    microsteps 16",
+        "rotation-distance 8\n    microsteps 64",
+        1,
+    );
+    let cfg = config_text("eddy-probe-200-1600", &t);
+    let z = cfg.steppers.iter().find(|s| s.role.moves(Axis::Z)).unwrap();
+    assert!(
+        (z.steps_per_mm() - 1600.0).abs() < 1e-9,
+        "{}",
+        z.steps_per_mm()
+    );
+    home_from_200("eddy-probe-200-1600", &t, vec![]);
+}
+
 /// No metal under the coil with the default bound: the continuous move
 /// runs the whole Z travel plus the margin (254 mm on the Ender 3) and
 /// the machine faults naming the Z travel. This is the accepted
@@ -1635,6 +1688,45 @@ fn home_z_in_place_never_moves_x_or_y() {
     let t = sim.toolhead();
     assert!((t[0] - (117.5 - p.offset.0)).abs() < 0.01, "{t:?}");
     assert!((t[1] - (117.5 - p.offset.1)).abs() < 0.01, "{t:?}");
+    drop(m);
+    sim.stop();
+}
+
+/// Homing in place after X/Y homing (review ksk-k3gr finding 2): at the
+/// X/Y home corner the coil (offset -40, -10) is outside the limits, so a
+/// plain `home` (all axes) and `home z` refuse with a message that says
+/// to move first; after a move `home z` works. The automatic move will
+/// come with pre-home commands (bean ksk-omuz).
+#[test]
+fn home_z_in_place_at_the_home_corner_refuses_until_moved() {
+    let mut cfg = ender();
+    cfg.bed_mesh = None;
+    cfg.axes[2].homing.as_mut().unwrap().xy = None;
+    cfg.eddy_probe.as_mut().unwrap().offset = (-40.0, -10.0);
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 30.0));
+    let want = |e: &MachineError| {
+        matches!(e, MachineError::Refused(s)
+            if s.contains("outside the X/Y limits")
+                && s.contains("move the toolhead so the coil is over the bed first")
+                && s.contains("`G1 X")
+                && s.contains("xy-position"))
+    };
+    // `home` with every axis: X and Y home, then Z refuses at the corner.
+    let e = m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap_err();
+    assert!(want(&e), "{e}");
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true, true, false]);
+    // `home z` alone at the corner: the same refusal, nothing moves.
+    let s0 = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(want(&e), "{e}");
+    assert_eq!(s0, sim.motor_steps());
+    // A move puts the coil over the bed; then `home z` homes.
+    m.move_to([Some(157.5), Some(127.5), None], 3000.0).unwrap();
+    m.wait_idle().unwrap();
+    m.home(&[Axis::Z]).unwrap();
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
     drop(m);
     sim.stop();
 }

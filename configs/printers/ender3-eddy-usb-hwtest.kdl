@@ -134,6 +134,10 @@ axis "z" {
         // and never moves X or Y (user decision 2026-12-02); refused
         // unless X/Y are homed and the coil (toolhead plus the probe
         // `offset`) lies inside the X/Y limits.
+        // At the X/Y home corner (after `home x y`, or inside a plain
+        // `home`/G28) the coil is outside the limits, so `home z` there is
+        // refused: move first (`G1 X157.5 Y127.5`), then `home z`. An
+        // automatic move will come with pre-home commands (bean ksk-omuz).
     }
 }
 
@@ -154,12 +158,10 @@ eddy-probe "probe" from="eddy:LDC" {
     // this minus `offset`); was the Z homing `xy-position` before Z homed
     // in place, so the calibration made there stays valid.
     calibration-xy 117.5 117.5
-    // The longest approach with Z unhomed (user decision 2026-12-02:
-    // homing must work from wherever a print ended, 200+ mm). Since
-    // ksk-k3gr the default is the Z travel plus 2 x retract (254 mm here),
-    // so this line only trims that margin (250 mm). A
-    // probe that never sees the bed is not stopped before the bed.
-    home-max-approach 250
+    // No `home-max-approach`: with Z unhomed the approach may run the Z
+    // travel plus 2 x retract (254 mm here; user decision 2026-12-02,
+    // homing must work from wherever a print ended, 200+ mm). A probe
+    // that never sees the bed is not stopped before the bed.
     far-flags "amplitude-high"
     calibrate {
         height 5

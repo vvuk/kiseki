@@ -5324,7 +5324,8 @@ The probe approach since ksk-k3gr: one continuous triggered move while
 the reading is far, stopped by the device at the range entry height
 (about 4 mm), then checked steps of at most 1 mm (`docs/eddy-probe.md`
 "The far move", "Approach bounds"); with Z unhomed the bound is the Z
-travel (the bench config's `home-max-approach 250`), so homing works
+travel plus 2 x retract (254 mm on the bench config, which sets no
+`home-max-approach`), so homing works
 from any height, and a probe that never triggers is not stopped by
 distance before the bed (accepted trade-off). Every Z step in one
 interactive `machine` session (the Z session rule of the eddy section).
@@ -6508,14 +6509,15 @@ does not show which of the two runs.
   height, the checked steps after it, and every device kept alive over a
   40 s triggered move (with the Eddy USB the relay keepalive too).
 - **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (probe on the
-  Eddy USB, `home-max-approach 250`, `position-max 250`, homing `speed
-  5`), images as in 245/247.
+  Eddy USB, no `home-max-approach`, `position-max 250`, homing `speed
+  5`, no `xy-position`: Z homes in place), images as in 245/247.
 - **Do:** one interactive `machine` session (Z session rule), X/Y homed,
-  `home z`, then `move Z200` and `home z` (the homed path from 200 mm).
+  `move X157.5 Y127.5` (the coil over the bed: at the X/Y home corner
+  `home z` is refused, test 250), `home z`, then `move Z200` and `home z` (the homed path from 200 mm).
   For the unhomed path the session must forget Z: with the carriage held
   at about 200 mm, end the session and start a new one (the belted Z
-  drops on release: hold or support the carriage), X/Y homed, `home z`
-  with a hand on the power switch. Three unhomed runs and one homed run.
+  drops on release: hold or support the carriage), X/Y homed,
+  `move X157.5 Y127.5`, `home z` with a hand on the power switch. Three unhomed runs and one homed run.
 - **Expected:** one smooth Z motion from 200 mm (no stepping, no pauses)
   down to about 4 mm above the bed, a short stop, then three or four
   short steps and the retract; total about 42 s at 5 mm/s (simulator:
@@ -6553,11 +6555,17 @@ does not show which of the two runs.
   outside the X/Y limits (simulated: `home_z_in_place_never_moves_x_or_y`).
 - **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (no
   `xy-position`, coil `offset x=-40 y=-10`, `calibration-xy 117.5 117.5`).
-- **Do:** one session, X/Y homed. (a) `move X140 Y150`, Z a few cm up,
-  `home z`. (b) `move X20 Y150` (coil at X-20, outside), `home z`. (c)
+- **Do:** one session. (0) `home` (all axes, as G28): X and Y home,
+  then Z is refused at the X/Y home corner. (a) `move X140 Y150`, Z a
+  few cm up, `home z`. (b) `move X20 Y150` (coil at X-20, outside), `home z`. (c)
   `move X140 Y150` and `home z` again; then a paper test at that spot and
   at X117.5+40 Y117.5+10 (the calibration spot) after homing there.
-- **Expected:** (a) only Z moves (watch X and Y: no motion at all), Z
+- **Expected:** (0) X and Y home, Z refused at once: the coil at
+  X-35.00 Y-5.00 outside the limits, "move the toolhead so the coil is
+  over the bed first (for example `G1 X157.5 Y127.5`)"; Z does not
+  move, the machine stays ready (pinned by the simulator test
+  `home_z_in_place_at_the_home_corner_refuses_until_moved`; an automatic
+  move will come with bean ksk-omuz). (a) only Z moves (watch X and Y: no motion at all), Z
   homes. (b) refused at once with the coil position X-20.00 and the
   limits, nothing moves, the machine stays ready. (c) homes; the paper
   test agrees at both spots within the bed's flatness (Z 0 follows the

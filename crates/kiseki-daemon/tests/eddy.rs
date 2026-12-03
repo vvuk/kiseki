@@ -57,6 +57,11 @@ struct Rig {
 
 impl Rig {
     fn up(seed: u64) -> (Rig, LocalClient) {
+        Rig::up_with(seed, |t| t)
+    }
+
+    /// As `up`, with the example config's text changed by `edit`.
+    fn up_with(seed: u64, edit: impl FnOnce(String) -> String) -> (Rig, LocalClient) {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-daemon-eddy-{}-{}",
             std::process::id(),
@@ -66,7 +71,7 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let text =
             std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
-        std::fs::write(dir.join("printer.kdl"), text).unwrap();
+        std::fs::write(dir.join("printer.kdl"), edit(text)).unwrap();
         let cfg = load(&dir).unwrap();
         let p = cfg.eddy_probe.as_ref().unwrap();
         assert!(p.calibration.is_none() && p.calibration_file.starts_with(&dir));
@@ -820,4 +825,46 @@ fn accept_keeps_file_machine_and_held_config_in_step() {
     let d = wait(&c, 30, |d| d.summary == Summary::Idle && d.eddy.is_some());
     let cal = d.eddy.unwrap().calibrated.unwrap();
     assert_eq!(cal.points, a.calibration.points);
+}
+
+/// Z homing in place (no `xy-position`, review ksk-k3gr item 6): the
+/// daemon's calibration still starts at `calibration-xy`, and the Z
+/// homing after the sweep runs in place there (the coil is over the bed),
+/// moving neither X nor Y.
+#[test]
+fn in_place_config_calibrates_at_calibration_xy_and_homes_there() {
+    let (r, c) = Rig::up_with(11, |t| {
+        let t = t.replacen("        xy-position 117.5 117.5\n", "", 1);
+        let t = t.replacen(
+            "    sample-rate 250\n",
+            "    sample-rate 250\n    calibration-xy 117.5 117.5\n",
+            1,
+        );
+        // The bed mesh and `probing` need `xy-position`: drop them.
+        let cut = t.find("// Bed mesh with the eddy probe").unwrap();
+        t[..cut].to_string()
+    });
+    c.call(Call::MachineEnable).unwrap();
+    home(&c, &["x", "y"]).unwrap();
+    start(&c);
+    let t = r.toolhead();
+    assert!(
+        (t[0] - 117.5).abs() < 0.01 && (t[1] - 117.5).abs() < 0.01,
+        "{t:?}"
+    );
+    let h0 = paper(&r, &c);
+    let (session, jogs) = session(&c);
+    c.call_within(
+        Call::EddyAccept(EddyAcceptParams { session, jogs }),
+        Duration::from_secs(120),
+    )
+    .unwrap();
+    let steps = r.motor_steps();
+    home(&c, &["z"]).unwrap();
+    let after = r.motor_steps();
+    assert_eq!((steps[0], steps[1]), (after[0], after[1]), "X/Y moved");
+    let d = c.state().unwrap();
+    assert_eq!(d.machine.as_ref().unwrap().homed, [true; 3]);
+    let z = d.machine.unwrap().position[2].unwrap();
+    assert!((z - (r.height() - h0)).abs() < 0.01, "Z {z}");
 }

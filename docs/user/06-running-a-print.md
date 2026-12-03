@@ -243,7 +243,12 @@ continuous move until the probe reads about 4 mm above the bed, then in
 short checked steps, and faults if the reading does not show the bed
 coming closer. A probe that never sees the bed (no metal under the coil,
 an unplugged coil) is not stopped by distance before the end of the Z
-travel: check `eddy-probe` on a new setup and watch the first homings. An unhomed Z is brought
+travel: check `eddy-probe` on a new setup and watch the first homings. Without
+`xy-position` the coil must be over the bed where the head is: right after
+X/Y homing the head is at the home corner, where the coil is usually
+outside the limits, so `home z` and a plain `home` (G28) are refused there
+(nothing moves; the message names a `G1` move that fixes it). Move first,
+then `home z`, or set `xy-position`. An unhomed Z is brought
 to the bed by guarded `zjog` steps of a distance you type, inside
 `eddy-probe-calibrate`. On a printer whose Z drops when the motors are
 released (a belted Z), do every Z step in **one interactive session**
