@@ -423,3 +423,95 @@ fn an_unnamed_board_probe_is_invisible() {
     let v = view("unnamed-view", &[("p.kdl", &printer("btt-eddy-usb", ""))]).unwrap();
     assert!(v.eddy_probe.is_none());
 }
+
+/// ksk-i5di review: one wire pair has one `i2c-bus`; an unused one warns;
+/// the summary shows the clock and pull-ups in force.
+#[test]
+fn one_description_per_wire_pair_unused_bus_warns_summary_shows_mode() {
+    let probe = "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; }";
+    // A pin-form bus on the wires of a named board bus: refused.
+    let e = errs(load(
+        "wires-named",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                &format!(
+                    "i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; internal-pull-ups #true; }}\ni2c-bus \"alias\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\" {{ speed-khz 400; }}\n{probe}"
+                ),
+            ),
+        )],
+    ));
+    assert!(
+        has(&e, "i2c-bus `alias` is on the same wires as i2c-bus `ldc`"),
+        "{e:?}"
+    );
+    // On the wires of a board bus no printer bus names: refused too.
+    let e = errs(load(
+        "wires-unnamed",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                &format!("i2c-bus \"alias\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\"\n{probe}"),
+            ),
+        )],
+    ));
+    assert!(has(&e, "of the board's i2c-bus `LDC`"), "{e:?}");
+    // Two pin-form buses on the same pins: refused.
+    let e = errs(load(
+        "wires-pins",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                "i2c-bus \"a\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\n",
+            ),
+        )],
+    ));
+    assert!(
+        has(&e, "i2c-bus `b` is on the same wires as i2c-bus `a`"),
+        "{e:?}"
+    );
+    // An i2c-bus no probe uses: a warning, not an error.
+    let c = load(
+        "unused",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                &format!("i2c-bus \"spare\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\n{probe}"),
+            ),
+        )],
+    )
+    .unwrap();
+    assert!(
+        c.warnings.iter().any(|w| w
+            .message
+            .contains("i2c-bus `spare` is not used by any probe")),
+        "{:?}",
+        c.warnings
+    );
+    // A used one does not warn, and the summary carries the mode.
+    let c = load(
+        "used",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; internal-pull-ups #true; }}\n{probe}"),
+            ),
+        )],
+    )
+    .unwrap();
+    assert!(
+        !c.warnings
+            .iter()
+            .any(|w| w.message.contains("not used by any probe"))
+    );
+    assert!(
+        c.summary().contains(", 100 kHz, internal pull-ups on"),
+        "{}",
+        c.summary()
+    );
+}

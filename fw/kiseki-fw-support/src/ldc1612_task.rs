@@ -357,9 +357,10 @@ async fn session<B: I2c, L: EddyProbeLink>(
             next = Instant::now();
             continue;
         }
-        // The configuration in force is always polled at its own mode (a
-        // job that switched the mode and then failed may leave an older
-        // configuration in fw-core).
+        // The configuration in force is always polled at its own mode: the
+        // configuration fw-core holds (a task restart, or a future fw-core
+        // that keeps the older one after a failed job; as built it clears
+        // the held configuration when it accepts a job).
         if let Some(m) = link
             .config()
             .and_then(|c| EddyProbeBusMode::from_code(c.bus_mode))

@@ -31,6 +31,7 @@ Bookmark `i5di`, workspace `../kiseki-ws-i5di`, on main `83e72664`.
 
 - The RP2040 power-on default changed from 100 kHz with internal pull-ups to 400 kHz with external pull-ups, as the brief asked.
 - Test 234 step 1 used `i2c-khz` to force a new hash; it now uses `firmware { watchdog #false; }`.
+- `configs/printers/ender3-eddy-usb-hwtest.kdl` changes its effective bus mode from 100 kHz/internal pull-ups (`main`, through its build options) to 400 kHz/external (the board bus's settings); intended (ksk-ekpa), now also noted in hardware tests 245/246.
 - I recorded `kiseki-daemon` test `reload_to_a_config_...` as an extra change: it now differs by bus pins instead of by `i2c_khz`.
 
 ## PROPOSED
@@ -75,3 +76,18 @@ No `--flash` was run, nor Miri or `test-gate`.
 ## Remaining
 
 - ksk-k1u0: the EBB36 probe image budget.
+
+## Fix round
+
+Review: `ksk-i5di-review.md` (verdict land; no blocker, no major).
+
+- 1: the `ldc1612_task.rs` comment and the test `a_held_configuration_at_another_mode_is_polled_at_its_own_mode` reworded: fw-core clears its held configuration on accepting a job and sets it only on success (`link.rs`), so the held-mode check serves a task restart (and a future fw-core); the test is marked defensive.
+- 2: Deviations line added here; hardware test 246 prerequisites say the Eddy USB bench config now runs 400 kHz/external.
+- 3: `i2c_bus::resolve` refuses a pin-form `i2c-bus` on the wires of another printer bus or of a board bus (named by a printer bus or not); an `i2c-bus` no probe uses is a warning (`eddy_probe::resolve`). Test `one_description_per_wire_pair_unused_bus_warns_summary_shows_mode` (`kiseki-config/tests/board_probe.rs`). Wires swapped (SCL/SDA exchanged) count as another bus. `docs/config.md` rules updated.
+- 4: the `config` summary's eddy-probe line ends its bus part with `, <khz> kHz, internal pull-ups on|off` (same test).
+- 5: documented in hardware test 246's expected results (one `SdaStuck`/`SclStuck` boot warning on a bus with no pull-ups); not suppressed (it would need a firmware change to the recovery reporting; it is a true observation of floating lines).
+- 6: left: `EddyProbeBusMode::code` is a `const fn` in a no-panic device crate; every entry (`kiseki-board` `i2c_speed_khz`, config) validates 100|400 and the wire decode uses `from_code`.
+- 7: process note only, nothing to do.
+- Extra reviewer tests adopted in `ldc1612_task_tests.rs`: `a_mode_switch_during_a_stuck_bus_clear_still_answers_the_job`, `a_job_during_the_dead_bus_retry_loop_is_answered`, `a_restart_with_a_held_configuration_keeps_its_pull_ups_from_the_start`.
+
+No new PROPOSED choices beyond the existing "one printer bus per board bus" (now extended to wire pairs and the unused-bus warning; same row). No `--flash` command run.

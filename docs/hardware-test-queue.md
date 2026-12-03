@@ -6433,6 +6433,9 @@ does not show which of the two runs.
   --flash` and `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl
   --device eddy --flash` (check each with `--print` first). Both change
   their build hash with this branch (the Eddy USB board file changed; see 245).
+  The Eddy USB bench config (`ender3-eddy-usb-hwtest.kdl`) now runs the
+  board at 400 kHz with external pull-ups (it ran 100 kHz/internal on
+  `main` through its build options); the config summary line shows it.
 - **Do (SKR):** with the config as it is (`speed-khz 100; internal-pull-ups
   #true`), `kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl
   machine "eddy-probe"`: chip ids, 30 s of readings. Then edit the bus to
@@ -6451,4 +6454,7 @@ does not show which of the two runs.
   recover at 100 kHz on the next run without a power cycle. Eddy USB
   (external pull-ups, #217): both modes read. Analyser: SCL near 100 and
   400 kHz respectively; at 400 kHz/off on the Eddy USB the rise time is the
-  external pull-ups' alone.
+  external pull-ups' alone. On the SKR coil board with no pull-ups at all
+  the boot log may carry one `SdaStuck`/`SclStuck` bus warning: the task
+  clears the (floating) bus once before the host's first configuration;
+  nothing is read or pushed meanwhile (not a fault).

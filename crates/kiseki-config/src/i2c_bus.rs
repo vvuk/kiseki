@@ -280,7 +280,52 @@ pub(crate) fn resolve(
                 origin: r.origin.clone(),
             }
         };
+        // One wire pair, one description: a bus on the pins of another
+        // printer bus or of a board bus (named or not) is refused.
+        let (scl, sda) = wires(&resolved.bus);
+        if let Some(o) = out
+            .iter()
+            .find(|o| o.device == resolved.device && wires(&o.bus) == (scl, sda))
+        {
+            e.at(
+                &resolved.origin,
+                format!(
+                    "i2c-bus `{}` is on the same wires as i2c-bus `{}` (SCL {scl}, SDA {sda})",
+                    resolved.name, o.name
+                ),
+                Some("one `i2c-bus` per wire pair; set the clock and pull-ups on one node".into()),
+            );
+            continue;
+        }
+        if resolved.board_bus.is_none() {
+            let b = &devices[resolved.device].board;
+            if let Some(n) = board_bus_names(b)
+                .into_iter()
+                .find(|n| board_bus(b, n).is_some_and(|(bus, _, _)| wires(&bus) == (scl, sda)))
+            {
+                e.at(
+                    &resolved.origin,
+                    format!(
+                        "i2c-bus `{}` is on the wires (SCL {scl}, SDA {sda}) of the board's i2c-bus `{n}`",
+                        resolved.name
+                    ),
+                    Some(format!(
+                        "name the board bus instead: `i2c-bus \"{}\" from=\"<device>:{n}\"`",
+                        resolved.name
+                    )),
+                );
+                continue;
+            }
+        }
         out.push(resolved);
     }
     out
+}
+
+fn wires(b: &EddyProbeBusConfig) -> (&str, &str) {
+    match b {
+        EddyProbeBusConfig::Board { scl, sda, .. } | EddyProbeBusConfig::Pins { scl, sda } => {
+            (scl, sda)
+        }
+    }
 }

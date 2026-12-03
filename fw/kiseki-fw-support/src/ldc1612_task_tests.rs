@@ -1014,9 +1014,12 @@ fn an_undefined_bus_mode_byte_is_refused_with_no_traffic_and_no_switch() {
 
 #[test]
 fn a_held_configuration_at_another_mode_is_polled_at_its_own_mode() {
-    // fw-core keeps an older configuration after a job at another mode
-    // failed: the task goes back to the held configuration's mode before
-    // it polls.
+    // Defensive: fw-core as built clears its held configuration when it
+    // accepts a job and sets it only on success (`link.rs`), so a held
+    // configuration at another mode than a failed job cannot arise from it
+    // today. The check serves a task restart (the configuration is held,
+    // the task starts at its mode) and a future fw-core that keeps the
+    // older one; this mock keeps it, to pin the task's side.
     let _g = start();
     let b = configured_bench();
     b.run(10_000);
@@ -1027,7 +1030,6 @@ fn a_held_configuration_at_another_mode_is_polled_at_its_own_mode() {
         core.job = Some(fast);
     }
     b.chip.borrow_mut().absent = true;
-    // A mock fw-core that keeps the old configuration on a failed job.
     KEEP.with(|k| k.set(true));
     b.run_continue(20_000);
     KEEP.with(|k| k.set(false));
@@ -1045,4 +1047,84 @@ fn a_held_configuration_at_another_mode_is_polled_at_its_own_mode() {
 
 std::thread_local! {
     static KEEP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Review of ksk-i5di (X1): the clear before the new-mode driver reports
+/// SDA stuck; the job is still run and answered, at the new mode.
+#[test]
+fn a_mode_switch_during_a_stuck_bus_clear_still_answers_the_job() {
+    let _g = start();
+    let b = configured_bench();
+    b.run(10_000);
+    let mut fast = cfg();
+    fast.bus_mode = FAST.code();
+    b.core.borrow_mut().job = Some(fast);
+    // The next two clears (restart and switch) report stuck.
+    b.chip.borrow_mut().stuck_clears = 2;
+    b.run_continue(20_000);
+    let core = b.core.borrow();
+    assert_eq!(
+        core.results.len(),
+        2,
+        "the job was answered: {:?}",
+        core.results
+    );
+    let last_open = b.log().iter().rev().find_map(|e| match e.1 {
+        Ev::Open(m) => Some(m),
+        _ => None,
+    });
+    assert_eq!(last_open, Some(FAST), "the job ran at the new mode");
+}
+
+/// Review of ksk-i5di (X3): a job at another mode arriving while the bus
+/// is dead (retry loop, held configuration cleared as fw-core does on
+/// accept) is answered, not left behind the retries.
+#[test]
+fn a_job_during_the_dead_bus_retry_loop_is_answered() {
+    let _g = start();
+    let b = configured_bench();
+    b.run(15_000);
+    {
+        let mut c = b.chip.borrow_mut();
+        c.absent = true;
+        c.stuck_clears = u32::MAX;
+    }
+    b.run_continue(100_000);
+    let mut fast = cfg();
+    fast.bus_mode = FAST.code();
+    {
+        let mut core = b.core.borrow_mut();
+        core.cfg = None; // as fw-core does on accept
+        core.job = Some(fast);
+    }
+    let before = b.log().len();
+    b.run_continue(100_000);
+    let core = b.core.borrow();
+    assert_eq!(
+        core.results.len(),
+        2,
+        "the job was answered: {:?}",
+        core.results
+    );
+    assert!(core.results[1].is_err(), "failed on the dead bus, not hung");
+    assert!(
+        b.log()[before..].iter().any(|e| e.1 == Ev::Open(FAST)),
+        "the job's mode was opened"
+    );
+}
+
+/// Review of ksk-i5di (X7): a task restart with a configuration held at
+/// 100 kHz/internal takes the lines with the pull-ups on from the first
+/// event and opens the driver at that mode (never a session of floating
+/// lines first).
+#[test]
+fn a_restart_with_a_held_configuration_keeps_its_pull_ups_from_the_start() {
+    let _g = start();
+    let b = configured_bench();
+    b.run(10_000);
+    let before = b.log().len();
+    b.run_continue(10_000);
+    let log = b.log();
+    assert_eq!(log[before].1, Ev::Lines(true));
+    assert_eq!(log[before + 2].1, Ev::Open(SLOW));
 }

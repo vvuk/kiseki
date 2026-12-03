@@ -1319,6 +1319,7 @@ pub(crate) fn resolve(
     warnings: &mut Vec<Diagnostic>,
 ) -> Option<EddyProbeConfig> {
     let mut out = None;
+    let mut used = vec![false; buses.len()];
     for (i, mut r) in raw.into_iter().enumerate() {
         if i > 0 {
             e.at(&r.origin, "only one `eddy probe` is supported", None);
@@ -1330,6 +1331,14 @@ pub(crate) fn resolve(
         let Some(pb) = resolve_bus(devices, find_dev, claim, buses, &r, e) else {
             continue;
         };
+        for (k, b) in buses.iter().enumerate() {
+            let named = r.bus.as_ref().is_some_and(|(n, _)| *n == b.name);
+            let by_board = r.bus.is_none()
+                && r.board_bus.as_ref().is_some_and(|s| {
+                    b.board_bus.as_ref() == Some(&(pb.device, s.resource.clone()))
+                });
+            used[k] |= named || by_board;
+        }
         let (device, bus) = (pb.device, pb.bus.clone());
         let (address, channel) = r.chip.unwrap_or((0x2A, 0));
         let Some(clock) = r.clock else {
@@ -1449,6 +1458,14 @@ pub(crate) fn resolve(
         }
         load_calibration(&mut p, e, warnings);
         out = Some(p);
+    }
+    for (b, u) in buses.iter().zip(&used) {
+        if !u {
+            warnings.push(b.origin.diag(
+                format!("i2c-bus `{}` is not used by any probe; its settings have no effect", b.name),
+                Some("name it from the probe with `bus=\"<name>\"` (a bus on pins), or drop the node".into()),
+            ));
+        }
     }
     out
 }

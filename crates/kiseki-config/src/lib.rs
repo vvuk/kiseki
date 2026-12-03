@@ -1196,12 +1196,17 @@ impl PrinterConfig {
                 p.address,
                 p.channel,
                 self.devices[p.device].name,
-                match &p.bus {
-                    eddy_probe::EddyProbeBusConfig::Board { name, scl, sda, .. } =>
-                        format!("{name} (SCL {scl}, SDA {sda})"),
-                    eddy_probe::EddyProbeBusConfig::Pins { scl, sda } =>
-                        format!("pins SCL {scl} SDA {sda}"),
-                },
+                format!(
+                    "{}, {} kHz, internal pull-ups {}",
+                    match &p.bus {
+                        eddy_probe::EddyProbeBusConfig::Board { name, scl, sda, .. } =>
+                            format!("{name} (SCL {scl}, SDA {sda})"),
+                        eddy_probe::EddyProbeBusConfig::Pins { scl, sda } =>
+                            format!("pins SCL {scl} SDA {sda}"),
+                    },
+                    p.i2c_khz,
+                    if p.i2c_internal_pull_ups { "on" } else { "off" }
+                ),
                 p.f_ref(),
                 1.0 / p.conversion_s(),
                 p.rcount(),
