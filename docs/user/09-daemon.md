@@ -273,6 +273,7 @@ echo M105 | kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim e
 | `check` | load and check the config, print its summary; opens no device |
 | `run FILE`, `print FILE` | FILE (any path; not copied anywhere) as a print job. On a terminal one live line and the keys `p` pause, `r` resume, `c` cancel; otherwise a line every 10 s of machine time |
 | `exec LINE...` | console lines in order (`;` separates lines in one argument, `-` reads stdin); each line's output as it is answered; stops at the first line that fails. Moves need the motors enabled: start with `M17` |
+| `exec --file FILE [--stats]` | the file's lines (`-`: stdin) as console G-code with lookahead across them, no print job (API `gcode.batch`); stops at the first line that fails (`line N`...); `--stats` adds the motion statistics (moves, runs, full stops, junction speeds, per device the least queued motion, segments, bytes, CAN frames and their rates). Replaces `kiseki-cli --config ... gcode FILE` |
 
 Options go before the command. Unlike the daemon a one-shot listens on
 nothing unless `--socket PATH` or `--listen ADDR:PORT` is given (then
@@ -299,6 +300,14 @@ before a byte is sent, with a hint to use `kiseki-cli`.
 
 SIGHUP is ignored. A first signal during a long `G4` takes effect when the
 dwell ends.
+
+Options of the daemon and every command (before the command):
+`--unknown POLICY` (unknown G-code: `harmless`, `error`, `warn`,
+`ignore=M104,...`), `--stop-at-corners`, `--merge-tolerance U` (microsteps,
+0 to 1), `--allow-firmware-mismatch`, `--force-can-reset` (real devices);
+with `--sim` only: `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
+`--sim-bed-surface BOWL,TWIST,BUMPS`, and with `--sim --realtime` only
+`--sim-pty` (the simulated devices on pseudo-terminals) and `--sim-scale S`.
 
 ## The command-line client
 

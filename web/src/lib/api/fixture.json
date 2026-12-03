@@ -79,7 +79,8 @@
       "eddy.start",
       "eddy.accept",
       "eddy.abort",
-      "machine.force_move"
+      "machine.force_move",
+      "gcode.batch"
     ],
     "printer": "trident",
     "type": "hello"
@@ -332,6 +333,18 @@
       "id": 4,
       "method": "files.list",
       "params": {}
+    },
+    "gcode.batch": {
+      "id": 26,
+      "method": "gcode.batch",
+      "params": {
+        "lines": [
+          "G28",
+          "G1 X10 F6000",
+          "G1 X9999"
+        ],
+        "stats": true
+      }
     },
     "gcode.run": {
       "id": 5,
@@ -592,6 +605,49 @@
           "size": 300000
         }
       ]
+    },
+    "gcode.batch": {
+      "failed": {
+        "error": {
+          "code": "state",
+          "message": "outside the X travel",
+          "summary": "idle"
+        },
+        "line": 3,
+        "text": "G1 X9999"
+      },
+      "lines": 2,
+      "machine": "ready (motors enabled)",
+      "output": [
+        {
+          "line": 1,
+          "text": "homed x y z"
+        }
+      ],
+      "stats": {
+        "devices": [
+          {
+            "below_guarantee_s": 0.0,
+            "bytes": 127,
+            "can_frames": 25,
+            "least_queued_s": 0.0,
+            "name": "main",
+            "segments": 9
+          }
+        ],
+        "distance_mm": 10.0,
+        "dwells": 0,
+        "junction_max": 0.0,
+        "junction_mean": 0.0,
+        "machine_s": 12.5,
+        "min_queue_time_s": 0.1,
+        "moves": 1,
+        "planned_s": 0.25,
+        "queued_moves": 1,
+        "runs": 1,
+        "stops": 0,
+        "unknown_skipped": 0
+      }
     },
     "gcode.run": {
       "machine": "ready (motors enabled)",

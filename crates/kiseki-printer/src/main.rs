@@ -94,11 +94,13 @@ enum Cmd {
     Run(PathBuf),
     /// `exec LINE...` (`-`: stdin).
     Exec(Vec<String>),
+    /// `exec --file FILE [--stats]` (`-`: stdin): one `gcode.batch`.
+    ExecFile(PathBuf, bool),
 }
 
 impl Cmd {
     fn oneshot(&self) -> bool {
-        matches!(self, Cmd::Run(_) | Cmd::Exec(_))
+        matches!(self, Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..))
     }
 }
 
@@ -119,15 +121,41 @@ struct Opts {
     data: Option<PathBuf>,
     telemetry: Option<Listen>,
     quiet: bool,
+    /// Simulator shape (`--sim` only).
+    sim_pty: bool,
+    sim_scale: Option<f64>,
+    sim_start: Option<[f64; 3]>,
+    sim_bed_tilt: Option<[f64; 3]>,
+    sim_bed_surface: Option<[f64; 3]>,
+    unknown: Option<kiseki_gcode::UnknownPolicy>,
+    stop_at_corners: bool,
+    merge_tolerance: Option<f64>,
+    allow_firmware_mismatch: bool,
+    force_can_reset: bool,
     cmd: Cmd,
 }
 
-const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]] \
+/// `A,B,C` as three numbers.
+fn triple(flag: &str, what: &str, v: &str) -> Result<[f64; 3], String> {
+    let p: Vec<f64> = v
+        .split(',')
+        .map(|s| s.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{flag} {what}: bad `{v}`"))?;
+    match p[..] {
+        [a, b, c] if p.iter().all(|x| x.is_finite()) => Ok([a, b, c]),
+        _ => Err(format!("{flag} needs {what}")),
+    }
+}
+
+const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime] \
+[--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
+[--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
        kiseki-printer --config FILE [COMMON] check
        kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
-run FILE | print FILE | exec LINE...";
+run FILE | print FILE | exec LINE... | exec --file FILE [--stats]";
 
 /// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
 /// section 2), 1 for the daemon as before.
@@ -165,6 +193,16 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         data: None,
         telemetry: None,
         quiet: false,
+        sim_pty: false,
+        sim_scale: None,
+        sim_start: None,
+        sim_bed_tilt: None,
+        sim_bed_surface: None,
+        unknown: None,
+        stop_at_corners: false,
+        merge_tolerance: None,
+        allow_firmware_mismatch: false,
+        force_can_reset: false,
         cmd: Cmd::Daemon,
     };
     let mut no_listen = false;
@@ -199,6 +237,48 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                         .ok_or("--pace: a positive number (1 = real time)")?,
                 );
             }
+            "--sim-pty" => o.sim_pty = true,
+            "--sim-scale" => {
+                o.sim_scale = Some(
+                    val("--sim-scale")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| v.is_finite() && *v > 0.0)
+                        .ok_or("--sim-scale: a positive number")?,
+                );
+            }
+            "--sim-start" => {
+                o.sim_start = Some(triple("--sim-start", "X,Y,Z", &val("--sim-start")?)?);
+            }
+            "--sim-bed-tilt" => {
+                o.sim_bed_tilt = Some(triple(
+                    "--sim-bed-tilt",
+                    "C,BX,BY",
+                    &val("--sim-bed-tilt")?,
+                )?);
+            }
+            "--sim-bed-surface" => {
+                o.sim_bed_surface = Some(triple(
+                    "--sim-bed-surface",
+                    "BOWL,TWIST,BUMPS",
+                    &val("--sim-bed-surface")?,
+                )?);
+            }
+            "--unknown" => {
+                o.unknown = Some(kiseki_gcode::UnknownPolicy::parse(&val("--unknown")?)?);
+            }
+            "--stop-at-corners" => o.stop_at_corners = true,
+            "--merge-tolerance" => {
+                o.merge_tolerance = Some(
+                    val("--merge-tolerance")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| (0.0..=1.0).contains(v))
+                        .ok_or("--merge-tolerance: microsteps, 0 to 1")?,
+                );
+            }
+            "--allow-firmware-mismatch" => o.allow_firmware_mismatch = true,
+            "--force-can-reset" => o.force_can_reset = true,
             "--socket" => o.socket = Some(val("--socket")?.into()),
             "--listen" => o.listen = Some(val("--listen")?),
             "--no-listen" => {
@@ -234,6 +314,30 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             }
             "exec" => {
                 let lines: Vec<String> = it.by_ref().cloned().collect();
+                if lines.iter().any(|l| l == "--file" || l == "--stats") {
+                    let (mut file, mut stats) = (None, false);
+                    let mut w = lines.iter();
+                    while let Some(x) = w.next() {
+                        match x.as_str() {
+                            "--stats" => stats = true,
+                            "--file" if file.is_none() => {
+                                file = Some(w.next().ok_or_else(|| {
+                                    format!("exec --file needs FILE (`-`: stdin)\n{USAGE}")
+                                })?);
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "exec --file FILE [--stats] takes nothing else (`{x}`)\n{USAGE}"
+                                ));
+                            }
+                        }
+                    }
+                    let Some(file) = file else {
+                        return Err(format!("--stats applies to exec --file FILE\n{USAGE}"));
+                    };
+                    o.cmd = Cmd::ExecFile(file.into(), stats);
+                    continue;
+                }
                 if lines.is_empty() {
                     return Err(format!("exec needs LINE... (G-code; `-`: stdin)\n{USAGE}"));
                 }
@@ -253,6 +357,32 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
     }
     if !o.sim && (o.realtime || o.pace.is_some()) {
         return Err("--pace and --realtime apply to --sim only".into());
+    }
+    for (given, f) in [
+        (o.sim_pty, "--sim-pty"),
+        (o.sim_scale.is_some(), "--sim-scale"),
+        (o.sim_start.is_some(), "--sim-start"),
+        (o.sim_bed_tilt.is_some(), "--sim-bed-tilt"),
+        (o.sim_bed_surface.is_some(), "--sim-bed-surface"),
+    ] {
+        if given && !o.sim {
+            return Err(format!("{f} applies to --sim only\n{USAGE}"));
+        }
+    }
+    for (given, f) in [
+        (o.sim_pty, "--sim-pty"),
+        (o.sim_scale.is_some(), "--sim-scale"),
+    ] {
+        if given && !o.realtime {
+            return Err(format!(
+                "{f} needs a real-time simulation (--sim --realtime)\n{USAGE}"
+            ));
+        }
+    }
+    if o.sim && o.force_can_reset {
+        return Err(format!(
+            "--force-can-reset applies to real devices only\n{USAGE}"
+        ));
     }
     if o.cmd != Cmd::Daemon
         && let Some(f) = daemon_only
@@ -292,7 +422,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 }
             }
         }
-        Cmd::Run(_) | Cmd::Exec(_) => {}
+        Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..) => {}
     }
     Ok(o)
 }
@@ -403,10 +533,39 @@ fn run(o: Opts) -> Result<i32, String> {
         kiseki_time::World::new(o.seed)
     };
     let virtual_time = clock.is_virtual();
+    let bed_surface = {
+        let [bowl, twist, bumps] = o.sim_bed_surface.unwrap_or([0.0; 3]);
+        let ((x0, x1), (y0, y1)) = match &config {
+            Ok(c) => {
+                let (x, y) = (
+                    c.axis(kiseki_config::Axis::X),
+                    c.axis(kiseki_config::Axis::Y),
+                );
+                ((x.min, x.max), (y.min, y.max))
+            }
+            Err(_) => ((0.0, 0.0), (0.0, 0.0)),
+        };
+        kiseki_machine::sim::BedSurface {
+            centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            radius: (x1 - x0) / 2.0,
+            bowl,
+            twist,
+            bumps,
+            bump_count: 6,
+            bump_width: (x1 - x0) / 8.0,
+            bump_seed: o.seed,
+        }
+    };
     let so = SimOptions {
         clock: virtual_time.then(|| clock.clone()),
         seed: o.seed,
-        can_bus: true,
+        pty: o.sim_pty,
+        // CAN devices share one simulated bus (not with ptys).
+        can_bus: !o.sim_pty,
+        start: o.sim_start,
+        time_scale: o.sim_scale.unwrap_or(1.0),
+        bed_tilt: o.sim_bed_tilt.unwrap_or([0.0; 3]),
+        bed_surface,
         delay: if virtual_time {
             vec![SIM_LINK_DELAY]
         } else {
@@ -419,7 +578,12 @@ fn run(o: Opts) -> Result<i32, String> {
         },
         ..SimOptions::default()
     };
-    let mut mopts = kiseki_machine::MachineOptions::default();
+    let mut mopts = kiseki_machine::MachineOptions {
+        allow_firmware_mismatch: o.allow_firmware_mismatch,
+        ..Default::default()
+    };
+    mopts.queue.stop_at_corners = o.stop_at_corners;
+    mopts.queue.merge_tolerance = o.merge_tolerance;
     let source = if o.sim {
         kiseki_printer::sim_source(so).0
     } else {
@@ -429,7 +593,10 @@ fn run(o: Opts) -> Result<i32, String> {
         if rt && !o.no_rt {
             mopts.hub = kiseki_host::relay::HubConfig::realtime();
         }
-        kiseki_printer::real_source(kiseki_machine::OpenOptions::default())
+        kiseki_printer::real_source(kiseki_machine::OpenOptions {
+            force_can_reset: o.force_can_reset,
+            ..Default::default()
+        })
     };
     // Bound before bring-up: a taken address fails before anything runs.
     let telemetry = match &o.telemetry {
@@ -454,6 +621,9 @@ fn run(o: Opts) -> Result<i32, String> {
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
+    if let Some(u) = &o.unknown {
+        dopts.unknown = u.clone();
+    }
     if oneshot {
         // Bring-up once: a failure ends the run (exit 3).
         dopts.retry = None;
@@ -946,6 +1116,29 @@ fn run_oneshot(
                 _ => {}
             };
             oneshot::exec_lines(&c, &lines, sigs, &mut out)
+        }
+        Cmd::ExecFile(path, stats) => {
+            let text = if path.as_os_str() == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut s).map(|_| s)
+            } else {
+                std::fs::read_to_string(path)
+            };
+            let text = match text {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("kiseki-printer: {}: {e}", path.display());
+                    return oneshot::EXIT_FAILED;
+                }
+            };
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            let mut out = |m: Out| match m {
+                Out::Text(t) if !quiet => println!("{t}"),
+                Out::Error(e) => eprintln!("{e}"),
+                Out::Final(f) => println!("{f}"),
+                _ => {}
+            };
+            oneshot::exec_batch(&c, lines, *stats, sigs, &mut out)
         }
         Cmd::Daemon | Cmd::Check => oneshot::EXIT_USAGE,
     };

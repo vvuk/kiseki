@@ -122,7 +122,14 @@ LINE...` runs one command through the daemon core and exits with a defined
 code (0/1/2/3/64/70/130/131): no listener unless `--socket`/`--listen`, a
 private temporary data directory unless `--data`, bring-up once, virtual
 time as fast as possible under `--sim`, the daemon's shutdown at the end;
-first signal cancels or aborts, second estops. Eddy-probe calibration through the daemon
+first signal cancels or aborts, second estops. Slice 2 (ksk-ljpg, section
+16, simulator only): the API request `gcode.batch` (console lines with
+lookahead across them, no job), `exec --file FILE [--stats]` (today's
+`gcode FILE` with its motion statistics, through the core) and the
+standalone flags as options (`--sim-start`, `--sim-bed-tilt`,
+`--sim-bed-surface`, `--sim-pty`, `--sim-scale`, `--unknown`,
+`--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`,
+`--force-can-reset`). Eddy-probe calibration through the daemon
 (`docs/eddy-calibration-daemon-proposal.md`): typed `eddy.*` methods and
 `kiseki-cli --daemon eddy` (slice 1, ksk-ffhm) and the web page
 `#/calibration` (slice 2, ksk-z7rn; simplified by ksk-nbu7 to start,
@@ -224,7 +231,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O; `text`: plain-text renderings such as the job line): JSON envelope, the methods with their class (queued, immediate, read; `eddy.*` calibration), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
-| `crates/kiseki-printer` | host daemon, slices 1 to 3b and eddy calibration slice 1 (`eddy.rs`) (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `oneshot` (the one-shot `run`/`exec` loops, exit codes, `Signals`; binaries slice 1), `kiseki-printer` bin (`--sim` or the config's devices; daemon by default, one-shot `check`/`run`/`print`/`exec`); systemd example in `docs/user/examples/` |
+| `crates/kiseki-printer` | host daemon, slices 1 to 3b and eddy calibration slice 1 (`eddy.rs`) (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, files, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, uploads `PUT /api/files/NAME`, static files; the one real-time module), `files` (flat G-code directory: list, store, delete), `journal` (`job.json`), `oneshot` (the one-shot `run`/`exec`/`exec --file` loops, exit codes, `Signals`; binaries slices 1 and 2), `kiseki-printer` bin (`--sim` or the config's devices; daemon by default, one-shot `check`/`run`/`print`/`exec`/`exec --file`); systemd example in `docs/user/examples/` |
 | `configs/printers/` | printer configs for real hardware (they also run under `--sim`; boards named by bare id and found through `../boards`; search order `--board-dir`, the config's directory, `boards/`, `../boards/`) and the test G-code files |
 | `configs/sim/` | simulator-only board files (`simulated #true`) and the example printers that need one (CoreXY 4Z, Sovol Zero), flat; a printer here finds sim boards beside it and real ones through `../boards` |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`), the control page (`#/control`, fed by `kiseki-printer`) and the calibration page (`#/calibration`, eddy probe first, `src/lib/calibration/`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |

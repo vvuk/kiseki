@@ -311,6 +311,10 @@ fn fixture() -> Value {
             z: Some(-0.05),
             speed: Some(2.5),
         }),
+        Call::GcodeBatch(GcodeBatchParams {
+            lines: vec!["G28".into(), "G1 X10 F6000".into(), "G1 X9999".into()],
+            stats: true,
+        }),
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -393,6 +397,41 @@ fn fixture() -> Value {
                 output: vec!["Z is not homed: home it with the eddy probe now".into()],
             }),
             Call::EddyAbort => serde_json::to_value(EddyAbortResult { was_open: true }),
+            Call::GcodeBatch(_) => serde_json::to_value(BatchResult {
+                lines: 2,
+                output: vec![BatchOutput {
+                    line: 1,
+                    text: "homed x y z".into(),
+                }],
+                failed: Some(BatchFailure {
+                    line: 3,
+                    text: "G1 X9999".into(),
+                    error: ApiError::state(Summary::Idle, "outside the X travel"),
+                }),
+                stats: Some(BatchStats {
+                    machine_s: 12.5,
+                    moves: 1,
+                    queued_moves: 1,
+                    dwells: 0,
+                    runs: 1,
+                    stops: 0,
+                    distance_mm: 10.0,
+                    planned_s: 0.25,
+                    junction_mean: 0.0,
+                    junction_max: 0.0,
+                    unknown_skipped: 0,
+                    min_queue_time_s: 0.1,
+                    devices: vec![BatchDeviceStats {
+                        name: "main".into(),
+                        segments: 9,
+                        bytes: 127,
+                        can_frames: 25,
+                        least_queued_s: 0.0,
+                        below_guarantee_s: 0.0,
+                    }],
+                }),
+                machine: "ready (motors enabled)".into(),
+            }),
         }
         .unwrap();
         requests.insert(

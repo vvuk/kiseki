@@ -8,7 +8,7 @@ updated_at: 2026-12-03T18:55:58Z
 parent: ksk-esyi
 ---
 
-Hardware test 251. Implementation: ksk-ifx4 (docs/binaries-proposal.md section 15, docs/user/09-daemon.md "One-shot commands").
+Hardware test 251. Implementation: ksk-ifx4, ksk-ljpg (docs/binaries-proposal.md sections 15 and 16, docs/user/09-daemon.md "One-shot commands").
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main`.
 
@@ -32,7 +32,9 @@ echo $?
 $P & sleep 3; $P exec M114; echo $?; kill %1
 # (f) USB unplugged
 $P exec M114; echo $?
+# (g) a file as one batch, with statistics (ksk-ljpg)
+(printf 'M17\nG28 X Y\n'; cat configs/printers/hwtest-xy-square.gcode) | $P exec --file - --stats; echo $?
 ```
 
-- **Pass:** (a) 0, M114 shows X50 Y50, carriages free afterwards; (b) 1, the error names `G1 X9999`, X never goes to 20; (c) 0, job done, motors released at the end; (d) 130, job cancelled, heaters and fans off, motors released; (e) 3 with "in use by another Kiseki process" and the kiseki-cli hint, the daemon unaffected; (f) 3 within a few seconds, no retry.
+- **Pass:** (a) 0, M114 shows X50 Y50, carriages free afterwards; (b) 1, the error names `G1 X9999`, X never goes to 20; (c) 0, job done, motors released at the end; (d) 130, job cancelled, heaters and fans off, motors released; (e) 3 with "in use by another Kiseki process" and the kiseki-cli hint, the daemon unaffected; (f) 3 within a few seconds, no retry; (g) 0, the square drawn as one run up to the M400 (no pause between lines other than the corners), the M114 output, `12 lines ok`, the `motion:` line with `6 moves`, `1 runs` and per-device lines for `main` (segments, bytes, least queued motion), motors released at the end.
 - **Result:** not run.

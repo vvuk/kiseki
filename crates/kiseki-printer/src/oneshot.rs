@@ -22,8 +22,8 @@
 
 use crate::core::LocalClient;
 use kiseki_api::{
-    ApiError, Call, GcodeRunParams, HeaterState, JobStatus, Notification, OutputResult, StateDoc,
-    Summary, Topic, TopicsParams,
+    ApiError, BatchResult, Call, GcodeBatchParams, GcodeRunParams, HeaterState, JobStatus,
+    Notification, OutputResult, StateDoc, Summary, Topic, TopicsParams,
 };
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -305,6 +305,73 @@ pub fn exec_lines(
         return EXIT_FAILED;
     }
     stopped_code(sig).unwrap_or(EXIT_OK)
+}
+
+/// `exec --file FILE [--stats]`: the file's lines as one `gcode.batch`
+/// (console G-code with continuous lookahead, no job), output to `out`;
+/// stops at the first failing line (exit 1). With `stats`, the motion
+/// statistics follow as [`Out::Final`] lines. The first stop clears the
+/// queue and aborts the batch (130), as for `exec LINE...`.
+pub fn exec_batch(
+    c: &LocalClient,
+    lines: Vec<String>,
+    stats: bool,
+    sig: &Signals,
+    out: &mut dyn FnMut(Out),
+) -> i32 {
+    if let Some(code) = stopped_code(sig) {
+        return code;
+    }
+    let id = c.send(Call::GcodeBatch(GcodeBatchParams { lines, stats }));
+    let mut aborted = false;
+    let r = loop {
+        if let Some(code) = health(c, sig) {
+            return code;
+        }
+        if sig.stops() >= 1 && !aborted {
+            aborted = true;
+            c.send(Call::QueueClear);
+            c.send(Call::MachineAbort);
+        }
+        if let Some(r) = c.wait(Some(id), POLL) {
+            break r;
+        }
+    };
+    let b: BatchResult = match r.into_result().and_then(|v| {
+        serde_json::from_value(v)
+            .map_err(|e| ApiError::new(kiseki_api::ErrorCode::Io, e.to_string()))
+    }) {
+        Ok(b) => b,
+        Err(e) => {
+            out(Out::Error(format!("gcode.batch: {}", e.message)));
+            return stopped_code(sig).unwrap_or(EXIT_FAILED);
+        }
+    };
+    for o in b.output {
+        out(Out::Text(o.text));
+    }
+    if let Some(f) = &b.failed {
+        out(Out::Error(format!(
+            "line {} `{}`: {}",
+            f.line, f.text, f.error.message
+        )));
+    }
+    if let Some(st) = &b.stats {
+        out(Out::Final(format!(
+            "{} lines ok; machine {}",
+            b.lines, b.machine
+        )));
+        for l in kiseki_api::text::batch_stats_lines(st) {
+            out(Out::Final(l));
+        }
+    }
+    if let Some(code) = stopped_code(sig) {
+        return code;
+    }
+    if sig.estopped() || b.failed.is_some() {
+        return EXIT_FAILED;
+    }
+    EXIT_OK
 }
 
 /// The console lines of `exec`'s arguments: each argument is one or more

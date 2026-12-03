@@ -408,7 +408,8 @@ Differences from sections 2 and 3 (smaller options taken):
   stays exit 1, as before.
 - `machine.abort` does not end a console dwell (`G4`): a first signal during
   a long `G4` in `exec` takes effect when the dwell ends.
-- `--sim-pty`, `--sim-scale` and the other slice-2 options do not exist yet.
+- `--sim-pty`, `--sim-scale` and the other slice-2 options do not exist yet
+  (built in slice 2, section 16).
 
 Tests: `crates/kiseki-printer/tests/oneshot.rs` (in process, virtual time:
 `run` by path, codes 0/2/130/131/1 for done, cancel by another client,
@@ -420,3 +421,85 @@ in parallel with no listening socket of any kind and nothing left in
 `TMPDIR` or `XDG_RUNTIME_DIR`; SIGINT once 130, twice 131). Hardware: test
 251 (ksk-ifx4's hwtest bean) runs `run`/`exec` on the SKR and checks the
 end state; not run.
+
+## 16. Slice 2 as built (ksk-ljpg; simulator only)
+
+Built: the API request `gcode.batch`, `kiseki-printer ... exec --file FILE
+[--stats]` and the standalone mode's simulator and planner flags as
+`kiseki-printer` options. `kiseki-cli` is unchanged (slices 4, 5).
+
+| piece | where |
+|---|---|
+| `gcode.batch {lines, stats}` -> `BatchResult {lines, output[{line,text}], failed {line,text,error}, stats, machine}`; `BatchStats`, `BatchDeviceStats` | `crates/kiseki-api/src/lib.rs`; web types and fixture in step |
+| the batch on the command thread (`console_batch`, `batch_answer`) | `crates/kiseki-printer/src/core.rs` |
+| `exec_batch` (the one-shot loop) | `crates/kiseki-printer/src/oneshot.rs` |
+| `batch_stats_lines` (the report text) | `crates/kiseki-api/src/text.rs` |
+| the options, `exec --file` parsing, file or stdin reading | `crates/kiseki-printer/src/main.rs` |
+
+How a batch runs: one queued command. Each line goes through the console
+interpreter (`Interpreter::run_line`, the same modal state as `gcode.run`)
+without waiting for its motion, so the print-time queue plans across the
+lines exactly as the standalone `gcode FILE` (`Interpreter::run`); after the
+last line (or the failing one) `Machine::wait_idle` lets the queued motion
+run to its end, then the answer goes out, with one entry on the `console`
+topic (`gcode.batch: N lines`, the output, the failure). A failing line ends
+the batch; the failure is in the result (`failed`), not an error answer, so
+the output before it is kept. Before each line the batch looks for an
+emergency stop since it was queued, a `machine.abort` (the queue's mark) and
+the daemon's shutdown, and ends `cancelled` on any; a stop while motion
+streams ends it through the machine as for `gcode.run` (abort: the machine
+faults; estop: halted and latched). `queue.clear` drops what waits behind the
+batch, never the running batch. Refused (`state`) while a job prints, is
+paused or is starting; `machine.abort` can end it (`is_abortable`).
+
+`exec --file FILE [--stats]` (`-`: stdin) reads every line of the file (raw:
+blank and comment lines kept so line numbers match the file) and sends them
+as one batch; prints the output, on a failure `line N \`TEXT\`: message` on
+stderr and exit 1; with `--stats` it prints `N lines ok; machine STATE` and
+the motion lines of today's `gcode` (moves, dwells, runs, stops, distance,
+planned time, junction mean and max, unknown commands skipped; per device the
+least queued motion and segments, bytes and CAN frames with their rates over
+the batch's machine time), on stdout, also with `--quiet`. Signals as for
+`exec` (first: `queue.clear` + `machine.abort`, 130).
+
+Options (section 5's table): `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
+`--sim-bed-surface BOWL,TWIST,BUMPS` (`SimOptions`, the surface over the
+config's X/Y travel as in `kiseki-cli`), `--sim-pty` and `--sim-scale S`
+(real-time simulation only: they need `--realtime`), `--unknown POLICY`
+(`DaemonOptions::unknown`), `--stop-at-corners`, `--merge-tolerance U`
+(`MachineOptions::queue`), `--allow-firmware-mismatch` (`MachineOptions`),
+`--force-can-reset` (`OpenOptions`, real devices). They apply to the daemon
+and every subcommand. A `--sim-*` option without `--sim`, `--sim-pty` or
+`--sim-scale` without `--realtime`, and `--force-can-reset` with `--sim`
+are usage errors (64 with a subcommand, 1 for the daemon).
+
+Differences from sections 4 and 5 (smaller options taken):
+
+- The statistics have no simulated-CAN-bus line (frames counted on the
+  simulator's bus, today's `gcode` on a CAN config) and no heater-hold
+  lines: the bus belongs to the simulator, not to the core, and the heaters
+  are in the state document. The junction maximum and the per-device queue
+  figures are since the session started (the machine keeps no per-batch
+  maximum); counts and distances are of the batch. On a one-shot the
+  session is the batch's, so they match today's numbers.
+- An error found only by the final wait (a fault while the last queued
+  motion ran) is reported on the batch's last line: the queue does not say
+  which line queued the motion that failed.
+- `M114` inside a batch reports the position as queued (lookahead), as in
+  today's `gcode`, not after the motion: a later line's motion may not have
+  run yet.
+- Not compared bit for bit with today's `gcode FILE`: the test asserts the
+  lookahead's effect instead (ten collinear moves are one run with no stop
+  and a non-zero mean junction speed; the same moves with `M400` between
+  them are ten runs).
+- `machine.abort` still does not end an idle console dwell (`G4` with
+  nothing moving; section 15, daemon proposal section 14): bean ksk-gkco.
+
+Tests: `crates/kiseki-printer/tests/batch.rs` (in process, virtual time:
+lookahead and the statistics, the first-error stop and `exec_batch`'s exit
+codes, refusal during a job, a first stop aborting a running batch with 130,
+an emergency stop ending a batch with the machine faulted and heaters off);
+`tests/oneshot_bin.rs` `exec_file_with_stats_and_the_sim_options` (the
+binary, `--sim`: `--stats` output, the first-error stop, an unreadable file,
+stdin, the new options accepted and their usage errors 64). Hardware: test
+251 (ksk-gma4) gained an `exec --file --stats` step; not run.

@@ -332,3 +332,111 @@ fn a_first_sigint_cancels_with_130_a_second_halts_with_131() {
     let (o, _rt) = interrupted(2);
     assert_eq!(o.status.code(), Some(131), "{}", text(&o));
 }
+
+/// `exec --file FILE --stats` (binaries slice 2): one batch, the
+/// statistics report, the first-error stop, `-` for stdin; the slice's
+/// options and their usage errors.
+#[test]
+fn exec_file_with_stats_and_the_sim_options() {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let files = Dir::new("files");
+    let f = files.0.join("square.gcode");
+    std::fs::write(
+        &f,
+        "M17\nG28\nG1 X20 Y20 F6000\nG1 X60 Y20\nG1 X60 Y60\nG1 X20 Y60\nG1 X20 Y20\nM114\n",
+    )
+    .unwrap();
+    let fs = f.to_str().unwrap();
+    let o = run(&tmp, &rt, &["--sim", "exec", "--file", fs, "--stats"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("X:20.0000 Y:20.0000"), "{out}");
+    assert!(out.contains("8 lines ok; machine ready"), "{out}");
+    assert!(out.contains("motion: 5 moves (5 queued)"), "{out}");
+    assert!(out.contains("  device main: least queued motion"), "{out}");
+    assert!(out.contains("classic CAN frames"), "{out}");
+    // Without --stats: the output only.
+    let o = run(&tmp, &rt, &["--sim", "exec", "--file", fs]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("motion:"));
+
+    let bad = files.0.join("bad.gcode");
+    std::fs::write(&bad, "M17\nG28\nG1 X9999\nM114\n").unwrap();
+    let o = run(
+        &tmp,
+        &rt,
+        &["--sim", "exec", "--file", bad.to_str().unwrap()],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        !String::from_utf8_lossy(&o.stdout).contains("X:"),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("line 3 `G1 X9999`:"),
+        "{}",
+        text(&o)
+    );
+    let o = run(
+        &tmp,
+        &rt,
+        &["--sim", "exec", "--file", "/nonexistent.gcode"],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+
+    // stdin.
+    let mut c = cmd(&tmp, &rt, &["--sim", "exec", "--file", "-"]);
+    c.stdin(Stdio::piped());
+    let mut p = Proc::new(&mut c);
+    {
+        use std::io::Write;
+        let mut i = p.child().stdin.take().unwrap();
+        i.write_all(b"M17\nG28\nG1 X44 F6000\nM114\n").unwrap();
+    }
+    let o = finish(p, 120);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("X:44.0000"),
+        "{}",
+        text(&o)
+    );
+
+    // The options of slice 2.
+    let o = run(
+        &tmp,
+        &rt,
+        &[
+            "--sim",
+            "--sim-start",
+            "10,20,5",
+            "--unknown",
+            "error",
+            "--stop-at-corners",
+            "--merge-tolerance",
+            "0.5",
+            "--allow-firmware-mismatch",
+            "exec",
+            "M114",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for args in [
+        &["--sim-start", "1,2,3", "exec", "M114"][..],
+        &["--sim-bed-tilt", "0,0,0", "check"],
+        &["--sim", "--sim-pty", "exec", "M114"],
+        &["--sim", "--sim-scale", "2", "exec", "M114"],
+        &["--sim", "--force-can-reset", "exec", "M114"],
+        &["--sim", "--sim-start", "1,2", "exec", "M114"],
+        &["--sim", "--merge-tolerance", "3", "exec", "M114"],
+        &["--sim", "--unknown", "bogus", "exec", "M114"],
+        &["--sim", "exec", "--stats"],
+        &["--sim", "exec", "--file"],
+        &["--sim", "exec", "--file", fs, "M114"],
+    ] {
+        let o = run(&tmp, &rt, args);
+        assert_eq!(o.status.code(), Some(64), "{args:?}: {}", text(&o));
+    }
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+    assert_eq!(rt.entries(), Vec::<String>::new());
+}

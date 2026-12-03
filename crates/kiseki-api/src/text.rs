@@ -7,7 +7,7 @@
 //! (`docs/binaries-proposal.md` section 2, "Progress output"). Pure
 //! formatting, no I/O.
 
-use crate::{HeaterState, JobStatus};
+use crate::{BatchStats, HeaterState, JobStatus};
 
 /// `H:MM:SS` of a number of seconds (negative counts as 0).
 pub fn hms(secs: f64) -> String {
@@ -70,6 +70,50 @@ pub fn job_end_line(s: &JobStatus, machine: Option<&str>) -> String {
         o += &format!("; machine {m}");
     }
     o
+}
+
+/// The motion statistics of a `gcode.batch` (`exec --file --stats`):
+/// the lines of the standalone `gcode` command's report (moves, dwells,
+/// runs, stops, distance, planned time, junction speeds; per device the
+/// least queued motion and the segments, bytes and CAN frames with their
+/// rates over the batch's machine time).
+pub fn batch_stats_lines(st: &BatchStats) -> Vec<String> {
+    let secs = st.machine_s.max(1e-9);
+    let mut v = vec![format!(
+        "motion: {} moves ({} queued), {} dwells, {} runs, {} full stops inside runs; {:.1} mm planned over {:.3} s; junction speed mean {:.1} mm/s, max {:.1} mm/s; {} unknown commands skipped",
+        st.moves,
+        st.queued_moves,
+        st.dwells,
+        st.runs,
+        st.stops,
+        st.distance_mm,
+        st.planned_s,
+        st.junction_mean,
+        st.junction_max,
+        st.unknown_skipped
+    )];
+    for d in &st.devices {
+        v.push(format!(
+            "  device {}: least queued motion {:.1} ms, {:.3} s below the {:.0} ms guarantee",
+            d.name,
+            d.least_queued_s * 1e3,
+            d.below_guarantee_s,
+            st.min_queue_time_s * 1e3
+        ));
+    }
+    for d in &st.devices {
+        v.push(format!(
+            "  device {}: {} segments ({:.0}/s), {} B ({:.0} B/s), {} classic CAN frames ({:.0}/s, plus one ack frame per segment back)",
+            d.name,
+            d.segments,
+            d.segments as f64 / secs,
+            d.bytes,
+            d.bytes as f64 / secs,
+            d.can_frames,
+            d.can_frames as f64 / secs
+        ));
+    }
+    v
 }
 
 #[cfg(test)]

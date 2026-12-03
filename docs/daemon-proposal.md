@@ -595,6 +595,7 @@ socket).
 | `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `state` subscriber gets the document at once, a new `event` subscriber the kept log (500), a new `job` subscriber the running job's status |
 | `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
 | `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
+| `gcode.batch` `{lines, stats}` | queued | `{lines, output[{line,text}], failed, stats, machine}` | added by binaries slice 2 (`docs/binaries-proposal.md` section 16): lines with lookahead across them, one wait at the end; refused while a job prints or is paused |
 | `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
 | `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
 | `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; answered from what was asked of the job so far, not from the runner's status (which follows up to 100 ms later): a resume right after a pause is taken, a pause or resume after a cancel is refused "cancelling", a second cancel is accepted; refused `state` when there is nothing to act on |

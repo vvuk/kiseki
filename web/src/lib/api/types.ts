@@ -261,6 +261,48 @@ export interface OutputResult {
   output: string[];
   machine: string;
 }
+/** One output line of a `gcode.batch`, with the batch line (from 1) it came from. */
+export interface BatchOutput {
+  line: number;
+  text: string;
+}
+/** The line a `gcode.batch` stopped on. */
+export interface BatchFailure {
+  line: number;
+  text: string;
+  error: ApiError;
+}
+export interface BatchDeviceStats {
+  name: string;
+  segments: number;
+  bytes: number;
+  can_frames: number;
+  least_queued_s: number;
+  below_guarantee_s: number;
+}
+/** Motion statistics of a batch (`stats: true`). */
+export interface BatchStats {
+  machine_s: number;
+  moves: number;
+  queued_moves: number;
+  dwells: number;
+  runs: number;
+  stops: number;
+  distance_mm: number;
+  planned_s: number;
+  junction_mean: number;
+  junction_max: number;
+  unknown_skipped: number;
+  min_queue_time_s: number;
+  devices: BatchDeviceStats[];
+}
+export interface BatchResult {
+  lines: number;
+  output: BatchOutput[];
+  failed: BatchFailure | null;
+  stats: BatchStats | null;
+  machine: string;
+}
 export interface FileInfo {
   name: string;
   size: number;
@@ -331,6 +373,8 @@ export interface Methods {
   unsubscribe: { params: { topics: Topic[] }; result: TopicsResult };
   'files.list': { params: Empty; result: FilesResult };
   'gcode.run': { params: { line: string }; result: OutputResult };
+  /** Console lines as one queued command with lookahead across them; stops at the first failing line (in the result). */
+  'gcode.batch': { params: { lines: string[]; stats: boolean }; result: BatchResult };
   'machine.home': { params: { axes: string[] }; result: OutputResult };
   /** Relative distances in mm (absent: that axis stays); homed or not, no limit check; moved axes unhomed. */
   'machine.force_move': { params: { x?: number; y?: number; z?: number; speed?: number }; result: OutputResult };

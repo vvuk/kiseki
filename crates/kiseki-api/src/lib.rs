@@ -220,6 +220,16 @@ pub struct GcodeRunParams {
     pub line: String,
 }
 
+/// `gcode.batch` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GcodeBatchParams {
+    /// Console G-code lines, run in order as one queued command.
+    pub lines: Vec<String>,
+    /// Answer with the motion statistics of the batch ([`BatchStats`]).
+    #[serde(default)]
+    pub stats: bool,
+}
+
 /// `machine.home` parameters.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HomeParams {
@@ -306,6 +316,11 @@ pub enum Call {
     /// `gcode.run` -> [`OutputResult`]: one console line, answered when
     /// its motion has finished.
     GcodeRun(GcodeRunParams),
+    /// `gcode.batch` -> [`BatchResult`]: console lines as ONE queued
+    /// command with continuous lookahead across them (no print job); stops
+    /// at the first error (answered in the result, not as an error).
+    /// Refused while a job prints or is paused; `machine.abort` ends it.
+    GcodeBatch(GcodeBatchParams),
     /// `machine.home` -> [`OutputResult`].
     MachineHome(HomeParams),
     /// `machine.force_move` -> [`OutputResult`]: relative move of the
@@ -365,7 +380,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 25] = [
+pub const METHODS: [(&str, Class); 26] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -391,6 +406,7 @@ pub const METHODS: [(&str, Class); 25] = [
     ("eddy.accept", Class::Queued),
     ("eddy.abort", Class::Queued),
     ("machine.force_move", Class::Queued),
+    ("gcode.batch", Class::Queued),
 ];
 
 impl Call {
@@ -402,6 +418,7 @@ impl Call {
             Self::Unsubscribe(_) => "unsubscribe",
             Self::FilesList => "files.list",
             Self::GcodeRun(_) => "gcode.run",
+            Self::GcodeBatch(_) => "gcode.batch",
             Self::MachineHome(_) => "machine.home",
             Self::MachineEnable => "machine.enable",
             Self::MachineDisable => "machine.disable",
@@ -439,6 +456,7 @@ impl Call {
         let v = match self {
             Self::Subscribe(p) | Self::Unsubscribe(p) => serde_json::to_value(p),
             Self::GcodeRun(p) => serde_json::to_value(p),
+            Self::GcodeBatch(p) => serde_json::to_value(p),
             Self::MachineHome(p) => serde_json::to_value(p),
             Self::JobStart(p) => serde_json::to_value(p),
             Self::LogGet(p) => serde_json::to_value(p),
@@ -469,6 +487,7 @@ impl Call {
             "unsubscribe" => Self::Unsubscribe(p(method, params)?),
             "files.list" => Self::FilesList,
             "gcode.run" => Self::GcodeRun(p(method, params)?),
+            "gcode.batch" => Self::GcodeBatch(p(method, params)?),
             "machine.home" => Self::MachineHome(p(method, params)?),
             "machine.enable" => Self::MachineEnable,
             "machine.disable" => Self::MachineDisable,
@@ -749,6 +768,92 @@ pub struct TopicsResult {
 pub struct OutputResult {
     /// Output lines (M114, M105, reports, notes).
     pub output: Vec<String>,
+    /// The machine state afterwards, as text.
+    pub machine: String,
+}
+
+/// One output line of a `gcode.batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchOutput {
+    /// The batch line it came from, counted from 1.
+    pub line: usize,
+    /// The text (M114, M105, reports, notes).
+    pub text: String,
+}
+
+/// The line a `gcode.batch` stopped on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchFailure {
+    /// Its number in the batch, counted from 1.
+    pub line: usize,
+    /// The line.
+    pub text: String,
+    /// What went wrong.
+    pub error: ApiError,
+}
+
+/// Motion statistics of one device over a `gcode.batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchDeviceStats {
+    /// Device name.
+    pub name: String,
+    /// Segments sent.
+    pub segments: u64,
+    /// Bytes of those messages (header included).
+    pub bytes: u64,
+    /// Classic CAN frames they need (one ack frame per segment comes back).
+    pub can_frames: u64,
+    /// Least sent-but-not-run motion seen while a run streamed, s (since
+    /// the session started).
+    pub least_queued_s: f64,
+    /// Time below the queue guarantee, s (since the session started).
+    pub below_guarantee_s: f64,
+}
+
+/// Motion statistics of a `gcode.batch` (`stats: true`): the numbers of
+/// the standalone `gcode` command. Counts are of this batch; the junction
+/// maximum and the queue figures are since the session started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchStats {
+    /// Machine time the batch took (simulated time under a virtual clock), s.
+    pub machine_s: f64,
+    /// Moves committed (dwells excluded).
+    pub moves: u64,
+    /// Moves the interpreter queued.
+    pub queued_moves: u64,
+    /// Dwells committed.
+    pub dwells: u64,
+    /// Runs (rest to rest) started.
+    pub runs: u64,
+    /// Full stops inside runs.
+    pub stops: u64,
+    /// Path length, mm.
+    pub distance_mm: f64,
+    /// Planned motion time, s.
+    pub planned_s: f64,
+    /// Mean junction (entry) speed of the batch's moves, mm/s.
+    pub junction_mean: f64,
+    /// Largest junction speed, mm/s.
+    pub junction_max: f64,
+    /// Unknown commands skipped.
+    pub unknown_skipped: u64,
+    /// The queue guarantee the device figures compare with, s.
+    pub min_queue_time_s: f64,
+    /// Per device.
+    pub devices: Vec<BatchDeviceStats>,
+}
+
+/// Result of `gcode.batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchResult {
+    /// Lines answered OK (blank and comment lines included).
+    pub lines: usize,
+    /// Output, in order, with the line each came from.
+    pub output: Vec<BatchOutput>,
+    /// The line it stopped on (`None`: every line ran).
+    pub failed: Option<BatchFailure>,
+    /// With `stats: true`.
+    pub stats: Option<BatchStats>,
     /// The machine state afterwards, as text.
     pub machine: String,
 }
@@ -1248,6 +1353,10 @@ mod tests {
                 y: None,
                 z: Some(-0.05),
                 speed: Some(2.5),
+            }),
+            Call::GcodeBatch(GcodeBatchParams {
+                lines: vec!["G28".into(), "M114".into()],
+                stats: true,
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

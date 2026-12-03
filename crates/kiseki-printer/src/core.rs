@@ -38,11 +38,12 @@ use crate::eddy::{self, EddyLive, EddyOpen};
 use crate::files;
 use crate::journal::{self, Journal};
 use kiseki_api::{
-    AbortEffect, AbortResult, Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode,
-    EstopResult, Event, FilesDeleteResult, FilesResult, Hello, JobReport, JobStartResult,
-    LOG_PAGE_DEFAULT, LOG_PAGE_MAX, Level, LogGetParams, LogResult, METHODS, Notification,
-    OutputResult, QueueClearResult, QueueState, ReloadOutcome, ReloadResult, Response,
-    ServerMessage, Session, StateDoc, Summary, Topic, TopicsResult,
+    AbortEffect, AbortResult, Ack, ApiError, BatchDeviceStats, BatchFailure, BatchOutput,
+    BatchResult, BatchStats, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult, Event,
+    FilesDeleteResult, FilesResult, Hello, JobReport, JobStartResult, LOG_PAGE_DEFAULT,
+    LOG_PAGE_MAX, Level, LogGetParams, LogResult, METHODS, Notification, OutputResult,
+    QueueClearResult, QueueState, ReloadOutcome, ReloadResult, Response, ServerMessage, Session,
+    StateDoc, Summary, Topic, TopicsResult,
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
@@ -2219,6 +2220,7 @@ fn is_abortable(method: &str) -> bool {
     matches!(
         method,
         "gcode.run"
+            | "gcode.batch"
             | "machine.home"
             | "machine.enable"
             | "machine.disable"
@@ -2250,6 +2252,19 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             ConsoleRoute::Job(job) => return inject_console_line(s, c, id, job, p.line),
             ConsoleRoute::Refuse(summary, why) => {
                 let e = ApiError::state(summary, format!("gcode.run: {why}"));
+                return s.respond(c, Some(id), Err(e));
+            }
+        },
+        Call::GcodeBatch(p) => match console_route(s) {
+            ConsoleRoute::Queue => Call::GcodeBatch(p),
+            ConsoleRoute::Job(_) | ConsoleRoute::Refuse(..) => {
+                let summary = s.quick_summary();
+                let e = ApiError::state(
+                    summary,
+                    format!(
+                        "gcode.batch: not while {summary} (a batch is console G-code; job.cancel first)"
+                    ),
+                );
                 return s.respond(c, Some(id), Err(e));
             }
         },
@@ -2682,6 +2697,30 @@ fn console_answer(
     s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
 }
 
+/// A batch's answer: to the client, and one entry on the `console` topic
+/// (`gcode.batch: N lines`, its output and the failure, if any).
+fn batch_answer(s: &Shared, client: ClientId, id: u64, r: BatchResult) {
+    let entry = {
+        let mut pb = lock(&s.published);
+        pb.console_seq += 1;
+        ConsoleEntry {
+            seq: pb.console_seq,
+            t_s: s.t_s(),
+            client: client.0,
+            line: format!("gcode.batch: {} lines", r.lines),
+            output: r.output.iter().map(|o| o.text.clone()).collect(),
+            error: r.failed.as_ref().map(|f| {
+                ApiError::new(
+                    f.error.code,
+                    format!("line {} `{}`: {}", f.line, f.text, f.error.message),
+                )
+            }),
+        }
+    };
+    s.notify(Notification::Console(entry));
+    s.respond(client, Some(id), to_value(&r));
+}
+
 struct CommandThread {
     s: Arc<Shared>,
     /// The console's interpreter (modal state shared by every client).
@@ -3009,6 +3048,7 @@ impl CommandThread {
         s.kick();
         let after = match &call {
             Call::GcodeRun(p) => Some(format!("gcode.run `{}`", p.line)),
+            Call::GcodeBatch(p) => Some(format!("gcode.batch of {} lines", p.lines.len())),
             Call::MachineDisable => Some("machine.disable: the motors were released".into()),
             Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort => None,
             _ => Some(method.to_string()),
@@ -3023,6 +3063,11 @@ impl CommandThread {
                 let r = self.console_line(&m, &p.line);
                 s.refresh(true);
                 console_answer(&s, client, id, p.line, r);
+            }
+            Call::GcodeBatch(p) => {
+                let r = self.console_batch(&m, &p, estop_seq);
+                s.refresh(true);
+                batch_answer(&s, client, id, r);
             }
             Call::MachineHome(p) => {
                 let axes: Result<Vec<_>, _> = p
@@ -3650,6 +3695,122 @@ impl CommandThread {
             output: out.into_iter().collect(),
             machine: m.state().to_string(),
         })
+    }
+
+    /// `gcode.batch`: every line through the console interpreter without
+    /// waiting for its motion (so the print-time queue plans across the
+    /// lines, as the standalone `gcode FILE`); the motion runs to its end
+    /// before the answer. Stops at the first error; between lines it looks
+    /// for an emergency stop and a `machine.abort` (the queue's mark), so
+    /// a stop also ends a batch whose lines queue nothing that looks at the
+    /// machine's abort flag.
+    fn console_batch(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::GcodeBatchParams,
+        estop_seq: u64,
+    ) -> BatchResult {
+        let s = self.s.clone();
+        let (t0, before, it_moves, it_skipped) = (
+            m.clock().now(),
+            m.motion_stats(),
+            self.it.moves,
+            self.it.skipped,
+        );
+        let mut output = Vec::new();
+        let mut failed = None;
+        let mut ok = 0;
+        for (i, line) in p.lines.iter().enumerate() {
+            let n = i + 1;
+            let stop = if s.estopped_since(estop_seq) {
+                Some("cancelled by an emergency stop")
+            } else if s.queue.lock().aborted {
+                Some("aborted (machine.abort)")
+            } else if s.stopping.load(Ordering::SeqCst) {
+                Some("the daemon is shutting down")
+            } else {
+                None
+            };
+            if let Some(why) = stop {
+                failed = Some(BatchFailure {
+                    line: n,
+                    text: line.clone(),
+                    error: ApiError::new(ErrorCode::Cancelled, format!("gcode.batch: {why}")),
+                });
+                break;
+            }
+            match self.it.run_line(m, line, n) {
+                Ok(o) => {
+                    ok += 1;
+                    output.extend(o.into_iter().map(|text| BatchOutput { line: n, text }));
+                }
+                Err(e) => {
+                    failed = Some(BatchFailure {
+                        line: n,
+                        text: line.clone(),
+                        error: gcode_error(m, &e),
+                    });
+                    break;
+                }
+            }
+        }
+        // The motion queued so far runs to its end (or is dropped by the
+        // fault that ended it).
+        if let Err(e) = m.wait_idle()
+            && failed.is_none()
+        {
+            failed = Some(BatchFailure {
+                line: p.lines.len(),
+                text: p.lines.last().cloned().unwrap_or_default(),
+                error: machine_error(m, &e),
+            });
+        }
+        let stats = p.stats.then(|| {
+            let st = m.motion_stats();
+            let moves = st.moves - before.moves;
+            let names: Vec<String> = m.config().devices.iter().map(|d| d.name.clone()).collect();
+            BatchStats {
+                machine_s: m.clock().elapsed(t0).as_secs_f64(),
+                moves,
+                queued_moves: (self.it.moves - it_moves) as u64,
+                dwells: st.dwells - before.dwells,
+                runs: st.runs - before.runs,
+                stops: st.stops - before.stops,
+                distance_mm: st.distance - before.distance,
+                planned_s: st.planned_s - before.planned_s,
+                junction_mean: if moves == 0 {
+                    0.0
+                } else {
+                    (st.sum_junction - before.sum_junction) / moves as f64
+                },
+                junction_max: st.max_junction,
+                unknown_skipped: (self.it.skipped - it_skipped) as u64,
+                min_queue_time_s: m.queue_options().min_queue_time.as_secs_f64(),
+                devices: st
+                    .per_device
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let b = before.per_device.get(i).copied().unwrap_or((0, 0, 0));
+                        BatchDeviceStats {
+                            name: names.get(i).cloned().unwrap_or_default(),
+                            segments: d.0 - b.0,
+                            bytes: d.1 - b.1,
+                            can_frames: d.2 - b.2,
+                            least_queued_s: st.min_buffered.get(i).copied().unwrap_or(0.0),
+                            below_guarantee_s: st.below_guarantee.get(i).copied().unwrap_or(0.0),
+                        }
+                    })
+                    .collect(),
+            }
+        });
+        BatchResult {
+            lines: ok,
+            output,
+            failed,
+            stats,
+            machine: m.state().to_string(),
+        }
     }
 
     /// A typed machine call: the same path as its G-code.
