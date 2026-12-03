@@ -79,7 +79,7 @@ machine, one serialised command queue, console G-code, one print job with
 pause/resume/cancel, emergency stop outside the queue (a latch: cancels
 what is queued, cleared only by a recover requested after it), typed JSON API
 (`kiseki-api`) on a Unix socket and a loopback WebSocket with an Origin
-check, no authentication; clients `kiseki-cli --daemon` and the web
+check, no authentication; clients `kiseki-cli` and the web
 `#/control` page). Slice 2 (real devices, ksk-dbvq): without `--sim` the
 daemon opens the config's devices, retries every 2 s while none answers
 (`no-device`), faults on a lost link and comes back only by an explicit
@@ -106,16 +106,16 @@ changes and waits refused; proposal section 16). Eddy-probe calibration through
 the daemon, slice 1 (ksk-ffhm, simulator only, hardware tests 239 to
 242; `docs/eddy-calibration-daemon-proposal.md` section 14): typed
 `eddy.*` methods (no G-code), the `eddy`
-object in the state document, `kiseki-cli --daemon eddy ...`; X/Y motion
+object in the state document, `kiseki-cli eddy ...`; X/Y motion
 refused during a session in the machine layer; disable, reload and
 reconnect end a session. Force-move (ksk-nbu7, user decision 2026-12-02,
 simulator only): relative X/Y/Z moves, homed or not, with no limit,
 budget or direction check, every moved axis unhomed (G-code
 `FORCE_MOVE X= Y= Z=`, `machine force-move z=-5`, daemon
-`machine.force_move`, `kiseki-cli --daemon force-move`); it replaces the
+`machine.force_move`, `kiseki-cli force-move`); it replaces the
 eddy jog, its budget, `max-descent`, `reset-jog` and the stale-jog rule,
 and Z is brought to the bed with it for calibration. Tokens and extensions
-are not built (slices 4 and 5). Host binaries slice 4 (ksk-x7kz): the device-level commands of `kiseki-cli` (`identify`, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `--serial`, `--can`) are now `kiseki-device` (`docs/binaries-proposal.md` section 18; `kiseki-cli` keeps `--daemon` and `--config` for now). Host binaries slice 1 (ksk-ifx4,
+are not built (slices 4 and 5). Host binaries slice 4 (ksk-x7kz): the device-level commands of `kiseki-cli` (`identify`, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `--serial`, `--can`) are now `kiseki-device` (`docs/binaries-proposal.md` section 18). Host binaries slice 5 (ksk-mtl4, simulator only, hardware test 253): `kiseki-cli [--socket SOCK] COMMAND` is the client of a running `kiseki-printer` (`--daemon` refused; status with sensors and LEDs, temps, endstops, mesh, batch `--stats`, skip-dwell, heater calibrate with live progress, probe-at; exit codes 0/1/2/3/64) and `kiseki-cli console` the interactive session (events live, Ctrl-C aborts the running line, typed `estop` sent at once, scripts from a pipe stop at the first failure; section 19); the hidden standalone `--config` path stays until slice 6. Host binaries slice 1 (ksk-ifx4,
 `docs/binaries-proposal.md` section 15, simulator only, hardware test 251):
 `kiseki-printer --config X [--sim] check | run FILE | print FILE | exec
 LINE...` runs one command through the daemon core and exits with a defined
@@ -136,7 +136,7 @@ it with the heater off, estop through the halt), `probe.at`, `mesh.get`,
 `sensors[]` and `leds[]` in the state document, `progress` events of Z
 tilt and bed mesh, G-code `SET_FAN FAN= SPEED=`. Eddy-probe calibration through the daemon
 (`docs/eddy-calibration-daemon-proposal.md`): typed `eddy.*` methods and
-`kiseki-cli --daemon eddy` (slice 1, ksk-ffhm) and the web page
+`kiseki-cli eddy` (slice 1, ksk-ffhm) and the web page
 `#/calibration` (slice 2, ksk-z7rn; simplified by ksk-nbu7 to start,
 a grid of Z force-move buttons, confirm, result; steps from the state
 document, one request per click, never re-sent), simulator only, hardware tests 239 to
@@ -232,7 +232,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-flash` | the firmware flash step as a library (no CLI; slice 2 adds `katapult/` (protocol, client, simulated Katapult), `katflow.rs`, `image.rs`): `plan` (method from the board's bootloader and link, `--flash-method`; finding by id, previous-id or port; `describe` for `--print`), `flash` over an `Env` trait (`SystemEnv`: by-id, sysfs USB path, `SerialLink` + `Client`, subprocesses, terminal): identity locks, Identify and state reads (reads only), refusals, `probe-rs list`, the UID identity check (`probe-rs read`), `download --verify`/`reset` naming the chosen probe in full, come-back and build-hash check; slice 1 = probe-rs, slice 2 = Katapult over USB, slice 4 = Katapult over CAN (`canflow.rs`, `katapult/can.rs`: admin ids, query and set-id, the node byte stream; `katapult/cansim.rs`: a simulated Katapult CAN node), slice 3 = RP2040 ROM (`picoboot/`: command encoding, client over the `PicobootUsb` trait, simulated ROM, the nusb backend; `rpflow.rs`); `docs/firmware-flash-proposal.md` sections 11 to 14 |
 | `crates/kiseki-fwbuild` | `cargo build-fw` (root `.cargo/config.toml` alias; `build-firmware` too): resolves a board's build options into an options file (`KISEKI_BUILD_OPTIONS`), picks crate, target, chip feature and profile from `kiseki-board`'s chip table and runs cargo inside `fw/`; RP2040 also gets a UF2; `--print` builds nothing; board mode (an in-memory config from the board and `--config-node` values, ksk-zb42; the generic firmware flags are refused with their node) and printer-config mode (slice 3: `<printer.kdl> --device <name>`, options derived from the config's device incl. the `firmware { }` node and the `link id=` baked as the device id, reading only the firmware-relevant part of the config; the host warns about a `previous-id=` device), images byte-identical to the direct `fw/` commands (measured; slice 4: the derivation lives in `kiseki-config` `firmware_options` and the host expects the same hash, `BuildOptions::build_hash`); `fw/README.md` "The build tool" |
 | `crates/kiseki-device` | `kiseki-device`: the device-level debug tool (identify, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `board check`; a simulated device in-process by default, `--serial`, `--can`; slice 4 of `docs/binaries-proposal.md`, moved out of `kiseki-cli`) |
-| `crates/kiseki-cli` | `kiseki-cli` (until slices 5 and 6: the printer client); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-printer` |
+| `crates/kiseki-cli` | `kiseki-cli [--socket SOCK] COMMAND`: the client of a running `kiseki-printer` (`client.rs`: status, gcode, batch, home, files, print, estop, abort, skip-dwell, heater calibrate, probe-at, eddy, ...; `console.rs`: the interactive `console`); hidden until slice 6: `--config FILE [--sim] config\|machine\|gcode\|print` drives a whole printer in-process (`machine_cmd.rs`) |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |

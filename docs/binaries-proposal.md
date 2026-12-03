@@ -619,3 +619,64 @@ user guide pages 01, 02, 04, 05, 08, 09, dev guide 01 and 02,
 procedures of the open beans (`$CLI` -> `$DEVICE`, `kiseki-cli` ->
 `kiseki-device` for device commands only; completed beans and results kept).
 Historical text (decisions rows, proposals, handoffs) is unchanged.
+
+## 19. Slice 5 as built (ksk-mtl4; simulator only, hardware test 253)
+
+`kiseki-cli [--socket SOCK] COMMAND` is the client (`crates/kiseki-cli/src/client.rs`;
+`daemon_cmd.rs` is gone). `--daemon` is refused with "kiseki-cli is the
+daemon client; drop --daemon" (exit 64), as section 6 says; open hwtest
+procedures and the user guide were rewritten to `--socket` or no flag.
+The standalone `--config ...` path (`machine_cmd.rs`) is unchanged and
+named only in `main.rs`'s comment, not in the usage text; the moved
+device words still get the `kiseki-device` hint, except where the word is
+now a client command (`home`).
+
+Commands: section 6's grammar plus `batch FILE|- [--stats]` (`gcode.batch`;
+section 6 had no word for it), `skip-dwell` (`machine.skip_dwell`,
+ksk-autx), `mesh calibrate|clear` (the G-code) and `help`. `status` shows
+the state document's sensors and LEDs; `temps` heaters and sensors.
+Queued calls outside the console (`gcode`, `home`, `force-move`,
+`endstops`, `batch`, `heater calibrate`, `probe-at`) subscribe to `event`
+and print the progress events of their call as they arrive (events
+already kept are skipped by `seq`). Rendering lives in `kiseki_api::text`
+(`status_text`, `temps_text`, `job_summary`, `log_line`, `event_line`,
+`batch_failure_line`). Exit codes: 0, 1 (an error answer), 2 (followed
+job cancelled), 3 (no daemon or connection lost), 64 (usage); PROPOSED.
+
+Structure: a `Transport` trait (the socket with a read timeout; in the
+tests an in-process `LocalClient`, so commands and the console run in
+virtual time), a `Conn` that waits for a response in steps of 50 ms and
+calls a `Watcher` between them. The console (`console.rs`) has one
+connection and an `Inputs` source (a stdin thread plus the Ctrl-C handler
+in the binary; timed scripts in the tests). While a line waits, its
+watcher reads the inputs: Ctrl-C sends `machine.abort`; on a terminal a
+typed immediate word (`estop`, `abort`, `skip-dwell`, `clear-queue`,
+`pause`, `resume`, `cancel`) is sent at once and its answer printed when it
+comes; anything else is queued. Events (topic `event`, subscribed after
+reading the last kept `seq`) are printed as `[level] text` or `[name] text`
+for progress. From a pipe or file the lines run strictly in order, no
+prompt, and the first failing line ends the console with exit 1.
+`print` in the console starts the job without following it. The words of
+the old prompt that became G-code answer with the replacement
+(`position` -> `M114`, ...). The user-visible choices are PROPOSED rows
+in `docs/decisions.md` ("Host binaries").
+
+Differences from section 6: the immediate words typed while a line runs
+(section 6 only said estop stays the command `estop`); scripts stop at
+the first failure; `batch`, `skip-dwell`, `mesh calibrate|clear`, `help`
+added. No API method was added; no web change.
+
+Tests: `crates/kiseki-cli/src/tests_client.rs` (in-process daemon on the
+simulated Ender 3, virtual time: command mapping and rendering, refusals
+and usage errors, batch with statistics and a failing line, skip-dwell of
+a running dwell, heater calibration with live progress, a script that
+stops at the first failure, a script with immediate words in order,
+Ctrl-C aborting a running dwell while a typed line waits, estop typed
+during a dwell, Ctrl-C at the prompt, events shown); `client.rs` unit
+tests (arguments, `--daemon`, exit codes); `tests/client_bin.rs` (the
+real binaries, `kiseki-printer --sim --pace 20 --socket`: status, batch
+`--stats`, skip-dwell, refused 1, usage 64, `--daemon` 64, scripted
+console, no daemon 3; realtime test group); `kiseki-api` fixture test of
+the sensor/LED/event rendering. Not run on hardware (hardware test 253);
+the terminal Ctrl-C path of the binary (signal handler -> input) is not
+tested automatically (the tests inject the input).

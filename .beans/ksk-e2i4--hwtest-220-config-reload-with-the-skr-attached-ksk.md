@@ -23,7 +23,7 @@ Implementation: ksk-2j7t
   untouched, a changed file ends the session (every device halted,
   motors released) and brings the board up again with the new config;
   a reload after an `estop` comes up halted and latched.
-- **Equipment:** as #197 (`$C` is `kiseki-cli --daemon`); a copy of
+- **Equipment:** as #197 (`$C` is `kiseki-cli`); a copy of
   `configs/printers/ender3-hwtest.kdl` the daemon was started with, to edit.
 - **Do:**
 

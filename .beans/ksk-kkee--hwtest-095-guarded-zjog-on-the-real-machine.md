@@ -27,7 +27,7 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   4. `eddy-probe-calibrate start`, `force-move x=1` (refused: X/Y stay
      at the calibration point), `force-move z=-1` (moves), `eddy-probe-
      calibrate abort`;
-  5. through the daemon: `kiseki-cli --daemon force-move z=2` moves 2 mm
+  5. through the daemon: `kiseki-cli force-move z=2` moves 2 mm
      up.
 - **Speed:** 5 mm/s by default (DECIDED 2026-12-02), capped by the config's axis limits; `speed=` (mm/s, above 0) overrides it on every surface: try `force-move z=2 speed=2` once, and a `speed=0` is refused with nothing moving.
 - **Expected:** every accepted move goes exactly the asked distance at

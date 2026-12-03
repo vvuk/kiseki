@@ -28,7 +28,7 @@ Implementation: ksk-12l3
   moves until asked; the running job's file cannot be replaced or deleted
   while the job runs. Run on the simulator and with real sockets only so
   far (`crates/kiseki-printer/tests/files.rs`, `tests/upload.rs`).
-- **Equipment:** as #197 (`$C` is `kiseki-cli --daemon`); a G-code file of
+- **Equipment:** as #197 (`$C` is `kiseki-cli`); a G-code file of
   XY moves inside the bed lasting a minute (`air.gcode`, `G28 X Y` not in
   it).
 - **Do:**

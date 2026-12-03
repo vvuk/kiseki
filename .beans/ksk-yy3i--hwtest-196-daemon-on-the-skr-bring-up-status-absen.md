@@ -27,7 +27,7 @@ Implementation: ksk-dbvq
 
   ```sh
   cargo build --release -p kiseki-printer -p kiseki-cli
-  D=target/release/kiseki-printer; C="target/release/kiseki-cli --daemon $XDG_RUNTIME_DIR/kiseki.sock"
+  D=target/release/kiseki-printer; C="target/release/kiseki-cli --socket $XDG_RUNTIME_DIR/kiseki.sock"
   # (a) board unplugged (USB out, printer off):
   $D --config configs/printers/ender3-hwtest.kdl &      # stderr: "bring-up failed: ... not found"
   $C status                                     # no-device, last error names the USB id

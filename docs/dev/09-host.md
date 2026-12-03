@@ -277,7 +277,7 @@ clients. It adds no motion, thermal or protocol behaviour.
 
 ```mermaid
 flowchart LR
-    cli["kiseki-cli --daemon"] -- "Unix socket, JSON lines" --> srv
+    cli["kiseki-cli"] -- "Unix socket, JSON lines" --> srv
     web["web #/control"] -- "WebSocket /api/ws" --> srv
     srv["server threads<br>(real time)"] -- "inbox" --> intake
     intake["intake<br>reads, estop,<br>job pause/resume/cancel"] -- "queue (64)" --> command
@@ -301,6 +301,13 @@ flowchart LR
   its threads never touch the machine and never wake a virtual world: they
   push into an inbox the intake polls every 10 ms (on a real clock the
   push wakes it at once).
+* **The client (`kiseki-cli`, binaries slice 5).** `client.rs` puts one
+  command on a `Conn` over a `Transport` (the Unix socket; in the tests an
+  in-process `LocalClient` in virtual time) and renders with
+  `kiseki_api::text`. `console.rs` keeps one connection: while a line
+  waits for its answer, a `Watcher` looks at the inputs every 50 ms and
+  sends the immediate words (`estop`, `abort` for Ctrl-C, `skip-dwell`,
+  ...) on the same connection; the intake answers them without the queue.
 * **One queue.** Everything that changes the machine runs on the command
   thread, one command at a time, so every client shares one modal G-code
   state. A print occupies it; meanwhile other queued commands are refused.

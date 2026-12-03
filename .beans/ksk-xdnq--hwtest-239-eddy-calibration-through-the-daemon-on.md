@@ -23,10 +23,9 @@ Implementation: ksk-ffhm
   rotation distance, direction, travel, the probe's offsets and its
   calibration position).
 - **Do:** `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`;
-  then `kiseki-cli --daemon enable`, `home x y`, `eddy start`, lower with
-  `kiseki-cli --daemon force-move z=-10`, `z=-1`, `z=-0.1`, `z=-0.05`
-  until the nozzle just touches the bed, `eddy accept`, then `kiseki-cli
-  --daemon home z` and `reload` (since ksk-nbu7: no `eddy jog`, no
+  then `kiseki-cli enable`, `home x y`, `eddy start`, lower with
+  `kiseki-cli force-move z=-10`, `z=-1`, `z=-0.1`, `z=-0.05`
+  until the nozzle just touches the bed, `eddy accept`, then `kiseki-cli home z` and `reload` (since ksk-nbu7: no `eddy jog`, no
   budget, no `reset-jog`).
 - **Speed:** force-move runs at 5 mm/s by default (DECIDED 2026-12-02), capped by
   Z's `max-velocity` and acceleration (`speed=` overrides); a -10 mm

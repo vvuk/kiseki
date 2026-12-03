@@ -32,10 +32,10 @@ Implementation: ksk-67fo
   kiseki-device --serial /dev/ttyACM0 identify                                   # refused (other name)
   kiseki-device --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
   target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
-  kiseki-cli --daemon /tmp/b.sock status                                      # no-device, owner named
-  kiseki-cli --daemon reconnect                                               # first daemon: idle again; b still no-device
+  kiseki-cli --socket /tmp/b.sock status                                      # no-device, owner named
+  kiseki-cli reconnect                                               # first daemon: idle again; b still no-device
   kill -KILL <pid of the first daemon>
-  kiseki-cli --daemon /tmp/b.sock status                                      # idle within ~2 s
+  kiseki-cli --socket /tmp/b.sock status                                      # idle within ~2 s
   kill -TERM <pid of b>; kiseki-device --serial /dev/ttyACM0 identify            # answers
   ```
 

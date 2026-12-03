@@ -105,7 +105,7 @@ waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
 a separate tool that reads a stream and shares no code with the host.
 `kiseki-printer` sits on `kiseki-machine`, `kiseki-gcode`, `kiseki-api`,
 `kiseki-httpd` and `kiseki-time`; `kiseki-cli` uses `kiseki-api` for its
-`--daemon` client.
+client (`client.rs`, `console.rs`).
 
 ### Device crates
 
@@ -145,7 +145,7 @@ The firmware source files, one line each, are listed in chapter 5.
 | [`kiseki-thermal`](../../crates/kiseki-thermal/src/lib.rs) | pure thermal maths: sensor curves, controllers, model fit, runaway monitor, simulated plant | `sensor.rs`, `control.rs` |
 | [`kiseki-machine`](../../crates/kiseki-machine/src/machine.rs) | the machine layer: bring-up, state machine, faults, kinematics, the print-time queue (`queue.rs`), lookahead, segment generation (`trajectory.rs`), homing, probe, Z tilt, bed mesh, thermal control, the telemetry tap | `machine.rs` `State` and `Machine`, then `queue.rs` |
 | [`kiseki-gcode`](../../crates/kiseki-gcode/src/lib.rs) | G-code parsing and modal state (`Interpreter`), the print job runner (`job.rs`) | the table at the top of `lib.rs` |
-| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | the printer client: the daemon client (`daemon_cmd.rs`) and, until slice 6 of `docs/binaries-proposal.md`, the standalone whole-printer commands (`machine_cmd.rs`) | the usage text at the top of `main.rs` and `machine_cmd.rs` |
+| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | the printer client: commands over the daemon's socket (`client.rs`: a `Transport` (the socket, or an in-process `LocalClient` in the tests), `Conn`, one function per command) and the interactive `console` (`console.rs`: one connection, a watcher that sends `estop`/`abort` while a line waits), rendering from `kiseki_api::text`; and, until slice 6 of `docs/binaries-proposal.md`, the standalone whole-printer commands (`machine_cmd.rs`) | the usage text at the top of `main.rs` and `machine_cmd.rs` |
 | [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | the device-level debug tool: single-device commands in `main.rs`, `bench.rs`, `devices_cmd.rs`, `can_open.rs` | the usage text at the top of `main.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | the record types of the telemetry tap (newline-delimited JSON) | `lib.rs` |
 | [`kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs) | the separate live-statistics tool: terminal UI, record and replay, WebSocket feed and static files for the web UI | `main.rs` |

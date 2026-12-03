@@ -19,8 +19,7 @@ Implementation: ksk-z7rn
 - **Do:** during an open session of 243 (after a few Z moves): reload
   the page; open `#/calibration` on a phone or a second computer and move
   Z once from each; then, on one page, stop the daemon's network (or
-  suspend the laptop briefly) and bring it back; finally `kiseki-cli
-  --daemon disable` with the carriage supported.
+  suspend the laptop briefly) and bring it back; finally `kiseki-cli disable` with the carriage supported.
 - **Expected:** the reloaded page and the second computer show step 2
   with the Z grid; each click on either moves once; after the connection
   comes back nothing moves until a button is pressed; after `disable`

@@ -9,8 +9,8 @@
 
 `kiseki-printer` is one long-running process per printer. It owns the
 (simulated) machine, takes commands from several clients at once, runs one
-print job at a time and publishes its state. Clients are `kiseki-cli
---daemon` and the web page `#/control`. The telemetry monitor stays a
+print job at a time and publishes its state. Clients are `kiseki-cli`
+(commands and an interactive `console`) and the web page `#/control`. The telemetry monitor stays a
 separate tool ([page 6](06-running-a-print.md), "The monitor").
 
 ## Start it
@@ -65,7 +65,7 @@ target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl
   lost. The board itself stops: its host-loss timeout releases the
   drivers and its thermal safety turns the heaters off. **Nothing
   reconnects by itself.** `recover` cannot reattach a lost link; once the
-  board is back, `kiseki-cli --daemon reconnect`.
+  board is back, `kiseki-cli reconnect`.
 * **`reconnect`** ends the session (heaters off, every device halted,
   **every motor released: Z may drop**) and brings the devices up again.
   Homing, heater targets and the console's G90/G91 and feed are lost. It
@@ -125,7 +125,7 @@ started with `--allow-origin http://printer.local:8780`.
 
 The daemon serves at most 64 connections at once; one more is refused
 (`503` on the port; on the socket it gets the hello and may send one
-short request within a quarter second: `kiseki-cli --daemon estop` still
+short request within a quarter second: `kiseki-cli estop` still
 stops the printer, anything else gets a `busy` error line). Stopping the
 daemon (Ctrl-C, SIGTERM) cancels or aborts what runs; after one second it
 halts the machine, so a long dwell does not hold it up; after five
@@ -134,7 +134,7 @@ seconds it stops trying and closes.
 ## Emergency stop by signal
 
 `kill -USR1 <pid of kiseki-printer>` is an emergency stop that leaves the
-daemon running: exactly what `kiseki-cli --daemon estop` does (queued
+daemon running: exactly what `kiseki-cli estop` does (queued
 commands cancelled, heaters off, motion halted, the machine `faulted`
 with "emergency stop (signal)"; sent during start-up it is applied as
 soon as the printer is up). It needs no socket, so it works when every
@@ -145,13 +145,13 @@ Simulator only, like the rest of the daemon.
 
 ## Reloading the config
 
-After editing the printer config, `kiseki-cli --daemon reload` (or
+After editing the printer config, `kiseki-cli reload` (or
 `kill -HUP <pid of kiseki-printer>`) loads the file again:
 
 * **unchanged**: nothing happens;
 * **does not load**: the errors are printed (exit code 1) and the running
   printer is not touched; with SIGHUP they are in the event log
-  (`kiseki-cli --daemon log`);
+  (`kiseki-cli log`);
 * **changed**: the session ends exactly as for `reconnect` (heaters off,
   every device halted, **motors released, homing lost**) and the printer
   is brought up with the new config.
@@ -168,7 +168,7 @@ with the default action.
 
 ## Ending a long command
 
-`kiseki-cli --daemon abort` asks the console or typed command that is
+`kiseki-cli abort` asks the console or typed command that is
 running now (a slow move, a homing, a probing run, a heat wait) to end.
 It says what it did: abort requested, or the command cannot be aborted (a
 reload, reconnect or recover), or nothing was running. It is a request,
@@ -193,10 +193,10 @@ reliable stop:
 The emergency stop remains the one command that always stops the
 printer, whatever runs and whatever waits.
 
-`kiseki-cli --daemon clear-queue` drops every command still waiting
+`kiseki-cli clear-queue` drops every command still waiting
 (each is answered `cancelled`); the running one goes on.
 
-`kiseki-cli --daemon log [--after SEQ] [--limit N]` prints the kept event
+`kiseki-cli log [--after SEQ] [--limit N]` prints the kept event
 log (the last 500 events), oldest first, 100 per page by default; when
 more follow it prints the `--after` value for the next page.
 
@@ -204,10 +204,10 @@ more follow it prints the `--after` value for the next page.
 
 A print starts from a file in the daemon's G-code directory
 (`<data>/gcode/`). Put files there by uploading them, from the web page's
-Files panel, `kiseki-cli --daemon upload`, or any HTTP client:
+Files panel, `kiseki-cli upload`, or any HTTP client:
 
 ```sh
-kiseki-cli --daemon upload configs/printers/small-print.gcode
+kiseki-cli upload configs/printers/small-print.gcode
 curl -T configs/printers/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
 ```
 
@@ -231,7 +231,7 @@ or by copying them in (`cp ... ~/.local/share/kiseki/ender3-skr-mini/gcode/`).
   has ended (`state` error, HTTP 409). A print of a file cannot start in
   the moment its upload is being put in place (`state`, "being
   uploaded"); start it again once the upload has answered.
-* `kiseki-cli --daemon delete NAME` (or the page's Delete button) removes
+* `kiseki-cli delete NAME` (or the page's Delete button) removes
   a file.
 
 ## After a restart
@@ -279,7 +279,7 @@ echo M105 | kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim e
 
 Options go before the command. Unlike the daemon a one-shot listens on
 nothing unless `--socket PATH` or `--listen ADDR:PORT` is given (then
-`kiseki-cli --daemon PATH` can watch or cancel it), keeps its data in a
+`kiseki-cli --socket PATH` can watch or cancel it), keeps its data in a
 private temporary directory removed at exit unless `--data DIR` is given
 (then the emergency-stop latch and job journal there count, as for the
 daemon), tries the bring-up once, and under `--sim` runs virtual time as
@@ -313,9 +313,10 @@ with `--sim` only: `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
 ## Calibration and readings through the API
 
 These requests reach what the standalone `kiseki-cli --config ... machine`
-prompt does (binaries slice 3; simulator only so far, hardware test 252;
-the `kiseki-cli` commands for them come later). Send them as JSON lines on
-the socket:
+prompt does (binaries slice 3; simulator only so far, hardware test 252).
+`kiseki-cli` has a command for each (`skip-dwell`, `endstops`,
+`heater calibrate`, `probe-at`, `mesh`; table above); as JSON lines on the
+socket:
 
 | request | does | standalone |
 |---|---|---|
@@ -336,18 +337,18 @@ G-code to heat it (`heat H T` of the standalone prompt): open.
 
 ## The command-line client
 
-`kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's
+`kiseki-cli [--socket SOCK] COMMAND`; `SOCK` defaults to the daemon's
 default socket (`$XDG_RUNTIME_DIR/kiseki.sock`; without
 `XDG_RUNTIME_DIR` it must be given).
 
 ```sh
-kiseki-cli --daemon status
-kiseki-cli --daemon enable
-kiseki-cli --daemon home            # or: home x y
-kiseki-cli --daemon gcode G1 X50 Y50 F6000
-kiseki-cli --daemon gcode M114
-kiseki-cli --daemon files
-kiseki-cli --daemon print small-print.gcode
+kiseki-cli status
+kiseki-cli enable
+kiseki-cli home            # or: home x y
+kiseki-cli gcode G1 X50 Y50 F6000
+kiseki-cli gcode M114
+kiseki-cli files
+kiseki-cli print small-print.gcode
 ```
 
 ```text
@@ -366,9 +367,14 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 
 | command | does |
 |---|---|
-| `status` | summary, machine state, position, each device (connected or link lost), heaters, fans, job, last job |
-| `gcode LINE` | one console line; returns when its motion has ended (during a print: see "The console during a print") |
+| `status` | summary, machine state, position, each device (connected or link lost), heaters, temperature sensors, fans, LEDs, job, last job |
+| `temps` | heaters and temperature sensors only |
+| `endstops` | every endstop's level and whether it counts as triggered, read now |
+| `mesh [show]` | the bed mesh held (`mesh calibrate`, `mesh clear`: `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`) |
+| `gcode LINE` | one console line; returns when its motion has ended (during a print: see "The console during a print"); progress lines of `Z_TILT_ADJUST` and `BED_MESH_CALIBRATE` are printed as they come |
+| `batch FILE [--stats]` | the file's lines (`-`: stdin) as console G-code with lookahead across them, no print job; stops at the first line that fails (exit 1); `--stats` adds the motion statistics, as `kiseki-printer exec --file` |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
+| `force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` | relative move, homed or not, no limit check; every moved axis becomes unhomed |
 | `reconnect` | end the session (motors released, heaters off) and bring the devices up again |
 | `files` | the G-code directory |
 | `upload LOCAL [NAME] [--http ADDR:PORT]` | put a file there (over the TCP port, default `127.0.0.1:8780`) |
@@ -378,18 +384,80 @@ small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 
 | `estop` | emergency stop |
 | `reload` | load the config file again (above); exit code 1 when it does not load |
 | `abort` | ask the running console or typed command to end (above; `estop` is the reliable stop) |
+| `skip-dwell` | end the dwell (`G4`) being waited out now; the next line runs (also during a print) |
 | `clear-queue` | drop every waiting command |
 | `log [--after SEQ] [--limit N]` | the event log |
+| `heater calibrate HEATER TARGET [FAN]` | identify the heater's model (several minutes, progress printed live); ends with the `control "model"` text for the config; `abort` ends it with the heater off |
+| `probe-at X Y` | one switch-probe measurement with the nozzle at X Y (X, Y, Z homed) |
+| `eddy status\|start\|accept\|abort` | eddy probe calibration (below) |
+| `console` | the interactive session (below) |
 
-A refused command prints the error code and the reason and exits with 1:
+Exit codes: 0 done; 1 the daemon answered with an error (refused, a
+failed line, a fault, a job that failed); 2 the followed job was
+cancelled; 3 no daemon (nothing listens on the socket, or the connection
+was lost); 64 usage. A refused command prints the error code and the
+reason:
 
 ```text
 error: state: gcode.run: not while faulted
 ```
 
+`--daemon` (the spelling before) is refused: drop it, and write the
+socket as `--socket SOCK`.
+
+## The console
+
+`kiseki-cli console` is an interactive session with the daemon, in place
+of the standalone `kiseki-cli --config ... machine` prompt:
+
+```text
+$ kiseki-cli console
+connected to ender3-skr-mini (idle); `help` for commands, `quit` to leave
+kiseki> enable
+machine ready (motors enabled)
+kiseki> home
+machine ready (motors enabled)
+kiseki> G1 X50 Y50 F6000
+machine ready (motors enabled)
+kiseki> G4 S600
+^C
+abort requested for gcode.run (it ends at its next check; estop is the reliable stop)
+[warn] machine.abort by client 2: gcode.run told to end
+error: cancelled: aborted (machine.abort): dwell ended: aborted; the rest of the queue was dropped
+kiseki> quit
+```
+
+* A line that starts with a command word of the table above (`status`,
+  `temps`, `endstops`, `home`, `mesh`, `probe-at`, `heater calibrate`,
+  `eddy ...`, `print`, ...) runs that command; `sleep S` waits S seconds
+  in the client, `help` lists the words, `quit` (or Ctrl-D) leaves. Any
+  other line is console G-code. Words of the old prompt that are G-code
+  now (`position`, `move`, `heat`, `wait`, `fan`, `led`, `z-tilt`,
+  `shutdown`) answer with the G-code to use.
+* Events (state changes, warnings, faults, progress of `Z_TILT_ADJUST`,
+  `BED_MESH_CALIBRATE` and `heater calibrate`) are printed as they
+  arrive, as `[warn] ...` or `[bed-mesh] ...`.
+* Ctrl-C while a line runs sends `abort` for it; at the prompt it does
+  nothing to the printer. During `sleep` it ends the sleep.
+* While a line runs you can still type: `estop`, `abort`, `skip-dwell`,
+  `clear-queue`, `pause`, `resume` and `cancel` are sent at once; any
+  other line waits and runs after the current one.
+* `print NAME` in the console starts the job and returns (job progress
+  is in `status` and the events).
+* Leaving the console changes nothing on the printer: motors stay as
+  they are (the old prompt released them).
+* Scripts: when its input is not a terminal (a pipe or a file), the
+  console runs the lines strictly in order (the immediate words too),
+  prints no prompt, and stops at the first line that fails, with exit
+  code 1; at the end of the input it exits 0.
+
+```sh
+printf 'enable\nhome\nG1 X10 F6000\nM114\nendstops\n' | kiseki-cli console
+```
+
 ## The console during a print
 
-While a print runs or is paused, `kiseki-cli --daemon gcode LINE` (and
+While a print runs or is paused, `kiseki-cli gcode LINE` (and
 the web page's console) still works, for a short list of lines:
 
 | line | what happens |
@@ -438,13 +506,13 @@ Simulator only so far (hardware tests 239 to 242). The daemon holds the
 calibration session, so closing the client releases nothing:
 
 ```sh
-kiseki-cli --daemon enable
-kiseki-cli --daemon home x y
-kiseki-cli --daemon eddy start          # to the calibration X/Y; Z is NOT homed now
-kiseki-cli --daemon force-move z=-10    # down: any distance, no limit
-kiseki-cli --daemon force-move z=-0.1   # ... until the nozzle just touches the bed
-kiseki-cli --daemon eddy accept         # this is Z = 0: sweep, fit, write the file
-kiseki-cli --daemon home z              # works at once with the new calibration
+kiseki-cli enable
+kiseki-cli home x y
+kiseki-cli eddy start          # to the calibration X/Y; Z is NOT homed now
+kiseki-cli force-move z=-10    # down: any distance, no limit
+kiseki-cli force-move z=-0.1   # ... until the nozzle just touches the bed
+kiseki-cli eddy accept         # this is Z = 0: sweep, fit, write the file
+kiseki-cli home z              # works at once with the new calibration
 ```
 
 `force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` (API `machine.force_move`, G-code

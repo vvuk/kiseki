@@ -128,7 +128,7 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | firmware build tool (`cargo build-fw`): options from a board or a printer config, options in the build hash | 11 | `docs/firmware-build-proposal.md` |
 | one host process per device (lock files), host liveness (reads never restart the host-loss timer) | 3, 9 | `docs/daemon-proposal.md` section 13, `docs/protocol.md` "Host liveness" (hardware tests 227, 228) |
 | firmware flash step (`cargo build-fw --flash`): probe-rs, Katapult over USB, RP2040 ROM bootloader (PICOBOOT and `--uf2-dir`); simulator and fakes only (hardware tests 231 to 235) | 11 | `docs/firmware-flash-proposal.md` |
-| host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
+| host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
 | host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
 | host daemon slice 2b: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (simulator only; hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |
 | host daemon slice 3a: upload (`PUT /api/files/NAME`), `files.delete`, job journal with the `interrupted` last job after a restart, file requests off the intake, server threads joined; web Files panel (simulator and real sockets only; hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |

@@ -937,7 +937,7 @@ User decision 2026-12-02 (ksk-nbu7): Z is brought to the bed by
 **force-move**, a general machine command, not part of the calibration:
 G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, `kiseki-cli ... machine
 "force-move z=-5"`, daemon `machine.force_move {x, y, z}` and
-`kiseki-cli --daemon force-move z=-5`. Distances are relative, homed or
+`kiseki-cli force-move z=-5`. Distances are relative, homed or
 not; there is no budget, no per-move limit and no direction check: any
 value is accepted and the user answers for it. Every axis it moves
 becomes unhomed. It moves at 5 mm/s by default (`speed=MM/S` overrides it on every
@@ -954,7 +954,7 @@ the nozzle just touches the bed, then Confirm (or Abort); step 3: the
 calibration moves run and the result is shown, then Home Z.
 
 **Through the daemon CLI** (simulator only, hardware tests 239 to 242):
-`kiseki-cli --daemon` `enable`, `home x y`, `eddy status`, `eddy start`,
+`kiseki-cli` `enable`, `home x y`, `eddy status`, `eddy start`,
 `force-move z=-<mm>` until the nozzle touches the bed, `eddy accept` (or
 `eddy abort`), then `home z` at once (no reload or restart). `eddy
 accept` names the open session; an accept naming another (an old page)

@@ -27,7 +27,7 @@ Implementation: ksk-12l3
   with lines sent just before answers them. Run on the simulator only so
   far (`crates/kiseki-gcode/tests/job_console.rs`,
   `crates/kiseki-printer/tests/daemon.rs` `console_lines_during_a_print`).
-- **Equipment:** as #224 (`$C` is `kiseki-cli --daemon`, `air.gcode`).
+- **Equipment:** as #224 (`$C` is `kiseki-cli`, `air.gcode`).
 - **Do:**
 
   ```sh

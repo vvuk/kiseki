@@ -27,7 +27,7 @@ A device another Kiseki program owns (a running `kiseki-printer`, another
 `kiseki-device` or `kiseki-cli`) is refused before anything is sent: `... is in use by
 another Kiseki process (pid N, kiseki-printer); stop that process ...`.
 There is no override: two programs on one serial port steal each other's
-replies. Ask the daemon (`kiseki-cli --daemon status`) or stop it first.
+replies. Ask the daemon (`kiseki-cli status`) or stop it first.
 This holds for every name of the board: before opening a path, the tool
 reads the USB id of the board behind it from the kernel (nothing is sent)
 and is refused if another program owns that id, even while that program
