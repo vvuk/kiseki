@@ -69,7 +69,7 @@ name; any other node is top level (same type and name replaces;
 `remove "<type>" "<name>"` takes one out). `device`, `format-version` and
 `include` are refused.
 
-| option (names from your board; `unused-motors` etc. must exist on it) | `--config-node` |
+| option | `--config-node` |
 |---|---|
 | link | `'link "usb"'`, `'link "can" bitrate=500000'` |
 | device id | `'link "usb" id="eddy"'` |
@@ -78,6 +78,9 @@ name; any other node is top level (same type and name replaces;
 | heating without watchdog | `'heat-without-watchdog #true'` |
 | firmware options | `'firmware { watchdog #true; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
+
+The pin, motor and connector names are the ones in your board file; a
+name the board does not have is refused.
 
 Things like the I2C bus clock and the MCU pull-ups are not firmware options:
 the device applies the printer config's `i2c-bus { speed-khz; internal-pull-ups }`
