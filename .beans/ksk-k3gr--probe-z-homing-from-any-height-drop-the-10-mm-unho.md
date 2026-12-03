@@ -30,3 +30,9 @@ Not while the ksk-94fx fix round is open (same file, crates/kiseki-machine/src/e
 - Docs: eddy-probe.md (far move, accepted trade-off, coil position), config.md, user guide, dev guide, host-architecture, decisions (DECIDED + PROPOSED rows), hardware tests 194/216/97 rewritten, 248-250 added, AGENTS.md status.
 - Also folded in: ksk-94fx delta review nits (separate commit).
 - Fix round (review ksk-k3gr): the wrong-Z-direction-from-a-far-start clause moved out of the user's DECIDED row into its own PROPOSED row (question to the user); in-place homing at the X/Y home corner documented (plain `home`/G28 refuses Z there; the refusal names a `G1` move; test `home_z_in_place_at_the_home_corner_refuses_until_moved`; automatic move: ksk-omuz); a far move's at-rest `StopUnconfirmed` goes on to the stationary reading and the steps (`far_move_entered`); host-stall distances written down; a frozen-reading case from a far start; bench config's `home-max-approach 250` dropped. Hardware tests 248 to 250 still open, so this bean stays in progress.
+
+## Added 2026-12-02 (user, at the printer)
+
+'Homing Z should never move X Y, we don't need the probe to be directly over the toolhead point.' Eddy-probe Z homing homes in place: xy-position optional for it (coordinator's reading, to confirm with the user: a config that writes xy-position still moves there). Sent to the implementer as an addition to this bean.
+
+- [ ] Probe Z homing in place (no X/Y move without xy-position; X/Y need not be homed)
