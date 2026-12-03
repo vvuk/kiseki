@@ -71,9 +71,9 @@ stepper "stepper-z" motor="main:Z" {
     microsteps 16
     run-current 0.58        // held Z on 2026-11-30; VERIFY it lifts the carriage
     max-current 0.8
-    // PROVISIONAL (as ender3-hwtest.kdl, never measured): the first Up
-    // jog of the calibration session decides it (hardware test 191).
-    invert-direction #true
+    // Measured 2026-12-02 (hardware test 191): with #true the +1 mm jog
+    // moved the nozzle towards the bed.
+    invert-direction #false
 }
 stepper "extruder" motor="main:E" {
     rotation-distance 33.5  // user calibration on this printer
