@@ -926,8 +926,21 @@ fn run(o: Opts) -> Result<i32, String> {
         }
     }
     let handle = daemon.handle();
+    // A panic in the shutdown halts and exits 70, as in the one-shot path
+    // (while SHUTTING the watcher leaves the failure to this thread).
     begin_shutdown();
-    daemon.shutdown();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(feature = "test-hooks")]
+        #[allow(clippy::panic)] // test hook: a panic on this thread is the point
+        if std::env::var_os("KISEKI_TEST_PANIC_MAIN_IN_SHUTDOWN").is_some() {
+            panic!("injected (KISEKI_TEST_PANIC_MAIN_IN_SHUTDOWN)");
+        }
+        daemon.shutdown();
+    }))
+    .is_err()
+    {
+        fail_exit(&handle, failed.get().unwrap_or("main"));
+    }
     // A thread that failed during the shutdown: its guard halted the
     // machine; the exit code says so (the exit timer bounds a shutdown
     // that hangs on it).
@@ -938,6 +951,11 @@ fn run(o: Opts) -> Result<i32, String> {
     pace_stop.store(true, Ordering::SeqCst);
     if let Some(p) = pacer {
         let _ = p.join();
+    }
+    // A thread that failed during the server shutdown or the pacer join:
+    // the machine is already shut down, but the exit code must say so.
+    if let Some(t) = failed.get() {
+        fail_exit(&handle, t);
     }
     Ok(0)
 }

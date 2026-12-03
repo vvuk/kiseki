@@ -170,3 +170,48 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
     });
     assert!(!sock.exists(), "socket file left behind");
 }
+
+/// Fix round 4, finding 1: in daemon mode a panic inside the final
+/// shutdown (feature `test-hooks`) halts the machine (the latch file is
+/// written) and exits 70, as in the one-shot path.
+#[test]
+fn a_panic_in_the_daemon_shutdown_halts_and_exits_70() {
+    let dir = std::env::temp_dir().join(format!("kiseki-sigsd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("d.sock");
+    let data = dir.join("data");
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
+        .current_dir(root())
+        .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])
+        .args(["--pace", "4", "--no-listen", "--socket"])
+        .arg(&sock)
+        .arg("--data")
+        .arg(&data)
+        .env("KISEKI_TEST_PANIC_MAIN_IN_SHUTDOWN", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(dir.join("stderr")).unwrap())
+        .spawn()
+        .unwrap();
+    let errf = dir.join("stderr");
+    let mut p = Proc { child, dir };
+    let pid = p.child.id();
+    wait_until("the socket", Duration::from_secs(60), || {
+        assert!(p.child.try_wait().unwrap().is_none(), "the daemon exited");
+        UnixStream::connect(&sock).is_ok()
+    });
+    let mut c = Conn::open(&sock);
+    wait_until("idle", Duration::from_secs(60), || c.summary() == "idle");
+    drop(c);
+    kill(pid, "-TERM");
+    let mut code = None;
+    wait_until("exit", Duration::from_secs(30), || {
+        code = p.child.try_wait().unwrap();
+        code.is_some()
+    });
+    let err = std::fs::read_to_string(&errf).unwrap();
+    assert_eq!(code.unwrap().code(), Some(70), "{err}");
+    assert!(err.contains("thread `main` failed; halting"), "{err}");
+    assert!(data.join("estop-latched-sim").exists(), "no latch\n{err}");
+}

@@ -787,3 +787,8 @@ not seeing the daemon's persisted estop latch.
 - hwtest 254's procedure uses `print --no-wait` (finding 1); 251 to 253
   checked: their client commands do not block where a later step is
   meant to run meanwhile.
+
+## 23. Fourth fix round (ksk-jlr9; delta review 2; simulator and host only)
+
+- Daemon mode's final `daemon.shutdown()` is now under `catch_unwind` too (section 22 covered one-shot only): a panic in it halts and exits 70 (test `signal` `a_panic_in_the_daemon_shutdown_halts_and_exits_70`); a thread failure recorded during the server shutdown or pacer join now exits 70, not 0.
+- Not fixed, tracked in ksk-1afb: a daemon thread's own guard halting while the shutdown runs may still collide (not tested under load); a panic inside the halt leaves it possibly partial until the 3 s exit; in `--sim` a wedged participant can keep the watcher from waking.
