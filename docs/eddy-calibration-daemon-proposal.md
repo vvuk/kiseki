@@ -109,7 +109,7 @@ action the user saw.**
 | `session` equals the open session and `jogs` equals the session's jog count | intake (early answer) **and** again on the command thread just before `eddy_probe_jog` | double click (second carries the same `jogs`), retry after a WebSocket reconnect (the first ran: count moved; it did not: runs once), a second tab or client acting on an old view, a jog after `abort`/fault/new session |
 | nothing running and nothing queued at intake | intake | a jog that would sit behind a homing or a status call and run seconds later |
 | at most 1 s between intake and the call on the command thread, else `stale` | command thread | the remaining case: the queue was empty but the thread was slow to take it |
-| `eddy.reset-jog` carries the same view (`session`/`jogs`, both absent with no session open) and the budget `down`/`up` it resets, under all of the above; the budget is compared with the machine's on the command thread (and at intake when the machine lock is free); a reset counts in the jog count (PROPOSED, review of slice 1) | intake and command thread | a reset queued behind a jog its sender never saw, a duplicated or delayed reset after further descent |
+| `eddy.reset-jog` carries the same view (`session`/`jogs`, both absent with no session open) and the budget `down`/`up` it resets, under all of the above; the budget is compared with the machine's on the command thread (and at intake when the machine lock is free); a reset counts in the jog count (DECIDED 2026-12-02, review of slice 1) | intake and command thread | a reset queued behind a jog its sender never saw, a duplicated or delayed reset after further descent |
 | clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-reads the state document and the user presses again | `kiseki-cli`, web | |
 
 Why it is sufficient: the command thread is the only caller of the
@@ -160,7 +160,7 @@ unhomed and held either way) and would surprise a user who walked away.
 ### 5.4 What is allowed while a session is open or a sweep runs
 
 The daemon gains a summary sub-state `calibrating` (shown inside `idle`,
-like `ready`; PROPOSED). Extension of section 3's table:
+like `ready`; DECIDED 2026-12-02). Extension of section 3's table:
 
 | method | session open | sweep running |
 |---|---|---|
@@ -410,7 +410,7 @@ hello reads the state. Estop and "Stop the sweep" are outside that gate
 Differences from section 9 (impl unless marked):
 
 - The step bar names five steps. The direction confirmation (fix round,
-  PROPOSED, `docs/decisions.md`): Down jogs are locked on a page until it
+  DECIDED 2026-12-02, `docs/decisions.md`): Down jogs are locked on a page until it
   holds a confirmation that Z went up for the open session id. The
   confirmation is stored per daemon instance and session id in the tab's
   `sessionStorage` (a reload keeps it; a second tab, browser or machine
