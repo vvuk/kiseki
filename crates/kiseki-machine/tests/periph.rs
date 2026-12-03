@@ -97,7 +97,7 @@ fn motor_fan_follows_enable_with_off_delay() {
 fn motor_fan_runs_while_faulted_and_idles_at_shutdown() {
     let cfg = config(
         "motor-fan-fault",
-        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { steppers \"x\" \"y\"; duty 1; idle-duty 0; off-delay 600; } }\n",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { steppers \"stepper-x\" \"stepper-y\"; duty 1; idle-duty 0; off-delay 600; } }\n",
     );
     let (m, sim) = up(&cfg);
     let clk = m.clock().clone();

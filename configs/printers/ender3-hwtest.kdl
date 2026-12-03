@@ -22,28 +22,28 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 kinematics "cartesian" {
     max-velocity 50         // mm/s, kept low for this session
     max-accel 500           // mm/s^2
-    x "x"
-    y "y"
-    z "z"
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
     e "extruder"
 }
 
 // Sense resistors 0.11 ohm come from the board file.
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     rotation-distance 40
     microsteps 16
     run-current 0.58
     max-current 0.8
     invert-direction #true  // measured 2026-11-30: +400 usteps (DIR active) moved the head LEFT
 }
-stepper "y" motor="main:Y" {
+stepper "stepper-y" motor="main:Y" {
     rotation-distance 40
     microsteps 16
     run-current 0.58
     max-current 0.8
     invert-direction #true  // measured 2026-11-30: +400 usteps (DIR active) moved the bed to the BACK
 }
-stepper "z" motor="main:Z" {
+stepper "stepper-z" motor="main:Z" {
     rotation-distance 8     // WRONG for this printer: Z is now belted with a reduction gear (value unknown); Z never moves in this config
     microsteps 16
     run-current 0.58

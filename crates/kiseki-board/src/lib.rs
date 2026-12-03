@@ -286,6 +286,46 @@ impl Board {
             .map(|(_, o)| o)
     }
 
+    /// The node type of the named node `name` (names are unique per board),
+    /// or `"MCU pin"` for an MCU pin name; `None` if nothing has that name.
+    pub fn kind_of(&self, name: &str) -> Option<&'static str> {
+        if name.is_empty() {
+            return None;
+        }
+        self.origins
+            .keys()
+            .find(|(_, n)| n == name)
+            .map(|(t, _)| *t)
+            .or_else(|| Pin::parse(name).map(|_| "MCU pin"))
+    }
+
+    /// The message for a reference to `name` that needed a `wanted` (node
+    /// type, or a description such as "resource") and found something else
+    /// or nothing: names resolve alone, the kind is still checked.
+    pub fn wrong_kind(&self, name: &str, wanted: &str) -> String {
+        match self.kind_of(name) {
+            Some("MCU pin") => format!(
+                "`{name}` is an MCU pin, not {}; a raw pin is written `@{name}`",
+                kiseki_kdl::a_kind(wanted)
+            ),
+            Some(found) => format!(
+                "`{name}` is {} on board {}, not {}",
+                kiseki_kdl::a_kind(found),
+                self.id,
+                kiseki_kdl::a_kind(wanted)
+            ),
+            None => format!("board {} has no {wanted} named `{name}`", self.id),
+        }
+    }
+
+    /// `" (`name` is a <kind>)"` when `name` names something on this board,
+    /// else empty: appended to a "has no <kind> `name`" message.
+    pub fn found(&self, name: &str) -> String {
+        self.kind_of(name).map_or(String::new(), |k| {
+            format!(" (`{name}` is {})", kiseki_kdl::a_kind(k))
+        })
+    }
+
     /// Resolves a reference: the part of a printer-config reference after
     /// `<device>:` (`X`, `X.diag`, `EXP1.8`, `@PB9`).
     pub fn lookup(&self, reference: &str) -> Result<Target<'_>, String> {
@@ -300,7 +340,7 @@ impl Board {
         };
         let r = self
             .resource(name)
-            .ok_or_else(|| format!("no resource named `{name}`"))?;
+            .ok_or_else(|| self.wrong_kind(name, "resource"))?;
         let Some(part) = part else {
             return Ok(Target::Resource(r));
         };
@@ -486,24 +526,26 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
         eddy_probes: Vec::new(),
         origins: HashMap::new(),
     };
-    let mut errs = Vec::new();
+    // One namespace per board (user decision 2026-12-02): every named node,
+    // and the MCU pin names, which references name alone too.
+    let named: Vec<kiseki_kdl::NamedNode<'_>> = items
+        .iter()
+        .filter_map(|p| {
+            Some(kiseki_kdl::NamedNode {
+                ty: p.item.ty,
+                name: p.item.name.as_deref()?,
+                origin: &p.origin,
+            })
+        })
+        .collect();
+    let mut errs = kiseki_kdl::check_namespace(&named, "board", |n| {
+        Pin::parse(n).map(|_| "an MCU pin name".to_string())
+    });
+    drop(named);
     let mut first_origin = None;
     for Placed { item, origin } in items {
         first_origin.get_or_insert_with(|| origin.clone());
         let name = item.name.clone().unwrap_or_default();
-        // Resources share one namespace across their node types.
-        if let Top::Resource(r) = &item.top
-            && let Some(prev) = b.resources.iter().find(|p| p.name == r.name)
-        {
-            errs.push(origin.diag(
-                format!(
-                    "resource name `{}` is already used by a {}",
-                    r.name,
-                    prev.kind.node_type()
-                ),
-                Some("resource names share one namespace per board".into()),
-            ));
-        }
         b.origins.insert((item.ty, name), origin);
         match item.top {
             Top::Board(i) => info = Some(i),
@@ -652,8 +694,9 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                 err(
                     o("eddy-probe", &p.name),
                     format!(
-                        "eddy-probe `{}`: no i2c-bus `{}` on this board",
-                        p.name, p.bus
+                        "eddy-probe `{}`: {}",
+                        p.name,
+                        b.wrong_kind(&p.bus, "i2c-bus")
                     ),
                     Some(&format!(
                         "{}i2c buses: {}",
@@ -758,7 +801,7 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                     {
                         err(
                             o(ty, &r.name),
-                            format!("stepper `{}`: no uart-bus named `{}`", r.name, u.bus),
+                            format!("stepper `{}`: {}", r.name, b.wrong_kind(&u.bus, "uart-bus")),
                             None,
                         );
                     }
@@ -784,7 +827,7 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                 if b.bus(bt, bn).is_none() {
                     err(
                         o(ty, &r.name),
-                        format!("{ty} `{}`: no {bt} named `{bn}`", r.name),
+                        format!("{ty} `{}`: {}", r.name, b.wrong_kind(bn, bt)),
                         None,
                     );
                 }

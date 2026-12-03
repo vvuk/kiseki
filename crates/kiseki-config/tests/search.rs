@@ -29,10 +29,10 @@ const AXES: &str = "axis \"x\" {\n position-min 0\n position-max 200\n}\naxis \"
 
 fn config(board: &str, extra: &str) -> String {
     format!(
-        "format-version 1\n{extra}\ndevice \"main\" board=\"{board}\" {{\n    link \"usb\" sim=#true\n    jumper \"X-DIAG\" off\n    jumper \"Y-DIAG\" off\n    jumper \"Z-DIAG\" off\n}}\nkinematics \"cartesian\" {{\n    max-velocity 200\n    max-accel 2000\n    x \"x\"\n    y \"y\"\n    z \"z\"\n}}\n\
-stepper \"x\" motor=\"main:X\" {{\n    rotation-distance 40\n    run-current 0.5\n}}\n\
-stepper \"y\" motor=\"main:Y\" {{\n    rotation-distance 40\n    run-current 0.5\n}}\n\
-stepper \"z\" motor=\"main:Z\" {{\n    rotation-distance 8\n    run-current 0.5\n}}\n\
+        "format-version 1\n{extra}\ndevice \"main\" board=\"{board}\" {{\n    link \"usb\" sim=#true\n    jumper \"X-DIAG\" off\n    jumper \"Y-DIAG\" off\n    jumper \"Z-DIAG\" off\n}}\nkinematics \"cartesian\" {{\n    max-velocity 200\n    max-accel 2000\n    x \"stepper-x\"\n    y \"stepper-y\"\n    z \"stepper-z\"\n}}\n\
+stepper \"stepper-x\" motor=\"main:X\" {{\n    rotation-distance 40\n    run-current 0.5\n}}\n\
+stepper \"stepper-y\" motor=\"main:Y\" {{\n    rotation-distance 40\n    run-current 0.5\n}}\n\
+stepper \"stepper-z\" motor=\"main:Z\" {{\n    rotation-distance 8\n    run-current 0.5\n}}\n\
 {}",
         if extra.contains("include") { "" } else { AXES }
     )

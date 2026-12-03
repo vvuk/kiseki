@@ -56,7 +56,7 @@ link "usb" {
 // The LDC1612's CLKIN has its own 12 MHz oscillator on the board
 // (user-stated 2026-12-01): no `clock-out` here; the printer config says
 // `reference-clock "external" hz=12_000_000`.
-i2c-bus "LDC" {
+i2c-bus "LDC-I2C" {
     // GPIO20/GPIO21 user-stated 2026-12-01; SDA/SCL from the RP2040
     // datasheet section 1.4.3, Table 2 (printed page 14): GPIO20 is
     // I2C0 SDA, GPIO21 is I2C0 SCL (function F3).
@@ -65,7 +65,7 @@ i2c-bus "LDC" {
     // read with the RP2040's internal pull-ups off, at 100 kHz and at
     // 400 kHz (15036 polls in 60 s at 400 kHz without a bus error).
     // Applied by the device at run time; a printer config may override
-    // them (`i2c-bus "<name>" from="<device>:LDC" { ... }`).
+    // them (`i2c-bus "<name>" from="<device>:LDC-I2C" { ... }`).
     speed-khz 400
     internal-pull-ups #false
 }
@@ -86,7 +86,7 @@ thermistor "TH0" pin="GPIO26" pullup-ohm=4700
 // replace any of these children; a board-mode build (`cargo build-fw
 // btt-eddy-usb --board`) compiles it in. Coil settings (drive current,
 // dividers, sample rate) belong in the printer config.
-eddy-probe "LDC" bus="LDC" {
+eddy-probe "LDC" bus="LDC-I2C" {
     // Answers at 0x2A (hardware test #213, 2026-12-02); ADDR level not read
     // off the PCB.
     chip "ldc1612" address=0x2a channel=0

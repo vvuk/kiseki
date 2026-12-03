@@ -88,7 +88,7 @@ fn from_takes_the_boards_bus_and_children() {
     .unwrap();
     let p = c.eddy_probe.unwrap();
     assert_eq!(c.devices[p.device].name, "eddy");
-    assert!(matches!(&p.bus, EddyProbeBusConfig::Board { name, .. } if name == "LDC"));
+    assert!(matches!(&p.bus, EddyProbeBusConfig::Board { name, .. } if name == "LDC-I2C"));
     // the board's facts: 400 kHz, no internal pull-ups, 12 MHz external clock
     assert_eq!(p.i2c_khz, 400);
     assert!(!p.i2c_internal_pull_ups);
@@ -127,7 +127,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; internal-pull-ups #true; }}\n{probe}"),
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC-I2C\" {{ speed-khz 100; internal-pull-ups #true; }}\n{probe}"),
             ),
         )],
     )
@@ -141,7 +141,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; }}\n{probe}"),
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC-I2C\" {{ speed-khz 100; }}\n{probe}"),
             ),
         )],
     )
@@ -155,7 +155,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\"\n{probe}"),
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC-I2C\"\n{probe}"),
             ),
         )],
     )
@@ -163,7 +163,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
     let p = c.eddy_probe.unwrap();
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
     // A board bus without settings: the defaults (400, #false).
-    let board = "format-version 1\nbased-on \"btt-eddy-usb\"\nboard { name \"t\"; vendor \"t\"; revision \"1\"; }\ni2c-bus \"LDC\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; internal-pull-ups #true; }\n";
+    let board = "format-version 1\nbased-on \"btt-eddy-usb\"\nboard { name \"t\"; vendor \"t\"; revision \"1\"; }\ni2c-bus \"LDC-I2C\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; internal-pull-ups #true; }\n";
     let c = load(
         "bus-board-partial",
         &[
@@ -181,7 +181,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             &printer(
                 "btt-eddy-usb",
                 &format!(
-                    "i2c-bus \"a\" from=\"eddy:LDC\"\ni2c-bus \"b\" from=\"eddy:LDC\"\n{probe}"
+                    "i2c-bus \"a\" from=\"eddy:LDC-I2C\"\ni2c-bus \"b\" from=\"eddy:LDC-I2C\"\n{probe}"
                 ),
             ),
         )],
@@ -195,7 +195,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             &printer(
                 "btt-eddy-usb",
                 &format!(
-                    "i2c-bus \"a\" from=\"eddy:LDC\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\"\n{probe}"
+                    "i2c-bus \"a\" from=\"eddy:LDC-I2C\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\"\n{probe}"
                 ),
             ),
         )],
@@ -219,13 +219,15 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; }}\n{probe}"),
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC-I2C\" {{ speed-khz 100; }}\n{probe}"),
             ),
         )],
     )
     .unwrap();
     let fp = v.eddy_probe.unwrap();
-    assert!(matches!(&fp.bus, EddyProbeBusConfig::Board { name, index: 0, .. } if name == "LDC"));
+    assert!(
+        matches!(&fp.bus, EddyProbeBusConfig::Board { name, index: 0, .. } if name == "LDC-I2C")
+    );
 }
 
 #[test]
@@ -251,7 +253,7 @@ fn the_old_bus_children_are_refused_with_the_new_form() {
         );
         // and in a board file's probe node
         let board = eddy_board(&format!(
-            "eddy-probe \"LDC\" bus=\"LDC\" {{ chip \"ldc1612\"; {child}; }}"
+            "eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ chip \"ldc1612\"; {child}; }}"
         ));
         let (d, _) = dir("old-child-board", &[("t-eddy.board.kdl", &board)]);
         let r = kiseki_board::Board::load_with_search_path(
@@ -289,7 +291,7 @@ fn from_refuses_wiring_and_unknown_probes() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                "i2c-bus \"b\" from=\"eddy:LDC\"\neddy-probe \"e\" from=\"eddy:LDC\" bus=\"b\" { calibration-xy 100 100; }",
+                "i2c-bus \"b\" from=\"eddy:LDC-I2C\"\neddy-probe \"e\" from=\"eddy:LDC\" bus=\"b\" { calibration-xy 100 100; }",
             ),
         )],
     ));
@@ -330,7 +332,7 @@ fn from_refuses_wiring_and_unknown_probes() {
 #[test]
 fn a_bad_board_value_is_reported_at_the_board_files_line() {
     let board = eddy_board(
-        "eddy-probe \"LDC\" bus=\"LDC\" {\n    reference-clock \"external\" hz=12_000_000\n    chip \"ldc1612\" address=0x30\n}",
+        "eddy-probe \"LDC\" bus=\"LDC-I2C\" {\n    reference-clock \"external\" hz=12_000_000\n    chip \"ldc1612\" address=0x30\n}",
     );
     let e = errs(load(
         "bad-value",
@@ -384,7 +386,7 @@ fn a_bad_board_value_is_reported_at_the_board_files_line() {
 #[test]
 fn chip_is_needed_from_one_side() {
     let board = eddy_board(
-        "eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=12_000_000; }",
+        "eddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=12_000_000; }",
     );
     let e = errs(load(
         "no-chip",
@@ -437,7 +439,7 @@ fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
             &printer(
                 "btt-eddy-usb",
                 &format!(
-                    "i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; internal-pull-ups #true; }}\ni2c-bus \"alias\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\" {{ speed-khz 400; }}\n{probe}"
+                    "i2c-bus \"ldc\" from=\"eddy:LDC-I2C\" {{ speed-khz 100; internal-pull-ups #true; }}\ni2c-bus \"alias\" scl=\"eddy:@GPIO21\" sda=\"eddy:@GPIO20\" {{ speed-khz 400; }}\n{probe}"
                 ),
             ),
         )],
@@ -457,7 +459,7 @@ fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
             ),
         )],
     ));
-    assert!(has(&e, "of the board's i2c-bus `LDC`"), "{e:?}");
+    assert!(has(&e, "of the board's i2c-bus `LDC-I2C`"), "{e:?}");
     // Two pin-form buses on the same pins: refused.
     let e = errs(load(
         "wires-pins",
@@ -497,7 +499,7 @@ fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"ldc\" from=\"eddy:LDC\" {{ speed-khz 100; internal-pull-ups #true; }}\n{probe}"),
+                &format!("i2c-bus \"ldc\" from=\"eddy:LDC-I2C\" {{ speed-khz 100; internal-pull-ups #true; }}\n{probe}"),
             ),
         )],
     )

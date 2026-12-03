@@ -761,6 +761,62 @@ pub fn apply_layer<T, P: Keyed>(
     }
 }
 
+// ------------------------------------------------------------------ namespace
+
+/// `word` with its indefinite article (`a fan`, `an axis`, `an MCU pin`).
+pub fn a_kind(word: &str) -> String {
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u', 'M']);
+    format!("{} {word}", if an { "an" } else { "a" })
+}
+
+/// One named node of a resolved file set, for [`check_namespace`].
+#[derive(Clone, Debug)]
+pub struct NamedNode<'a> {
+    /// Node type (`stepper`, `header`, ...).
+    pub ty: &'a str,
+    /// Node name.
+    pub name: &'a str,
+    /// Where it is defined.
+    pub origin: &'a Origin,
+}
+
+/// One namespace per board file and per printer config (user decision
+/// 2026-12-02): every named node's name is unique across all node types,
+/// after layering (a replace of the same type and name is one node). A
+/// name that `reserved` claims (an MCU pin name in a board) is refused
+/// too. `scope` names the namespace in the help (`"board"`, `"printer
+/// config"`). Each clash is reported once, at the later node, naming both.
+pub fn check_namespace(
+    nodes: &[NamedNode<'_>],
+    scope: &str,
+    reserved: impl Fn(&str) -> Option<String>,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(what) = reserved(n.name) {
+            out.push(n.origin.diag(
+                format!("{} name `{}` is {what}", n.ty, n.name),
+                Some(format!(
+                    "names are unique within a {scope}; choose another name"
+                )),
+            ));
+            continue;
+        }
+        if let Some(prev) = nodes[..i].iter().find(|p| p.name == n.name) {
+            out.push(n.origin.diag(
+                format!(
+                    "name `{}` is used twice: {} \"{}\" at {} and {} \"{}\" here",
+                    n.name, prev.ty, prev.name, prev.origin, n.ty, n.name
+                ),
+                Some(format!(
+                    "every named node of a {scope} shares one namespace; rename one of them"
+                )),
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,5 +836,53 @@ mod tests {
     fn line_and_column() {
         assert_eq!(line_col("ab\ncd", 4), (2, 2));
         assert_eq!(line_col("é\nx", 3), (2, 1));
+    }
+
+    #[test]
+    fn namespace_clashes() {
+        let a = Origin {
+            file: "a.kdl".into(),
+            line: 3,
+            column: 1,
+        };
+        let b = Origin {
+            file: "b.kdl".into(),
+            line: 7,
+            column: 1,
+        };
+        let nodes = [
+            NamedNode {
+                ty: "stepper",
+                name: "x",
+                origin: &a,
+            },
+            NamedNode {
+                ty: "axis",
+                name: "x",
+                origin: &b,
+            },
+            NamedNode {
+                ty: "fan",
+                name: "PA9",
+                origin: &b,
+            },
+            NamedNode {
+                ty: "fan",
+                name: "part",
+                origin: &b,
+            },
+        ];
+        let d = check_namespace(&nodes, "board", |n| {
+            (n == "PA9").then(|| "an MCU pin name".to_string())
+        });
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].location, Some((7, 1)));
+        assert!(
+            d[0].message.contains("stepper \"x\" at a.kdl:3:1"),
+            "{}",
+            d[0].message
+        );
+        assert!(d[0].message.contains("axis \"x\" here"));
+        assert!(d[1].message.contains("MCU pin name"));
     }
 }

@@ -12,7 +12,7 @@
 // bus); the bus runs as the board file says, 400 kHz with the external
 // pull-ups (test 217, 2026-12-02), set by the device at run time. To run
 // it at 100 kHz with the internal pull-ups instead, add (no rebuild):
-//     i2c-bus "ldc" from="eddy:LDC" { speed-khz 100; internal-pull-ups #true; }
+//     i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }
 // The image's build hash folds in the board file, which changed with the
 // bus settings (ksk-i5di), so the bench board must be reflashed once with
 // this config's image (hardware test 245, prerequisites) or the host
@@ -28,7 +28,7 @@ temperature-sensor "coil" sensor="eddy:TH0" {
     sensor-type "ntc-100k-3950"
 }
 
-eddy-probe "eddy" from="eddy:LDC" {
+eddy-probe "probe" from="eddy:LDC" {
     fin-divider 2
     fref-divider 1
     drive-current 15        // as ender3-eddy-hwtest.kdl; VERIFY (test 94)

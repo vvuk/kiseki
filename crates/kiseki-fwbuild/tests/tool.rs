@@ -886,7 +886,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     let hand = plan_nodes(
         "btt-eddy-usb",
         &[
-            r#"i2c-bus "b" from="main:LDC""#,
+            r#"i2c-bus "b" from="main:LDC-I2C""#,
             r#"eddy-probe "x" bus="b" { chip "ldc1612"; reference-clock "external" hz=12_000_000; }"#,
         ],
         &[],
@@ -898,7 +898,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     // image (the device applies them at run time)
     let o = plan_nodes(
         "btt-eddy-usb",
-        &[r#"i2c-bus "b" from="main:LDC" { speed-khz 100; internal-pull-ups #true }"#],
+        &[r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 100; internal-pull-ups #true }"#],
         &[],
     )
     .unwrap();
@@ -943,7 +943,7 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     // `include "ender3-hwtest.kdl"` is found through the include dir
     let printers = repo().join("configs/printers");
     let text = std::fs::read_to_string(repo().join(file)).unwrap()
-        + "\ni2c-bus \"ldc\" from=\"eddy:LDC\" { speed-khz 100; internal-pull-ups #true; }\n";
+        + "\ni2c-bus \"ldc\" from=\"eddy:LDC-I2C\" { speed-khz 100; internal-pull-ups #true; }\n";
     let f = dir.join("p.kdl");
     std::fs::write(&f, text).unwrap();
     let opts = kiseki_config::LoadOptions {
@@ -965,10 +965,10 @@ fn bus_settings_give_one_image_and_one_hash() {
     let base = r#"link "usb" id="eddy""#;
     let hashes: Vec<u64> = [
         "",
-        r#"i2c-bus "b" from="main:LDC" { internal-pull-ups #false }"#,
-        r#"i2c-bus "b" from="main:LDC" { speed-khz 400; internal-pull-ups #false }"#,
-        r#"i2c-bus "b" from="main:LDC" { internal-pull-ups #true }"#,
-        r#"i2c-bus "b" from="main:LDC" { speed-khz 100 }"#,
+        r#"i2c-bus "b" from="main:LDC-I2C" { internal-pull-ups #false }"#,
+        r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 400; internal-pull-ups #false }"#,
+        r#"i2c-bus "b" from="main:LDC-I2C" { internal-pull-ups #true }"#,
+        r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 100 }"#,
     ]
     .iter()
     .map(|n| {

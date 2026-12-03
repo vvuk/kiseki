@@ -43,7 +43,7 @@ kinematics "corexy" {
     square-corner-velocity 5
     a "belt-a"
     b "belt-b"
-    z "z"
+    z "stepper-z"
     e "extruder"
 }
 
@@ -61,7 +61,7 @@ stepper "belt-b" motor="main:Y" {
     max-current 1.5
     driver-mode "spreadcycle"
 }
-stepper "z" motor="main:Z" {
+stepper "stepper-z" motor="main:Z" {
     rotation-distance 40
     microsteps 16
     run-current 0.8

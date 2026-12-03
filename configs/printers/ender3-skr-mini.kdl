@@ -33,27 +33,27 @@ kinematics "cartesian" {
     max-velocity 200        // mm/s
     max-accel 2000          // mm/s^2
     // Which steppers drive which axis (stepper names are free).
-    x "x"
-    y "y"
-    z "z"
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
     e "extruder"            // the extruder stepper (limits: `extruder` node)
 }
 
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     rotation-distance 40    // mm per rotation: GT2 belt, 20-tooth pulley
     microsteps 16
     run-current 0.58        // VERIFY: A RMS, below the motor's rating
     max-current 0.8         // VERIFY: the motor's rated current
     invert-direction #false // VERIFY: + moves the head right
 }
-stepper "y" motor="main:Y" {
+stepper "stepper-y" motor="main:Y" {
     rotation-distance 40
     microsteps 16
     run-current 0.58        // VERIFY
     max-current 0.8         // VERIFY
     invert-direction #false // VERIFY: + moves the bed so the nozzle goes back
 }
-stepper "z" motor="main:Z" {
+stepper "stepper-z" motor="main:Z" {
     rotation-distance 8     // T8 lead screw
     microsteps 16
     run-current 0.58        // VERIFY

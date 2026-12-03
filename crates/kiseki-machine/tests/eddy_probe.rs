@@ -760,7 +760,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
 fn eddy_usb_config(text: &str) -> String {
     text.replace(
         "eddy-probe \"eddy\" bus=\"probe\" {",
-        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\ni2c-bus \"ldc\" from=\"eddy:LDC\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy:LDC\" {",
+        "device \"eddy-usb\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy-usb:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\ni2c-bus \"ldc\" from=\"eddy-usb:LDC-I2C\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy-usb:LDC\" {",
     )
 }
 
@@ -806,7 +806,7 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
             &text,
         );
         let p = cfg.eddy_probe.as_ref().unwrap();
-        assert_eq!(cfg.devices[p.device].name, "eddy");
+        assert_eq!(cfg.devices[p.device].name, "eddy-usb");
         assert!(
             cfg.steppers
                 .iter()
@@ -965,7 +965,7 @@ fn steps_longer_than_believed_stop_the_approach() {
     for s in wrong
         .steppers
         .iter_mut()
-        .filter(|s| s.name.starts_with('z'))
+        .filter(|s| s.role == kiseki_config::Role::Z)
     {
         s.rotation_distance /= 2.5;
     }

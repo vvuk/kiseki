@@ -65,19 +65,19 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 kinematics "cartesian" {
     max-velocity 200
     max-accel 2000
-    x "x"
-    y "y"
-    z "z"
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
 }
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     rotation-distance 40
     run-current 0.5
 }
-stepper "y" motor="main:Y" {
+stepper "stepper-y" motor="main:Y" {
     rotation-distance 40
     run-current 0.5
 }
-stepper "z" motor="main:Z" {
+stepper "stepper-z" motor="main:Z" {
     rotation-distance 8
     run-current 0.5
 }
@@ -242,29 +242,29 @@ fn example_printers_load() {
 #[test]
 fn include_replace_remove() {
     let base = MIN.replace(
-        "stepper \"z\" motor=\"main:Z\" {",
-        "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"z\" motor=\"main:Z\" {",
+        "stepper \"stepper-z\" motor=\"main:Z\" {",
+        "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"stepper-z\" motor=\"main:Z\" {",
     )
-    .replace("z \"z\"\n", "z \"z\" \"z1\"\n");
+    .replace("z \"stepper-z\"\n", "z \"stepper-z\" \"z1\"\n");
     let top = r#"format-version 1
 include "base.kdl"
 remove "stepper" "z1"
-// Replaces the base's stepper "x" and kinematics whole.
-stepper "x" motor="main:X" {
+// Replaces the base's stepper "stepper-x" and kinematics whole.
+stepper "stepper-x" motor="main:X" {
     rotation-distance 32
     run-current 0.7
 }
 kinematics "cartesian" {
     max-velocity 100
     max-accel 1000
-    x "x"; y "y"; z "z"
+    x "stepper-x"; y "stepper-y"; z "stepper-z"
 }
 "#;
     let c = load("include", &[("top.kdl", top), ("base.kdl", &base)]).unwrap();
     assert_eq!(c.steppers.len(), 3);
     assert!(c.steppers.iter().all(|s| s.name != "z1"));
     let x = &c.steppers[0];
-    assert_eq!((x.name.as_str(), x.rotation_distance), ("x", 32.0));
+    assert_eq!((x.name.as_str(), x.rotation_distance), ("stepper-x", 32.0));
     assert_eq!(c.kinematics.max_velocity, 100.0);
     // The axes keep the base's velocity default? No: defaults are taken at
     // build time from the resolved kinematics node.
@@ -394,14 +394,14 @@ fn errors_have_locations_and_suggestions() {
             ),
         )],
     );
-    assert!(has(&e, "stepper `x` needs `run-current`"));
+    assert!(has(&e, "stepper `stepper-x` needs `run-current`"));
     assert!(has(&e, "run-current 0.9 A is above its max-current 0.8 A"));
 
     // Same motor twice, unmapped stepper, unsupported node.
     let src = MIN.replace("motor=\"main:Y\"", "motor=\"main:X\"")
         + "stepper \"left\" motor=\"main:E\" { rotation-distance 8; }\n";
     let e = errors("misc", &[("p.kdl", &src)]);
-    assert!(has(&e, "already used by stepper `x`"));
+    assert!(has(&e, "already used by stepper `stepper-x`"));
     assert!(has(&e, "stepper `left` drives no role"));
     let e = errors("probe", &[("p.kdl", &format!("{MIN}macro \"p\" {{}}\n"))]);
     assert!(has(&e, "`macro` is not supported yet"));
@@ -661,13 +661,13 @@ fn mutated_configs_never_panic() {
 fn stepper_role_mapping() {
     // Free names; several steppers per role.
     let src = MIN
-        .replace("stepper \"x\"", "stepper \"left-belt\"")
-        .replace("x \"x\"\n", "x \"left-belt\"\n")
+        .replace("stepper \"stepper-x\"", "stepper \"left-belt\"")
+        .replace("x \"stepper-x\"\n", "x \"left-belt\"\n")
         .replace(
-            "stepper \"z\" motor=\"main:Z\" {",
-            "stepper \"z-right\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"z\" motor=\"main:Z\" {",
+            "stepper \"stepper-z\" motor=\"main:Z\" {",
+            "stepper \"z-right\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"stepper-z\" motor=\"main:Z\" {",
         )
-        .replace("z \"z\"\n", "z \"z\" \"z-right\"\n");
+        .replace("z \"stepper-z\"\n", "z \"stepper-z\" \"z-right\"\n");
     let c = load("roles", &[("p.kdl", &src)]).unwrap();
     let r: Vec<(&str, Role)> = c
         .steppers
@@ -678,31 +678,49 @@ fn stepper_role_mapping() {
         r,
         [
             ("left-belt", Role::X),
-            ("y", Role::Y),
+            ("stepper-y", Role::Y),
             ("z-right", Role::Z),
-            ("z", Role::Z)
+            ("stepper-z", Role::Z)
         ]
     );
     // Errors: unknown stepper (did you mean), twice, missing role, wrong
     // role for the kinematics, endstop on a stepper.
     let e = errors(
         "roles-bad",
-        &[("p.kdl", &MIN.replace("y \"y\"\n", "y \"yy\"\n"))],
+        &[(
+            "p.kdl",
+            &MIN.replace("y \"stepper-y\"\n", "y \"stepper-yy\"\n"),
+        )],
     );
-    assert!(has(&e, "kinematics role `y`: no stepper named `yy`"));
-    assert!(has(&e, "did you mean `y`?"));
-    assert!(has(&e, "stepper `y` drives no role"));
+    assert!(has(
+        &e,
+        "kinematics role `y`: no stepper named `stepper-yy`"
+    ));
+    assert!(has(&e, "did you mean `stepper-y`?"));
+    assert!(has(&e, "stepper `stepper-y` drives no role"));
     let e = errors(
         "roles-twice",
-        &[("p.kdl", &MIN.replace("y \"y\"\n", "y \"y\" \"x\"\n"))],
+        &[(
+            "p.kdl",
+            &MIN.replace("y \"stepper-y\"\n", "y \"stepper-y\" \"stepper-x\"\n"),
+        )],
     );
-    assert!(has(&e, "stepper `x` is mapped twice (to `x` and to `y`)"));
-    let e = errors("roles-missing", &[("p.kdl", &MIN.replace("z \"z\"\n", ""))]);
+    assert!(has(
+        &e,
+        "stepper `stepper-x` is mapped twice (to `x` and to `y`)"
+    ));
+    let e = errors(
+        "roles-missing",
+        &[("p.kdl", &MIN.replace("z \"stepper-z\"\n", ""))],
+    );
     assert!(has(&e, "Cartesian kinematics needs role `z`"));
-    assert!(has(&e, "e.g. `z \"z\"`"));
+    assert!(has(&e, "e.g. `z \"stepper-z\"`"));
     let e = errors(
         "roles-kind",
-        &[("p.kdl", &MIN.replace("x \"x\"\n", "a \"x\"\n"))],
+        &[(
+            "p.kdl",
+            &MIN.replace("x \"stepper-x\"\n", "a \"stepper-x\"\n"),
+        )],
     );
     assert!(has(&e, "Cartesian kinematics has no role `a`"));
     let e = errors(
@@ -723,7 +741,10 @@ fn stepper_role_mapping() {
             ),
         )],
     );
-    assert!(has(&e, "stepper `x`: endstops belong to the axis now"));
+    assert!(has(
+        &e,
+        "stepper `stepper-x`: endstops belong to the axis now"
+    ));
     let e = errors(
         "homing-no-endstop",
         &[(
@@ -915,17 +936,17 @@ fn machine_settings() {
 
 #[test]
 fn unmapped_stepper_hint_names_the_missing_role() {
-    let src = MIN.replace("    y \"y\"\n", "");
+    let src = MIN.replace("    y \"stepper-y\"\n", "");
     let e = errors("hint-missing", &[("p.kdl", &src)]);
     let d = e
         .iter()
-        .find(|d| d.message.contains("stepper `y` drives no role"))
+        .find(|d| d.message.contains("stepper `stepper-y` drives no role"))
         .unwrap();
     assert!(
         d.help
             .as_deref()
             .unwrap()
-            .contains("role y has no stepper yet: e.g. `y \"y\"`"),
+            .contains("role y has no stepper yet: e.g. `y \"stepper-y\"`"),
         "{d}"
     );
 }
@@ -1157,8 +1178,10 @@ fn runaway_numbers_match_the_device_caps() {
 
 #[test]
 fn extruder_is_a_kinematics_role() {
-    let ok = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
-        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\nextruder {\n    max-velocity 30\n}\n";
+    let ok = MIN.replace(
+        "    z \"stepper-z\"\n",
+        "    z \"stepper-z\"\n    e \"ex\"\n",
+    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\nextruder {\n    max-velocity 30\n}\n";
     let c = load("extruder-ok", &[("p.kdl", &ok)]).unwrap();
     let x = c.extruder.as_ref().unwrap();
     assert_eq!(
@@ -1171,8 +1194,10 @@ fn extruder_is_a_kinematics_role() {
     );
     assert_eq!(c.steppers[x.stepper].role, Role::E);
     // The role without the node: defaults.
-    let bare = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
-        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    let bare = MIN.replace(
+        "    z \"stepper-z\"\n",
+        "    z \"stepper-z\"\n    e \"ex\"\n",
+    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
     assert_eq!(
         load("extruder-bare", &[("p.kdl", &bare)])
             .unwrap()
@@ -1192,7 +1217,7 @@ fn extruder_is_a_kinematics_role() {
         &errors("extruder-inside", &[("p.kdl", &inside)]),
         "mapped in `kinematics`"
     ));
-    let twice = ok.replace("    e \"ex\"\n", "    e \"z\"\n");
+    let twice = ok.replace("    e \"ex\"\n", "    e \"stepper-z\"\n");
     assert!(has(
         &errors("extruder-twice", &[("p.kdl", &twice)]),
         "mapped twice"
@@ -1201,8 +1226,10 @@ fn extruder_is_a_kinematics_role() {
 
 #[test]
 fn extruder_heater_and_min_extrude_temp() {
-    let base = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
-        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
+    let base = MIN.replace(
+        "    z \"stepper-z\"\n",
+        "    z \"stepper-z\"\n    e \"ex\"\n",
+    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
         + "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n}\n";
     // Defaults: the heater named `hotend`, 170 °C.
     let c = load("x-heater-default", &[("p.kdl", &base)]).unwrap();
@@ -1223,8 +1250,10 @@ fn extruder_heater_and_min_extrude_temp() {
         "heater `nozzle` is not configured"
     ));
     // No heater at all: none (extrusion refused unless allowed).
-    let bare = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
-        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    let bare = MIN.replace(
+        "    z \"stepper-z\"\n",
+        "    z \"stepper-z\"\n    e \"ex\"\n",
+    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
     assert_eq!(
         load("x-no-heater", &[("p.kdl", &bare)])
             .unwrap()
@@ -1269,21 +1298,21 @@ device "main" board="btt-octopus-v1.1-h723" {
 kinematics "cartesian" {
     max-velocity 200
     max-accel 2000
-    x "x"
-    y "y"
-    z "z"
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
 }
-stepper "x" motor="main:MOTOR0" {
+stepper "stepper-x" motor="main:MOTOR0" {
     rotation-distance 40
     driver "tmc2209" sense-ohm=0.11
     run-current 0.8
 }
-stepper "y" motor="main:MOTOR1" {
+stepper "stepper-y" motor="main:MOTOR1" {
     rotation-distance 40
     driver "tmc2209" sense-ohm=0.11 address=2
     run-current 0.6
 }
-stepper "z" motor="main:MOTOR2" {
+stepper "stepper-z" motor="main:MOTOR2" {
     rotation-distance 8
 }
 axis "x" {
@@ -1720,14 +1749,14 @@ fn sensorless_homing() {
     };
     let c = load(
         "stall-ok",
-        &[("p.kdl", &stall("endstop stall=\"x\" threshold=70"))],
+        &[("p.kdl", &stall("endstop stall=\"stepper-x\" threshold=70"))],
     )
     .unwrap();
     let a = c.axis(Axis::X);
     let st = a.stall.as_ref().unwrap();
     assert_eq!(
         (c.steppers[st.stepper].name.as_str(), st.threshold),
-        ("x", 70)
+        ("stepper-x", 70)
     );
     assert_eq!(st.jumper.as_deref(), Some("X-DIAG"));
     let es = a.endstop.as_ref().unwrap();
@@ -1750,46 +1779,59 @@ fn sensorless_homing() {
         ),
         (
             "stall-axis",
-            stall("endstop stall=\"y\" threshold=70"),
+            stall("endstop stall=\"stepper-y\" threshold=70"),
             "does not move axis",
         ),
         (
             "stall-thr0",
-            stall("endstop stall=\"x\" threshold=0"),
+            stall("endstop stall=\"stepper-x\" threshold=0"),
             "not in 1..=255",
         ),
         (
             "stall-thr",
-            stall("endstop stall=\"x\" threshold=256"),
+            stall("endstop stall=\"stepper-x\" threshold=256"),
             "not in 1..=255",
         ),
-        ("stall-nothr", stall("endstop stall=\"x\""), "threshold"),
+        (
+            "stall-nothr",
+            stall("endstop stall=\"stepper-x\""),
+            "threshold",
+        ),
         (
             "stall-jumper-off",
-            stall("endstop stall=\"x\" threshold=70")
+            stall("endstop stall=\"stepper-x\" threshold=70")
                 .replace("jumper \"X-DIAG\" on", "jumper \"X-DIAG\" off"),
             "set `off`",
         ),
         (
             "stall-jumper-unstated",
-            stall("endstop stall=\"x\" threshold=70").replace("    jumper \"X-DIAG\" on\n", ""),
+            stall("endstop stall=\"stepper-x\" threshold=70")
+                .replace("    jumper \"X-DIAG\" on\n", ""),
             "state that it is fitted",
         ),
         (
             "stall-slow",
-            stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 10; }", 1),
+            stall("endstop stall=\"stepper-x\" threshold=70").replacen(
+                "speed 40; }",
+                "speed 10; }",
+                1,
+            ),
             "it needs at least 0.5 rev/s there",
         ),
         (
             // 25 mm/s on 40 mm: 0.625 rev/s, DIAG enabled from 0.31 rev/s.
             "stall-enable-slow",
-            stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 25; }", 1),
+            stall("endstop stall=\"stepper-x\" threshold=70").replacen(
+                "speed 40; }",
+                "speed 25; }",
+                1,
+            ),
             "raise `speed` to at least 40 mm/s",
         ),
         (
             // 40 mm/s at 50 mm/s^2: 16 mm to speed, back-off 2 x 5 mm.
             "stall-accel",
-            stall("endstop stall=\"x\" threshold=70").replacen(
+            stall("endstop stall=\"stepper-x\" threshold=70").replacen(
                 "speed 40; }",
                 "speed 40; accel 50; }",
                 1,
@@ -1798,16 +1840,16 @@ fn sensorless_homing() {
         ),
         (
             "stall-two-axes",
-            stall("endstop stall=\"x\" threshold=70").replacen(
+            stall("endstop stall=\"stepper-x\" threshold=70").replacen(
                 "endstop \"main:Y-STOP\" trigger=\"high\"",
-                "endstop stall=\"x\" threshold=70",
+                "endstop stall=\"stepper-x\" threshold=70",
                 1,
             ),
             "already the stall stepper of axis X",
         ),
         (
             "stall-second",
-            stall("endstop stall=\"x\" threshold=70").replacen(
+            stall("endstop stall=\"stepper-x\" threshold=70").replacen(
                 "speed 40; }",
                 "speed 40; second-speed 5; }",
                 1,
@@ -1816,7 +1858,9 @@ fn sensorless_homing() {
         ),
         (
             "stall-two-endstops",
-            stall("endstop stall=\"x\" threshold=70\n    endstop \"main:X-STOP\" trigger=\"high\""),
+            stall(
+                "endstop stall=\"stepper-x\" threshold=70\n    endstop \"main:X-STOP\" trigger=\"high\"",
+            ),
             "",
         ),
     ] {
@@ -1829,7 +1873,7 @@ fn sensorless_homing() {
         "stall-floor",
         &[(
             "p.kdl",
-            &stall("endstop stall=\"x\" threshold=70").replacen(
+            &stall("endstop stall=\"stepper-x\" threshold=70").replacen(
                 "speed 40; }",
                 "speed 40; accel 100; }",
                 1,
@@ -2012,16 +2056,18 @@ fn bed_mesh_loads_and_diagnostics() {
 fn input_shaper_and_pressure_advance() {
     use kiseki_config::ShaperKind;
     let with_e = |x_axis: &str, extruder: &str| -> String {
-        MIN.replace("    z \"z\"\n}", "    z \"z\"\n    e \"e\"\n}")
-            .replacen(
-                "axis \"x\" {\n",
-                &format!("axis \"x\" {{\n    {x_axis}\n"),
-                1,
-            )
-            + &format!(
-                "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
+        MIN.replace(
+            "    z \"stepper-z\"\n}",
+            "    z \"stepper-z\"\n    e \"e\"\n}",
+        )
+        .replacen(
+            "axis \"x\" {\n",
+            &format!("axis \"x\" {{\n    {x_axis}\n"),
+            1,
+        ) + &format!(
+            "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
                  extruder {{ allow-cold-extrusion #true; {extruder} }}\n"
-            )
+        )
     };
     // Off by default.
     let c = load("shp0", &[("p.kdl", &with_e("", ""))]).unwrap();
@@ -2234,7 +2280,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
     // User decisions 2026-12-01: Z rotation distance 8, EXP1.8/EXP1.6
     // (PA9/PA10) at 100 kHz on the internal pull-ups, a faulted machine
     // never releases on its own, zjog budget 30 mm.
-    let z = c.steppers.iter().find(|s| s.name == "z").unwrap();
+    let z = c.steppers.iter().find(|s| s.name == "stepper-z").unwrap();
     assert_eq!(z.rotation_distance, 8.0);
     assert!(matches!(
         &p.bus,
@@ -2398,4 +2444,65 @@ fn eddy_probe_bus_is_a_printer_i2c_bus() {
         let e = errors(name, &[("p.kdl", &eddy_probe_cfg(&text, ok_h))]);
         assert!(has(&e, needle), "{name}: {e:?}");
     }
+}
+
+// ------------------------------------------------------------------ one namespace (ksk-xnrj)
+
+/// User decision 2026-12-02: one namespace per printer config.
+#[test]
+fn namespace_clash_names_both_nodes_and_lines() {
+    let src = format!("{MIN}fan \"stepper-x\" output=\"main:FAN0\"\n");
+    let e = errors("ns-clash", &[("p.kdl", &src)]);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("name `stepper-x` is used twice"))
+        .expect("clash");
+    assert!(
+        d.message.contains("stepper \"stepper-x\" at "),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("p.kdl:"), "{}", d.message);
+    assert!(
+        d.message.contains("fan \"stepper-x\" here"),
+        "{}",
+        d.message
+    );
+    // The old example shape: a stepper named like its axis.
+    let src = MIN
+        .replace("stepper \"stepper-x\"", "stepper \"x\"")
+        .replace("x \"stepper-x\"\n", "x \"x\"\n");
+    let e = errors("ns-axis", &[("p.kdl", &src)]);
+    assert!(has(&e, "name `x` is used twice: stepper \"x\" at"));
+}
+
+#[test]
+fn namespace_follows_include_replace_remove() {
+    // A replace of the same type and name is one node.
+    let top = "format-version 1\ninclude \"base.kdl\"\nfan \"part\" output=\"main:FAN1\"\n";
+    let base = format!("{MIN}fan \"part\" output=\"main:FAN0\"\n");
+    load("ns-replace", &[("top.kdl", top), ("base.kdl", &base)]).unwrap();
+    // Another type under an included name: a clash across files.
+    let top = "format-version 1\ninclude \"base.kdl\"\nled \"part\" output=\"main:FAN1\"\n";
+    let e = errors("ns-across", &[("top.kdl", top), ("base.kdl", &base)]);
+    let m = &e
+        .iter()
+        .find(|d| d.message.contains("used twice"))
+        .expect("clash")
+        .message;
+    assert!(m.contains("base.kdl:"), "{m}");
+    assert!(m.contains("led \"part\" here"), "{m}");
+    // Removed, then reused under another type: no clash.
+    let top = "format-version 1\ninclude \"base.kdl\"\nremove \"fan\" \"part\"\nled \"part\" output=\"main:FAN1\"\n";
+    load("ns-reuse", &[("top.kdl", top), ("base.kdl", &base)]).unwrap();
+}
+
+#[test]
+fn a_reference_to_another_kind_says_what_it_found() {
+    let src = MIN.replace("x \"stepper-x\"\n", "x \"x\"\n");
+    let e = errors("ns-kind", &[("p.kdl", &src)]);
+    assert!(has(&e, "no stepper named `x` (`x` is an axis)"), "{e:?}");
+    let src = MIN.replace("motor=\"main:X\"", "motor=\"main:SPI1-BUS\"");
+    let e = errors("ns-board-kind", &[("p.kdl", &src)]);
+    assert!(has(&e, "`SPI1-BUS` is a spi-bus"), "{e:?}");
 }

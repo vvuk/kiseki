@@ -52,7 +52,11 @@ pub(crate) fn resolve_stall(
     let Some(si) = steppers.iter().position(|s| s.name == rs.stepper) else {
         e.at(
             o,
-            format!("axis {ax}: `stall=\"{}\"`: no such stepper", rs.stepper),
+            format!(
+                "axis {ax}: `stall=\"{}\"`: no such stepper{}",
+                rs.stepper,
+                e.found(&rs.stepper)
+            ),
             Some(format!(
                 "{}steppers: {}",
                 kiseki_kdl::did_you_mean(&rs.stepper, steppers.iter().map(|s| s.name.as_str())),

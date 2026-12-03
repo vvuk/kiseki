@@ -403,7 +403,7 @@ fn bad_values() {
     ));
     assert!(has(
         &errors(&MINI.replace("fan \"FAN0\"", "fan \"HE0\"")),
-        "resource name `HE0` is already used by a heater"
+        "name `HE0` is used twice: heater \"HE0\" at"
     ));
     assert!(has(
         &errors(&format!(
@@ -978,12 +978,14 @@ fn socket_comm_pin_rules() {
 /// fans"): the SKR's FAN2 and the H723's FAN0..FAN3 declare `pwm=`. Bumped again (2026-11-30, ksk-8syf): the SKR's FAN0 and FAN1 declare `pwm=` (TIM3).
 /// Bumped on purpose (2026-11-30, ksk-qlgv, user request "neopixel"): the
 /// SKR's and the EBB36's `neopixel` declare `timer=`; the Octopus variants
-/// (no `timer=`) keep theirs.
+/// (no `timer=`) keep theirs. Bumped on purpose (2026-12-02, ksk-xnrj, user
+/// decision "one namespace per board"): the SKR's `spi-bus "SPI1"` is
+/// `"SPI1-BUS"` and the EBB36's inputs `PB5`/`PB6`/`PB7` are `ENDSTOP-PB5`..
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0xc06a_631a_540f_36f6_u64),
-        ("btt-ebb36-v1.2", 0x6c01_8711_cd9e_d19b),
+        ("btt-skr-mini-e3-v3.0", 0x583d_05fa_6f9f_6104_u64),
+        ("btt-ebb36-v1.2", 0x6ab6_6634_a7f1_c94d),
         ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
         ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),
         ("btt-octopus-v1.1-f429", 0xd9f1_ef3c_4052_9abd),
@@ -1264,18 +1266,18 @@ format-version 1
 board { name "P"; vendor "T"; revision "1"; }
 mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048; }
 link "usb" { usb dp="USB_DP" dm="USB_DM"; }
-i2c-bus "LDC" { i2c "I2C0" scl="GPIO21" sda="GPIO20"; }
+i2c-bus "LDC-I2C" { i2c "I2C0" scl="GPIO21" sda="GPIO20"; }
 spi-bus "S" { spi "SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"; }
 "#;
 
 #[test]
 fn board_eddy_probe_parses_names_only() {
     let b = load_text(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{\n    chip \"ldc1612\" address=0x2a // a comment\n    reference-clock \"external\" hz=12_000_000\n}}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{\n    chip \"ldc1612\" address=0x2a // a comment\n    reference-clock \"external\" hz=12_000_000\n}}\n"
     ))
     .unwrap();
     let p = &b.eddy_probes[0];
-    assert_eq!((p.name.as_str(), p.bus.as_str()), ("LDC", "LDC"));
+    assert_eq!((p.name.as_str(), p.bus.as_str()), ("LDC", "LDC-I2C"));
     assert_eq!(
         p.children,
         [
@@ -1285,18 +1287,20 @@ fn board_eddy_probe_parses_names_only() {
     );
     // values are not read here: a bad one loads (kiseki-config reads it)
     load_text(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ reference-clock \"bogus\"; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ reference-clock \"bogus\"; }}\n"
     ))
     .unwrap();
     // formatting does not change the hash; a fact does
     let h = |t: &str| load_text(&format!("{PROBE_BOARD}{t}")).unwrap().hash();
     assert_eq!(
-        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=12_000_000; }"),
-        h("eddy-probe \"LDC\" bus=\"LDC\" {\n  reference-clock \"external\" hz=0xB71B00 // x\n}")
+        h("eddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=12_000_000; }"),
+        h(
+            "eddy-probe \"LDC\" bus=\"LDC-I2C\" {\n  reference-clock \"external\" hz=0xB71B00 // x\n}"
+        )
     );
     assert_ne!(
-        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=12_000_000; }"),
-        h("eddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"external\" hz=40_000_000; }")
+        h("eddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=12_000_000; }"),
+        h("eddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=40_000_000; }")
     );
     // a board without one keeps its hash (no field in the serialization)
     let plain = load_text(PROBE_BOARD).unwrap();
@@ -1310,39 +1314,39 @@ fn board_eddy_probe_parses_names_only() {
 #[test]
 fn board_eddy_probe_refusals() {
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ offset x=1; drive-current 15; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ offset x=1; drive-current 15; }}\n"
     ));
     assert!(has(&e, "`offset` is a printer setting"));
     assert!(has(&e, "`drive-current` is a printer setting"));
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ reference-clok \"internal\"; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ reference-clok \"internal\"; }}\n"
     ));
     assert!(has(&e, "reference-clok"));
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ chip \"ldc1612\"; chip \"ldc1612\"; }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ chip \"ldc1612\"; chip \"ldc1612\"; }}\n"
     ));
     assert!(has(&e, "duplicate `chip`"));
     // the bus settings moved to the bus (ksk-i5di)
     for c in ["i2c-khz 400", "i2c-internal-pull-ups #false"] {
         let e = errors(&format!(
-            "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ {c}; }}\n"
+            "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ {c}; }}\n"
         ));
         assert!(has(&e, "moved to the bus"), "{c}: {e:?}");
     }
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" scl=\"GPIO21\" {{ }}\n"
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" scl=\"GPIO21\" {{ }}\n"
     ));
     assert!(has(&e, "scl"));
     let e = errors(&format!(
         "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LCD\" {{ }}\n"
     ));
-    assert!(has(&e, "no i2c-bus `LCD`"));
+    assert!(has(&e, "has no i2c-bus named `LCD`"));
     let e = errors(&format!(
         "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"S\" {{ }}\n"
     ));
     assert!(has(&e, "is a spi-bus, not an i2c-bus"));
     let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"A\" bus=\"LDC\" {{ }}\neddy-probe \"B\" bus=\"LDC\" {{ }}\n"
+        "{PROBE_BOARD}eddy-probe \"A\" bus=\"LDC-I2C\" {{ }}\neddy-probe \"B\" bus=\"LDC-I2C\" {{ }}\n"
     ));
     assert!(has(&e, "at most one eddy-probe"));
     let e = errors(&format!("{PROBE_BOARD}eddy-probe \"LDC\" {{ }}\n"));
@@ -1351,12 +1355,12 @@ fn board_eddy_probe_refusals() {
 
 #[test]
 fn board_eddy_probe_based_on_replace_and_remove() {
-    let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC\" {{ chip \"ldc1612\"; }}\n");
+    let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ chip \"ldc1612\"; }}\n");
     let d = dir_with(&[
         ("base.board.kdl", &base),
         (
             "repl.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC\" { reference-clock \"internal\"; }\n",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"internal\"; }\n",
         ),
         (
             "rm.board.kdl",
@@ -1378,8 +1382,8 @@ fn board_eddy_probe_based_on_replace_and_remove() {
 fn i2c_bus_settings() {
     let with = |c: &str| {
         PROBE_BOARD.replace(
-            "i2c-bus \"LDC\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; }",
-            &format!("i2c-bus \"LDC\" {{ i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; {c} }}"),
+            "i2c-bus \"LDC-I2C\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; }",
+            &format!("i2c-bus \"LDC-I2C\" {{ i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; {c} }}"),
         )
     };
     let plain = load_text(PROBE_BOARD).unwrap();
@@ -1419,4 +1423,86 @@ fn i2c_bus_settings() {
         (eddy.buses[0].speed_khz, eddy.buses[0].internal_pull_ups),
         (Some(400), Some(false))
     );
+}
+
+// ------------------------------------------------------------------ one namespace (ksk-xnrj)
+
+/// User decision 2026-12-02: one namespace per board, across node types.
+#[test]
+fn namespace_clash_across_types_names_both_lines() {
+    let text = format!("{PROBE_BOARD}eddy-probe \"S\" bus=\"LDC-I2C\" {{ }}\n");
+    let e = errors(&text);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("name `S` is used twice"))
+        .expect("clash reported");
+    assert!(d.message.contains("spi-bus \"S\" at "), "{}", d.message);
+    assert!(d.message.contains("t.board.kdl:7:1"), "{}", d.message);
+    assert!(d.message.contains("eddy-probe \"S\" here"), "{}", d.message);
+    assert_eq!(d.location.map(|l| l.0), Some(8));
+}
+
+#[test]
+fn namespace_refuses_mcu_pin_names() {
+    let e = errors(&MINI.replace("fan \"FAN0\"", "fan \"PA9\""));
+    assert!(has(&e, "fan name `PA9` is an MCU pin name"));
+    let e = errors(&format!(
+        "{PROBE_BOARD}i2c-bus \"GPIO5\" {{ i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }}\n"
+    ));
+    assert!(has(&e, "i2c-bus name `GPIO5` is an MCU pin name"));
+}
+
+#[test]
+fn namespace_survives_based_on_layering() {
+    let d = dir_with(&[
+        ("base.board.kdl", PROBE_BOARD),
+        // Same type and name: a replace, not a duplicate.
+        (
+            "repl.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nspi-bus \"S\" { spi \"SPI1\" sck=\"GPIO10\" miso=\"GPIO12\" mosi=\"GPIO11\"; }\n",
+        ),
+        // Another type under a name the base already uses: a clash across files.
+        (
+            "clash.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\ni2c-bus \"S\" { i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }\n",
+        ),
+        // Removed first, then reused under another type: no clash.
+        (
+            "reuse.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nremove \"spi-bus\" \"S\"\ni2c-bus \"S\" { i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }\n",
+        ),
+    ]);
+    Board::load(d.join("repl.board.kdl")).unwrap();
+    let e = Board::load(d.join("clash.board.kdl")).unwrap_err().0;
+    let m = &e
+        .iter()
+        .find(|d| d.message.contains("used twice"))
+        .expect("clash")
+        .message;
+    assert!(m.contains("base.board.kdl:7:1"), "{m}");
+    assert!(m.contains("i2c-bus \"S\" here"), "{m}");
+    Board::load(d.join("reuse.board.kdl")).unwrap();
+}
+
+#[test]
+fn references_resolve_by_name_and_check_the_kind() {
+    let b = load_text(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ }}\n"
+    ))
+    .unwrap();
+    assert_eq!(b.kind_of("LDC"), Some("eddy-probe"));
+    assert_eq!(b.kind_of("S"), Some("spi-bus"));
+    assert_eq!(b.kind_of("GPIO3"), Some("MCU pin"));
+    assert_eq!(b.kind_of("nothing"), None);
+    let e = b.lookup("S").unwrap_err();
+    assert!(
+        e.contains("`S` is a spi-bus on board t, not a resource"),
+        "{e}"
+    );
+    let e = b.lookup("GPIO3").unwrap_err();
+    assert!(e.contains("write") || e.contains("`@GPIO3`"), "{e}");
+    let e = errors(&format!(
+        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"S\" {{ }}\n"
+    ));
+    assert!(has(&e, "is a spi-bus") || has(&e, "not an i2c-bus"));
 }

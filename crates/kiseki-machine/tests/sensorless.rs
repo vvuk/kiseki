@@ -150,7 +150,7 @@ fn ender3_x_homes_sensorless_on_the_shared_uart() {
         .replace("jumper \"X-DIAG\" off", "jumper \"X-DIAG\" on")
         .replacen(
             "endstop \"main:X-STOP\" trigger=\"high\"",
-            "endstop stall=\"x\" threshold=60",
+            "endstop stall=\"stepper-x\" threshold=60",
             1,
         )
         .replacen("        second-speed 5\n", "", 1);
@@ -172,7 +172,11 @@ fn ender3_x_homes_sensorless_on_the_shared_uart() {
         "{:?}",
         sim.toolhead()
     );
-    let x = cfg.steppers.iter().position(|s| s.name == "x").unwrap();
+    let x = cfg
+        .steppers
+        .iter()
+        .position(|s| s.name == "stepper-x")
+        .unwrap();
     let motor = usize::from(cfg.steppers[x].motor.index);
     assert_eq!(gconf_writes(&sim, motor).len(), 1, "StealthChop: no switch");
     drop(m);

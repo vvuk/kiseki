@@ -9,7 +9,7 @@
 //! * a bus on two MCU pins: `i2c-bus "probe" scl="main:EXP1.8"
 //!   sda="main:EXP1.6" { speed-khz 100; internal-pull-ups #true }`;
 //! * a board `i2c-bus` with its settings overridden child by child:
-//!   `i2c-bus "eddy" from="eddy:LDC" { speed-khz 100 }` (the wiring is the
+//!   `i2c-bus "eddy" from="eddy:LDC-I2C" { speed-khz 100 }` (the wiring is the
 //!   board's and is not overridable; a child not written keeps the board
 //!   file's value, then the default).
 //!
@@ -179,8 +179,11 @@ pub(crate) fn resolve(
                 e.at(
                     &f.origin,
                     format!(
-                        "i2c-bus `{}`: board `{}` has no i2c-bus `{}`",
-                        r.name, b.id, f.resource
+                        "i2c-bus `{}`: board `{}` has no i2c-bus `{}`{}",
+                        r.name,
+                        b.id,
+                        f.resource,
+                        b.found(&f.resource)
                     ),
                     Some(format!(
                         "{}board i2c buses: {}",

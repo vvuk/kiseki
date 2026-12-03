@@ -1439,13 +1439,29 @@ pub struct FirmwareView {
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
 /// needs no `path=`, `interface=` or `id=` there (none reaches the image).
+/// One namespace per printer config (user decision 2026-12-02): every
+/// named top-level node, after include/replace/remove layering.
+fn namespace_errors(items: &[Item]) -> Vec<Diagnostic> {
+    let named: Vec<kiseki_kdl::NamedNode<'_>> = items
+        .iter()
+        .filter_map(|i| {
+            Some(kiseki_kdl::NamedNode {
+                ty: i.ty,
+                name: i.name.as_deref()?,
+                origin: &i.origin,
+            })
+        })
+        .collect();
+    kiseki_kdl::check_namespace(&named, "printer config", |_| None)
+}
+
 fn build_firmware(
     path: &Path,
     items: Vec<Item>,
     opts: &LoadOptions,
     board_mode: bool,
 ) -> Result<FirmwareView, Error> {
-    let mut e = Errs(Vec::new());
+    let mut e = Errs::new(&items);
     let config_dir = search::dir_of(path);
     let file_origin = Origin {
         file: path.to_path_buf(),
@@ -1541,11 +1557,33 @@ fn build_firmware(
 
 // ------------------------------------------------------------------ build + validate
 
-struct Errs(Vec<Diagnostic>);
+/// The diagnostics so far, and the config's names with their node types
+/// (one namespace per config: a reference that finds the name on another
+/// kind says what it found, [`Errs::found`]).
+struct Errs(Vec<Diagnostic>, Vec<(String, &'static str)>);
 
 impl Errs {
+    fn new(items: &[Item]) -> Self {
+        let kinds = items
+            .iter()
+            .filter_map(|i| Some((i.name.clone()?, i.ty)))
+            .collect();
+        Errs(namespace_errors(items), kinds)
+    }
+
     fn at(&mut self, o: &Origin, msg: impl Into<String>, help: Option<String>) {
         self.0.push(o.diag(msg.into(), help));
+    }
+
+    /// `" (`name` is a <type>)"` when `name` names a node of the config
+    /// (of a kind the reference did not want), else empty.
+    fn found(&self, name: &str) -> String {
+        self.1
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(String::new(), |(_, t)| {
+                format!(" (`{name}` is {})", kiseki_kdl::a_kind(t))
+            })
     }
 }
 
@@ -1883,7 +1921,7 @@ fn build_devices(
 }
 
 fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
-    let mut e = Errs(Vec::new());
+    let mut e = Errs::new(&items);
     let mut warnings = Vec::new();
     let config_dir = search::dir_of(path);
     let file_origin = Origin {
@@ -2050,7 +2088,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 if !stepper_names.contains(n) {
                     e.at(
                         o,
-                        format!("kinematics role `{}`: no stepper named `{n}`", r.role),
+                        format!(
+                            "kinematics role `{}`: no stepper named `{n}`{}",
+                            r.role,
+                            e.found(n)
+                        ),
                         Some(format!(
                             "{}steppers: {}",
                             kiseki_kdl::did_you_mean(n, stepper_names.iter().map(String::as_str)),
@@ -2137,7 +2179,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             let names: Vec<&str> = board.steppers().map(|(r, _)| r.name.as_str()).collect();
             e.at(
                 &mref.origin,
-                format!("board `{}` has no stepper `{}`", board.id, mref.resource),
+                format!(
+                    "board `{}` has no stepper `{}`{}",
+                    board.id,
+                    mref.resource,
+                    board.found(&mref.resource)
+                ),
                 Some(format!(
                     "{}steppers on this board: {}",
                     kiseki_kdl::did_you_mean(&mref.resource, names.iter().copied()),

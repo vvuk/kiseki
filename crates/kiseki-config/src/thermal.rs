@@ -1343,7 +1343,7 @@ pub(crate) fn resolve(
                 if !names.contains(h) {
                     e.at(
                         &f.origin,
-                        format!("fan `{}`: no heater named `{h}`", f.name),
+                        format!("fan `{}`: no heater named `{h}`{}", f.name, e.found(h)),
                         Some(format!(
                             "{}heaters: {}",
                             did_you_mean(h, names.iter().map(String::as_str)),
@@ -1501,7 +1501,12 @@ fn lookup(
     let Some(res) = board.resource(&r.resource) else {
         e.at(
             &r.origin,
-            format!("board `{}` has no {ty} `{}`", board.id, r.resource),
+            format!(
+                "board `{}` has no {ty} `{}`{}",
+                board.id,
+                r.resource,
+                board.found(&r.resource)
+            ),
             Some(format!(
                 "{}{ty}s on this board: {}",
                 did_you_mean(&r.resource, names.iter().copied()),

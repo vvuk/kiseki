@@ -28,19 +28,19 @@ device "tool" board="btt-ebb36-v1.2" {
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
-    a "x"
-    b "y"
-    z "z"
+    a "stepper-x"
+    b "stepper-y"
+    z "stepper-z"
 }
-stepper "x" motor="main:X" {
+stepper "stepper-x" motor="main:X" {
     rotation-distance 40
     run-current 0.5
 }
-stepper "y" motor="tool:E" {
+stepper "stepper-y" motor="tool:E" {
     rotation-distance 40
     run-current 0.5
 }
-stepper "z" motor="main:Z" {
+stepper "stepper-z" motor="main:Z" {
     rotation-distance 8
     run-current 0.5
 }
@@ -341,7 +341,7 @@ fn mixed_inversion_local_reference_is_exact() {
             "axis \"x\" {",
             "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    microsteps 16\n    run-current 0.58\n}\naxis \"x\" {",
         )
-        .replace("    z \"z\"\n", "    z \"z\" \"z1\"\n");
+        .replace("    z \"stepper-z\"\n", "    z \"stepper-z\" \"z1\"\n");
     let cfg = config_text("mixed-z", &text);
     let zspm = spm(&cfg, Axis::Z);
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 3.0]));

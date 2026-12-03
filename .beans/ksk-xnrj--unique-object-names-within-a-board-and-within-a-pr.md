@@ -1,10 +1,11 @@
 ---
 # ksk-xnrj
 title: Unique object names within a board and within a printer config
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-03T01:18:11Z
-updated_at: 2026-12-03T01:18:11Z
+updated_at: 2026-12-03T01:41:00Z
 blocked_by:
     - ksk-i5di
 ---

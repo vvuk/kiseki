@@ -257,7 +257,12 @@ pub(crate) fn resolve(
         let Some(res) = board.resource(&o.resource) else {
             e.at(
                 &o.origin,
-                format!("board `{}` has no neopixel `{}`", board.id, o.resource),
+                format!(
+                    "board `{}` has no neopixel `{}`{}",
+                    board.id,
+                    o.resource,
+                    board.found(&o.resource)
+                ),
                 Some(if pixels.is_empty() {
                     format!("board `{}` has no neopixel pin", board.id)
                 } else {

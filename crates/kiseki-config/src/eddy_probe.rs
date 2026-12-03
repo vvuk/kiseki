@@ -1144,8 +1144,8 @@ pub(crate) fn merge_board_probe(
         e.at(
             &from.origin,
             format!(
-                "eddy probe `{}`: board `{}` has no eddy-probe `{}`",
-                r.name, b.id, from.resource
+                "eddy probe `{}`: board `{}` has no eddy-probe `{}`{}",
+                r.name, b.id, from.resource, b.found(&from.resource)
             ),
             Some(if names.is_empty() {
                 format!(
@@ -1231,7 +1231,7 @@ pub(crate) fn resolve_bus(
             let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
             e.at(
                 o,
-                format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config", r.name),
+                format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config{}", r.name, e.found(name)),
                 Some(format!(
                     "{}define it: `i2c-bus \"{name}\" scl=\"<device>:<pin>\" sda=\"<device>:<pin>\"` or `i2c-bus \"{name}\" from=\"<device>:<board i2c-bus>\"`{}",
                     did_you_mean(name, names.iter().copied()),
@@ -1261,8 +1261,11 @@ pub(crate) fn resolve_bus(
             e.at(
                 &s.origin,
                 format!(
-                    "eddy probe `{}`: board `{}` has no i2c-bus `{}`",
-                    r.name, b.id, s.resource
+                    "eddy probe `{}`: board `{}` has no i2c-bus `{}`{}",
+                    r.name,
+                    b.id,
+                    s.resource,
+                    b.found(&s.resource)
                 ),
                 None,
             );

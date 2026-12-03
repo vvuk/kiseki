@@ -185,7 +185,7 @@ axis "y" {
 // (EBB36 Endstop connector, stop relayed by the host, docs/triggered-
 // stops.md), Y switch on the Octopus DIAG1 (then `jumper "MOTOR1-DIAG"
 // off` above):
-//   axis "x" { ...; endstop "tool:PB6" trigger="low"
+//   axis "x" { ...; endstop "tool:ENDSTOP-PB6" trigger="low"
 //              homing { direction "max"; speed 50; second-speed 10; retract 5; } }
 //   axis "y" { ...; endstop "main:DIAG1" trigger="low"
 //              homing { direction "max"; speed 50; second-speed 10; retract 5; } }

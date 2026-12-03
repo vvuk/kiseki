@@ -71,7 +71,7 @@ uart-bus "TMC" {
 }
 
 // SD card and the "SPI1" header share SPI1 (SCK PA5, MISO PA6, MOSI PA7) [SCH sheet 1].
-spi-bus "SPI1" {
+spi-bus "SPI1-BUS" {
     spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
 }
 
@@ -205,7 +205,7 @@ neopixel "Neopixel1" pin="PA8" timer="TIM1_CH1"
 eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
 
 // Micro-SD socket U11 on SPI1. CS on PA4 (net CD-CS), detect on PC3 [SCH][PIN].
-sd-card "SD" spi-bus="SPI1" cs="PA4" detect="SD-DET"
+sd-card "SD" spi-bus="SPI1-BUS" cs="PA4" detect="SD-DET"
 
 // ---------------------------------------------------------------- Headers
 
