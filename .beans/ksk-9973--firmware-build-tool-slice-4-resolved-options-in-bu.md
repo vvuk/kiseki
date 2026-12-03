@@ -4,7 +4,7 @@ title: 'Firmware build tool slice 4: resolved options in build_hash, host refuse
 status: completed
 type: task
 created_at: 2026-12-02T02:59:11Z
-updated_at: 2026-12-02T02:59:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-2fxf
 ---
 
@@ -17,3 +17,7 @@ Slice 4 of docs/firmware-build-proposal.md: firmware-shaping options folded into
 - `kiseki-machine`: bring-up expects `cfg.expected_build(i).hash`; `BoardMismatch` text names what differs and ends with the `cargo build-fw` command; the simulator reports the config's hash.
 - Tests in board, fwbuild, machine (bringup), daemon (devices); docs, decisions (PROPOSED row), hardware test 223.
 - No `SCHEMA_HASH` change, no `PROTOCOL_VERSION` bump, no API change.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 223 (ksk-fsnw, todo)

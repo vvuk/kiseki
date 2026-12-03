@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-12-01T20:46:29Z
-updated_at: 2026-12-01T21:31:40Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 PROPOSED in docs/rp2040.md: on kiseki/bootloader/enter, call the RP2040
@@ -25,3 +25,7 @@ User decision 2026-12-01: build it now.
 - `kiseki-cli bootloader` prints the UF2 steps for `RomUsb`.
 - docs/rp2040.md, fw/README.md, decisions row, hardware test #219. Not run
   on hardware.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 219 (ksk-iw08, todo)

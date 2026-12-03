@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-30T21:04:48Z
-updated_at: 2026-11-30T21:57:20Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Build both per docs/motion-shaping-proposal.md as a host trajectory-transform stage between lookahead and segment generation; no wire or evaluator change. Covers ksk-jwq2 and ksk-l9rq.
@@ -39,3 +39,9 @@ Build both per docs/motion-shaping-proposal.md as a host trajectory-transform st
 - Finding 2: `Stage::chan_poly` reads the junction pose in a rounding gap (unit test). 6, 7: setters check first, do nothing for unchanged values, change under both locks; a move planned under old settings is planned again (`shaping_gen`). 9: `tx_backpressure` needs the `sim` feature. 5, 8: docs. 12: M900 takes K only (documented). 14: telemetry `print_time_s` stays planner time (documented).
 - New tests: `tests/shaping_limits.rs` (6), conservation fuzz and the digest-based disabled test in `tests/shaping.rs`, `kiseki-gcode/tests/job_shaping.rs` (pause/resume, cancel, fault mid-print).
 - Docs: host-architecture "Limits: the proofs" and the Host liveness correction, decisions rows, proposal, config, user guide 5/7, monitor, hardware test #176/#178.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 176 (ksk-c3ih, todo)
+- hwtest 177 (ksk-mdbh, todo)
+- hwtest 178 (ksk-bxkl, todo)

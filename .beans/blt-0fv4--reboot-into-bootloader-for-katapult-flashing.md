@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T07:35:23Z
-updated_at: 2026-11-30T22:09:22Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 blocked_by:
     - blt-afx2
@@ -26,7 +26,7 @@ Entering Katapult from the application relies on Katapult's documented bootloade
 - [ ] Reboot-to-bootloader on magic CAN frame
 - [x] Protocol endpoint + kiseki-cli command (ksk-79bs; hardware check #46)
 - [x] fw/README: flashing with Katapult flashtool over USB (CAN: Katapult has no CAN on G0; still owed for CAN boards)
-- [ ] Tested on the SKR Mini E3 (user). hardware check: see docs/hardware-test-queue.md #16-#19
+- [ ] Tested on the SKR Mini E3 (user). hardware check: see hwtest 16-#19
 
 ## Progress (2026-11-26)
 
@@ -40,10 +40,17 @@ Entering Katapult from the application relies on Katapult's documented bootloade
   `build.rs` places the static in a `BOOTREQ` region by symbol name, with
   linker ASSERTs. Only in `katapult` builds; other kinds ignore the touch.
 - fw/README "Flash with Katapult"; decisions PROPOSED in docs/decisions.md.
-- hardware check: see docs/hardware-test-queue.md #16-#19.
+- hardware check: see hwtest 16-#19.
 
 
 
 ## Summary of Changes
 
 Completed 2026-11-30 (user decision). The item "Reboot-to-bootloader on magic CAN frame" was never built and is dropped: bootloader entry over CAN goes through the protocol endpoint (`kiseki-cli bootloader`, hardware test #88).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 016 (ksk-6euk, todo)
+- hwtest 017 (ksk-qbrh, todo)
+- hwtest 018 (ksk-jpwd, todo)
+- hwtest 019 (ksk-0hm2, todo)

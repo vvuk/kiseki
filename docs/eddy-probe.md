@@ -4,7 +4,7 @@ Status (2026-11-27, bean ksk-g84e): **PROPOSED design; wire types, fw-core
 logic, the simulated chip, the config, host calibration and Z homing
 (simulator) and the STM32 driver (`fw/`) are all implemented and tested
 (host end to end on the simulator, firmware by unit tests and builds).**
-Nothing has run on hardware (`docs/hardware-test-queue.md`).
+Nothing has run on hardware (hwtest beans).
 
 Scope (user decision 2026-11-27): basic support only. Z homing by a
 frequency threshold and a calibration run that records the frequency to

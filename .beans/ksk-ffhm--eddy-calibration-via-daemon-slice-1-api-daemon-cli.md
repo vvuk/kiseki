@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T20:43:08Z
-updated_at: 2026-12-02T21:28:18Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ih46
 ---
 
@@ -23,3 +23,10 @@ Slice 1 built on the simulator (not on hardware): machine-layer sweep progress c
 - Jog count never wraps (`stale` at `u32::MAX`).
 - Tests: reset behind a jog / resent, reset guards, lost link while idle, job.start refused, accept write failure and loader failure, `--sim` calibration file in `$TMPDIR`, duplicate jog on a real Unix socket.
 - Web schema test: eddy `session` excluded by path, state `session` asserted; quote style restored.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 239 (ksk-xdnq, todo)
+- hwtest 240 (ksk-6vxs, todo)
+- hwtest 241 (ksk-3e16, todo)
+- hwtest 242 (ksk-7sz8, todo)

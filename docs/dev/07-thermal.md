@@ -6,8 +6,8 @@ device. The device works entirely in raw ADC units and never computes a
 temperature; the host converts, controls and decides limits.
 
 Everything in this chapter runs on the simulator. **No heater has been
-switched by Kiseki on real hardware**; the owed tests are 51 to 61 in
-[`docs/hardware-test-queue.md`](../hardware-test-queue.md).
+switched by Kiseki on real hardware**; the owed tests are hwtest 51 to 61
+(hwtest beans).
 
 Reference: [`docs/thermal.md`](../thermal.md), which holds the full safety
 argument, the sensor sources and the controller details.

@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-03T04:19:12Z
-updated_at: 2026-12-03T04:19:12Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Split from ksk-94fx (user 2026-12-02: file the investigation). Hardware, 2026-12-02, same hub: the host's clock model of the BTT Eddy USB settles near 190 us uncertainty and reaches 290 to 390 us, the SKR Mini E3 (G0B1) 75 us. The limit is now 350 us by default and per device (max-clock-uncertainty-us), which hides it but does not explain it.
@@ -17,3 +17,8 @@ Candidates, none checked:
 - [ ] the first poll window after bring-up being longer (test 213)
 
 Measure: round-trip times of the clock exchange per device (min, typical, max) with the probe unconfigured, configured and streaming; with and without real-time priority. Then fix the cause or set the Eddy USB's limit from what a relayed probe stop needs. Related: ksk-ggwt (relayed stop budget).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 212 (ksk-6fr5, todo)
+- hwtest 214 (ksk-hk1z, completed)

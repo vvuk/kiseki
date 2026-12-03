@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T07:00:51Z
-updated_at: 2026-12-01T03:38:40Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -35,3 +35,10 @@ Part 1 fix round: max-power 0 and outputs beyond four are config errors, queued 
 - Tests: fw-support, fw-core `tests_led.rs`, kiseki-host `tests/led.rs`, config, kiseki-gcode `tests/neopixel.rs`.
 - Docs: thermal.md "Addressable LEDs", board-definition, config, protocol, fw/README, user and dev guides, AGENTS.md, decisions; hardware tests #182-#184.
 - Deferred: H723 driver ksk-zp13, more chains ksk-8g0x, effects ksk-o6c5.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 181 (ksk-s0br, todo)
+- hwtest 182 (ksk-bc2z, todo)
+- hwtest 183 (ksk-x0ra, todo)
+- hwtest 184 (ksk-kvz2, todo)

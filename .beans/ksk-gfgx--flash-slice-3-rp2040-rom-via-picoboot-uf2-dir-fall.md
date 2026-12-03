@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T05:27:17Z
-updated_at: 2026-12-02T09:01:29Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-qec4
 ---
 
@@ -54,3 +54,9 @@ docs/firmware-flash-proposal.md section 8. Design accepted by the user 2026-12-0
   `INFO_UF2.TXT` check tolerant; udev rule by `uaccess` (no `plugdev`
   assumed); docs/dev and development.md updated; hardware tests 233 and 235
   extended. Details: `docs/decisions.md` rows marked flash3 review.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 233 (ksk-674k, completed)
+- hwtest 234 (ksk-de87, completed)
+- hwtest 235 (ksk-fzve, todo)

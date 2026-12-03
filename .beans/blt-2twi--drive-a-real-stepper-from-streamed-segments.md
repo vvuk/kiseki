@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 blocked_by:
     - blt-8ygf
@@ -16,8 +16,8 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
 
 - [x] StepOutput impl (step/dir/enable)
 - [ ] Driver configuration minimal path (moved to blt-7gto, TMC2209 UART clean-room)
-- [ ] Stream a move on the Ender 3; position check passes — hardware check: see docs/hardware-test-queue.md #15
-- [ ] Step timing captured on logic analyser — hardware check: see docs/hardware-test-queue.md #13
+- [ ] Stream a move on the Ender 3; position check passes — hardware check: see hwtest 15
+- [ ] Step timing captured on logic analyser — hardware check: see hwtest 13
 
 ## Summary of Changes (firmware; hardware verification pending)
 
@@ -44,10 +44,16 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
   pins (tested). Removed unused `StepTiming::burst_ticks`; kept the
   `count.min(256)` clamp: unreachable only by the evaluator's D1_LIMIT
   contract, which the firmware cannot check locally.
-- [ ] hardware check: see docs/hardware-test-queue.md #20, #21, #22
+- [ ] hardware check: see hwtest 20, #21, #22
 
 
 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Streaming to the firmware, motor enable, and the pin/step output are built. Driver configuration moved to blt-7gto (built). Hardware checks owed: #13 (step timing on the analyser), #15 (a motor moves), #20-#22 (gates, PS-ON, panic).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 013 (ksk-7ig9, todo)
+- hwtest 015 (ksk-usa1, scrapped)
+- hwtest 031 (ksk-ful0, completed)

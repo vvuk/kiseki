@@ -28,9 +28,10 @@ session in an Ender 3 on 2026-11-30 with `configs/printers/ender3-hwtest.kdl`.
 | the EBB36, Octopus H723 and Eddy USB (RP2040) firmware | **never run at all** |
 | a print | **never** |
 
-The ordered list of tests still owed is
-[`docs/hardware-test-queue.md`](../hardware-test-queue.md), about 230
-entries; results are recorded inside the entries.
+The tests still owed are beans titled `hwtest NNN: ...` (`beans list -S
+hwtest`; common setup in
+[`docs/hardware-test-queue.md`](../hardware-test-queue.md)); results are
+recorded inside the beans.
 
 ## What the firmware is designed to protect against
 

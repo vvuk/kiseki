@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-28T04:59:29Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -21,3 +21,12 @@ fw build.rs refuses boards whose STEP pins span several GPIO ports. The Octopus 
 - [x] fix round: unused motors keep their index (inert slot, `Capabilities::unavailable_motors`, `Unavailable` errors, host bring-up refusal); H7 settle DSB; H7 limits lowered; G0 loop hoisted (73 cycles, ksk-xo4q closed); stale numbers; socket-motor bring-up warning
 - [ ] delta review of the fix round
 - [ ] hardware tests 116-121 (limits are estimates until 118)
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 116 (ksk-j5rc, todo)
+- hwtest 117 (ksk-gkhm, todo)
+- hwtest 118 (ksk-eht6, todo)
+- hwtest 119 (ksk-dxkz, todo)
+- hwtest 120 (ksk-ywgi, todo)
+- hwtest 121 (ksk-amrx, todo)

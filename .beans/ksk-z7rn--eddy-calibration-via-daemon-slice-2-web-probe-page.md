@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T20:43:08Z
-updated_at: 2026-12-02T21:58:51Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ih46
 ---
 
@@ -25,3 +25,8 @@ docs/eddy-calibration-daemon-proposal.md section 9: step-by-step page, fixed jog
 Direction confirmation per page and session (sessionStorage), "No" sends
 `eddy.abort`, jog button groups, result age, component tests (jsdom dev
 dependency); see `docs/eddy-calibration-daemon-proposal.md` section 15.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 243 (ksk-8tv5, todo)
+- hwtest 244 (ksk-8p78, todo)

@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T08:47:04Z
-updated_at: 2026-11-30T19:19:36Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-11g0
 ---
 
@@ -19,7 +19,7 @@ User decisions 2026-11-30: hardware PWM for fans on a timer channel; software PW
 - [x] Safety paths (force_safe_levels, all_off) cover hardware fans
 - [x] Bench test fans (`KISEKI_TEST_FANS`) and `kiseki-cli fan`
 - [x] Docs (thermal, board-definition, fw README, decisions, hardware test #174, user/dev guides)
-Hardware check owed: docs/hardware-test-queue.md #174 (coordinator).
+Hardware check owed: hwtest 174 (coordinator).
 
 ## Summary of Changes
 
@@ -30,3 +30,7 @@ Hardware check owed: docs/hardware-test-queue.md #174 (coordinator).
 - Boards: SKR FAN2 TIM15_CH2; H723 FAN0 TIM1_CH1, FAN1 TIM15_CH1, FAN2/3 TIM4_CH1/CH2; EBB36 software.
 - `kiseki-cli fan <i> <duty> [--hold S]`.
 - Follow-ups: ksk-8syf (free TIM3 on the G0 for SKR FAN0/FAN1), ksk-5h5x (complementary outputs).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 174 (ksk-hon5, todo)

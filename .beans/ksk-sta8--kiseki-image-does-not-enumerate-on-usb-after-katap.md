@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-11-28T22:20:45Z
-updated_at: 2026-11-29T08:27:50Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Hardware test 17, 2026-11-28, firmware from main e560642 (default katapult build, IWDG off).
@@ -85,3 +85,7 @@ of starving USB silently (today the overrun fault only triggers while moving).
 ## Resolved (2026-11-28/29)
 
 Fixed by ksk-2823 (idle tick cost, overrun guard), ksk-2v2n (tick split) and ksk-dhie step 2: the SKR Mini enumerates about 0.4 s after reset; idle tick 53 of 400 device ticks. Cost with motors moving is tracked separately in ksk-t9n3.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 148 (ksk-9zdi, todo)

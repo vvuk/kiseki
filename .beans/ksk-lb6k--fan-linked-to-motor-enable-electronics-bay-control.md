@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-28T07:00:46Z
-updated_at: 2026-11-30T22:08:13Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-q0p2
 ---
 
@@ -18,3 +18,7 @@ Host-side rule, no wire or firmware change. Config `fan { with-motors { steppers
 ## Periph review fix round (2026-11-30)
 
 Motor fan: tracks the driver state (seeded from the device at connect, fail-safe on, cleared only by confirmed releases); off-delay restart, recover, faulted-release tests; fans resent every 5 s. See docs/thermal.md and the PROPOSED rows in docs/decisions.md.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 179 (ksk-brox, todo)

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-11-28T23:33:28Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body at 20 kHz costs at least its 50 us period with nothing configured (measured max 443 device ticks against 400), so USB never enumerates.
@@ -37,3 +37,9 @@ Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Parts A-C are built and merged (idle cost cut, tick statistics and tick-profile, overrun guard with TickOverrun fault). Only the hardware tests remain: #148 (idle cost), #149 (slow-tick trip), #150 (four motors); measurements so far are in this bean and in the queue.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 148 (ksk-9zdi, todo)
+- hwtest 149 (ksk-samf, todo)
+- hwtest 150 (ksk-oezb, todo)

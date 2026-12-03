@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-11-28T07:00:46Z
-updated_at: 2026-11-28T07:52:22Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -52,3 +52,7 @@ show least queued / below-guarantee lines. `last_dir` cleared by homing.
 Tests: Trident print-time bound (227 s), Ender 3 at 64 and CoreXY at 32
 microsteps. Open: principled bound (ksk-4h5c), relayed-homing jitter test
 (ksk-cbsz). Stays in progress.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 136 (ksk-9bvx, todo)

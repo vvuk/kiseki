@@ -610,7 +610,7 @@ Step 3 must do (besides moving M and H into their interrupts):
 
 Built in fw-core, the simulator and (round 2) the firmware: SysTick runs
 M and H without any lock thread mode can hold. Not yet measured on
-hardware (`docs/hardware-test-queue.md` #167).
+hardware (hwtest 167).
 
 | item | as built |
 |---|---|

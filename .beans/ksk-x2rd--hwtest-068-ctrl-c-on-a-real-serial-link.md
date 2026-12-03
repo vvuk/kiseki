@@ -1,0 +1,26 @@
+---
+# ksk-x2rd
+title: "hwtest 068: Ctrl-C on a real serial link"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-0juz
+blocked_by:
+    - ksk-pkmu
+---
+
+Hardware test 68 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 68" or "#68" mean this bean).
+
+Implementation: none named by a bean id (see "Closes" below)
+
+- [ ] **Closes:** CLI signal handling on hardware (user decision
+  2026-11-27: motors kept enabled).
+- **Needs:** #66.
+- **Do:** Ctrl-C once during a `print`; second print: Ctrl-C twice;
+  then Ctrl-C during `machine "home"` (outside a job).
+- **Expected:** once: clean cancel as in #67, exit 130. Twice: immediate
+  halt (fault path), heaters off, exit 130, motors stay energised until the
+  device host-loss timeout (default 5 s) releases them. Outside a job: same
+  as twice.

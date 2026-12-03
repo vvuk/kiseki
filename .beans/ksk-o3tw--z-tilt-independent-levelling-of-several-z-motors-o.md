@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T07:00:46Z
-updated_at: 2026-11-28T18:03:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -23,3 +23,7 @@ Several Z steppers map to one role and always move together (kinematics z "a" "b
 - [x] Follow-up beans: ksk-lddy (bed mesh), ksk-olj4 (QGL, two-motor Z), ksk-1aom (eddy)
 - [ ] Review and fix round; user confirmation of the PROPOSED choices
 - [ ] Hardware tests 142-144
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 142 (ksk-l673, todo)

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-11-30T22:11:37Z
-updated_at: 2026-12-01T05:19:02Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Simulator study of a fast CoreXY printer (printers/sovol-zero-sim.kdl, 2026-11-30): in fine-chord circles (0.2 mm chords at up to 1200 mm/s, 40000 mm/s^2) the 64-deep per-motor queue is full with credit 0, yet holds only 26-46 ms of motion (guarantee: min_queue_time 100 ms, queue.rs; limiter link_limit in machine.rs). Warning only on the simulator; on a real host a stall longer than the queued time gives QueueUnderrun and a halt.
@@ -24,3 +24,7 @@ User decision 2026-11-30: (A) corner tolerance tied to the merge tolerance, (B) 
 Measured on the simulator (docs/host-architecture.md 'Queue-time guarantee'): 1-tick segments 5-17 % -> 0; dense job at max-velocity 300: least queued 27.9 -> 103.9 ms (mzv: 77.8 -> 150); fast print 1200 mm/s: 48.0 -> 77.3 ms unshaped, 73.5 -> 102.8 ms with mzv; Ender and Trident test print 150 ms before and after, segments -16 to -22 %.
 
 Still short: the fast print unshaped, 77.3 ms (0.25 s below) at the start of each layer's circle perimeter entered at about 350 mm/s from infill; the speed limiter's learned density lags there (ksk-4h5c). Hardware: test queue #185.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 185 (ksk-8a9j, todo)

@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T00:13:08Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 ---
 
@@ -71,3 +71,9 @@ Implementation notes (proposed, not yet confirmed): the device detects host loss
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Idle/host-loss release policy is built and tested in the simulator; the behaviour is recorded DECIDED in docs/decisions.md (2026-11-27). Hardware checks owed: #40 (host killed), #41 (USB unplugged mid-move), #42 (setting off / values). The numeric details (5 s default, 1 s minimum, 24 h maximum, 250 ms alive interval) stay as listed in decisions.md for the user to adjust.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 040 (ksk-1n0n, todo)
+- hwtest 041 (ksk-k6nz, todo)
+- hwtest 042 (ksk-tc2u, todo)

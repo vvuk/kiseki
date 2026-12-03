@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-02T04:54:35Z
-updated_at: 2026-12-02T05:37:26Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Found in the delta review of ksk-qung (fix round 3eadd96e). Device ports are not opened exclusively: no TIOCEXCL or flock on the tty (crates/kiseki-link, kiseki-daemon), and CAN is a shared bus. A second process on the same board (another daemon, `kiseki-cli --config X machine` while the daemon prints) used to destroy a running print only if its own bring-up *succeeded* (configure releases the configured steppers). Since ksk-qung a bring-up that *fails* after pass 1 also halts every started device, clears pin schedules, switches heaters off and releases every motor the image has (`Started::make_safe`), and a failure is the likely outcome when two readers share a tty. Hazard: the print is killed, a belted Z drops onto the bed, the heaters go off mid print. This widens an existing ownership gap; it is not new in kind.
@@ -43,3 +43,7 @@ Referenced from docs/daemon-proposal.md section 13 (safety row, residuals) and d
 
 
 Delta review fix round: re-plug race on open closed (`claim_and_open`: the opened descriptor's node and recomputed USB ids must match the claim, else closed unwritten and retried, then refused), sysfs walk stops at the first USB device (no serial: no identity), identity locks taken before node locks, lock directory sticky if group- or world-writable, debug-only test env for identity roots (`KISEKI_TEST_BY_ID_DIR`, `KISEKI_TEST_SYS_DIR`), CLI-session identity test, docs (bootloader has no identity; flash tool must hold the identity; pre-created lock files; only the last lock-dir component checked; shared serials).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 227 (ksk-0ynh, todo)

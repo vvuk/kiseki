@@ -214,12 +214,15 @@ is a listed exception, bean ksk-01vg), so growth shows when it happens (chapter 
 
 ## The hardware test queue
 
-[`docs/hardware-test-queue.md`](../hardware-test-queue.md) is an ordered
-checklist of every test owed on real hardware, each with equipment, commands,
-expected results and the bean it closes. It has about 230 entries. Whenever
-firmware gains something that only hardware can confirm, an entry is added.
-The rule in this repository is that nothing has run on hardware unless that
-file says so. Chapter 12 summarises what it records as run.
+Every test owed on real hardware is a bean titled `hwtest NNN: ...`
+(about 240 of them, grouped under hwtest epics by area; `beans list -S
+hwtest`), each with equipment, commands, expected results, recorded results
+and the implementation bean it checks.
+[`docs/hardware-test-queue.md`](../hardware-test-queue.md) keeps the common
+setup and how the beans are used. Whenever firmware gains something that
+only hardware can confirm, an hwtest bean is added. The rule in this
+repository is that nothing has run on hardware unless its hwtest bean says
+so. Chapter 12 summarises what it records as run.
 
 ## How to run each check
 

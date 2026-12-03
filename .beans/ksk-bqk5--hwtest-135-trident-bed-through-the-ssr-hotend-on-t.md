@@ -1,0 +1,32 @@
+---
+# ksk-bqk5
+title: "hwtest 135: Trident: bed through the SSR, hotend on the EBB36"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-ucrl
+---
+
+Hardware test 135 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 135" or "#135" mean this bean).
+
+Implementation: none named by a bean id (see "Closes" below)
+
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+
+- [ ] **Closes:** the BED-OUT -> SSR wiring, the 1 s PWM period on mains, and
+  the hotend/thermistor VERIFY items.
+- **Equipment:** heaters start DISCONNECTED (queue convention): first check
+  the thermistor readings cold, then connect the heaters, with the bed
+  pad's thermal fuse fitted and the SSR rated for it.
+- **Do:** in `kiseki-cli --config ... machine`: `temps` (cold readings), then
+  `heat bed 60`, `heat hotend 200`; meter the SSR input; watch `temps`;
+  pull the CAN cable while the hotend heats.
+- **Expected:** cold readings near room temperature; SSR input switches about
+  once per second; bed reaches 60 °C and holds within ±2 °C; hotend holds
+  its target; with CAN pulled the EBB36 shuts its heater off within the
+  host-loss timeout (docs/thermal.md); no runaway or sensor fault is
+  reported during normal heating (the runaway monitor limits in
+  docs/thermal.md are the pass/fail numbers for a deliberately
+  unplugged thermistor: heater off and fault).

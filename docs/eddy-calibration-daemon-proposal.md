@@ -372,7 +372,7 @@ Tests: `crates/kiseki-daemon/tests/eddy.rs` (16, virtual time),
 `session_refuses_xy_motion_and_disable_closes_it`,
 `crates/kiseki-cli/tests/eddy_session.rs` (the CLI `machine` path).
 Measured in virtual time: `machine.abort` and `estop` mid-sweep answer the
-accept within 500 ms. Hardware tests: `docs/hardware-test-queue.md` 239 to
+accept within 500 ms. Hardware tests: hwtest 239 to
 242.
 
 ## 15. Slice 2 as built (ksk-z7rn; simulator only)
@@ -444,4 +444,4 @@ re-send, `busy`, no re-send after a reconnect, the direction question and
 its estop, the reset's view and budget, sweep progress and the result,
 a fresh page on a session another client drives. Walked in headless
 Chromium against `kiseki-daemon --sim` (report of ksk-z7rn). Hardware
-tests: `docs/hardware-test-queue.md` 243, 244.
+tests: hwtest 243, 244.

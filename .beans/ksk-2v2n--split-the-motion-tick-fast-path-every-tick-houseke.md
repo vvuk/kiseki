@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: high
 created_at: 2026-11-29T00:22:30Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 From ksk-2823 / ksk-sta8. Measured on the SKR Mini (G0B1, 64 MHz, opt-level 2, prefetch on): idle tick typical 183, max 255 of 400 device ticks. Too much: target idle under 10-15 % and four motors moving under 50 %.
@@ -53,3 +53,8 @@ Tick typical 62, max 199 of 400 device ticks; fast path 33; thermal typical 10, 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Tick split, hints, O(1) ring clear, lazy outbox, non-blocking defmt, guard docs and tests, and review minors are built. Hardware before/after measurement is queued as #151 (idle and per-item cost, lateness by site) and #152 (four motors, heater PWM edges); first results are recorded above and in the queue. Later tick work continues in ksk-dhie and ksk-3kkc.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 151 (ksk-ex52, todo)
+- hwtest 152 (ksk-2np0, todo)

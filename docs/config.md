@@ -685,7 +685,7 @@ resonance of that axis, `damping` its damping ratio (0 to 0.5, default
 0.1). Without the node the axis is not shaped. The axis is the toolhead
 axis, whatever the kinematics: on CoreXY both belt motors get both axes'
 shapers. There is no measurement tool yet: the frequency comes from a
-ringing test print (hardware-test-queue #177). A top-level `input-shaper`
+ringing test print (hwtest 177). A top-level `input-shaper`
 node is refused with a hint.
 
 ### Pressure advance (DECIDED by the user 2026-11-30, ksk-flk6)
@@ -714,7 +714,7 @@ example: 41.3 of 50 mm/s and 35.2 of 40 mm/s), lines thicker than
 `max(1, pressure-advance / pressure-advance-smooth-time)` and reduced
 further into moves shorter than the smooth time
 ([host-architecture.md](host-architecture.md), "Limits: the proofs"). The
-value comes from a calibration print (hardware-test-queue #178).
+value comes from a calibration print (hwtest 178).
 
 On a CoreXY printer with different shapers on X and Y, moves are also
 kept within per-axis speeds whose sum is the belt motors' step limit; it

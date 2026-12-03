@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:17:10Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 ---
 
@@ -13,9 +13,9 @@ fw-core has stop groups, triggers and keepalive (docs/triggered-stops.md). The S
 
 - [x] Pins::input_count / read_input for the board's `input`s (index = board order, MCU pull off)
 - [x] Trigger check every motion tick in SysTick (Device::poll: run_motion then run_groups; no fw change needed)
-- [ ] Inputs readable on hardware — hardware check: see docs/hardware-test-queue.md #23
-- [ ] Local stop latency on the logic analyser — hardware check: see docs/hardware-test-queue.md #24
-- [ ] Relayed latency — blocked on blt-c2gb; docs/hardware-test-queue.md #25
+- [ ] Inputs readable on hardware — hardware check: see hwtest 23
+- [ ] Local stop latency on the logic analyser — hardware check: see hwtest 24
+- [ ] Relayed latency — blocked on blt-c2gb; hwtest 25
 
 ## Summary of Changes (firmware; hardware verification pending)
 
@@ -34,3 +34,9 @@ fw-core has stop groups, triggers and keepalive (docs/triggered-stops.md). The S
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Triggered stops on the STM32 firmware are built. Hardware checks owed: #23 (inputs), #24 (local stop latency); #25 (relayed) was superseded by #32 once blt-c2gb landed.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 023 (ksk-es0a, todo)
+- hwtest 024 (ksk-2l6c, todo)
+- hwtest 032 (ksk-w2qu, todo)

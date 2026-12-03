@@ -5,10 +5,10 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T07:57:37Z
-updated_at: 2026-11-28T01:38:06Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
-When CAN firmware exists (blt-1x5e): feed every received frame to kiseki_fw_core::can_node::CanNode, send its reply frames, call Device::host_link_lost on forget, send only via CanNode::frames (silent without a node id), derive the discovery key from the 96-bit UID (kiseki_proto::identity::discovery_key). Accept filters must pass 0x7E0 and the node's host id. Hardware test: docs/hardware-test-queue.md #45.
+When CAN firmware exists (blt-1x5e): feed every received frame to kiseki_fw_core::can_node::CanNode, send its reply frames, call Device::host_link_lost on forget, send only via CanNode::frames (silent without a node id), derive the discovery key from the 96-bit UID (kiseki_proto::identity::discovery_key). Accept filters must pass 0x7E0 and the node's host id. Hardware test: hwtest 45.
 
 Update 2026-11-27: `CanNode::new(key, nonce)` needs a per-boot random
 32-bit nonce from real entropy (ADC noise, uninitialised timer jitter;
@@ -55,3 +55,20 @@ Accept filters 0x7E0 + node host id. Not run on hardware: tests 75-87
 - Dead-link test feeds discovery traffic; TX poll every frame time while error active; cancel waits for TXBRP to clear.
 - Katapult assumed on every board (user 2026-11-27): board files katapult (G0B1 0x2000, F4 0x8000, H723 0x20000), hashes re-pinned; kiseki-cli bootloader over CAN; hardware tests 88/89; heating gated on #45 everywhere.
 - Still owed: hardware tests 75-89.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 050 (ksk-9xbc, todo)
+- hwtest 075 (ksk-zqxa, todo)
+- hwtest 077 (ksk-v15q, todo)
+- hwtest 078 (ksk-a7md, todo)
+- hwtest 079 (ksk-f3gb, todo)
+- hwtest 080 (ksk-fdev, todo)
+- hwtest 081 (ksk-xp3e, todo)
+- hwtest 082 (ksk-oef8, todo)
+- hwtest 083 (ksk-wpnl, todo)
+- hwtest 084 (ksk-jy7w, todo)
+- hwtest 086 (ksk-yov4, todo)
+- hwtest 087 (ksk-tuhp, todo)
+- hwtest 088 (ksk-3gvg, todo)
+- hwtest 089 (ksk-ficf, todo)

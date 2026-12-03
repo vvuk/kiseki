@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 blocked_by:
     - blt-s6xx
@@ -16,7 +16,7 @@ Device::poll currently runs an unbounded catch-up loop, left on purpose for the 
 - [x] Motion tick from a hardware interrupt (SysTick, 20 kHz), bounded step bursts
 - [ ] fw-core: split poll so the ISR path has no catch-up loop and poll handles only messages (fw-core change, not done: see summary)
 - [x] Sim and e2e test still pass (sim and fw-core untouched apart from two additive accessors)
-- [ ] ISR time measured on the G0 — hardware check: see docs/hardware-test-queue.md #10, #13, #14
+- [ ] ISR time measured on the G0 — hardware check: see hwtest 10, #13, #14
 
 ## Summary of Changes (firmware; hardware verification pending)
 
@@ -46,3 +46,9 @@ Device::poll currently runs an unbounded catch-up loop, left on purpose for the 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Motion tick runs from SysTick at 20 kHz with bounded step bursts. The open item 'split poll so the ISR path has no catch-up loop' was done later by the core split (MotionCore/HouseCore/LinkCore, MotionCtx owned by the SysTick interrupt; ksk-dhie steps 2-3, ksk-2v2n). Hardware checks owed: #10, #13, #14 (tick cost since measured: #148-#152, #158, #167).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 010 (ksk-sbxc, todo)
+- hwtest 013 (ksk-7ig9, todo)
+- hwtest 014 (ksk-d4q2, todo)

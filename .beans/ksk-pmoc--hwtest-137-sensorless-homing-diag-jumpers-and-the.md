@@ -1,0 +1,31 @@
+---
+# ksk-pmoc
+title: "hwtest 137: Sensorless homing: DIAG jumpers and the DIAG input at rest"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-2l99
+---
+
+Hardware test 137 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 137" or "#137" mean this bean).
+
+Implementation: blt-mupm, ksk-mted
+
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+
+- [ ] **Closes:** the DIAG route of `endstop stall=` (blt-mupm, ksk-mted):
+  the board files' `diag` pins and jumpers (Octopus J16/J17, SKR X-DIAG),
+  the polarity (DIAG active high, idle low through the 10K pull-up).
+- **Equipment:** the Trident (`configs/printers/trident-octopus-ebb36.kdl`, jumpers
+  MOTOR0-DIAG and MOTOR1-DIAG fitted, no switches on DIAG0/DIAG1), motor
+  supply on; optionally a scope on DIAG0.
+- **Do:** `machine`, then `endstops` with the motors enabled and still;
+  then pull one jumper and read again; then `driver status` on MOTOR0.
+- **Expected:** both DIAG inputs read not triggered at rest with the
+  jumpers fitted (the module drives DIAG low; idle high would mean the
+  jumper is missing and the board pull-up wins, or the module's DIAG is
+  not push-pull: then homing refuses with "reads active at standstill");
+  with a jumper pulled the input reads high (pull-up). Record what was
+  seen.

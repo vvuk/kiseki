@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: high
 created_at: 2026-11-29T04:07:11Z
-updated_at: 2026-11-29T07:28:14Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User concern 2026-11-28: many toolhead boards use the STM32G0B1CB or similar 128 KiB parts and carry an extruder, thermistors, heater outputs, a probe and often an LDC1612 on I2C. With Katapult's 8 KiB the application has 120 KiB. At opt-level 2 the EBB36 CAN image was 104 KiB (15 % margin) before the contexts split; during the split one EBB36 image overflowed by 64 bytes before being trimmed. The eddy probe on the EBB36 is not in the image yet.
@@ -64,3 +64,9 @@ Do after ksk-dhie step 2 lands (code size is moving).
 ## Landed 2026-11-28
 
 EBB36 CAN 96,268 B (78 %), CAN + probe 107,636 B (88 %, listed exception at 90 %, follow-up ksk-01vg), USB 94,484 B, USB + probe 106,024 B; SKR 154,660 B; H723 161,072 B. SKR image on hardware after the change: boots, 'opt-level 2' in the boot log, idle tick typical 54, fast path 25. The 128 KiB code shape (device static in zero-initialised memory, level s) has not run on hardware: test #162.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 160 (ksk-3jz7, todo)
+- hwtest 161 (ksk-silu, todo)
+- hwtest 162 (ksk-e9cz, todo)

@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T01:37:13Z
-updated_at: 2026-11-28T03:21:31Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -51,3 +51,8 @@ within 0.11 mm and fault. Hardware tests 97-99 ([probe-host]).
 
 
 Delta review round: homed probe approach floor (trigger - 1.5 mm, min 0.3 mm) with fault and advice; probe readout shows far explicitly; procedure step to check a numeric reading near the bed; zjog up bounded by the axis top when Z was known; broken-coil VERIFY plus hardware tests 101 (cut/shorted coil, homed floor), 94 expected fixed, 95 top note; one-sample flag lag documented; offset and far-rehome sim tests; fw-support test command in fw/README.md.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 090 (ksk-tt7q, todo)
+- hwtest 098 (ksk-4zed, todo)

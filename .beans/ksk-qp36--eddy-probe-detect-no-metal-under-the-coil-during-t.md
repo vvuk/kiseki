@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T03:01:16Z
-updated_at: 2026-12-01T20:12:18Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -24,3 +24,24 @@ Built 2026-12-01 on branch `eddyprep` (host only; no wire, fw-core or firmware c
 - `home-max-approach` (probe config, default 10 mm, PROPOSED): the unhomed approach bound instead of the axis travel; faults with a message naming the causes.
 - Simulator faults `SimProbeFault::Far` and `NoMetal`; tests: no metal (always far) stops after 10 mm, valid free-air readings stop after 10 mm, implausible start (16 MHz CLKIN under a 12 MHz config) refused, stuck in range stops after one step, frozen mid-approach at 3.2 mm stops at 2.0 mm, coil lifted mid-approach stops within one step; existing mid-approach device-stop tests now inject while a step moves.
 - Docs: `docs/eddy-probe.md` "Approach bounds" (hazard, mechanism, bound table; device vs host argument), config, host-architecture, user guide pages 05, 06, 08; decisions rows; hardware tests 190-194.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 091 (ksk-mvdz, todo)
+- hwtest 092 (ksk-gnmt, todo)
+- hwtest 093 (ksk-qu1c, todo)
+- hwtest 094 (ksk-poe0, todo)
+- hwtest 095 (ksk-kkee, todo)
+- hwtest 096 (ksk-p9zv, completed)
+- hwtest 097 (ksk-7a2b, todo)
+- hwtest 099 (ksk-0pno, todo)
+- hwtest 100 (ksk-t3es, todo)
+- hwtest 101 (ksk-3o98, todo)
+- hwtest 102 (ksk-7tiz, todo)
+- hwtest 103 (ksk-v30n, todo)
+- hwtest 105 (ksk-f53i, todo)
+- hwtest 190 (ksk-o1yy, todo)
+- hwtest 192 (ksk-hcwm, todo)
+- hwtest 193 (ksk-cwj1, completed)
+- hwtest 194 (ksk-r41k, todo)
+- hwtest 195 (ksk-09w7, todo)

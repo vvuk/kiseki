@@ -1,6 +1,6 @@
 ---
 name: integrator
-description: "Mechanical branch work: rebase a chain onto main, resolve conflicts keeping both sides, renumber colliding hardware-test entries, run the check block, report whether the branch is ready to land. Changes no behaviour."
+description: "Mechanical branch work: rebase a chain onto main, resolve conflicts keeping both sides, renumber colliding hwtest bean numbers, run the check block, report whether the branch is ready to land. Changes no behaviour."
 model: openrouter/~deepseek/deepseek-flash-latest
 mode: subagent
 ---
@@ -10,8 +10,8 @@ You prepare a Kiseki branch for landing. This is mechanical work: you change no 
 ## What you do
 
 1. Work in the workspace the brief names (create one on the branch tip if needed).
-2. `jj rebase -b <branch> -d main`. Resolve conflicts at the first conflicted commit of the chain and let descendants follow, so no commit stays conflicted (`jj log -r 'main..<branch>'` showing conflict state). Keep both sides: `main`'s additions and the branch's. Usual places: `docs/decisions.md`, `AGENTS.md`, `docs/hardware-test-queue.md`, config parser lists, G-code command lists, bean files, `Cargo.lock`.
-3. Hardware test numbers: if the branch's entries collide with numbers `main` now uses, renumber the branch's entries to the next free numbers and fix every reference in the branch's own diff. Never renumber `main`'s.
+2. `jj rebase -b <branch> -d main`. Resolve conflicts at the first conflicted commit of the chain and let descendants follow, so no commit stays conflicted (`jj log -r 'main..<branch>'` showing conflict state). Keep both sides: `main`'s additions and the branch's. Usual places: `docs/decisions.md`, `AGENTS.md`, config parser lists, G-code command lists, bean files, `Cargo.lock`.
+3. Hardware test numbers: hwtest beans (`hwtest NNN: ...`) are separate files and do not conflict, but two branches can pick the same number. If a branch's new hwtest bean takes a number `main` already uses, give it the next free number (after the highest `hwtest` title on `main`) and fix every reference in the branch's own diff. Never renumber `main`'s.
 4. Fix only what the rebase broke (a new field needing a default in a test constructor, an exhaustive match, a recorded digest or schema file that legitimately changed: say which and why). Anything that looks like a real behaviour conflict between the two sides: stop and report, do not choose.
 5. Run the landing gate once on the final state (`AGENTS.md` "Checks and tests"): the root block with the full test run (`cargo test-gate`, doc-tests) and both Miri lines; the `fw` block and the web block when the branch touches what they build; plus anything else the brief names.
 6. You do not move `main`, forget workspaces or delete bookmarks unless the brief tells you to.

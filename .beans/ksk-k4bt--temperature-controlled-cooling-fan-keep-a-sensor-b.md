@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-30T22:16:26Z
-updated_at: 2026-11-30T22:23:26Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User request 2026-11-30: a fan bound to a temperature sensor with a target and setpoint range, for MCU / stepper-driver cooling; must never abort because the temperature does not fall. Needs temperature-only sensors (part of ksk-ttnj).
@@ -17,3 +17,7 @@ Host-side, no wire or firmware change. kiseki-thermal/src/cooling.rs: CoolingFan
 ## Periph review fix round (2026-11-30)
 
 Cool fan: no device backstop when capped (ksk-8e93 for the hysteresis), start wait 2 s and stale reading 1 s for a sensor on another device, max-temp hold counts time with readings. See docs/thermal.md and the PROPOSED rows in docs/decisions.md.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 180 (ksk-o6np, todo)

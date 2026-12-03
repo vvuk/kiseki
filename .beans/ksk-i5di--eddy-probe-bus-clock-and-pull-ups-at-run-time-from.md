@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T22:12:44Z
-updated_at: 2026-12-03T01:40:44Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Firmware applies EddyProbeConfig::bus_mode (already on the wire) when it builds the I2C driver per configure (STM32 Port::open, RP2040 likewise); poll period and transfer timeout from kiseki_proto::eddy_probe_timing at run time, instead of refusing a mismatch with the compiled mode. Remove KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS and their build-hash terms. Pins stay compile time. EBB36 flash size ignored for now (user 2026-12-02). After ksk-g6xe.
@@ -29,3 +29,23 @@ Firmware applies EddyProbeConfig::bus_mode (already on the wire) when it builds 
 ## Summary of Changes
 
 Eddy probe bus clock and pull-ups applied at run time from EddyProbeConfig::bus_mode (STM32, RP2040, shared task re-opens on a mode change); KISEKI_EDDY_PROBE_KHZ/PULLUPS removed from build options and hash (closes ksk-ekpa); defaults 400 kHz external on every chip; settings on `i2c-bus` (board, printer, from= override), probe names it with bus=; configs, docs, tests migrated. Reviewed, one fix round, landed 2026-12-02. EBB36 probe image 60 B over budget: ksk-k1u0.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 091 (ksk-mvdz, todo)
+- hwtest 092 (ksk-gnmt, todo)
+- hwtest 093 (ksk-qu1c, todo)
+- hwtest 094 (ksk-poe0, todo)
+- hwtest 095 (ksk-kkee, todo)
+- hwtest 096 (ksk-p9zv, completed)
+- hwtest 097 (ksk-7a2b, todo)
+- hwtest 099 (ksk-0pno, todo)
+- hwtest 100 (ksk-t3es, todo)
+- hwtest 101 (ksk-3o98, todo)
+- hwtest 102 (ksk-7tiz, todo)
+- hwtest 103 (ksk-v30n, todo)
+- hwtest 105 (ksk-f53i, todo)
+- hwtest 192 (ksk-hcwm, todo)
+- hwtest 193 (ksk-cwj1, completed)
+- hwtest 195 (ksk-09w7, todo)
+- hwtest 246 (ksk-xpca, todo)

@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-27T23:57:43Z
-updated_at: 2026-11-28T05:33:45Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -52,3 +52,22 @@ Deferred: ksk-fu66 (SPI modules), ksk-mted (StallGuard/DIAG), ksk-90f8 (other UA
 - Socket jobs need a quiet device (`Device::socket_quiet`: no stream running/queued, no stop group slot, no pin toggle scheduled); refusal `MotorActive` (stream) else `Busy`; `Device::take_socket_job` re-checks at take (firmware and sim use it); while a socket job is taken, stream starts, joins, trigger arms and pin toggles get `SocketBusy` (new variant in EnqueueError, GroupError, PinError).
 - Host: `read/write_driver_reg` turn `Busy` into an error naming the reason; bring-up socket hint for `Busy`.
 - Docs: invariant in tmc2209.md, protocol.md, decisions row; host-loss/VM-cycle note; hardware test 125 made safe, 126 (c) pin check, tests 127-131. Beans ksk-ntys (runtime GSTAT poll), ksk-exc3 (timer-capture receive).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 116 (ksk-j5rc, todo)
+- hwtest 117 (ksk-gkhm, todo)
+- hwtest 118 (ksk-eht6, todo)
+- hwtest 119 (ksk-dxkz, todo)
+- hwtest 120 (ksk-ywgi, todo)
+- hwtest 121 (ksk-amrx, todo)
+- hwtest 122 (ksk-sh90, todo)
+- hwtest 123 (ksk-whao, todo)
+- hwtest 124 (ksk-k7n4, todo)
+- hwtest 125 (ksk-teka, todo)
+- hwtest 126 (ksk-51x1, todo)
+- hwtest 127 (ksk-kvbs, todo)
+- hwtest 128 (ksk-g9hc, todo)
+- hwtest 129 (ksk-m6is, todo)
+- hwtest 130 (ksk-1a42, todo)
+- hwtest 131 (ksk-dmyl, todo)

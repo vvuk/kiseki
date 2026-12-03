@@ -5,11 +5,11 @@ status: todo
 type: task
 priority: low
 created_at: 2026-11-26T19:28:55Z
-updated_at: 2026-11-27T07:45:08Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 ---
 
-The SKR's `output "PS-ON"` (PC13, header J6) has an UNVERIFIED active level that depends on the attached relay/PSU module. The firmware leaves every `output` hi-Z (input, no pull) and never exposes it. Before PS-ON can be driven: the user names the module and its level, the printer config states it, and the firmware/protocol get a safe way to drive it (default off). Hardware check: docs/hardware-test-queue.md #21.
+The SKR's `output "PS-ON"` (PC13, header J6) has an UNVERIFIED active level that depends on the attached relay/PSU module. The firmware leaves every `output` hi-Z (input, no pull) and never exposes it. Before PS-ON can be driven: the user names the module and its level, the printer config states it, and the firmware/protocol get a safe way to drive it (default off). Hardware check: hwtest 21.
 
 
 ## Correction from the user (2026-11-26)
@@ -21,3 +21,7 @@ PS-ON does not work the way this bean assumed. It is just PC13, a generic output
 
 - [x] Board file comment fixed (no board-defined active level; undriven until a config assigns it); fw README, gen.rs docs, decisions.md, hardware test #21 updated
 - [ ] Driving it belongs to the config-named outputs work (not done here)
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 021 (ksk-pq4p, todo)

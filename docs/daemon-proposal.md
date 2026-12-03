@@ -9,8 +9,7 @@ recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host daemon" in
 its row there says. Section 12 says what slice 1 built, section 13 what
 slice 2 built, each with its differences from sections 1 to 9; slices 3 to
 5 are not built (beans ksk-12l3, ksk-htax, ksk-u9b3). Nothing here has run
-against a real device: hardware tests #196 to #201 in
-[hardware-test-queue.md](hardware-test-queue.md). The daemon wraps code that exists (`kiseki-machine`,
+against a real device: hardware tests hwtest 196 to 201. The daemon wraps code that exists (`kiseki-machine`,
 `kiseki-gcode::job`, the telemetry tap) and adds no motion, thermal or
 protocol behaviour.
 
@@ -347,8 +346,8 @@ Only where they attach; their design is not part of this proposal.
 * **By hand.** `kiseki-daemon --config configs/printers/<x>.kdl --sim` runs a
   virtual-time printer **paced at 1x by default** (`--pace N`,
   `--realtime` as the CLI): an unpaced idle world would spin through
-  virtual time. Real devices: every claim goes into
-  `docs/hardware-test-queue.md` with slice 2.
+  virtual time. Real devices: every claim gets an hwtest
+  bean with slice 2.
 
 ## 9. Build plan
 

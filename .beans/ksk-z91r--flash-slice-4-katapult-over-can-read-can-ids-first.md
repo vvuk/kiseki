@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T05:27:17Z
-updated_at: 2026-12-02T19:35:56Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-qec4
 ---
 
@@ -68,3 +68,9 @@ Built on the simulator and an in-memory CAN bus only; NOT run on hardware
   the 120 KiB application area (budget 90 %).
 - Deferred: ksk-wfxv (vcan test of the SocketCAN path; another-schema CAN
   case in the simulator).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 236 (ksk-dlhg, todo)
+- hwtest 237 (ksk-lkhx, todo)
+- hwtest 238 (ksk-oho7, todo)

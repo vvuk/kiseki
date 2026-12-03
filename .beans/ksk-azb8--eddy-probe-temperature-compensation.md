@@ -5,7 +5,7 @@ status: scrapped
 type: feature
 priority: normal
 created_at: 2026-11-28T01:53:35Z
-updated_at: 2026-12-01T20:49:31Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -32,3 +32,7 @@ Deferred from ksk-g84e. The frequency-to-height map drifts with coil and bed tem
 ## Reasons for Scrapping
 
 User decision 2026-12-01: temperature compensation is not wanted; the drift is ignored. Calibration and homing are done at whatever temperature the user chooses, with no compensation (docs/eddy-probe.md 'Temperature drift', docs/decisions.md). Hardware test 104 stays as information only.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 104 (ksk-rsqz, todo)

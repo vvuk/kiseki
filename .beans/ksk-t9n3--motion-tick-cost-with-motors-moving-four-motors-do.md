@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: critical
 created_at: 2026-11-29T08:06:18Z
-updated_at: 2026-11-29T21:51:48Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Bench stream on the SKR Mini (2026-11-29, see ksk-9l68 for the table): one moving motor adds about 80 device ticks per tick (idle 53 -> 134-138 of 400); four motors replaying the test print cost 546 and fault (Late) within three ticks; each segment start costs 1400-1550 in one tick; enqueue handling holds the device lock up to 4517 ticks; entry lateness saturates its counter. The evaluator's per-tick step itself is three 64-bit additions and a shift, so most of the cost is around it.
@@ -182,3 +182,9 @@ or falls with hardware test #73 (`step.rs` `MAX_STEPS_PER_TICK`).
 - Minor 8: EBB36 + probe 91.8 % after minor 2: 92 % kept PROPOSED.
 - Minor 4: bean ksk-ppyp. Minor 7: assumption in protocol.md, #166.
 - [ ] Hardware #166: session end and back-pressure on USB and CAN.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 164 (ksk-7abj, todo)
+- hwtest 165 (ksk-tlnm, todo)
+- hwtest 166 (ksk-n78j, todo)

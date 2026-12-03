@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-01T20:04:47Z
-updated_at: 2026-12-01T21:11:27Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-a7ay
 ---
 
@@ -52,3 +52,8 @@ or signalled), CLI/web text no longer claims an end; SIGHUP bursts coalesce
 treats uncuttable text as changed; web Abort and Reload ask for a confirm;
 tests for a failed reload bring-up, abort during reload/reconnect, SIGHUP
 storms, braces in strings. Reconnect still has no web confirm (pre-existing).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 220 (ksk-e2i4, todo)
+- hwtest 221 (ksk-mt7y, todo)

@@ -1,0 +1,28 @@
+---
+# ksk-kf9v
+title: "hwtest 143: Z tilt: convergence on the real bed, probe repeatability"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-jnvq
+---
+
+Hardware test 143 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 143" or "#143" mean this bean).
+
+Implementation: none named by a bean id (see "Closes" below)
+
+- [ ] **Closes:** convergence within `tolerance 0.01` on a real bed and
+  the probe's repeatability against `sample-tolerance 0.01`.
+- **Equipment:** the Trident with its switch probe on the EBB36, bed at
+  printing temperature (heat-soaked 10 min).
+- **Do:** (a) `probe-at 150 150` ten times; (b) loosen nothing, turn one
+  lead screw by hand about a quarter turn with the motors released, then
+  `home; z-tilt`; (c) `z-tilt` again right after.
+- **Expected:** (a) range of the ten heights at most 0.005 mm (half of
+  `sample-tolerance`: two samples then agree within it; record it; if
+  larger, raise `sample-tolerance` and `tolerance` together to twice the
+  range); (b) "done after" 2 to 4 rounds, final spread at most 0.01 mm, the printed per-iteration
+  heights shrinking each round; (c) round 0 already within tolerance
+  ("already level, nothing moved") or one small round.

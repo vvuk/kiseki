@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-12-01T17:30:02Z
-updated_at: 2026-12-01T18:01:26Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Hardware test #186 (2026-12-01, SKR, drivers off): profile c at 14 steps/tick with four reversing motors lost 18 motion ticks; 2101 ticks over the period; longest tick 1738 of 800; no guard trip, no Late, positions bit-exact. Reversing-4 sweep: first failure at N=8 (1 tick lost, longest 1513), N=15 fails twice. Steady series clean to 25 on 1-4 motors (typical 552 at 4 motors, N=25). The long ticks are segment-start ticks (fast path 1637, lock holds about 5465); cause not found. The average cost model is not the limiter. Blocks deciding the SKR/EBB36 burst limits (ksk-afus). Results: ~/.cache/kiseki-bench-checkpoint/RESULTS-bench186-2026-12-01.md, bench186/.
@@ -49,3 +49,8 @@ doubled up (run-to-run variation in #186).
 - The grid is anchored once on the first SysTick trigger (entry minus the SysTick counter's elapsed count) and never moved by entry jitter (the first build re-anchored on each earlier entry).
 - Docs: timed build effect, simulator does not model entry jitter, `segment` is an estimate that may include a chore (#188/#189 criteria no longer add one), tick guard bounds tight.
 - Lag reporting: user decision 2026-12-01 recorded (no stop, counters read by the host; bean ksk-445a).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 188 (ksk-nnix, completed)
+- hwtest 189 (ksk-1ddv, completed)

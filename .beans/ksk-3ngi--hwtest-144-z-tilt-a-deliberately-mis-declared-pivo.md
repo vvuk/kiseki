@@ -1,0 +1,27 @@
+---
+# ksk-3ngi
+title: "hwtest 144: Z tilt: a deliberately mis-declared pivot"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-jnvq
+---
+
+Hardware test 144 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 144" or "#144" mean this bean).
+
+Implementation: none named by a bean id (see "Closes" below)
+
+- [ ] **Closes:** the divergence detection and the undo on real hardware.
+- **Equipment:** the Trident, homed, with a deliberate bed tilt that has a
+  left/right component: the FRONT-LEFT screw turned a quarter turn by
+  hand, motors released, then homed (a rear-screw tilt is along Y only,
+  which swapped front pivots correct anyway, so the undo would not be
+  exercised).
+- **Do:** swap the X of `z-front-left` and `z-front-right` in a scratch
+  copy of the config; `home; z-tilt`; then `probe-at` the three points.
+- **Expected:** the run stops after the second probing pass with
+  "diverging ... pivots are probably mis-declared ... undone", Z still
+  homed; the three `probe-at` heights match the ones before the run within
+  the probe repeatability (the undo restored the bed).

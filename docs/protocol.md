@@ -1171,7 +1171,7 @@ per key `PROBE` (A on `0x700`, B on `0x701`) and `READ_ID`.
 Implemented for the STM32 FDCAN (`fw/kiseki-fw-stm32/src/can_link.rs`)
 over `kiseki_fw_core::can_port::CanPort`, which the simulator's CAN device
 also runs (one implementation). **Not run on hardware**
-(docs/hardware-test-queue.md 75-87). Status per duty:
+(hwtest 75-87). Status per duty:
 
 - Feed every received frame to `CanNode::on_frame` with
   `Device::host_active()`; send its reply frame; on `read_identity` send
@@ -1410,9 +1410,8 @@ Guarantees now:
 - **Assumption: the simulator's drain rate.** `SimTx::FIRMWARE` drains
   one datagram per motion tick. This is a model of the USB CDC-ACM IN
   path, not a measurement; the hardware run reproduced the failure it
-  predicted (profile b), and the fix held there (hardware-test-queue
-  #164). No CAN drain model exists (CAN drains slower); the CAN
-  back-pressure path is hardware-test-queue #166.
+  predicted (profile b), and the fix held there (hwtest 164). No CAN drain model exists (CAN drains slower); the CAN
+  back-pressure path is hwtest 166.
 
 ## Streamer liveness (host)
 
@@ -1459,8 +1458,7 @@ fills depends on its bench feature (`fw/README.md`, "Bench variants";
   queue and reply matching"); partial frames discarded on a USB session
   reset.
 
-Measured values: pending hardware run (`docs/hardware-test-queue.md`
-#163). Worst-case encodings are below the 64-byte reply limit (Waits
+Measured values: pending hardware run (hwtest 163). Worst-case encodings are below the 64-byte reply limit (Waits
 57 B, Motion 28 B by the review's count; kiseki-proto test
 `timing_pages_fit` checks every page with every field at its maximum).
 

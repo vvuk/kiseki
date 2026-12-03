@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 blocked_by:
     - blt-s6xx
@@ -27,10 +27,18 @@ Implement the Link trait over USB (reliable ordered datagrams; decide CDC-ACM wi
 - Size: text 35728, data 80, bss 4352.
 - fw/README.md: flash, find device, identify/clock/call, expected output, troubleshooting.
 
-- [ ] hardware check: see docs/hardware-test-queue.md #3, #4, #5, #6, #9
+- [ ] hardware check: see hwtest 3, #4, #5, #6, #9
 
 
 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 USB CDC-ACM link and Identify are built and have run on the real board (AGENTS.md status). Remaining formal checks: #3, #4, #5, #6, #9 in docs/hardware-test-queue.md.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 003 (ksk-9ht0, todo)
+- hwtest 004 (ksk-pctj, todo)
+- hwtest 005 (ksk-boy7, completed)
+- hwtest 006 (ksk-74yk, todo)
+- hwtest 009 (ksk-l58r, todo)

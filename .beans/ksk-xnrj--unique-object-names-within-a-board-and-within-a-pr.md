@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-12-03T01:18:11Z
-updated_at: 2026-12-03T02:14:38Z
+updated_at: 2026-12-02T12:00:00Z
 blocked_by:
     - ksk-i5di
 ---
@@ -40,3 +40,8 @@ User decision 2026-12-02: every named object in a board file must have a name un
 - Docs: board-definition.md and config.md inventories, decisions rows,
   hardware tests 245 (note) and 247, user guide examples.
 - ksk-8l3k (stale AGENTS.md fw lines) scrapped: main already fixed them.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 191 (ksk-fbkj, completed)
+- hwtest 247 (ksk-gicx, todo)

@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-27T07:06:00Z
-updated_at: 2026-11-27T07:58:10Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User decision 2026-11-26. (1) Each device has a unique id derived from the chip id, with an explicit override possible when compiling the firmware. (2) This id appears in the USB identifier (serial string, so /dev/serial/by-id shows it) and is returned by an early identify command. (3) The host sends this identify to every CAN device at start. (4) CAN devices in the printer config are specified by this identifier, NOT by node id; the node-id to device-id mapping is figured out on every host start. (5) USB devices may still be given by port path (accepted). Open design points to settle in implementation: how CAN node ids are assigned/discovered on a bus before identities are known (enumeration/arbitration scheme), id format and length, and whether USB devices can also be found by id.
@@ -82,3 +82,8 @@ carrying its key; twin check only before assignment; one tree walk
 (another only after a loss indicator); bit rate 1 Mbit/s default,
 `link "can" bitrate=`, `KISEKI_CAN_BITRATE`; SocketCAN receive filters;
 `--sim` puts CAN devices on the simulated bus (CoreXY smoke test).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 049 (ksk-71pu, todo)
+- hwtest 050 (ksk-9xbc, todo)

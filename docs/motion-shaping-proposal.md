@@ -16,7 +16,7 @@ differs from the recommendation below in these points:
    optimisation (bean ksk-g79n). The recommendation's item 3 ("before PA on
    a CAN toolhead: longer E segments and deeper queues") was likewise not
    needed on the simulator; it stays open for real CAN hardware
-   (hardware-test-queue #176).
+   (hwtest 176).
    **Update 2026-11-30 (user decision, ksk-s9ay / ksk-g79n): the cubic
    half is now built**, differently from D: not a per-batch refit with a
    rate trigger and its own 0.05 µstep budget, but a cubic tried inside the

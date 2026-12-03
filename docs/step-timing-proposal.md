@@ -30,7 +30,7 @@ burst build's rates: PWM edges 800 us, minimum sensor interval 1.6 ms);
 and the event handler's hot path is hand-shaped (target about 200
 cycles per step; reached about 385 on the QEMU bench, from 636; ksk-3380,
 `docs/motion.md` "Handler cost"). Both built, not yet measured on
-hardware (`docs/hardware-test-queue.md` #173).
+hardware (hwtest 173).
 
 Status (history): ACCEPTED by the user on 2026-11-29 with every recommendation of
 section 8 (answers there); implementation in bean ksk-3kkc. **Round A done

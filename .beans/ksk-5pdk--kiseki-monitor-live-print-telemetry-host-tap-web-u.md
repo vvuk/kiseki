@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T08:37:33Z
-updated_at: 2026-11-28T19:03:31Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User request 2026-11-28. Separate tool, not in the host process.
@@ -41,3 +41,7 @@ User request 2026-11-28. Separate tool, not in the host process.
 - [x] Review of part 2 (1 blocker, 5 major, 9 minor, 7 polish); host-side wishes in ksk-tcro.
 - [x] Fix round: monitor sessions (a second print resets the page), min/max-preserving thinning everywhere (monitor history, backlog, /history, page), real drops only, one /history request per zoom, legends with latest values, status strip with sparklines, 12-column layout, readable segments/s with link-use gauges, travel dashed, phone table, cache headers, licence names.
 - [ ] Delta review of the fix round, then land.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 141 (ksk-u5r3, todo)

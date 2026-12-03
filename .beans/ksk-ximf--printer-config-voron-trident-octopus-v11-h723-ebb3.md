@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-28T07:20:25Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -18,3 +18,7 @@ Write printers/voron-trident.kdl once the EBB36 CAN firmware and the Octopus fir
 - [x] gap beans: ksk-o3tw (Z tilt), ksk-lb6k (controller fan), ksk-qlgv (LEDs), ksk-7dhw (32 microsteps queue guarantee); existing: ksk-mted, ksk-ttnj, ksk-jlm3, ksk-pg52, ksk-no9u, ksk-b255
 - [x] docs: config.md, decisions.md (PROPOSED), hardware tests 132-135
 - [ ] review and landing
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 132 (ksk-03vg, todo)

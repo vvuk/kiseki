@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-27T20:39:21Z
-updated_at: 2026-11-27T21:12:14Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -27,3 +27,7 @@ Fix round (review REVIEW-job):
 - Commit-time cold-extrusion fault decelerates to rest along the path first, then faults (PROPOSED detail).
 - Job files read as bytes and decoded lossily (64 KiB line cap); CLI restores the terminal on every exit path (signal exits, panics); signal during bring-up halts; stale abort doc comments fixed; decisions rows split.
 - Tests: pause bound on the test print, cancel while pausing, resume while pausing, panicking callback, non-UTF-8 file; guard test checks deceleration before the fault.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 066 (ksk-pkmu, todo)

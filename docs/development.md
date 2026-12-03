@@ -339,13 +339,14 @@ the dev profile stays `"s"`.
 - Debug probe, logic analyser, spare USB and CAN boards.
 - Board files in `configs/boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`, and
   the Octopus V1.1 family (`btt-octopus-v1.1` and its `-f407`, `-f429`,
-  `-f446`, `-h723` variants); only the first has run (see
-  `docs/hardware-test-queue.md`).
+  `-f446`, `-h723` variants); only the first has run (see the hwtest beans).
 
 Nothing in `fw/` is verified until it has run on the board. Every hardware
-test still owed is in `docs/hardware-test-queue.md` (ordered, with commands
-and expected results); add an entry whenever firmware gains something that
-needs hardware to check, and tick it with the measured numbers.
+test is an hwtest bean (`hwtest NNN: ...`, with commands and expected
+results; user decision 2026-12-02; `docs/hardware-test-queue.md` has the
+common setup and the rules): create one whenever firmware gains something
+that needs hardware to check, naming the implementation bean, and record
+the measured numbers in it when it runs.
 
 Host tests for firmware logic: `fw/kiseki-fw-support` (step timing, board ->
 resource tables) runs on the host with

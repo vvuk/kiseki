@@ -646,7 +646,7 @@ spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 ## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; EXPERIMENTAL)
 
 **Experimental; the default is burst.** Bench-tested on the SKR without
-driven motors (`docs/hardware-test-queue.md` #172, 2026-11-30, at the
+driven motors (hwtest 172, 2026-11-30, at the
 then 10 kHz tick): bit-exact at the limit, but the handler cost about 630
 cycles per step (limit SKR 1 step/tick, one motor 5), the tick at the
 limit ran close to the overrun guard's window (typical 677 of 800; the
@@ -657,7 +657,7 @@ decision 2026-11-30, ksk-3380): the handler's hot path is hand-shaped
 (about 385 cycles per step on the bench's count, target 200 not met, see
 "Arming") and the G0 timed motion tick is **5 kHz** (1600 device ticks);
 measured on the SKR without driven motors on 2026-11-30
-(`docs/hardware-test-queue.md` #173): handler 69.9 device ticks (about
+(hwtest 173): handler 69.9 device ticks (about
 560 cycles) per isolated step, 112.8 per entry when four motors share it
 (28.2 per step); the target of 200 cycles is not met (the QEMU count of
 385 undercounted the hardware). **Open finding:** on a single constant-rate

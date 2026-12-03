@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 ---
 
@@ -21,9 +21,9 @@ at the stream's start tick, so the gap is the host's lead time. The TMC2209's
 required time from ENN active to accepting STEP is **to be checked against
 the datasheet** (not cited here). Whether ENN is pulled up while the MCU pins
 are hi-Z (reset, bootloader) is unverified. Hardware checks:
-docs/hardware-test-queue.md #20, #26.
+hwtest 20, #26.
 - [x] Explicit enable endpoint, stream start refused on a released motor
-- [ ] hardware check: see docs/hardware-test-queue.md #20, #26, #31
+- [ ] hardware check: see hwtest 20, #26, #31
 
 ## Summary of Changes (2026-11-26, in progress until the hardware checks)
 
@@ -40,10 +40,16 @@ docs/hardware-test-queue.md #20, #26.
   'enabled while a stream exists' rule (`motion::update_enables`) is gone.
 - Idle release policy: OPEN, separate bean.
 
-Hardware check: see docs/hardware-test-queue.md #20, #26, #31.
+Hardware check: see hwtest 20, #26, #31.
 
 
 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 Motor enable as a protocol concept is built (protocol, fw-core, firmware, simulator, host). Hardware checks owed: #20, #26, #31.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 020 (ksk-h1ip, todo)
+- hwtest 026 (ksk-6zxa, todo)
+- hwtest 031 (ksk-ful0, completed)

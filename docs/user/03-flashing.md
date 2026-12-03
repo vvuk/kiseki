@@ -209,8 +209,8 @@ power cycle). Not run on hardware.
 
 **Hardware status: run on the simulator only** (a simulated RP2040 ROM and
 a fake Eddy USB); nothing has been flashed to a real RP2040 by this tool.
-The first real flashes are the Eddy USB entries of
-`docs/hardware-test-queue.md`.
+The first real flashes are the Eddy USB hwtest beans (hwtest 233
+to 235).
 
 For an RP2040 board (the BTT Eddy USB) the build tool writes through the
 RP2040's ROM bootloader over USB (method `rp2040-rom`, PICOBOOT); no

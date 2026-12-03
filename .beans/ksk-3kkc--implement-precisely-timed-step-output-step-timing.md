@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: high
 created_at: 2026-11-30T02:41:04Z
-updated_at: 2026-11-30T04:46:50Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Implements docs/step-timing-proposal.md (accepted with all section 8 recommendations; G0 tick 10 kHz). Migration plan section 7. Rounds: (A) steps 2+3: fw-support placement (chord, reciprocal), per-tick event table, merging and budget, DIR clamps, late fill, host property tests; fw-core evaluates one tick ahead, StepOutput carries fraction and d1, simulator records sub-tick step times, e2e checks. (B) step 4: G0 TIM2-compare event interrupt behind a build option, priorities 0 events / 1 M / 2 H+HAL, bench profiles, mirror STEP bits on EXP1 header pins (PB5/PB8/PB9) for the logic analyser. (C) driven motors comparison, timed output default, 10 kHz. (D) H723 DMA playback with dead-man, EBB36. Related: ksk-afus (step-limit profile fails; the event budget replaces the 25 steps/tick limit), ksk-dhie.
@@ -187,3 +187,11 @@ right after StartStream, with `BadStart` and no fault latched.
 - [x] four-motor print mix: interval-to-interval change 3.6 us median / 11.5 us p90 (timed) against 45.5 / 52.3 us (burst)
 - [ ] OPEN: on one constant-rate motor about 10 % of intervals deviate by more than 1 us (up to +-4.5 us), timed and burst; attributed (not proven) to interrupt-masked sections
 - [ ] `lead` calibration, driven motors, default switch, EBB36, H723
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 169 (ksk-fixw, todo)
+- hwtest 170 (ksk-6q8k, todo)
+- hwtest 171 (ksk-3uzb, todo)
+- hwtest 172 (ksk-nx6m, todo)
+- hwtest 173 (ksk-2247, todo)

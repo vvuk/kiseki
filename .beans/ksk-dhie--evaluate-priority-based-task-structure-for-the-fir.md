@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-11-29T00:25:29Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User question 2026-11-28: should the firmware be built on a lightweight Rust RTOS instead of managing tasks by hand?
@@ -104,3 +104,10 @@ Overruns (#167 profile b, 647 of 1.18 M ticks, four motors): the fast path alone
 ## Status note (stale-beans audit 2026-11-30)
 
 Steps 1-3 are built (interrupt priorities, MotionCore/HouseCore/LinkCore split, MotionCtx owned by SysTick and LinkCtx in thread mode; hardware gates #155, #158, #159, #167 owed, #158 first gate passed). Not being worked on now. Remains: step 4 (housekeeping in its own interrupt, only after #167), the EBB36 CAN+probe image still over its flash budget (user decision: raise the exception to 94 percent, or deeper size work), the optional masked-stretch instrument, and the hardware re-run of #167.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 155 (ksk-510v, todo)
+- hwtest 158 (ksk-0a8s, todo)
+- hwtest 159 (ksk-86dy, todo)
+- hwtest 167 (ksk-rn65, todo)

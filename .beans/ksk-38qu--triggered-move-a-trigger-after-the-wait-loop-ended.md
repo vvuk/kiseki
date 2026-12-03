@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: normal
 created_at: 2026-12-03T04:33:16Z
-updated_at: 2026-12-03T04:33:16Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 From the ksk-94fx review (2026-12-02, point 5), by code reading only; seen once in 16 probe homings on hardware (Ender 3, SKR + Eddy USB) as 'StopUnconfirmed([0])'.
@@ -15,3 +15,7 @@ kiseki-host trigger.rs: the wait loop ends at planned end + settle once no membe
 - [ ] Confirm on hardware: the stop-path detail logged when the at-rest branch is taken (trigger instant against the motion end and the motor device's disarm reply; whether the Triggered event arrived during the wait)
 - [ ] Fix direction: disarm the sensor device first (then no trigger can fire after the motor devices are disarmed), or decide the outcome from the disarm acks in that order
 - [ ] Simulator test that places a trigger in the gap
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 216 (ksk-j85s, completed)

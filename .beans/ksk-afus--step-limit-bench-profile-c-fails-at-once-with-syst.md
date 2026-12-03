@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-11-29T21:51:48Z
-updated_at: 2026-12-01T19:51:38Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Hardware 2026-11-29 (SKR, bench images at e52ca555, RAM and flash): profile c ends immediately with System/Late, detail 4236 / 6172 device ticks (10-15 periods), zero samples. Builder diagnosis: tick cost at the step limit at or above the 400-tick period, but the reported cost is more than the cost model explains. Next: tick-profile bench run on profile c; decide whether the advertised 25 steps/tick limit holds on the G0 at 20 kHz. Related: step-timing proposal (ksk-anuh).
@@ -71,4 +71,10 @@ The hardware session of 2026-11-30 measured the IDLE motion tick on the normal i
 
 ## Update 2026-11-30 (branch tick10k)
 
-#73 ran at 20 kHz (results in docs/hardware-test-queue.md #73). The user decided to run G0 burst images at 10 kHz (800 device ticks). The cost model now carries the MEASURED terms (other 110, motor 33, emit 80, slot 8; plan 9, run 27, dir 10 estimated with +25 %), period 800, budget 700; the advertised limit is `BurstCost::advertised(driven motors)` (modelled tick <= 600): SKR 14, EBB36 25 (PROPOSED). Stays open until #186 confirms on the bench.
+#73 ran at 20 kHz (results in hwtest 73). The user decided to run G0 burst images at 10 kHz (800 device ticks). The cost model now carries the MEASURED terms (other 110, motor 33, emit 80, slot 8; plan 9, run 27, dir 10 estimated with +25 %), period 800, budget 700; the advertised limit is `BurstCost::advertised(driven motors)` (modelled tick <= 600): SKR 14, EBB36 25 (PROPOSED). Stays open until #186 confirms on the bench.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 073 (ksk-f1hy, scrapped)
+- hwtest 171 (ksk-3uzb, todo)
+- hwtest 186 (ksk-cgxj, todo)

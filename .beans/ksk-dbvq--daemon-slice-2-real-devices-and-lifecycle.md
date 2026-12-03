@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-11-30T22:18:01Z
-updated_at: 2026-12-01T20:08:14Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-a7ay
 ---
 
@@ -30,3 +30,12 @@ Built 2026-12-01 on branch `daemon2` (simulator and pty only; NOT run on hardwar
 - Docs: proposal section 13 (safety argument, measurements), user page 9, decisions rows, hardware tests #196 to #201, dev guide, AGENTS.md.
 
 Not built (bean ksk-2j7t): config.reload/SIGHUP, machine.abort, queue.clear, log.get, files.list off the intake, join server threads. Signals: the daemon releases the motors at SIGTERM (PROPOSED, question for the user). Hardware: tests #196 to #201.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 196 (ksk-yy3i, todo)
+- hwtest 197 (ksk-pech, completed)
+- hwtest 198 (ksk-x37f, todo)
+- hwtest 199 (ksk-byr5, todo)
+- hwtest 200 (ksk-u50a, todo)
+- hwtest 201 (ksk-vuuz, todo)

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-11-29T01:17:37Z
-updated_at: 2026-11-29T01:58:05Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Measured on the SKR Mini (2026-11-28): max SysTick entry lateness 2897 device ticks, attributed to site 'log' by the lateness instrumentation, every 10 s when the statistics lines are written. Delta review of ksk-2v2n, from the code: defmt-rtt masks interrupts (no BASEPRI on the G0) for the whole encode and copy of each line, so this happens with no probe attached too; non-blocking mode only removes the wait for buffer room.
@@ -35,3 +35,8 @@ gate; owner/panic decisions moved into `Gate` (`owned`, `finish`) and
 tested through a Sim that mirrors the glue; panic message waits up to
 200 x 1 ms for room, then discards the oldest unread lines; report is a
 `println!` (every DEFMT_LOG level).
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 153 (ksk-mdqk, todo)
+- hwtest 154 (ksk-fmdb, todo)

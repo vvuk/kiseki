@@ -4,7 +4,7 @@ title: 'Eddy probe: first run on the Ender 3 (hardware tests 195, 190-194, 90-10
 status: todo
 type: task
 created_at: 2026-12-01T20:12:25Z
-updated_at: 2026-12-01T20:12:25Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -20,3 +20,27 @@ First hardware run of the eddy probe on the Ender 3 (SKR Mini E3 V3.0, coil boar
 - [ ] 194 approach bounds on hardware; revisit the PROPOSED numbers (step 1 mm, ratio 0.5, plausibility span, home-max-approach 10 mm) with the measured coil
 - [ ] 98, 97, 99, 100, 101, 102, 103, 104
 - [ ] Raise Z position-max to the real travel after 97
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 090 (ksk-tt7q, todo)
+- hwtest 091 (ksk-mvdz, todo)
+- hwtest 092 (ksk-gnmt, todo)
+- hwtest 093 (ksk-qu1c, todo)
+- hwtest 094 (ksk-poe0, todo)
+- hwtest 095 (ksk-kkee, todo)
+- hwtest 096 (ksk-p9zv, completed)
+- hwtest 097 (ksk-7a2b, todo)
+- hwtest 098 (ksk-4zed, todo)
+- hwtest 099 (ksk-0pno, todo)
+- hwtest 100 (ksk-t3es, todo)
+- hwtest 101 (ksk-3o98, todo)
+- hwtest 102 (ksk-7tiz, todo)
+- hwtest 103 (ksk-v30n, todo)
+- hwtest 104 (ksk-rsqz, todo)
+- hwtest 190 (ksk-o1yy, todo)
+- hwtest 191 (ksk-fbkj, completed)
+- hwtest 192 (ksk-hcwm, todo)
+- hwtest 193 (ksk-cwj1, completed)
+- hwtest 194 (ksk-r41k, todo)
+- hwtest 195 (ksk-09w7, todo)

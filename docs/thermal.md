@@ -3,7 +3,7 @@
 Status: implemented on the simulator (device logic in `kiseki-fw-core`,
 host in `kiseki-thermal`, `kiseki-config`, `kiseki-machine`, G-code);
 STM32 firmware wired (ADC task, outputs) but **not verified on
-hardware** (`docs/hardware-test-queue.md`, #51-#60). Decisions are
+hardware** (hwtest 51-60). Decisions are
 PROPOSED unless marked (`docs/decisions.md`, "Thermal"). Epic ksk-11g0.
 
 | concern | code |
@@ -390,11 +390,11 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   first instructions drive it inactive, as for every output. Behind
   Katapult with double-reset entry that hi-Z time includes Katapult's
   ~0.5 s wait (`docs/katapult-interface.md`); see the boot-pulse finding
-  in `docs/hardware-test-queue.md` #174/#174b (OPEN). The fan timers are
+  in hwtest 174/174b (OPEN). The fan timers are
   not frozen under a halted debugger (no DBGMCU freeze bits): a
   hardware-PWM fan keeps its duty while the core is halted.
 * **Bench**: `KISEKI_TEST_FANS` replaces the board's fans by free pins for
-  measurement (`fw/README.md`, `docs/hardware-test-queue.md`); `kiseki-cli
+  measurement (`fw/README.md`, hwtest beans); `kiseki-cli
   fan <index> <duty>` sets one raw. A test-fan image reports its own
   build hash (`KISEKI_TEST_FANS` mixed in), so a printer config's
   bring-up refuses it. Measured on the SKR 2026-11-30 (hardware test
@@ -481,7 +481,7 @@ fan "controller" output="main:FAN2" {
   print, off-delay and its restart on re-enable, Faulted, faulted release
   then off, recover, drivers energised before the session, unknown driver
   state, refresh, shutdown, config errors). Not run on
-  hardware (`docs/hardware-test-queue.md` #179).
+  hardware (hwtest 179).
 
 ### Temperature sensors without a heater (`temperature-sensor`)
 
@@ -606,7 +606,7 @@ fan "bay-fan" output="main:FAN1" {
   a full fan quadruples the loss), warmed through `SimThermal::ext_heat`
   and cooled by the `cool` fan naming it. Tests:
   `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/periph.rs`. Not
-  run on hardware (`docs/hardware-test-queue.md` #180).
+  run on hardware (hwtest 180).
 
 ## LEDs on switched outputs (`led`)
 
@@ -645,7 +645,7 @@ led "case" output="main:FAN0" {
   it alone.
 * **States**: device reset or power-on: off (the pin is driven inactive
   like every fan output, and the same boot-pulse caveat applies,
-  `docs/hardware-test-queue.md` #174b); host connect: `default`; machine
+  hwtest 174b); host connect: `default`; machine
   fault, device fault, host loss, session end: unchanged (the fan rule:
   only heaters go off); panic, HardFault, tick-overrun and bootloader
   entry: forced inactive with the fan pins.
@@ -655,8 +655,7 @@ led "case" output="main:FAN0" {
 
 User request 2026-11-30 (DECIDED: the feature), bean ksk-qlgv part 2;
 names, defaults, G-code keys and the fault behaviour accepted as built, user 2026-11-30. Simulator
-only: nothing here has run on hardware (`docs/hardware-test-queue.md`
-#182-#184).
+only: nothing here has run on hardware (hwtest 182-184).
 
 ```kdl
 neopixel "strip" output="main:Neopixel1" {

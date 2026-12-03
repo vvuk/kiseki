@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-ppoi
 ---
 
@@ -44,3 +44,16 @@ Hardware tests owed (add to docs/hardware-test-queue.md when built):
 ## Status note (stale-beans audit 2026-11-30)
 
 H723 firmware is built (USB, clock sync, thermal, inputs, motors on multi-port STEP, socket TMC2209 UART, review rounds done); its hardware bring-up is queued as #106-#115 (power-up), #116-#121 (steps) and #122-#131 (socket lines), none run yet. Remaining code work: the F4 family (F446/F407/F429; see the section 'What the F4 family still needs' above) is not started; H723 follow-ups are ksk-no9u, ksk-19g5, ksk-fqp8, ksk-v2wx. Not being worked on.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 106 (ksk-ajdm, todo)
+- hwtest 107 (ksk-5hfj, todo)
+- hwtest 108 (ksk-3rb3, todo)
+- hwtest 109 (ksk-4ww1, todo)
+- hwtest 110 (ksk-wbzh, todo)
+- hwtest 111 (ksk-34mw, todo)
+- hwtest 112 (ksk-de42, todo)
+- hwtest 113 (ksk-hjdi, todo)
+- hwtest 114 (ksk-z43u, todo)
+- hwtest 115 (ksk-p2n0, todo)

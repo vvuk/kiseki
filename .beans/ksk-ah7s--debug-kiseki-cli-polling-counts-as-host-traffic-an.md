@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T04:01:37Z
-updated_at: 2026-12-02T05:22:13Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Found while fixing ksk-qung. Identify and describe no longer restart a device's host-loss timer, but every other request does: a plain kiseki-cli (no config) command that talks clock/position/status, run repeatedly against a board whose host died with drivers enabled, keeps them enabled. By design the CLI is a host session; decide whether read-only debug requests (clock, position, status reads) should also be pre-session, or whether the CLI should release/halt on exit. Not urgent: needs a user polling deliberately.
@@ -66,3 +66,7 @@ Found while fixing ksk-qung. Identify and describe no longer restart a device's 
   the extruder only.
 - Superseded ksk-qung row repaired. Bug filed for the slow-up-link
   bring-up underrun the review found: ksk-6kxy.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 228 (ksk-pz1o, todo)

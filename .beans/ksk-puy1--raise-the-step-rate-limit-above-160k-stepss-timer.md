@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T07:13:33Z
-updated_at: 2026-11-27T22:38:19Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 User decision 2026-11-26: the 20 kHz motion tick with max 8 steps per motor per tick (160,000 steps/s) is accepted as the first implementation, but raise the limit soon: high-microstep setups hit it (1280 steps/mm -> 125 mm/s). Likely approach: hardware-timer pulse trains per tick instead of busy-waited bursts in the SysTick handler. Report the new limit via Capabilities::max_steps_per_tick.
@@ -31,3 +31,11 @@ User decision 2026-11-26: the 20 kHz motion tick with max 8 steps per motor per 
 - Multi-port STEP boards refused in `fw/kiseki-fw-stm32/build.rs` until measured.
 - TMC2209 fSTEP max = 1/2 fCLK (about 6 MHz), Rev. 1.05 section 13.1 table, printed p. 61; our bursts 0.8..1.3 MHz are below it; no slot change. MicroPlyer with bunched steps unverified (#71).
 - Hardware tests renumbered 66-70 -> 69-73.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 014 (ksk-d4q2, todo)
+- hwtest 069 (ksk-ydiy, todo)
+- hwtest 070 (ksk-8715, todo)
+- hwtest 071 (ksk-n3a7, todo)
+- hwtest 072 (ksk-jilo, todo)

@@ -26,7 +26,7 @@ FAN0/FAN2 switched on hardware PWM (by ear), both thermistors read at room
 temperature, TMC2209 setup and read-back over UART, X/Y/Z enabled and holding,
 X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
 square from G-code; no heater switched, E and Z never moved, nothing printed
-(`docs/hardware-test-queue.md`). Hardware session 2026-12-02
+(hwtest beans). Hardware session 2026-12-02
 (`configs/printers/ender3-heat-hwtest.kdl`, watchdog on): the watchdog does
 not survive the reset into Katapult (test 45; the build default is not
 flipped yet, ksk-6yzp), Kiseki's Katapult client flashed the SKR, hotend
@@ -250,7 +250,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/firmware-flash-proposal.md` | `cargo build-fw --flash` (ACCEPTED, ksk-qec4; slice 1, probe-rs, slice 2, Katapult over USB, slice 3, RP2040 ROM, and slice 4, Katapult over CAN, built on the simulator: sections 11 to 14): methods (probe-rs, own Katapult client USB/CAN, RP2040 PICOBOOT), finding the board by id then previous-id, safety sequence before the reset, verify by build hash, slices, user decisions |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
-| `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
+| `docs/hardware-test-queue.md` | board notes and the common setup for hardware tests, and how hwtest beans work; every test itself is a bean titled `hwtest NNN: ...` (user decision 2026-12-02) |
 | `fw/README.md` | building and flashing firmware |
 | `docs/dev/README.md` | developer guide to the internals, 12 chapters with diagrams: overview, repo map, protocol, motion, firmware architecture, step output and drivers, thermal, triggered stops, host, simulator and tests, build system, where things stand |
 | `docs/user/README.md` | user guide, 9 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits, the daemon (simulator and real devices) with its CLI client and web control page; each page states its hardware status |
@@ -355,8 +355,11 @@ How work is done in this repo. These rules apply to every agent.
   findings to a file, numbered so a builder can act on them directly. The
   message back to the coordinator is a short summary (verdict, counts, check
   results, file path).
-- Nothing here has run on hardware unless `docs/hardware-test-queue.md` says
-  so. Every hardware-dependent claim gets an entry in that queue.
+- Nothing here has run on hardware unless its hwtest bean says so. Every
+  hardware-dependent claim gets an hwtest bean ("hwtest" in the title,
+  `hwtest NNN: ...` with the next free number, under the area's hwtest
+  epic) referencing the implementation bean (`docs/hardware-test-queue.md`
+  "How hwtest beans work").
 
 **Coordinating agents (for whoever dispatches work)**
 

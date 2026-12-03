@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T05:27:17Z
-updated_at: 2026-12-02T07:58:00Z
+updated_at: 2026-12-02T12:00:00Z
 parent: ksk-qec4
 ---
 
@@ -53,3 +53,8 @@ Flash slice 2 built (simulator and ptys only, NOT on hardware; hardware tests 23
   test, property test of addresses. Docs: katapult-interface.md
   "Assumptions not yet confirmed", proposal section 12, decisions, user
   page, hardware tests 231 and 232.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 231 (ksk-h0d7, todo)
+- hwtest 232 (ksk-3r07, todo)

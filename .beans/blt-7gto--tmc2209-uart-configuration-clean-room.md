@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-ekw6
 ---
 
@@ -16,7 +16,7 @@ Must be written clean-room from the Trinamic TMC2209 datasheet only (datagram fo
 - [x] Datagram codec + CRC in a host-testable no_std crate
 - [x] Single-wire half-duplex USART driver on the G0
 - [x] Minimal config at boot or on host request (needs a protocol concept)
-- [ ] Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30
+- [ ] Hardware check: see hwtest 27, #28, #29, #30
 
 ## Summary of Changes (2026-11-26, in progress until the hardware checks)
 
@@ -39,7 +39,7 @@ Datasheet: TMC2209 Rev. 1.08; facts with pages in docs/tmc2209.md.
   microsteps, interpolation, StealthChop/SpreadCycle; apply with IFCNT,
   read-back and GSTAT/DRV_STATUS checks; kiseki-cli `driver info|read|write|status|setup`.
 
-Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30, #31.
+Hardware check: see hwtest 27, #28, #29, #30, #31.
 
 ## Configuration gate (protocol 8, 2026-11-27)
 
@@ -57,3 +57,11 @@ session change. Hardware check also #35 (bus under motion load).
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 TMC2209 UART configuration is built (fw driver bus, host kiseki-host tmc2209, simulator register files, docs/tmc2209.md). Hardware checks owed: #27, #28, #29, #30.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 027 (ksk-spdj, completed)
+- hwtest 028 (ksk-g553, todo)
+- hwtest 029 (ksk-c7lu, completed)
+- hwtest 030 (ksk-lx7m, completed)
+- hwtest 035 (ksk-ncfa, todo)

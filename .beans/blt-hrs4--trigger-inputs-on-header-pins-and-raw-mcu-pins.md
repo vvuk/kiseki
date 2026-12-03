@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T02:31:24Z
-updated_at: 2026-11-27T08:05:32Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 Firmware numbers only board input nodes as trigger inputs, so printer config refuses e.g. tool:Probe.1 (EBB36 probe header) as an endstop. Needs a firmware input table extension (build-time choice of extra inputs, like KISEKI_SPARE_PINS) and the board hash/identify reporting it.
@@ -31,3 +31,7 @@ The board definition must be able to specify a default pull config (up / down / 
 - Host: bring-up configures each used input with the effective pull and verifies the configured mask; `endstops` shows MCU pull (and whether board default) and board pull; reading an unconfigured endstop errors.
 - Sim: honours configuration; `InputSource::Contact` (switch to GND/V+, pulls decide the open level, floating reads low); machine sim wires endstops as the config implies, overridable (`SimOptions::wiring`).
 - CoreXY example: Z probe on `tool:Probe.1` with `pull="up"`. Tests: board, fw-core, fw-support, config, machine (tests/inputs.rs). Hardware tests 47, 48 queued.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 047 (ksk-8dwx, todo)

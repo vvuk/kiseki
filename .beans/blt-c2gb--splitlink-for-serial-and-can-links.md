@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:17:10Z
-updated_at: 2026-11-30T21:01:11Z
+updated_at: 2026-12-02T12:00:00Z
 ---
 
 relay::Hub needs kiseki_link::SplitLink (separate send/receive halves). Only MemLink implements it. Implement for SerialLink (serialport try_clone) and CanLink (SocketCAN socket clone or a shared framer) so the relayed stop path works on real links.
@@ -23,7 +23,7 @@ Requirement from review (2026-11-26): the hub writes stops to targets one after 
 - [x] stalled-link vs healthy-link latency test
 - [x] kiseki-cli home subcommand (serial or CAN sensor, serial motors), sync-toggle for blt-yumy
 - [x] docs, hardware-test-queue entries 32-34
-- [ ] hardware check: see docs/hardware-test-queue.md #32 (latency), #33 (unplug)
+- [ ] hardware check: see hwtest 32 (latency), #33 (unplug)
 - [ ] vcan run of tests/triggered_links.rs (needs an interface; see docs/development.md)
 
 
@@ -55,3 +55,8 @@ Requirement from review (2026-11-26): the hub writes stops to targets one after 
 ## Summary of Changes (stale-beans audit 2026-11-30)
 
 SplitLink for serial and CAN, per-link priority writers, relay tests over ptys are built (see summary above). Hardware checks owed: #32 (relayed stop latency on real links), #33 (sensor unplugged). The opt-in vcan variants of tests/triggered_links.rs still need a vcan interface (docs/development.md); not tracked by a hardware-queue number.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 032 (ksk-w2qu, todo)
+- hwtest 033 (ksk-vqjl, todo)

@@ -612,7 +612,7 @@ timeout followed by INTERFACE_RESET, a boot device replugged between scan
 and open, `INFO_UF2.TXT` variants. All in virtual time;
 no real-time test was needed.
 
-Not shown without hardware (Eddy USB tests in `docs/hardware-test-queue.md`):
+Not shown without hardware (Eddy USB hwtest beans):
 that the ROM enumerates on the same port path after the firmware's reboot
 request and how long it takes; the PICOBOOT interface on a real RP2040
 (command and status layout, the acknowledgement packets, stall and

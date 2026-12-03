@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-28T01:38:06Z
+updated_at: 2026-12-02T12:00:00Z
 parent: blt-njl3
 ---
 
@@ -48,3 +48,22 @@ wire), ksk-74tr (CAN bootloader).
 - Dead-link test feeds discovery traffic; TX poll every frame time while error active; cancel waits for TXBRP to clear.
 - Katapult assumed on every board (user 2026-11-27): board files katapult (G0B1 0x2000, F4 0x8000, H723 0x20000), hashes re-pinned; kiseki-cli bootloader over CAN; hardware tests 88/89; heating gated on #45 everywhere.
 - Still owed: hardware tests 75-89.
+
+## Hardware tests (hwtest beans, 2026-12-02)
+
+- hwtest 050 (ksk-9xbc, todo)
+- hwtest 075 (ksk-zqxa, todo)
+- hwtest 076 (ksk-2tm4, todo)
+- hwtest 077 (ksk-v15q, todo)
+- hwtest 078 (ksk-a7md, todo)
+- hwtest 079 (ksk-f3gb, todo)
+- hwtest 080 (ksk-fdev, todo)
+- hwtest 081 (ksk-xp3e, todo)
+- hwtest 082 (ksk-oef8, todo)
+- hwtest 083 (ksk-wpnl, todo)
+- hwtest 084 (ksk-jy7w, todo)
+- hwtest 085 (ksk-rvsd, todo)
+- hwtest 086 (ksk-yov4, todo)
+- hwtest 087 (ksk-tuhp, todo)
+- hwtest 088 (ksk-3gvg, todo)
+- hwtest 089 (ksk-ficf, todo)

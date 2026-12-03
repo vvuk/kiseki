@@ -1,0 +1,30 @@
+---
+# ksk-5hfj
+title: "hwtest 107: H723: Katapult and first flash"
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-02T12:00:00Z
+parent: ksk-8oub
+---
+
+Hardware test 107 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 107" or "#107" mean this bean).
+
+Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first power-up (106-115)"; the test itself names no bean)
+
+- [ ] **Closes:** the H7 Katapult facts (`docs/katapult-interface.md`:
+  application at `0x0802_0000`, request slot `0x2401_FFF8` in the AXI
+  SRAM) and the flashing steps in `fw/README.md`.
+- **Do:** install Katapult for the H723 with the 128 KiB application
+  offset and USB on PA11/PA12 (first time: ROM DFU, `fw/README.md`).
+  Leave Katapult's "GPIO pins to set at startup" option **empty**:
+  anything there is driven by Katapult itself during its wait, before
+  Kiseki's safe levels (a heater pin there would be switched on). Flash
+  the image with `flashtool.py`. Then `kiseki-cli bootloader` and check
+  Katapult enumerates again (its own USB ids); flash again.
+- **Expected:** Kiseki enumerates after the flash (test 109); the
+  bootloader request lands in Katapult every time (10 of 10). A miss
+  means the request word did not survive the system reset (AXI SRAM ECC
+  write buffering: the slot is written as two 32-bit stores into one
+  aligned 64-bit word; record it, bean ksk-rm47).

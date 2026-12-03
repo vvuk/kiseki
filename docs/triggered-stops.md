@@ -530,7 +530,7 @@ in every group path. `Halt` now additionally disarms all groups.
 Nothing here ran on hardware. The relay over real link types ran over
 ptys (and SocketCAN only if a vcan interface exists, which was not the case
 when it was written); pty latencies are not USB frame scheduling or a USB-CAN
-adapter. Hardware check: `docs/hardware-test-queue.md` #32 to #34.
+adapter. Hardware check: hwtest 32 to 34.
 
 ## The host-relayed path is a first-class case
 

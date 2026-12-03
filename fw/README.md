@@ -82,7 +82,7 @@ only the SKR Mini E3 V3.0 has run, over USB** (boot, enumeration, identify,
 clock exchange, motion-tick cost with a bench image and drivers held off);
 no motor has been driven and no heater switched. Everything else here, and
 every other board, has not run. What was observed and what is still owed is
-in `docs/hardware-test-queue.md`.
+in the hwtest beans (`beans list -S hwtest`).
 
 * Clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on the SKR Mini E3
   V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
@@ -855,7 +855,7 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
   (64 MHz timer clock): 100 Hz = divider 10, 64 000 counts per period;
   25 kHz = 2 560; 50 kHz = 1 280. 0 % and 100 % are exact (compare 0;
   compare = period, above ARR).
-* Not run on hardware: `docs/hardware-test-queue.md` "Hardware fan PWM".
+* Not run on hardware: hwtest 174 and 175.
 
 ### Bench test fans (`KISEKI_TEST_FANS`)
 
@@ -1307,7 +1307,7 @@ preempted by SysTick:
 ## Timed step output (`KISEKI_STEP_OUTPUT=timed`, G0 only) -- EXPERIMENTAL
 
 **Experimental option; the default is `burst`.** Bench-tested on the SKR
-only, with no motor driven (`docs/hardware-test-queue.md` #172,
+only, with no motor driven (hwtest 172,
 2026-11-30). Known limits:
 
 * measured (#172, at the then 10 kHz tick) the handler cost about 630
@@ -1322,7 +1322,7 @@ only, with no motor driven (`docs/hardware-test-queue.md` #172,
   560 cycles; SKR 2 steps per tick = 10 000 steps/s per motor, one motor
   11); about 10 % of single-motor step intervals deviate by more than 1 us
   (up to +-4.5 us), attributed to interrupt-masked sections, open
-  (`docs/hardware-test-queue.md` #173);
+  (hwtest 173);
 * the step lead (1 us) is shorter than Embassy's interrupt-masked
   sections, so about 5 % of steps come out late by fixed amounts (about
   2.7 to 4.3 us);
@@ -1553,7 +1553,7 @@ flow over CAN is bean ksk-b255.
 `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` builds the CAN image
 (the board's first link; USB is not compiled in). What it does
 (`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
-tests 75-87 in `docs/hardware-test-queue.md`):
+hwtest 75-87):
 
 * FDCAN2 on PB0 (RX) / PB1 (TX), **classic CAN only** (no FD frames, no
   bit-rate switching), kernel clock = the 8 MHz crystal. Bit timing is
@@ -1802,8 +1802,8 @@ To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
 
 ## Octopus V1.1 H723
 
-**Nothing here has run on hardware** (tests 106-115 in
-`docs/hardware-test-queue.md`; do test 74 first). Read the chip marking:
+**Nothing here has run on hardware** (hwtest 106-115;
+do hwtest 74 first). Read the chip marking:
 this is for an STM32H723ZET6 only.
 
 What the image does: USB link (CDC-ACM, same framing and 1200-baud
@@ -1929,7 +1929,7 @@ although memory.x allows 384 KiB.
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 
-**Tests 16-19 in `docs/hardware-test-queue.md` are not ticked.** The first SKR
+**hwtest 16-19 are not completed.** The first SKR
 image was flashed with flashtool through Katapult (test 17 observation, bean
 ksk-sta8) and did not enumerate (fixed); the other commands in this section
 are untested on hardware. Katapult interface facts and their sources:
@@ -2112,7 +2112,7 @@ charge-only one). The board can be powered from USB alone for this.
    Expected: `{"tick":<number>}` and `{"Err":"NoSuchPin"}` on a default
    image (no host pins), `{"Err":"InPast"}` on one built with
    `KISEKI_SPARE_PINS=IO.1` (tick 0 is in the past). Scheduled-toggle and step tests:
-   `docs/hardware-test-queue.md`.
+   the hwtest beans.
 
 Without hardware, the same host path (serial port, stream framing) runs
 against the simulator on a pty:

@@ -1520,7 +1520,7 @@ patterns: beans ksk-2xzs, ksk-3f6m), EI and other shapers (ksk-2ehi), a
 change of settings without a stop (ksk-9ubx), cubic refit (ksk-g79n),
 tighter (path-aware) limits and the corner floor of the segment-rate
 limit (ksk-znog).
-Nothing has run on hardware: hardware-test-queue #176 to #178.
+Nothing has run on hardware: hwtest 176 to 178.
 
 ## Print jobs (implemented, PROPOSED)
 

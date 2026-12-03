@@ -17,7 +17,7 @@ Early. Not usable for printing yet.
   over USB: the firmware in `fw/` (Embassy) has been flashed and has run on
   the board (boot, USB, identify, clock exchange, motion-tick cost with
   drivers held off). No motor has been driven, no heater switched, nothing
-  homed or printed; `docs/hardware-test-queue.md` lists what is still owed.
+  homed or printed; the `hwtest` beans list what is still owed.
   See `fw/README.md` for building and flashing.
 - Host machine, on the simulator only: printer config (KDL), bring-up from
   it, cartesian and CoreXY kinematics, a print-time queue with lookahead,

@@ -3,7 +3,7 @@
 This chapter states plainly what has run on real hardware, what has run only
 on the simulator, and which problems are known. It is a snapshot of `main`
 at the time of writing (last updated 2026-12-02); the sources are
-[`docs/hardware-test-queue.md`](../hardware-test-queue.md), the beans in
+the hwtest beans (`beans list -S hwtest`), the other beans in
 `.beans/` and the code. For decisions and their status see
 [`docs/decisions.md`](../decisions.md).
 
