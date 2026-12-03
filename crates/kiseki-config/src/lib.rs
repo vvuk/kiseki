@@ -1189,6 +1189,17 @@ impl PrinterConfig {
             let _ = writeln!(s, "  axis Z: homes against eddy probe {p}");
         }
         if let Some(p) = &self.eddy_probe {
+            let bus = format!(
+                "{}, {} kHz, internal pull-ups {}",
+                match &p.bus {
+                    eddy_probe::EddyProbeBusConfig::Board { name, scl, sda, .. } =>
+                        format!("{name} (SCL {scl}, SDA {sda})"),
+                    eddy_probe::EddyProbeBusConfig::Pins { scl, sda } =>
+                        format!("pins SCL {scl} SDA {sda}"),
+                },
+                p.i2c_khz,
+                if p.i2c_internal_pull_ups { "on" } else { "off" }
+            );
             let _ = writeln!(
                 s,
                 "  eddy-probe {}: ldc1612 at 0x{:02x} channel {} on {}:{}, f_REF {} Hz, {:.1} samples/s (RCOUNT {}), trigger at {} mm, homing speed limit {:.2} mm/s, coil offset X{} Y{}",
@@ -1196,17 +1207,7 @@ impl PrinterConfig {
                 p.address,
                 p.channel,
                 self.devices[p.device].name,
-                format!(
-                    "{}, {} kHz, internal pull-ups {}",
-                    match &p.bus {
-                        eddy_probe::EddyProbeBusConfig::Board { name, scl, sda, .. } =>
-                            format!("{name} (SCL {scl}, SDA {sda})"),
-                        eddy_probe::EddyProbeBusConfig::Pins { scl, sda } =>
-                            format!("pins SCL {scl} SDA {sda}"),
-                    },
-                    p.i2c_khz,
-                    if p.i2c_internal_pull_ups { "on" } else { "off" }
-                ),
+                bus,
                 p.f_ref(),
                 1.0 / p.conversion_s(),
                 p.rcount(),
