@@ -642,6 +642,26 @@ impl Run {
     }
 }
 
+/// TEST HOOK (`QueueOptions::capture`): one move as it was committed:
+/// the limits it was queued with and the profile it runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CapturedMove {
+    /// End pose (machine frame, x y z e).
+    pub end: [f64; 4],
+    /// Cruise speed limit the move was queued with, mm/s.
+    pub v_max: f64,
+    /// Acceleration the move was queued with, mm/s^2.
+    pub accel: f64,
+    /// Entry junction limit the move was queued with, mm/s.
+    pub v_junction: f64,
+    /// The committed profile's acceleration, mm/s^2.
+    pub run_accel: f64,
+    /// The committed profile's entry and peak speed, mm/s.
+    pub run_entry: f64,
+    /// See `run_entry`.
+    pub run_peak: f64,
+}
+
 /// Motion-thread state (inside the machine lock).
 #[derive(Default)]
 pub(crate) struct Engine {
@@ -665,6 +685,8 @@ pub(crate) struct Engine {
     pub stats: MotionStats,
     /// `QueueOptions::capture`: every segment sent, in order per motor.
     pub captured: Vec<(usize, WireSegment)>,
+    /// `QueueOptions::capture`: every move committed, in order.
+    pub captured_moves: Vec<CapturedMove>,
     /// Per device: the queued-time guarantee miss was already reported.
     warned: Vec<bool>,
 }
@@ -1741,6 +1763,17 @@ impl Inner {
             Kind::Dwell(_) => {}
         }
         st.planned_s += tr.duration();
+        if self.opts.queue.capture && matches!(w.spec.kind, Kind::Move) {
+            eng.captured_moves.push(CapturedMove {
+                end: w.spec.end,
+                v_max: w.spec.v_max,
+                accel: w.spec.accel,
+                v_junction: w.spec.v_junction,
+                run_accel: tr.accel,
+                run_entry: tr.v0,
+                run_peak: tr.vp,
+            });
+        }
         let epoch = run.epoch;
         let end_pose = w.spec.end;
         let n = pieces.len();

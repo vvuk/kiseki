@@ -1521,8 +1521,14 @@ untouched (ksk-6ru1). The junction into the first move after a change
 uses `min(accel)` of both moves and the new move's cornering, so it is
 that move's entry limit. Values are capped at the config's kinematics
 values (the setter caps, G-code notes it), so an override only ever
-lowers a limit. Homing, probing and the other machine-internal moves
-(`move_toolhead`) keep the config's values. The config values come back
+lowers a limit. G0/G1 from G-code (a job, the CLI, the daemon's
+console) go through `Machine::queue_move` and obey the override with or
+without a bed mesh (user decision 2026-12-03). Homing, probing, Z tilt,
+bed-mesh probing and every other move the machine makes itself keep the
+config's values (user decision 2026-12-03): `move_toolhead` plans with
+`limits()`, which reads only the config, and `Machine::move_to`, which
+with a mesh in force goes through the queue, passes
+`ToolheadLimits::of_config` there (`queue_move_with`). The config values come back
 at the start and end of a print job and with every new `Machine`
 (reconnect, reload).
 

@@ -67,6 +67,6 @@ pub use machine::{
     claim_devices, device_claims, lock_out_cause, open_links, open_links_report, open_links_with,
 };
 pub use queue::{
-    ActionContext, AllowExtrusion, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats, PENDING_AHEAD,
-    PeriodicTask, PrintAction, QueueHealth, QueueOptions,
+    ActionContext, AllowExtrusion, CapturedMove, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats,
+    PENDING_AHEAD, PeriodicTask, PrintAction, QueueHealth, QueueOptions,
 };

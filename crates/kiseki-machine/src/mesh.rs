@@ -514,7 +514,7 @@ impl Inner {
 
     /// The motor-frame moves of a logical move from `from` to `to`
     /// (`from_motor` is `from` in the motor frame, the exact end of what is
-    /// queued): one move without a mesh in force, else the pieces of
+    /// queued) under toolhead limits `k`: one move without a mesh in force, else the pieces of
     /// [`BedMesh::split`], each with every limit along its own motor-frame
     /// direction (so the lookahead sees the true per-axis motion). Refused
     /// as a whole when a piece would end above Z `position-max`.
@@ -524,9 +524,10 @@ impl Inner {
         from: [f64; 4],
         to: [f64; 4],
         feed: f64,
+        k: crate::ToolheadLimits,
     ) -> Result<Vec<crate::lookahead::MoveSpec>, MachineError> {
         let Some(mesh) = self.comp().cloned() else {
-            let spec = self.move_spec(from_motor, to, feed)?;
+            let spec = self.move_spec(from_motor, to, feed, k)?;
             if let Some(m) = &spec {
                 self.last_dir = Some(m.dir);
             }
@@ -552,7 +553,7 @@ impl Inner {
                     b[2]
                 )));
             }
-            match self.move_spec(a, b, feed) {
+            match self.move_spec(a, b, feed, k) {
                 Ok(Some(m)) => {
                     self.last_dir = Some(m.dir);
                     out.push(m);

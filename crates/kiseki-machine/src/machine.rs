@@ -1895,7 +1895,9 @@ impl Machine {
     /// Move the toolhead in a straight line to `target` (absent axes keep
     /// their position) at `feed` mm/s (capped by the limits), from rest to
     /// rest. Every moved axis must be homed and the target inside the axis
-    /// limits.
+    /// limits. A move the machine makes itself (not G-code): planned with
+    /// the config's toolhead limits, never a `SET_VELOCITY_LIMIT` override,
+    /// with or without a bed mesh in force.
     pub fn move_to(&self, target: [Option<f64>; 3], feed: f64) -> Result<MoveReport, MachineError> {
         if !(feed.is_finite() && feed > 0.0) {
             return Err(MachineError::Refused(format!(
@@ -1945,7 +1947,14 @@ impl Machine {
             let lcur = g.to_logical4(g.pose());
             drop(g);
             let d = (0..3).map(|i| (p[i] - lcur[i]).powi(2)).sum::<f64>().sqrt();
-            self.queue_move(target, None, feed)?;
+            // Not a G-code move: the config's toolhead limits, as without
+            // a mesh (user decision 2026-12-03).
+            self.queue_move_with(
+                target,
+                None,
+                feed,
+                Some(ToolheadLimits::of_config(&self.cfg)),
+            )?;
             self.wait_idle()?;
             return Ok(MoveReport {
                 distance: d,
@@ -1968,12 +1977,25 @@ impl Machine {
     /// (`docs/host-architecture.md`, "Print-time queue"). Blocks while the
     /// queue is full. A refusal (limits, not homed, bad numbers, cold
     /// extrusion) queues nothing and leaves queued motion running to its
-    /// end at rest. One command thread is assumed.
+    /// end at rest. One command thread is assumed. Planned with the
+    /// toolhead limits in force ([`Machine::set_toolhead_limits`]).
     pub fn queue_move(
         &self,
         target: [Option<f64>; 3],
         e: Option<f64>,
         feed: f64,
+    ) -> Result<(), MachineError> {
+        self.queue_move_with(target, e, feed, None)
+    }
+
+    /// [`Machine::queue_move`] with these toolhead limits (`None`: the ones
+    /// in force).
+    fn queue_move_with(
+        &self,
+        target: [Option<f64>; 3],
+        e: Option<f64>,
+        feed: f64,
+        limits: Option<ToolheadLimits>,
     ) -> Result<(), MachineError> {
         if !(feed.is_finite() && feed > 0.0) {
             return Err(MachineError::Refused(format!(
@@ -1984,7 +2006,7 @@ impl Machine {
         // and queueing (another thread's setter): a move never runs under
         // settings it was not planned for.
         loop {
-            if self.queue_move_once(target, e, feed)? {
+            if self.queue_move_once(target, e, feed, limits)? {
                 return Ok(());
             }
         }
@@ -1997,6 +2019,7 @@ impl Machine {
         target: [Option<f64>; 3],
         e: Option<f64>,
         feed: f64,
+        limits: Option<ToolheadLimits>,
     ) -> Result<bool, MachineError> {
         let (specs, g0, sg, corner) = {
             let mut g = lock(&self.inner);
@@ -2044,8 +2067,9 @@ impl Machine {
                 }
                 to[3] = e;
             }
-            let specs = g.compensated_specs(from_motor, from, to, feed)?;
-            (specs, g0, sg, g.toolhead.cornering(&g.cfg, self.cornering))
+            let k = limits.unwrap_or(g.toolhead);
+            let specs = g.compensated_specs(from_motor, from, to, feed, k)?;
+            (specs, g0, sg, k.cornering(&g.cfg, self.cornering))
         };
         for m in specs {
             if !self.push_move(m, g0, sg, corner)? {
@@ -2415,6 +2439,14 @@ impl Machine {
     #[doc(hidden)]
     pub fn take_captured_segments(&self) -> Vec<(usize, kiseki_proto::WireSegment)> {
         std::mem::take(&mut lock(&self.inner).engine.captured)
+    }
+
+    /// TEST HOOK (`QueueOptions::capture`): the moves committed since the
+    /// last call, in order, with the limits they were queued with and the
+    /// profile they run.
+    #[doc(hidden)]
+    pub fn take_captured_moves(&self) -> Vec<crate::queue::CapturedMove> {
+        std::mem::take(&mut lock(&self.inner).engine.captured_moves)
     }
 
     /// Queue health now (motion queued ahead, per-device buffered time).
@@ -3547,8 +3579,9 @@ impl Inner {
             .map(|l| (l.jump, self.shaping.smooth_time))
     }
 
-    /// A planned move from `from` to `to` (pose) at `feed` with every limit
-    /// along its direction; `None` for a move of zero length. Refusals:
+    /// A planned move from `from` to `to` (pose) at `feed` under toolhead
+    /// limits `k`, with every limit along its direction; `None` for a move
+    /// of zero length. Refusals:
     /// extrusion without an extruder, the cold-extrusion guard, too much
     /// filament per mm of path.
     pub(crate) fn move_spec(
@@ -3556,6 +3589,7 @@ impl Inner {
         from: [f64; 4],
         to: [f64; 4],
         feed: f64,
+        k: ToolheadLimits,
     ) -> Result<Option<MoveSpec>, MachineError> {
         let Some(mut m) = MoveSpec::line(from, to, 1.0, 1.0) else {
             return Ok(None);
@@ -3590,7 +3624,6 @@ impl Inner {
                 }
             }
         }
-        let k = self.toolhead;
         let mut v = feed;
         let mut a = f64::INFINITY;
         if !only {

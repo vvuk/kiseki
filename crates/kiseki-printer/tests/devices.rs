@@ -508,3 +508,32 @@ fn an_image_built_for_other_options_is_no_device_with_the_refusal() {
     assert_eq!(failed, 1);
     assert!(!r.heater_on());
 }
+
+/// `SET_VELOCITY_LIMIT` on the console: the cap note comes once per
+/// console session, the override lasts the session, and a reconnect
+/// brings back the config's limits and a fresh note
+/// (`docs/decisions.md`, "SET_VELOCITY_LIMIT").
+#[test]
+fn velocity_limit_on_the_console_resets_with_a_reconnect() {
+    let r = Rig::new(29, true, &[], None);
+    let c = r.client();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    let report = |c: &LocalClient| gcode(c, "SET_VELOCITY_LIMIT").unwrap().output.join("\n");
+    let at_config = report(&c);
+    assert!(at_config.contains("accel 2000 mm/s^2"), "{at_config}");
+    let capped = |c: &LocalClient| {
+        gcode(c, "SET_VELOCITY_LIMIT ACCEL=99999")
+            .unwrap()
+            .output
+            .iter()
+            .any(|l| l.contains("ACCEL capped"))
+    };
+    assert!(capped(&c), "first cap: a note");
+    assert!(!capped(&c), "second cap in the session: no note");
+    gcode(&c, "SET_VELOCITY_LIMIT ACCEL=300").unwrap();
+    assert!(report(&c).contains("accel 300 mm/s^2"));
+    c.call(Call::SessionReconnect).unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    assert_eq!(report(&c), at_config, "a new session starts at the config");
+    assert!(capped(&c), "a new session notes the cap again");
+}
