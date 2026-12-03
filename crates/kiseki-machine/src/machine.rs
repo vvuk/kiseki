@@ -630,6 +630,9 @@ pub struct MoveReport {
 
 pub(crate) struct Inner {
     pub cfg: Arc<PrinterConfig>,
+    /// Toolhead limits in force for moves planned from now on
+    /// ([`Machine::set_toolhead_limits`]); never above the config's.
+    pub toolhead: ToolheadLimits,
     pub kin: Kinematics,
     pub opts: MachineOptions,
     // Devices before the hub: their clients hold hub links.
@@ -705,6 +708,56 @@ impl From<Lost> for MachineError {
 
 /// Inputs `kiseki/input/levels` can report (width of its `levels` bitmask).
 pub(crate) const INPUT_LEVEL_BITS: u8 = 32;
+
+/// Toolhead limits (`SET_VELOCITY_LIMIT`): the config's kinematics
+/// `max-velocity`, `max-accel` and `square-corner-velocity`, or lower
+/// values set at run time. Per-axis, per-motor and extruder limits apply
+/// on top. A move is planned with the values in force when it is queued
+/// and keeps them (`docs/host-architecture.md`, "Toolhead limits at run
+/// time").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolheadLimits {
+    /// Largest toolhead speed, mm/s.
+    pub velocity: f64,
+    /// Largest toolhead acceleration, mm/s^2.
+    pub accel: f64,
+    /// Square-corner velocity, mm/s.
+    pub square_corner_velocity: f64,
+}
+
+impl ToolheadLimits {
+    /// The config's values (the ceiling).
+    pub fn of_config(cfg: &PrinterConfig) -> Self {
+        let k = &cfg.kinematics;
+        Self {
+            velocity: k.max_velocity,
+            accel: k.max_accel,
+            square_corner_velocity: k.square_corner_velocity,
+        }
+    }
+
+    /// The cornering parameters for moves planned under these limits:
+    /// `base` (the config's) with the deviation of this square-corner
+    /// velocity at this accel, and the Z velocity step never above
+    /// `base`'s. A junction's speed `sqrt(A R)` with `A` at most this
+    /// accel is then at every angle at most what the config's values
+    /// allow (`v² <= v_sc² k(θ)` with `v_sc` at most the config's).
+    pub fn cornering(&self, cfg: &PrinterConfig, base: Cornering) -> Cornering {
+        if *self == Self::of_config(cfg) {
+            return base;
+        }
+        let mut c = base;
+        let k = Cornering::from_square_corner(self.square_corner_velocity, self.accel, base.e_jump);
+        c.deviation = k.deviation;
+        let az = cfg.axis(Axis::Z).max_accel;
+        if self.accel > 0.0 && az.is_finite() && az > 0.0 {
+            c.z_jump = base
+                .z_jump
+                .min(self.square_corner_velocity * (az / self.accel).sqrt());
+        }
+        c
+    }
+}
 
 /// A printer: its devices and motion.
 pub struct Machine {
@@ -1336,6 +1389,7 @@ impl Machine {
                 hub,
                 zt_skew: Some(vec![0.0; motors.len()]),
                 mesh: None,
+                toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
                 state: State::Connected,
                 homed: [false; 3],
@@ -1944,7 +1998,7 @@ impl Machine {
         e: Option<f64>,
         feed: f64,
     ) -> Result<bool, MachineError> {
-        let (specs, g0, sg) = {
+        let (specs, g0, sg, corner) = {
             let mut g = lock(&self.inner);
             g.require_ready("move")?;
             let (g0, sg) = {
@@ -1991,10 +2045,10 @@ impl Machine {
                 to[3] = e;
             }
             let specs = g.compensated_specs(from_motor, from, to, feed)?;
-            (specs, g0, sg)
+            (specs, g0, sg, g.toolhead.cornering(&g.cfg, self.cornering))
         };
         for m in specs {
-            if !self.push_move(m, g0, sg)? {
+            if !self.push_move(m, g0, sg, corner)? {
                 return Ok(false);
             }
         }
@@ -2003,7 +2057,13 @@ impl Machine {
 
     /// Queue one planned motor-frame move, in pieces when it feeds
     /// filament for long.
-    fn push_move(&self, m: MoveSpec, g0: u64, sg: u64) -> Result<bool, MachineError> {
+    fn push_move(
+        &self,
+        m: MoveSpec,
+        g0: u64,
+        sg: u64,
+        corner: Cornering,
+    ) -> Result<bool, MachineError> {
         // A long move that feeds filament is queued in pieces of at most
         // `EXTRUDE_PIECE` (same line and limits, full speed across the
         // joins): the commit-time cold-extrusion guard then checks again
@@ -2017,7 +2077,7 @@ impl Machine {
             1
         };
         if n == 1 {
-            return self.push(Item::Move(m), g0, Some(sg));
+            return self.push_with(Item::Move(m), g0, Some(sg), corner);
         }
         let mut from = m.start;
         for k in 1..=n {
@@ -2028,7 +2088,7 @@ impl Machine {
             };
             if let Some(mut p) = MoveSpec::line(from, to, m.v_max, m.accel) {
                 p.dir = m.dir;
-                if !self.push(Item::Move(p), g0, Some(sg))? {
+                if !self.push_with(Item::Move(p), g0, Some(sg), corner)? {
                     return Ok(false);
                 }
             }
@@ -2214,6 +2274,57 @@ impl Machine {
         }
     }
 
+    /// The toolhead limits in force for moves planned from now on
+    /// (`SET_VELOCITY_LIMIT`).
+    pub fn toolhead_limits(&self) -> ToolheadLimits {
+        lock(&self.inner).toolhead
+    }
+
+    /// Set the toolhead limits for moves queued after this call; moves
+    /// already queued keep the limits they were planned with (the
+    /// committed prefix never changes). Each value is capped at the
+    /// config's (returned: the limits now in force). Velocity and accel
+    /// must be positive and finite, the square-corner velocity finite and
+    /// not negative; an error changes nothing. Does not wait.
+    pub fn set_toolhead_limits(
+        &self,
+        want: ToolheadLimits,
+    ) -> Result<ToolheadLimits, MachineError> {
+        let ok = |v: f64, zero: bool| v.is_finite() && (v > 0.0 || (zero && v == 0.0));
+        if !(ok(want.velocity, false)
+            && ok(want.accel, false)
+            && ok(want.square_corner_velocity, true))
+        {
+            return Err(MachineError::Refused(format!(
+                "toolhead limits {want:?}: velocity and accel must be positive, the square-corner velocity not negative"
+            )));
+        }
+        let c = ToolheadLimits::of_config(&self.cfg);
+        let now = ToolheadLimits {
+            velocity: want.velocity.min(c.velocity),
+            accel: want.accel.min(c.accel),
+            square_corner_velocity: want.square_corner_velocity.min(c.square_corner_velocity),
+        };
+        lock(&self.inner).toolhead = now;
+        Ok(now)
+    }
+
+    /// Back to the config's toolhead limits (job start and end).
+    pub fn reset_toolhead_limits(&self) {
+        lock(&self.inner).toolhead = ToolheadLimits::of_config(&self.cfg);
+    }
+
+    /// The last move queued: (cruise speed limit mm/s, acceleration
+    /// mm/s^2, entry junction limit mm/s) it was planned with; `None`
+    /// before the first. For tests and diagnostics.
+    pub fn last_queued_limits(&self) -> Option<(f64, f64, f64)> {
+        self.queue
+            .lock()
+            .last
+            .as_ref()
+            .map(|m| (m.v_max, m.accel, m.v_junction))
+    }
+
     /// Set (or with `None` remove) the input shaper of axis X or Y. A
     /// value equal to the one in force changes nothing and does not wait;
     /// otherwise waits for queued motion to end first (the toolhead comes
@@ -2355,8 +2466,19 @@ impl Machine {
     /// not queued, the shaping settings are no longer those of generation
     /// `sg` under which the item was planned.
     fn push(&self, item: Item, g0: u64, sg: Option<u64>) -> Result<bool, MachineError> {
+        self.push_with(item, g0, sg, self.cornering)
+    }
+
+    /// [`Machine::push`] with the cornering parameters of the toolhead
+    /// limits the move was planned under ([`ToolheadLimits::cornering`]).
+    fn push_with(
+        &self,
+        item: Item,
+        g0: u64,
+        sg: Option<u64>,
+        cornering: Cornering,
+    ) -> Result<bool, MachineError> {
         let cap = self.qopts.pending.max(1);
-        let cornering = self.cornering;
         let mut item = Some(item);
         loop {
             let clk = self.clock.clone();
@@ -3468,12 +3590,12 @@ impl Inner {
                 }
             }
         }
-        let k = &self.cfg.kinematics;
+        let k = self.toolhead;
         let mut v = feed;
         let mut a = f64::INFINITY;
         if !only {
-            v = v.min(k.max_velocity);
-            a = a.min(k.max_accel);
+            v = v.min(k.velocity);
+            a = a.min(k.accel);
             for ax in Axis::ALL {
                 let s = u[ax.index()].abs();
                 if s > 1e-12 {

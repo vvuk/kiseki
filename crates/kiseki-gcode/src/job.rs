@@ -490,6 +490,9 @@ impl Job {
     /// - A panic in the runner or in `on_status` ends the job Failed, with
     ///   motion stopped and heaters and fans off as for an error.
     pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
+        // `SET_VELOCITY_LIMIT` lasts one job: the config's toolhead limits
+        // at its start and again at its end (user decision 2026-12-02).
+        m.reset_toolhead_limits();
         let mut r = Runner {
             m,
             it: Interpreter {
@@ -524,6 +527,7 @@ impl Job {
             Flow::Cancel => JobState::Cancelled,
             Flow::Fail(e) => JobState::Failed(e),
         };
+        m.reset_toolhead_limits();
         if !matches!(m.state(), State::Faulted(_)) {
             r.all_off();
         }
@@ -1049,6 +1053,7 @@ fn command_name(c: &Command) -> String {
         Command::BedMeshClear => "BED_MESH_CLEAR".into(),
         Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),
         Command::InputShaper { .. } => "SET_INPUT_SHAPER".into(),
+        Command::VelocityLimit { .. } => "SET_VELOCITY_LIMIT".into(),
         Command::Unknown(n) => format!("`{n}`"),
         _ => "this command".into(),
     }

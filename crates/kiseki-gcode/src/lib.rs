@@ -37,6 +37,7 @@
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for later moves (0: off); waits for queued motion to end; no parameters: report | `set_pressure_advance` |
+//! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
 //! | `SET_INPUT_SHAPER [AXIS=<X\|Y>] [TYPE=<zv\|mzv\|zvd\|none>] [FREQUENCY=<Hz>] [DAMPING=<ratio>]` | input shaper of one axis (both without `AXIS`) for later moves; waits for queued motion to end; no parameters: report | `set_input_shaper` |
 //!
 //! The tool heater is the one named `hotend` (else `extruder`, else the
@@ -169,6 +170,18 @@ pub enum Command {
         advance: Option<f64>,
         /// `SMOOTH_TIME=`, s.
         smooth_time: Option<f64>,
+    },
+    /// SET_VELOCITY_LIMIT (absent values are kept; none: report).
+    VelocityLimit {
+        /// `VELOCITY=`, mm/s.
+        velocity: Option<f64>,
+        /// `ACCEL=`, mm/s^2.
+        accel: Option<f64>,
+        /// `SQUARE_CORNER_VELOCITY=`, mm/s.
+        square_corner_velocity: Option<f64>,
+        /// Parameters accepted and ignored (`MINIMUM_CRUISE_RATIO`,
+        /// `ACCEL_TO_DECEL`), upper case.
+        ignored: Vec<String>,
     },
     /// SET_INPUT_SHAPER (nothing given: report).
     InputShaper {
@@ -523,6 +536,67 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
     })
 }
 
+/// `SET_VELOCITY_LIMIT [VELOCITY=] [ACCEL=] [SQUARE_CORNER_VELOCITY=]
+/// [MINIMUM_CRUISE_RATIO=] [ACCEL_TO_DECEL=]`: keys in any case and
+/// order; velocity and accel positive, the square-corner velocity not
+/// negative; the last two are checked as numbers and ignored.
+fn parse_velocity_limit(body: &str) -> Result<Command, String> {
+    const NAME: &str = "SET_VELOCITY_LIMIT";
+    let (mut velocity, mut accel, mut scv) = (None, None, None);
+    let mut ignored: Vec<String> = Vec::new();
+    for p in body.split_whitespace().skip(1) {
+        let (k, v) = p
+            .split_once('=')
+            .ok_or_else(|| format!("{NAME}: `{p}` is not KEY=VALUE"))?;
+        let key = k.to_ascii_uppercase();
+        let n = v
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| format!("{NAME}: {key} needs a number, found `{v}`"))?;
+        let positive = |zero: bool| -> Result<f64, String> {
+            if n > 0.0 || (zero && n == 0.0) {
+                Ok(n)
+            } else if zero {
+                Err(format!("{NAME}: {key} must not be negative, found `{v}`"))
+            } else {
+                Err(format!("{NAME}: {key} must be positive, found `{v}`"))
+            }
+        };
+        match key.as_str() {
+            "VELOCITY" => velocity = Some(positive(false)?),
+            "ACCEL" => accel = Some(positive(false)?),
+            "SQUARE_CORNER_VELOCITY" => scv = Some(positive(true)?),
+            "MINIMUM_CRUISE_RATIO" | "ACCEL_TO_DECEL" => {
+                positive(true)?;
+                if !ignored.contains(&key) {
+                    ignored.push(key);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{NAME}: unknown parameter `{k}` (VELOCITY, ACCEL, SQUARE_CORNER_VELOCITY, \
+                     MINIMUM_CRUISE_RATIO, ACCEL_TO_DECEL)"
+                ));
+            }
+        }
+    }
+    Ok(Command::VelocityLimit {
+        velocity,
+        accel,
+        square_corner_velocity: scv,
+        ignored,
+    })
+}
+
+/// What `SET_VELOCITY_LIMIT` reports: the toolhead limits for later moves.
+pub fn format_velocity_limit(l: &kiseki_machine::ToolheadLimits) -> String {
+    format!(
+        "toolhead limits: velocity {} mm/s, accel {} mm/s^2, square corner velocity {} mm/s",
+        l.velocity, l.accel, l.square_corner_velocity
+    )
+}
+
 /// What `SET_PRESSURE_ADVANCE` and `SET_INPUT_SHAPER` report.
 pub fn format_shaping(m: &Machine) -> String {
     let s = m.shaping();
@@ -792,6 +866,7 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "M900",
         "SET_PRESSURE_ADVANCE",
         "SET_INPUT_SHAPER",
+        "SET_VELOCITY_LIMIT",
         "SET_LED",
         "SET_FAN",
     ];
@@ -848,6 +923,9 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             ));
         }
         return Ok(Some(Command::ZTiltAdjust));
+    }
+    if cname == "SET_VELOCITY_LIMIT" {
+        return parse_velocity_limit(&body).map(Some);
     }
     if cname == "SET_PRESSURE_ADVANCE" || cname == "SET_INPUT_SHAPER" {
         return extended(&cname, &body).map(Some);
@@ -1333,6 +1411,56 @@ impl Interpreter {
                 }
                 return Ok(Some(format_shaping(m)));
             }
+            Command::VelocityLimit {
+                velocity,
+                accel,
+                square_corner_velocity,
+                ignored,
+            } => {
+                let mut lines = Vec::new();
+                for k in ignored {
+                    let tag = format!("SET_VELOCITY_LIMIT {k}");
+                    if !self.noted.contains(&tag) {
+                        lines.push(format!(
+                            "note: SET_VELOCITY_LIMIT {k} ignored (the planner has no such setting)"
+                        ));
+                        self.noted.push(tag);
+                    }
+                }
+                let now = m.toolhead_limits();
+                if velocity.is_some() || accel.is_some() || square_corner_velocity.is_some() {
+                    let want = kiseki_machine::ToolheadLimits {
+                        velocity: velocity.unwrap_or(now.velocity),
+                        accel: accel.unwrap_or(now.accel),
+                        square_corner_velocity: square_corner_velocity
+                            .unwrap_or(now.square_corner_velocity),
+                    };
+                    let set = m.set_toolhead_limits(want)?;
+                    for (key, w, got) in [
+                        ("VELOCITY", velocity, set.velocity),
+                        ("ACCEL", accel, set.accel),
+                        (
+                            "SQUARE_CORNER_VELOCITY",
+                            square_corner_velocity,
+                            set.square_corner_velocity,
+                        ),
+                    ] {
+                        let tag = format!("SET_VELOCITY_LIMIT {key} cap");
+                        if w.is_some_and(|w| w > got) && !self.noted.contains(&tag) {
+                            lines.push(format!(
+                                "note: SET_VELOCITY_LIMIT {key} capped at the printer config's {got}"
+                            ));
+                            self.noted.push(tag);
+                        }
+                    }
+                    if lines.is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(Some(lines.join("\n")));
+                }
+                lines.push(format_velocity_limit(&now));
+                return Ok(Some(lines.join("\n")));
+            }
             Command::InputShaper {
                 axis,
                 kind,
@@ -1707,6 +1835,53 @@ mod tests {
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parses_set_velocity_limit() {
+        assert_eq!(
+            parse_line("set_velocity_limit accel=3000 ACCEL_TO_DECEL=1500 MINIMUM_CRUISE_RATIO=0.5 ACCEL_TO_DECEL=1")
+                .unwrap(),
+            Some(Command::VelocityLimit {
+                velocity: None,
+                accel: Some(3000.0),
+                square_corner_velocity: None,
+                ignored: vec!["ACCEL_TO_DECEL".into(), "MINIMUM_CRUISE_RATIO".into()],
+            })
+        );
+        assert_eq!(
+            parse_line("SET_VELOCITY_LIMIT VELOCITY=150 SQUARE_CORNER_VELOCITY=0").unwrap(),
+            Some(Command::VelocityLimit {
+                velocity: Some(150.0),
+                accel: None,
+                square_corner_velocity: Some(0.0),
+                ignored: vec![],
+            })
+        );
+        assert_eq!(
+            parse_line("SET_VELOCITY_LIMIT").unwrap(),
+            Some(Command::VelocityLimit {
+                velocity: None,
+                accel: None,
+                square_corner_velocity: None,
+                ignored: vec![],
+            })
+        );
+        for bad in [
+            "SET_VELOCITY_LIMIT ACCEL=0",
+            "SET_VELOCITY_LIMIT ACCEL=-5",
+            "SET_VELOCITY_LIMIT VELOCITY=0",
+            "SET_VELOCITY_LIMIT VELOCITY=inf",
+            "SET_VELOCITY_LIMIT VELOCITY=NaN",
+            "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=-1",
+            "SET_VELOCITY_LIMIT ACCEL=abc",
+            "SET_VELOCITY_LIMIT ACCEL",
+            "SET_VELOCITY_LIMIT MAX_ACCEL=100",
+            "SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO=-1",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+        assert!(!HARMLESS.contains(&"SET_VELOCITY_LIMIT"));
     }
 
     #[test]

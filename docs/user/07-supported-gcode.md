@@ -89,9 +89,9 @@ Fans linked to a heater are controlled by that link and cannot be set.
 | `Z_TILT_ADJUST` | none | Level the Z motors from probed heights (`z-tilt` in the config), then home Z again. Waits for queued motion; resets the Z offset. Prints progress |
 | `BED_MESH_CALIBRATE`, `G29` | none | Measure the bed mesh (`bed-mesh` in the config) and apply it to later moves. Waits for queued motion. Prints each point and the mesh |
 | `BED_MESH_CLEAR` | none | Drop the mesh. The Z motors stay where they are, so the logical Z changes by the compensation that was in effect |
-
 | `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` (both optional) | Set pressure advance (0 turns it off) and its smoothing window for later moves. Waits for queued motion to end first, so the toolhead stops briefly; values that are already in force change nothing and do not stop it. Without parameters: report the settings |
 | `M900` | `K<s>` | Same as `SET_PRESSURE_ADVANCE ADVANCE=<s>`. Only `K` is accepted; any other parameter is an error |
+| `SET_VELOCITY_LIMIT` | `VELOCITY=<mm/s>`, `ACCEL=<mm/s^2>`, `SQUARE_CORNER_VELOCITY=<mm/s>` (all optional); `MINIMUM_CRUISE_RATIO=`, `ACCEL_TO_DECEL=` accepted and ignored | Set the toolhead speed, acceleration and square-corner speed for moves queued after it; moves already queued keep theirs, and the toolhead does not stop. A value above the printer config's `kinematics` value is capped at it (one note per parameter and job). The two ignored parameters give one note each. Per-axis and extruder limits still apply. A print job starts and ends with the config's values; a reconnect or a config reload also brings them back. Velocity and accel must be positive, the square-corner speed 0 or more; any other parameter is an error. Without parameters: report the limits in force |
 | `SET_INPUT_SHAPER` | `AXIS=X` or `Y` (default both), `TYPE=zv`, `mzv`, `zvd` or `none`, `FREQUENCY=<Hz>`, `DAMPING=<ratio>` | Set, change or remove (`TYPE=none`) the input shaper of an axis for later moves. Waits for queued motion to end first (not when nothing changes). Values not given keep their current setting; an axis without a shaper needs `TYPE` and `FREQUENCY`. Without parameters: report the settings |
 
 Pressure advance and input shaping have run on the simulator only. A
@@ -161,6 +161,8 @@ runs or is paused (`M104`, `M140`, `M106`, `M107` at once; `M105`,
 `M114`, `M220`, `M221`, `SET_LED`); every other line is refused. See
 [page 9](09-daemon.md), "The console during a print".
 
+`SET_VELOCITY_LIMIT` is not one of them: it changes motion.
+
 ## Comments the job runner reads
 
 `print` reads `;LAYER:n` comments to number layers. Without them it counts a
@@ -174,3 +176,14 @@ set targets with `M140`/`M104`, wait with `M190`/`M109`, `G21`, `G90`, `M82`,
 accepts (acceleration commands, tool selection, custom macros such as
 `PRINT_START`); remove them from the profile or list them under
 `--unknown ignore=...` once you have checked each does not matter.
+
+### OrcaSlicer
+
+Set the printer's G-code flavour to **Klipper**. Orca then writes
+`SET_VELOCITY_LIMIT ACCEL=...` wherever the per-feature accelerations
+differ (some versions add `ACCEL_TO_DECEL=` or `MINIMUM_CRUISE_RATIO=`),
+which Kiseki runs. Turn off **arc fitting** (no `G2`/`G3`), **firmware
+retraction** (no `G10`/`G11`) and **emit machine limits to G-code**
+(no `M201` to `M205`): those commands stop the job. Replace a
+`PRINT_START` macro call in the machine start G-code with the plain
+sequence above. Runs on the simulator; not tried on hardware.

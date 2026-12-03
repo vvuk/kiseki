@@ -1510,6 +1510,36 @@ has not queued yet is planned again (`QueueState::shaping_gen`). `M900`
 takes `K` only; any other parameter is an error like any unknown
 parameter.
 
+**Toolhead limits at run time** (`SET_VELOCITY_LIMIT`, ksk-6x8w).
+`Machine::set_toolhead_limits` sets the toolhead velocity, acceleration
+and square-corner velocity (`ToolheadLimits`, held in `Inner::toolhead`)
+for moves queued after the call; it does not wait. Each move is planned
+(`Inner::move_spec`) with the values in force when it is queued, and its
+`v_max`, `accel` and entry junction limit are stored in its `MoveSpec`
+and never change afterwards: the committed prefix of the queue is
+untouched (ksk-6ru1). The junction into the first move after a change
+uses `min(accel)` of both moves and the new move's cornering, so it is
+that move's entry limit. Values are capped at the config's kinematics
+values (the setter caps, G-code notes it), so an override only ever
+lowers a limit. Homing, probing and the other machine-internal moves
+(`move_toolhead`) keep the config's values. The config values come back
+at the start and end of a print job and with every new `Machine`
+(reconnect, reload).
+
+Why the proofs above still hold: every bound there is a cap computed
+from config ceilings (`mixed_axis_caps` from
+`min(kinematics max-velocity/max-accel, axis limits)`,
+`advance_limits` with `nominal * kinematics max-accel` as one term of
+the filament acceleration cap) and applied per move as a `min`; none
+assumes that a move reaches the toolhead limit. A move under a lower
+override is planned with the same caps and a lower toolhead term, so it
+still meets each of them. Cornering: the deviation is recomputed from
+the override, `δ' = v_sc'² (1 - √½) / (a' √½)` (`ToolheadLimits::cornering`),
+so the junction speed `sqrt(A R)` with `A <= a'` is at every angle at
+most `v_sc' sqrt(k(θ))` and so at most what the config's `v_sc` allows
+at its own accel; the Z velocity step stays at most the config's
+`z_jump`; `e_jump` and the pressure-advance window are unchanged.
+
 **Telemetry.** `print_time_s` in the telemetry tap is the planner's print
 time; with shaping on the devices run `D` behind it (the positions in the
 same snapshot are the real, delayed ones from the wire logs). Kept as it
