@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-daemon`: one long-running process per printer that owns the
+//! `kiseki-printer`: one long-running process per printer that owns the
 //! machine, accepts commands from several clients at once, runs one print
 //! job at a time and publishes state (`docs/daemon-proposal.md`).
 //!
@@ -108,7 +108,7 @@ pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
     (source, slot)
 }
 
-/// A failed thread, as `kiseki-daemon`'s panic hook records it: lock-free,
+/// A failed thread, as `kiseki-printer`'s panic hook records it: lock-free,
 /// so that the hook (which runs on the panicking thread before it unwinds,
 /// while it may hold any lock) can neither block nor lose the record.
 #[derive(Debug, Default)]

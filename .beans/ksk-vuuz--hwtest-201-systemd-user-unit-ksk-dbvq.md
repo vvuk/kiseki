@@ -13,11 +13,11 @@ Hardware test 201 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-dbvq
 
-- [ ] **Closes:** `docs/user/examples/kiseki-daemon.service` starts the
+- [ ] **Closes:** `docs/user/examples/kiseki-printer.service` starts the
   daemon at login and stops it cleanly.
 - **Equipment:** the host machine of the printer.
 - **Do:** install the unit as its header says; `systemctl --user start
-  kiseki-daemon`; `$C status`; `systemctl --user stop kiseki-daemon`.
+  kiseki-printer`; `$C status`; `systemctl --user stop kiseki-printer`.
 - **Pass:** `idle` after start; stop takes under 15 s, drivers released,
-  socket removed; `journalctl --user -u kiseki-daemon` shows the daemon's
+  socket removed; `journalctl --user -u kiseki-printer` shows the daemon's
   stderr.

@@ -13,9 +13,9 @@ use kiseki_api::{
     TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -66,7 +66,7 @@ impl Rig {
     /// `files` in its G-code directory. Returns before bring-up ends.
     fn new(seed: u64, files: &[(&str, &str)]) -> Rig {
         let dir = std::env::temp_dir().join(format!(
-            "kiseki-daemon-test-{}-{}",
+            "kiseki-printer-test-{}-{}",
             std::process::id(),
             DIRS.fetch_add(1, Ordering::SeqCst)
         ));
@@ -76,7 +76,7 @@ impl Rig {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let clock = kiseki_time::World::new(seed);
-        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
@@ -202,7 +202,7 @@ fn bring_up_reaches_idle() {
 #[test]
 fn a_config_that_does_not_load_leaves_the_api_up() {
     let clock = kiseki_time::World::new(1);
-    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         ..SimOptions::default()
     });
@@ -533,7 +533,10 @@ fn estop_mid_move_halts_within_the_bound() {
     assert_eq!(d.summary, Summary::Faulted);
     let m = machine(&d);
     assert_eq!(m.state, "faulted");
-    assert_eq!(m.reason.as_deref(), Some(kiseki_daemon::core::ESTOP_REASON));
+    assert_eq!(
+        m.reason.as_deref(),
+        Some(kiseki_printer::core::ESTOP_REASON)
+    );
     assert_eq!(m.homed, [false; 3]);
     assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
     // Motors kept enabled: the release is pending, not done.
@@ -572,7 +575,10 @@ fn estop_mid_move_halts_within_the_bound() {
     );
     let d = c.state().unwrap();
     let m = machine(&d);
-    assert_eq!(m.reason.as_deref(), Some(kiseki_daemon::core::ESTOP_REASON));
+    assert_eq!(
+        m.reason.as_deref(),
+        Some(kiseki_printer::core::ESTOP_REASON)
+    );
     assert!(m.release_in_s.unwrap() < release, "{m:?}");
     for call in [
         Call::GcodeRun(GcodeRunParams { line: "G28".into() }),
@@ -680,7 +686,7 @@ fn estop_during_bring_up_halts_once_the_machine_exists() {
     assert_eq!(d.summary, Summary::Faulted);
     assert_eq!(
         machine(&d).reason.as_deref(),
-        Some(kiseki_daemon::core::ESTOP_REASON)
+        Some(kiseki_printer::core::ESTOP_REASON)
     );
 }
 
@@ -964,7 +970,7 @@ fn a_client_disconnecting_mid_request_disturbs_nothing() {
 fn a_full_queue_answers_busy() {
     let (r, c) = Rig::up(13, &[]);
     home(&c);
-    let ids: Vec<u64> = (0..kiseki_daemon::core::QUEUE_BOUND + 3)
+    let ids: Vec<u64> = (0..kiseki_printer::core::QUEUE_BOUND + 3)
         .map(|_| {
             c.send(Call::GcodeRun(GcodeRunParams {
                 line: "G4 P20".into(),
@@ -989,7 +995,7 @@ fn a_full_queue_answers_busy() {
     }
     // They all arrive in one intake pass, before the command thread takes
     // the first: the bound is what queues.
-    assert_eq!((ok, busy), (kiseki_daemon::core::QUEUE_BOUND, 3));
+    assert_eq!((ok, busy), (kiseki_printer::core::QUEUE_BOUND, 3));
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
 }
 
@@ -1469,7 +1475,7 @@ fn the_inbox_is_bounded_per_client_and_never_refuses_an_estop() {
     let (r, c) = Rig::up(46, &[]);
     let other = r.client();
     c.call(Call::MachineEnable).unwrap();
-    let bound = kiseki_daemon::core::INBOX_BOUND;
+    let bound = kiseki_printer::core::INBOX_BOUND;
     // All sent in one instant: the intake has not run in between.
     let ids: Vec<u64> = (0..bound + 5).map(|_| c.send(Call::StateGet)).collect();
     let es = c.send(Call::Estop);
@@ -1777,7 +1783,7 @@ fn a_signal_estop_is_an_api_estop() {
     );
     assert_eq!(
         machine(&d).reason.as_deref(),
-        Some(kiseki_daemon::core::ESTOP_SIGNAL_REASON)
+        Some(kiseki_printer::core::ESTOP_SIGNAL_REASON)
     );
     assert_stays_halted(&r, &c, 1000);
     // More signals while stopped: harmless, still one consistent state.

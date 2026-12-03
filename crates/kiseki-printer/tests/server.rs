@@ -14,10 +14,10 @@
 
 use kiseki_api::{ServerMessage, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::server::{self, Server, ServerOptions};
-use kiseki_daemon::{Daemon, DaemonOptions};
 use kiseki_httpd::tungstenite::{self, client::IntoClientRequest};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::server::{self, Server, ServerOptions};
+use kiseki_printer::{Daemon, DaemonOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn sock(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("kiseki-daemon-{name}-{}.sock", std::process::id()))
+    std::env::temp_dir().join(format!("kiseki-printer-{name}-{}.sock", std::process::id()))
 }
 
 /// A daemon on the real clock whose config did not load: the API is up,
@@ -38,7 +38,7 @@ fn config_error_daemon(name: &str) -> (Daemon, Server, PathBuf) {
 
 fn config_error_daemon_on(name: &str, tcp: &str) -> (Daemon, Server, PathBuf) {
     let clock = kiseki_time::Clock::real();
-    let (source, _) = kiseki_daemon::sim_source(SimOptions::default());
+    let (source, _) = kiseki_printer::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
         "broken",
         Err(vec!["broken.kdl:1:1: error: example".into()]),
@@ -484,7 +484,7 @@ fn a_socket_client_drives_a_daemon_in_virtual_time() {
         .unwrap(),
     );
     let clock = kiseki_time::World::new(31);
-    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         ..SimOptions::default()
     });
@@ -633,7 +633,7 @@ fn force_moves_on_the_socket_all_run() {
         .unwrap(),
     );
     let clock = kiseki_time::World::new(32);
-    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         start: Some([30.0, 25.0, 12.0]),
         ..SimOptions::default()

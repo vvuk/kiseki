@@ -15,7 +15,7 @@ Implementation: ksk-dbvq
 
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
-- [ ] **Closes:** `kiseki-daemon` without `--sim` owns the real device
+- [ ] **Closes:** `kiseki-printer` without `--sim` owns the real device
   (slice 2, `docs/daemon-proposal.md` section 13): bring-up over USB,
   status with device presence, `no-device` and the 2 s retry.
 - **Equipment:** the Ender 3 with the SKR on USB, the config's image
@@ -26,8 +26,8 @@ Implementation: ksk-dbvq
 - **Do:**
 
   ```sh
-  cargo build --release -p kiseki-daemon -p kiseki-cli
-  D=target/release/kiseki-daemon; C="target/release/kiseki-cli --daemon $XDG_RUNTIME_DIR/kiseki.sock"
+  cargo build --release -p kiseki-printer -p kiseki-cli
+  D=target/release/kiseki-printer; C="target/release/kiseki-cli --daemon $XDG_RUNTIME_DIR/kiseki.sock"
   # (a) board unplugged (USB out, printer off):
   $D --config configs/printers/ender3-hwtest.kdl &      # stderr: "bring-up failed: ... not found"
   $C status                                     # no-device, last error names the USB id

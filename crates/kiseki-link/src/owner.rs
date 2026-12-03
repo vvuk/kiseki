@@ -1069,13 +1069,13 @@ mod tests {
         {
             let mut w = &other;
             w.set_len(0).unwrap();
-            writeln!(w, "pid 4242, kiseki-daemon").unwrap();
+            writeln!(w, "pid 4242, kiseki-printer").unwrap();
         }
         let e = claim("/dev/ttyX", &lock).unwrap_err();
         let s = e.to_string();
         assert!(matches!(e, OwnershipError::InUse { .. }), "{s}");
         assert!(
-            s.contains("/dev/ttyX is in use") && s.contains("pid 4242, kiseki-daemon"),
+            s.contains("/dev/ttyX is in use") && s.contains("pid 4242, kiseki-printer"),
             "{s}"
         );
         drop(other);

@@ -3,15 +3,15 @@
 Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 (`src/routes.ts`): the live monitor (`#/monitor`, fed by
 `kiseki-monitor --web`; `docs/monitor.md`, "Web UI"), the control page
-(`#/control`, fed by `kiseki-daemon`; `docs/user/09-daemon.md`) and the
-calibration page (`#/calibration`, fed by `kiseki-daemon`: one section per
+(`#/control`, fed by `kiseki-printer`; `docs/user/09-daemon.md`) and the
+calibration page (`#/calibration`, fed by `kiseki-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`, the eddy probe first;
 `docs/eddy-calibration-daemon-proposal.md` section 15). Each page
 talks to the server that served it: open the monitor on the monitor's
 port and the control page on the daemon's. A configuration front end is
 meant to grow here as a further route.
 
-## Build (what `kiseki-monitor --web` and `kiseki-daemon` serve)
+## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
 ```sh
 cd web
@@ -36,7 +36,7 @@ cd web && npm run dev
 # The control page: a daemon on the simulator. `/api/ws` is proxied to it
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
 # the WebSocket's Origin, so the dev server's must be allowed.
-cargo run -p kiseki-daemon -- --config configs/printers/ender3-skr-mini.kdl --sim --allow-origin http://localhost:5173
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim --allow-origin http://localhost:5173
 ```
 
 ## Checks

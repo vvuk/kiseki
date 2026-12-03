@@ -1,7 +1,7 @@
 # 9. Host
 
 The host side is a set of library crates with two front ends: the debug
-tool `kiseki-cli` and the host daemon `kiseki-daemon` (slices 1 to 3b, see
+tool `kiseki-cli` and the host daemon `kiseki-printer` (slices 1 to 3b, see
 "The daemon" below; run on the simulator, not yet on hardware). Both call
 the same `Machine` methods. Tokens, extensions and the object model are
 design only ([`docs/extensions-and-api.md`](../extensions-and-api.md),
@@ -13,7 +13,7 @@ Reference: [`docs/host-architecture.md`](../host-architecture.md).
 
 ```mermaid
 flowchart TB
-    CLI["kiseki-cli, kiseki-daemon<br/>front ends"]:::host
+    CLI["kiseki-cli, kiseki-printer<br/>front ends"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
@@ -33,7 +33,7 @@ flowchart TB
 | `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out; no device I/O | devices at run time |
 | `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, thermal control | G-code syntax |
 | `kiseki-gcode` | G-code words and modal state; print jobs | anything below `Machine` |
-| `kiseki-cli`, `kiseki-daemon` | argument parsing, printing, signals; the daemon's API, command queue, files and journal | |
+| `kiseki-cli`, `kiseki-printer` | argument parsing, printing, signals; the daemon's API, command queue, files and journal | |
 
 Every G-code command maps to one or a few `Machine` calls, so G-code is one
 front end of the core API and not a special path.
@@ -265,11 +265,11 @@ Reference: [`docs/monitor.md`](../monitor.md).
 
 ## The daemon (slices 1 to 3b)
 
-Code: [`crates/kiseki-daemon`](../../crates/kiseki-daemon/src/core.rs),
+Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
 [`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
 [`crates/kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs).
 
-`kiseki-daemon` wraps the layers above in a long-running process: it owns
+`kiseki-printer` wraps the layers above in a long-running process: it owns
 one `Machine` (on a simulated printer with `--sim`, else on the config's
 devices; the real path is not yet run on hardware), the console's
 `Interpreter` and the running `Job`, and serves a JSON API to several
@@ -371,18 +371,18 @@ flowchart LR
   [`tests/job_console.rs`](../../crates/kiseki-gcode/tests/job_console.rs)).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
-  ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs);
+  ([`tests/daemon.rs`](../../crates/kiseki-printer/tests/daemon.rs);
   device absence, loss and return in
-  [`tests/devices.rs`](../../crates/kiseki-daemon/tests/devices.rs);
+  [`tests/devices.rs`](../../crates/kiseki-printer/tests/devices.rs);
   reload, abort, clear and log in
-  [`tests/control.rs`](../../crates/kiseki-daemon/tests/control.rs);
+  [`tests/control.rs`](../../crates/kiseki-printer/tests/control.rs);
   files and the journal in
-  [`tests/files.rs`](../../crates/kiseki-daemon/tests/files.rs), uploads
+  [`tests/files.rs`](../../crates/kiseki-printer/tests/files.rs), uploads
   and the server's shutdown on real sockets in
-  [`tests/upload.rs`](../../crates/kiseki-daemon/tests/upload.rs)); one
+  [`tests/upload.rs`](../../crates/kiseki-printer/tests/upload.rs)); one
   real-time test runs the binary without `--sim` against the simulated
   printer on a pty
-  ([`tests/real_device.rs`](../../crates/kiseki-daemon/tests/real_device.rs)).
+  ([`tests/real_device.rs`](../../crates/kiseki-printer/tests/real_device.rs)).
 
 The web types are checked against the Rust types through a fixture, as the
 telemetry types are (`crates/kiseki-api/tests/fixture.rs`,

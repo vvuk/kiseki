@@ -25,16 +25,16 @@ Implementation: ksk-dbvq
 
   ```sh
   $C enable; $C home x y
-  kill -TERM $(pidof kiseki-daemon)     # (a) idle
+  kill -TERM $(pidof kiseki-printer)     # (a) idle
   # restart the daemon, enable and home again, then:
-  kill -KILL $(pidof kiseki-daemon)     # (b)
+  kill -KILL $(pidof kiseki-printer)     # (b)
   # restart, then (c): $C estop; kill -TERM ...; restart again
   ```
 
 - **Pass:** (a) the daemon exits within 2 s, drivers released at once
   (shafts turn), the socket file is gone; (b) drivers released by the
   board within about 5 s of the kill (host-loss timeout), board LED as for
-  a lost host; a new `kiseki-daemon` comes up `idle` with the
+  a lost host; a new `kiseki-printer` comes up `idle` with the
   `HostLost` fault reported and cleared as a warning in its event log;
   (c) after the estop the restarted daemon comes up `faulted` (emergency
   stop latched before the daemon restarted), refuses `enable` and is

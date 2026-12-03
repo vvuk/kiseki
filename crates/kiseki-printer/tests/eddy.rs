@@ -18,8 +18,8 @@ use kiseki_api::{
     ReloadResult, StateDoc, Summary, Topic, TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -63,7 +63,7 @@ impl Rig {
     /// As `up`, with the example config's text changed by `edit`.
     fn up_with(seed: u64, edit: impl FnOnce(String) -> String) -> (Rig, LocalClient) {
         let dir = std::env::temp_dir().join(format!(
-            "kiseki-daemon-eddy-{}-{}",
+            "kiseki-printer-eddy-{}-{}",
             std::process::id(),
             DIRS.fetch_add(1, Ordering::SeqCst)
         ));
@@ -76,7 +76,7 @@ impl Rig {
         let p = cfg.eddy_probe.as_ref().unwrap();
         assert!(p.calibration.is_none() && p.calibration_file.starts_with(&dir));
         let clock = kiseki_time::World::new(seed);
-        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([30.0, 25.0, 12.0]),

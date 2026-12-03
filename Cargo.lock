@@ -698,11 +698,11 @@ dependencies = [
  "kiseki-api",
  "kiseki-board",
  "kiseki-config",
- "kiseki-daemon",
  "kiseki-gcode",
  "kiseki-host",
  "kiseki-link",
  "kiseki-machine",
+ "kiseki-printer",
  "kiseki-proto",
  "kiseki-sim",
  "kiseki-time",
@@ -718,26 +718,6 @@ dependencies = [
  "kiseki-kdl",
  "kiseki-proto",
  "kiseki-thermal",
-]
-
-[[package]]
-name = "kiseki-daemon"
-version = "0.1.0"
-dependencies = [
- "kiseki-api",
- "kiseki-config",
- "kiseki-gcode",
- "kiseki-host",
- "kiseki-httpd",
- "kiseki-link",
- "kiseki-machine",
- "kiseki-proto",
- "kiseki-sim",
- "kiseki-time",
- "serde",
- "serde_json",
- "serialport",
- "signal-hook",
 ]
 
 [[package]]
@@ -889,6 +869,26 @@ name = "kiseki-motion-eval"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "kiseki-printer"
+version = "0.1.0"
+dependencies = [
+ "kiseki-api",
+ "kiseki-config",
+ "kiseki-gcode",
+ "kiseki-host",
+ "kiseki-httpd",
+ "kiseki-link",
+ "kiseki-machine",
+ "kiseki-proto",
+ "kiseki-sim",
+ "kiseki-time",
+ "serde",
+ "serde_json",
+ "serialport",
+ "signal-hook",
 ]
 
 [[package]]

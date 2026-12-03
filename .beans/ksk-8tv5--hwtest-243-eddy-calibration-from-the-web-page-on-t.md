@@ -18,7 +18,7 @@ Implementation: ksk-z7rn
   (the `#/calibration` page) on hardware.
 - **Prerequisites:** as 239 (tests 195 and 190 to 194 first); `web/dist`
   built (`cd web && npm ci && npm run build`).
-- **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
+- **Do:** `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`;
   open `http://127.0.0.1:8780/#/calibration` (or the printer's address
   with `--listen` and `--allow-origin`); the page since ksk-nbu7 has
   three steps: step 1 "Move the sensor over the bed, then start" (Home X

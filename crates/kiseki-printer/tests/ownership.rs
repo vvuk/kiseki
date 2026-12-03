@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Exclusive device ownership between host processes (ksk-67fo), with the
-//! real `kiseki-daemon` and `kiseki-cli` binaries over ptys:
+//! real `kiseki-printer` and `kiseki-cli` binaries over ptys:
 //!
 //! * a device another process owns: a second daemon stays in `no-device`
 //!   with the owner in `last_error`, `kiseki-cli --config ... machine` and
@@ -37,11 +37,11 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The `kiseki-cli` binary next to this package's `kiseki-daemon`, built
+/// The `kiseki-cli` binary next to this package's `kiseki-printer`, built
 /// on demand (a test of one package cannot name another package's
 /// binary).
 fn cli_bin() -> PathBuf {
-    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_kiseki-daemon"));
+    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_kiseki-printer"));
     let profile_dir = daemon.parent().unwrap().to_path_buf();
     let cli = profile_dir.join("kiseki-cli");
     let mut b = Command::new(env!("CARGO"));
@@ -123,7 +123,7 @@ impl Env {
     /// its index in `children` and its socket.
     fn daemon(&mut self, cfg: &Path, name: &str) -> (usize, PathBuf) {
         let sock = self.dir.join(format!("{name}.sock"));
-        let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+        let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
             .current_dir(root())
             .env("KISEKI_LOCK_DIR", &self.locks)
             .arg("--config")
@@ -334,7 +334,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
         s["summary"] == "no-device"
             && s["last_error"]
                 .as_str()
-                .is_some_and(|e| in_use_by(e, pid_a, "kiseki-daemon"))
+                .is_some_and(|e| in_use_by(e, pid_a, "kiseki-printer"))
     });
 
     // The CLI, with the config and plain, through the alias.
@@ -349,14 +349,14 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
     ]);
     assert!(!o.status.success());
     assert!(
-        in_use_by(&stderr(&o), pid_a, "kiseki-daemon"),
+        in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
         "{}",
         stderr(&o)
     );
     let o = env.cli(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
     assert!(
-        in_use_by(&stderr(&o), pid_a, "kiseki-daemon"),
+        in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
         "{}",
         stderr(&o)
     );
@@ -408,7 +408,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
     assert!(!o.status.success());
     let pid_b = env.children[1].id();
     assert!(
-        in_use_by(&stderr(&o), pid_b, "kiseki-daemon"),
+        in_use_by(&stderr(&o), pid_b, "kiseki-printer"),
         "{}",
         stderr(&o)
     );
@@ -517,7 +517,7 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
     let node0 = s0.name().unwrap();
     let node0_lock = locks.join(kiseki_link::owner::serial_lock_name(&node0).unwrap());
     std::os::unix::fs::symlink(&node0, &entry).unwrap();
-    let mut source = kiseki_daemon::real_source(kiseki_machine::OpenOptions::default());
+    let mut source = kiseki_printer::real_source(kiseki_machine::OpenOptions::default());
     let links = source(&cfg).unwrap();
     assert!(foreign_locked(&id_lock) && foreign_locked(&node0_lock));
 
@@ -570,7 +570,7 @@ fn a_simulator_daemon_takes_no_lock() {
     let mut env = Env::new("simnolock");
     env.locks = PathBuf::from("/proc/kiseki-no-such-lock-dir");
     let sock = env.dir.join("s.sock");
-    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
         .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])

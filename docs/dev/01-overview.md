@@ -26,7 +26,7 @@ flowchart LR
 
 * **Host.** One process, which owns its devices exclusively (a lock per
   device). It is either the debug tool `kiseki-cli` or the host daemon
-  `kiseki-daemon`, which serves a JSON API over a Unix socket and a
+  `kiseki-printer`, which serves a JSON API over a Unix socket and a
   WebSocket to the CLI and the web control page (simulator only so far;
   [`docs/daemon-proposal.md`](../daemon-proposal.md)). The host owns the
   printer configuration, parses G-code, plans motion, and sends every motor
@@ -145,7 +145,7 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | topic | a one-way message without a reply (`kiseki/fault`, `kiseki/heater/set`) |
 | device tick | one count of the device's free-running counter |
 | motion tick | the evaluator sample period, 10 or 20 kHz by chip (5 kHz on the G0's timed-step build) |
-| daemon | `kiseki-daemon`: the long-running host process with the JSON API, one command queue and one print job |
+| daemon | `kiseki-printer`: the long-running host process with the JSON API, one command queue and one print job |
 | build hash | the hash a firmware image reports at identify: board file, link and the image's firmware build options; the host refuses a mismatch |
 | lifeline | `kiseki/host/alive`, the session's message that keeps a device's host-loss timer running |
 | segment | one polynomial piece (order at most 3) of one motor's trajectory, `WireSegment` |

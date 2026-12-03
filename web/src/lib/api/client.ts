@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The connection to `kiseki-daemon`: WebSocket `/api/ws` (one JSON message
+// The connection to `kiseki-printer`: WebSocket `/api/ws` (one JSON message
 // per text frame), requests matched to their answers by id, subscriptions
 // kept across a reconnect.
 import { backoff } from '../monitor/feed';

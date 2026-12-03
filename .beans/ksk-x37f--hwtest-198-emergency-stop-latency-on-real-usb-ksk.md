@@ -31,7 +31,7 @@ Implementation: ksk-dbvq
   $C status                           # faulted: emergency stop (api); motors released in ...
   $C recover; $C home x y
   # Repeat three times, then once with SIGUSR1 instead of the CLI:
-  kill -USR1 $(pidof kiseki-daemon)
+  kill -USR1 $(pidof kiseki-printer)
   # State document: the session's longest machine-lock hold
   echo '{"id":1,"method":"state.get"}' | nc -U $XDG_RUNTIME_DIR/kiseki.sock | grep -o '"lock_hold_max_s":[0-9.e-]*'
   ```

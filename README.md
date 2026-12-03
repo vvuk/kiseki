@@ -29,7 +29,7 @@ Early. Not usable for printing yet.
   forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
   shows a simulated print.
 - The host daemon's first slice runs on the simulator only
-  (`kiseki-daemon --sim`, `kiseki-cli --daemon`, a web control page;
+  (`kiseki-printer --sim`, `kiseki-cli --daemon`, a web control page;
   `docs/user/09-daemon.md`).
 - Not started: the daemon on real devices, pressure advance, input
   shaping.

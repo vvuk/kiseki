@@ -11,9 +11,9 @@
 #![allow(clippy::disallowed_methods)]
 
 use kiseki_api::{ApiError, ErrorCode, MAX_UPLOAD, UploadResult};
-use kiseki_daemon::server::{self, Server, ServerOptions};
-use kiseki_daemon::{Daemon, DaemonOptions};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::server::{self, Server, ServerOptions};
+use kiseki_printer::{Daemon, DaemonOptions};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ fn rig(tag: &str) -> (Daemon, Server, PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let dir = base.join("gcode");
-    let (source, _) = kiseki_daemon::sim_source(SimOptions::default());
+    let (source, _) = kiseki_printer::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
         "broken",
         Err(vec!["broken.kdl:1:1: error: example".into()]),

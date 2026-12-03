@@ -16,7 +16,7 @@ Implementation: ksk-67fo
 - **Energised:** nothing: drivers off is enough (no `enable`, no heater);
   the test only checks who may talk to the board.
 - [ ] **Closes:** device ownership on a real USB tty (run on the simulator
-  over ptys only: `crates/kiseki-daemon/tests/ownership.rs`): a second
+  over ptys only: `crates/kiseki-printer/tests/ownership.rs`): a second
   program is refused before it sends anything, the lock follows the
   by-id name and `/dev/ttyACM*` alike, and it is gone after `kill -9`;
   the tty's `TIOCEXCL` clears on the owner's last close (a pty held open
@@ -27,11 +27,11 @@ Implementation: ksk-67fo
 - **Do:**
 
   ```sh
-  target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl &   # idle
+  target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # idle
   kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status       # refused
   kiseki-cli --serial /dev/ttyACM0 identify                                   # refused (other name)
   kiseki-cli --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
-  target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
+  target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
   kiseki-cli --daemon /tmp/b.sock status                                      # no-device, owner named
   kiseki-cli --daemon reconnect                                               # first daemon: idle again; b still no-device
   kill -KILL <pid of the first daemon>
@@ -39,7 +39,7 @@ Implementation: ksk-67fo
   kill -TERM <pid of b>; kiseki-cli --serial /dev/ttyACM0 identify            # answers
   ```
 
-  Then, with one daemon owning the board again (`kiseki-daemon --config
+  Then, with one daemon owning the board again (`kiseki-printer --config
   ... &`, idle), the identity steps (drivers off throughout):
 
   ```sh
@@ -51,7 +51,7 @@ Implementation: ksk-67fo
   #   unplug; in a second shell:
   while ! kiseki-cli --serial /dev/ttyACM0 identify; do sleep 0.2; done
   #   plug the board in: every attempt is refused (`USB device `<id>` ...
-  #   is in use ... kiseki-daemon`) until you stop the loop; the daemon
+  #   is in use ... kiseki-printer`) until you stop the loop; the daemon
   #   comes up idle and its log shows no session error (identity locks
   #   are taken before node locks, so a refused poll never holds the
   #   node the daemon's retry needs; a poll that lands exactly while the
@@ -63,7 +63,7 @@ Implementation: ksk-67fo
   ```
 
 - **Expected:** each refusal prints `... is in use by another Kiseki
-  process (pid N, kiseki-daemon); stop that process ...` and the first
+  process (pid N, kiseki-printer); stop that process ...` and the first
   daemon's log shows no session error (both run as the same non-root
   user); `ls $XDG_RUNTIME_DIR/kiseki` lists
   `dev-166-*.lock` and `usb-*.lock`. While the board is unplugged or

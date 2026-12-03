@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A real `kiseki-daemon --sim` process: SIGUSR1 is an emergency stop and
+//! A real `kiseki-printer --sim` process: SIGUSR1 is an emergency stop and
 //! the daemon keeps serving; SIGHUP reloads the config; SIGTERM then ends it and removes its socket.
 //! Real time and real processes: every wait is bounded and generous (a
 //! loaded machine), and the daemon is killed whatever happens.
@@ -100,7 +100,7 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sock = dir.join("d.sock");
-    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
         .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])
         .args(["--pace", "4", "--no-listen", "--socket"])
@@ -130,7 +130,7 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
     let v = c.call("state.get", None);
     assert_eq!(
         v["result"]["machine"]["reason"],
-        kiseki_daemon::core::ESTOP_SIGNAL_REASON,
+        kiseki_printer::core::ESTOP_SIGNAL_REASON,
         "{v}"
     );
     // Latched: a queued command is refused until a recover.

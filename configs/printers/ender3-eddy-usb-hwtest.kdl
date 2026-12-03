@@ -10,7 +10,7 @@
 //
 // Z: belt-driven through a geared motor; it drops when the motor is not
 // energised (the end of a `kiseki-cli machine` run, `disable`, 5 s after
-// the host dies, reset). Under `kiseki-daemon` the motors stay energised
+// the host dies, reset). Under `kiseki-printer` the motors stay energised
 // between client commands. Support the carriage before a release.
 //
 // NO HEATER is configured (as in ender3-hwtest.kdl).

@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn list_and_resolve_stay_inside() {
-        let d = std::env::temp_dir().join(format!("kiseki-daemon-files-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("kiseki-printer-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub.gcode")).unwrap();
         std::fs::write(d.join("b.gcode"), "G28\n").unwrap();
@@ -342,7 +342,7 @@ mod tests {
 
     fn dir(tag: &str) -> PathBuf {
         let d =
-            std::env::temp_dir().join(format!("kiseki-daemon-files-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("kiseki-printer-files-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

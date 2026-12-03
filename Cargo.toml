@@ -28,7 +28,7 @@ kiseki-thermal = { path = "crates/kiseki-thermal" }
 kiseki-telemetry = { path = "crates/kiseki-telemetry" }
 kiseki-httpd = { path = "crates/kiseki-httpd" }
 kiseki-api = { path = "crates/kiseki-api" }
-kiseki-daemon = { path = "crates/kiseki-daemon" }
+kiseki-printer = { path = "crates/kiseki-printer" }
 kiseki-uf2 = { path = "crates/kiseki-uf2" }
 
 serde = { version = "1.0.228", default-features = false, features = ["derive"] }

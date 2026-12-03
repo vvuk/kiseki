@@ -36,11 +36,11 @@ following Katapult's own instructions, with the settings on the
 From the repository root:
 
 ```sh
-cargo build -p kiseki-cli -p kiseki-monitor -p kiseki-daemon
+cargo build -p kiseki-cli -p kiseki-monitor -p kiseki-printer
 ```
 
 This produces `target/debug/kiseki-cli`, `target/debug/kiseki-monitor` and
-`target/debug/kiseki-daemon`. Firmware is built with `cargo build-fw` from
+`target/debug/kiseki-printer`. Firmware is built with `cargo build-fw` from
 the repository root ([Building firmware](02-building-firmware.md)); it
 needs no separate build.
 For simulated prints of large files use a release build, which is several
@@ -138,7 +138,7 @@ The full set of checks the project runs before landing a change is in
 ## Not yet
 
 There is no installer. `kiseki-cli` is a debug tool that runs one session
-and exits. The host daemon (`kiseki-daemon`, [page 9](09-daemon.md)) keeps
+and exits. The host daemon (`kiseki-printer`, [page 9](09-daemon.md)) keeps
 a printer up and serves the CLI and the web control page; it runs on the
 simulator and has not yet run against a real board. It has no
 authentication and listens on loopback only.

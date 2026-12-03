@@ -13,9 +13,9 @@ use kiseki_api::{
     StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -82,7 +82,7 @@ impl Rig {
         image: Option<u64>,
     ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
-            "kiseki-daemon-control-{}-{}",
+            "kiseki-printer-control-{}-{}",
             std::process::id(),
             DIRS.fetch_add(1, Ordering::SeqCst)
         ));
@@ -92,7 +92,7 @@ impl Rig {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let clock = kiseki_time::World::new(seed);
-        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
@@ -102,7 +102,7 @@ impl Rig {
         let fail = Arc::new(AtomicU32::new(0));
         let f = fail.clone();
         let mut source = source;
-        let source: kiseki_daemon::LinkSource = Box::new(move |cfg| {
+        let source: kiseki_printer::LinkSource = Box::new(move |cfg| {
             if f.load(Ordering::SeqCst) > 0 {
                 f.fetch_sub(1, Ordering::SeqCst);
                 return Err("simulated: no device".into());
@@ -137,7 +137,7 @@ impl Rig {
         self.daemon.as_ref().unwrap().handle().client()
     }
 
-    fn handle(&self) -> kiseki_daemon::DaemonHandle {
+    fn handle(&self) -> kiseki_printer::DaemonHandle {
         self.daemon.as_ref().unwrap().handle()
     }
 

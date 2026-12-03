@@ -4,7 +4,7 @@
 
 The daemon and its first API are specified in
 [daemon-proposal.md](daemon-proposal.md) (accepted 2026-11-30; slice 1
-built on the simulator: `crates/kiseki-api`, `crates/kiseki-daemon`). It
+built on the simulator: `crates/kiseki-api`, `crates/kiseki-printer`). It
 differs from this page in places (its section 11 lists them: a typed
 state document instead of the object tree, one JSON envelope as the wire
 format, a minimal file store and one job in core) and wins where they

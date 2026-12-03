@@ -26,7 +26,7 @@ Implementation: ksk-12l3
   put through console lines and the job resumes on its path; a cancel
   with lines sent just before answers them. Run on the simulator only so
   far (`crates/kiseki-gcode/tests/job_console.rs`,
-  `crates/kiseki-daemon/tests/daemon.rs` `console_lines_during_a_print`).
+  `crates/kiseki-printer/tests/daemon.rs` `console_lines_during_a_print`).
 - **Equipment:** as #224 (`$C` is `kiseki-cli --daemon`, `air.gcode`).
 - **Do:**
 

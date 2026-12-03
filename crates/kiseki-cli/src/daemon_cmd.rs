@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `kiseki-cli --daemon [SOCK] COMMAND`: a client of a running
-//! `kiseki-daemon` over its Unix socket (`docs/daemon-proposal.md`,
+//! `kiseki-printer` over its Unix socket (`docs/daemon-proposal.md`,
 //! section 4; one JSON message per line, types in `kiseki-api`).
 //!
 //! ```text
@@ -98,7 +98,7 @@ impl Conn {
     pub fn open(path: &Path) -> Res<Conn> {
         let s = UnixStream::connect(path).map_err(|e| {
             format!(
-                "{}: {e} (is kiseki-daemon running? its socket: --socket PATH)",
+                "{}: {e} (is kiseki-printer running? its socket: --socket PATH)",
                 path.display()
             )
         })?;
@@ -511,8 +511,8 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use kiseki_daemon::server::{self, ServerOptions};
-    use kiseki_daemon::{Daemon, DaemonOptions};
+    use kiseki_printer::server::{self, ServerOptions};
+    use kiseki_printer::{Daemon, DaemonOptions};
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()
@@ -523,7 +523,7 @@ mod tests {
     /// refusals as errors.
     #[test]
     fn client_talks_to_a_daemon() {
-        let (source, _) = kiseki_daemon::sim_source(kiseki_machine::sim::SimOptions::default());
+        let (source, _) = kiseki_printer::sim_source(kiseki_machine::sim::SimOptions::default());
         let daemon = Daemon::spawn(
             &kiseki_time::Clock::real(),
             DaemonOptions::new(
@@ -572,7 +572,7 @@ mod tests {
         assert!(r.unwrap_err().starts_with("unknown command `dance`"));
         drop(srv);
         let (r, _) = run(&["--daemon", sock, "status"]);
-        assert!(r.unwrap_err().contains("is kiseki-daemon running?"));
+        assert!(r.unwrap_err().contains("is kiseki-printer running?"));
         daemon.shutdown();
     }
 
@@ -645,7 +645,7 @@ fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
     let mut f = std::fs::File::open(local).map_err(|e| format!("{}: {e}", local.display()))?;
     let len = f.metadata()?.len();
     let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
-        format!("{addr}: {e} (the daemon's TCP port: --listen of kiseki-daemon; --http here)")
+        format!("{addr}: {e} (the daemon's TCP port: --listen of kiseki-printer; --http here)")
     })?;
     write!(
         s,

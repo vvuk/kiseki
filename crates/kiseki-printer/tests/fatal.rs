@@ -14,8 +14,8 @@ use kiseki_api::{
     TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
@@ -44,7 +44,7 @@ static DIRS: AtomicU32 = AtomicU32::new(0);
 
 fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "kiseki-daemon-fatal-{}-{}",
+        "kiseki-printer-fatal-{}-{}",
         std::process::id(),
         DIRS.fetch_add(1, Ordering::SeqCst)
     ));
@@ -65,7 +65,7 @@ struct Rig {
 impl Rig {
     fn new(seed: u64, dir: &Path, boot_fault: &[Fault]) -> Rig {
         let clock = kiseki_time::World::new(seed);
-        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
@@ -409,7 +409,7 @@ fn a_thermal_fault_behind_a_host_lost_latch_at_bring_up_latches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The process's exit path (`kiseki-daemon`'s main loop: `fatal` once the
+/// The process's exit path (`kiseki-printer`'s main loop: `fatal` once the
 /// panic hook has recorded a failure) while a guarded thread's halt runs:
 /// it returns only after that halt has finished, so the process never
 /// exits half way through it.
@@ -432,7 +432,7 @@ fn the_exit_path_waits_for_a_guarded_threads_halt() {
     }
     assert!(h.failed(), "the intake never failed");
     assert!(in_halt, "the halt had finished before the exit path looked");
-    h.fatal("kiseki-daemon process");
+    h.fatal("kiseki-printer process");
     // What the process would do next is exit: the halt is complete.
     assert!(h.halt_done(), "the exit path returned during the halt");
     assert!(!r.heater_on());

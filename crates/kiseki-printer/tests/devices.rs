@@ -14,10 +14,10 @@ use kiseki_api::{
     Notification, OutputResult, StateDoc, Summary, Topic, TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LinkSource, LocalClient, SimSlot};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
 use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use kiseki_printer::{Daemon, DaemonOptions, LinkSource, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ impl Rig {
         hash: Option<u64>,
     ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
-            "kiseki-daemon-dev-{}-{}",
+            "kiseki-printer-dev-{}-{}",
             std::process::id(),
             DIRS.fetch_add(1, Ordering::SeqCst)
         ));
@@ -84,7 +84,7 @@ impl Rig {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let clock = kiseki_time::World::new(seed);
-        let (mut inner, sim) = kiseki_daemon::sim_source(SimOptions {
+        let (mut inner, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
             start: Some([100.0, 100.0, 10.0]),
@@ -322,7 +322,7 @@ fn a_device_lost_mid_job_faults_and_only_an_explicit_reconnect_brings_it_back() 
     assert_eq!(d.summary, Summary::Faulted, "{d:?}");
     assert_eq!(
         d.machine.as_ref().unwrap().reason.as_deref(),
-        Some(kiseki_daemon::core::ESTOP_REASON)
+        Some(kiseki_printer::core::ESTOP_REASON)
     );
     assert!(!r.heater_on());
     c.call(Call::MachineRecover).unwrap();
@@ -340,7 +340,7 @@ fn a_device_lost_mid_job_faults_and_only_an_explicit_reconnect_brings_it_back() 
 #[test]
 fn reconnect_from_idle_ends_the_session_and_keeps_the_tap() {
     let sock = std::env::temp_dir().join(format!(
-        "kiseki-daemon-dev-tap-{}-{}.sock",
+        "kiseki-printer-dev-tap-{}-{}.sock",
         std::process::id(),
         DIRS.fetch_add(1, Ordering::SeqCst)
     ));

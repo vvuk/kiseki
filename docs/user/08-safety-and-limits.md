@@ -83,7 +83,7 @@ holding. Stops are immediate, without deceleration.
   way.
 * One program owns a board at a time: a second Kiseki program (another
   daemon, any `kiseki-cli` command) is refused before it sends anything,
-  with `... is in use by another Kiseki process (pid N, kiseki-daemon);
+  with `... is in use by another Kiseki process (pid N, kiseki-printer);
   stop that process ...`. Stop the owner first (or send the command to
   the daemon). The lock lives in your own `$XDG_RUNTIME_DIR/kiseki`
   (for root `/run/lock/kiseki`; `KISEKI_LOCK_DIR` changes it, for every

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A panic in a thread without a guard, recorded as `kiseki-daemon`'s
+//! A panic in a thread without a guard, recorded as `kiseki-printer`'s
 //! panic hook records it (lock-free [`FailedThread`]), then the process's
 //! exit path: the halt has finished before the exit would run. Its own
 //! test binary: it installs a process-wide panic hook.
@@ -10,8 +10,8 @@
 
 use kiseki_api::{Call, GcodeRunParams, StateDoc, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, FailedThread};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, FailedThread};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,11 +29,11 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
         )
         .unwrap(),
     );
-    let dir = std::env::temp_dir().join(format!("kiseki-daemon-hook-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kiseki-printer-hook-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = kiseki_time::World::new(81);
-    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         seed: 81,
         start: Some([100.0, 100.0, 10.0]),
@@ -72,7 +72,7 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     }
     assert!(on, "the heater never switched on");
 
-    // The hook as `kiseki-daemon` installs it.
+    // The hook as `kiseki-printer` installs it.
     let failed: Arc<FailedThread> = Arc::default();
     let f = failed.clone();
     std::panic::set_hook(Box::new(move |_| {
@@ -92,12 +92,12 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     assert_eq!(failed.get(), Some("signals"));
     // The main loop's exit path.
     assert!(!h.failed());
-    h.fatal("kiseki-daemon process");
+    h.fatal("kiseki-printer process");
     // Where the process would exit: the halt is complete.
     assert!(h.halt_done());
     assert_eq!(
         *exits.lock().unwrap(),
-        vec!["kiseki-daemon process".to_string()]
+        vec!["kiseki-printer process".to_string()]
     );
     for _ in 0..20 {
         assert!(!heater_on(), "heater on after the failure");

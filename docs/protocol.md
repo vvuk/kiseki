@@ -476,7 +476,7 @@ yet confirmed by the user).
     toolhead locked out, retried every 2 s for 60 s: released and heater
     off by the end of the first failed attempt (0.18 to 0.31 s after the
     host died, never re-enabled; `kiseki-machine/tests/failed_bringup.rs`,
-    `kiseki-daemon/tests/failed_bringup.rs`); before the fix the drivers
+    `kiseki-printer/tests/failed_bringup.rs`); before the fix the drivers
     stayed enabled for all 60 s.
   - A host that has only identified is not an active host (PROPOSED,
     ksk-qung fix round): the device sends no thermal reports until the

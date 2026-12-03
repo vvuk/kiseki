@@ -33,7 +33,7 @@ default-filter = """
     | (package(kiseki-gcode) & binary(mesh)
           & test(=trident_home_z_tilt_mesh_and_a_heated_print))
     | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))
-    | (package(kiseki-daemon) & (binary(ownership) | binary(real_device)))
+    | (package(kiseki-printer) & (binary(ownership) | binary(real_device)))
   )
 """
 # A bound on a hung test (a wait that cannot end): reported slow after
@@ -52,7 +52,7 @@ realtime = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = """
     (package(kiseki-machine) & binary(realtime))
-  | (package(kiseki-daemon) & (binary(real_device) | binary(server) | binary(signal) | binary(devices)))
+  | (package(kiseki-printer) & (binary(real_device) | binary(server) | binary(signal) | binary(devices)))
   | (package(kiseki-host) & (binary(serial_pty) | binary(triggered_links)))
   | (package(kiseki-flash) & (binary(pty) | binary(katapult_pty) | binary(katapult_interrupt)))
 """

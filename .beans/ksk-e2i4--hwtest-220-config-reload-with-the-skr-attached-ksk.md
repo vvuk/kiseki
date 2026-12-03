@@ -33,7 +33,7 @@ Implementation: ksk-2j7t
   # (b) break the copy (a misspelt node name), then:
   $C reload; echo $?           # errors printed, exit 1; status still idle, homed
   # (c) restore it and change faulted-release-timeout, then:
-  kill -HUP $(pidof kiseki-daemon); sleep 3; $C log | tail
+  kill -HUP $(pidof kiseki-printer); sleep 3; $C log | tail
   $C status                    # idle, nothing homed
   # (d) $C enable; $C estop; $C reload  (after one more edit)
   $C status                    # faulted, latched; $C recover -> idle

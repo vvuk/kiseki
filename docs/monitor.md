@@ -163,7 +163,7 @@ copy pointers, so a new client cannot stall the monitor.
 
 A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
 Hash-routed app shell (`#/monitor`; `#/control` is the daemon's page,
-fed by `kiseki-daemon` and not by the monitor: `docs/user/09-daemon.md`;
+fed by `kiseki-printer` and not by the monitor: `docs/user/09-daemon.md`;
 a configuration section later). Colour has a fixed meaning: one colour per device on every chart,
 amber for a warning (guarantee line, a drop), red for a fault; series
 within one panel (motors, heaters) use a separate palette. Dark and light
@@ -390,5 +390,5 @@ The first look emits the current machine and job state.
   as counters if wanted.
 * **Wall-clock timestamps**: `t_s` is monotonic; recordings carry no date.
 * **Control**: the tap is read-only; pause/cancel are on the CLI and, for
-  a printer run by `kiseki-daemon` (simulator only so far), on its API.
+  a printer run by `kiseki-printer` (simulator only so far), on its API.
   The daemon starts the same tap with `--telemetry`.

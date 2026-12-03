@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A real `kiseki-daemon` process WITHOUT `--sim`: the real link source
+//! A real `kiseki-printer` process WITHOUT `--sim`: the real link source
 //! (`open_links_with`, `SerialLink`) against the simulated printer served
 //! on a pty, reached through a symbolic link that the test re-points to
 //! "replug" the device. Bring-up, a move, an emergency stop, the device
@@ -161,7 +161,7 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
 
     // Absent at start: the daemon comes up in `no-device`.
     let sock = dir.join("d.sock");
-    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-daemon"))
+    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
         .env(kiseki_link::owner::LOCK_DIR_ENV, &locks)
         .arg("--config")

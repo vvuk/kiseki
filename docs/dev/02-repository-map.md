@@ -14,7 +14,7 @@ reading for each area.
 | `configs/boards/` | real board definition files, `<id>.board.kdl` |
 | `configs/printers/` | printer configs for real hardware, test G-code |
 | `configs/sim/` | simulator-only boards and the example printers that need them |
-| `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`) |
+| `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-printer`) |
 | `.cargo/config.toml` | the `cargo build-fw` alias (also `build-firmware`) and the `cargo test-quick` / `test-gate` aliases |
 | `.config/nextest.toml` | the test runner configuration: the slow tests, the real-time group, the 300 s kill |
 | `docs/` | design documents and decisions; `docs/dev/` and `docs/user/` are these guides |
@@ -64,7 +64,7 @@ flowchart BT
     tele["kiseki-telemetry"]:::host
     mon["kiseki-monitor"]:::host
     api["kiseki-api"]:::host
-    daemon["kiseki-daemon"]:::host
+    daemon["kiseki-printer"]:::host
     fwb["kiseki-fwbuild<br/>cargo build-fw"]:::host
     flash["kiseki-flash"]:::host
     uf2["kiseki-uf2"]:::host
@@ -98,7 +98,7 @@ waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
 `build.rs` uses `kiseki-board` through `kiseki-fw-support`'s `build` feature.
 `kiseki-monitor` depends on `kiseki-telemetry` and `kiseki-httpd` only: it is
 a separate tool that reads a stream and shares no code with the host.
-`kiseki-daemon` sits on `kiseki-machine`, `kiseki-gcode`, `kiseki-api`,
+`kiseki-printer` sits on `kiseki-machine`, `kiseki-gcode`, `kiseki-api`,
 `kiseki-httpd` and `kiseki-time`; `kiseki-cli` uses `kiseki-api` for its
 `--daemon` client.
 
@@ -148,7 +148,7 @@ The firmware source files, one line each, are listed in chapter 5.
 | [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | `cargo build-fw`: resolves a board's or a printer config device's build options into an options file, picks crate, target and profile, runs cargo in `fw/` (UF2 for the RP2040); `--print` builds nothing; `--flash` hands the image to `kiseki-flash` | `fw/README.md` "The build tool", chapter 11 |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | `kiseki-uf2 IN.elf OUT.uf2` and a library: the ELF's `PT_LOAD` segments (`load_segments`), the RP2040's flash pages with erratum RP2040-E14 filled (`flash_pages`, `rp2040_pages`), the UF2 file (`to_uf2`, `rp2040_uf2`), a structure check (`check`; E14 only for the RP2040 family id); no dependencies | `lib.rs` |
 | [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | the flash step behind `cargo build-fw --flash`, a library with no CLI: `plan` and `flash` over an `Env` trait (the one place that touches the system). Slice 1 probe-rs (`flow.rs`), slice 2 Katapult over USB (`katflow.rs`, `katapult/`: protocol, client, simulated Katapult), slice 3 the RP2040 ROM bootloader (`rpflow.rs`; `picoboot/`: PICOBOOT encoding `proto.rs`, client and `write_image` `client.rs`, simulated ROM `sim.rs`, the real nusb backend `usb.rs`; `usb.rs` the sysfs scan and the `--uf2-dir` write). Simulator and fakes only: `docs/firmware-flash-proposal.md` | `lib.rs`, then `flow.rs` |
-| [`kiseki-daemon`](../../crates/kiseki-daemon/src/lib.rs) | the host daemon, slices 1 to 3b (simulator, or real devices not yet run on hardware): command, intake, files, journal and publisher threads on `kiseki-time`, Unix socket and WebSocket server, uploads, the job journal, the `kiseki-daemon` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
+| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | the host daemon, slices 1 to 3b (simulator, or real devices not yet run on hardware): command, intake, files, journal and publisher threads on `kiseki-time`, Unix socket and WebSocket server, uploads, the job journal, the `kiseki-printer` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
 
 ### Simulator
 
@@ -207,5 +207,5 @@ it does. Documents and code comments cite beans by id.
 | what does one motion tick do? | `fw/kiseki-fw-stm32/src/motion.rs` `MotionSide::run`, then `kiseki_fw_core::MotionCtx` |
 | what does a board build option do? | `fw/kiseki-fw-stm32/build.rs`, `fw/README.md`, `crates/kiseki-board/src/build_options.rs` |
 | how is an image built or flashed? | `crates/kiseki-fwbuild/src/plan.rs`, `crates/kiseki-flash/src/lib.rs` |
-| what does the daemon do with request X? | `crates/kiseki-api` (method and class), then `crates/kiseki-daemon/src/core.rs` |
+| what does the daemon do with request X? | `crates/kiseki-api` (method and class), then `crates/kiseki-printer/src/core.rs` |
 | what does a config node mean? | `docs/config.md`, `crates/kiseki-config/src/parse.rs` |

@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-daemon`: the host daemon (`docs/daemon-proposal.md`), slices 1
+//! `kiseki-printer`: the host daemon (`docs/daemon-proposal.md`), slices 1
 //! and 2: the config's real devices, or a simulated printer with `--sim`.
 //!
 //! ```text
-//! kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]]
+//! kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
@@ -54,10 +54,10 @@
 //! same states); its outcome is an event in the log.
 
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::server::{self, ServerOptions};
-use kiseki_daemon::{Daemon, DaemonOptions};
 use kiseki_machine::sim::SimOptions;
 use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use kiseki_printer::server::{self, ServerOptions};
+use kiseki_printer::{Daemon, DaemonOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,7 +84,7 @@ struct Opts {
     telemetry: Option<Listen>,
 }
 
-const USAGE: &str = "usage: kiseki-daemon --config FILE [--sim [--seed N] [--pace N | --realtime]] \
+const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]";
 
@@ -265,7 +265,7 @@ fn run(o: Opts) -> Result<(), String> {
     };
     let mut mopts = kiseki_machine::MachineOptions::default();
     let source = if o.sim {
-        kiseki_daemon::sim_source(so).0
+        kiseki_printer::sim_source(so).0
     } else {
         // As kiseki-cli against devices: the link threads ask for
         // real-time priority unless the config or `--no-rt` says not to.
@@ -273,7 +273,7 @@ fn run(o: Opts) -> Result<(), String> {
         if rt && !o.no_rt {
             mopts.hub = kiseki_host::relay::HubConfig::realtime();
         }
-        kiseki_daemon::real_source(kiseki_machine::OpenOptions::default())
+        kiseki_printer::real_source(kiseki_machine::OpenOptions::default())
     };
     // Bound before bring-up: a taken address fails before anything runs.
     let telemetry = match &o.telemetry {
@@ -285,7 +285,7 @@ fn run(o: Opts) -> Result<(), String> {
             }
             let b = Tap::bind(TapOptions {
                 listen: vec![l.clone()],
-                source: format!("kiseki-daemon {}", env!("CARGO_PKG_VERSION")),
+                source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
                 interval: kiseki_machine::telemetry::INTERVAL,
             })
             .map_err(|e| format!("--telemetry {l}: {e}"))?;
@@ -314,7 +314,7 @@ fn run(o: Opts) -> Result<(), String> {
     // below halts the machine and exits non-zero, so a supervisor restarts
     // the daemon (which comes up latched) and the links close (the
     // boards' host-loss timeout is the last backstop).
-    let failed: Arc<kiseki_daemon::FailedThread> = Arc::default();
+    let failed: Arc<kiseki_printer::FailedThread> = Arc::default();
     {
         let f = failed.clone();
         dopts.on_fatal = Some(Arc::new(move |t: &str| f.record(t)));
@@ -343,7 +343,7 @@ fn run(o: Opts) -> Result<(), String> {
         signal_hook::consts::SIGHUP,
     ])
     .map_err(|e| format!("signals: {e}"))?;
-    let estop_slot: Arc<std::sync::OnceLock<kiseki_daemon::DaemonHandle>> = Arc::default();
+    let estop_slot: Arc<std::sync::OnceLock<kiseki_printer::DaemonHandle>> = Arc::default();
     let early_estop = Arc::new(AtomicBool::new(false));
     {
         let (stop, slot, early) = (stop.clone(), estop_slot.clone(), early_estop.clone());
@@ -495,10 +495,10 @@ fn start_exit_timer() {
 /// A thread failed: halt the machine and exit non-zero, within
 /// [`FATAL_HALT_LIMIT`] whatever the halt does. When a guard's halt has
 /// already begun, `fatal` returns only once it has finished.
-fn fail_exit(h: &kiseki_daemon::DaemonHandle, thread: &str) -> ! {
-    eprintln!("kiseki-daemon: thread `{thread}` failed; halting the machine and exiting");
+fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
+    eprintln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
     start_exit_timer();
-    h.fatal("kiseki-daemon process");
+    h.fatal("kiseki-printer process");
     std::process::exit(EXIT_THREAD_FAILED);
 }
 
@@ -523,7 +523,7 @@ fn main() -> std::process::ExitCode {
     match parse(&args).and_then(run) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("kiseki-daemon: {e}");
+            eprintln!("kiseki-printer: {e}");
             std::process::ExitCode::FAILURE
         }
     }

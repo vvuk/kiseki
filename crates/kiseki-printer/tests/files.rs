@@ -15,10 +15,10 @@ use kiseki_api::{
     GcodeRunParams, HomeParams, JobStartParams, Level, LogGetParams, LogResult, StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::journal;
-use kiseki_daemon::{Daemon, DaemonOptions, LocalClient};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
+use kiseki_printer::journal;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -45,7 +45,7 @@ static DIRS: AtomicU32 = AtomicU32::new(0);
 
 fn data_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "kiseki-daemon-files-{}-{}",
+        "kiseki-printer-files-{}-{}",
         std::process::id(),
         DIRS.fetch_add(1, Ordering::SeqCst)
     ));
@@ -61,8 +61,8 @@ fn spawn(clock: &Clock, seed: u64, data: &Path) -> Daemon {
 
 /// [`spawn`], with the slot holding the simulated printer while a session
 /// is up.
-fn spawn_sim(clock: &Clock, seed: u64, data: &Path) -> (Daemon, kiseki_daemon::SimSlot) {
-    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+fn spawn_sim(clock: &Clock, seed: u64, data: &Path) -> (Daemon, kiseki_printer::SimSlot) {
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         seed,
         start: Some([100.0, 100.0, 10.0]),
@@ -340,8 +340,8 @@ fn a_stuck_journal_write_never_stalls_the_job() {
     d.shutdown();
     let took = clock.elapsed(t0);
     assert!(
-        took >= kiseki_daemon::core::JOURNAL_FLUSH_MAX
-            && took < kiseki_daemon::core::JOURNAL_FLUSH_MAX + Duration::from_secs(6),
+        took >= kiseki_printer::core::JOURNAL_FLUSH_MAX
+            && took < kiseki_printer::core::JOURNAL_FLUSH_MAX + Duration::from_secs(6),
         "{took:?}"
     );
     // The disk answers: the newest record (the end; the records between
@@ -365,7 +365,7 @@ fn a_stuck_journal_write_never_stalls_the_job() {
 
 /// The simulated printer's heater outputs (they outlive the session).
 fn heater_probe(
-    sim: &kiseki_daemon::SimSlot,
+    sim: &kiseki_printer::SimSlot,
 ) -> std::sync::Arc<std::sync::Mutex<kiseki_sim::SimThermal>> {
     sim.lock().unwrap().as_ref().unwrap().device(0).thermal()
 }
@@ -446,8 +446,8 @@ fn shutdown_closes_the_machine_while_file_io_hangs() {
     assert!(sim.lock().unwrap().is_none());
     // The files wait did run (the thread was stuck), and was bounded.
     assert!(
-        took >= kiseki_daemon::core::SHUTDOWN_JOIN_MAX
-            && took < kiseki_daemon::core::SHUTDOWN_JOIN_MAX + Duration::from_secs(1),
+        took >= kiseki_printer::core::SHUTDOWN_JOIN_MAX
+            && took < kiseki_printer::core::SHUTDOWN_JOIN_MAX + Duration::from_secs(1),
         "{took:?}"
     );
     h.stall_files_io(false);
@@ -503,7 +503,7 @@ fn shutdown_halts_the_machine_when_the_intake_misses_its_bound() {
     let took = clock.elapsed(t0);
     let off = probe.join().unwrap().expect("heater never went off");
     let off_after = off.saturating_duration_since(t0);
-    let max = kiseki_daemon::core::SHUTDOWN_JOIN_MAX;
+    let max = kiseki_printer::core::SHUTDOWN_JOIN_MAX;
     // The intake's bound runs out (nothing else waits that long before
     // it), then the halt: within the bound plus a few polls.
     assert!(
@@ -545,7 +545,7 @@ fn shutdown_halts_the_machine_when_the_intake_misses_its_bound() {
 fn estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file() {
     let data = data_dir();
     let clock = kiseki_time::World::new(47);
-    let (source, _sim) = kiseki_daemon::sim_source(SimOptions {
+    let (source, _sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
         seed: 47,
         start: Some([100.0, 100.0, 10.0]),

@@ -1,6 +1,6 @@
 [package]
 name = "kiseki-httpd"
-description = "Small synchronous HTTP front for local tools: request head, plain replies, static files, WebSocket upgrade. Shared by kiseki-monitor and kiseki-daemon."
+description = "Small synchronous HTTP front for local tools: request head, plain replies, static files, WebSocket upgrade. Shared by kiseki-monitor and kiseki-printer."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

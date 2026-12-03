@@ -21,9 +21,9 @@ Driving a whole printer from a config is on
 | `--can IFNAME [--id DEVICE-ID]` | a device on a CAN interface (needs the CLI built with `--features socketcan`); the bus is brought up as a host does, with discovery |
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
-A device another Kiseki program owns (a running `kiseki-daemon`, another
+A device another Kiseki program owns (a running `kiseki-printer`, another
 `kiseki-cli`) is refused before anything is sent: `... is in use by
-another Kiseki process (pid N, kiseki-daemon); stop that process ...`.
+another Kiseki process (pid N, kiseki-printer); stop that process ...`.
 There is no override: two programs on one serial port steal each other's
 replies. Ask the daemon (`kiseki-cli --daemon status`) or stop it first.
 This holds for every name of the board: before opening a path, the CLI

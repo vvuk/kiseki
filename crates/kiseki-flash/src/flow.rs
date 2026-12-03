@@ -52,7 +52,7 @@ fn holder(owner: &Option<String>) -> String {
 pub(crate) fn owned(name: &str, e: &OwnershipError) -> Failure {
     match e {
         OwnershipError::InUse { owner, .. } => Failure::refused(format!(
-            "device {name} is owned by {}. Stop it (systemctl stop kiseki-daemon, or end that kiseki-cli session) and run this again. Nothing was sent to the board.",
+            "device {name} is owned by {}. Stop it (systemctl stop kiseki-printer, or end that kiseki-cli session) and run this again. Nothing was sent to the board.",
             holder(owner)
         )),
         e => Failure::refused(format!("device {name}: {e}")),

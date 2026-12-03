@@ -27,7 +27,7 @@ kiseki-api.workspace = true
 ctrlc = { version = "3.4", features = ["termination"] }
 
 [dev-dependencies]
-kiseki-daemon.workspace = true
+kiseki-printer.workspace = true
 
 [[bin]]
 name = "kiseki-cli"

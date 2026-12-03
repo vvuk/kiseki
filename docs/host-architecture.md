@@ -11,7 +11,7 @@ print-time queue with lookahead is implemented ("Print-time queue").
 The daemon is specified in [daemon-proposal.md](daemon-proposal.md)
 (accepted 2026-11-30); its section 11 lists where it differs from the
 DESIGN text here, and it wins where they disagree. Its first slice is
-built on the simulator only (`crates/kiseki-daemon`, `crates/kiseki-api`,
+built on the simulator only (`crates/kiseki-printer`, `crates/kiseki-api`,
 `crates/kiseki-httpd`; proposal section 12): a daemon process that owns a
 simulated machine, with a JSON API on a Unix socket and a loopback
 WebSocket. It uses the layers below unchanged (`Machine`, `Interpreter`,
@@ -365,7 +365,7 @@ Details: [thermal.md](thermal.md).
   hold it for microseconds and cannot start while the halt waits. Without
   a daemon nothing else changes: `kiseki-cli`'s signal halt is now prompt
   too. Tests: `crates/kiseki-machine/tests/halt.rs`; daemon sweeps in
-  `crates/kiseki-daemon/tests/daemon.rs` (docs/daemon-proposal.md
+  `crates/kiseki-printer/tests/daemon.rs` (docs/daemon-proposal.md
   section 12).
 * `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
   or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the

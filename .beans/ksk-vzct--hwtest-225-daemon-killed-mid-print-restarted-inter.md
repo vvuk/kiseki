@@ -27,7 +27,7 @@ Implementation: ksk-12l3
   released: shafts turn by hand; `HostLost` a warning only), and nothing
   moves until asked; the running job's file cannot be replaced or deleted
   while the job runs. Run on the simulator and with real sockets only so
-  far (`crates/kiseki-daemon/tests/files.rs`, `tests/upload.rs`).
+  far (`crates/kiseki-printer/tests/files.rs`, `tests/upload.rs`).
 - **Equipment:** as #197 (`$C` is `kiseki-cli --daemon`); a G-code file of
   XY moves inside the bed lasting a minute (`air.gcode`, `G28 X Y` not in
   it).
@@ -38,7 +38,7 @@ Implementation: ksk-12l3
   $C enable; $C home x y
   $C print air.gcode --no-wait
   $C upload air.gcode; $C delete air.gcode     # both refused while it runs
-  kill -9 $(pidof kiseki-daemon)               # mid-job
+  kill -9 $(pidof kiseki-printer)               # mid-job
   # start the daemon again as before, then:
   $C status; $C log | tail
   $C delete air.gcode; $C files

@@ -13,9 +13,9 @@
 
 use kiseki_api::Summary;
 use kiseki_config::{LoadOptions, PrinterConfig};
-use kiseki_daemon::{Daemon, DaemonOptions, LinkSource, Links};
 use kiseki_machine::sim::{Reattach, SimOptions, SimPrinter};
 use kiseki_machine::{Machine, MachineLink, MachineOptions};
+use kiseki_printer::{Daemon, DaemonOptions, LinkSource, Links};
 use kiseki_proto::{HOST_TIMEOUT_DEFAULT_MS, HostTimeout};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -52,7 +52,7 @@ fn config(dir: &Path) -> PrinterConfig {
 fn a_retried_failing_bring_up_keeps_a_dead_hosts_board_released() {
     // Never the system lock directory (review finding 4 of ksk-67fo).
     kiseki_link::owner::private_lock_dir_for_tests();
-    let dir = std::env::temp_dir().join(format!("kiseki-daemon-failed-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kiseki-printer-failed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = config(&dir);

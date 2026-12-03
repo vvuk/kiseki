@@ -22,7 +22,7 @@ Implementation: ksk-ffhm
   and 190 to 194 first (in their order), which fill in the Z facts (Z
   rotation distance, direction, travel, the probe's offsets and its
   calibration position).
-- **Do:** `kiseki-daemon --config configs/printers/ender3-eddy-hwtest.kdl`;
+- **Do:** `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`;
   then `kiseki-cli --daemon enable`, `home x y`, `eddy start`, lower with
   `kiseki-cli --daemon force-move z=-10`, `z=-1`, `z=-0.1`, `z=-0.05`
   until the nozzle just touches the bed, `eddy accept`, then `kiseki-cli

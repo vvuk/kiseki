@@ -7,7 +7,7 @@
 > are hwtest 196 to 201, 220, 221, 224 to 228. Everything else on
 > this page was run on the simulator (`--sim`).
 
-`kiseki-daemon` is one long-running process per printer. It owns the
+`kiseki-printer` is one long-running process per printer. It owns the
 (simulated) machine, takes commands from several clients at once, runs one
 print job at a time and publishes its state. Clients are `kiseki-cli
 --daemon` and the web page `#/control`. The telemetry monitor stays a
@@ -16,9 +16,9 @@ separate tool ([page 6](06-running-a-print.md), "The monitor").
 ## Start it
 
 ```sh
-cargo build -p kiseki-daemon -p kiseki-cli
+cargo build -p kiseki-printer -p kiseki-cli
 (cd web && npm ci && npm run build)        # only for the web page
-target/debug/kiseki-daemon --config configs/printers/ender3-skr-mini.kdl --sim
+target/debug/kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim
 ```
 
 ```text
@@ -53,7 +53,7 @@ the socket; a second Ctrl-C exits at once (the board's host-loss timeout,
 ## Real devices
 
 ```sh
-target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
+target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl
 ```
 
 * **Device not there at start** (USB unplugged, printer off, wrong id):
@@ -80,7 +80,7 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
   without talking to the board). Another daemon or a `kiseki-cli` on the same board is refused
   before it sends anything; a second daemon stays in `no-device` with
   `last_error` naming the owner (`... is in use by another Kiseki process
-  (pid N, kiseki-daemon) ...`) and takes the board when the first exits.
+  (pid N, kiseki-printer) ...`) and takes the board when the first exits.
   Locks live in your own `$XDG_RUNTIME_DIR/kiseki` (created `0700`); a
   program run as root uses `/run/lock/kiseki` instead. Programs of
   different users (root included) do not see each other's locks: run the
@@ -102,7 +102,7 @@ target/release/kiseki-daemon --config configs/printers/ender3-hwtest.kdl
 * **Real-time priority**: the link threads ask for it as `kiseki-cli`
   does; without the right limits you get one warning per thread and the
   daemon runs at normal priority.
-* **As a service**: `docs/user/examples/kiseki-daemon.service` is a
+* **As a service**: `docs/user/examples/kiseki-printer.service` is a
   systemd user unit to adapt (not tested). As a user unit it gets your
   `$XDG_RUNTIME_DIR`, so its device locks are the ones your own
   `kiseki-cli` sees.
@@ -133,7 +133,7 @@ seconds it stops trying and closes.
 
 ## Emergency stop by signal
 
-`kill -USR1 <pid of kiseki-daemon>` is an emergency stop that leaves the
+`kill -USR1 <pid of kiseki-printer>` is an emergency stop that leaves the
 daemon running: exactly what `kiseki-cli --daemon estop` does (queued
 commands cancelled, heaters off, motion halted, the machine `faulted`
 with "emergency stop (signal)"; sent during start-up it is applied as
@@ -146,7 +146,7 @@ Simulator only, like the rest of the daemon.
 ## Reloading the config
 
 After editing the printer config, `kiseki-cli --daemon reload` (or
-`kill -HUP <pid of kiseki-daemon>`) loads the file again:
+`kill -HUP <pid of kiseki-printer>`) loads the file again:
 
 * **unchanged**: nothing happens;
 * **does not load**: the errors are printed (exit code 1) and the running

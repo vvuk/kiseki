@@ -79,7 +79,7 @@
   <p class="banner" role="alert">{view.problem}</p>
 {:else if view.link === 'reconnecting'}
   <p class="banner warn" role="status">
-    The daemon does not answer at this address. This page talks to <code>kiseki-daemon</code> on the port that served it; the monitor page is served by
+    The daemon does not answer at this address. This page talks to <code>kiseki-printer</code> on the port that served it; the monitor page is served by
     <code>kiseki-monitor --web</code>.
   </p>
 {/if}
