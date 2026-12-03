@@ -4,9 +4,9 @@ worktree:
   path: ~/tmp/beans-workspaces
 agent:
   # Enable agent functionality in the web UI (true, false)
-  enabled: true
+  enabled: false
   # Default mode for agent sessions (act, plan)
   default_mode: act
 server:
   # Port for the web UI (used by `beans-serve`)
-  port: 9999
+  port: 8181

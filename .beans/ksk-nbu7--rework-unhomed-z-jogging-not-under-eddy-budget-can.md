@@ -1,6 +1,6 @@
 ---
 # ksk-nbu7
-title: force-move (any axis, unhomes, no budget) replaces eddy jog; simplified calibration page
+title: 'force-move (any axis, unhomes, no budget) replaces eddy jog; simplified calibration page'
 status: completed
 type: feature
 priority: high
