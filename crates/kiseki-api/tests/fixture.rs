@@ -122,14 +122,6 @@ fn eddy_calibration() -> EddyCalibration {
     }
 }
 
-fn eddy_budget() -> EddyBudget {
-    EddyBudget {
-        down: 10.5,
-        up: 1.5,
-        max_descent: 20.0,
-    }
-}
-
 fn eddy_state() -> EddyState {
     EddyState {
         name: "eddy".into(),
@@ -138,11 +130,9 @@ fn eddy_state() -> EddyState {
         uncalibrated: Some("not calibrated".into()),
         session: Some(EddySessionState {
             id: 4_503_599_627_370_495,
-            jogs: 7,
             started_by: 2,
             step: "sweeping".into(),
         }),
-        budget: eddy_budget(),
         last_reading: Some(eddy_reading()),
         last_reading_t_s: Some(10.5),
         sweep: Some(EddySweep {
@@ -204,7 +194,6 @@ fn enums() -> Value {
         ErrorCode::NotFound,
         ErrorCode::Io,
         ErrorCode::TooLarge,
-        ErrorCode::Stale,
     ];
     for v in &error_code {
         match v {
@@ -217,8 +206,7 @@ fn enums() -> Value {
             | ErrorCode::Cancelled
             | ErrorCode::NotFound
             | ErrorCode::Io
-            | ErrorCode::TooLarge
-            | ErrorCode::Stale => {}
+            | ErrorCode::TooLarge => {}
         }
     }
     for v in &TOPICS {
@@ -313,22 +301,14 @@ fn fixture() -> Value {
         }),
         Call::EddyStatus,
         Call::EddyStart,
-        Call::EddyJog(EddyJogParams {
-            mm: -0.1,
-            session: 4_503_599_627_370_495,
-            jogs: 7,
-        }),
         Call::EddyAccept(EddyAcceptParams {
             session: 4_503_599_627_370_495,
-            jogs: 8,
         }),
         Call::EddyAbort,
-        Call::EddyResetJog(EddyResetJogParams {
-            confirm: EDDY_RESET_CONFIRM.into(),
-            session: Some(4_503_599_627_370_495),
-            jogs: Some(9),
-            down: 2.5,
-            up: 0.5,
+        Call::MachineForceMove(ForceMoveParams {
+            x: Some(-10.0),
+            y: Some(5.0),
+            z: Some(-0.05),
         }),
     ];
     let output = OutputResult {
@@ -353,6 +333,7 @@ fn fixture() -> Value {
             }),
             Call::GcodeRun(_)
             | Call::MachineHome(_)
+            | Call::MachineForceMove(_)
             | Call::MachineEnable
             | Call::MachineDisable
             | Call::MachineRecover
@@ -401,14 +382,8 @@ fn fixture() -> Value {
             }),
             Call::EddyStart => serde_json::to_value(EddyStartResult {
                 session: 4_503_599_627_370_495,
-                jogs: 0,
                 reading: eddy_reading(),
                 output: vec!["at the calibration X/Y; Z is NOT homed now".into()],
-            }),
-            Call::EddyJog(_) => serde_json::to_value(EddyJogResult {
-                jogs: 8,
-                reading: eddy_reading(),
-                budget: eddy_budget(),
             }),
             Call::EddyAccept(_) => serde_json::to_value(EddyAcceptResult {
                 calibration: eddy_calibration(),
@@ -417,10 +392,6 @@ fn fixture() -> Value {
                 output: vec!["Z is not homed: home it with the eddy probe now".into()],
             }),
             Call::EddyAbort => serde_json::to_value(EddyAbortResult { was_open: true }),
-            Call::EddyResetJog(_) => serde_json::to_value(EddyResetJogResult {
-                down: 10.5,
-                up: 1.5,
-            }),
         }
         .unwrap();
         requests.insert(

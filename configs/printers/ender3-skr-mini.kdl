@@ -207,7 +207,6 @@ eddy-probe "eddy" bus="probe" {
         height 5            // calibrate 0..5 mm
         step 0.1
         speed 2
-        max-descent 20      // manual jog bound per session, mm
     }
 }
 

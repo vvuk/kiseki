@@ -285,8 +285,6 @@ struct Queued {
     /// [`Live::estop_seq`] when the intake accepted it: an emergency stop
     /// since then cancels it.
     estop_seq: u64,
-    /// When the intake accepted it (the stale-jog rule's pickup bound).
-    at: Instant,
 }
 
 #[derive(Default)]
@@ -307,9 +305,6 @@ struct CmdQueue {
     /// Test hook ([`DaemonHandle::hold_close`]): the command thread does
     /// not close the session at shutdown while set.
     hold_close: bool,
-    /// Test hook ([`DaemonHandle::hold_take`]): the command thread takes
-    /// nothing from the queue while set (a slow pickup).
-    hold_take: bool,
 }
 
 #[derive(Default)]
@@ -1559,14 +1554,6 @@ impl DaemonHandle {
         self.shared.queue.notify_all();
     }
 
-    /// Test hook: the command thread takes nothing from the queue while
-    /// `on` (a slow pickup: the eddy jog's 1 s bound).
-    #[doc(hidden)]
-    pub fn hold_take(&self, on: bool) {
-        self.shared.queue.lock().hold_take = on;
-        self.shared.queue.notify_all();
-    }
-
     /// Test hook: while `on`, removing the latch file (a
     /// `machine.recover`) does not return (a hung mount). Shows that an
     /// estop is never blocked by it.
@@ -2004,7 +1991,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
         (l.session, l.machine.clone())
     };
     // A calibration session ends with the halt (the machine closes its
-    // own as it faults); a jog or accept built before now is stale.
+    // own as it faults); an accept built before now is refused.
     if lock(&s.eddy).close(format!("emergency stop ({by})")) {
         s.event(
             Level::Warn,
@@ -2205,7 +2192,7 @@ fn is_abortable(method: &str) -> bool {
             | "job.start"
             | "eddy.status"
             | "eddy.start"
-            | "eddy.jog"
+            | "machine.force_move"
             | "eddy.accept"
     )
 }
@@ -2494,27 +2481,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 );
                 return refuse(e);
             }
-            // The stale-jog rule at intake (docs/eddy-calibration-daemon-
-            // proposal.md section 4): the request names the open session as
-            // it is now, and nothing runs or waits ahead of it. Decided
-            // under the queue lock the command thread takes commands with.
-            // `eddy.reset-jog` names the view it was built from as well
-            // (finding 1 of the slice 1 review): the session as the
-            // client saw it, and the budget it resets, compared here with
-            // the machine's when its lock is free (and always again on the
-            // command thread).
-            let guard = match &call {
-                Call::EddyJog(p) => Some(Some((p.session, p.jogs))),
-                Call::EddyAccept(p) => Some(Some((p.session, p.jogs))),
-                Call::EddyResetJog(p) => Some(reset_view(p)),
-                _ => None,
-            };
-            let mut eddy_refusal = match &call {
-                Call::EddyResetJog(p) => s
-                    .machine()
-                    .and_then(|m| m.try_eddy_probe_session())
-                    .flatten()
-                    .and_then(|i| reset_budget_stale(p, &i)),
+            let eddy_refusal = match &call {
                 Call::JobStart(_) if lock(&s.eddy).session.is_some() => Some(ApiError::state(
                     summary,
                     "job.start: an eddy calibration session is open: eddy.accept or eddy.abort first",
@@ -2523,31 +2490,6 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             };
             let full = {
                 let mut q = s.queue.lock();
-                if let Some(view) = guard
-                    && eddy_refusal.is_none()
-                {
-                    let e = lock(&s.eddy);
-                    let reset = matches!(call, Call::EddyResetJog(_));
-                    if !(if reset {
-                        e.view_current(view)
-                    } else {
-                        view.is_some_and(|(sid, jogs)| e.current(sid, jogs))
-                    }) {
-                        eddy_refusal = Some(ApiError::new(
-                            ErrorCode::Stale,
-                            e.view_stale_reason(call.method(), view),
-                        ));
-                    } else if q.running.is_some() || !q.items.is_empty() {
-                        eddy_refusal = Some(ApiError::new(
-                            ErrorCode::Busy,
-                            format!(
-                                "{}: {} is running or waiting; a jog or reset runs only on an empty queue (nothing changed)",
-                                call.method(),
-                                q.running.unwrap_or("a command")
-                            ),
-                        ));
-                    }
-                }
                 if eddy_refusal.is_some() {
                     false
                 } else if q.items.len() >= QUEUE_BOUND {
@@ -2576,7 +2518,6 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         id,
                         call,
                         estop_seq,
-                        at: s.clock.now(),
                     });
                     false
                 }
@@ -2742,7 +2683,7 @@ impl CommandThread {
                 if q.stop || q.inject {
                     return Some(None);
                 }
-                if q.closing || q.hold_take {
+                if q.closing {
                     return None;
                 }
                 let c = q.items.pop_front()?;
@@ -2972,7 +2913,6 @@ impl CommandThread {
             id,
             call,
             estop_seq,
-            at,
         } = cmd;
         let method = call.method();
         // Taken from the queue as a stop or the shutdown arrived. (A stop
@@ -3037,22 +2977,12 @@ impl CommandThread {
         let after = match &call {
             Call::GcodeRun(p) => Some(format!("gcode.run `{}`", p.line)),
             Call::MachineDisable => Some("machine.disable: the motors were released".into()),
-            Call::EddyStatus
-            | Call::EddyStart
-            | Call::EddyJog(_)
-            | Call::EddyAccept(_)
-            | Call::EddyAbort
-            | Call::EddyResetJog(_) => None,
+            Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort => None,
             _ => Some(method.to_string()),
         };
         match call {
-            call @ (Call::EddyStatus
-            | Call::EddyStart
-            | Call::EddyJog(_)
-            | Call::EddyAccept(_)
-            | Call::EddyAbort
-            | Call::EddyResetJog(_)) => {
-                let r = self.eddy(&m, client, call, at);
+            call @ (Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort) => {
+                let r = self.eddy(&m, client, call);
                 s.refresh(true);
                 s.respond(client, Some(id), r);
             }
@@ -3075,6 +3005,18 @@ impl CommandThread {
                     })
                     .collect();
                 let r = axes.and_then(|axes| self.typed(&m, Command::Home(axes)));
+                s.refresh(true);
+                s.respond(client, Some(id), r);
+            }
+            Call::MachineForceMove(p) => {
+                let r = if p.x.is_none() && p.y.is_none() && p.z.is_none() {
+                    Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        "machine.force_move: no distance given (x, y, z in mm)",
+                    ))
+                } else {
+                    self.typed(&m, Command::ForceMove([p.x, p.y, p.z]))
+                };
                 s.refresh(true);
                 s.respond(client, Some(id), r);
             }
@@ -3232,47 +3174,34 @@ impl CommandThread {
     }
 
     /// The `eddy.*` methods (docs/eddy-calibration-daemon-proposal.md).
-    fn eddy(
-        &mut self,
-        m: &Arc<Machine>,
-        client: ClientId,
-        call: Call,
-        at: Instant,
-    ) -> Result<Value, ApiError> {
+    fn eddy(&mut self, m: &Arc<Machine>, client: ClientId, call: Call) -> Result<Value, ApiError> {
         let s = self.s.clone();
         let method = call.method();
         let merr = |e: &MachineError| machine_error(m, e);
-        // The stale-jog rule on the command thread: picked up promptly, and
-        // still naming the session as it is now.
-        let view = match &call {
-            Call::EddyJog(p) => Some(Some((p.session, p.jogs))),
-            Call::EddyAccept(p) => Some(Some((p.session, p.jogs))),
-            Call::EddyResetJog(p) => Some(reset_view(p)),
-            _ => None,
-        };
-        if let Some(view) = view {
-            let waited = s.clock.now().saturating_duration_since(at);
-            if waited > Duration::from_millis(kiseki_api::EDDY_PICKUP_MAX_MS) {
-                return Err(ApiError::new(
-                    ErrorCode::Stale,
-                    format!(
-                        "{method}: waited {:.0} ms for the command thread (more than {} ms); nothing moved, press again",
-                        waited.as_secs_f64() * 1e3,
-                        kiseki_api::EDDY_PICKUP_MAX_MS
-                    ),
-                ));
-            }
+        // `eddy.accept` names the open session (an older page's view of a
+        // closed or replaced session is refused; nothing moves).
+        if let Call::EddyAccept(p) = &call {
             let e = lock(&s.eddy);
-            let current = match (&call, view) {
-                (Call::EddyResetJog(_), v) => e.view_current(v),
-                (_, Some((sid, jogs))) => e.current(sid, jogs),
-                (_, None) => false,
-            };
-            if !current {
-                return Err(ApiError::new(
-                    ErrorCode::Stale,
-                    e.view_stale_reason(method, view),
-                ));
+            match &e.session {
+                Some(o) if o.id == p.session && !o.sweeping => {}
+                Some(o) => {
+                    return Err(ApiError::state(
+                        s.quick_summary(),
+                        format!(
+                            "{method}: session {} is not the open session {}; nothing moved",
+                            p.session, o.id
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(ApiError::state(
+                        s.quick_summary(),
+                        format!(
+                            "{method}: no calibration session is open (session {} has ended); nothing moved",
+                            p.session
+                        ),
+                    ));
+                }
             }
         }
         let now_t = s.t_s();
@@ -3338,7 +3267,6 @@ impl CommandThread {
                             let mut e = lock(&s.eddy);
                             e.session = Some(EddyOpen {
                                 id,
-                                jogs: 0,
                                 started_by: client.0,
                                 sweeping: false,
                                 opened: s.clock.now(),
@@ -3357,7 +3285,6 @@ impl CommandThread {
                         );
                         to_value(&kiseki_api::EddyStartResult {
                             session: id,
-                            jogs: 0,
                             output: vec![
                                 "at the calibration X/Y; Z is NOT homed now".into(),
                                 format!("reading: {r}"),
@@ -3376,45 +3303,6 @@ impl CommandThread {
                         Err(merr(&err))
                     }
                 }
-            }
-            Call::EddyJog(p) => {
-                // Counted before the call: whatever the machine does with
-                // it, a view from before this jog is stale.
-                let Some(jogs) = lock(&s.eddy).count() else {
-                    return Err(ApiError::new(
-                        ErrorCode::Stale,
-                        "eddy.jog: no session, or its jog count is used up (eddy.abort and start again); nothing moved",
-                    ));
-                };
-                let r = m.eddy_probe_jog(p.mm);
-                let info = m.eddy_probe_session();
-                if info.as_ref().is_none_or(|i| i.session.is_none()) {
-                    let why = match &r {
-                        Err(e) => format!("eddy.jog {:+} failed: {e}", p.mm),
-                        Ok(_) => "the machine closed the session".into(),
-                    };
-                    lock(&s.eddy).close(why.clone());
-                    s.event(
-                        Level::Warn,
-                        format!("eddy calibration session closed: {why}"),
-                    );
-                }
-                let r = r.map_err(|e| merr(&e))?;
-                let reading = eddy::reading(&r);
-                lock(&s.eddy).last_reading = Some((reading.clone(), s.t_s()));
-                let budget = info.as_ref().map_or(
-                    kiseki_api::EddyBudget {
-                        down: 0.0,
-                        up: 0.0,
-                        max_descent: 0.0,
-                    },
-                    eddy::budget,
-                );
-                to_value(&kiseki_api::EddyJogResult {
-                    jogs,
-                    reading,
-                    budget,
-                })
             }
             Call::EddyAccept(_) => {
                 {
@@ -3508,52 +3396,12 @@ impl CommandThread {
                     s.event(
                         Level::Info,
                         format!(
-                            "eddy calibration session aborted by client {} (Z is not homed; the jog budget is kept)",
+                            "eddy calibration session aborted by client {} (Z is not homed)",
                             client.0
                         ),
                     );
                 }
                 to_value(&kiseki_api::EddyAbortResult { was_open })
-            }
-            Call::EddyResetJog(p) => {
-                if p.confirm != kiseki_api::EDDY_RESET_CONFIRM {
-                    return Err(ApiError::new(
-                        ErrorCode::BadRequest,
-                        format!(
-                            "eddy.reset-jog: needs `confirm: \"{}\"` (the nozzle is visibly clear of the bed and of the top of the Z axis)",
-                            kiseki_api::EDDY_RESET_CONFIRM
-                        ),
-                    ));
-                }
-                // The budget it resets must be the one the client saw (the
-                // command thread is the only one that jogs, resets or
-                // homes, so it cannot change between here and the reset).
-                let info = m.eddy_probe_session().ok_or_else(|| {
-                    ApiError::new(ErrorCode::Refused, "the config has no `eddy probe`")
-                })?;
-                if let Some(e) = reset_budget_stale(&p, &info) {
-                    return Err(e);
-                }
-                // A reset counts like a jog: a view from before it is stale.
-                let used_up = {
-                    let mut e = lock(&s.eddy);
-                    e.session.is_some() && e.count().is_none()
-                };
-                if used_up {
-                    return Err(ApiError::new(
-                        ErrorCode::Stale,
-                        "eddy.reset-jog: the session's count is used up (eddy.abort and start again); nothing changed",
-                    ));
-                }
-                let (down, up) = m.eddy_probe_jog_reset().map_err(|e| merr(&e))?;
-                s.event(
-                    Level::Warn,
-                    format!(
-                        "eddy jog budget reset by client {} (it had gone down {down:.2} mm, up {up:.2} mm)",
-                        client.0
-                    ),
-                );
-                to_value(&kiseki_api::EddyResetJogResult { down, up })
             }
             _ => Err(ApiError::new(
                 ErrorCode::BadRequest,
@@ -3934,37 +3782,6 @@ impl CommandThread {
 
 /// A machine error as an API error: `fault` when the machine is faulted
 /// afterwards, else `refused`.
-/// The session view an `eddy.reset-jog` names (`None`: none was open; a
-/// `session` without `jogs` or the reverse names no view that can be
-/// current, so it is read as an impossible one and answered `stale`).
-fn reset_view(p: &kiseki_api::EddyResetJogParams) -> Option<(u64, u32)> {
-    match (p.session, p.jogs) {
-        (None, None) => None,
-        (s, j) => Some((s.unwrap_or(0), j.unwrap_or(u32::MAX))),
-    }
-}
-
-/// `stale` when the budget an `eddy.reset-jog` names is not the machine's
-/// now (a jog ran since the client looked). The values are the state
-/// document's, read back from JSON: equal unless something changed; the
-/// tolerance only absorbs a client that prints them rounded to 1 nm.
-fn reset_budget_stale(
-    p: &kiseki_api::EddyResetJogParams,
-    info: &EddyProbeSessionInfo,
-) -> Option<ApiError> {
-    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6;
-    if same(p.down, info.jog.down) && same(p.up, info.jog.up) {
-        return None;
-    }
-    Some(ApiError::new(
-        ErrorCode::Stale,
-        format!(
-            "eddy.reset-jog: the budget is down {:.3} mm, up {:.3} mm now, not the down {:.3}, up {:.3} this request was built from (a jog ran since); read the state again, nothing changed",
-            info.jog.down, info.jog.up, p.down, p.up
-        ),
-    ))
-}
-
 fn machine_error(m: &Machine, e: &MachineError) -> ApiError {
     let code = if matches!(m.state(), State::Faulted(_)) {
         ErrorCode::Fault

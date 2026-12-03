@@ -101,12 +101,6 @@ pub enum ErrorCode {
     Io,
     /// An upload larger than [`MAX_UPLOAD`].
     TooLarge,
-    /// An `eddy.jog`, `eddy.accept` or `eddy.reset-jog` built from an old
-    /// view: its `session`/`jogs` are not the open session's (for a reset
-    /// also: its `down`/`up` are not the budget now), or it waited more than
-    /// [`EDDY_PICKUP_MAX_MS`] for the command thread. Nothing moved; read
-    /// the state document again (never retried automatically).
-    Stale,
 }
 
 /// The client-facing summary of the daemon state (section 2).
@@ -258,58 +252,29 @@ pub struct LogGetParams {
     pub limit: Option<u32>,
 }
 
-/// `eddy.jog` parameters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EddyJogParams {
-    /// Distance, mm (negative: down), nonzero, at most 5 mm.
-    pub mm: f64,
-    /// The open session's id ([`EddySessionState::id`]).
-    pub session: u64,
-    /// The session's jog count as the client last saw it
-    /// ([`EddySessionState::jogs`]).
-    pub jogs: u32,
+/// `machine.force_move` parameters: relative distances, mm (absent: the
+/// axis does not move; at least one given). Homed or not, no limit check;
+/// every moved axis becomes unhomed (user decision 2026-12-02).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForceMoveParams {
+    /// X distance, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Y distance, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Z distance, mm (negative: down).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f64>,
 }
 
-/// `eddy.accept` parameters (the same guard as a jog).
+/// `eddy.accept` parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EddyAcceptParams {
-    /// The open session's id.
+    /// The open session's id ([`EddySessionState::id`]); another (an
+    /// older page's) is refused `state`.
     pub session: u64,
-    /// The session's jog count as the client last saw it.
-    pub jogs: u32,
 }
-
-/// `eddy.reset-jog` parameters. A reset is a statement about the nozzle
-/// as the client saw it, so it names that view as a jog does: the open
-/// session and its jog count (both absent when no session was open) and
-/// the budget being reset. A reset built from an older view (another jog
-/// or reset ran since) is answered `stale`; one with anything running or
-/// queued `busy`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EddyResetJogParams {
-    /// Must be [`EDDY_RESET_CONFIRM`]: the user states the nozzle is
-    /// visibly clear of the bed and of the top of the Z axis.
-    #[serde(default)]
-    pub confirm: String,
-    /// The open session's id as the client saw it; absent: no session was
-    /// open.
-    #[serde(default)]
-    pub session: Option<u64>,
-    /// The session's jog count as the client saw it (with `session`).
-    #[serde(default)]
-    pub jogs: Option<u32>,
-    /// The budget's `down` as the client saw it ([`EddyBudget::down`]).
-    pub down: f64,
-    /// The budget's `up` as the client saw it ([`EddyBudget::up`]).
-    pub up: f64,
-}
-
-/// The confirmation `eddy.reset-jog` needs.
-pub const EDDY_RESET_CONFIRM: &str = "nozzle-clear";
-
-/// Longest time an `eddy.jog`, `eddy.accept` or `eddy.reset-jog` may wait between the
-/// intake and the command thread before it is refused `stale`.
-pub const EDDY_PICKUP_MAX_MS: u64 = 1000;
 
 /// `log.get` page size without a `limit`.
 pub const LOG_PAGE_DEFAULT: u32 = 100;
@@ -337,6 +302,10 @@ pub enum Call {
     GcodeRun(GcodeRunParams),
     /// `machine.home` -> [`OutputResult`].
     MachineHome(HomeParams),
+    /// `machine.force_move` -> [`OutputResult`]: relative move of the
+    /// given axes, homed or not, no limit check; moved axes unhomed (the
+    /// same as G-code `FORCE_MOVE`).
+    MachineForceMove(ForceMoveParams),
     /// `machine.enable` -> [`OutputResult`].
     MachineEnable,
     /// `machine.disable` -> [`OutputResult`].
@@ -380,23 +349,17 @@ pub enum Call {
     /// `eddy.start` -> [`EddyStartResult`]: open a calibration session (X
     /// and Y homed; the toolhead goes to the calibration X/Y; Z unhomed).
     EddyStart,
-    /// `eddy.jog` -> [`EddyJogResult`]: one guarded blind Z jog of the open
-    /// session (stale-jog rule: `docs/eddy-calibration-daemon-proposal.md`
-    /// section 4).
-    EddyJog(EddyJogParams),
     /// `eddy.accept` -> [`EddyAcceptResult`]: this position is Z = 0;
-    /// sweep, fit, write the file (the same guard as a jog).
+    /// sweep, fit, write the file.
     EddyAccept(EddyAcceptParams),
     /// `eddy.abort` -> [`EddyAbortResult`]: close the session without a
     /// result.
     EddyAbort,
-    /// `eddy.reset-jog` -> [`EddyResetJogResult`]: reset the jog budget.
-    EddyResetJog(EddyResetJogParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 26] = [
+pub const METHODS: [(&str, Class); 25] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -419,10 +382,9 @@ pub const METHODS: [(&str, Class); 26] = [
     ("files.delete", Class::Immediate),
     ("eddy.status", Class::Queued),
     ("eddy.start", Class::Queued),
-    ("eddy.jog", Class::Queued),
     ("eddy.accept", Class::Queued),
     ("eddy.abort", Class::Queued),
-    ("eddy.reset-jog", Class::Queued),
+    ("machine.force_move", Class::Queued),
 ];
 
 impl Call {
@@ -451,10 +413,9 @@ impl Call {
             Self::FilesDelete(_) => "files.delete",
             Self::EddyStatus => "eddy.status",
             Self::EddyStart => "eddy.start",
-            Self::EddyJog(_) => "eddy.jog",
             Self::EddyAccept(_) => "eddy.accept",
             Self::EddyAbort => "eddy.abort",
-            Self::EddyResetJog(_) => "eddy.reset-jog",
+            Self::MachineForceMove(_) => "machine.force_move",
         }
     }
 
@@ -476,9 +437,8 @@ impl Call {
             Self::JobStart(p) => serde_json::to_value(p),
             Self::LogGet(p) => serde_json::to_value(p),
             Self::FilesDelete(p) => serde_json::to_value(p),
-            Self::EddyJog(p) => serde_json::to_value(p),
             Self::EddyAccept(p) => serde_json::to_value(p),
-            Self::EddyResetJog(p) => serde_json::to_value(p),
+            Self::MachineForceMove(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -520,10 +480,9 @@ impl Call {
             "files.delete" => Self::FilesDelete(p(method, params)?),
             "eddy.status" => Self::EddyStatus,
             "eddy.start" => Self::EddyStart,
-            "eddy.jog" => Self::EddyJog(p(method, params)?),
             "eddy.accept" => Self::EddyAccept(p(method, params)?),
             "eddy.abort" => Self::EddyAbort,
-            "eddy.reset-jog" => Self::EddyResetJog(p(method, params)?),
+            "machine.force_move" => Self::MachineForceMove(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -1037,18 +996,6 @@ pub struct EddyReading {
     pub text: String,
 }
 
-/// The jog budget since Z was last homed (or the budget reset), mm.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct EddyBudget {
-    /// Total downward jog.
-    pub down: f64,
-    /// Total upward jog.
-    pub up: f64,
-    /// `calibrate { max-descent }`: down at most this, net up at most this,
-    /// up at most twice this.
-    pub max_descent: f64,
-}
-
 /// A calibration in force.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EddyCalibration {
@@ -1070,10 +1017,6 @@ pub struct EddySessionState {
     /// Made by the daemon at `eddy.start` (below 2^53: exact in a
     /// JavaScript number).
     pub id: u64,
-    /// Jogs and budget resets sent to the machine in this session
-    /// (refused, failed and successful ones alike): echoed by `eddy.jog`,
-    /// `eddy.accept` and `eddy.reset-jog`.
-    pub jogs: u32,
     /// The connection that started it.
     pub started_by: u64,
     /// `open` or `sweeping` (an `eddy.accept` is running).
@@ -1104,9 +1047,7 @@ pub struct EddyState {
     pub uncalibrated: Option<String>,
     /// The open session.
     pub session: Option<EddySessionState>,
-    /// The jog budget (also without a session).
-    pub budget: EddyBudget,
-    /// The last reading (`eddy.status`, `eddy.start`, `eddy.jog`).
+    /// The last reading (`eddy.status`, `eddy.start`).
     pub last_reading: Option<EddyReading>,
     /// When it was taken, seconds on the daemon's clock.
     pub last_reading_t_s: Option<f64>,
@@ -1147,23 +1088,10 @@ pub struct EddyStatusResult {
 pub struct EddyStartResult {
     /// The new session's id.
     pub session: u64,
-    /// Its jog count (0).
-    pub jogs: u32,
     /// A reading at the calibration point.
     pub reading: EddyReading,
     /// For people.
     pub output: Vec<String>,
-}
-
-/// Result of `eddy.jog`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EddyJogResult {
-    /// The session's jog count now (the next jog echoes it).
-    pub jogs: u32,
-    /// A reading after the jog.
-    pub reading: EddyReading,
-    /// The budget after it.
-    pub budget: EddyBudget,
 }
 
 /// Result of `eddy.accept`.
@@ -1184,15 +1112,6 @@ pub struct EddyAcceptResult {
 pub struct EddyAbortResult {
     /// A session was open.
     pub was_open: bool,
-}
-
-/// Result of `eddy.reset-jog`: what the budget had used, mm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EddyResetJogResult {
-    /// Down.
-    pub down: f64,
-    /// Up.
-    pub up: f64,
 }
 
 /// Event severity.
@@ -1314,22 +1233,14 @@ mod tests {
             }),
             Call::EddyStatus,
             Call::EddyStart,
-            Call::EddyJog(EddyJogParams {
-                mm: -0.1,
-                session: (1 << 53) - 1,
-                jogs: 4,
-            }),
             Call::EddyAccept(EddyAcceptParams {
-                session: 7,
-                jogs: 5,
+                session: (1 << 53) - 1,
             }),
             Call::EddyAbort,
-            Call::EddyResetJog(EddyResetJogParams {
-                confirm: EDDY_RESET_CONFIRM.into(),
-                session: None,
-                jogs: None,
-                down: 1.5,
-                up: 0.25,
+            Call::MachineForceMove(ForceMoveParams {
+                x: Some(-10.0),
+                y: None,
+                z: Some(-0.05),
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

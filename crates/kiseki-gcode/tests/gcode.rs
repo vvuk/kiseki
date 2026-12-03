@@ -392,3 +392,45 @@ fn generated_test_print_runs_with_the_default_policy() {
         );
     }
 }
+
+/// FORCE_MOVE (user decision 2026-12-02): moves unhomed axes, no limit
+/// check, every moved axis unhomed afterwards (a normal move is then
+/// refused until it is homed again).
+#[test]
+fn force_move_moves_unhomed_and_unhomes() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/printers/ender3-skr-mini.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    );
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(1)),
+            start: Some([30.0, 30.0, 40.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    let z0 = sim.toolhead()[2];
+    let r = it.run_line(&m, "FORCE_MOVE Z=-25", 2).unwrap();
+    assert!(r.unwrap().contains("force-move"));
+    assert!((z0 - sim.toolhead()[2] - 25.0).abs() < 0.01);
+    it.run_line(&m, "G28 X Y", 3).unwrap();
+    it.run_line(&m, "FORCE_MOVE X=-10 Y=5", 4).unwrap();
+    assert!(!m.homed()[0] && !m.homed()[1]);
+    match it.run_line(&m, "G1 X10", 5) {
+        Err(GcodeError::Machine {
+            source: MachineError::NotHomed { .. },
+            ..
+        }) => {}
+        r => panic!("{r:?}"),
+    }
+    drop(m);
+    sim.stop();
+}

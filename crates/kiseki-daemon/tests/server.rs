@@ -618,13 +618,12 @@ fn an_oversized_request_beyond_the_bound_is_refused() {
     drop(daemon);
 }
 
-/// Review of eddy slice 1, 6(c): the same `eddy.jog` sent twice in one
-/// write on a real socket (a client that resends a frame) moves once: one
-/// answer ok, the other `busy` or `stale`. The WebSocket transport is the
-/// same intake; a duplicate over a real browser stays a hardware-queue
-/// check (test 239).
+/// `machine.force_move` on a real socket during an eddy calibration
+/// session: two requests in one write are both queued and both run, in
+/// order (force-move has no stale rule: user decision 2026-12-02; every
+/// click is one move). The WebSocket transport is the same intake.
 #[test]
-fn a_duplicated_eddy_jog_on_the_socket_moves_once() {
+fn force_moves_on_the_socket_all_run() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
@@ -658,7 +657,6 @@ fn a_duplicated_eddy_jog_on_the_socket_moves_once() {
         )
         .unwrap();
     local.call(kiseki_api::Call::EddyStart).unwrap();
-    let ses = local.state().unwrap().eddy.unwrap().session.unwrap();
     let z0 = sim.lock().unwrap().as_ref().unwrap().toolhead()[2];
     let path = sock("eddy-dup");
     let srv = server::start(
@@ -691,24 +689,18 @@ fn a_duplicated_eddy_jog_on_the_socket_moves_once() {
         panic!("{what}: no line from the daemon");
     };
     assert_eq!(line(&mut s, "hello")["type"], "hello");
-    let jog = |id: u32| {
-        json!({"id": id, "method": "eddy.jog",
-               "params": {"mm": 0.5, "session": ses.id, "jogs": ses.jogs}})
-        .to_string()
+    let fm = |id: u32| {
+        json!({"id": id, "method": "machine.force_move", "params": {"z": 0.5}}).to_string()
     };
-    s.write_all(format!("{}\n{}\n", jog(1), jog(2)).as_bytes())
+    s.write_all(format!("{}\n{}\n", fm(1), fm(2)).as_bytes())
         .unwrap();
-    let (a, b) = (line(&mut s, "jog 1"), line(&mut s, "jog 2"));
-    let oks = [&a, &b]
-        .iter()
-        .filter(|r| r.get("result").is_some())
-        .count();
-    assert_eq!(oks, 1, "{a}\n{b}");
-    let refused = if a.get("error").is_some() { &a } else { &b };
-    let code = refused["error"]["code"].as_str().unwrap();
-    assert!(code == "busy" || code == "stale", "{refused}");
+    let (a, b) = (line(&mut s, "move 1"), line(&mut s, "move 2"));
+    assert!(
+        a.get("result").is_some() && b.get("result").is_some(),
+        "{a}\n{b}"
+    );
     let z = sim.lock().unwrap().as_ref().unwrap().toolhead()[2];
-    assert!((z - z0 - 0.5).abs() < 0.01, "moved once: {z0} -> {z}");
+    assert!((z - z0 - 1.0).abs() < 0.01, "moved twice: {z0} -> {z}");
     drop(s);
     drop(srv);
     local.call(kiseki_api::Call::EddyAbort).unwrap();

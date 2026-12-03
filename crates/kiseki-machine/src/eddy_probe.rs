@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Eddy-current Z eddy probe on the host (`docs/eddy-probe.md`): bring-up,
-//! stationary readings, the calibration session with its guarded manual Z
-//! jog, and Z homing against the eddy probe.
+//! stationary readings, the calibration session (Z brought to the bed by
+//! `force-move`, [`crate::Machine::force_move`]), and Z homing against
+//! the eddy probe.
 //!
 //! The device only compares raw DATA with a raw threshold; every
 //! conversion to frequency and height is here, through the calibration
@@ -21,10 +22,7 @@
 //! error or stale stream
 //! during the approach stops the motors on the device (fw-core) and faults
 //! the machine here; Z is set from a stationary reading after the stop,
-//! which must agree with the trigger height; the manual jog moves at most
-//! 1 mm per step and a bounded total (down, up net and up total, kept for
-//! the machine's life until Z homes or `eddy-probe-calibrate reset-jog`), only
-//! during calibration. An approach that does not trigger faults the
+//! which must agree with the trigger height. An approach that does not trigger faults the
 //! machine (no automatic retry): the nozzle most likely reached the bed.
 
 use crate::MachineError;
@@ -38,12 +36,6 @@ use kiseki_proto::{EddyProbeChipId, EddyProbeReading, GroupError, TriggerConditi
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Largest single manual Z jog, mm (user decision 2026-12-01: an unhomed
-/// Z is brought to the bed by repeated guarded jogs of a distance the
-/// user types; 5 mm at `calibrate { speed }` (2 mm/s) is 2.5 s of motion
-/// the user watches; PROPOSED bound). The total stays bounded by the jog
-/// budget ([`JogBudget`], `calibrate { max-descent }`).
-pub const MAX_JOG_MM: f64 = 5.0;
 /// Stationary sampling time for homing and `eddy probe`, ms.
 pub const READ_MS: u64 = 100;
 /// After the approach stops, Z from the stationary reading must lie
@@ -295,60 +287,14 @@ pub(crate) struct EddyProbeRt {
     pub problem: Option<String>,
     /// A calibration session is open.
     pub session: Option<Session>,
-    /// The manual jog budget: kept across sessions (abort and start again
-    /// does not reset it), reset only by a successful Z homing or
-    /// `eddy-probe-calibrate reset-jog`.
-    pub jog: JogBudget,
 }
 
 /// A calibration session.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Session {
-    /// Z was homed when the session started: the motors' Z stays valid
-    /// through the jog, so upward jogs are also bounded by the axis top.
-    /// Otherwise the top is unknown and only the net-up budget applies.
+    /// Z was homed when the session started (reported in the session
+    /// info; `start` unhomes Z).
     pub z_known: bool,
-}
-
-/// Manual jog so far since the last reset, mm. Bounds (from
-/// `calibrate { max-descent }` = M): down at most M in total (upward jogs
-/// are not credited), net up at most M, up at most 2 M in total.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct JogBudget {
-    /// Total downward jog.
-    pub down: f64,
-    /// Total upward jog.
-    pub up: f64,
-}
-
-impl JogBudget {
-    /// The budget after a jog of `d` mm, or why it is refused.
-    pub fn after(&self, d: f64, max_descent: f64) -> Result<JogBudget, String> {
-        let n = JogBudget {
-            down: self.down + (-d).max(0.0),
-            up: self.up + d.max(0.0),
-        };
-        if n.down > max_descent + 1e-9 {
-            return Err(format!(
-                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`eddy-probe-calibrate reset-jog` resets it)",
-                self.down
-            ));
-        }
-        if n.up - n.down > max_descent + 1e-9 {
-            return Err(format!(
-                "zjog {d}: that is {:.2} mm net up since Z was last homed, the bound is {max_descent} mm (the top of the unhomed axis is not known)",
-                n.up - n.down
-            ));
-        }
-        if n.up > 2.0 * max_descent + 1e-9 {
-            return Err(format!(
-                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`eddy-probe-calibrate reset-jog` resets it)",
-                self.up,
-                2.0 * max_descent
-            ));
-        }
-        Ok(n)
-    }
 }
 
 /// The Z targets of the calibration sweep from the accepted Z = 0: first
@@ -472,8 +418,6 @@ pub struct EddyProbeStatus {
     pub calibration: Result<FreqMap, String>,
     /// A calibration session is open.
     pub session: bool,
-    /// Manual jog since Z was last homed (down, up) and the bound M, mm.
-    pub jog: (f64, f64, f64),
     /// A reading now (if the eddy probe is ready).
     pub reading: Option<Result<EddyProbeMeasurement, String>>,
     /// The device's poll timing over that reading (since the previous
@@ -494,10 +438,6 @@ pub struct EddyProbeSessionInfo {
     /// `None`: no session; `Some(z_known)`: a session is open (Z was
     /// homed when it started).
     pub session: Option<bool>,
-    /// Manual jog since Z was last homed or the budget reset.
-    pub jog: JogBudget,
-    /// `calibrate { max-descent }`, mm.
-    pub max_descent: f64,
 }
 
 /// One point of the calibration sweep (the progress callback of
@@ -596,7 +536,6 @@ impl EddyProbeRt {
             ready,
             problem,
             session: None,
-            jog: JogBudget::default(),
         })
     }
 }
@@ -777,7 +716,6 @@ impl Inner {
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_default()),
             session: p.session.is_some(),
-            jog: (p.jog.down, p.jog.up, p.cfg.calibrate.max_descent),
             reading,
             eddy_polls,
         })
@@ -797,7 +735,7 @@ impl Inner {
     // ---------------------------------------------------------- calibration
 
     /// Open a calibration session: X and Y homed, move to the calibration
-    /// X/Y; Z becomes unhomed (the jog is blind until `accept`).
+    /// X/Y; Z becomes unhomed (the user force-moves it to the bed, then `accept`).
     pub(crate) fn eddy_probe_cal_begin(&mut self) -> Result<EddyProbeMeasurement, MachineError> {
         let p = self.eddy_probe_ready()?.clone();
         if !(self.homed[0] && self.homed[1]) {
@@ -831,58 +769,6 @@ impl Inner {
         self.eddy_probe_measure(Duration::from_millis(READ_MS))
     }
 
-    /// Manual Z jog during calibration: `d` mm (negative = down), at most
-    /// [`MAX_JOG_MM`], total descent bounded.
-    pub(crate) fn eddy_probe_jog(&mut self, d: f64) -> Result<EddyProbeMeasurement, MachineError> {
-        let p = self.eddy_probe_ready()?.clone();
-        if p.session.is_none() {
-            return Err(MachineError::Refused(
-                "zjog is only allowed during eddy probe calibration (`eddy-probe-calibrate start`)"
-                    .into(),
-            ));
-        }
-        if !(d.is_finite() && d != 0.0 && d.abs() <= MAX_JOG_MM) {
-            return Err(MachineError::Refused(format!(
-                "zjog {d}: a step is a nonzero distance of at most {MAX_JOG_MM} mm"
-            )));
-        }
-        let c = p.cfg.calibrate;
-        let zmax = self.cfg.axis(Axis::Z).max;
-        if p.session.as_ref().is_some_and(|s| s.z_known) && self.toolhead()[2] + d > zmax + 1e-9 {
-            return Err(MachineError::Refused(format!(
-                "zjog {d}: that goes above the top of the Z axis ({zmax} mm; Z was homed before the session)"
-            )));
-        }
-        let next = p
-            .jog
-            .after(d, c.max_descent)
-            .map_err(MachineError::Refused)?;
-        // Counted before the move: a move that fails half way still counts.
-        if let Some(pr) = self.eddy_probe.as_mut() {
-            pr.jog = next;
-        }
-        let accel = self.cfg.axis(Axis::Z).max_accel;
-        self.axis_move(Axis::Z, d, c.speed, accel)?;
-        self.eddy_probe_measure(Duration::from_millis(READ_MS))
-    }
-
-    /// Reset the manual jog budget (`eddy-probe-calibrate reset-jog`): the user
-    /// states the nozzle is clear of the bed. Returns what it was.
-    pub(crate) fn eddy_probe_jog_reset(&mut self) -> Result<JogBudget, MachineError> {
-        let pr = self
-            .eddy_probe
-            .as_mut()
-            .ok_or_else(|| MachineError::Refused("the config has no `eddy probe`".into()))?;
-        Ok(std::mem::take(&mut pr.jog))
-    }
-
-    /// A successful Z homing: Z is known again, the jog budget restarts.
-    pub(crate) fn eddy_probe_z_homed(&mut self) {
-        if let Some(pr) = self.eddy_probe.as_mut() {
-            pr.jog = JogBudget::default();
-        }
-    }
-
     /// A calibration session is open.
     pub(crate) fn eddy_probe_session_open(&self) -> bool {
         self.eddy_probe
@@ -906,7 +792,7 @@ impl Inner {
         Ok(())
     }
 
-    /// The session and jog budget, read from memory (no device access).
+    /// The session, read from memory (no device access).
     pub(crate) fn eddy_probe_session_info(&self) -> Option<EddyProbeSessionInfo> {
         let p = self.eddy_probe.as_ref()?;
         Some(EddyProbeSessionInfo {
@@ -917,8 +803,6 @@ impl Inner {
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_else(|| "not calibrated".into())),
             session: p.session.map(|s| s.z_known),
-            jog: p.jog,
-            max_descent: p.cfg.calibrate.max_descent,
         })
     }
 
@@ -929,7 +813,7 @@ impl Inner {
         }
     }
 
-    /// Accept the jogged position as Z = 0, sweep up, fit, write the file.
+    /// Accept the current position as Z = 0, sweep up, fit, write the file.
     pub(crate) fn eddy_probe_cal_accept(
         &mut self,
         progress: &mut dyn FnMut(&SweepEvent),
@@ -1582,7 +1466,7 @@ const HOMED_BOUND_ADVICE: &str = "either the eddy probe does not see the bed (ev
 
 /// Can a calibration file be written at `path`? Checked at
 /// `eddy-probe-calibrate start`, so a read-only directory is reported before
-/// the jog and the sweep, not after.
+/// the force-move and the sweep, not after.
 fn check_writable(path: &std::path::Path) -> Result<(), String> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
@@ -1658,31 +1542,6 @@ mod tests {
         let v = sweep_plan(5.0, 0.1, 250.0);
         assert_eq!(v.len(), 1 + 51);
         assert!((v[1] - 5.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn jog_budget_bounds_down_net_up_and_total_up() {
-        let b = JogBudget::default();
-        let mut b2 = b;
-        for _ in 0..20 {
-            b2 = b2.after(-1.0, 20.0).unwrap();
-        }
-        assert!(b2.after(-0.1, 20.0).is_err());
-        // Up does not give down back.
-        let b3 = b2.after(1.0, 20.0).unwrap();
-        assert!(b3.after(-0.5, 20.0).is_err());
-        // Net up bound: 20 mm above the start.
-        let mut u = b;
-        for _ in 0..20 {
-            u = u.after(1.0, 20.0).unwrap();
-        }
-        assert!(u.after(0.1, 20.0).is_err());
-        // Total up bound: down 20, up 40 = net +20: the 41st mm is refused.
-        let mut t = b2;
-        for _ in 0..40 {
-            t = t.after(1.0, 20.0).unwrap();
-        }
-        assert!(t.after(0.5, 20.0).is_err());
     }
 
     #[test]

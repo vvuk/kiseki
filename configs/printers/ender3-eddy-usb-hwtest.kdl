@@ -169,18 +169,6 @@ eddy-probe "probe" from="eddy:LDC" {
         height 5
         step 0.1
         speed 2
-        // Total downward jog before Z is homed (zjog, at most 5 mm per
-        // jog). The user lifts the carriage by hand to 20 mm above the
-        // bed (measured with a ruler, never above 22 mm) and lowers it by
-        // repeated jogs until the nozzle touches the bed, so the budget
-        // must cover that lift plus a small margin and no more: 25 =
-        // 22 + 3. It is the last guard against a runaway jog sequence,
-        // not a stop at the bed (nothing stops a blind jog at the bed:
-        // docs/eddy-probe.md, "User procedure"). A larger value only
-        // lets a mistyped sequence press the nozzle deeper into the bed.
-        // Hardware test 95 exercises the budget with a copy of this file
-        // at max-descent 8, never with this value.
-        max-descent 25
     }
 }
 

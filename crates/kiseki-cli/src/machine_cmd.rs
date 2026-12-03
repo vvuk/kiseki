@@ -55,10 +55,13 @@
 //! every endstop: check the polarity with the switch open and pressed
 //! before the first homing), `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
-//! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
+//! `shutdown`, `sleep <s>`, `force-move [x=<mm>] [y=<mm>] [z=<mm>]`
+//! (relative, homed or not, no limit check; every moved axis becomes
+//! unhomed; same as G-code `FORCE_MOVE`), or any G-code line of the supported subset
 //! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `eddy-probe`
-//! (status and a reading), `eddy-probe-calibrate start|accept|abort|reset-jog` and
-//! `zjog <mm>` (docs/eddy-probe.md, "User procedure"); with `z-tilt` in the
+//! (status and a reading), `eddy-probe-calibrate start|accept|abort`
+//! (Z brought to the bed by `force-move z=...` in between;
+//! docs/eddy-probe.md, "User procedure"); with `z-tilt` in the
 //! config `z-tilt` (level the Z motors, live progress; same as G-code
 //! `Z_TILT_ADJUST`) and `probe-at <x> <y>` (one switch-probe measurement
 //! with the nozzle at X/Y); with `bed-mesh` `mesh calibrate` (measure and
@@ -1368,13 +1371,6 @@ fn one(
             if st.session {
                 println!("  calibration session open");
             }
-            let (d, u, b) = st.jog;
-            if d > 0.0 || u > 0.0 {
-                println!(
-                    "  manual jog since Z was last homed: down {d:.2} of at most {b} mm, up {u:.2} (net up at most {b}, total up at most {} mm)",
-                    2.0 * b
-                );
-            }
             match st.reading {
                 Some(Ok(r)) if r.far > 0 => {
                     println!("  reading: far (amplitude-high): {r}");
@@ -1406,10 +1402,10 @@ fn one(
                     println!("eddy-probe calibration: at the calibration X/Y; Z is NOT homed now.");
                     println!("  reading: {r}");
                     println!(
-                        "  Put a sheet of paper under the nozzle. Lower it with `zjog -<mm>` (at most 5 mm per jog: large steps only while the gap is clearly larger), then smaller steps (`zjog -0.1`, `zjog -0.02`) until the paper just drags; finish with a small upward step if you went too far."
+                        "  Move the nozzle down until it just touches the bed: `force-move z=-<mm>`, large steps only while the gap is clearly larger, then `force-move z=-0.1`, `z=-0.05`; a small upward step if you went too far."
                     );
                     println!(
-                        "  WARNING: zjog moves blind (Z is unhomed): every step goes down by what you type. Too far presses the nozzle into the bed. Then `eddy-probe-calibrate accept` (or `abort`)."
+                        "  WARNING: force-move moves blind (Z is unhomed) and has no limit: every step goes exactly as far as you type. Too far presses the nozzle into the bed. Then `eddy-probe-calibrate accept` (or `abort`)."
                     );
                 }
                 Some("accept") => {
@@ -1435,25 +1431,18 @@ fn one(
                 }
                 Some("abort") => {
                     m.eddy_probe_calibrate_abort();
-                    println!(
-                        "eddy-probe calibration aborted; Z is not homed (the jog budget is kept)"
-                    );
+                    println!("eddy-probe calibration aborted; Z is not homed");
                 }
-                Some("reset-jog") => {
-                    let (d, u) = m.eddy_probe_jog_reset()?;
-                    println!(
-                        "WARNING: manual jog budget reset (it had gone down {d:.2} mm, up {u:.2} mm). zjog moves blind: only do this with the nozzle visibly clear of the bed and of the top of the Z axis."
-                    );
-                }
-                _ => return Err("eddy-probe-calibrate start|accept|abort|reset-jog".into()),
+                _ => return Err("eddy-probe-calibrate start|accept|abort".into()),
             }
         }
-        "zjog" => {
-            let d: f64 = w.next().and_then(|v| v.parse().ok()).ok_or(
-                "zjog <mm> (negative = down, at most 5 mm per jog; only during eddy-probe-calibrate)",
-            )?;
-            let r = m.eddy_probe_jog(d)?;
-            println!("zjog {d:+}: {r}");
+        "force-move" => {
+            ensure_enabled(m)?;
+            let rest: Vec<&str> = w.collect();
+            if let Some(s) = it.run_line(m, &format!("FORCE_MOVE {}", rest.join(" ")), 1)? {
+                println!("{s}");
+            }
+            println!("{}", format_position(m));
         }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
             if c.trim_start().to_ascii_uppercase().starts_with('G') {
@@ -1465,7 +1454,7 @@ fn one(
         }
         other => {
             return Err(format!(
-                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, eddy-probe, eddy-probe-calibrate, zjog, quit, or G-code)"
+                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, eddy-probe, eddy-probe-calibrate, force-move, quit, or G-code)"
             )
             .into());
         }
@@ -1497,7 +1486,7 @@ mod tests {
         assert_eq!(quit_gate(&mut a, "status"), QuitGate::Run);
         assert_eq!(quit_gate(&mut a, "quit"), QuitGate::Ask);
         // Anything else cancels the confirmation.
-        assert_eq!(quit_gate(&mut a, "zjog 1"), QuitGate::Run);
+        assert_eq!(quit_gate(&mut a, "force-move z=1"), QuitGate::Run);
         assert_eq!(quit_gate(&mut a, "QUIT"), QuitGate::Ask);
         assert_eq!(quit_gate(&mut a, "exit"), QuitGate::Quit);
         assert!(is_release("disable") && is_release("M84") && is_release("shutdown"));
@@ -1512,10 +1501,10 @@ mod tests {
     fn session_line_reads_survive_bad_utf8_and_report_io_errors() {
         use super::read_session_line;
         // A Latin-1 "µ" is a bad command, not the end of the session.
-        let mut r: &[u8] = b"zjog 0.1 \xb5m\nquit\n";
+        let mut r: &[u8] = b"force-move z=0.1 \xb5m\nquit\n";
         let mut l = String::new();
         assert!(read_session_line(&mut r, &mut l).unwrap() > 0);
-        assert!(l.starts_with("zjog 0.1 ") && l.ends_with('\n'));
+        assert!(l.starts_with("force-move z=0.1 ") && l.ends_with('\n'));
         l.clear();
         assert!(read_session_line(&mut r, &mut l).unwrap() > 0 && l == "quit\n");
         l.clear();

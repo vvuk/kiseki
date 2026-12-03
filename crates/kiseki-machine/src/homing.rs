@@ -30,7 +30,7 @@
 //! bean blt-em7r): each approach is three segments per motor.
 
 use crate::MachineError;
-use crate::machine::Inner;
+use crate::machine::{Inner, MoveReport};
 use crate::planner::{self, Phases};
 use kiseki_config::{Axis, Direction};
 use kiseki_host::HostError;
@@ -190,13 +190,7 @@ impl Inner {
         }
         let mut moved = false;
         match self.home_axis_run(axis, &mut moved) {
-            Ok(r) => {
-                if axis == Axis::Z {
-                    // Z known again: the manual jog budget restarts.
-                    self.eddy_probe_z_homed();
-                }
-                Ok(r)
-            }
+            Ok(r) => Ok(r),
             Err(MachineError::Refused(m)) if moved => {
                 // Not a refusal any more: the axis already moved.
                 self.homed[ai] = false;
@@ -464,6 +458,33 @@ impl Inner {
         let (v, a) = self.limits(u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a).map_err(MachineError::Refused)?;
         self.execute(&targets, Some(&prof), d.abs()).map(|_| ())
+    }
+
+    /// [`crate::Machine::force_move`] under the lock: relative motor move
+    /// by toolhead-axis distances `d`, no limits; moved axes unhomed.
+    pub(crate) fn force_move(&mut self, d: [f64; 3]) -> Result<MoveReport, MachineError> {
+        let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let targets: Vec<(usize, i128)> = (0..self.motors.len())
+            .filter(|&i| self.motors[i].e == 0.0)
+            .map(|i| {
+                let m = &self.motors[i];
+                let r = self.kin.row(i);
+                let delta = r[0] * d[0] + r[1] * d[1] + r[2] * d[2];
+                (i, m.target_for(m.mm() + delta).1)
+            })
+            .collect();
+        for a in Axis::ALL {
+            if d[a.index()] != 0.0 {
+                self.homed[a.index()] = false;
+            }
+        }
+        if dist < 1e-9 {
+            return self.execute(&targets, None, 0.0);
+        }
+        let u = [d[0] / dist, d[1] / dist, d[2] / dist];
+        let (v, a) = self.limits(u, crate::machine::FORCE_MOVE_SPEED, None);
+        let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
+        self.execute(&targets, Some(&prof), dist)
     }
 
     /// One triggered approach of `d` mm; sets the axis reference from the

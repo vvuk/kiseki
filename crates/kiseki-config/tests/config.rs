@@ -2314,7 +2314,7 @@ fn ender3_eddy_hwtest_loads_and_a_placeholder_still_stops_the_loader() {
     assert_eq!(c.axis(kiseki_config::Axis::Z).max, 30.0);
     // User decisions 2026-12-01: Z rotation distance 8, EXP1.8/EXP1.6
     // (PA9/PA10) at 100 kHz on the internal pull-ups, a faulted machine
-    // never releases on its own, zjog budget 30 mm.
+    // never releases on its own.
     let z = c.steppers.iter().find(|s| s.name == "stepper-z").unwrap();
     assert_eq!(z.rotation_distance, 8.0);
     assert!(matches!(
@@ -2332,7 +2332,6 @@ fn ender3_eddy_hwtest_loads_and_a_placeholder_still_stops_the_loader() {
     assert_eq!(p.address, 0x2a);
     assert_eq!(p.offset, (-40.0, -10.0));
     assert_eq!(c.machine.faulted_release, None);
-    assert_eq!(p.calibrate.max_descent, 25.0);
     // 100 kHz: 2 ms poll, about 10.1 ms worst-case stop latency.
     assert!((p.poll_s() - 0.002).abs() < 1e-12);
     assert!(

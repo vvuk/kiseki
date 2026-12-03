@@ -883,7 +883,7 @@ eddy-probe "eddy" bus="probe" {           // the printer bus above
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position; required without one)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
-    calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; max-descent 20; }  // defaults
+    calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
 }
 axis "z" {
     endstop eddy-probe="eddy"    // instead of an endstop input

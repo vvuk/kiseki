@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 const EDDY_PROBE_CHILDREN: &str = "chip, reference-clock, fin-divider, fref-divider, drive-current, \
      sample-rate, settle-us, deglitch, trigger-samples, offset, home-trigger-height, \
      safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, far-flags";
-const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed, max-descent";
+const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed";
 
 /// Highest homing approach speed with an eddy probe, mm/s (PROPOSED,
 /// `docs/eddy-probe.md`, "Latency budget").
@@ -100,10 +100,8 @@ pub struct CalibrateConfig {
     pub settle_ms: f64,
     /// Sampling time per height, ms (default 100).
     pub dwell_ms: f64,
-    /// Speed of the steps and of the manual jog, mm/s (default 2).
+    /// Speed of the calibration steps, mm/s (default 2).
     pub speed: f64,
-    /// Largest total downward manual jog in one session, mm (default 20).
-    pub max_descent: f64,
 }
 
 impl Default for CalibrateConfig {
@@ -114,7 +112,6 @@ impl Default for CalibrateConfig {
             settle_ms: 50.0,
             dwell_ms: 100.0,
             speed: 2.0,
-            max_descent: 20.0,
         }
     }
 }
@@ -1083,7 +1080,6 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
                         "settle-ms" => ranged(ctx, k, 0.0, 5000.0),
                         "dwell-ms" => ranged(ctx, k, 20.0, 5000.0),
                         "speed" => ranged(ctx, k, 0.1, 5.0),
-                        "max-descent" => ranged(ctx, k, 1.0, 100.0),
                         _ => {
                             unknown_child(ctx, "calibrate", k, CALIBRATE_CHILDREN);
                             None
@@ -1099,8 +1095,7 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
                         "step" => cc.step = v,
                         "settle-ms" => cc.settle_ms = v,
                         "dwell-ms" => cc.dwell_ms = v,
-                        "speed" => cc.speed = v,
-                        _ => cc.max_descent = v,
+                        _ => cc.speed = v,
                     }
                 }
                 if !good {

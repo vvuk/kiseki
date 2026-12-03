@@ -1037,6 +1037,7 @@ fn command_name(c: &Command) -> String {
         Command::Disable => "M18/M84".into(),
         Command::WaitIdle => "M400".into(),
         Command::Recover => "M999".into(),
+        Command::ForceMove(_) => "FORCE_MOVE".into(),
         Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
         Command::BedMeshCalibrate => "BED_MESH_CALIBRATE".into(),
         Command::BedMeshClear => "BED_MESH_CLEAR".into(),

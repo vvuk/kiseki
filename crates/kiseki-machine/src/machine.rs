@@ -25,6 +25,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Requested speed of a force-move, mm/s, before the configured axis and
+/// toolhead limits cap it (PROPOSED 2026-12-02: slow enough to watch and
+/// stop a blind move, fast enough for 100 mm of Z in a few seconds where
+/// the axis allows it).
+pub const FORCE_MOVE_SPEED: f64 = 25.0;
+
 /// Machine life cycle (see `docs/host-architecture.md`, "Machine").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -1775,6 +1781,37 @@ impl Machine {
             .collect()
     }
 
+    /// Force-move (G-code `FORCE_MOVE X= Y= Z=`, `machine force-move`,
+    /// daemon `machine.force_move`): move the motors by the relative
+    /// distances `d` (mm, absent axes stay) in one straight line, whether
+    /// or not the axes are homed. No limit, budget or direction check
+    /// applies (user decision 2026-12-02): the user answers for where the
+    /// toolhead goes. Every axis given a nonzero distance becomes unhomed.
+    /// Speed [`FORCE_MOVE_SPEED`] capped by the configured velocity and
+    /// acceleration limits. X/Y are still refused during an eddy probe
+    /// calibration session (the sweep runs at the calibration X/Y).
+    pub fn force_move(&self, d: [Option<f64>; 3]) -> Result<MoveReport, MachineError> {
+        let mut v = [0.0; 3];
+        for a in Axis::ALL {
+            if let Some(x) = d[a.index()] {
+                if !x.is_finite() {
+                    return Err(MachineError::Refused(format!(
+                        "force-move {}={x}: not a number",
+                        a.name()
+                    )));
+                }
+                v[a.index()] = x;
+            }
+        }
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("force-move")?;
+        g.begin_op()?;
+        g.eddy_probe_refuse_xy("force-move", v[0] != 0.0 || v[1] != 0.0)?;
+        self.forget_tail();
+        g.force_move(v)
+    }
+
     /// Move the toolhead in a straight line to `target` (absent axes keep
     /// their position) at `feed` mm/s (capped by the limits), from rest to
     /// rest. Every moved axis must be homed and the target inside the axis
@@ -2531,8 +2568,8 @@ impl Machine {
 
     /// Open a probe calibration session (`eddy-probe-calibrate start`): X and
     /// Y must be homed; the toolhead moves to the eddy probe's calibration X/Y
-    /// and Z becomes unhomed. Then [`Machine::eddy_probe_jog`] down onto a
-    /// sheet of paper and [`Machine::eddy_probe_calibrate_accept`].
+    /// and Z becomes unhomed. Then [`Machine::force_move`] Z down until
+    /// the nozzle touches the bed and [`Machine::eddy_probe_calibrate_accept`].
     pub fn eddy_probe_calibrate_start(&self) -> Result<crate::EddyProbeMeasurement, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
@@ -2542,19 +2579,7 @@ impl Machine {
         g.eddy_probe_cal_begin()
     }
 
-    /// Guarded manual Z jog, only during a calibration session: at most
-    /// 5 mm per call (`MAX_JOG_MM`), the jog budget bounded
-    /// (`calibrate { max-descent }`). Returns a reading after the jog.
-    pub fn eddy_probe_jog(&self, d: f64) -> Result<crate::EddyProbeMeasurement, MachineError> {
-        self.wait_idle()?;
-        let mut g = lock(&self.inner);
-        g.require_ready("jog Z")?;
-        g.begin_op()?;
-        self.forget_tail();
-        g.eddy_probe_jog(d)
-    }
-
-    /// Accept the jogged position as Z = 0 (the nozzle just grips the
+    /// Accept the current position as Z = 0 (the nozzle just grips the
     /// paper), sweep up, fit and write the calibration file. Z is left
     /// unhomed: home it with the eddy probe next.
     pub fn eddy_probe_calibrate_accept(
@@ -2577,7 +2602,7 @@ impl Machine {
         g.eddy_probe_cal_accept(progress)
     }
 
-    /// The eddy probe's calibration session, jog budget and calibration
+    /// The eddy probe's calibration session and calibration
     /// from memory (no device read); `None` without an eddy probe. Waits
     /// for the machine lock (a sweep holds it for seconds).
     pub fn eddy_probe_session(&self) -> Option<crate::EddyProbeSessionInfo> {
@@ -2588,15 +2613,6 @@ impl Machine {
     /// machine lock is held (for a publisher that must never wait).
     pub fn try_eddy_probe_session(&self) -> Option<Option<crate::EddyProbeSessionInfo>> {
         Some(self.inner.try_lock()?.eddy_probe_session_info())
-    }
-
-    /// Reset the manual jog budget (`eddy-probe-calibrate reset-jog`): only
-    /// when the nozzle is known to be clear of the bed and of the top of
-    /// the axis; the bound exists because zjog moves blind. Returns the
-    /// budget it had used (down, up mm).
-    pub fn eddy_probe_jog_reset(&self) -> Result<(f64, f64), MachineError> {
-        let b = lock(&self.inner).eddy_probe_jog_reset()?;
-        Ok((b.down, b.up))
     }
 
     /// Close a calibration session without a result (Z stays unhomed).

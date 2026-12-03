@@ -902,7 +902,7 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, ApiError> {
 fn http_status(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::BadRequest | ErrorCode::UnknownMethod => "400 Bad Request",
-        ErrorCode::State | ErrorCode::Busy | ErrorCode::Stale => "409 Conflict",
+        ErrorCode::State | ErrorCode::Busy => "409 Conflict",
         ErrorCode::NotFound => "404 Not Found",
         ErrorCode::TooLarge => "413 Content Too Large",
         ErrorCode::Refused => "403 Forbidden",

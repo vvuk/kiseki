@@ -10,6 +10,9 @@
 //! kiseki-cli --daemon [SOCK] status            state summary, machine, heaters, job
 //! kiseki-cli --daemon [SOCK] gcode LINE...     one console line (answered when its motion ended)
 //! kiseki-cli --daemon [SOCK] home [x] [y] [z]  home (all axes without arguments)
+//! kiseki-cli --daemon [SOCK] force-move [x=MM] [y=MM] [z=MM]
+//!                                              relative move, homed or not, no limit check;
+//!                                              every moved axis becomes unhomed
 //! kiseki-cli --daemon [SOCK] enable | disable | recover | reconnect
 //! kiseki-cli --daemon [SOCK] files             the daemon's G-code directory
 //! kiseki-cli --daemon [SOCK] upload LOCAL [NAME] [--http ADDR:PORT]
@@ -25,17 +28,14 @@
 //! kiseki-cli --daemon [SOCK] clear-queue       drop the queued commands not yet started
 //! kiseki-cli --daemon [SOCK] log [--after SEQ] [--limit N]
 //!                                              the kept event log, oldest first
-//! kiseki-cli --daemon [SOCK] eddy status | start | jog MM | accept | abort | reset-jog nozzle-clear
+//! kiseki-cli --daemon [SOCK] eddy status | start | accept | abort
 //!                                              eddy probe calibration held by the daemon
 //!                                              (docs/eddy-probe.md "User procedure")
 //! ```
 //!
-//! `eddy jog`, `eddy accept` and `eddy reset-jog` read the state for the
-//! open session's id and jog count (and for a reset the budget it resets)
-//! and send them with the request (the stale-jog rule,
-//! `docs/eddy-calibration-daemon-proposal.md` section 4); they are never
-//! retried: a `stale` or `busy` answer is printed and the user runs the
-//! command again after looking at the reading.
+//! Eddy calibration: `eddy start`, then `force-move z=-MM` until the
+//! nozzle just touches the bed, then `eddy accept` (it reads the state
+//! for the open session's id and sends it; never retried).
 //!
 //! `SOCK` defaults to `$XDG_RUNTIME_DIR/kiseki.sock`. `print` follows the
 //! job to its end (exit code 0 done, 1 failed, 2 cancelled, as
@@ -43,11 +43,10 @@
 
 use kiseki_api::{
     AbortEffect, AbortResult, ApiError, Call, EddyAbortResult, EddyAcceptParams, EddyAcceptResult,
-    EddyJogParams, EddyJogResult, EddyResetJogParams, EddyResetJogResult, EddyStartResult,
-    EddyStatusResult, EstopResult, FilesDeleteParams, FilesDeleteResult, FilesResult,
-    GcodeRunParams, HomeParams, JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult,
-    Notification, OutputResult, QueueClearResult, ReloadOutcome, ReloadResult, ServerMessage,
-    StateDoc, Topic, TopicsParams, UploadResult,
+    EddyStartResult, EddyStatusResult, EstopResult, FilesDeleteParams, FilesDeleteResult,
+    FilesResult, ForceMoveParams, GcodeRunParams, HomeParams, JobStartParams, JobStartResult,
+    JobStatus, LogGetParams, LogResult, Notification, OutputResult, QueueClearResult,
+    ReloadOutcome, ReloadResult, ServerMessage, StateDoc, Topic, TopicsParams, UploadResult,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -55,10 +54,11 @@ use std::path::{Path, PathBuf};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const COMMANDS: [&str; 20] = [
+const COMMANDS: [&str; 21] = [
     "status",
     "gcode",
     "home",
+    "force-move",
     "enable",
     "disable",
     "recover",
@@ -79,9 +79,10 @@ const COMMANDS: [&str; 20] = [
 ];
 
 const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
+force-move [x=MM] [y=MM] [z=MM] | \
 enable | disable | recover | reconnect | files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME | print FILE [--no-wait] | pause | resume | cancel | estop | \
 reload | abort | clear-queue | log [--after SEQ] [--limit N] | \
-eddy status|start|jog MM|accept|abort|reset-jog nozzle-clear";
+eddy status|start|accept|abort";
 
 /// A connection to the daemon.
 pub struct Conn {
@@ -218,6 +219,11 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
         "home" => {
             let axes = rest.iter().map(|a| a.to_lowercase()).collect();
             let o = c.call(&Call::MachineHome(HomeParams { axes }), ignore)?;
+            output(out, o)?;
+        }
+        "force-move" => {
+            let p = parse_force_move(rest)?;
+            let o = c.call(&Call::MachineForceMove(p), ignore)?;
             output(out, o)?;
         }
         "enable" => output(out, c.call(&Call::MachineEnable, ignore)?)?,
@@ -687,14 +693,60 @@ mod upload_tests {
     use super::*;
 
     #[test]
+    fn force_move_arguments() {
+        let p = super::parse_force_move(&["z=-120", "X=5"]).unwrap();
+        assert_eq!((p.x, p.y, p.z), (Some(5.0), None, Some(-120.0)));
+        for bad in [
+            &[][..],
+            &["z"],
+            &["z=a"],
+            &["e=1"],
+            &["z=1", "z=2"],
+            &["z=inf"],
+        ] {
+            assert!(super::parse_force_move(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn names_are_percent_encoded() {
         assert_eq!(encode_name("a b/c.gcode"), "a%20b%2Fc.gcode");
         assert_eq!(encode_name("Benchy_v2-x.gcode"), "Benchy_v2-x.gcode");
     }
 }
 
-/// The open calibration session's id and jog count from the state.
-fn eddy_session(c: &mut Conn) -> Res<(u64, u32)> {
+/// `force-move` arguments: `x=MM`, `y=MM`, `z=MM`, each at most once, at
+/// least one.
+fn parse_force_move(rest: &[&str]) -> Result<ForceMoveParams, String> {
+    const U: &str = "force-move [x=MM] [y=MM] [z=MM]";
+    let mut p = ForceMoveParams::default();
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("`{a}` is not AXIS=MM ({U})"))?;
+        let v: f64 = v
+            .parse()
+            .ok()
+            .filter(|v: &f64| v.is_finite())
+            .ok_or_else(|| format!("`{a}`: not a distance in mm ({U})"))?;
+        let slot = match k.to_ascii_lowercase().as_str() {
+            "x" => &mut p.x,
+            "y" => &mut p.y,
+            "z" => &mut p.z,
+            _ => return Err(format!("`{a}`: the axis is x, y or z ({U})")),
+        };
+        if slot.replace(v).is_some() {
+            return Err(format!("`{k}` given twice ({U})"));
+        }
+    }
+    if p.x.is_none() && p.y.is_none() && p.z.is_none() {
+        return Err(format!("no distance given ({U})"));
+    }
+    Ok(p)
+}
+
+/// The open calibration session's id from the state.
+fn eddy_session(c: &mut Conn) -> Res<u64> {
     let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
     let e = d
         .eddy
@@ -706,7 +758,7 @@ fn eddy_session(c: &mut Conn) -> Res<(u64, u32)> {
                 .map_or(String::new(), |c| format!("; the last one ended: {c}"))
         )
     })?;
-    Ok((s.id, s.jogs))
+    Ok(s.id)
 }
 
 /// `eddy ...`: one request each, never retried.
@@ -718,17 +770,11 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }
-            let b = r.eddy.budget;
-            writeln!(
-                out,
-                "  jog since Z was homed: down {:.2} mm, up {:.2} mm (bound {} mm)",
-                b.down, b.up, b.max_descent
-            )?;
             match &r.eddy.session {
                 Some(s) => writeln!(
                     out,
-                    "  calibration session {} open ({} jogs, started by client {}, {})",
-                    s.id, s.jogs, s.started_by, s.step
+                    "  calibration session {} open (started by client {}, {})",
+                    s.id, s.started_by, s.step
                 )?,
                 None => writeln!(out, "  no calibration session")?,
             }
@@ -743,37 +789,21 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
             }
             writeln!(
                 out,
-                "  Put a sheet of paper under the nozzle. Lower it with `eddy jog -<mm>` (at most 5 mm per jog), then smaller steps until the paper just drags; then `eddy accept` (or `eddy abort`)."
+                "  Move the nozzle down until it just touches the bed with `force-move z=-MM` (large steps only while the gap is clearly larger), then `eddy accept` (or `eddy abort`)."
             )?;
             writeln!(
                 out,
-                "  WARNING: the jog moves blind (Z is unhomed): check the first jog goes up with `eddy jog 1`."
-            )?;
-        }
-        ["jog", mm] => {
-            let mm: f64 = mm
-                .parse()
-                .map_err(|_| format!("eddy jog MM: `{mm}` is not a number"))?;
-            let (session, jogs) = eddy_session(c)?;
-            let r: EddyJogResult =
-                c.call(&Call::EddyJog(EddyJogParams { mm, session, jogs }), ignore)?;
-            writeln!(out, "zjog {mm:+}: {}", r.reading.text)?;
-            writeln!(
-                out,
-                "  jog since Z was homed: down {:.2} mm, up {:.2} mm (bound {} mm)",
-                r.budget.down, r.budget.up, r.budget.max_descent
+                "  WARNING: force-move moves blind and has no limit (Z is unhomed): each step goes exactly as far as you type."
             )?;
         }
         ["accept"] => {
-            let (session, jogs) = eddy_session(c)?;
+            let session = eddy_session(c)?;
             writeln!(
                 out,
                 "this position is Z = 0; up to the top, then sampling every height on the way down"
             )?;
-            let r: EddyAcceptResult = c.call(
-                &Call::EddyAccept(EddyAcceptParams { session, jogs }),
-                ignore,
-            )?;
+            let r: EddyAcceptResult =
+                c.call(&Call::EddyAccept(EddyAcceptParams { session }), ignore)?;
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }
@@ -784,50 +814,14 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
                 out,
                 "{}",
                 if r.was_open {
-                    "calibration session aborted; Z is not homed (the jog budget is kept)"
+                    "calibration session aborted; Z is not homed"
                 } else {
                     "no calibration session was open"
                 }
             )?;
         }
-        ["reset-jog", confirm @ ..] => {
-            let confirm = confirm.first().copied().unwrap_or("").to_string();
-            // The view the reset is a statement about: the session (if
-            // any) and the budget as the state shows them now.
-            let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
-            let e = d
-                .eddy
-                .ok_or("no eddy probe (or no machine): see `status`")?;
-            writeln!(
-                out,
-                "resetting the jog budget as read now: down {:.2} mm, up {:.2} mm{}",
-                e.budget.down,
-                e.budget.up,
-                e.session.as_ref().map_or(String::new(), |s| format!(
-                    " (session {}, {} jogs)",
-                    s.id, s.jogs
-                ))
-            )?;
-            let r: EddyResetJogResult = c.call(
-                &Call::EddyResetJog(EddyResetJogParams {
-                    confirm,
-                    session: e.session.as_ref().map(|s| s.id),
-                    jogs: e.session.as_ref().map(|s| s.jogs),
-                    down: e.budget.down,
-                    up: e.budget.up,
-                }),
-                ignore,
-            )?;
-            writeln!(
-                out,
-                "WARNING: manual jog budget reset (it had gone down {:.2} mm, up {:.2} mm). The jog moves blind: only with the nozzle visibly clear of the bed and of the top of the Z axis.",
-                r.down, r.up
-            )?;
-        }
         _ => {
-            return Err(
-                "eddy status | start | jog MM | accept | abort | reset-jog nozzle-clear".into(),
-            );
+            return Err("eddy status | start | accept | abort".into());
         }
     }
     Ok(())

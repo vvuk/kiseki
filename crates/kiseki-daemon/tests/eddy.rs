@@ -5,17 +5,17 @@
 //! Eddy-probe calibration through the daemon
 //! (`docs/eddy-calibration-daemon-proposal.md`, ksk-ffhm) on the simulated
 //! Ender 3 with its eddy probe, in virtual time, through in-process
-//! clients: the whole procedure ending in Z homing without a restart, the
-//! stale-jog rule (duplicate, queued, slow pickup, old views), several
-//! clients, X/Y refused during a session, abort and estop mid-sweep, and
+//! clients: the whole procedure (Z brought to the bed by
+//! `machine.force_move`) ending in Z homing without a restart, an accept
+//! naming an old session refused, several clients, X/Y refused during a session, abort and estop mid-sweep, and
 //! `machine.disable`, `config.reload`, `session.reconnect` ending a
 //! session (decision 6).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
-    ApiError, Call, EddyAcceptParams, EddyAcceptResult, EddyJogParams, EddyJogResult,
-    EddyResetJogParams, EddyStartResult, EddyStatusResult, ErrorCode, GcodeRunParams, HomeParams,
-    Notification, ReloadOutcome, ReloadResult, StateDoc, Summary, Topic, TopicsParams,
+    ApiError, Call, EddyAcceptParams, EddyAcceptResult, EddyStartResult, EddyStatusResult,
+    ErrorCode, ForceMoveParams, GcodeRunParams, HomeParams, Notification, ReloadOutcome,
+    ReloadResult, StateDoc, Summary, Topic, TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
@@ -103,10 +103,6 @@ impl Rig {
         self.daemon.as_ref().unwrap().handle().client()
     }
 
-    fn handle(&self) -> kiseki_daemon::DaemonHandle {
-        self.daemon.as_ref().unwrap().handle()
-    }
-
     fn sleep(&self, ms: u64) {
         self.clock.sleep(Duration::from_millis(ms));
     }
@@ -162,37 +158,28 @@ fn home(c: &LocalClient, axes: &[&str]) -> Result<serde_json::Value, ApiError> {
     )
 }
 
-/// The open session's (id, jogs) from the state.
-fn session(c: &LocalClient) -> (u64, u32) {
-    let s = c.state().unwrap().eddy.unwrap().session.unwrap();
-    (s.id, s.jogs)
+/// The open session's id from the state.
+fn session(c: &LocalClient) -> u64 {
+    c.state().unwrap().eddy.unwrap().session.unwrap().id
 }
 
-fn jog_call(c: &LocalClient, mm: f64) -> Call {
-    let (session, jogs) = session(c);
-    Call::EddyJog(EddyJogParams { mm, session, jogs })
-}
-
-fn jog(c: &LocalClient, mm: f64) -> Result<EddyJogResult, ApiError> {
-    c.call(jog_call(c, mm))
-        .map(|v| serde_json::from_value(v).unwrap())
-}
-
-/// An `eddy.reset-jog` built from the state as it is now.
-fn reset_call(c: &LocalClient, confirm: &str) -> Call {
-    let e = c.state().unwrap().eddy.unwrap();
-    Call::EddyResetJog(EddyResetJogParams {
-        confirm: confirm.into(),
-        session: e.session.as_ref().map(|s| s.id),
-        jogs: e.session.as_ref().map(|s| s.jogs),
-        down: e.budget.down,
-        up: e.budget.up,
+fn fz_call(mm: f64) -> Call {
+    Call::MachineForceMove(ForceMoveParams {
+        x: None,
+        y: None,
+        z: Some(mm),
     })
 }
 
-fn budget(c: &LocalClient) -> (f64, f64) {
-    let b = c.state().unwrap().eddy.unwrap().budget;
-    (b.down, b.up)
+/// `machine.force_move` of Z by `mm`.
+fn fz(c: &LocalClient, mm: f64) -> Result<serde_json::Value, ApiError> {
+    c.call(fz_call(mm))
+}
+
+fn accept_call(c: &LocalClient) -> Call {
+    Call::EddyAccept(EddyAcceptParams {
+        session: session(c),
+    })
 }
 
 fn start(c: &LocalClient) -> EddyStartResult {
@@ -211,7 +198,7 @@ fn open(c: &LocalClient) -> EddyStartResult {
 fn paper(r: &Rig, c: &LocalClient) -> f64 {
     for step in [1.0, 0.1, 0.02] {
         while r.height() > step * 1.2 {
-            jog(c, -step).unwrap();
+            fz(c, -step).unwrap();
         }
     }
     let h = r.height();
@@ -239,16 +226,17 @@ fn full_procedure_then_z_homes_without_a_restart() {
         "{st:?}"
     );
     let s = start(&c);
-    assert_eq!(s.jogs, 0);
     assert!(s.session < (1 << 53));
     let d = c.state().unwrap();
     let es = d.eddy.as_ref().unwrap().session.clone().unwrap();
-    assert_eq!((es.id, es.jogs, es.step.as_str()), (s.session, 0, "open"));
+    assert_eq!((es.id, es.step.as_str()), (s.session, "open"));
     assert!(!d.machine.unwrap().homed[2]);
-    // The first jog goes up.
+    // Any distance in one force-move (no budget): up 1, down 5, up 5.
     let z0 = r.toolhead()[2];
-    let j = jog(&c, 1.0).unwrap();
-    assert_eq!(j.jogs, 1);
+    fz(&c, 1.0).unwrap();
+    assert!((r.toolhead()[2] - z0 - 1.0).abs() < 0.01);
+    fz(&c, -5.0).unwrap();
+    fz(&c, 5.0).unwrap();
     assert!((r.toolhead()[2] - z0 - 1.0).abs() < 0.01);
     let h0 = paper(&r, &c);
     // Accept, watching the sweep's progress on the state topic.
@@ -257,13 +245,9 @@ fn full_procedure_then_z_homes_without_a_restart() {
     }))
     .unwrap();
     c.take_notifications();
-    let (session, jogs) = session(&c);
     let a: EddyAcceptResult = serde_json::from_value(
-        c.call_within(
-            Call::EddyAccept(EddyAcceptParams { session, jogs }),
-            Duration::from_secs(120),
-        )
-        .unwrap(),
+        c.call_within(accept_call(&c), Duration::from_secs(120))
+            .unwrap(),
     )
     .unwrap();
     let mut seen = Vec::new();
@@ -307,136 +291,56 @@ fn full_procedure_then_z_homes_without_a_restart() {
     assert_eq!(c.state().unwrap().machine.unwrap().homed, [true; 3]);
 }
 
+/// Force-moves sent back to back run in order, each once (queued
+/// commands, no stale rule any more): the sum arrives.
 #[test]
-fn a_duplicated_jog_runs_once() {
+fn force_moves_queue_in_order_and_all_run() {
     let (r, c) = Rig::up(2);
     open(&c);
-    let call = jog_call(&c, 1.0);
     let z0 = r.toolhead()[2];
-    let a = c.send(call.clone());
-    let b = c.send(call);
-    let ra = c
-        .wait(Some(a), Duration::from_secs(10))
-        .unwrap()
-        .into_result();
-    let rb = c
-        .wait(Some(b), Duration::from_secs(10))
-        .unwrap()
-        .into_result();
-    assert!(ra.is_ok(), "{ra:?}");
-    let e = rb.unwrap_err();
-    assert!(matches!(e.code, ErrorCode::Busy | ErrorCode::Stale), "{e}");
-    assert!((r.toolhead()[2] - z0 - 1.0).abs() < 0.01, "moved once");
-    // The same request again after the first ran: stale.
-    let (session, _) = session(&c);
-    let e = c
-        .call(Call::EddyJog(EddyJogParams {
-            mm: 1.0,
-            session,
-            jogs: 0,
-        }))
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
-    assert!((r.toolhead()[2] - z0 - 1.0).abs() < 0.01, "moved once");
+    let ids: Vec<_> = [-1.0, -0.5, 0.25, -0.05]
+        .iter()
+        .map(|&d| c.send(fz_call(d)))
+        .collect();
+    for id in ids {
+        c.wait(Some(id), Duration::from_secs(10))
+            .unwrap()
+            .into_result()
+            .unwrap();
+    }
+    assert!((z0 - r.toolhead()[2] - 1.3).abs() < 0.01);
+    assert!(c.state().unwrap().eddy.unwrap().session.is_some());
 }
 
 #[test]
-fn a_jog_with_anything_running_or_queued_is_refused() {
-    let (r, c) = Rig::up(3);
-    open(&c);
-    let steps = r.motor_steps();
-    // Running: a dwell on the command thread.
-    let call = jog_call(&c, -0.5);
-    let d = c.send(Call::GcodeRun(GcodeRunParams {
-        line: "G4 P2000".into(),
-    }));
-    r.sleep(100);
-    let e = c.call(call.clone()).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Busy, "{e}");
-    c.wait(Some(d), Duration::from_secs(10)).unwrap();
-    // Queued: the command thread holds off; a status waits in the queue.
-    let h = r.handle();
-    h.hold_take(true);
-    let st = c.send(Call::EddyStatus);
-    r.sleep(10);
-    let e = c.call(call.clone()).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Busy, "{e}");
-    h.hold_take(false);
-    c.wait(Some(st), Duration::from_secs(10)).unwrap();
-    assert_eq!(r.motor_steps(), steps, "nothing moved");
-    // The same view, now on an empty queue, runs.
-    c.call(call).unwrap();
-    assert_ne!(r.motor_steps(), steps);
-}
-
-#[test]
-fn a_jog_picked_up_after_more_than_1_s_is_stale() {
-    let (r, c) = Rig::up(4);
-    open(&c);
-    let h = r.handle();
-    let steps = r.motor_steps();
-    h.hold_take(true);
-    let id = c.send(jog_call(&c, -0.5));
-    r.sleep(1100);
-    h.hold_take(false);
-    let e = c
-        .wait(Some(id), Duration::from_secs(10))
-        .unwrap()
-        .into_result()
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
-    assert!(e.message.contains("waited"), "{e}");
-    assert_eq!(r.motor_steps(), steps, "nothing moved");
-    // The count did not move: the same view within the bound runs.
-    h.hold_take(true);
-    let id = c.send(jog_call(&c, -0.5));
-    r.sleep(900);
-    h.hold_take(false);
-    c.wait(Some(id), Duration::from_secs(10))
-        .unwrap()
-        .into_result()
-        .unwrap();
-}
-
-#[test]
-fn jogs_after_abort_fault_or_from_an_old_session_are_stale() {
+fn accept_after_abort_fault_or_from_an_old_session_is_refused() {
     let (r, c) = Rig::up(5);
     open(&c);
-    let old = jog_call(&c, -0.5);
+    let old = accept_call(&c);
     // After abort.
     c.call(Call::EddyAbort).unwrap();
     assert!(eddy_closed(&c).unwrap().contains("eddy.abort"));
     let steps = r.motor_steps();
-    assert_eq!(c.call(old.clone()).unwrap_err().code, ErrorCode::Stale);
+    assert_eq!(c.call(old.clone()).unwrap_err().code, ErrorCode::State);
     // From a previous session, with a new one open.
     let s2 = start(&c);
-    let Call::EddyJog(mut p) = old.clone() else {
+    let Call::EddyAccept(p) = &old else {
         unreachable!()
     };
     assert_ne!(p.session, s2.session);
-    p.jogs = 0;
-    assert_eq!(
-        c.call(Call::EddyJog(p.clone())).unwrap_err().code,
-        ErrorCode::Stale
-    );
-    // An accept from the old session too.
-    let e = c
-        .call(Call::EddyAccept(EddyAcceptParams {
-            session: p.session,
-            jogs: 0,
-        }))
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale);
+    let e = c.call(old.clone()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e}");
     assert_eq!(r.motor_steps(), steps, "nothing moved");
+    assert!(c.state().unwrap().eddy.unwrap().session.is_some());
     // After a fault (estop): the session is closed with the reason.
-    let cur = jog_call(&c, -0.5);
+    let cur = accept_call(&c);
     c.call(Call::Estop).unwrap();
     let why = eddy_closed(&c).unwrap();
     assert!(why.contains("emergency stop"), "{why}");
     c.call(Call::MachineRecover).unwrap();
     wait(&c, 5, |d| d.summary == Summary::Idle);
     let steps = r.motor_steps();
-    assert_eq!(c.call(cur).unwrap_err().code, ErrorCode::Stale);
+    assert_eq!(c.call(cur).unwrap_err().code, ErrorCode::State);
     assert_eq!(r.motor_steps(), steps, "nothing moved");
 }
 
@@ -449,7 +353,6 @@ fn a_second_client_continues_and_a_vanished_one_leaves_it_open() {
     let es = d.eddy.unwrap().session.unwrap();
     assert_eq!(es.started_by, c.id().0);
     assert_ne!(other.id(), c.id());
-    let old = jog_call(&c, -0.5);
     // The first client goes away; nothing moves, the session stays.
     drop(c);
     let at = r.toolhead();
@@ -459,10 +362,9 @@ fn a_second_client_continues_and_a_vanished_one_leaves_it_open() {
     assert_eq!(d.eddy.unwrap().session.unwrap().id, s.session);
     assert!(matches!(d.machine.unwrap().state.as_str(), s if s.starts_with("ready")));
     // The second continues it.
-    other.call(old.clone()).unwrap();
+    fz(&other, -0.5).unwrap();
     assert!((at[2] - r.toolhead()[2] - 0.5).abs() < 0.01);
-    // The first's old view is now stale.
-    assert_eq!(other.call(old).unwrap_err().code, ErrorCode::Stale);
+    assert_eq!(session(&other), s.session);
 }
 
 #[test]
@@ -477,6 +379,22 @@ fn xy_motion_is_refused_during_a_session() {
     }
     let e = home(&c, &["x", "y"]).unwrap_err();
     assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    for p in [
+        ForceMoveParams {
+            x: Some(1.0),
+            y: None,
+            z: None,
+        },
+        ForceMoveParams {
+            x: None,
+            y: Some(-1.0),
+            z: Some(-0.1),
+        },
+    ] {
+        let e = c.call(Call::MachineForceMove(p)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused, "{e}");
+        assert!(e.message.contains("X/Y must stay"), "{e}");
+    }
     // Z homing is refused while a session is open.
     let e = home(&c, &["z"]).unwrap_err();
     assert_eq!(e.code, ErrorCode::Refused, "{e}");
@@ -488,8 +406,7 @@ fn xy_motion_is_refused_during_a_session() {
 fn mid_sweep(r: &Rig, c: &LocalClient, stop: Call) -> (ApiError, Duration) {
     open(c);
     paper(r, c);
-    let (session, jogs) = session(c);
-    let a = c.send(Call::EddyAccept(EddyAcceptParams { session, jogs }));
+    let a = c.send(accept_call(c));
     let d = wait(c, 60, |d| {
         d.eddy
             .as_ref()
@@ -549,7 +466,7 @@ fn disable_reload_and_reconnect_end_the_session_with_the_reason() {
     let (r, c) = Rig::up(10);
     // machine.disable: the motors are released, the session closed.
     open(&c);
-    let old = jog_call(&c, -0.5);
+    let old = accept_call(&c);
     c.call(Call::MachineDisable).unwrap();
     let why = eddy_closed(&c).unwrap();
     assert!(why.contains("machine.disable"), "{why}");
@@ -561,7 +478,7 @@ fn disable_reload_and_reconnect_end_the_session_with_the_reason() {
             .state
             .starts_with("configured")
     );
-    assert_eq!(c.call(old).unwrap_err().code, ErrorCode::Stale);
+    assert_eq!(c.call(old).unwrap_err().code, ErrorCode::State);
     // M84 from the console: the same.
     open(&c);
     gcode(&c, "M84").unwrap();
@@ -577,7 +494,7 @@ fn disable_reload_and_reconnect_end_the_session_with_the_reason() {
     assert!(eddy_closed(&c).unwrap().contains("config.reload"));
     let st: EddyStatusResult = serde_json::from_value(c.call(Call::EddyStatus).unwrap()).unwrap();
     assert!(st.eddy.session.is_none());
-    // The machine's session is closed too: a jog is refused by it.
+    // The machine's session is closed too.
     assert!(!c.state().unwrap().machine.unwrap().homed[2]);
     // session.reconnect: a new machine, the session ended.
     start(&c);
@@ -594,130 +511,48 @@ fn disable_reload_and_reconnect_end_the_session_with_the_reason() {
 }
 
 #[test]
-fn reset_jog_needs_the_confirmation_and_start_refuses_an_open_session() {
+fn start_refuses_an_open_session() {
     let (_r, c) = Rig::up(11);
     open(&c);
-    jog(&c, -1.0).unwrap();
-    let e = c.call(reset_call(&c, "")).unwrap_err();
-    assert_eq!(e.code, ErrorCode::BadRequest);
+    fz(&c, -1.0).unwrap();
     assert_eq!(
         c.call(Call::EddyStart).unwrap_err().code,
         ErrorCode::Refused
     );
-    let v = c.call(reset_call(&c, "nozzle-clear")).unwrap();
-    assert_eq!(v["down"], 1.0);
-    let b = c.state().unwrap().eddy.unwrap().budget;
-    assert_eq!((b.down, b.up), (0.0, 0.0));
 }
 
-/// Review finding 1: a reset queued behind a jog its sender never saw is
-/// refused `busy` at intake (the budget stays), and the same reset sent
-/// again after a further descent is `stale` (session count and budget).
+/// `machine.force_move` with no distance is a bad request; one that is not
+/// a number never parses; nothing moves.
 #[test]
-fn a_reset_behind_a_jog_is_busy_and_a_resent_one_is_stale() {
+fn force_move_without_a_distance_is_a_bad_request() {
     let (r, c) = Rig::up(12);
-    open(&c);
-    let other = r.client();
-    jog(&c, -1.0).unwrap();
-    let h = r.handle();
-    h.hold_take(true);
-    let reset = reset_call(&other, "nozzle-clear");
-    let j = c.send(jog_call(&c, -1.0));
-    let rs = other.send(reset.clone());
-    r.sleep(10);
-    h.hold_take(false);
-    c.wait(Some(j), Duration::from_secs(10))
-        .unwrap()
-        .into_result()
-        .unwrap();
-    let e = other
-        .wait(Some(rs), Duration::from_secs(10))
-        .unwrap()
-        .into_result()
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Busy, "{e}");
-    assert_eq!(budget(&c), (2.0, 0.0), "the budget stays");
-    // The same reset again, now on an empty queue after a further jog.
-    jog(&c, -1.0).unwrap();
-    let e = other.call(reset).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
-    assert_eq!(budget(&c), (3.0, 0.0), "the budget stays");
-    // Built from the view now, it runs, and counts: a jog built before it
-    // is stale.
-    let old_jog = jog_call(&c, -0.5);
-    let v = c.call(reset_call(&c, "nozzle-clear")).unwrap();
-    assert_eq!(v["down"], 3.0);
-    assert_eq!(budget(&c), (0.0, 0.0));
+    c.call(Call::MachineEnable).unwrap();
     let steps = r.motor_steps();
-    assert_eq!(c.call(old_jog).unwrap_err().code, ErrorCode::Stale);
-    assert_eq!(r.motor_steps(), steps, "nothing moved");
-}
-
-/// The reset's budget guard alone (a reset whose session view is current
-/// but whose budget is not), the 1 s pickup bound, and a reset with no
-/// session open: guarded by the budget, and by the session (a reset built
-/// with no session is stale once one is open).
-#[test]
-fn reset_jog_is_guarded_by_budget_pickup_and_session() {
-    let (r, c) = Rig::up(13);
-    open(&c);
-    jog(&c, -1.0).unwrap();
-    let Call::EddyResetJog(mut p) = reset_call(&c, "nozzle-clear") else {
-        unreachable!()
-    };
-    p.down = 0.5;
-    let e = c.call(Call::EddyResetJog(p)).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
-    assert!(e.message.contains("budget"), "{e}");
-    // Picked up after more than 1 s.
-    let h = r.handle();
-    h.hold_take(true);
-    let id = c.send(reset_call(&c, "nozzle-clear"));
-    r.sleep(1100);
-    h.hold_take(false);
     let e = c
-        .wait(Some(id), Duration::from_secs(10))
-        .unwrap()
-        .into_result()
+        .call(Call::MachineForceMove(ForceMoveParams::default()))
         .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
-    assert!(e.message.contains("waited"), "{e}");
-    assert_eq!(budget(&c), (1.0, 0.0));
-    // No session: the machine layer keeps the budget past the session
-    // (Z unhomed); a reset built with no session runs once.
-    c.call(Call::EddyAbort).unwrap();
-    let none = reset_call(&c, "nozzle-clear");
-    let Call::EddyResetJog(np) = &none else {
-        unreachable!()
-    };
-    assert_eq!(np.session, None);
-    c.call(none.clone()).unwrap();
-    assert_eq!(budget(&c), (0.0, 0.0));
-    // A view with a session while none is open is stale.
-    let Call::EddyResetJog(mut q) = reset_call(&c, "nozzle-clear") else {
-        unreachable!()
-    };
-    q.session = Some(1);
-    q.jogs = Some(0);
-    assert_eq!(
-        c.call(Call::EddyResetJog(q)).unwrap_err().code,
-        ErrorCode::Stale
-    );
-    // One built with no session is stale once a session is open.
-    let none = reset_call(&c, "nozzle-clear");
-    start(&c);
-    let e = c.call(none).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Stale, "{e}");
+    assert_eq!(e.code, ErrorCode::BadRequest, "{e}");
+    assert_eq!(r.motor_steps(), steps);
+    // Unhomed Z moves, and stays unhomed; homed X becomes unhomed.
+    home(&c, &["x", "y"]).unwrap();
+    c.call(Call::MachineForceMove(ForceMoveParams {
+        x: Some(5.0),
+        y: None,
+        z: Some(2.0),
+    }))
+    .unwrap();
+    let h = c.state().unwrap().machine.unwrap().homed;
+    assert_eq!(h, [false, true, false]);
 }
 
 /// Review finding 3: a real machine fault while the command thread is
 /// idle (a lost link) closes the daemon's session through the idle
-/// reconcile, naming the fault; a jog built before it is stale.
+/// reconcile, naming the fault; an accept built before it is refused.
 #[test]
-fn a_lost_link_while_idle_closes_the_session_and_old_jogs_are_stale() {
+fn a_lost_link_while_idle_closes_the_session_and_an_old_accept_is_refused() {
     let (r, c) = Rig::up(14);
     open(&c);
-    let old = jog_call(&c, -0.5);
+    let old = accept_call(&c);
     let sim = r.sim.lock().unwrap().take().unwrap();
     sim.stop();
     wait(&c, 10, |d| d.summary == Summary::Faulted);
@@ -730,7 +565,7 @@ fn a_lost_link_while_idle_closes_the_session_and_old_jogs_are_stale() {
         "{why}"
     );
     let e = c.call(old).unwrap_err();
-    assert!(matches!(e.code, ErrorCode::Stale | ErrorCode::State), "{e}");
+    assert_eq!(e.code, ErrorCode::State, "{e}");
 }
 
 /// PROPOSED (review of slice 1, 4(a)): `job.start` is refused `state`
@@ -770,12 +605,8 @@ fn accept_keeps_file_machine_and_held_config_in_step() {
         perm(0o755);
         eprintln!("skipped the write failure: the directory stays writable (root?)");
     } else {
-        let (session, jogs) = session(&c);
         let e = c
-            .call_within(
-                Call::EddyAccept(EddyAcceptParams { session, jogs }),
-                Duration::from_secs(120),
-            )
+            .call_within(accept_call(&c), Duration::from_secs(120))
             .unwrap_err();
         perm(0o755);
         assert!(e.message.contains("writing"), "{e}");
@@ -800,13 +631,9 @@ fn accept_keeps_file_machine_and_held_config_in_step() {
         format!("{good}\nnot-a-node-kiseki-knows\n"),
     )
     .unwrap();
-    let (session, jogs) = session(&c);
     let a: EddyAcceptResult = serde_json::from_value(
-        c.call_within(
-            Call::EddyAccept(EddyAcceptParams { session, jogs }),
-            Duration::from_secs(120),
-        )
-        .unwrap(),
+        c.call_within(accept_call(&c), Duration::from_secs(120))
+            .unwrap(),
     )
     .unwrap();
     assert!(r.cal_file().is_file());
@@ -853,12 +680,8 @@ fn in_place_config_calibrates_at_calibration_xy_and_homes_there() {
         "{t:?}"
     );
     let h0 = paper(&r, &c);
-    let (session, jogs) = session(&c);
-    c.call_within(
-        Call::EddyAccept(EddyAcceptParams { session, jogs }),
-        Duration::from_secs(120),
-    )
-    .unwrap();
+    c.call_within(accept_call(&c), Duration::from_secs(120))
+        .unwrap();
     let steps = r.motor_steps();
     home(&c, &["z"]).unwrap();
     let after = r.motor_steps();

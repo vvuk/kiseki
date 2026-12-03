@@ -15,8 +15,7 @@
       "cancelled",
       "not-found",
       "io",
-      "too-large",
-      "stale"
+      "too-large"
     ],
     "level": [
       "info",
@@ -78,10 +77,9 @@
       "files.delete",
       "eddy.status",
       "eddy.start",
-      "eddy.jog",
       "eddy.accept",
       "eddy.abort",
-      "eddy.reset-jog"
+      "machine.force_move"
     ],
     "printer": "trident",
     "type": "hello"
@@ -143,11 +141,6 @@
           "ok": true
         },
         "eddy": {
-          "budget": {
-            "down": 10.5,
-            "max_descent": 20.0,
-            "up": 1.5
-          },
           "calibrated": {
             "freq_hz": [
               3000000.5,
@@ -194,7 +187,6 @@
           "problem": "chip ids do not match",
           "session": {
             "id": 4503599627370495,
-            "jogs": 7,
             "started_by": 2,
             "step": "sweeping"
           },
@@ -303,36 +295,15 @@
       "params": {}
     },
     "eddy.abort": {
-      "id": 25,
+      "id": 24,
       "method": "eddy.abort",
       "params": {}
     },
     "eddy.accept": {
-      "id": 24,
+      "id": 23,
       "method": "eddy.accept",
       "params": {
-        "jogs": 8,
         "session": 4503599627370495
-      }
-    },
-    "eddy.jog": {
-      "id": 23,
-      "method": "eddy.jog",
-      "params": {
-        "jogs": 7,
-        "mm": -0.1,
-        "session": 4503599627370495
-      }
-    },
-    "eddy.reset-jog": {
-      "id": 26,
-      "method": "eddy.reset-jog",
-      "params": {
-        "confirm": "nozzle-clear",
-        "down": 2.5,
-        "jogs": 9,
-        "session": 4503599627370495,
-        "up": 0.5
       }
     },
     "eddy.start": {
@@ -413,6 +384,15 @@
       "id": 7,
       "method": "machine.enable",
       "params": {}
+    },
+    "machine.force_move": {
+      "id": 25,
+      "method": "machine.force_move",
+      "params": {
+        "x": -10.0,
+        "y": 5.0,
+        "z": -0.05
+      }
     },
     "machine.home": {
       "id": 6,
@@ -516,30 +496,7 @@
         "few points"
       ]
     },
-    "eddy.jog": {
-      "budget": {
-        "down": 10.5,
-        "max_descent": 20.0,
-        "up": 1.5
-      },
-      "jogs": 8,
-      "reading": {
-        "at": "height",
-        "errors": 1,
-        "far": 0,
-        "freq_hz": 3101234.5,
-        "height_mm": 1.25,
-        "samples": 40,
-        "std_hz": 2.5,
-        "text": "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm"
-      }
-    },
-    "eddy.reset-jog": {
-      "down": 10.5,
-      "up": 1.5
-    },
     "eddy.start": {
-      "jogs": 0,
       "output": [
         "at the calibration X/Y; Z is NOT homed now"
       ],
@@ -557,11 +514,6 @@
     },
     "eddy.status": {
       "eddy": {
-        "budget": {
-          "down": 10.5,
-          "max_descent": 20.0,
-          "up": 1.5
-        },
         "calibrated": {
           "freq_hz": [
             3000000.5,
@@ -608,7 +560,6 @@
         "problem": "chip ids do not match",
         "session": {
           "id": 4503599627370495,
-          "jogs": 7,
           "started_by": 2,
           "step": "sweeping"
         },
@@ -683,6 +634,12 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "machine.force_move": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
     "machine.home": {
       "machine": "ready (motors enabled)",
       "output": [
@@ -713,11 +670,6 @@
         "ok": true
       },
       "eddy": {
-        "budget": {
-          "down": 10.5,
-          "max_descent": 20.0,
-          "up": 1.5
-        },
         "calibrated": {
           "freq_hz": [
             3000000.5,
@@ -764,7 +716,6 @@
         "problem": "chip ids do not match",
         "session": {
           "id": 4503599627370495,
-          "jogs": 7,
           "started_by": 2,
           "step": "sweeping"
         },

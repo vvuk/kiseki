@@ -67,12 +67,12 @@ fn height(sim: &SimPrinter) -> f64 {
     sim.toolhead()[2] - BED_Z
 }
 
-/// The paper test: jog down until the nozzle is within 20 µm above the
+/// The paper test: force-move Z down until the nozzle is within 20 µm above the
 /// bed, coarse steps first. Returns the true height at the end.
 fn paper(m: &Machine, sim: &SimPrinter) -> f64 {
     for step in [1.0, 0.1, 0.02] {
         while height(sim) > step * 1.2 {
-            m.eddy_probe_jog(-step).unwrap();
+            m.force_move([None, None, Some(-step)]).unwrap();
         }
     }
     let h = height(sim);
@@ -93,20 +93,17 @@ fn calibrate_then_home_z_within_tolerance() {
         "{e}"
     );
     assert_eq!(sim.motor_steps(), before);
-    // zjog only inside a session.
-    assert!(matches!(
-        m.eddy_probe_jog(-0.1),
-        Err(MachineError::Refused(_))
-    ));
     let r = m.eddy_probe_calibrate_start().unwrap();
     println!("start: {r}");
     assert_eq!(r.height, None);
     assert!(!m.homed()[2]);
-    // A step above 5 mm is refused.
+    // X/Y stay at the calibration point during the session.
+    let before = sim.motor_steps();
     assert!(matches!(
-        m.eddy_probe_jog(-5.5),
+        m.force_move([Some(1.0), None, None]),
         Err(MachineError::Refused(_))
     ));
+    assert_eq!(sim.motor_steps(), before);
     let h0 = paper(&m, &sim);
     let rep = m.eddy_probe_calibrate_accept().unwrap();
     println!(
@@ -164,57 +161,42 @@ fn opts_load() -> kiseki_config::LoadOptions {
     o
 }
 
-/// User decision 2026-12-01: the jog distance is the user's, up to 5 mm
-/// per jog; the total descent stays bounded by `max-descent`.
+/// User decision 2026-12-02: force-move takes any distance on any axis,
+/// homed or not, with no budget; every moved axis becomes unhomed.
 #[test]
-fn zjog_takes_a_distance_up_to_5_mm_within_the_budget() {
-    let cfg = uncalibrated("distance");
+fn force_move_any_distance_unhomes_the_moved_axes() {
+    let cfg = uncalibrated("force");
     let (m, sim) = bring_up(&cfg, &opts(40.0));
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.eddy_probe_calibrate_start().unwrap();
+    // Unhomed Z: one 30 mm move down, then 25 up, no budget.
     let z0 = sim.toolhead()[2];
-    for d in [-5.0, -5.0, -2.5, -0.1] {
-        m.eddy_probe_jog(d).unwrap();
-    }
-    assert!((z0 - sim.toolhead()[2] - 12.6).abs() < 0.01);
-    for d in [-5.01, 5.01, 0.0, f64::NAN] {
-        let a = sim.motor_steps();
-        assert!(
-            matches!(m.eddy_probe_jog(d), Err(MachineError::Refused(_))),
-            "{d}"
-        );
-        assert_eq!(a, sim.motor_steps(), "{d}");
-    }
-    // 12.6 of 20 used: a 5 mm jog fits, the next 5 mm one does not.
-    m.eddy_probe_jog(-5.0).unwrap();
-    let e = m.eddy_probe_jog(-5.0).unwrap_err();
-    assert!(e.to_string().contains("max-descent"), "{e}");
-    m.eddy_probe_jog(-2.4).unwrap();
-    assert!((z0 - sim.toolhead()[2] - 20.0).abs() < 0.01);
-    m.eddy_probe_calibrate_abort();
-    drop(m);
-    sim.stop();
-}
-
-#[test]
-fn zjog_total_descent_is_bounded() {
-    let cfg = uncalibrated("descent");
-    let (m, sim) = bring_up(&cfg, &opts(40.0));
+    m.force_move([None, None, Some(-30.0)]).unwrap();
+    assert!((z0 - sim.toolhead()[2] - 30.0).abs() < 0.01);
+    m.force_move([None, None, Some(25.0)]).unwrap();
+    assert!((z0 - sim.toolhead()[2] - 5.0).abs() < 0.01);
+    // Homed X and Y: a combined X/Y move unhomes both, Z untouched.
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.eddy_probe_calibrate_start().unwrap();
-    let z0 = sim.toolhead()[2];
-    for _ in 0..20 {
-        m.eddy_probe_jog(-1.0).unwrap();
-    }
-    // 20 mm down (max-descent 20): the next step is refused; up is fine,
-    // and does not give the budget back.
-    let e = m.eddy_probe_jog(-0.1).unwrap_err();
-    assert!(e.to_string().contains("max-descent"), "{e}");
-    m.eddy_probe_jog(1.0).unwrap();
-    assert!(m.eddy_probe_jog(-0.5).is_err());
-    assert!((z0 - sim.toolhead()[2] - 19.0).abs() < 0.01);
-    m.eddy_probe_calibrate_abort();
-    assert!(m.eddy_probe_jog(1.0).is_err(), "no jog outside a session");
+    assert!(m.homed()[0] && m.homed()[1]);
+    let t = sim.toolhead();
+    m.force_move([Some(-10.0), Some(5.0), None]).unwrap();
+    let t2 = sim.toolhead();
+    assert!((t2[0] - t[0] + 10.0).abs() < 0.01, "{t:?} {t2:?}");
+    assert!((t2[1] - t[1] - 5.0).abs() < 0.01, "{t:?} {t2:?}");
+    assert!((t2[2] - t[2]).abs() < 1e-6, "{t:?} {t2:?}");
+    assert!(!m.homed()[0] && !m.homed()[1]);
+    // Only X moved: Y stays homed.
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.force_move([Some(-2.0), None, None]).unwrap();
+    assert!(!m.homed()[0] && m.homed()[1]);
+    // Not a number: refused before motion.
+    let a = sim.motor_steps();
+    assert!(matches!(
+        m.force_move([None, None, Some(f64::NAN)]),
+        Err(MachineError::Refused(_))
+    ));
+    assert_eq!(a, sim.motor_steps());
+    // Nothing to move: fine, nothing moves.
+    m.force_move([None, None, None]).unwrap();
+    assert_eq!(a, sim.motor_steps());
     drop(m);
     sim.stop();
 }
@@ -691,38 +673,6 @@ fn coil_lifted_mid_approach_stops() {
     let (e, z_at, stop) = fault_in_range(SimEddyProbeFault::Far, 3.5);
     assert!(e.to_string().contains("then far"), "{e}");
     assert!(z_at - stop < 2.0 + 0.02, "{z_at} -> {stop}");
-}
-
-/// The manual jog budget outlives abort/start, bounds upward jogs, and
-/// is reset only by `reset-jog` or a successful Z homing.
-#[test]
-fn zjog_budget_survives_abort_and_bounds_up() {
-    let cfg = uncalibrated("budget");
-    let (m, sim) = bring_up(&cfg, &opts(40.0));
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.eddy_probe_calibrate_start().unwrap();
-    for _ in 0..15 {
-        m.eddy_probe_jog(-1.0).unwrap();
-    }
-    m.eddy_probe_calibrate_abort();
-    m.eddy_probe_calibrate_start().unwrap();
-    for _ in 0..5 {
-        m.eddy_probe_jog(-1.0).unwrap();
-    }
-    let e = m.eddy_probe_jog(-0.1).unwrap_err();
-    assert!(e.to_string().contains("max-descent"), "{e}");
-    // Up: net at most 20 above the start, total up at most 40.
-    for _ in 0..40 {
-        m.eddy_probe_jog(1.0).unwrap();
-    }
-    let e = m.eddy_probe_jog(0.5).unwrap_err();
-    println!("{e}");
-    assert!(m.eddy_probe_status().unwrap().jog.1 >= 40.0 - 1e-9);
-    assert_eq!(m.eddy_probe_jog_reset().unwrap(), (20.0, 40.0));
-    m.eddy_probe_jog(-1.0).unwrap();
-    m.eddy_probe_calibrate_abort();
-    drop(m);
-    sim.stop();
 }
 
 /// The CoreXY 4Z example with the eddy probe on its EBB36 toolhead (CAN),
