@@ -4,13 +4,12 @@
 // homing by probe. Hardware tests 195, 190-194 and 90-104
 // (docs/hardware-test-queue.md, "Eddy-current Z probe", order there).
 //
-// THIS FILE DOES NOT LOAD AS COMMITTED: two Z/probe facts are unknown
-// and are written as the string "PLACEHOLDER" where a number or a boolean
-// belongs, so the loader stops at each one. Measure them (test 191; the
-// probe offset with a ruler) and replace each PLACEHOLDER; never guess:
-//   1. stepper "stepper-z" invert-direction   (#true or #false so that + moves the
-//      nozzle AWAY from the bed; test 191)
-//   2. probe offset x= y=             (coil centre minus nozzle, mm)
+// THIS FILE DOES NOT LOAD AS COMMITTED: one probe fact is unknown and is
+// written as the string "PLACEHOLDER" where a number belongs, so the
+// loader stops there. Measure it with a ruler and replace it; never guess:
+//   probe offset x= y=             (coil centre minus nozzle, mm, for the
+//                                   coil board as mounted with THIS wiring)
+// The Z direction was the other blank: measured 2026-12-02 (#false).
 // Every other "VERIFY" below is a check, not a blank.
 //
 // Probe hardware (user-stated 2026-12-01): a BTT Eddy coil board (LDC1612
@@ -84,17 +83,16 @@ stepper "stepper-y" motor="main:Y" {
     invert-direction #true  // measured 2026-11-30
 }
 stepper "stepper-z" motor="main:Z" {
-    // mm of Z travel per motor revolution: user-stated 2026-12-01 (the
-    // belted Z kit needs no change from the 8 mm lead screw setup).
-    // VERIFY with a ruler (hardware test 191): every millimetre the
-    // probe uses (bounds, trigger height, jog steps) scales with it.
+    // mm of Z travel per motor revolution: belt rotation distance 40
+    // through an 80:16 gear (user-stated 2026-12-02; the calibration and
+    // homing runs of that day fit it).
     rotation-distance 8
     microsteps 16
     run-current 0.58        // held Z on 2026-11-30; VERIFY it lifts the carriage
     max-current 0.8
-    // PLACEHOLDER (unknown): #true or #false so that a + move lifts the
-    // nozzle away from the bed (hardware test 191).
-    invert-direction "PLACEHOLDER"
+    // Measured 2026-12-02 (hardware test 191, with the Eddy USB config):
+    // with #true a +1 mm jog moved the nozzle towards the bed.
+    invert-direction #false
 }
 stepper "extruder" motor="main:E" {
     rotation-distance 33.5  // user calibration on this printer

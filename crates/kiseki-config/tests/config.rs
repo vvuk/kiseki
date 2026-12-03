@@ -133,7 +133,7 @@ fn example_printers_load() {
     let z = &c.steppers[2];
     assert_eq!(
         (z.motor.index, z.invert, z.steps_per_mm()),
-        (2, true, 400.0)
+        (2, false, 400.0)
     );
     assert_eq!(z.role, Role::Z);
     // Z homes against the eddy probe (no endstop input).
@@ -2292,19 +2292,16 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         .filter(|(_, l)| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
         .map(|(i, _)| i + 1)
         .collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    // Only the probe offset is still unmeasured (the Z direction was
+    // measured 2026-12-02).
+    assert_eq!(lines.len(), 1, "{lines:?}");
     for l in &lines {
         assert!(
             msg.contains(&format!("ender3-eddy-hwtest.kdl:{l}:")),
             "no error at line {l}: {msg}"
         );
     }
-    let filled = text
-        .replace(
-            "invert-direction \"PLACEHOLDER\"",
-            "invert-direction #false",
-        )
-        .replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
+    let filled = text.replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
     let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
     let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!(p.max_approach, Some(10.0));

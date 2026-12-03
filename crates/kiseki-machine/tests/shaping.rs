@@ -325,7 +325,16 @@ fn unshaped_run_at(
     motion_tick_ticks: Option<u32>,
 ) -> ((usize, u64), Vec<Request>) {
     // The stream was recorded without the example's LED strip.
-    let cfg = config_without_neopixels(test, "ender3-skr-mini.kdl");
+    let mut cfg = config_without_neopixels(test, "ender3-skr-mini.kdl");
+    // The recorded streams date from when the example's Z stepper was
+    // `invert-direction #true`; the example has since been corrected for
+    // the real printer (2026-12-02), so pin the recorded direction here.
+    let mut z_steppers = 0;
+    for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::Z)) {
+        s.invert = true;
+        z_steppers += 1;
+    }
+    assert!(z_steppers > 0, "the example has no Z stepper");
     let mut so = sim_opts([100.0, 100.0, 20.0]);
     so.record_segments = true;
     so.motion_tick_ticks = motion_tick_ticks;

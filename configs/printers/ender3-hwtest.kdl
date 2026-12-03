@@ -44,11 +44,11 @@ stepper "stepper-y" motor="main:Y" {
     invert-direction #true  // measured 2026-11-30: +400 usteps (DIR active) moved the bed to the BACK
 }
 stepper "stepper-z" motor="main:Z" {
-    rotation-distance 8     // WRONG for this printer: Z is now belted with a reduction gear (value unknown); Z never moves in this config
+    rotation-distance 8     // belt rotation distance 40 through an 80:16 gear (user-stated 2026-12-02); Z never moves in this config
     microsteps 16
     run-current 0.58
     max-current 0.8
-    invert-direction #true
+    invert-direction #false // measured 2026-12-02: with #true a +1 mm jog moved the nozzle towards the bed
 }
 stepper "extruder" motor="main:E" {
     rotation-distance 33.5  // user calibration on this printer

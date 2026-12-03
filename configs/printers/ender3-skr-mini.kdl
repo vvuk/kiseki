@@ -54,11 +54,11 @@ stepper "stepper-y" motor="main:Y" {
     invert-direction #false // VERIFY: + moves the bed so the nozzle goes back
 }
 stepper "stepper-z" motor="main:Z" {
-    rotation-distance 8     // T8 lead screw
+    rotation-distance 8     // belted Z: belt rotation distance 40 through an 80:16 gear (user-stated 2026-12-02)
     microsteps 16
-    run-current 0.58        // VERIFY
+    run-current 0.58        // held and moved Z in the session of 2026-12-02
     max-current 0.8         // VERIFY
-    invert-direction #true  // VERIFY: + moves the nozzle up
+    invert-direction #false // measured 2026-12-02: with #true a +1 mm jog moved the nozzle towards the bed
 }
 
 // Extruder: stock Ender 3 single-gear extruder (about 93 steps/mm at 16
