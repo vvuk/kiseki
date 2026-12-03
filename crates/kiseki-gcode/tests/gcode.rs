@@ -422,6 +422,11 @@ fn force_move_moves_unhomed_and_unhomes() {
     assert!(r.unwrap().contains("force-move"));
     assert!((z0 - sim.toolhead()[2] - 25.0).abs() < 0.01);
     it.run_line(&m, "G28 X Y", 3).unwrap();
+    // A G92 offset applies while homed; a refused force-move keeps both.
+    it.run_line(&m, "G92 X20", 3).unwrap();
+    assert!(it.run_line(&m, "FORCE_MOVE X=1e300", 3).is_err());
+    assert!(m.homed()[0]);
+    let p0 = it.run_line(&m, "M114", 3).unwrap().unwrap();
     it.run_line(&m, "FORCE_MOVE X=-10 Y=5", 4).unwrap();
     assert!(!m.homed()[0] && !m.homed()[1]);
     match it.run_line(&m, "G1 X10", 5) {
@@ -431,6 +436,9 @@ fn force_move_moves_unhomed_and_unhomes() {
         }) => {}
         r => panic!("{r:?}"),
     }
+    // The moved axes lost their offset with the homing.
+    it.run_line(&m, "G28 X Y", 4).unwrap();
+    assert_ne!(p0, it.run_line(&m, "M114", 4).unwrap().unwrap());
     drop(m);
     sim.stop();
 }

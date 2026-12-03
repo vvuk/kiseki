@@ -194,6 +194,16 @@ fn force_move_any_distance_unhomes_the_moved_axes() {
         Err(MachineError::Refused(_))
     ));
     assert_eq!(a, sim.motor_steps());
+    // A refused move that never started (too long to plan) leaves the
+    // axes homed (ksk-nbu7 review 1).
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let a = sim.motor_steps();
+    assert!(matches!(
+        m.force_move([Some(1e300), None, None]),
+        Err(MachineError::Refused(_))
+    ));
+    assert!(m.homed()[0], "a refused force-move must not unhome");
+    assert_eq!(a, sim.motor_steps());
     // Nothing to move: fine, nothing moves.
     m.force_move([None, None, None]).unwrap();
     assert_eq!(a, sim.motor_steps());

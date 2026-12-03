@@ -1080,6 +1080,13 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
                         "settle-ms" => ranged(ctx, k, 0.0, 5000.0),
                         "dwell-ms" => ranged(ctx, k, 20.0, 5000.0),
                         "speed" => ranged(ctx, k, 0.1, 5.0),
+                        "max-descent" => {
+                            ctx.err(
+                                k.span().offset(),
+                                "`max-descent` was removed in 2026-12 with force-move (ksk-nbu7); delete this line",
+                            );
+                            None
+                        }
                         _ => {
                             unknown_child(ctx, "calibrate", k, CALIBRATE_CHILDREN);
                             None

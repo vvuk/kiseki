@@ -1192,13 +1192,17 @@ impl Interpreter {
             }
             Command::ForceMove(d) => {
                 // `force_move` waits for queued motion first (a flush point).
-                let r = m.force_move(d)?;
-                // A moved axis is unhomed: its G92 offset no longer applies.
-                for (o, v) in self.offset.iter_mut().zip(d) {
-                    if v.is_some_and(|v| v != 0.0) {
+                let r = m.force_move(d);
+                // A moved axis is unhomed, also after a fault or abort
+                // mid-move: its G92 offset no longer applies. A refusal
+                // that never started leaves the axis homed, offset kept.
+                let homed = m.homed();
+                for ((o, v), h) in self.offset.iter_mut().zip(d).zip(homed) {
+                    if v.is_some_and(|v| v != 0.0) && !h {
                         *o = 0.0;
                     }
                 }
+                let r = r?;
                 return Ok(Some(format!(
                     "force-move: {:.3} mm; moved axes are unhomed",
                     r.distance

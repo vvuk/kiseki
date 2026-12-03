@@ -533,3 +533,21 @@ fn a_reference_to_a_node_that_failed_to_build_makes_no_kind_claim() {
     assert!(has(&e, "no resource named `EXP9`"), "{e:?}");
     assert!(!has(&e, "`probe` is an i2c-bus"), "{e:?}");
 }
+
+/// ksk-nbu7: `calibrate { max-descent }` went with the jog; an old config
+/// gets a specific message, not the generic unknown-child one.
+#[test]
+fn calibrate_max_descent_has_a_specific_removal_error() {
+    let e = errs(load(
+        "max-descent",
+        &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; calibrate { max-descent 3 } }",
+            ),
+        )],
+    ));
+    assert!(has(&e, "max-descent` was removed"), "{e:?}");
+    assert!(has(&e, "delete this line"), "{e:?}");
+}

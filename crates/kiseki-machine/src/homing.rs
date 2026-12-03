@@ -473,18 +473,25 @@ impl Inner {
                 (i, m.target_for(m.mm() + delta).1)
             })
             .collect();
+        // Plan first: a refused move (too long, not finite) never started
+        // and leaves the axes homed. Unhome immediately before `execute`,
+        // so a fault or abort mid-move leaves them unhomed.
+        let prof = if dist < 1e-9 {
+            None
+        } else {
+            let u = [d[0] / dist, d[1] / dist, d[2] / dist];
+            let (v, a) = self.limits(u, crate::machine::FORCE_MOVE_SPEED, None);
+            Some(planner::plan(dist, v, a).map_err(MachineError::Refused)?)
+        };
         for a in Axis::ALL {
             if d[a.index()] != 0.0 {
                 self.homed[a.index()] = false;
             }
         }
-        if dist < 1e-9 {
-            return self.execute(&targets, None, 0.0);
+        match prof {
+            None => self.execute(&targets, None, 0.0),
+            Some(prof) => self.execute(&targets, Some(&prof), dist),
         }
-        let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-        let (v, a) = self.limits(u, crate::machine::FORCE_MOVE_SPEED, None);
-        let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
-        self.execute(&targets, Some(&prof), dist)
     }
 
     /// One triggered approach of `d` mm; sets the axis reference from the
