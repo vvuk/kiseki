@@ -1600,7 +1600,7 @@ fn eddy_probe_config_forms_and_checks() {
         );
         assert!(has(&e, "stays fatal"), "{bad}: {e:?}");
     }
-    // Unhomed approach bound: default 10 mm, settable, above the trigger.
+    // Unhomed approach bound: unset by default (the Z travel), settable, above the trigger.
     assert_eq!(p.max_approach, None);
     let c = load(
         "probe-approach",
@@ -2273,7 +2273,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         .replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
     let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
     let p = c.eddy_probe.as_ref().unwrap();
-    assert_eq!(p.max_approach, None);
+    assert_eq!(p.max_approach, Some(10.0));
     assert_eq!(p.clock_hz, 12.0e6);
     assert_eq!(p.fref_divider, 1);
     assert_eq!(c.axis(kiseki_config::Axis::Z).max, 30.0);

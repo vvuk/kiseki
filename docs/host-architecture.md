@@ -620,11 +620,15 @@ safe-start offset (or below the calibrated range) -> lift `max(2 x retract,
 trigger + safe + 1)` mm (blind unless Z was homed, then limited by the axis
 top) and read again, still near -> `Homing` error; a start reading
 implausible for the calibration (a frequency more than one calibrated
-span outside it) -> `Homing` error before motion; the approach as
+span outside it) -> `Homing` error before motion; while the reading
+is far or above the range, one continuous triggered move with the
+trigger at the range entry height (1 mm below the calibration's top;
+ksk-k3gr), then the approach as
 triggered steps of at most 1 mm (and half the trigger height; a third
 of it once the last in-range height is within two steps of it)
 (`TriggerCondition::Probe`, `above`, threshold = DATA of the trigger
-height through the map), at most `home-max-approach` (default 10 mm)
+height through the map), at most the Z travel plus `2 x retract` (or a
+tighter `home-max-approach`)
 with Z unhomed or down to the floor above the known bed with Z homed,
 with a 20 ms stationary reading between steps that must show the bed
 approaching (in range: at least half the step closer and at most twice

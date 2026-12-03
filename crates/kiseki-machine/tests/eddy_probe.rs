@@ -637,7 +637,10 @@ fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
     // trig / 2 (docs/eddy-probe.md, "Approach bounds"), less the reading
     // noise, which this noise-free simulator does not have.
     for k in 0..6 {
-        let start = 8.0 + f64::from(k) * 0.11;
+        // Starts inside the calibrated range (4.35 to 4.9 mm): a far start
+        // ends its continuous move at the range entry height, always the
+        // same phase.
+        let start = 4.9 - f64::from(k) * 0.11;
         for i in 0..14 {
             let at = 2.75 - f64::from(i) * 0.05;
             let (e, z_at, stop) = fault_in_range_from(SimEddyProbeFault::Stuck, at, start);
@@ -842,10 +845,7 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
     )
     // A low trigger height: steps of 0.5 mm, enough arms in the
     // calibrated range for the noisy model to show.
-    .replace(
-        "    home-trigger-height 2 ",
-        "    home-trigger-height 1 ",
-    );
+    .replace("    home-trigger-height 2 ", "    home-trigger-height 1 ");
     let cfg = config_text("eddy-probe-clock-later-step", &t);
     let p = cfg.eddy_probe.as_ref().unwrap().device;
     // In range from the start: the approach is checked steps only (a far
@@ -1345,9 +1345,17 @@ fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
         r[0].notes.len(),
         1,
         "expected the at-rest StopUnconfirmed note; got {}: the trigger came {}; re-sweep the delay (45 to 54 ms when written). Report: {r:?}",
-        if r[0].notes.is_empty() { "no note".to_string() } else { format!("{:?}", r[0].notes) },
-        if r[0].notes.is_empty() { "as an ordinary Triggered (stop latency {:?})" } else { "with other notes" }
-            .replace("{:?}", &format!("{:?}", r[0].approaches[0].stop_latency))
+        if r[0].notes.is_empty() {
+            "no note".to_string()
+        } else {
+            format!("{:?}", r[0].notes)
+        },
+        if r[0].notes.is_empty() {
+            "as an ordinary Triggered (stop latency {:?})"
+        } else {
+            "with other notes"
+        }
+        .replace("{:?}", &format!("{:?}", r[0].approaches[0].stop_latency))
     );
     assert!(
         r[0].notes[0].contains("after the motors had finished the step")

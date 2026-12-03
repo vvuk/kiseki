@@ -2248,7 +2248,7 @@ instead.)
 
 - [ ] **Closes:** probe Z homing accuracy.
 - **Do:** one session (Z session rule). Unhomed starts must be below
-  `home-max-approach` (10 mm): home Z 5 times from unhomed starts of 3,
+  the config's `home-max-approach` (10 mm, a first-run setting): home Z 5 times from unhomed starts of 3,
   5 and 8 mm (raise with `eddy-probe-calibrate start; zjog <mm>;
   eddy-probe-calibrate abort`, which leaves Z unhomed), then 5 times with Z
   homed from 5, 10, 20 and 28 mm (`move Z..`; `position-max` is 30; the
@@ -2514,8 +2514,10 @@ instead.)
 ## 194. Approach bounds on hardware: a probe that does not see the bed (needs the user)
 
 - [ ] **Closes:** the ksk-qp36 checks (`docs/eddy-probe.md`, "Approach
-  bounds"): implausible start refused, the unhomed bound
-  `home-max-approach` 10 mm, the in-range progress check. Before the
+  bounds"): implausible start refused, the optional unhomed bound
+  `home-max-approach` (10 mm, written in `ender3-eddy-hwtest.kdl` for the
+  first runs; since ksk-k3gr the default is the Z travel), the range
+  entry stop of the continuous far move, the in-range progress check. Before the
   first real Z homing (98). After 191 (direction and rotation distance
   are preconditions).
 - **Equipment:** calibrated probe (96), a feeler gauge, a ruler, hand on
@@ -2531,26 +2533,28 @@ instead.)
   check), restart the session and `home z`: refused before any motion
   with "plausible" in the message; restore the calibration.
   (b) No metal / coil lifted: the nozzle about 12 mm above the bed (193's
-  jogs, then `eddy-probe-calibrate abort`; above the 10 mm bound on purpose,
-  so the bound ends the approach before the bed); lift the coil off its
-  mount and hold it in free air, `home z`.
+  jogs, then `eddy-probe-calibrate abort`; above the config's explicit
+  10 mm bound on purpose, so the bound ends the approach before the bed;
+  without that line the approach would run the Z travel, the accepted
+  trade-off); lift the coil off its mount and hold it in free air, `home z`.
   (c) Coil lifted mid-approach: `recover`, raise the nozzle to about 8 mm
-  (the fault left it about 1 mm up: never home again from there), coil
-  on its mount, `home z`; when the reading is in range (the nozzle about
-  4 mm up) pull the coil up away from the bed by hand.
+  (the fault left it about 2 mm up), coil on its mount, `home z`; once
+  the continuous move has stopped at about 4 mm and the short steps run,
+  pull the coil up away from the bed by hand.
   (d) Normal: `recover`, raise to about 8 mm, coil back, `home z`. End
   with the carriage supported.
 - **Expected:** (a) the free-air frequency inside the span (else report
   the numbers: the span rule needs changing); the scaled file refused
   with nothing moved. (b) Z travels exactly 10 mm (measure) and stops
   about 2 mm above the bed; the machine faults with "did not see the bed within the unhomed approach
-  bound 10.0 mm"; Z stays energised (faulted-release "off"). (c) Z stops
-  within one step of the pull, faults with "then far"; nothing reaches
-  the bed. (d) Z homes; it moves in 1 mm steps (2/3 mm in the last 4 mm)
-  with a short pause between them (audible); record the approach time
-  from 8 mm (about 3.5 s expected at 3 mm/s with the pauses; report it).
-  After every fault, before any new `home z`: raise Z and check `eddy-probe`
-  (each attempt grants another 10 mm).
+  bound 10.0 mm (`home-max-approach`)", in one continuous move; Z stays
+  energised (faulted-release "off"). (c) Z stops within one step of the
+  pull, faults with "then far"; nothing reaches the bed. (d) Z homes: one
+  smooth move from 8 mm down to about 4 mm (a short stop there), then
+  three or four short steps (2/3 mm in the last 4 mm) with a short pause
+  between them (audible); record the approach time from 8 mm (about 2.5
+  s expected at 3 mm/s; report it). After a fault, `recover` and `home z`
+  again works from where Z stopped (no raise needed; ksk-k3gr).
 
 ## 195. I2C bus with the internal pull-ups at 100 kHz, drivers off (needs the user)
 
@@ -5316,19 +5320,24 @@ internal pull-ups).
 
 ## 216. Z homing through the relay on the Ender 3 (needs the user)
 
-Needs the bounded probe approach of `eddyprep` (on `main`): with Z unhomed
-the approach stops after `home-max-approach` (10 mm by default) in checked
-steps of at most 1 mm (`docs/eddy-probe.md` "Approach bounds"); start
-less than 10 mm above the bed. Every Z step in one interactive `machine`
-session (the Z session rule of the eddy section).
+The probe approach since ksk-k3gr: one continuous triggered move while
+the reading is far, stopped by the device at the range entry height
+(about 4 mm), then checked steps of at most 1 mm (`docs/eddy-probe.md`
+"The far move", "Approach bounds"); with Z unhomed the bound is the Z
+travel (the bench config's `home-max-approach 250`), so homing works
+from any height, and a probe that never triggers is not stopped by
+distance before the bed (accepted trade-off). Every Z step in one
+interactive `machine` session (the Z session rule of the eddy section).
 
 - [ ] First at reduced Z run current (half the config's), then normal:
   after #214 and #215, `home z` at 5 mm/s, then at 3 mm/s, 10 times each;
-  record the reported stop latency and overshoot (simulator: 4.2 ms, at
-  most 0.001 mm with the stepped approach) and the repeatability of the
-  homed Z (paper test or a dial gauge). The user watches with a hand on
-  the power switch; a probe that never triggers travels at most
-  `home-max-approach` (10 mm) before the machine faults.
+  record the reported stop latency and overshoot (simulator: 4.2 ms;
+  the entry stop's overshoot about speed x latency, 0.02 mm at 5 mm/s)
+  and the repeatability of the homed Z (paper test or a dial gauge),
+  starting from about 20 mm. The user watches with a hand on the power
+  switch; a probe that never triggers is not stopped before the bed
+  (the Z travel bound), so stop it by hand if the nozzle reaches about
+  2 mm without stopping.
 
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
@@ -6490,3 +6499,48 @@ does not show which of the two runs.
   (`cargo build-fw ... --print` shows the expected one); an old image is
   refused at connect with the build-hash message. The steppers now report
   as `stepper-x`, `stepper-y`, `stepper-z` in the summary and logs.
+
+## 248. Z homing from 200 mm on the Ender 3 (ksk-k3gr) (needs the user)
+
+- **Energised:** X, Y, Z; Z moves down about 200 mm in one move.
+- [ ] **Closes:** ksk-k3gr (user decision 2026-12-02: homing works from
+  any height): the continuous far move, its stop at the range entry
+  height, the checked steps after it, and every device kept alive over a
+  40 s triggered move (with the Eddy USB the relay keepalive too).
+- **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (probe on the
+  Eddy USB, `home-max-approach 250`, `position-max 250`, homing `speed
+  5`), images as in 245/247.
+- **Do:** one interactive `machine` session (Z session rule), X/Y homed,
+  `home z`, then `move Z200` and `home z` (the homed path from 200 mm).
+  For the unhomed path the session must forget Z: with the carriage held
+  at about 200 mm, end the session and start a new one (the belted Z
+  drops on release: hold or support the carriage), X/Y homed, `home z`
+  with a hand on the power switch. Three unhomed runs and one homed run.
+- **Expected:** one smooth Z motion from 200 mm (no stepping, no pauses)
+  down to about 4 mm above the bed, a short stop, then three or four
+  short steps and the retract; total about 42 s at 5 mm/s (simulator:
+  42.5 s with the probe on the Eddy USB); homed Z within the usual
+  tolerance (paper test); no `KeepaliveLost`, no host-loss fault, no
+  clock refusal during the long move. Report the time and the homing
+  report (stop latency, overshoot).
+
+## 249. Probe unplugged mid continuous move (ksk-k3gr) (needs the user)
+
+- **Energised:** X, Y, Z.
+- [ ] **Closes:** ksk-k3gr: the motor device stops Z when the probe
+  device is lost during the far move (simulated:
+  `probe_device_lost_mid_far_move_stops_the_motor_device`, Z stopped
+  0.22 mm after the cut at 5 mm/s).
+- **Config:** as 248.
+- **Do:** Z unhomed at about 100 mm (as 248), `home z`; while Z is
+  moving down above 50 mm, pull the Eddy USB's USB cable. Then, separately
+  (a second run, after `recover` and reconnecting), unplug the coil's
+  cable at the coil board end during the far move if the coil board has
+  a connector (the chip keeps answering? report what it does).
+- **Expected:** USB pulled: Z stops within about 50 ms of the cut (the
+  mainboard's relay keepalive), the machine faults naming the lost
+  device or `KeepaliveLost`; Z stays energised. Coil unplugged: if the
+  chip reports errors or stops sampling, the device stops Z
+  (`EddyProbeError`/`EddyProbeStale`) and the machine faults; if it keeps
+  reading "far", Z is NOT stopped by distance (accepted trade-off): stop
+  it by hand before the bed and report it.

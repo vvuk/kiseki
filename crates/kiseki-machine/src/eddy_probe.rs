@@ -1201,9 +1201,9 @@ impl Inner {
         // The far move's trigger: the range entry height, inside the
         // calibrated range above the trigger height (`approach_entry`).
         let entry = approach_entry(trig, map.h_hi);
-        let f_entry = map
-            .freq_at(entry)
-            .ok_or_else(|| self.homing_error("range entry height outside the calibration".into()))?;
+        let f_entry = map.freq_at(entry).ok_or_else(|| {
+            self.homing_error("range entry height outside the calibration".into())
+        })?;
         let entry_cond = TriggerCondition::EddyProbe {
             eddy_probe: 0,
             above: true,
@@ -1323,10 +1323,10 @@ impl Inner {
             // The far move ended by its entry trigger (or the reading was
             // past the entry height at arm: nothing moved): a stationary
             // reading follows, as after a step.
-            let entered = far_move
-                && matches!(rep.outcome, Outcome::Triggered | Outcome::AlreadyTriggered);
-            let measure = entered
-                || matches!(rep.outcome, Outcome::NotTriggered) && !Self::ended_early(&rep);
+            let entered =
+                far_move && matches!(rep.outcome, Outcome::Triggered | Outcome::AlreadyTriggered);
+            let measure =
+                entered || matches!(rep.outcome, Outcome::NotTriggered) && !Self::ended_early(&rep);
             if measure {
                 {
                     // The move ended without the trigger at the trigger

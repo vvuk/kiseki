@@ -264,7 +264,6 @@ eddy-probe "eddy" bus="probe" {
     sample-rate 250
     offset x=0 y=0
     home-trigger-height 2
-    home-max-approach 10    // longest Z homing approach with Z unhomed (the default)
     calibrate { height 5; step 0.1; speed 2; max-descent 20; }
 }
 

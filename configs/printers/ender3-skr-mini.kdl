@@ -136,8 +136,8 @@ axis "z" {
         // limits). VERIFY that the coil is over the metal bed (spring
         // steel sheet on) here: with no metal under the coil the probe
         // never triggers and, with Z unhomed, the nozzle is driven down
-        // until the probe's `home-max-approach` ends the approach; the
-        // machine then faults and does not retry.
+        // for up to the whole Z travel (the accepted trade-off of homing
+        // from any height); the machine then faults and does not retry.
         xy-position 117.5 117.5
     }
 }
@@ -179,10 +179,9 @@ eddy-probe "eddy" bus="probe" {
     deglitch "10mhz"
     offset x=0 y=0          // VERIFY: coil centre minus nozzle, mm
     home-trigger-height 2   // mm above the bed at which homing's trigger fires
-    // The longest approach with Z unhomed: the default 10 mm (no line).
-    // Start Z homing with the nozzle less than that above the bed
-    // (docs/eddy-probe.md, "Approach bounds"). `--sim` widens it to the
-    // whole Z travel (the simulated toolhead starts mid-Z); hardware never.
+    // The longest approach with Z unhomed: by default the Z travel plus
+    // 2 x retract, so Z homes from any height; `home-max-approach N` sets
+    // a tighter bound (docs/eddy-probe.md, "Approach bounds").
     // Chip flags tolerated as "far" (never a trigger, never a height):
     // amplitude-high, which a fixed drive current gives with the coil far
     // from metal. The default; `far-flags` with no name makes every flag
@@ -190,7 +189,7 @@ eddy-probe "eddy" bus="probe" {
     // WARNING: too much drive current, a different sheet, a hot bed or a
     // moved coil can make EVERY reading "far" down to the bed: the probe
     // then never triggers and the nozzle may reach the bed (with Z
-    // unhomed, within `home-max-approach`; with Z homed, Kiseki stops
+    // unhomed, anywhere within the Z travel; with Z homed, Kiseki stops
     // 0.5 mm above the known bed and faults). Before the first `home z`, hold the nozzle
     // a few mm above the bed with `eddy-probe`: a numeric height must appear.
     far-flags "amplitude-high"

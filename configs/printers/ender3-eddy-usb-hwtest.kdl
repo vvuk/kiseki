@@ -150,10 +150,11 @@ eddy-probe "probe" from="eddy:LDC" {
     // Coil centre minus nozzle, mm (user-stated 2026-12-02).
     offset x=-40 y=-10
     home-trigger-height 2
-    // The longest approach with Z unhomed. The Z travel (user decision
-    // 2026-12-02: homing must work from wherever a print ended, 200+ mm;
-    // the default of 10 mm is to go, ksk-k3gr). A
-    // probe that never sees the bed is then not stopped before the bed.
+    // The longest approach with Z unhomed (user decision 2026-12-02:
+    // homing must work from wherever a print ended, 200+ mm). Since
+    // ksk-k3gr the default is the Z travel plus 2 x retract (254 mm here),
+    // so this line only trims that margin (250 mm). A
+    // probe that never sees the bed is not stopped before the bed.
     home-max-approach 250
     far-flags "amplitude-high"
     calibrate {

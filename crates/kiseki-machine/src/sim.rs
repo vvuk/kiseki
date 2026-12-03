@@ -938,11 +938,11 @@ pub fn model_calibration(
 /// `cfg` with [`model_calibration`] in force for its eddy probe (unchanged
 /// without one). For tests and `--sim` only.
 pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
-    if let Some(p) = cfg.eddy_probe.as_mut() {
-        if let Ok(m) = model_calibration(p, None) {
-            p.calibration = Some(m);
-            p.calibration_problem = None;
-        }
+    if let Some(p) = cfg.eddy_probe.as_mut()
+        && let Ok(m) = model_calibration(p, None)
+    {
+        p.calibration = Some(m);
+        p.calibration_problem = None;
     }
     cfg
 }

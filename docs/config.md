@@ -879,7 +879,7 @@ eddy-probe "eddy" bus="probe" {           // the printer bus above
     offset x=0 y=0          // coil minus nozzle, mm (default 0 0)
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
-    home-max-approach 10    // mm, 1..1000 (default 10, PROPOSED): longest approach with Z unhomed
+    home-max-approach 50    // mm, 1..1000, optional (default unset: the Z travel plus 2 x retract): a tighter bound on the approach with Z unhomed (PROPOSED)
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
     calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
@@ -943,7 +943,7 @@ must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
 bus, about 10.1 ms at 100 kHz with a 10 µs bit, up to about 12 ms with slow rise; eddy-probe.md, "Latency budget");
 the bus's `speed-khz` sets the latency bound (eddy-probe.md, "Firmware");
 `home-trigger-height + safe-start-offset` must lie within
-`calibrate { height }`; `home-max-approach` must be above
+`calibrate { height }`; `home-max-approach`, when set, must be above
 `home-trigger-height` (eddy-probe.md, "Approach bounds"); an external
 `reference-clock` must be 2..40 MHz (SNOSCY9A p. 6). For probe homing `xy-position` and `calibration-xy`
 are where the **coil** goes (the nozzle goes there minus `offset`); error

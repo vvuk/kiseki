@@ -141,10 +141,12 @@ H723 driver (ksk-zp13). Eddy-current Z probe (LDC1612 over I2C,
 simulated chip, the `eddy-probe` config, calibration (`eddy-probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
-is built, not run on hardware; probe homing approaches in checked 1 mm
-steps, refuses an implausible start reading and with Z unhomed stops
-after `home-max-approach` (default 10 mm; ksk-qp36, "Approach bounds",
-simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
+is built, not run on hardware; probe homing moves down in one
+continuous triggered move until the reading enters the calibrated range,
+then in checked 1 mm steps, refuses an implausible start reading and with
+Z unhomed may run the whole Z travel (user decision 2026-12-02: homes
+from any height; a probe that never sees the bed is not stopped by
+distance; ksk-k3gr, "Approach bounds", simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
 (does not load until its PLACEHOLDERs are measured; hardware tests
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)

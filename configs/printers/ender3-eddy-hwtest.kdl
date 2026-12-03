@@ -174,10 +174,11 @@ eddy-probe "eddy" bus="probe" {
     // PLACEHOLDER (unknown): coil centre minus nozzle, mm. Measure it.
     offset x="PLACEHOLDER" y="PLACEHOLDER"
     home-trigger-height 2
-    // The longest approach with Z unhomed: the default, written out.
-    // Start every Z homing with the nozzle less than 10 mm above the bed
-    // (docs/eddy-probe.md, "Approach bounds"); a probe that does not see
-    // the bed is stopped after 10 mm, which reaches the bed from lower.
+    // A tighter bound than the default (the Z travel) for the first runs
+    // only: start those Z homings with the nozzle less than 10 mm above
+    // the bed (docs/eddy-probe.md, "Approach bounds"); a probe that does
+    // not see the bed is stopped after 10 mm, which reaches the bed from
+    // lower. Remove the line once homing is trusted.
     home-max-approach 10
     far-flags "amplitude-high"
     calibrate {

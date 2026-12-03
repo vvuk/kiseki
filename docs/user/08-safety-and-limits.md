@@ -168,12 +168,14 @@ These are gaps in the design as built, not missing tests.
   the millimetres the config believes; lifts before an approach are
   blind. Check both with a ruler before the first probe homing.
 * **A probe that never triggers.** With no metal under the coil, or too much
-  drive current, the probe reports "far" all the way down. Z homing then
-  stops after `home-max-approach` (10 mm by default) with Z unhomed and
-  faults, and stops a reading that is in range but does not follow the bed
-  at least half the trigger height above it; but if the nozzle started less than 10 mm above
-  the bed, it reaches the bed. Start Z homing a few mm above the bed and
-  check `eddy-probe` first (simulator only so far).
+  drive current, the probe reports "far" all the way down. With Z unhomed
+  nothing stops Z homing by distance before the end of the Z travel: the
+  nozzle reaches the bed (the motors' current limits the force; user
+  decision 2026-12-02, so that Z homes from any height, 200 mm and more).
+  A reading that is in range but does not follow the bed is stopped at
+  least half the trigger height above it. Check `eddy-probe` reads a
+  height a few mm above the bed on a new setup, and watch the first
+  homings (simulator only so far).
 * **A single motion tick that never returns** is caught only by the
   watchdog, which is off by default.
 * **Stack overflow** in the firmware is not detected.

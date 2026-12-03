@@ -185,10 +185,12 @@ flowchart LR
   threshold for the configured trigger height from that map, then takes Z
   from a stationary averaged reading after the stop.
 * **Approach bounds** (ksk-qp36). Probe homing refuses an implausible
-  starting reading (already near the bed, or no signal), approaches in
-  checked steps of at most 1 mm with a read between them, and with Z
-  unhomed stops after `home-max-approach` (default 10 mm), so a probe that
-  never triggers cannot drive the nozzle into the bed
+  starting reading (already near the bed, or no signal), moves down in
+  one continuous triggered move until the reading enters the calibrated
+  range (trigger at the range entry height), then in checked steps of at
+  most 1 mm with a read between them; with Z unhomed the bound is the Z
+  travel (ksk-k3gr, user decision 2026-12-02), so a probe that never
+  triggers can drive the nozzle into the bed: the accepted trade-off
   (`docs/eddy-probe.md` "Approach bounds").
 * **Probe on its own device.** The Eddy USB is an RP2040 board with no
   motors (`fw/kiseki-fw-rp`); its trigger reaches the Z motors on the

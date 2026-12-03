@@ -237,10 +237,12 @@ to the config. On a real machine the file is `<printer>.eddy-probe.kdl` next to
 the config, and **`zjog` moves blind**: every step goes down by what you
 type.
 
-On a real printer, start `home z` with the nozzle less than
-`home-max-approach` (10 mm by default) above the bed: with Z unhomed the
-probe approach goes no further than that, in 1 mm steps, and faults if
-the reading does not show the bed coming closer. An unhomed Z is brought
+On a real printer `home z` works from any height: Z moves down in one
+continuous move until the probe reads about 4 mm above the bed, then in
+short checked steps, and faults if the reading does not show the bed
+coming closer. A probe that never sees the bed (no metal under the coil,
+an unplugged coil) is not stopped by distance before the end of the Z
+travel: check `eddy-probe` on a new setup and watch the first homings. An unhomed Z is brought
 to the bed by guarded `zjog` steps of a distance you type, inside
 `eddy-probe-calibrate`. On a printer whose Z drops when the motors are
 released (a belted Z), do every Z step in **one interactive session**
@@ -253,8 +255,7 @@ locally or inside `tmux`/`screen` (see `docs/eddy-probe.md`, "User
 procedure"). The
 first-run config for the Ender 3 is `configs/printers/ender3-eddy-hwtest.kdl`;
 it does not load until its PLACEHOLDER values are measured and filled
-in. (`--sim` widens `home-max-approach` to the whole Z travel because
-the simulated toolhead starts mid-Z; the example keeps 10 mm.) None of
+in. None of
 the probe path has run on hardware yet.
 
 ## Z tilt
