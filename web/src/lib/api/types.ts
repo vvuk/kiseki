@@ -44,7 +44,6 @@ export const ERROR_CODES = [
   'not-found',
   'io',
   'too-large',
-  'stale',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['state', 'event', 'console', 'job'] as const;
@@ -178,12 +177,6 @@ export interface EddyReading {
   text: string;
 }
 
-export interface EddyBudget {
-  down: number;
-  up: number;
-  max_descent: number;
-}
-
 export interface EddyCalibration {
   points: number;
   range_mm: number[];
@@ -193,10 +186,8 @@ export interface EddyCalibration {
 }
 
 export interface EddySessionState {
-  /** Below 2^53 (exact as a number). Echoed by eddy.jog and eddy.accept. */
+  /** Below 2^53 (exact as a number). Named by eddy.accept. */
   id: number;
-  /** Echoed by eddy.jog and eddy.accept; a stale value is refused `stale`. */
-  jogs: number;
   started_by: number;
   /** open or sweeping */
   step: string;
@@ -220,7 +211,6 @@ export interface EddyState {
   calibrated: EddyCalibration | null;
   uncalibrated: S;
   session: EddySessionState | null;
-  budget: EddyBudget;
   last_reading: EddyReading | null;
   last_reading_t_s: N;
   sweep: EddySweep | null;
@@ -316,14 +306,8 @@ export interface EddyStatusResult {
 }
 export interface EddyStartResult {
   session: number;
-  jogs: number;
   reading: EddyReading;
   output: string[];
-}
-export interface EddyJogResult {
-  jogs: number;
-  reading: EddyReading;
-  budget: EddyBudget;
 }
 export interface EddyAcceptResult {
   calibration: EddyCalibration;
@@ -333,10 +317,6 @@ export interface EddyAcceptResult {
 }
 export interface EddyAbortResult {
   was_open: boolean;
-}
-export interface EddyResetJogResult {
-  down: number;
-  up: number;
 }
 export interface JobStartResult {
   file: string;
@@ -352,6 +332,8 @@ export interface Methods {
   'files.list': { params: Empty; result: FilesResult };
   'gcode.run': { params: { line: string }; result: OutputResult };
   'machine.home': { params: { axes: string[] }; result: OutputResult };
+  /** Relative distances in mm (absent: that axis stays); homed or not, no limit check; moved axes unhomed. */
+  'machine.force_move': { params: { x?: number; y?: number; z?: number }; result: OutputResult };
   'machine.enable': { params: Empty; result: OutputResult };
   'machine.disable': { params: Empty; result: OutputResult };
   'machine.recover': { params: Empty; result: OutputResult };
@@ -368,16 +350,9 @@ export interface Methods {
   'files.delete': { params: { name: string }; result: FilesDeleteResult };
   'eddy.status': { params: Empty; result: EddyStatusResult };
   'eddy.start': { params: Empty; result: EddyStartResult };
-  /** Never retried automatically (stale-jog rule). */
-  'eddy.jog': { params: { mm: number; session: number; jogs: number }; result: EddyJogResult };
-  /** Never retried automatically (stale-jog rule). */
-  'eddy.accept': { params: { session: number; jogs: number }; result: EddyAcceptResult };
+  /** Names the open session; another is refused `state`. */
+  'eddy.accept': { params: { session: number }; result: EddyAcceptResult };
   'eddy.abort': { params: Empty; result: EddyAbortResult };
-  /** Never retried automatically (stale-jog rule): names the view it was built from. */
-  'eddy.reset-jog': {
-    params: { confirm: string; session: N; jogs: N; down: number; up: number };
-    result: EddyResetJogResult;
-  };
 }
 export type Method = keyof Methods;
 

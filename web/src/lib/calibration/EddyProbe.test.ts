@@ -4,11 +4,11 @@
 
 // @vitest-environment jsdom
 // The page's markup: which buttons exist and which are disabled, by step.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import EddyProbe from './EddyProbe.svelte';
 import type { EddyCalView } from './eddy.svelte';
-import { confirmedStore, doc, fixture, reread, rig, session, tick } from './testkit';
+import { doc, fixture, reread, rig, session } from './testkit';
 
 const mounted: { c: object; view: EddyCalView }[] = [];
 function page(r: ReturnType<typeof rig>) {
@@ -17,9 +17,8 @@ function page(r: ReturnType<typeof rig>) {
   const c = mount(EddyProbe, { target, props: { view: r.view, autostart: false } });
   mounted.push({ c, view: r.view });
   const q = (id: string) => target.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
-  const btn = (text: string) => [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) ?? null;
-  const texts = () => [...target.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
-  return { target, q, btn, texts, ...r };
+  const row = (id: string) => [...target.querySelectorAll<HTMLButtonElement>(`[data-testid="${id}"] button`)];
+  return { target, q, row, ...r };
 }
 afterEach(() => {
   for (const m of mounted.splice(0)) {
@@ -27,162 +26,53 @@ afterEach(() => {
     m.view.stop();
   }
   document.body.innerHTML = '';
-  vi.unstubAllGlobals();
 });
-const down = (texts: string[]) => texts.filter((t) => t.startsWith('Down '));
+const homedXY = { ...(fixture.notifications.state.data.machine as object), homed: [true, true, false], state: 'ready (motors enabled)' };
 
 describe('eddy page markup', () => {
-  it('a fresh page with no jog offers only Up 1 mm', async () => {
+  it('step 1: the instruction and the start button, nothing else to move', async () => {
     const p = page(rig());
-    await reread(p.s, doc({ session: session(0), closed: null }));
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: homedXY as never }));
     flushSync();
-    expect(p.texts().filter((t) => /^(Up|Down) /.test(t))).toEqual(['Up 1 mm']);
+    expect(p.target.textContent).toContain('Move the sensor over the bed, then start');
+    const b = p.q('start')!;
+    expect(b.textContent?.trim()).toBe('Start eddy sensor calibration');
+    expect(b.disabled).toBe(false);
+    expect(p.row('z-up')).toEqual([]);
+    b.click();
+    expect(p.s.of('eddy.start').length).toBe(1);
+  });
+
+  it('step 2: two rows of Z buttons, confirm and abort; each click one force-move', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ session: session(), closed: null }));
+    flushSync();
+    expect(p.target.textContent).toContain('down until it just touches the bed');
+    expect(p.row('z-up').map((b) => b.textContent?.trim())).toEqual(['+0.05', '+0.1', '+0.25', '+0.5', '+1', '+5', '+10', '+25']);
+    expect(p.row('z-down').map((b) => b.textContent?.trim())).toEqual(['-0.05', '-0.1', '-0.25', '-0.5', '-1', '-5', '-10', '-25']);
+    expect(p.q('confirm')).not.toBeNull();
     expect(p.q('abort')).not.toBeNull();
-  });
-
-  it('a page without the confirmation (fresh, reloaded or second) asks and offers no Down button', async () => {
-    const p = page(rig());
-    await reread(p.s, doc({ session: session(3), closed: null }));
+    p.row('z-down')[7].click();
+    p.row('z-up')[0].click();
+    expect(p.s.of('machine.force_move').map((r) => r.params)).toEqual([{ z: -25 }, { z: 0.05 }]);
     flushSync();
-    expect(p.target.textContent).toContain('Did Z go up on the Up jog?');
-    expect(down(p.texts())).toEqual([]);
-    expect(p.q('yes')).not.toBeNull();
-    expect(p.q('no')).not.toBeNull();
-    expect(p.q('jog-up-again')).not.toBeNull();
-    expect(p.q('abort')).not.toBeNull();
-    // Yes unlocks, in this page only.
-    p.q('yes')!.click();
-    flushSync();
-    expect(down(p.texts()).length).toBe(5);
-    const other = page(rig());
-    await reread(other.s, doc({ session: session(3), closed: null }));
-    flushSync();
-    expect(down(other.texts())).toEqual([]);
-  });
-
-  it('after a lost reply on the up jog the question is asked, not the Down buttons', async () => {
-    const p = page(rig());
-    await reread(p.s, doc({ session: session(0), closed: null }));
-    flushSync();
-    p.q('jog-up-first')!.click();
-    p.s.close(); // the answer never comes
-    await tick();
-    flushSync();
-    p.s.push({ topic: 'state', data: doc({ session: session(1), closed: null }) });
-    flushSync();
-    expect(p.target.textContent).toContain('Did Z go up on the Up jog?');
-    expect(down(p.texts())).toEqual([]);
-  });
-
-  it('the jog groups: Up 0.1, 1, 5; coarse Down apart from fine Down; all disabled between click and reply', async () => {
-    const p = page(rig(confirmedStore()));
-    await reread(p.s, doc({ session: session(2), closed: null }));
-    flushSync();
-    const names = (id: string) => [...p.target.querySelectorAll(`[data-testid="${id}"] button`)].map((b) => b.textContent?.trim());
-    expect(names('jogs-up')).toEqual(['Up 0.1 mm', 'Up 1 mm', 'Up 5 mm']);
-    expect(names('jogs-coarse')).toEqual(['Down 1 mm', 'Down 2 mm', 'Down 5 mm']);
-    expect(names('jogs-fine')).toEqual(['Down 0.1 mm', 'Down 0.02 mm']);
-    const jogs = () => [...p.target.querySelectorAll<HTMLButtonElement>('[data-testid="jogs"] button')];
-    expect(jogs().every((b) => !b.disabled)).toBe(true);
-    p.btn('Down 0.1 mm')!.click();
-    flushSync();
-    expect(p.s.of('eddy.jog').length).toBe(1);
-    expect(jogs().every((b) => b.disabled)).toBe(true);
-    // Abort stays pressable while the jog reply is outstanding.
+    // Confirm waits for the moves.
+    expect(p.q('confirm')!.disabled).toBe(true);
     expect(p.q('abort')!.disabled).toBe(false);
-    p.s.answer('eddy.jog', fixture.results['eddy.jog']);
-    await tick();
-    p.s.answer('state.get', doc({ session: session(3), closed: null }));
-    await tick();
-    flushSync();
-    expect(jogs().every((b) => !b.disabled)).toBe(true);
   });
 
-  it('Abort is on the direction, confirm, wrong and lower steps', async () => {
-    const p = page(rig(confirmedStore()));
-    await reread(p.s, doc({ session: session(0), closed: null }));
-    for (const [jogs, confirmedStep] of [[0, 'direction'], [2, 'lower']] as const) {
-      p.s.push({ topic: 'state', data: doc({ session: session(jogs), closed: null }) });
-      flushSync();
-      expect(p.view.step, confirmedStep).toBe(confirmedStep);
-      expect(p.q('abort'), confirmedStep).not.toBeNull();
-    }
-    const c = page(rig());
-    await reread(c.s, doc({ session: session(2), closed: null }));
-    flushSync();
-    expect(c.view.step).toBe('confirm');
-    expect(c.q('abort')).not.toBeNull();
-    void c.view.wentDown();
-    flushSync();
-    expect(c.view.step).toBe('wrong');
-    expect(c.q('abort')).not.toBeNull();
-  });
-
-  it('"No" sends eddy.abort and nothing else, then the page says what to fix', async () => {
+  it('step 2: the Z buttons are disabled when the daemon is not idle', async () => {
     const p = page(rig());
-    await reread(p.s, doc({ session: session(1), closed: null }));
+    await reread(p.s, doc({ session: session(), closed: null }, { summary: 'faulted' }));
     flushSync();
-    p.q('no')!.click();
-    flushSync();
-    expect(p.s.sent.map((r) => r.method).filter((m) => m !== 'state.get' && m !== 'subscribe')).toEqual(['eddy.abort']);
-    expect(p.target.textContent).toContain('invert-direction');
-    expect(down(p.texts())).toEqual([]);
-    p.s.answer('eddy.abort', {});
-    await tick();
-    p.s.answer('state.get', doc({ session: null, closed: 'eddy.abort by client 1', last_result: null }));
-    await tick();
-    flushSync();
-    expect(p.view.step).toBe('check');
-    expect(p.q('wrong-note')!.textContent).toContain('reload the config');
-    expect(p.s.of('estop').length).toBe(0);
+    expect(p.row('z-down').every((b) => b.disabled)).toBe(true);
+    expect(p.q('confirm')!.disabled).toBe(true);
   });
 
-  it('"No" is pressable while a jog reply is outstanding; a failed abort keeps Down locked and Abort on offer', async () => {
+  it('step 3: progress while calibrating', async () => {
     const p = page(rig());
-    await reread(p.s, doc({ session: session(1), closed: null }));
+    await reread(p.s, doc({ session: session('sweeping'), sweep: { index: 3, total: 51, z: 0.5 } }));
     flushSync();
-    p.q('jog-up-again')!.click();
-    flushSync();
-    expect(p.q('yes')!.disabled).toBe(true);
-    expect(p.q('no')!.disabled).toBe(false);
-    p.q('no')!.click();
-    flushSync();
-    p.s.refuse('eddy.abort', 'io', 'link');
-    await tick();
-    p.s.answer('state.get', doc({ session: session(1), closed: null }));
-    await tick();
-    flushSync();
-    expect(p.target.textContent).toContain('eddy.abort');
-    expect(down(p.texts())).toEqual([]);
-    expect(p.q('abort')!.disabled).toBe(false);
-    expect(p.q('estop')!.disabled).toBe(false);
-  });
-
-  it('Reset jog budget asks first and sends nothing on cancel', async () => {
-    const p = page(rig());
-    await reread(p.s, doc({ session: session(2), closed: null }));
-    flushSync();
-    const ask = vi.fn(() => false);
-    vi.stubGlobal('confirm', ask);
-    p.btn('Reset jog budget…')!.click();
-    expect(ask).toHaveBeenCalledOnce();
-    expect(p.s.of('eddy.reset-jog').length).toBe(0);
-    ask.mockReturnValue(true);
-    p.btn('Reset jog budget…')!.click();
-    expect(p.s.of('eddy.reset-jog').length).toBe(1);
-  });
-
-  it('the result says when it was produced, or that the page cannot know', async () => {
-    const r = { ok: true, message: 'ok', calibration: doc(null).eddy?.calibrated ?? null };
-    const p = page(rig());
-    await reread(p.s, doc({ session: session(5, 'sweeping'), last_result: null }, { t_s: 100 }));
-    p.s.push({ topic: 'state', data: doc({ session: null, last_result: r }, { t_s: 130 }) });
-    p.s.push({ topic: 'state', data: doc({ session: null, last_result: r }, { t_s: 190 }) });
-    flushSync();
-    expect(p.target.querySelector('[data-testid="result-age"]')!.textContent).toContain('Produced 1:00 ago');
-    const f = page(rig());
-    await reread(f.s, doc({ session: null, last_result: r }, { t_s: 500 }));
-    flushSync();
-    expect(f.target.querySelector('[data-testid="result-age"]')!.textContent).toContain('page opened after it');
+    expect(p.q('sweep')!.textContent).toContain('Point 3 of 51');
   });
 });

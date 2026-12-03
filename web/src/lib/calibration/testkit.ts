@@ -47,23 +47,10 @@ export const eddyBase = base.eddy as EddyState;
 export function doc(eddy: Partial<EddyState> | null, over: Partial<StateDoc> = {}): StateDoc {
   return { ...base, summary: 'idle', ...over, eddy: eddy === null ? null : { ...eddyBase, ...eddy } };
 }
-export const session = (jogs: number, step = 'open') => ({ id: 77, jogs, started_by: 2, step });
-export const noLocal = { wrong: null, resultDone: false };
-/** A storage in memory. */
-export const memStore = () => {
-  const m = new Map<string, string>();
-  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
-};
+export const session = (step = 'open') => ({ id: 77, started_by: 2, step });
 export const tick = () => new Promise((r) => setTimeout(r, 0));
 
-/** A tab's storage that holds the direction confirmation of session 77. */
-export const confirmedStore = () => {
-  const m = memStore();
-  m.setItem('kiseki.eddy.directionConfirmed', JSON.stringify([`${fixture.hello.instance}:77`]));
-  return m;
-};
-
-export function rig(store = memStore()) {
+export function rig() {
   const sockets: FakeSocket[] = [];
   const view = new EddyCalView(
     (h) =>
@@ -72,13 +59,12 @@ export function rig(store = memStore()) {
         sockets.push(s);
         return s;
       }),
-    store,
   );
   view.start();
   const s = sockets[0];
   s.onopen?.();
   s.push(fixture.hello);
-  return { view, s, sockets, store };
+  return { view, s, sockets };
 }
 
 /** Answer the state read the view asks for after an answer. */
@@ -87,4 +73,3 @@ export async function reread(s: FakeSocket, d: StateDoc) {
   s.answer('state.get', d);
   await tick();
 }
-
