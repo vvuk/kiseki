@@ -1,11 +1,11 @@
 ---
 # blt-c07b
 title: PS-ON is a generic output (config-named outputs later)
-status: todo
+status: scrapped
 type: task
 priority: low
 created_at: 2026-11-26T19:28:55Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-03T07:08:03Z
 parent: blt-ekw6
 ---
 
@@ -25,3 +25,7 @@ PS-ON does not work the way this bean assumed. It is just PC13, a generic output
 ## Hardware tests (hwtest beans, 2026-12-02)
 
 - hwtest 021 (ksk-pq4p, todo)
+
+
+## Reasons for Scrapping
+Merged into ksk-jlm3 (stale-bean review 2026-12-02, user approved).

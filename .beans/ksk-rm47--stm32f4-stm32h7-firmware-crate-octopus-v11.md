@@ -1,11 +1,11 @@
 ---
 # ksk-rm47
-title: STM32F4 / STM32H7 firmware crate (Octopus V1.1)
+title: F4 chip family support (H723 done)
 status: todo
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-03T07:08:03Z
 parent: ksk-ppoi
 ---
 
