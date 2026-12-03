@@ -260,8 +260,7 @@ program dies: support the carriage before you `quit`, and run the session
 locally or inside `tmux`/`screen` (see `docs/eddy-probe.md`, "User
 procedure"). The
 first-run config for the Ender 3 is `configs/printers/ender3-eddy-hwtest.kdl`;
-it does not load until its PLACEHOLDER values are measured and filled
-in. None of
+it loads (its Z direction and probe offset were filled 2026-12-02). None of
 the probe path has run on hardware yet.
 
 ## Z tilt

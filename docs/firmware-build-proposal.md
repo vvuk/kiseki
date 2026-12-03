@@ -444,8 +444,8 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   load); `link previous-id=`; `LinkConfig::{previous_id, origin}`; `PrinterConfig::load_firmware`
   returning a `FirmwareView` (devices, the eddy probe's bus with its `i2c-khz` and pull-ups,
   the `neopixel` nodes). The view skips every other top-level node unread: the first-run
-  config `ender3-eddy-hwtest.kdl` (PLACEHOLDERs outside the devices; its `eddy-probe` node is read
-  for the bus, clock and pull-ups only) builds, and its full load still refuses (PROPOSED:
+  config `ender3-eddy-hwtest.kdl` (at the time PLACEHOLDERs outside the devices, filled 2026-12-02; its `eddy-probe` node is read
+  for the bus, clock and pull-ups only) builds, and its full load then refused (PROPOSED:
   the tool needs the firmware part, the daemon and CLI the whole config). The view shares the
   device, eddy bus and neopixel resolution with the full load (`build_devices`,
   `eddy_probe::resolve_bus`, `neopixel::resolve`); it skips pin claims (two users of one

@@ -318,8 +318,8 @@ fn refusals() {
 
 #[test]
 fn the_tool_needs_only_the_firmware_part_of_the_config() {
-    // The Ender 3 eddy first-run config has PLACEHOLDERs until the probe is
-    // measured; the firmware that measures it builds from the same file.
+    // The Ender 3 eddy first-run config: the firmware that measures the
+    // probe builds from the same file (the tool reads only its firmware part).
     let f = repo().join("configs/printers/ender3-eddy-hwtest.kdl");
     let p = plan_file(&f, "").unwrap();
     assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.8,EXP1.6"));

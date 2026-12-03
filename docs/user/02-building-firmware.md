@@ -62,7 +62,7 @@ rate) give the same hash as leaving it out. A config that you run with
 `--allow-firmware-mismatch` (`04-talking-to-a-device.md`).
 
 Only the parts of the config a firmware build needs are read, so a config that still
-has PLACEHOLDERs (`ender3-eddy-hwtest.kdl`, whose measured values need this very
+has PLACEHOLDERs (as `ender3-eddy-hwtest.kdl` had before its blanks were filled; their measured values need this very
 firmware) builds; the daemon and `kiseki-cli` still load the whole config.
 
 An image whose id you changed is a renamed board: put the old id in `previous-id=` of

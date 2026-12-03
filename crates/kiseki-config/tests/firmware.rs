@@ -235,9 +235,16 @@ fn typos_in_skipped_names_are_refused() {
 
 #[test]
 fn the_firmware_view_ignores_what_a_build_does_not_read() {
-    // The eddy-hwtest printer still has PLACEHOLDERs: the full load refuses it,
-    // the firmware view does not.
+    // A copy of the eddy-hwtest printer with a PLACEHOLDER in the offset: the
+    // full load refuses it, the firmware view does not.
     let p = root().join("configs/printers/ender3-eddy-hwtest.kdl");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let blank = text.replace(
+        "offset x=-40 y=-10",
+        "offset x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"",
+    );
+    assert_ne!(blank, text, "the offset line is not found");
+    let p = write("firmware-view-blank", &[("p.kdl", &blank)]);
     let full = PrinterConfig::load(&p, &opts()).unwrap_err().to_string();
     assert!(full.contains("PLACEHOLDER"), "{full}");
     let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();

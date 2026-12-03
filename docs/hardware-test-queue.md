@@ -2051,8 +2051,8 @@ pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
 bus pins come from the config's `i2c-bus`; its 100 kHz and pull-ups are set at run time, ksk-i5di; by hand
 `<board> --board --config-node 'i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6"' --config-node 'eddy-probe "p" bus="b" {}'` without the config's `link id=` builds a different image, which the config
 refuses); config
-`configs/printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
-`invert-direction`, probe `offset`). Where a test below names EXP1.4/
+`configs/printers/ender3-eddy-hwtest.kdl` (no PLACEHOLDER since 2026-12-02: Z
+`invert-direction #false` measured, probe `offset x=-40 y=-10` user-stated). Where a test below names EXP1.4/
 EXP1.5 or 400 kHz, the user's printer uses this instead.
 
 **Z session rule (every test that energises Z on the Ender 3).** Z is
@@ -2084,7 +2084,7 @@ releases 5 s later).
 fix round): **195** (I2C waveform with the internal pull-ups, drivers
 off: FIRST, before the chip-ID test), 90, 91 (chip and bus, drivers
 off), 191, 192 (Z axis facts, with `configs/printers/ender3-hwtest.kdl`; then
-fill the placeholders), 190 (first light with the eddy config, drivers
+the Z direction is filled since 2026-12-02), 190 (first light with the eddy config, drivers
 off), 93, 94, 193 (getting to the bed), 95, 96 (calibration), 194
 (approach bounds), 98, 97, 99, 100, 101, 102, 103, 104. 92 is the
 400 kHz / external pull-up version of 195 (other boards); 105 is not
@@ -2420,8 +2420,8 @@ instead.)
   (`cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main`; the 100 kHz and internal pull-ups come from its `i2c-bus` at run time since ksk-i5di), coil board wired (195, 90), the
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
-- **Do:** `configs/printers/ender3-eddy-hwtest.kdl` with the placeholders filled
-  (191, the measured offset); `kiseki-cli --config
+- **Do:** `configs/printers/ender3-eddy-hwtest.kdl` (no placeholder left; the
+  offset is user-stated, check it with a ruler); `kiseki-cli --config
   configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (does not enable)
   with the coil in free air (lifted well away from any metal), then held
   by hand about 10, 5, 3, 2 and 1 mm above the sheet, `eddy-probe` at each.
@@ -6510,14 +6510,15 @@ does not show which of the two runs.
   40 s triggered move (with the Eddy USB the relay keepalive too).
 - **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (probe on the
   Eddy USB, no `home-max-approach`, `position-max 250`, homing `speed
-  5`, no `xy-position`: Z homes in place), images as in 245/247.
+  5`, `xy-position 117.5 117.5`: the coil goes to the bed centre for
+  Z homing, user decision 2026-12-02), images as in 245/247.
 - **Do:** one interactive `machine` session (Z session rule), X/Y homed,
-  `move X157.5 Y127.5` (the coil over the bed: at the X/Y home corner
-  `home z` is refused, test 250), `home z`, then `move Z200` and `home z` (the homed path from 200 mm).
+  `home z` (no manual move: the config's `xy-position` puts the coil over
+  the bed centre first), then `move Z200` and `home z` (the homed path from 200 mm).
   For the unhomed path the session must forget Z: with the carriage held
   at about 200 mm, end the session and start a new one (the belted Z
   drops on release: hold or support the carriage), X/Y homed,
-  `move X157.5 Y127.5`, `home z` with a hand on the power switch. Three unhomed runs and one homed run.
+  `home z` with a hand on the power switch. Three unhomed runs and one homed run.
 - **Expected:** one smooth Z motion from 200 mm (no stepping, no pauses)
   down to about 4 mm above the bed, a short stop, then three or four
   short steps and the retract; total about 42 s at 5 mm/s (simulator:
@@ -6553,8 +6554,11 @@ does not show which of the two runs.
 - [ ] **Closes:** ksk-k3gr (user decisions 2026-12-02): with no
   `xy-position` `home z` never moves X or Y; it refuses with the coil
   outside the X/Y limits (simulated: `home_z_in_place_never_moves_x_or_y`).
-- **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (no
-  `xy-position`, coil `offset x=-40 y=-10`, `calibration-xy 117.5 117.5`).
+- **Config:** a COPY of `configs/printers/ender3-eddy-usb-hwtest.kdl`
+  with its `xy-position 117.5 117.5` line (Z `homing` block) removed
+  (the committed file keeps it until pre-home commands exist, bean
+  ksk-omuz, user decision 2026-12-02); coil `offset x=-40 y=-10`,
+  `calibration-xy 117.5 117.5`. Never commit the copy.
 - **Do:** one session. (0) `home` (all axes, as G28): X and Y home,
   then Z is refused at the X/Y home corner. (a) `move X140 Y150`, Z a
   few cm up, `home z`. (b) `move X20 Y150` (coil at X-20, outside), `home z`. (c)

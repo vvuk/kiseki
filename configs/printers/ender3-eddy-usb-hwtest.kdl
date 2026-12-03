@@ -130,14 +130,15 @@ axis "z" {
         direction "min"
         speed 5                     // 3 for the first runs; 5 since the series of 2026-12-02 (limit 10 mm/s)
         retract 2                   // ends at home-trigger-height + 2 mm
-        // No `xy-position`: Z homes in place, wherever the toolhead is,
-        // and never moves X or Y (user decision 2026-12-02); refused
-        // unless X/Y are homed and the coil (toolhead plus the probe
-        // `offset`) lies inside the X/Y limits.
-        // At the X/Y home corner (after `home x y`, or inside a plain
-        // `home`/G28) the coil is outside the limits, so `home z` there is
-        // refused: move first (`G1 X157.5 Y127.5`), then `home z`. An
-        // automatic move will come with pre-home commands (bean ksk-omuz).
+        // The coil goes here for Z homing (the nozzle goes to this minus
+        // the probe `offset`): after X/Y homing the head sits at the home
+        // corner with the coil outside the X/Y limits, so a plain `home`
+        // or `home z` needs this move until pre-home commands exist
+        // (bean ksk-omuz; user decision 2026-12-02). Remove this line to
+        // home Z in place instead (never moves X or Y; refused unless X/Y
+        // are homed and the coil is inside the limits: move the head
+        // first). VERIFY the coil is over the spring steel sheet here.
+        xy-position 117.5 117.5
     }
 }
 
@@ -155,8 +156,9 @@ eddy-probe "probe" from="eddy:LDC" {
     offset x=-40 y=-10
     home-trigger-height 2
     // Where the COIL goes for `eddy-probe-calibrate` (the nozzle goes to
-    // this minus `offset`); was the Z homing `xy-position` before Z homed
-    // in place, so the calibration made there stays valid.
+    // this minus `offset`); the same spot as the Z homing `xy-position`
+    // above, so the calibration made there stays valid when that line is
+    // removed to home in place.
     calibration-xy 117.5 117.5
     // No `home-max-approach`: with Z unhomed the approach may run the Z
     // travel plus 2 x retract (254 mm here; user decision 2026-12-02,

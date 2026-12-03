@@ -147,7 +147,7 @@ then in checked 1 mm steps, refuses an implausible start reading and with
 Z unhomed may run the whole Z travel (user decision 2026-12-02: homes
 from any height; a probe that never sees the bed is not stopped by
 distance; ksk-k3gr, "Approach bounds", simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
-(does not load until its PLACEHOLDERs are measured; hardware tests
+(loads since 2026-12-02, its two blanks filled; hardware tests
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
 and the MCU's internal pull-ups are settings of the bus, applied by the

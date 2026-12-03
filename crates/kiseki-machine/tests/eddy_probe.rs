@@ -1464,11 +1464,13 @@ fn home_from_200_mm_with_the_probe_on_a_can_toolhead() {
 #[test]
 fn home_from_200_mm_at_1600_steps_per_mm() {
     let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
-    let t = t.replacen(
-        "rotation-distance 8     // T8 lead screw\n    microsteps 16",
-        "rotation-distance 8\n    microsteps 64",
-        1,
-    );
+    // The Z stepper's `rotation-distance 8` line carries a comment; the
+    // 16 microsteps follow it.
+    let z_at = t.find("stepper \"stepper-z\"").expect("the Z stepper");
+    let (head, tail) = t.split_at(z_at);
+    let tail = tail.replacen("microsteps 16", "microsteps 64", 1);
+    assert_ne!(tail, &t[z_at..], "the Z microsteps line is not found");
+    let t = format!("{head}{tail}");
     let cfg = config_text("eddy-probe-200-1600", &t);
     let z = cfg.steppers.iter().find(|s| s.role.moves(Axis::Z)).unwrap();
     assert!(

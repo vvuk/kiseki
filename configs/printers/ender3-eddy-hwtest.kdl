@@ -4,13 +4,10 @@
 // homing by probe. Hardware tests 195, 190-194 and 90-104
 // (docs/hardware-test-queue.md, "Eddy-current Z probe", order there).
 //
-// THIS FILE DOES NOT LOAD AS COMMITTED: one probe fact is unknown and is
-// written as the string "PLACEHOLDER" where a number belongs, so the
-// loader stops there. Measure it with a ruler and replace it; never guess:
-//   probe offset x= y=             (coil centre minus nozzle, mm, for the
-//                                   coil board as mounted with THIS wiring)
-// The Z direction was the other blank: measured 2026-12-02 (#false).
-// Every other "VERIFY" below is a check, not a blank.
+// This file loads: its two blanks were filled 2026-12-02 (the Z
+// direction, `invert-direction #false`, measured; the probe offset
+// `x=-40 y=-10`, user-stated, the same as on the Eddy USB config). Every
+// "VERIFY" below is a check, not a blank.
 //
 // Probe hardware (user-stated 2026-12-01): a BTT Eddy coil board (LDC1612
 // at 0x2A, its own 12 MHz oscillator on CLKIN, its own 3.3 V regulator,
@@ -145,15 +142,15 @@ axis "z" {
         direction "min"
         speed 3                     // slow for first runs (limit 10 mm/s)
         retract 2                   // ends at home-trigger-height + 2 mm
-        // No `xy-position`: Z homes in place, wherever the toolhead is,
-        // and never moves X or Y (user decision 2026-12-02); refused
-        // unless X/Y are homed and the coil (toolhead plus the probe
-        // `offset`) lies inside the X/Y limits.
-        // At the X/Y home corner (after `home x y`, or inside a plain
-        // `home`/G28) the coil is outside the limits, so `home z` there is
-        // refused: move first (to X/Y 117.5 minus the `offset`, the refusal
-        // names the move), then `home z`. An
-        // automatic move will come with pre-home commands (bean ksk-omuz).
+        // The coil goes here for Z homing (the nozzle goes to this minus
+        // the probe `offset`): after X/Y homing the head sits at the home
+        // corner with the coil outside the X/Y limits, so a plain `home`
+        // or `home z` needs this move until pre-home commands exist
+        // (bean ksk-omuz; user decision 2026-12-02). Remove this line to
+        // home Z in place instead (never moves X or Y; refused unless X/Y
+        // are homed and the coil is inside the limits: move the head
+        // first). VERIFY the coil is over the spring steel sheet here.
+        xy-position 117.5 117.5
     }
 }
 
@@ -174,12 +171,14 @@ eddy-probe "eddy" bus="probe" {
     drive-current 15        // VERIFY: no amplitude flag at 0..5 mm (test 94)
     sample-rate 250
     deglitch "10mhz"
-    // PLACEHOLDER (unknown): coil centre minus nozzle, mm. Measure it.
-    offset x="PLACEHOLDER" y="PLACEHOLDER"
+    // Coil centre minus nozzle, mm (user-stated 2026-12-02: the same as
+    // on the Eddy USB config).
+    offset x=-40 y=-10
     home-trigger-height 2
     // Where the COIL goes for `eddy-probe-calibrate` (the nozzle goes to
-    // this minus `offset`); was the Z homing `xy-position` before Z homed
-    // in place, so the calibration made there stays valid.
+    // this minus `offset`); the same spot as the Z homing `xy-position`
+    // above, so the calibration made there stays valid when that line is
+    // removed to home in place.
     calibration-xy 117.5 117.5
     // A tighter bound than the default (the Z travel) for the first runs
     // only: start those Z homings with the nozzle less than 10 mm above

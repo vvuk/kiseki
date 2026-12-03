@@ -2276,32 +2276,36 @@ fn neopixel_errors_are_explained() {
     }
 }
 
-/// The first-run eddy config for the Ender 3 does not load as committed:
-/// every unknown Z/probe fact is a "PLACEHOLDER" string the loader stops
-/// at. With numbers in their place it loads, with the probe homing Z,
-/// the small Z travel and the default unhomed approach bound.
+/// The first-run eddy config for the Ender 3 loads as committed (both its
+/// former blanks were filled 2026-12-02: the Z direction and the probe
+/// offset), with the probe homing Z, the small Z travel and the first-run
+/// approach bound. The placeholder mechanism still stops the loader: a
+/// "PLACEHOLDER" string written into a copy of the text is refused at its
+/// line.
 #[test]
-fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
+fn ender3_eddy_hwtest_loads_and_a_placeholder_still_stops_the_loader() {
     let path = root().join("configs/printers/ender3-eddy-hwtest.kdl");
     let text = std::fs::read_to_string(&path).unwrap();
-    let e = PrinterConfig::load(&path, &opts()).unwrap_err();
-    let msg = e.to_string();
-    let lines: Vec<usize> = text
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//")),
+        "the committed file has no placeholder left"
+    );
+    PrinterConfig::load(&path, &opts()).unwrap();
+    let blank = text.replace(
+        "offset x=-40 y=-10",
+        "offset x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"",
+    );
+    assert_ne!(blank, text, "the offset line is not found");
+    let e = load("eddy-hwtest-blank", &[("p.kdl", &blank)]).unwrap_err();
+    let line = blank
         .lines()
-        .enumerate()
-        .filter(|(_, l)| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
-        .map(|(i, _)| i + 1)
-        .collect();
-    // Only the probe offset is still unmeasured (the Z direction was
-    // measured 2026-12-02).
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    for l in &lines {
-        assert!(
-            msg.contains(&format!("ender3-eddy-hwtest.kdl:{l}:")),
-            "no error at line {l}: {msg}"
-        );
-    }
-    let filled = text.replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
+        .position(|l| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
+        .unwrap()
+        + 1;
+    assert!(e.to_string().contains(&format!("p.kdl:{line}:")), "{e}");
+    let filled = text.clone();
     let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
     let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!(p.max_approach, Some(10.0));
@@ -2326,6 +2330,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
     );
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
     assert_eq!(p.address, 0x2a);
+    assert_eq!(p.offset, (-40.0, -10.0));
     assert_eq!(c.machine.faulted_release, None);
     assert_eq!(p.calibrate.max_descent, 25.0);
     // 100 kHz: 2 ms poll, about 10.1 ms worst-case stop latency.
