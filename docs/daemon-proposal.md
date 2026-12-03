@@ -1,5 +1,7 @@
 # Host daemon proposal
 
+> The host binaries are being restructured (`docs/binaries-proposal.md`, ksk-jlr9, user decisions 2026-12-03): `kiseki-daemon` becomes `kiseki-printer` with one-shot subcommands, `kiseki-cli` becomes the client only. Where that proposal differs from this text (its section 10), it wins once accepted; this text is not edited.
+
 Status: **ACCEPTED; slice 1 built on the simulator, slice 2 (real
 devices) built and tested on the simulator and over a pty only**
 (2026-11-30, bean ksk-a7ay epic; slice 1 ksk-7chf; slice 2 ksk-dbvq,
