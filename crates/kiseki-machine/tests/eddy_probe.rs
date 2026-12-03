@@ -816,6 +816,50 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
     sim.stop();
 }
 
+/// Start heights swept in 10 um steps on a slow up-link: homing from the
+/// retract height walks down in steps whose ends fall near the trigger
+/// height, so the probe can trigger when a step's motion is almost over.
+/// Every start must home. (Hardware session 2026-12-02: 1 of 16 homings
+/// faulted with `StopUnconfirmed`; this sweep does NOT reproduce that on
+/// the simulator, before or after the at-rest case was added to the
+/// approach, ksk-94fx. It guards the ordinary end-of-step triggers.)
+#[test]
+fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+    )
+    .replace(
+        "        speed 5                     // at most the probe's limit (10 mm/s)",
+        "        speed 3",
+    );
+    let cfg = config_text("eddy-probe-step-end-trigger", &t);
+    let mut bad = Vec::new();
+    for i in 0..30 {
+        let start = 4.0 + f64::from(i) * 0.023;
+        let mut so = opts(BED_Z + start);
+        so.drift_ppm = vec![150.0, -150.0];
+        so.delay_up = vec![Duration::from_micros(800), Duration::from_millis(3)];
+        so.seed = 100 + i as u64;
+        let (m, sim) = bring_up(&cfg, &so);
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        match m.home(&[Axis::Z]) {
+            Ok(_) => {
+                let err = m.position().toolhead[2].unwrap() - height(&sim);
+                assert!(err.abs() < HOME_TOL, "start {start}: {err}");
+            }
+            Err(e) => bad.push(format!("start {start:.2}: {e}")),
+        }
+        drop(m);
+        sim.stop();
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of 30 failed:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
 #[test]
 fn eddy_probe_on_an_eddy_probe_only_usb_device() {
     let t = eddy_usb_config(

@@ -1002,6 +1002,85 @@ impl Inner {
         MachineError::Homing { axis: Axis::Z, msg }
     }
 
+    /// What is known about a triggered move whose stop path did not end
+    /// cleanly, for the fault message: per motor where the trigger fell
+    /// and where the motor ended, every stop the devices recorded, and the
+    /// relay's own timestamps of the last stop it forwarded.
+    fn stop_path_detail(
+        &self,
+        rep: &kiseki_host::trigger::TriggeredReport,
+        members: &[usize],
+    ) -> String {
+        use std::fmt::Write as _;
+        let one = kiseki_motion_eval::ONE as f64;
+        let mut s = String::new();
+        for (r, &i) in rep.motors.iter().zip(members) {
+            let spm = self.motors[i].spm;
+            let mm = |a: i128, b: i128| ((a - b) as f64 / one / spm).abs();
+            let _ = write!(s, "motor {} on `{}`: ", r.motor, self.dname(r.device));
+            match r.at_trigger {
+                Some(t) => {
+                    let _ = write!(
+                        s,
+                        "trigger {:.4} mm before the planned end, ",
+                        mm(r.planned_end, t)
+                    );
+                }
+                None => s.push_str("no trigger position, "),
+            }
+            if r.final_position == r.planned_end {
+                s.push_str("ran to the planned end; ");
+            } else {
+                let _ = write!(
+                    s,
+                    "ended {:.4} mm short of the planned end; ",
+                    mm(r.planned_end, r.final_position)
+                );
+            }
+        }
+        if rep.stops.is_empty() {
+            s.push_str("no device recorded a stop; ");
+        }
+        for st in &rep.stops {
+            let _ = write!(
+                s,
+                "`{}` stopped by {:?}{}; ",
+                self.dname(st.device),
+                st.cause,
+                st.latency
+                    .map(|l| format!(" {:.2} ms after the trigger", l * 1e3))
+                    .unwrap_or_default()
+            );
+        }
+        match self.hub.relay_log().last() {
+            Some(rec) => {
+                let us = |a: std::time::Instant, b: std::time::Instant| {
+                    b.saturating_duration_since(a).as_micros()
+                };
+                let _ = write!(
+                    s,
+                    "last relayed stop: group seq {}, queued {} us after the trigger arrived, written ",
+                    rec.group.seq,
+                    us(rec.received, rec.queued)
+                );
+                for w in &rec.written {
+                    match w {
+                        Some(w) => {
+                            let _ = write!(s, "{} us after ", us(rec.received, *w));
+                        }
+                        None => s.push_str("NOT "),
+                    }
+                }
+                let _ = write!(s, "(this move: seq {})", self.seq);
+            }
+            None => s.push_str("the relay forwarded no stop"),
+        }
+        if !rep.unreachable.is_empty() {
+            let _ = write!(s, "; unreachable devices {:?}", rep.unreachable);
+        }
+        s
+    }
+
     /// Z homing with the eddy probe (after [`Inner::validate_eddy_probe_homing`]).
     pub(crate) fn home_eddy_probe_run(
         &mut self,
@@ -1241,10 +1320,24 @@ impl Inner {
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
                 }
+                // The trigger came when every member had already finished
+                // its step (the position at the trigger tick is the planned
+                // end, and that is where the motor is): there was nothing
+                // left to stop, so a stop the motor device never recorded
+                // is not a failed stop path. The step ended at the trigger
+                // height; the stationary reading below sets Z.
+                Outcome::StopUnconfirmed(_)
+                    if rep.motors.iter().all(|m| {
+                        m.final_position == m.planned_end && m.at_trigger == Some(m.planned_end)
+                    }) =>
+                {
+                    break rep;
+                }
                 Outcome::StopUnconfirmed(_) | Outcome::StoppedAtDeadline => {
                     let msg = format!(
-                        "homing z: eddy probe approach ended badly: {:?}",
-                        rep.outcome
+                        "homing z: eddy probe approach ended badly: {:?}; {}",
+                        rep.outcome,
+                        self.stop_path_detail(&rep, &members)
                     );
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
