@@ -836,7 +836,7 @@ Capability table (every standalone capability against its replacement):
 | `enable` / `disable` / `recover` | `kiseki-cli enable` / `disable` / `recover` | |
 | `shutdown` | `kiseki-cli estop` (latched) or `M84` with heaters off | dropped by section 5 |
 | `sleep S` | console `sleep S`; `G4` | |
-| `temps` | `kiseki-cli temps` | see gap 2 (control mode, °C per ADC code, fan forced on) and gap 3 (thermal warnings) |
+| `temps` | `kiseki-cli temps` | see gap 2 (control mode, °C per ADC code, fan forced on); thermal warnings are `warn` events `thermal: ...` (gap 3, closed in the gap round) |
 | `heat H T` / `wait H` | `M104`/`M140`, `M109`/`M190` | a heater neither extruder nor bed: OPEN (section 5) |
 | `fan F D` | `SET_FAN FAN=F SPEED=D` | |
 | `led L B` | `SET_LED LED=L BRIGHTNESS=B` | |
@@ -845,7 +845,7 @@ Capability table (every standalone capability against its replacement):
 | `z-tilt` | `Z_TILT_ADJUST` (progress events) | |
 | `mesh calibrate` / `clear` / `show` | `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `kiseki-cli mesh` | |
 | `probe-at X Y` | `kiseki-cli probe-at`, `probe.at` | |
-| `eddy-probe` | `kiseki-cli eddy status`, `eddy.status` | chip ids, calibration, reading; see gap 1 (poll timing) |
+| `eddy-probe` | `kiseki-cli eddy status`, `eddy.status` | chip ids, calibration, reading, poll timing (`polls`) and the far advice (gap 1, closed in the gap round) |
 | `eddy-probe-calibrate start/accept/abort` | `kiseki-cli eddy start/accept/abort` | machine-layer messages now name these |
 | `force-move ...` | `kiseki-cli force-move`, `FORCE_MOVE`, `machine.force_move` | |
 | any G-code line | `gcode.run`, `exec`, console | |
@@ -857,7 +857,7 @@ Capability table (every standalone capability against its replacement):
 | SIGINT/SIGTERM: halt, motors kept enabled, exit 130 | one-shot: first signal cancels or aborts (130), second estops (131); the daemon's shutdown releases the motors | decided in section 2 and decision 4 |
 | `print` on real devices exits without releasing the motors | a one-shot ends through the daemon's shutdown (motors released) | decision 4 |
 
-Gaps with NO replacement (not built here; for the user to decide):
+Gaps with no replacement in the first round (1 and 3 are closed by the gap round below; 2 and 4 are beans):
 
 1. **Eddy poll timing.** `eddy-probe` printed the device's poll
    statistics (polls with data since the last query, each poll's min,
@@ -892,3 +892,12 @@ Messages that named the standalone commands now name the current ones
 the flash tool's ownership refusal says "end that kiseki-printer or
 kiseki-device run"). The open hwtest procedures that spell `kiseki-cli
 --config` are rewritten separately (beans, not this slice's commit).
+
+Gap round (simulator only; the shapes in B and C are PROPOSED in
+`docs/decisions.md`):
+
+| gap | what was built | where | tests |
+|---|---|---|---|
+| CAN build of the daemon | `kiseki-printer` feature `socketcan` (`kiseki-host/socketcan`, `kiseki-machine/socketcan`, as `kiseki-cli`'s old one); build a CAN printer's daemon with `cargo build --release -p kiseki-printer --features socketcan` | `crates/kiseki-printer/Cargo.toml`; user guide pages 1 and 5 | builds; no CAN hardware run |
+| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the last \`eddy status\`: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/eddy.rs` `status_reports_poll_timing_and_far_advice` |
+| 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |

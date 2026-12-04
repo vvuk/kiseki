@@ -31,7 +31,7 @@ Implementation: none named by a bean id (see "Closes" below)
   heated: bed 60 °C, hotend 205 °C, part fan
   off/half/full on layers 0/1/2, cool-down); watch the summary lines at
   the end. Repeat on the CoreXY with the EBB36 (hotend and extruder on CAN).
-  No replacement yet: the standalone `gcode` also printed a heater hold
+  No replacement yet (bean ksk-pylt): the standalone `gcode` also printed a heater hold
   line per heater (`heater hotend: held 205.0 °C within ...`); `--stats`
   prints the motion and device lines only, so the hold band has to be
   read from `kiseki-cli temps` against a daemon (`kiseki-cli batch FILE

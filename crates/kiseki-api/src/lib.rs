@@ -1422,8 +1422,35 @@ pub struct EddyStatusResult {
     pub eddy: EddyState,
     /// Why there is no reading (the probe not working, a read error).
     pub reading_error: Option<String>,
-    /// The CLI's `eddy-probe` text.
+    /// The CLI's `eddy-probe` text (with the poll timing line and, when the
+    /// reading is far, the advice to check a numeric height before homing Z).
     pub output: Vec<String>,
+    /// The device's eddy probe poll timing since the previous read (each
+    /// `eddy.status` starts a new window); `None` when the probe is not
+    /// working or the read failed (`polls_error`).
+    #[serde(default)]
+    pub polls: Option<EddyPolls>,
+    /// Why the poll timing could not be read.
+    #[serde(default)]
+    pub polls_error: Option<String>,
+}
+
+/// The eddy probe task's poll timing on the device (`eddy.status`), in the
+/// window since the previous read: polls that read data and their duration,
+/// which on a slow bus shows the real bit rate, and the longest interval
+/// between two polls. All zero on the simulator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddyPolls {
+    /// Polls that read data in the window.
+    pub polls: u32,
+    /// Shortest poll, µs (0 when `polls` is 0).
+    pub poll_min_us: u32,
+    /// Typical poll (running mean kept across windows), µs.
+    pub poll_typical_us: u32,
+    /// Longest poll, µs (0 when `polls` is 0).
+    pub poll_max_us: u32,
+    /// Longest interval between two poll starts, µs.
+    pub interval_max_us: u32,
 }
 
 /// Result of `eddy.start`.

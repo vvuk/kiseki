@@ -38,6 +38,6 @@ Implementation: blt-65qw
   wrong way, flip its `invert-direction`; if the distance is off by a
   factor, fix `rotation-distance`/`microsteps`. `M114` prints the
   position the moves targeted (the old `position` printed the motors'
-  microsteps; no replacement yet: no current command prints them).
+  microsteps; no replacement yet, bean ksk-gnj9: no current command prints them).
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

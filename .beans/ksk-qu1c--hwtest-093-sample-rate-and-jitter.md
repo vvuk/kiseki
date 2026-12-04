@@ -24,11 +24,9 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   data about 1.4 ms long; with the slow-rise SCL period measured in 195,
   about 16 µs, a poll is about 2.4 ms and the poll rule spaces STATUS
   reads by the poll plus 0.5 ms, about 2.9 ms, ksk-yr89; sample intervals
-  then up to about 8 ms). Without the analyser: the standalone `machine "eddy-probe"` printed
-  the device's poll timing (`kiseki/eddy-probe/stats`): longest interval
-  between polls at most max(2 ms, poll + 0.5 ms) + 0.5 ms task latency.
-  No replacement yet: `kiseki-cli eddy status` does not print the poll
-  timing, so without the analyser this figure cannot be read through the
-  current binaries.
+  then up to about 8 ms). Without the analyser: `kiseki-cli eddy status` prints the device's
+  poll timing (`kiseki/eddy-probe/stats`, the window since the previous
+  `eddy status`): longest interval between polls at most
+  max(2 ms, poll + 0.5 ms) + 0.5 ms task latency.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

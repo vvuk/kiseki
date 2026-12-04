@@ -690,6 +690,19 @@ impl Shared {
         self.notify(Notification::Event(ev));
     }
 
+    /// Thermal warnings that are not faults (a temperature sensor failing
+    /// or reading again, a `cool` fan at its fault duty): the machine raises
+    /// each once per change, and each becomes one `warn` event here
+    /// (`thermal: ...`; the machine has written its own log line). Read-only:
+    /// never waits for the machine lock (a held lock leaves them for the
+    /// next pass) and changes nothing in the machine.
+    fn thermal_warnings(&self) {
+        let Some(m) = self.machine() else { return };
+        for w in m.try_take_thermal_warnings().unwrap_or_default() {
+            self.event(Level::Warn, format!("thermal: {w}"));
+        }
+    }
+
     fn kick(&self) {
         self.pubsig.lock().kick = true;
         self.pubsig.notify_all();
@@ -1916,6 +1929,7 @@ fn publisher_loop(s: &Shared) {
         }
         // Never waits for the machine lock.
         s.refresh(false);
+        s.thermal_warnings();
     }
 }
 
@@ -3435,7 +3449,12 @@ impl CommandThread {
                 let mut reading_error = None;
                 match &st.reading {
                     Some(Ok(r)) => {
-                        output.push(format!("  reading: {r}"));
+                        if r.far > 0 {
+                            output.push(format!("  reading: far (amplitude-high): {r}"));
+                            output.push(eddy::FAR_ADVICE.into());
+                        } else {
+                            output.push(format!("  reading: {r}"));
+                        }
                         lock(&s.eddy).last_reading = Some((eddy::reading(r), now_t));
                     }
                     Some(Err(e)) => {
@@ -3444,6 +3463,17 @@ impl CommandThread {
                     }
                     None => reading_error = Some("the eddy probe is not working".into()),
                 }
+                let (polls, polls_error) = match &st.eddy_polls {
+                    Some(Ok(p)) => {
+                        output.push(eddy::polls_line(p));
+                        (Some(eddy::polls(p)), None)
+                    }
+                    Some(Err(e)) => {
+                        output.push(format!("  eddy probe poll timing: {e}"));
+                        (None, Some(e.clone()))
+                    }
+                    None => (None, None),
+                };
                 let info = m.eddy_probe_session().ok_or_else(|| {
                     ApiError::new(ErrorCode::Refused, "the config has no `eddy probe`")
                 })?;
@@ -3452,6 +3482,8 @@ impl CommandThread {
                     eddy,
                     reading_error,
                     output,
+                    polls,
+                    polls_error,
                 })
             }
             Call::EddyStart => {

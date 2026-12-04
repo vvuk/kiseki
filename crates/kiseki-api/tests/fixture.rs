@@ -406,6 +406,15 @@ fn fixture() -> Value {
                 eddy: eddy_state(),
                 reading_error: Some("no eddy probe sample in 100 ms".into()),
                 output: vec!["eddy-probe eddy: chip ids 0x5449 0x3055".into()],
+                polls: Some(EddyPolls {
+                    polls: 412,
+                    poll_min_us: 1890,
+                    poll_typical_us: 1905,
+                    poll_max_us: 2210,
+                    interval_max_us: 4400,
+                }),
+                // Both filled so the web type check sees every field.
+                polls_error: Some("timeout".into()),
             }),
             Call::EddyStart => serde_json::to_value(EddyStartResult {
                 session: 4_503_599_627_370_495,

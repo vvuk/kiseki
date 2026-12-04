@@ -5208,6 +5208,12 @@ impl Machine {
         lock(&self.inner).thermal.take_warnings()
     }
 
+    /// [`Machine::take_thermal_warnings`] without waiting for the machine
+    /// lock: `None` when it is held (the warnings stay for the next call).
+    pub fn try_take_thermal_warnings(&self) -> Option<Vec<String>> {
+        Some(self.inner.try_lock()?.thermal.take_warnings())
+    }
+
     /// Every fan's state.
     pub fn fans(&self) -> Vec<crate::FanStatus> {
         lock(&self.inner).thermal.fan_status()

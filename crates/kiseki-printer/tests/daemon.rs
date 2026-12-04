@@ -65,6 +65,11 @@ impl Rig {
     /// A daemon on a simulated printer in a new virtual world, with
     /// `files` in its G-code directory. Returns before bring-up ends.
     fn new(seed: u64, files: &[(&str, &str)]) -> Rig {
+        Rig::new_with(seed, files, "ender3-skr-mini", config())
+    }
+
+    /// As [`Rig::new`] on the printer config `cfg` named `name`.
+    fn new_with(seed: u64, files: &[(&str, &str)], name: &str, cfg: PrinterConfig) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-printer-test-{}-{}",
             std::process::id(),
@@ -82,7 +87,7 @@ impl Rig {
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
         });
-        let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, &dir);
+        let mut opts = DaemonOptions::new(name, Ok(cfg), source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         Rig {
@@ -1984,4 +1989,94 @@ fn shutdown_with_console_lines_waiting_answers_each_once() {
         }
         assert!(!c.answered(*id), "line {id} answered twice");
     }
+}
+
+/// Thermal warnings that are not faults reach clients (slice 6 gap round):
+/// on the Trident example a fault-injected `bay` sensor gives one `warn`
+/// event for the sensor and one for its `cool` fan at the fault duty, the
+/// reading coming back one each again, and nothing repeats while the state
+/// stands. No fault, the heaters untouched.
+#[test]
+fn thermal_warnings_become_warn_events_once_per_change() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/printers/trident-octopus-ebb36.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    );
+    let bay = cfg.sensors.iter().find(|t| t.name == "bay").unwrap();
+    let (dev, ch) = (bay.sensor.device, usize::from(bay.sensor.index));
+    let r = Rig::new_with(11, &[], "trident-octopus-ebb36", cfg);
+    let c = r.client();
+    let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+    assert_eq!(d.summary, Summary::Idle, "{d:?}");
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event],
+    }))
+    .unwrap();
+    r.sleep(3000);
+    let warns = |c: &LocalClient| -> Vec<String> {
+        c.take_notifications()
+            .into_iter()
+            .filter_map(|n| match n {
+                Notification::Event(e)
+                    if e.level == Level::Warn && e.message.starts_with("thermal: ") =>
+                {
+                    Some(e.message)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(warns(&c).is_empty());
+    let th = r
+        .sim
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .device(dev)
+        .thermal();
+    th.lock().unwrap().channel_fault[ch] = Some(kiseki_sim::ChannelFault::Open);
+    // Ten seconds of polls with the sensor open: one warning each, no stream.
+    r.sleep(10_000);
+    let w = warns(&c);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(
+        w.iter()
+            .any(|w| w.starts_with("thermal: temperature-sensor `bay`: ")),
+        "{w:?}"
+    );
+    assert!(
+        w.iter()
+            .any(|w| w.starts_with("thermal: fan `bay-fan`: ") && w.contains("fault duty")),
+        "{w:?}"
+    );
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle, "{:?}", d.machine);
+    // In the log too.
+    let log: kiseki_api::LogResult = serde_json::from_value(
+        c.call(Call::LogGet(kiseki_api::LogGetParams::default()))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        log.events
+            .iter()
+            .filter(|e| e.message.starts_with("thermal: "))
+            .count(),
+        2
+    );
+    th.lock().unwrap().channel_fault[ch] = None;
+    r.sleep(10_000);
+    let w = warns(&c);
+    assert_eq!(
+        w,
+        vec![
+            "thermal: temperature-sensor `bay`: reading again".to_string(),
+            "thermal: fan `bay-fan`: reading again, back to control".to_string()
+        ]
+    );
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
 }

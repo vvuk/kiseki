@@ -52,4 +52,6 @@ output.
 - [ ] With `max-temp 60` in the `cool` block: warm past 60 °C: machine
   fault within about 1.5 s naming the fan and `max-temp 60`.
 
+Warnings (sensor, `cool` fan at its fault duty) reach the daemon's clients as `warn` events `thermal: ...` (live in `kiseki-cli console`, later in `kiseki-cli log`; slice 6 gap round). The fan's `forced` state is not in `kiseki-cli status` yet (bean on the state document diagnostics).
+
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -715,3 +715,36 @@ fn in_place_config_calibrates_at_calibration_xy_and_homes_there() {
     let z = d.machine.unwrap().position[2].unwrap();
     assert!((z - (r.height() - h0)).abs() < 0.01, "Z {z}");
 }
+
+/// `eddy.status` carries the device's poll timing (the simulator measures
+/// none) and, with the nozzle far above the bed, the far reading and the
+/// advice to check a numeric height before homing Z (slice 6 gap round).
+#[test]
+fn status_reports_poll_timing_and_far_advice() {
+    let (_r, c) = Rig::up(1);
+    c.call(Call::MachineEnable).unwrap();
+    let st: EddyStatusResult = serde_json::from_value(c.call(Call::EddyStatus).unwrap()).unwrap();
+    let p = st.polls.clone().expect("poll timing");
+    assert_eq!(p.polls, 0, "{st:?}");
+    assert!(st.polls_error.is_none(), "{st:?}");
+    assert!(
+        st.output
+            .iter()
+            .any(|l| l
+                == "  eddy probe polls with data: none measured (simulator, or no conversion)"),
+        "{:?}",
+        st.output
+    );
+    fz(&c, 40.0).unwrap();
+    let st: EddyStatusResult = serde_json::from_value(c.call(Call::EddyStatus).unwrap()).unwrap();
+    let far = st
+        .output
+        .iter()
+        .position(|l| l.starts_with("  reading: far (amplitude-high): "))
+        .unwrap_or_else(|| panic!("no far reading: {:?}", st.output));
+    assert!(
+        st.output[far + 1].contains("check that a numeric height appears here"),
+        "{:?}",
+        st.output
+    );
+}

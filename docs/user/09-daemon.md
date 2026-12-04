@@ -152,6 +152,9 @@ kiseki> quit
   command; `sleep S` waits; `help`; `quit` or Ctrl-D leaves. Any other line
   is G-code.
 * Events (state changes, warnings, faults, progress) print as they arrive.
+  Thermal warnings that are not faults (a temperature sensor failing or
+  reading again, a `cool` fan at its fault duty) are `warn` events
+  starting `thermal: `, once per change; `kiseki-cli log` shows them later.
 * Ctrl-C while a line runs sends `abort`. While a line runs, `estop`,
   `abort`, `skip-dwell`, `clear-queue`, `pause`, `resume` and `cancel` go
   at once; other lines wait their turn.
@@ -268,7 +271,10 @@ this position is Z = 0; up to the top, then sampling every height on the way dow
 **`force-move` moves blind**: each move goes exactly as far as typed. The
 calibration is written to `<printer>.eddy-probe.kdl` beside the config (on
 the simulator, to the temporary directory). `eddy status` shows the chip
-ids, the calibration, a reading and the session; `eddy abort` ends it.
+ids, the calibration, a reading (for a far reading, with the advice to
+check a numeric height before homing Z), the device's poll timing since
+the previous `eddy status` (`polls` in `eddy.status`; none on the
+simulator) and the session; `eddy abort` ends it.
 During a session X/Y moves, homing and prints are refused; `disable`,
 `reload` and `reconnect` end it. More: `docs/eddy-probe.md` "User procedure".
 

@@ -647,6 +647,14 @@
       "output": [
         "eddy-probe eddy: chip ids 0x5449 0x3055"
       ],
+      "polls": {
+        "interval_max_us": 4400,
+        "poll_max_us": 2210,
+        "poll_min_us": 1890,
+        "poll_typical_us": 1905,
+        "polls": 412
+      },
+      "polls_error": "timeout",
       "reading_error": "no eddy probe sample in 100 ms"
     },
     "estop": {

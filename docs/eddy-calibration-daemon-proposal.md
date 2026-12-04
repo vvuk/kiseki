@@ -326,7 +326,7 @@ delta review on the jog rules (safety-critical: blind Z).
 
 | method | class | params | result | notes |
 |---|---|---|---|---|
-| `eddy.status` | queued | none | `EddyStatusResult` (`eddy` object, reading error, CLI text) | 100 ms reading |
+| `eddy.status` | queued | none | `EddyStatusResult` (`eddy` object, reading error, CLI text; since the binaries slice 6 gap round also `polls` and `polls_error`, the device's poll timing) | 100 ms reading |
 | `eddy.start` | queued | none | `{session, jogs: 0, reading, output}` | `refused` while a session is open |
 | `eddy.jog` | queued | `{mm, session, jogs}` | `{jogs, reading, budget}` | stale-jog rule |
 | `eddy.accept` | queued | `{session, jogs}` | `{calibration, warnings, file, output}` | stale-jog rule; sweep progress in the state |

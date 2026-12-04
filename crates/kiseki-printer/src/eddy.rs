@@ -10,11 +10,39 @@
 //! brought to the bed by `machine.force_move` (user decision 2026-12-02).
 
 use kiseki_api::{
-    EddyCalibration, EddyLastResult, EddyReading, EddySessionState, EddyState, EddySweep,
+    EddyCalibration, EddyLastResult, EddyPolls, EddyReading, EddySessionState, EddyState, EddySweep,
 };
 use kiseki_config::eddy_probe::{FreqMap, MapHeight};
 use kiseki_machine::{EddyProbeMeasurement, EddyProbeSessionInfo};
 use std::time::Instant;
+
+/// `eddy.status` advice when the reading is far (amplitude-high): the
+/// standalone `eddy-probe` printed the same.
+pub(crate) const FAR_ADVICE: &str = "  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.";
+
+/// The device's poll timing as an API value.
+pub(crate) fn polls(p: &kiseki_proto::EddyProbeStats) -> EddyPolls {
+    EddyPolls {
+        polls: p.polls,
+        poll_min_us: p.poll_min_us.into(),
+        poll_typical_us: p.poll_typical_us.into(),
+        poll_max_us: p.poll_max_us.into(),
+        interval_max_us: p.interval_max_us.into(),
+    }
+}
+
+/// The `eddy.status` line of the poll timing (the standalone
+/// `eddy-probe`'s text, the window now starting at the last `eddy status`).
+pub(crate) fn polls_line(p: &kiseki_proto::EddyProbeStats) -> String {
+    if p.polls > 0 {
+        format!(
+            "  eddy probe polls with data since the last `eddy status`: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
+            p.polls, p.poll_min_us, p.poll_max_us, p.poll_typical_us, p.interval_max_us
+        )
+    } else {
+        "  eddy probe polls with data: none measured (simulator, or no conversion)".into()
+    }
+}
 
 /// Session ids stay below 2^53: exact in a JavaScript number.
 pub(crate) const SESSION_ID_MASK: u64 = (1 << 53) - 1;

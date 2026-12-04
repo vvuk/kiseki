@@ -41,7 +41,7 @@ Implementation: ksk-lddy
      point with the highest value (H) and the lowest (L) and their values
      (bed X/Y = nozzle X/Y for this check).
   3. *Readout at Z1 (full compensation, fade-start 1).* `G1 X<H> Y<H>
-     Z5`, then `G1 Z1`, then `M114`. Same for L. No replacement yet: the
+     Z5`, then `G1 Z1`, then `M114`. Same for L. No replacement yet (bean ksk-km1o): the
      old `position` also printed the mesh readout (`bed mesh at ...:
      logical Z.., motor Z.., motor - logical .. = mesh .. x fade ..`,
      `kiseki_gcode::format_mesh_readout`); neither `M114` nor any

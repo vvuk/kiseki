@@ -593,6 +593,7 @@ socket).
 |---|---|---|---|
 | `state.get` | read | `StateDoc` | the last published document |
 | `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `state` subscriber gets the document at once, a new `event` subscriber the kept log (500), a new `job` subscriber the running job's status |
+| (event) `thermal: ...` | — | `warn` event | added by the binaries slice 6 gap round (`docs/binaries-proposal.md` section 24): a thermal warning that is not a fault (a temperature sensor failing or reading again, a `cool` fan at its fault duty), drained by the publisher after each refresh without waiting for the machine lock, one event per change (PROPOSED) |
 | `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
 | `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
 | `gcode.batch` `{lines, stats}` | queued | `{lines, output[{line,text}], failed, stats, machine}` | added by binaries slice 2 (`docs/binaries-proposal.md` section 16): lines with lookahead across them, one wait at the end; refused while a job prints or is paused |

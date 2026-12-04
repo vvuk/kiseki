@@ -27,7 +27,9 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
 > bus shows errors. Not measured in that case: the real SCL period and
 > therefore the real stop latency (assume the slow-rise figures, about 12
 > ms, until the firmware reports its transfer time, bean ksk-yr89).
-> **Since ksk-yr89 the firmware reports it:** the standalone `machine "eddy-probe"` printed
+> **Since ksk-yr89 the firmware reports it:** `kiseki-cli eddy status` prints
+> (and `eddy.status` carries as `polls`; the window starts at the previous
+> `eddy status`, so run it twice and read the second)
 > "eddy probe polls with data ...: N, each MIN..MAX us (typical T us),
 > longest interval between polls I us". Record all four. A poll with data
 > is three 47-bit reads: SCL period about T / 141 (10 µs nominal: about
@@ -35,10 +37,6 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
 > 1 410 and 2 500 µs, I at most max(2 000, MAX + 500) + 500 µs. The
 > firmware share of the stop latency is then about I + MAX + 0.6 ms;
 > enter it in `docs/eddy-probe.md` "Latency budget and overshoot".
-> **No replacement yet:** `kiseki-cli eddy status` (the daemon's
-> `eddy.status`) prints the chip ids, calibration and reading but not this
-> poll-timing line, so the four figures cannot be read through the current
-> binaries until it is added; record the rest and say so in the result.
 > **Fail: MAX above 3 000 µs** (a bit slower than about 60 kHz
 > effective): the task tolerates transfers up to the 4 ms timeout, which
 > gives STATUS reads up to about 12.5 ms apart and a stop latency near
@@ -90,8 +88,8 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
     about 2.4 ms) is longer than 2 ms and the poll rule starts the next
     one 0.5 ms after it ends (about 2.9 ms apart, ksk-yr89; never back to
     back): record the cadence and the poll length and compare them with
-    the device's report (the poll-timing line above; no replacement yet
-    in `kiseki-cli eddy status`), they feed
+    the device's report (the poll-timing line of `kiseki-cli eddy status`
+    above), they feed
     `docs/eddy-probe.md` "Latency budget and overshoot" (about 12 ms stop
     latency at the slow end);
   - no `Bus` failure, no `SdaStuck`/`SclStuck` and no bus-recovery line

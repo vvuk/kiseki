@@ -368,6 +368,17 @@ export interface EddyStatusResult {
   eddy: EddyState;
   reading_error: S;
   output: string[];
+  /** The device's poll timing since the previous `eddy.status`; null when the probe is not working. */
+  polls: EddyPolls | null;
+  polls_error: S;
+}
+/** The eddy probe task's poll timing on the device, µs (all zero on the simulator). */
+export interface EddyPolls {
+  polls: number;
+  poll_min_us: number;
+  poll_typical_us: number;
+  poll_max_us: number;
+  interval_max_us: number;
 }
 export interface EddyStartResult {
   session: number;
