@@ -26,7 +26,7 @@ Implementation: blt-omot, blt-c2gb
   pin) mid-move:
 
   ```sh
-  # sensor on CAN (kiseki-device built with --features socketcan; can0 up at 1 Mbit/s;
+  # sensor on CAN (kiseki-device built on Linux, SocketCAN built in; can0 up at 1 Mbit/s;
   # the toolhead is found by discovery: --sensor-id <its id>, or alone on the bus):
   $DEVICE home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -8000 --speed 4000

@@ -74,7 +74,7 @@ pub enum MachineLink {
     /// A node on an in-memory CAN bus (simulator, real time).
     MemCan(kiseki_link::canlink::CanLink<kiseki_link::membus::MemBusEnd>),
     /// SocketCAN.
-    #[cfg(feature = "socketcan")]
+    #[cfg(target_os = "linux")]
     Can(kiseki_link::canlink::CanLink<kiseki_link::socketcan_io::SocketCanIo>),
 }
 
@@ -85,7 +85,7 @@ impl std::fmt::Debug for MachineLink {
             MachineLink::Virtual(_) => "MachineLink::Virtual",
             MachineLink::Serial(_) => "MachineLink::Serial",
             MachineLink::MemCan(_) => "MachineLink::MemCan",
-            #[cfg(feature = "socketcan")]
+            #[cfg(target_os = "linux")]
             MachineLink::Can(_) => "MachineLink::Can",
         })
     }
@@ -220,7 +220,7 @@ pub struct OpenOptions {
 /// [`open_links_report`] with options.
 pub fn open_links_with(
     cfg: &PrinterConfig,
-    #[cfg_attr(not(feature = "socketcan"), allow(unused_variables))] opts: &OpenOptions,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] opts: &OpenOptions,
 ) -> Result<(Vec<MachineLink>, Vec<String>), MachineError> {
     if let Some(d) = cfg.devices.iter().find(|d| d.board.info.simulated) {
         return Err(MachineError::Open {
@@ -235,11 +235,11 @@ pub fn open_links_with(
     // Every device's lock before any device is touched (the links take
     // their own handles of the same locks as they open).
     let _claims = claim_devices(cfg)?;
-    #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut notes = Vec::new();
-    #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut can: Vec<Option<MachineLink>> = cfg.devices.iter().map(|_| None).collect();
-    #[cfg(feature = "socketcan")]
+    #[cfg(target_os = "linux")]
     {
         let mut ifaces: Vec<&str> = Vec::new();
         for d in &cfg.devices {
@@ -315,19 +315,19 @@ pub fn open_links_with(
                 })
             })
             .map(MachineLink::Serial),
-            #[cfg(feature = "socketcan")]
+            #[cfg(target_os = "linux")]
             Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
                 device: d.name.clone(),
                 link: interface.clone(),
                 msg: "not found by discovery".into(),
             }),
-            #[cfg(not(feature = "socketcan"))]
+            #[cfg(not(target_os = "linux"))]
             Transport::Can { interface, .. } => {
                 let _ = slot; // filled by discovery only with SocketCAN
                 Err(MachineError::Open {
                     device: d.name.clone(),
                     link: interface.clone(),
-                    msg: "this build has no SocketCAN support (feature `socketcan`)".into(),
+                    msg: "CAN devices need SocketCAN, which is Linux only; this host cannot open them".into(),
                 })
             }
             Transport::Sim => Err(MachineError::Open {
@@ -978,7 +978,7 @@ impl Machine {
                 MachineLink::Virtual(v) => hub.attach(v),
                 MachineLink::Serial(s) => hub.attach(s),
                 MachineLink::MemCan(c) => hub.attach(c),
-                #[cfg(feature = "socketcan")]
+                #[cfg(target_os = "linux")]
                 MachineLink::Can(c) => hub.attach(c),
             })
             .collect::<Result<_, _>>()
@@ -2764,7 +2764,7 @@ impl Machine {
         }
     }
 
-    /// Probe status with a 100 ms reading (`machine "eddy-probe"`).
+    /// Probe status with a 100 ms reading (API `eddy.status`, `kiseki-cli eddy status`).
     pub fn eddy_probe_status(&self) -> Result<crate::EddyProbeStatus, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);

@@ -17,7 +17,7 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   guarded `zjog` and its budget): relative moves of unhomed and homed
   axes, any distance, every moved axis unhomed afterwards.
 - **Do:** one daemon session (Z session rule: `kiseki-printer --config
-  ...` running, the lines below in `kiseki-cli console`; carriage lifted
+  ...` running, the lines below in `kiseki-cli console` (type these lines, do not pipe them: a piped console script stops at the first refusal, and this test expects refusals); carriage lifted
   to 20 mm, ruler). `enable`, `home x y`, then:
   1. `force-move z=1` (must go up: 21 mm), `force-move z=-10` (11 mm,
      one move), `force-move z=-0.5` (10.5 mm): measure each with the

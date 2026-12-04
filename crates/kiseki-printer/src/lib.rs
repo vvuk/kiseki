@@ -40,8 +40,7 @@ use std::sync::{Arc, Mutex};
 
 /// A link source for the config's real devices: every bring-up opens
 /// them anew with `kiseki_machine::open_links_with` (serial paths, USB
-/// devices by id under `/dev/serial/by-id`, CAN discovery with the
-/// `socketcan` feature of `kiseki-machine`). Dropping the links closes
+/// devices by id under `/dev/serial/by-id`, CAN discovery on Linux). Dropping the links closes
 /// them; nothing runs at close.
 ///
 /// Device ownership (`kiseki_link::owner`, ksk-67fo): the source keeps

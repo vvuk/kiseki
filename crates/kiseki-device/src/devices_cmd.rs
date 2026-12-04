@@ -15,7 +15,7 @@
 //!   (board hash, firmware, compatibility); a port a running host holds
 //!   then fails to open or is disturbed, so only use it with no host
 //!   running.
-//! * `--can IFNAME` (socketcan feature): **passive** scan: every device's
+//! * `--can IFNAME` (Linux, SocketCAN): **passive** scan: every device's
 //!   id, board hash, firmware compatibility and current node id (or
 //!   `-`), read by discovery key; nothing on the bus changes, a running
 //!   host is not disturbed. `--reset` first resets every node id (refused
@@ -233,7 +233,7 @@ pub fn sim_bus(o: SimBus) -> Result<String, Box<dyn std::error::Error>> {
     Ok(out)
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 fn can(
     iface: &str,
     do_reset: bool,
@@ -259,17 +259,14 @@ fn can(
     Ok(out)
 }
 
-#[cfg(not(feature = "socketcan"))]
+#[cfg(not(target_os = "linux"))]
 fn can(
     _iface: &str,
     _reset: bool,
     _force: bool,
     _bitrate: Option<u32>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    Err(
-        "--can needs the socketcan feature (cargo build -p kiseki-device --features socketcan)"
-            .into(),
-    )
+    Err("--can needs SocketCAN, which is Linux only".into())
 }
 
 /// `devices` with its arguments (after the word `devices`).

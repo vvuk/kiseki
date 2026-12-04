@@ -28,10 +28,6 @@ signal-hook = "0.3.18"
 # by this crate's own tests through the dev-dependency below, never in a
 # release build.
 test-hooks = []
-# Real CAN devices over SocketCAN (Linux). Build with
-# `cargo build --release -p kiseki-printer --features socketcan` for a
-# printer whose config has a `link "can"` device.
-socketcan = ["kiseki-host/socketcan", "kiseki-machine/socketcan"]
 
 [dev-dependencies]
 kiseki-printer = { path = ".", features = ["test-hooks"] }

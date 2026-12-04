@@ -553,7 +553,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
     match words[0] {
         // Over the TCP port, not the socket.
         "upload" => upload(&words[1..], out).map(|()| EXIT_OK),
-        "help" => {
+        "help" | "--help" | "-h" => {
             writeln!(out, "{USAGE}")?;
             Ok(EXIT_OK)
         }
@@ -1194,6 +1194,23 @@ mod tests {
 
     fn s(a: &[&str]) -> Vec<String> {
         a.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    /// Review finding 8 of slice 6: `--help` and `-h` print the usage, no
+    /// error (no daemon needed).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn help_flags_print_the_usage() {
+        for h in ["help", "--help", "-h"] {
+            let mut out = Vec::new();
+            let code = main(&s(&["--socket", "/nonexistent/kiseki.sock", h]), &mut out).unwrap();
+            assert_eq!(code, EXIT_OK, "{h}");
+            let text = String::from_utf8(out).unwrap();
+            assert!(
+                text.contains(USAGE) && !text.contains("unknown command"),
+                "{h}: {text}"
+            );
+        }
     }
 
     #[test]

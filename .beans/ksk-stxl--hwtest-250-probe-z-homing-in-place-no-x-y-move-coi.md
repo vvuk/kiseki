@@ -23,7 +23,7 @@ Implementation: ksk-k3gr
   ksk-omuz, user decision 2026-12-02); coil `offset x=-40 y=-10`,
   `calibration-xy 117.5 117.5`. Never commit the copy.
 - **Do:** one daemon session (Z session rule: `kiseki-printer --config
-  COPY` running, the lines below in `kiseki-cli console`, `enable`
+  COPY` running, the lines below in `kiseki-cli console` (type these lines, do not pipe them: a piped console script stops at the first refusal, and this test expects refusals), `enable`
   first). (0) `home` (all axes, as G28): X and Y home,
   then Z is refused at the X/Y home corner. (a) `G1 X140 Y150`, Z a
   few cm up, `home z`. (b) `G1 X20 Y150` (coil at X-20, outside), `home z`. (c)

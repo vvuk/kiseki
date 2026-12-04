@@ -9,7 +9,6 @@ license.workspace = true
 
 [features]
 default = []
-socketcan = ["kiseki-host/socketcan", "kiseki-link/socketcan", "kiseki-machine/socketcan"]
 
 [dependencies]
 kiseki-time.workspace = true

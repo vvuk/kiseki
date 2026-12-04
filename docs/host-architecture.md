@@ -674,8 +674,8 @@ quiet device). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
 ### Z tilt (implemented, PROPOSED, 2026-11-28, ksk-o3tw)
 
 `crates/kiseki-machine/src/ztilt.rs`; config [config.md](config.md) "Z
-tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`, CLI
-`machine "z-tilt"`) and `Machine::probe_point(x, y)` (CLI `probe-at X Y`).
+tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`)
+and `Machine::probe_point(x, y)` (`kiseki-cli probe-at X Y`, API `probe.at`).
 
 **Probe at a point** (the primitive the bed mesh reuses; settings from the
 shared `probing` node, config.md "Probing"): X, Y, Z
@@ -775,9 +775,9 @@ one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 
 `crates/kiseki-machine/src/mesh.rs`; config [config.md](config.md) "Bed
 mesh" and "Probing". `Machine::bed_mesh_calibrate(progress)` (G-code
-`BED_MESH_CALIBRATE`, alias `G29`; CLI `machine "mesh calibrate"`),
-`Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`, `mesh clear`),
-`Machine::bed_mesh()` (`mesh show`: the grid and statistics).
+`BED_MESH_CALIBRATE`, alias `G29`), `Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`),
+`Machine::bed_mesh()` (the grid and statistics; API `mesh.get`,
+`kiseki-cli mesh`).
 
 **Frames.** *Logical* coordinates are what G-code asks for and what
 M114, `position` and status report. *Motor* coordinates are those of every
@@ -920,7 +920,8 @@ A clear is refused while motion is queued (it runs only at rest; in a job
 it first waits for the queue) and when the new logical Z (the motor Z)
 would be below `position-min` or above `position-max` (a low spot at a low
 Z, where the motors are allowed below the limit): raise Z first.
-`Machine::mesh_readout()` (`position` and `mesh show` in the REPL) shows
+`Machine::mesh_readout()` (shown by the removed standalone REPL's
+`position` and `mesh show`; no daemon readout yet, bean ksk-km1o) gives
 logical Z, motor Z, the mesh value and fade where the toolhead stands, for
 the first-use check (hardware tests 145-146). Telemetry
 (`kiseki-machine/src/telemetry.rs`) still reports the motor-frame

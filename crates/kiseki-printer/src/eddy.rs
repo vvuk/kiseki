@@ -36,7 +36,7 @@ pub(crate) fn polls(p: &kiseki_proto::EddyProbeStats) -> EddyPolls {
 pub(crate) fn polls_line(p: &kiseki_proto::EddyProbeStats) -> String {
     if p.polls > 0 {
         format!(
-            "  eddy probe polls with data since the last `eddy status`: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
+            "  eddy probe polls with data since the previous `eddy status` by any client: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
             p.polls, p.poll_min_us, p.poll_max_us, p.poll_typical_us, p.interval_max_us
         )
     } else {

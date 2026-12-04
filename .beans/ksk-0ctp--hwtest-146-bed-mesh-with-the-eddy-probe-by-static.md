@@ -19,7 +19,8 @@ Implementation: ksk-lddy
   (`kiseki-cli eddy start`/`accept`) at printing temperature; a 1 mm feeler blade, paper;
   a flat steel shim 1 to 2 mm thick (calipered). Operator at the e-stop
   for every move below Z5, as in 145 (in the console a typed `estop`
-  halts at once and latches; Ctrl-C aborts the running line).
+  halts at once and latches; Ctrl-C aborts the running line and faults the machine; the drivers
+  hold only until `faulted-release-timeout`, "off" in this config).
 - **Do (first use, in order; stop at the first mismatch):** one daemon
   session (Z session rule: `kiseki-printer --config
   configs/printers/ender3-eddy-hwtest.kdl` running, these lines in

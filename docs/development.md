@@ -129,16 +129,22 @@ Reviewing a branch next to `main`: give each checkout its own `CARGO_TARGET_DIR`
 See `fw/README.md` for board selection (`KISEKI_BOARD`), chip features and
 flashing (probe-rs, SD card, Katapult, ROM DFU for the EBB36).
 
-SocketCAN tests (optional):
+SocketCAN support is always built on Linux (no cargo feature; `cfg(target_os
+= "linux")`, PROPOSED in `docs/decisions.md`); on another host a config with a
+CAN device is refused at bring-up. The tests that need a real `vcan`
+interface are `#[ignore]`d (reason "needs a vcan interface: ...") and run
+only when asked:
 
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
-cargo test -p kiseki-link --features socketcan
-cargo test -p kiseki-host --features socketcan --test triggered_links   # relay over vcan + pty
-cargo test -p kiseki-host --features socketcan --test vcan_sim_process  # kiseki-sim process + host on one vcan
+cargo nextest run -p kiseki-link -p kiseki-host --run-ignored only -E 'test(/vcan/)'
+# or with cargo test:
+cargo test -p kiseki-link --test socketcan_vcan -- --ignored
+cargo test -p kiseki-host --test triggered_links -- --ignored vcan    # relay over vcan + pty
+cargo test -p kiseki-host --test vcan_sim_process -- --ignored        # kiseki-sim process + host on one vcan
 ```
 
-Without the interface the vcan tests print `SKIP` and pass. `KISEKI_VCAN`
+Run with the interface missing, they print `SKIP` and pass. `KISEKI_VCAN`
 picks another interface name.
 
 Real CAN bus (EBB36 CAN firmware, `fw/README.md` "CAN link"): the OS sets
@@ -149,7 +155,7 @@ printer config's `link "can" bitrate=`:
 sudo ip link set can0 type can bitrate 1000000
 sudo ip link set can0 txqueuelen 128     # default 10: bursts hit ENOBUFS
 sudo ip link set up can0
-cargo run -p kiseki-device --features socketcan -- devices --can can0
+cargo run -p kiseki-device -- devices --can can0
 ip -details -statistics link show can0   # error state and counters
 ```
 
@@ -286,7 +292,7 @@ Virtual-time speed-up, measured once (2026-11-27, release profile:
 opt-level "s", LTO; the standalone `kiseki-cli --sim --sim-start 150,150,10` of the time, default
 100 us link delay and 50 us jitter):
 
-| printer | idle (`machine "sleep 61"`, 60 s virtual) | 1000-move zig-zag G-code (~1750 s machine time) |
+| printer | idle (the removed standalone `machine "sleep 61"`, 60 s virtual; measured 2026-11-27 with that path) | 1000-move zig-zag G-code (~1750 s machine time) |
 |---|---|---|
 | ender3-skr-mini (1 device) | ~350x (0.17 s wall) | 168x (10.5 s wall) |
 | corexy-4z-ebb36 (2 devices) | ~118x (0.51 s wall) | 81x (21.6 s wall) |

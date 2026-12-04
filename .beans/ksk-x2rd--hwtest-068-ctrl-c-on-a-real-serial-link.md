@@ -1,11 +1,11 @@
 ---
 # ksk-x2rd
 title: "hwtest 068: Ctrl-C on a real serial link"
-status: todo
+status: scrapped
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-03T12:00:00Z
 parent: ksk-0juz
 blocked_by:
     - ksk-pkmu
@@ -31,3 +31,14 @@ Implementation: none named by a bean id (see "Closes" below)
   halt (fault path), heaters off, exit 130, motors stay energised until the
   device host-loss timeout (default 5 s) releases them. Outside a job: same
   as twice.
+
+## Reasons for Scrapping
+
+Superseded by hwtest 251 (ksk-gma4). This test exercised the signal
+handling of the standalone `kiseki-cli --config ... gcode`/`print` path
+(Ctrl-C on a real serial link), which slice 6 of
+`docs/binaries-proposal.md` (ksk-s4w3) removed. The one-shot that replaces
+it, `kiseki-printer run/exec` with its first-signal-cancels,
+second-signal-estops rule, is tested on hardware by 251. Scrapped in the
+slice 6 fix round (2026-12-03); easy to reopen if a separate serial-link
+case is wanted.

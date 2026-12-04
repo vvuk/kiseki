@@ -5,7 +5,7 @@
 //! Run a simulated device on a real transport.
 //!
 //! ```text
-//! kiseki-sim [--id <device-id>] --can <ifname> [--tx-id 0x101 --rx-id 0x100]   (feature socketcan)
+//! kiseki-sim [--id <device-id>] --can <ifname> [--tx-id 0x101 --rx-id 0x100]   (Linux)
 //! kiseki-sim [--id <device-id>] --pty                                           (feature serial)
 //! ```
 //! `--id` sets the device id it reports (default `sim`; 1 to 20
@@ -57,7 +57,7 @@ fn pty(_cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
     Err("--pty needs the serial feature".into())
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
     use kiseki_link::{canlink::CanLink, socketcan_io::SocketCanIo};
     let get = |flag: &str, def: &str| -> String {
@@ -93,7 +93,7 @@ fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-#[cfg(not(feature = "socketcan"))]
+#[cfg(not(target_os = "linux"))]
 fn can(_args: &[String], _cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
-    Err("--can needs the socketcan feature (or use --pty with the serial feature)".into())
+    Err("--can needs SocketCAN (Linux only); use --pty with the serial feature".into())
 }

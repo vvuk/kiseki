@@ -86,9 +86,11 @@ Implementation: ksk-ah7s
 
 - **Pass:** (b) holding torque on every shaft for the whole 4 minutes
   (and no `HostLost` or other fault while the daemon runs: `kiseki-cli
-  status` not faulted, nothing in `kiseki-cli log`; a `HostLost` warning at
-  a later bring-up after a normal daemon stop is expected, every host's end
-  leaves one). (a) the X
+  status` not faulted, nothing in `kiseki-cli log`; and no `HostLost` at a
+  later bring-up after a normal daemon stop: the daemon's shutdown releases
+  the drivers and turns the heaters off before it closes the link, so the
+  board's timer expires on an idle board and latches nothing
+  (`kiseki-printer/tests/shutdown_host_lost.rs`, simulator). (a) the X
   shaft turns freely (and Z settles onto its support) about 1 s after the
   kill (the timeout set in (b)) although the read loop keeps running;
   `clear-fault` reports `HostLost`. (c) the move completes ("motor 3

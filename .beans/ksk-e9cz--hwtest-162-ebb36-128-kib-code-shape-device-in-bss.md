@@ -16,7 +16,7 @@ Implementation: ksk-184d
 - [ ] **Closes:** ksk-184d (the `small_flash` shape: `DEVICE` holds a
   reference to a zero-initialised `StaticCell`; nothing else exercises it).
 - **Equipment:** as #160; CAN adapter `can0`, `DEVICE` = `kiseki-device` built
-  with `--features socketcan`.
+  on Linux (SocketCAN built in).
 - **Build:** two images: (a) `cargo build-fw btt-ebb36-v1.2 --board
   --config-node 'firmware { status-pin "PB9" }'`; (b) the same with
   `--config-node 'firmware { status-pin "PB9"; watchdog #true }' --features boot-crystal-test`

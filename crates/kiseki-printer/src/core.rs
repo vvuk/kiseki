@@ -2294,10 +2294,12 @@ fn is_abortable(method: &str) -> bool {
 }
 
 /// Whether a fault a board held at bring-up (cleared by `Machine::start`)
-/// is only a warning: `HostLost`, which every end of a previous host
-/// leaves behind (the link closed, or its timeout ran out; the device
-/// stopped motion and, after the timeout, released its drivers on its
-/// own). Every other fault latches the daemon.
+/// is only a warning: `HostLost`, which a previous host leaves behind
+/// when it ended with something moving, enabled or heating (it died, or
+/// its link was cut; the device stopped motion and, after the timeout,
+/// released its drivers on its own). A normal daemon stop releases and
+/// turns off everything first and leaves none
+/// (`tests/shutdown_host_lost.rs`). Every other fault latches the daemon.
 pub fn bring_up_fault_is_benign(f: &kiseki_proto::Fault) -> bool {
     f.code == kiseki_proto::FaultCode::HostLost
 }

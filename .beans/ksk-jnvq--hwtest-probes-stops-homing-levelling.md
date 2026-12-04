@@ -45,7 +45,13 @@ line: `status`, `enable`, `home z`, `force-move z=-1`, `probe-at X Y`,
 `kiseki-cli COMMAND` per step). Leaving the console (Ctrl-D, `quit`, a
 closed terminal) changes nothing on the printer: the motors stay
 enabled while the daemon runs. Ctrl-C in the console aborts the running
-line (`machine.abort`), it does not release.
+line (`machine.abort`), and an abort **faults the machine** with every
+device halted: the drivers stay enabled only until the config's
+`faulted-release-timeout` (default 600 s) and then release, so Z drops
+then unless the config sets it "off" (both eddy first-run configs,
+`ender3-eddy-hwtest.kdl` and `ender3-eddy-usb-hwtest.kdl`, do; any
+other config used for a Z test must set it "off" too, or the carriage is
+supported before that timeout runs out). Never rely on Ctrl-C to hold Z.
 **Start:** carriage supported (resting on the bed or a block), bed
 clear; lift the carriage by hand to **20 mm above the bed measured with
 a ruler (never above 22 mm)** and hold it, `enable`. (Since ksk-nbu7,

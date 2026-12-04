@@ -9,7 +9,6 @@ license.workspace = true
 
 [features]
 default = []
-socketcan = ["kiseki-link/socketcan"]
 serial = ["kiseki-link/serial", "dep:serialport"]
 
 [dependencies]

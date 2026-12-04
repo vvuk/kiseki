@@ -14,7 +14,7 @@ kiseki-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] [--schema-d
 |---|---|
 | none | a simulated device inside the tool, for this one command |
 | `--serial PATH` | a USB device (`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`) or a `kiseki-sim --pty` |
-| `--can IFNAME [--id ID]` | a device on CAN (build with `--features socketcan`); the bus is brought up as a host does, with discovery |
+| `--can IFNAME [--id ID]` | a device on CAN (Linux, SocketCAN); the bus is brought up as a host does, with discovery |
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
 A board owned by another Kiseki program (a running `kiseki-printer`, a

@@ -226,7 +226,7 @@ Name `kiseki-device` (decision 7). New crate `crates/kiseki-device`, one
 binary; moves `main.rs` (device commands), `bench.rs`, `devices_cmd.rs`,
 `can_open.rs` unchanged in behaviour. Grammar is today's device grammar
 minus `--config` and `--daemon`. Depends on what those files use today:
-`kiseki-host`, `kiseki-link` (feature `socketcan`), `kiseki-proto`,
+`kiseki-host`, `kiseki-link` (feature `socketcan`; gone since the slice 6 fix round, SocketCAN is built on Linux always), `kiseki-proto`,
 `kiseki-sim`, `kiseki-board`, `kiseki-config`/`kiseki-gcode` for `bench
 --config/--gcode`. Flash stays in `cargo build-fw --flash`; `bootloader`
 stays here. `kiseki-device` and `kiseki-printer` take the same device locks
@@ -591,7 +591,7 @@ not run.
 device half of the old `kiseki-cli/src/main.rs` (every command, `--serial`,
 `--can`, `--id`, `--sim-bench`, `--schema-dir`, `--force-can-reset`,
 `--can-fixed-ids`, `--bitrate`), with the `--daemon` and `--config` branches
-removed. Features: `socketcan` (host, link, machine), as the old crate.
+removed. Features: `socketcan` (host, link, machine), as the old crate (removed in the slice 6 fix round: SocketCAN is built on Linux always).
 Nothing is shared with the standalone path (`machine_cmd.rs` and
 `daemon_cmd.rs` used none of the moved code), so no library module was
 needed.
@@ -898,6 +898,6 @@ Gap round (simulator only; the shapes in B and C are PROPOSED in
 
 | gap | what was built | where | tests |
 |---|---|---|---|
-| CAN build of the daemon | `kiseki-printer` feature `socketcan` (`kiseki-host/socketcan`, `kiseki-machine/socketcan`, as `kiseki-cli`'s old one); build a CAN printer's daemon with `cargo build --release -p kiseki-printer --features socketcan` | `crates/kiseki-printer/Cargo.toml`; user guide pages 1 and 5 | builds; no CAN hardware run |
-| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the last \`eddy status\`: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/eddy.rs` `status_reports_poll_timing_and_far_advice` |
+| CAN build of the daemon | no feature (fix round, PROPOSED in `docs/decisions.md`): SocketCAN is compiled whenever the target is Linux (`kiseki-link`'s `socketcan_io` under `cfg(all(feature = "std", target_os = "linux"))`, the `socketcan` dependency Linux-only; every crate above gates by `cfg(target_os = "linux")`); the `socketcan` feature is gone from `kiseki-link`, `kiseki-host`, `kiseki-sim`, `kiseki-machine`, `kiseki-device` and `kiseki-printer`; on another OS a CAN device is refused at bring-up; the vcan tests are `#[ignore]`d with their setup named | the crates' `Cargo.toml`; `docs/development.md` "SocketCAN"; user guide pages 1, 4 and 5 | builds; vcan tests not run (no `vcan0` here); no CAN hardware run |
+| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/eddy.rs` `status_reports_poll_timing_and_far_advice` |
 | 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |

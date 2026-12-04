@@ -60,8 +60,8 @@ Over a (virtual) CAN bus, with the simulator as a separate process:
 
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
-cargo run -p kiseki-sim --features socketcan -- --can vcan0 &
-cargo run -p kiseki-device --features socketcan -- --can vcan0 identify
+cargo run -p kiseki-sim -- --can vcan0 &
+cargo run -p kiseki-device -- --can vcan0 identify
 ```
 
 Over a serial port (a USB CDC-ACM board, see `fw/README.md`), or the simulator

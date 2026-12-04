@@ -42,11 +42,16 @@ Implementation: none named by a bean id (see "Closes" below)
   "below `min-extrude-temp`", exit 1); no pause
   between moves, no fault, `least queued motion` at or above 100 ms on
   every device; the summary's `heater hotend: held 205.0 °C within ...`
-  within ± 4 °C (bang-bang, hysteresis 2) and the bed within ± 3 °C; the
+  within ± 4 °C (bang-bang, hysteresis 2) and the bed within ± 3 °C
+  (WAITING on bean ksk-pylt: that summary line is not printed until it
+  is built; this expectation cannot be checked before); the
   part fan changes at the layer starts, not when the file is read (the host
   reads ahead); heaters off and the fan stopped after the last move. Pull
   the hotend thermistor plug mid-print once (second run, a few layers in):
   the machine faults (`SensorRange`), heater LED dark at once, motion
-  stops, the fan keeps running.
+  stops, the fan keeps running. Run this thermistor-pull case against a
+  running daemon (`kiseki-cli batch FILE`), not the one-shot: the
+  one-shot's exit runs the daemon's shutdown, which turns heaters off and
+  releases the motors and would mask what the fault itself did.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

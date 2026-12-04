@@ -33,7 +33,8 @@ led "case" output="main:FAN2" { default 0.25; }
 - [ ] With the LED on: raise a machine fault (unplug the hotend
   thermistor of a configured, powered heater, or press Ctrl-C in
   `kiseki-cli console` during a `G1` move, which aborts it: the machine
-  faults and keeps the drivers), then kill the host (`kill -KILL` the
+  faults and keeps the drivers until the config's
+  `faulted-release-timeout`, default 600 s), then kill the host (`kill -KILL` the
   daemon): the LED stays on in both; `SET_LED LED=case BRIGHTNESS=0`
   after the thermistor fault still works
   while the host is alive; reset the board: off.

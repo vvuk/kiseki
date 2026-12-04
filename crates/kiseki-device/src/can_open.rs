@@ -30,7 +30,7 @@ pub struct CanFlags {
     pub bitrate: Option<u32>,
 }
 
-#[cfg_attr(not(feature = "socketcan"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl CanFlags {
     /// Read the flags from anywhere in `args`.
     pub fn from_args(args: &[String]) -> Self {
@@ -46,7 +46,7 @@ impl CanFlags {
     }
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 mod imp {
     use super::CanFlags;
     use kiseki_host::can_discovery::{BusScan, DiscoveryOptions, bring_up};
@@ -133,5 +133,5 @@ mod imp {
     }
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 pub use imp::CanBuses;

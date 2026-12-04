@@ -1606,7 +1606,7 @@ sudo ip link set can0 type can bitrate 1000000 sample-point 0.75   # = KISEKI_CA
 ip -details link show can0                       # record the adapter's actual sample-point
 sudo ip link set can0 txqueuelen 128             # default 10: bursts hit ENOBUFS (the host backs off, slower)
 sudo ip link set up can0
-cargo build -p kiseki-device --features socketcan
+cargo build -p kiseki-device
 target/debug/kiseki-device devices --can can0       # passive scan: lists the EBB36
 ```
 

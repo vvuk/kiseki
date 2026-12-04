@@ -22,7 +22,8 @@ Implementation: ksk-qp36, ksk-k3gr
   are preconditions).
 - **Equipment:** calibrated probe (96), a feeler gauge, a ruler, hand on
   the power switch for every approach.
-- **Do:** one daemon session (Z session rule), X/Y homed:
+- **Do:** one daemon session (Z session rule), X/Y homed; in
+  `kiseki-cli console` (type these lines, do not pipe them: a piped console script stops at the first refusal, and this test expects refusals):
   (a) Plausibility: compare the free-air frequency from 190 with the
   calibration's `f_lo`, `f_hi` (the calibration file): it must lie within
   one span below `f_lo`. Then, on a **copy** of the calibration file

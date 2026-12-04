@@ -4,9 +4,8 @@
 
 //! Triggered stops through the relay hub over real link types: each
 //! simulated device sits behind a pty running the serial stream framing
-//! (as a USB CDC-ACM device does), or on SocketCAN (`vcan`, opt-in: build
-//! with `--features socketcan` and create the interface; the test skips
-//! otherwise). Sensor on one link, motors on another, as on a printer with
+//! (as a USB CDC-ACM device does), or on SocketCAN (`vcan`, opt-in: ignored
+//! by default, run with `--run-ignored only` after creating the interface). Sensor on one link, motors on another, as on a printer with
 //! a CAN toolhead and a USB mainboard.
 // Real-time test (see docs/development.md, "Time in tests"): real ptys and
 // threads. The default suite keeps the clean trigger and the tests of real
@@ -191,7 +190,7 @@ enum Kind {
     /// pty with the serial stream framing.
     Pty,
     /// SocketCAN interface from `KISEKI_VCAN` (default `vcan0`).
-    #[cfg_attr(not(feature = "socketcan"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Vcan,
 }
 
@@ -301,7 +300,7 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                 });
             }
             Kind::Vcan => {
-                #[cfg(feature = "socketcan")]
+                #[cfg(target_os = "linux")]
                 {
                     use kiseki_link::canlink::CanLink;
                     use kiseki_link::socketcan_io::SocketCanIo;
@@ -340,9 +339,9 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                         _slave: None,
                     });
                 }
-                #[cfg(not(feature = "socketcan"))]
+                #[cfg(not(target_os = "linux"))]
                 {
-                    eprintln!("SKIP: built without the socketcan feature");
+                    eprintln!("SKIP: SocketCAN is Linux only");
                     return None;
                 }
             }
@@ -502,16 +501,18 @@ fn pty_to_pty_clean_trigger() {
     clean_trigger(&[Kind::Pty, Kind::Pty]);
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn vcan_sensor_pty_motors_clean_trigger() {
     // Never the system lock directory (review finding 4 of ksk-67fo).
     kiseki_link::owner::private_lock_dir_for_tests();
     clean_trigger(&[Kind::Pty, Kind::Vcan]);
 }
 
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn vcan_to_vcan_clean_trigger() {
     // Never the system lock directory (review finding 4 of ksk-67fo).
     kiseki_link::owner::private_lock_dir_for_tests();
@@ -948,8 +949,9 @@ fn pty_error_path_stops_the_healthy_device_promptly() {
 
 /// `Hub::drop` returns promptly with a CAN message cut off mid-way on a
 /// real SocketCAN socket (opt-in, needs vcan).
-#[cfg(feature = "socketcan")]
+#[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn vcan_hub_drop_with_a_partial_message() {
     // Never the system lock directory (review finding 4 of ksk-67fo).
     kiseki_link::owner::private_lock_dir_for_tests();

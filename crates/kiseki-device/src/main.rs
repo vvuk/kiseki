@@ -106,7 +106,7 @@
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
 //! `/dev/ttyACM0`) or the pty printed by `kiseki-sim --pty`. `--can` needs the
-//! `socketcan` feature and a running `kiseki-sim --can IFNAME` (or a real
+//! Linux (SocketCAN) and a running `kiseki-sim --can IFNAME` (or a real
 //! device).
 #![forbid(unsafe_code)]
 
@@ -1096,15 +1096,15 @@ fn home(o: &HomeOpts) -> Res {
             devs.push(Device::connect(Client::new(l), 24)?);
             1
         }
-        #[cfg(feature = "socketcan")]
+        #[cfg(target_os = "linux")]
         (None, Some(ifname)) => {
             let link = can_open::CanBuses::default().open(ifname, o.sensor_id.as_deref(), o.can)?;
             let l = hub.attach(link)?;
             devs.push(Device::connect(Client::new(l), 24)?);
             1
         }
-        #[cfg(not(feature = "socketcan"))]
-        (None, Some(_)) => return Err("--sensor-can needs the socketcan feature".into()),
+        #[cfg(not(target_os = "linux"))]
+        (None, Some(_)) => return Err("--sensor-can needs SocketCAN (Linux only)".into()),
         (None, None) => return Err("no sensor device".into()),
     };
     for (n, r) in hub.rt_status() {
@@ -1180,7 +1180,7 @@ fn home(o: &HomeOpts) -> Res {
 /// to `hub`; CAN devices are found by discovery (`can_open`).
 fn attach_named(
     hub: &mut kiseki_host::relay::Hub,
-    #[cfg(feature = "socketcan")] buses: &mut can_open::CanBuses,
+    #[cfg(target_os = "linux")] buses: &mut can_open::CanBuses,
     args: &[String],
     x: &str,
 ) -> Result<kiseki_host::relay::HubLink, Box<dyn std::error::Error>> {
@@ -1193,16 +1193,13 @@ fn attach_named(
     if let Some(p) = get(format!("--{x}-serial")) {
         return Ok(hub.attach(kiseki_link::serial::SerialLink::open(&p)?)?);
     }
-    #[cfg(feature = "socketcan")]
+    #[cfg(target_os = "linux")]
     if let Some(i) = get(format!("--{x}-can")) {
         let id = get(format!("--{x}-id"));
         let link = buses.open(&i, id.as_deref(), can_open::CanFlags::from_args(args))?;
         return Ok(hub.attach(link)?);
     }
-    Err(
-        format!("need --{x}-serial PATH or --{x}-can IFNAME [--{x}-id ID] (socketcan feature)")
-            .into(),
-    )
+    Err(format!("need --{x}-serial PATH or --{x}-can IFNAME [--{x}-id ID] (CAN on Linux)").into())
 }
 
 /// `sync-toggle`: see the usage.
@@ -1226,18 +1223,18 @@ fn sync_toggle(args: &[String]) -> Res {
     let count = num("--count", Some(20))?;
     let period = Duration::from_millis(num("--period-ms", Some(200))?);
     let mut hub = Hub::new();
-    #[cfg(feature = "socketcan")]
+    #[cfg(target_os = "linux")]
     let mut buses = can_open::CanBuses::default();
     let la = attach_named(
         &mut hub,
-        #[cfg(feature = "socketcan")]
+        #[cfg(target_os = "linux")]
         &mut buses,
         args,
         "a",
     )?;
     let lb = attach_named(
         &mut hub,
-        #[cfg(feature = "socketcan")]
+        #[cfg(target_os = "linux")]
         &mut buses,
         args,
         "b",
@@ -1302,7 +1299,7 @@ fn real_main() -> Res {
     }
     let mut can = None;
     let mut can_id: Option<String> = None;
-    #[cfg_attr(not(feature = "socketcan"), allow(unused_variables))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let can_flags = can_open::CanFlags::from_args(&args);
     let mut serial = None;
     let mut sim_bench = false;
@@ -1372,15 +1369,15 @@ fn real_main() -> Res {
             r?;
             Ok(s?)
         }
-        #[cfg(feature = "socketcan")]
+        #[cfg(target_os = "linux")]
         Some(ifname) => {
             // Bring the bus up and talk to the device with this id (or the
             // only one); `--can-fixed-ids`: the fixed node-0 pair (debug).
             let link = can_open::CanBuses::default().open(&ifname, can_id.as_deref(), can_flags)?;
             run(&mut Client::new(link), &cmd, &schema_dir)
         }
-        #[cfg(not(feature = "socketcan"))]
-        Some(_) => Err("--can needs the socketcan feature".into()),
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => Err("--can needs SocketCAN (Linux only)".into()),
     }
 }
 

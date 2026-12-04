@@ -5,7 +5,7 @@
 //! SocketCAN test on `vcan0`; skips (passes with a note) if unavailable.
 // Real-time test (see docs/development.md, "Time in tests").
 #![allow(clippy::disallowed_methods)]
-#![cfg(feature = "socketcan")]
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_link::canlink::CanLink;
@@ -19,6 +19,7 @@ use std::time::Duration;
 static VCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn vcan_roundtrip() {
     let _one = VCAN.lock().unwrap_or_else(|p| p.into_inner());
     // Never the system lock directory (review finding 4 of ksk-67fo).
@@ -45,6 +46,7 @@ fn vcan_roundtrip() {
 /// With a message stopped after its first frame, every receive returns
 /// within its deadline and a zero timeout or `try_recv` never blocks.
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn vcan_partial_message_never_blocks_a_receive() {
     let _one = VCAN.lock().unwrap_or_else(|p| p.into_inner());
     // Never the system lock directory (review finding 4 of ksk-67fo).

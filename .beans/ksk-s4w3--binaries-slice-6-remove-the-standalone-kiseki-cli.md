@@ -31,6 +31,7 @@ docs/binaries-proposal.md slice 6. GATED: only after the daemon hwtests (epic ks
 
 - [x] A: `kiseki-printer` feature `socketcan`; user guide pages 1 and 5; hwtest beans 050 (ksk-9xbc), 032 (ksk-w2qu), the EBB36 CAN epic (ksk-r7oy).
 - [x] B: `eddy.status` `polls`/`polls_error` (`EddyPolls`), poll line and far advice in `output` (shown by `kiseki-cli eddy status`); web types and fixture; hwtests 195 (ksk-09w7) and 093 (ksk-qu1c) point at it; test `status_reports_poll_timing_and_far_advice`.
+- [x] Fix round (2026-12-03): the `socketcan` feature removed from every crate; SocketCAN always built on Linux (PROPOSED row); vcan tests `#[ignore]`d; review findings 1-9 (docs, beans, `kiseki-cli --help`, test `shutdown_host_lost`).
 - [x] C: thermal warnings drained by the publisher into `warn` events `thermal: ...` (once per change, log too); test `thermal_warnings_become_warn_events_once_per_change`; hwtest 180 (ksk-o6np) note.
 - [x] B and C PROPOSED in `docs/decisions.md`; section 24 gap-round table; `docs/user/09-daemon.md`, API tables; `docs/dev/12-status.md` slice 6 row.
 - [x] Beans for the rest: ksk-dtbw (status/temps diagnostics), ksk-v9hw (sim CAN bus total), ksk-km1o (mesh readout), ksk-pylt (heater hold summary), ksk-gnj9 (microsteps).

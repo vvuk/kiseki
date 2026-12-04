@@ -5,11 +5,11 @@
 //! Review finding 3 of ksk-67fo: a simulated DEVICE on SocketCAN
 //! (`kiseki-sim --can`, a separate process) takes no ownership lock, so a
 //! host on the same machine can claim the interface and find it. Opt-in
-//! like the other vcan tests: build with `--features socketcan` and create
-//! `vcan0` (or set `KISEKI_VCAN`); skips otherwise. Never touches a real
+//! like the other vcan tests: ignored by default, run with
+//! `--run-ignored only` after creating `vcan0` (or set `KISEKI_VCAN`). Never touches a real
 //! CAN interface.
 // Real-time test (see docs/development.md, "Time in tests").
-#![cfg(feature = "socketcan")]
+#![cfg(target_os = "linux")]
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -35,8 +35,6 @@ fn sim_bin() -> PathBuf {
             "-q",
             "-p",
             "kiseki-sim",
-            "--features",
-            "socketcan",
             "--bin",
             "kiseki-sim",
             "--target-dir",
@@ -50,6 +48,7 @@ fn sim_bin() -> PathBuf {
 }
 
 #[test]
+#[ignore = "needs a vcan interface: ip link add dev vcan0 type vcan && ip link set up vcan0 (or KISEKI_VCAN); run with --run-ignored only"]
 fn a_host_finds_a_simulated_device_process_on_vcan() {
     let ifname = std::env::var("KISEKI_VCAN").unwrap_or_else(|_| "vcan0".into());
     if !Path::new("/sys/class/net").join(&ifname).exists() || !ifname.starts_with("vcan") {

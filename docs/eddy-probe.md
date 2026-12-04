@@ -511,7 +511,7 @@ clock) still works and spaces STATUS reads by `3 x 4 + 0.5` = about
 **12.5 ms**; the firmware share is then about 25 ms (the `ldc` review
 measured this in virtual time), overshoot about 75 µm at 3 mm/s, still
 inside the 26 ms stale bound, so an armed trigger is stopped either way.
-The `eddy-probe` command shows such a bus (poll maximum of several ms in
+`kiseki-cli eddy status` (`eddy.status`) shows such a bus (poll maximum of several ms in
 `kiseki/eddy-probe/stats`), and the hardware tests (195, 213) fail a
 bus whose maximum poll duration exceeds about 3 ms (a bit slower than
 60 kHz effective) instead of accepting it. What holds: STATUS is
@@ -520,7 +520,7 @@ the latch is read once, no double count), the 4 ms per-transfer
 timeout, the 26 ms stale bound; the bus is idle at least 0.5 ms per
 poll (load at most 2.4 / 2.9 = 83 % while a conversion is read every
 poll, about 47 % at 250 samples/s). The device reports the real poll
-duration and interval (`kiseki/eddy-probe/stats`, the `eddy-probe` command),
+duration and interval (`kiseki/eddy-probe/stats`, `kiseki-cli eddy status`),
 so test 195 reads the bit rate and the firmware share directly; the
 host's `EddyProbeConfig::stop_latency_s` still uses the 10 µs bit (10.1 ms),
 which only affects the homing speed limit's margin (open point,
@@ -608,7 +608,7 @@ accepted Z = 0 (the sweep ends at the accepted height, where the
 force-moves left the nozzle). Each height: settle 50 ms, average 100 ms of samples; then
 fit, report residuals, write the calibration file atomically (temporary
 file written and fsynced, renamed, directory fsynced; the temporary file
-is removed on error). `eddy-probe-calibrate start` already checks that the
+is removed on error). `eddy.start` (`kiseki-cli eddy start`) already checks that the
 file's directory is writable, so a read-only directory is reported before
 the force-moves, not after the sweep.
 

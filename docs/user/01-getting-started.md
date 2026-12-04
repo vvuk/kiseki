@@ -25,9 +25,9 @@ yourself with the settings on the [Flashing](03-flashing.md) page.
 
 ```sh
 cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-monitor
-cargo build --release -p kiseki-device --features socketcan   # kiseki-device on CAN
-cargo build --release -p kiseki-printer --features socketcan  # kiseki-printer for a printer with a CAN device
 ```
+
+CAN (SocketCAN) support is built in on Linux; nothing extra to enable.
 
 | program | what it is | page |
 |---|---|---|

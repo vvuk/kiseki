@@ -16,7 +16,7 @@
 //! * `vlink` (std) — in-memory links in a virtual-time world
 //!   (`kiseki_time::World`): seeded delays and jitter, delivery as
 //!   scheduled events.
-//! * `socketcan` (feature) — Linux SocketCAN frame I/O.
+//! * `socketcan_io` (with `std`, Linux only) — SocketCAN frame I/O.
 //! * `serial` (feature) — [`Link`] over a serial port or pty using [`cobs`].
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -49,7 +49,7 @@ pub mod owner;
 #[cfg(feature = "std")]
 pub mod canlink;
 
-#[cfg(feature = "socketcan")]
+#[cfg(all(feature = "std", target_os = "linux"))]
 pub mod socketcan_io;
 
 /// A point-to-point datagram link (non-blocking; usable from firmware).
