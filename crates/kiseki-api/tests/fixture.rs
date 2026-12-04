@@ -363,6 +363,7 @@ fn fixture() -> Value {
         Call::SessionReconnect,
         Call::JobStart(JobStartParams {
             file: "benchy.gcode".into(),
+            run: Some("PA_TOWER START=0".into()),
         }),
         Call::JobPause,
         Call::JobResume,
@@ -403,6 +404,7 @@ fn fixture() -> Value {
         }),
         Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
         Call::MeshGet,
+        Call::MacrosList,
         Call::GcodeOffsetSet(GcodeOffsetParams {
             x: Some(0.1),
             y: Some(-0.2),
@@ -553,6 +555,21 @@ fn fixture() -> Value {
                     z: 0.04,
                 })
             }
+            Call::MacrosList => serde_json::to_value(MacrosResult {
+                macros: vec![MacroInfo {
+                    name: "PA_TOWER".into(),
+                    description: "Pressure-advance tower".into(),
+                    visible: true,
+                    group: Some("calibration".into()),
+                    params: vec![MacroParamInfo {
+                        name: "START".into(),
+                        ty: "number".into(),
+                        default: Some("0".into()),
+                        min: Some("0".into()),
+                        max: Some("2".into()),
+                    }],
+                }],
+            }),
             Call::MeshGet => serde_json::to_value(MeshGetResult {
                 mesh: Some(MeshState {
                     min: [20.0, 20.0],

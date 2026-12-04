@@ -130,8 +130,11 @@ fn program(layers: u32) -> String {
 fn start_job(c: &LocalClient, file: &str) {
     c.call(Call::MachineEnable).unwrap();
     c.call(Call::MachineHome(HomeParams::default())).unwrap();
-    c.call(Call::JobStart(JobStartParams { file: file.into() }))
-        .unwrap();
+    c.call(Call::JobStart(JobStartParams {
+        file: file.into(),
+        run: None,
+    }))
+    .unwrap();
 }
 
 /// A file request that hangs (the files thread held: a file system that
@@ -623,6 +626,7 @@ fn job_start_is_refused_while_its_file_is_renamed_into_place() {
     let e = c
         .call(Call::JobStart(JobStartParams {
             file: "ring.gcode".into(),
+            run: None,
         }))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::State, "{e:?}");
@@ -630,6 +634,7 @@ fn job_start_is_refused_while_its_file_is_renamed_into_place() {
     drop(r);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     assert_eq!(

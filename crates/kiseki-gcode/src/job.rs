@@ -107,6 +107,8 @@ pub struct FilePoint {
     pub lines: usize,
     /// Layer (1 = first) at this line, if known.
     pub layer: Option<u32>,
+    /// A macro job's own progress (`PROGRESS`), 0..1, if it gave one.
+    pub progress: Option<f64>,
 }
 
 /// One heater in the status.
@@ -156,8 +158,12 @@ pub struct JobStatus {
 }
 
 impl JobStatus {
-    /// Executed fraction of the file, 0..1 (bytes).
+    /// Executed fraction of the file, 0..1 (bytes); for a macro job, its
+    /// `PROGRESS` once it gave one.
     pub fn fraction(&self) -> Option<f64> {
+        if let Some(p) = self.done.progress {
+            return Some(p.clamp(0.0, 1.0));
+        }
         self.total_bytes
             .filter(|&t| t > 0)
             .map(|t| (self.done.bytes as f64 / t as f64).clamp(0.0, 1.0))
@@ -225,8 +231,8 @@ pub enum InjectError {
     Refused(String),
     /// The machine refused or failed it.
     Failed(String),
-    /// Dropped before it ran: the job ended, a `queue.clear`, an
-    /// emergency stop.
+    /// Dropped before it ran (the job ended, a `queue.clear`, an
+    /// emergency stop), or a console macro ended by the job's cancel.
     Cancelled(String),
     /// [`INJECT_BOUND`] lines already wait.
     Busy(String),
@@ -348,6 +354,9 @@ pub struct JobOptions {
     /// The part of the offset already in the machine position when the
     /// job starts (the console interpreter's `offset_applied`).
     pub offset_applied: [f64; 3],
+    /// The job is one macro call ([`Job::macro_call`]): its `PROGRESS`
+    /// lines are the job's progress (in a file job they are ignored).
+    pub macro_job: bool,
 }
 
 impl Default for JobOptions {
@@ -357,6 +366,7 @@ impl Default for JobOptions {
             status_interval: Duration::from_millis(250),
             gcode_offset: crate::GcodeOffset::default(),
             offset_applied: [0.0; 3],
+            macro_job: false,
         }
     }
 }
@@ -478,6 +488,16 @@ impl Job {
         )
     }
 
+    /// A job that is one macro call (`PA_TOWER START=0 END=0.06`): the
+    /// macro's `PROGRESS` is the job's progress, its name the job's name.
+    /// The macro must exist in the machine's config when the job runs
+    /// (else the job fails as an unknown command would).
+    pub fn macro_call(line: impl Into<String>, mut opts: JobOptions) -> Self {
+        let line = line.into();
+        opts.macro_job = true;
+        Self::from_text(line.clone(), line, opts)
+    }
+
     /// The control handle.
     pub fn handle(&self) -> JobHandle {
         self.handle.clone()
@@ -523,6 +543,11 @@ impl Job {
             waiting: None,
             output: Vec::new(),
         };
+        if r.opts.macro_job {
+            // A macro job's progress is its own from the start.
+            r.read.progress = Some(0.0);
+            r.done_set(r.read);
+        }
         let input = &mut self.input;
         let end = match catch(|| r.main(input, &mut on_status)) {
             Ok(f) => f,
@@ -617,26 +642,35 @@ impl Runner<'_> {
             self.read.lines += 1;
             let line_no = self.read.lines;
             let new_layer = self.layer_of(&buf);
-            let r = match parse_line(&buf) {
-                Err(msg) => Err(GcodeError::Parse { line: line_no, msg }.to_string()),
-                Ok(None) => Ok(()),
-                Ok(Some(c)) => {
-                    self.it.lines += 1;
-                    let move_z = matches!(c, Command::Move { .. });
-                    let e_before = self.it.e;
-                    match self.exec(c, cb) {
-                        Ok(Flow::Go) => {
-                            if move_z && !self.layer_comments {
-                                self.z_layer(e_before);
+            let called = crate::macros::called(&self.m.config().macros, &buf);
+            let r = if let Some((def, args)) = called {
+                match self.run_macro(def, &args, line_no, cb) {
+                    Ok(Flow::Go) => Ok(()),
+                    Ok(f) => return self.end_wait(f),
+                    Err(e) => Err(e),
+                }
+            } else {
+                match parse_line(&buf) {
+                    Err(msg) => Err(GcodeError::Parse { line: line_no, msg }.to_string()),
+                    Ok(None) => Ok(()),
+                    Ok(Some(c)) => {
+                        self.it.lines += 1;
+                        let move_z = matches!(c, Command::Move { .. });
+                        let e_before = self.it.e;
+                        match self.exec(c, cb) {
+                            Ok(Flow::Go) => {
+                                if move_z && !self.layer_comments {
+                                    self.z_layer(e_before);
+                                }
+                                Ok(())
                             }
-                            Ok(())
+                            Ok(f) => return self.end_wait(f),
+                            Err(e) => Err(GcodeError::Machine {
+                                line: line_no,
+                                source: e,
+                            }
+                            .to_string()),
                         }
-                        Ok(f) => return self.end_wait(f),
-                        Err(e) => Err(GcodeError::Machine {
-                            line: line_no,
-                            source: e,
-                        }
-                        .to_string()),
                     }
                 }
             };
@@ -653,6 +687,90 @@ impl Runner<'_> {
         match self.m.wait_idle() {
             Ok(()) => Flow::Go,
             Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    /// Run a macro called by a file line (or that is the job) through the
+    /// job's interpreter: pause, cancel and console lines are served
+    /// between its steps as between file lines.
+    fn run_macro(
+        &mut self,
+        def: std::sync::Arc<kiseki_config::macros::MacroDef>,
+        args: &str,
+        line_no: usize,
+        cb: &mut dyn FnMut(&JobStatus),
+    ) -> Result<Flow, String> {
+        use crate::macros::{MacroRun, Yield};
+        let fail = |msg: String| {
+            GcodeError::Macro {
+                line: line_no,
+                msg,
+                source: None,
+            }
+            .to_string()
+        };
+        let mut run = MacroRun::start(def, args, self.m, &self.it, "printing").map_err(fail)?;
+        let was_stopped = crate::macros::is_stopped(self.m);
+        loop {
+            // Before every step (each `next` does one): cancel, pause and
+            // console lines (`check`), then the machine (a fault or an
+            // emergency stop ends the job even inside a loop with no
+            // command lines).
+            match self.check(cb) {
+                Flow::Go => {}
+                f => {
+                    run.unwind(&mut self.it);
+                    return Ok(f);
+                }
+            }
+            if let Some(why) = crate::macros::machine_stop(self.m, was_stopped) {
+                run.unwind(&mut self.it);
+                return Ok(Flow::Fail(why));
+            }
+            let r: Result<(), String> = match run.next(self.m, &mut self.it, "printing") {
+                Ok(None) => return Ok(Flow::Go),
+                Ok(Some(Yield::Line(t))) => match parse_line(&t) {
+                    Err(msg) => Err(format!("{t}: {msg}")),
+                    Ok(None) => Ok(()),
+                    Ok(Some(c)) => {
+                        self.it.lines += 1;
+                        let move_z = matches!(c, Command::Move { .. });
+                        let e_before = self.it.e;
+                        match self.exec(c, cb) {
+                            Ok(Flow::Go) => {
+                                if move_z && !self.layer_comments {
+                                    self.z_layer(e_before);
+                                }
+                                Ok(())
+                            }
+                            Ok(f) => {
+                                run.unwind(&mut self.it);
+                                return Ok(f);
+                            }
+                            Err(e) => Err(format!("{t}: {e}")),
+                        }
+                    }
+                },
+                Ok(Some(Yield::Echo(s))) => {
+                    self.output.push(s);
+                    Ok(())
+                }
+                Ok(Some(Yield::Progress(f, _))) => {
+                    if self.opts.macro_job {
+                        self.read.progress = Some(f);
+                        self.mark();
+                    }
+                    Ok(())
+                }
+                Ok(Some(Yield::Step)) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                let at = run.location();
+                run.unwind(&mut self.it);
+                return Err(fail(format!("{at}: {e}")));
+            }
+            self.refresh(cb, false);
         }
     }
 
@@ -840,6 +958,9 @@ impl Runner<'_> {
     /// One console line during the job (`docs/daemon-proposal.md` section
     /// 16, "What a console line may do during a job").
     fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
+        if let Some((def, args)) = crate::macros::called(&self.m.config().macros, line) {
+            return self.console_macro(def, &args);
+        }
         let c = match parse_line(line) {
             Err(msg) => return Err(InjectError::Refused(msg)),
             Ok(None) => return Ok(Vec::new()),
@@ -901,6 +1022,73 @@ impl Runner<'_> {
                 "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET); cancel the job first",
                 command_name(&c)
             ))),
+        }
+    }
+
+    /// A macro called from the console during the job: every line it
+    /// yields goes through the same allow-list as a typed line; the first
+    /// refused or failed line ends it.
+    ///
+    /// It runs on the job's thread (from [`Self::serve_console`]), so the
+    /// job feeds no motion while it runs. Before every step it looks at
+    /// the job's cancel flag and the machine: a cancel ends it (answered
+    /// [`InjectError::Cancelled`]; the job then cancels at its next
+    /// check), so does a fault or an emergency stop. A pause request is
+    /// left for the job: the macro cannot move the toolhead, so it runs to
+    /// its end (bounded by the run's `WHILE` budget) and the job pauses at
+    /// its next check after it. A nested console macro is a call inside
+    /// this run, so it is covered by the same checks.
+    fn console_macro(
+        &mut self,
+        def: std::sync::Arc<kiseki_config::macros::MacroDef>,
+        args: &str,
+    ) -> Result<Vec<String>, InjectError> {
+        use crate::macros::{MacroRun, Yield};
+        let mut run = MacroRun::start(def, args, self.m, &self.it, "printing")
+            .map_err(InjectError::Refused)?;
+        let was_stopped = crate::macros::is_stopped(self.m);
+        let mut out = Vec::new();
+        loop {
+            let stop = if self.flags().cancel.load(Ordering::SeqCst) {
+                Some(InjectError::Cancelled("job cancelled".into()))
+            } else {
+                crate::macros::machine_stop(self.m, was_stopped).map(InjectError::Failed)
+            };
+            if let Some(e) = stop {
+                run.unwind(&mut self.it);
+                return Err(e);
+            }
+            let r = match run.next(self.m, &mut self.it, "printing") {
+                Ok(None) => {
+                    return Ok(out);
+                }
+                Ok(Some(Yield::Line(t))) => match self.console_line(&t) {
+                    Ok(o) => {
+                        out.extend(o);
+                        Ok(())
+                    }
+                    Err(e) => Err(match e {
+                        InjectError::Refused(s) => InjectError::Refused(format!("{t}: {s}")),
+                        InjectError::Failed(s) => InjectError::Failed(format!("{t}: {s}")),
+                        e => e,
+                    }),
+                },
+                Ok(Some(Yield::Echo(s))) => {
+                    out.push(s);
+                    Ok(())
+                }
+                Ok(Some(_)) => Ok(()),
+                Err(e) => Err(InjectError::Failed(e)),
+            };
+            if let Err(e) = r {
+                let at = run.location();
+                run.unwind(&mut self.it);
+                return Err(match e {
+                    InjectError::Refused(s) => InjectError::Refused(format!("{at}: {s}")),
+                    InjectError::Failed(s) => InjectError::Failed(format!("{at}: {s}")),
+                    e => e,
+                });
+            }
         }
     }
 

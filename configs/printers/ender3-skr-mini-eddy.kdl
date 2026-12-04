@@ -214,3 +214,70 @@ fan "fan0" output="main:FAN0" {
 }
 // FAN2 = part cooling (M106/M107).
 fan "fan2" output="main:FAN2"
+
+// Pressure-advance tower (ksk-3f6m): a single-wall square tower whose
+// pressure advance rises linearly with Z, from START on the first layer to
+// END on the last, after a prime line 5 mm in front of it. Heat and home
+// first (M190, M109, G28), then `PA_TOWER` from the console or as the job
+// (`kiseki-cli print --run PA_TOWER END=0.8`). Read the height where the
+// corners are sharpest and neither bulge nor gap; with `layers` from the
+// final ECHO:
+// PA = START + (END - START) * (height - LAYER) / (LAYER * (layers - 1)).
+// Defaults for this bowden Ender 3; a direct-drive extruder wants END
+// about 0.1. A large advance slows the moves (the extruder's limits leave
+// room for it), it never exceeds them. The positioning and extrusion
+// modes are restored at the end.
+gcode-macro "PA_TOWER" group="calibration" {
+    description "Pressure-advance tower: single-wall square, advance rises with Z"
+    param "START" type="number" default=0 min=0 max=2
+    param "END" type="number" default=1 min=0 max=2
+    param "HEIGHT" type="number" default=40 min=2 max=200
+    param "SIZE" type="number" default=40 min=10 max=150
+    param "LAYER" type="number" default=0.2 min=0.05 max=0.6
+    param "WIDTH" type="number" default=0.45 min=0.2 max=1.2
+    param "FEED" type="number" default=40 min=5 max=300
+    param "FIRST_FEED" type="number" default=20 min=5 max=300
+    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}"
+    param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}"
+    gcode """
+        LET h={SIZE / 2}
+        IF {X - h < printer.config.axes.x.min or X + h > printer.config.axes.x.max or Y - h - 5 < printer.config.axes.y.min or Y + h > printer.config.axes.y.max}
+          ABORT the {SIZE} mm tower at X{X} Y{Y} and its prime line 5 mm in front do not fit the bed
+        END
+        IF {printer.heaters.hotend.temp < 170}
+          ABORT the hotend is at {printer.heaters.hotend.temp} C: heat it first (M109)
+        END
+        IF {HEIGHT > printer.config.axes.z.max - 1}
+          ABORT a {HEIGHT} mm tower is taller than the Z travel
+        END
+        ; Whole layers; a whole-number counter (exact), the advance computed from it.
+        LET layers={floor(HEIGHT / LAYER + 0.5)}
+        LET d={printer.config.extruder.filament_diameter}
+        LET de={SIZE * WIDTH * LAYER / (pi * d * d / 4)}   ; filament per side, mm
+        G90
+        M83
+        G1 Z{LAYER + 5} F600
+        ; Prime line along the front side, 5 mm in front of the tower.
+        G1 X{X - h} Y{Y - h - 5} F3000
+        G1 Z{LAYER} F300
+        G1 X{X + h} E{2 * de} F{FIRST_FEED * 60}
+        G1 Z{LAYER + 0.5} F300
+        G1 X{X - h} Y{Y - h} F3000
+        LET n=0
+        WHILE {n < layers}
+          LET pa={START + (END - START) * n / max(layers - 1, 1)}
+          LET f={(n == 0 ? FIRST_FEED : FEED) * 60}
+          SET_PRESSURE_ADVANCE ADVANCE={pa}
+          G1 Z{LAYER * (n + 1)} F300
+          G1 X{X + h} Y{Y - h} E{de} F{f}
+          G1 X{X + h} Y{Y + h} E{de}
+          G1 X{X - h} Y{Y + h} E{de}
+          G1 X{X - h} Y{Y - h} E{de}
+          PROGRESS {(n + 1) / layers} layer {n + 1}/{layers}, PA {round(pa, 4)}
+          LET n={n + 1}
+        END
+        G1 Z{min(LAYER * layers + 10, printer.config.axes.z.max)} F300
+        M400
+        ECHO PA tower done: {layers} layers, PA {START} at Z{LAYER} to {END} at Z{LAYER * layers}
+        """
+}

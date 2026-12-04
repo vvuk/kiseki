@@ -1,0 +1,526 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `gcode-macro` nodes: parsing, compiling, and every load error with its file
+//! and line.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::macros::{StepKind, Type, Value};
+use kiseki_config::*;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A config of the test fixture printer plus `extra`, written as
+/// `top.kdl` beside `files`.
+fn load(test: &str, extra: &str, files: &[(&str, &str)]) -> Result<PrinterConfig, Error> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("macros-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("macros")).unwrap();
+    let top = format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{extra}");
+    std::fs::write(dir.join("top.kdl"), top).unwrap();
+    for (n, t) in files {
+        std::fs::write(dir.join(n), t).unwrap();
+    }
+    PrinterConfig::load(
+        dir.join("top.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: vec![root().join("configs/printers")],
+        },
+    )
+}
+
+/// The one error of `extra`: (file name, line, column, message).
+fn error(test: &str, extra: &str) -> (String, usize, usize, String) {
+    error_files(test, extra, &[])
+}
+
+fn error_files(test: &str, extra: &str, files: &[(&str, &str)]) -> (String, usize, usize, String) {
+    let e = match load(test, extra, files) {
+        Ok(_) => panic!("{test}: expected an error"),
+        Err(e) => e,
+    };
+    println!("{e}");
+    let d = &e.0[0];
+    let (l, c) = d.location.unwrap_or((0, 0));
+    (
+        d.file.file_name().unwrap().to_string_lossy().into(),
+        l,
+        c,
+        format!("{}{}", d.message, d.help.clone().unwrap_or_default()),
+    )
+}
+
+#[test]
+fn a_macro_loads_and_compiles() {
+    let c = load(
+        "ok",
+        r#"
+gcode-macro "PRIME" {
+    description "Prime line"
+    param "LEN" type="number" default=30 min=1 max=200
+    param "FAST" type="bool" default=#false
+    param "X" type="number" default="{printer.config.axes.x.min + 5}"
+    gcode """
+        LET n=0 done=false
+        WHILE {n < 3}
+          IF {FAST}
+            G1 X{X + n} F6000
+          ELSEIF {n == 1}
+            G1 X{X + n} F600 ; slow
+          ELSE
+            G1 X{X + n} (comment) F3000
+          END
+          LET n={n + 1}
+        END
+        ECHO primed {LEN} mm, hotend at {printer.heaters.hotend.target}
+        """
+}
+gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
+    gcode "PRIME LEN=5"
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    let m = c.macros.get("PRIME").unwrap();
+    assert_eq!(m.description, "Prime line");
+    assert!(m.restore_modes);
+    let o = c.macros.get("OTHER").unwrap();
+    assert!(!o.restore_modes);
+    // Front-end hints: hidden still callable.
+    assert!(m.visible && m.group.is_none());
+    assert!(!o.visible);
+    assert_eq!(o.group.as_deref(), Some("calibration"));
+    assert!(c.macros.called_by("OTHER").is_some());
+    assert_eq!(m.params[0].default_text.as_deref(), Some("30"));
+    assert_eq!(
+        m.params[2].default_text.as_deref(),
+        Some("{printer.config.axes.x.min + 5}")
+    );
+    assert_eq!(m.params[1].ty, Type::Bool);
+    assert_eq!(m.locals, vec!["n".to_string(), "done".to_string()]);
+    // Lines are those of the config file.
+    assert!(m.file.ends_with("top.kdl"));
+    let first = &m.steps[0];
+    assert_eq!(first.line, 10);
+    assert!(matches!(first.kind, StepKind::Let(_)));
+    assert!(matches!(m.steps.last().unwrap().kind, StepKind::Echo(_)));
+    // Binding: case-insensitive keys, defaults, ranges.
+    let v = m.bind("len=12", |e| e.eval(&NoEnv)).unwrap();
+    assert_eq!(
+        v,
+        vec![
+            Value::Number(macros::Num::int(12)),
+            Value::Bool(false),
+            Value::Number(macros::Num::int(5))
+        ]
+    );
+    assert!(
+        m.bind("LEN=0", |e| e.eval(&NoEnv))
+            .unwrap_err()
+            .contains("below its minimum 1")
+    );
+    assert!(
+        m.bind("FAST=1", |e| e.eval(&NoEnv))
+            .unwrap_err()
+            .contains("true or false")
+    );
+    assert!(
+        m.bind("SPEED=1", |e| e.eval(&NoEnv))
+            .unwrap_err()
+            .contains("unknown parameter `SPEED`")
+    );
+    assert!(c.macros.called_by("prime LEN=3").is_some());
+    assert!(c.macros.called_by("N10 PRIME").is_some());
+    assert!(c.macros.called_by("G1 X1").is_none());
+}
+
+struct NoEnv;
+impl macros::Env for NoEnv {
+    fn param(&self, _: usize) -> Value {
+        Value::Number(macros::Num::int(0))
+    }
+    fn local(&self, _: usize) -> Option<Value> {
+        None
+    }
+    fn state(&self, _: &macros::StateRef) -> Result<Value, String> {
+        Err("none".into())
+    }
+}
+
+#[test]
+fn a_body_file_relative_to_the_config() {
+    let c = load(
+        "file",
+        "gcode-macro \"T\" {\n    gcode file=\"macros/t.gcode\"\n}\n",
+        &[("macros/t.gcode", "G28\nG1 Z{1 + 1}\n")],
+    )
+    .unwrap();
+    let m = c.macros.get("T").unwrap();
+    assert!(m.file.ends_with("macros/t.gcode"));
+    assert_eq!(m.steps[1].line, 2);
+    let e = error_files(
+        "file-err",
+        "gcode-macro \"T\" {\n    gcode file=\"macros/t.gcode\"\n}\n",
+        &[("macros/t.gcode", "G28\n\nG1 Z{1 +}\n")],
+    );
+    assert_eq!((e.0.as_str(), e.1), ("t.gcode", 3), "{e:?}");
+    assert_eq!(e.2, 9, "{e:?}");
+    let e = error(
+        "file-missing",
+        "gcode-macro \"T\" {\n    gcode file=\"nope.gcode\"\n}\n",
+    );
+    assert!(e.3.contains("nope.gcode"), "{e:?}");
+}
+
+/// Every load error, with its line in the config (`top.kdl` line 3 is the
+/// `gcode-macro` line, the body starts on line 5).
+#[test]
+fn load_errors_name_the_line() {
+    let body = |b: &str| {
+        format!(
+            "gcode-macro \"M\" {{\n    gcode \"\"\"\n{b}\n        \"\"\"\n    param \"P\" type=\"number\" default=1\n}}\n"
+        )
+    };
+    let cases: &[(&str, &str, usize, &str)] = &[
+        ("unknown-name", "        G1 X{foo}", 5, "unknown name `foo`"),
+        (
+            "checksum-star",
+            "        G1 X{P}*2",
+            5,
+            "starts a G-code checksum",
+        ),
+        // Definite assignment (review finding 3): a local set only on
+        // some path is a load error at the read.
+        (
+            "unset-after-if",
+            "        IF {P > 0}\n          LET a=1\n        END\n        ECHO {a + 1}",
+            8,
+            "local `a` may be read before a LET sets it",
+        ),
+        (
+            "unset-after-while",
+            "        WHILE {P > 5}\n          LET a=1\n        END\n        G1 X{a}",
+            8,
+            "local `a` may be read before a LET sets it",
+        ),
+        (
+            "unset-one-branch",
+            "        IF {P > 0}\n          LET a=1\n        ELSE\n          ECHO no\n        END\n        G1 X{a}",
+            10,
+            "local `a` may be read before a LET sets it",
+        ),
+        // A multi-assignment LET is left to right: a value cannot read a
+        // local set later on the same line, and a later assignment of the
+        // same line cannot change a local's type.
+        (
+            "let-reads-later",
+            "        LET b={a + 1} a=1",
+            5,
+            "unknown name `a`",
+        ),
+        (
+            "let-retypes-in-line",
+            "        LET a=1 a=\"x\"",
+            5,
+            "its first LET",
+        ),
+        ("wrong-type", "        G1 X{1 and true}", 5, "needs a bool"),
+        (
+            "unknown-fn",
+            "        G1 X{mn(1, 2)}",
+            5,
+            "unknown function `mn`",
+        ),
+        (
+            "unknown-heater",
+            "        G1 X{printer.heaters.extruder.temp}",
+            5,
+            "no heater named `extruder`",
+        ),
+        (
+            "unknown-printer",
+            "        G1 X{printer.speed}",
+            5,
+            "unknown printer name",
+        ),
+        (
+            "bad-cond",
+            "        IF {1}\n        END",
+            5,
+            "IF needs a bool",
+        ),
+        (
+            "no-end",
+            "        G28\n        IF {true}\n        G1 X1",
+            6,
+            "this IF has no END",
+        ),
+        (
+            "no-end-while",
+            "        WHILE {true}\n        IF {true}\n        END",
+            5,
+            "this WHILE has no END",
+        ),
+        (
+            "stray-end",
+            "        G28\n        END",
+            6,
+            "END without an open IF or WHILE",
+        ),
+        ("stray-else", "        ELSE", 5, "ELSE without an open IF"),
+        (
+            "elseif-after-else",
+            "        IF {true}\n        ELSE\n        ELSEIF {true}\n        END",
+            7,
+            "ELSEIF after ELSE",
+        ),
+        (
+            "let-spaces",
+            "        LET layers = {1}",
+            5,
+            "remove the spaces around `=`",
+        ),
+        (
+            "let-type",
+            "        LET a=1\n        LET a=true",
+            6,
+            "is a number",
+        ),
+        ("let-word", "        LET a=word", 5, "is not a value"),
+        ("let-param", "        LET P=1", 5, "is a parameter"),
+        (
+            "unknown-cmd",
+            "        PRNT_START",
+            5,
+            "unknown command `PRNT_START`",
+        ),
+        ("computed-cmd", "        {1} X1", 5, "written out"),
+        ("open-brace", "        G1 X{1", 5, "`{` without `}`"),
+        ("nested-brace", "        G1 X{ {1} }", 5, "do not nest"),
+        (
+            "progress",
+            "        PROGRESS layer {1}",
+            5,
+            "PROGRESS takes",
+        ),
+        (
+            "unknown-param-call",
+            "        MM FOO=1",
+            5,
+            "unknown parameter `FOO`",
+        ),
+        (
+            "end-extra",
+            "        IF {true}\n        END IF",
+            6,
+            "takes nothing after it",
+        ),
+    ];
+    for (name, b, line, msg) in cases {
+        let extra = format!("{}gcode-macro \"MM\" {{\n    gcode \"G28\"\n}}\n", body(b));
+        let e = error(name, &extra);
+        assert_eq!(e.0, "top.kdl", "{name}: {e:?}");
+        assert_eq!(e.1, *line, "{name}: {e:?}");
+        assert!(e.3.contains(msg), "{name}: {e:?}");
+    }
+    // A column points into the expression.
+    let e = error("column", &body("        G1 X{1 + foo}"));
+    assert_eq!((e.1, e.2), (5, 18), "{e:?}");
+}
+
+#[test]
+fn duplicate_keys_and_console_word_names() {
+    let extra = r#"
+gcode-macro "S" {
+    param "N" type="number" default=1
+    gcode "ECHO {N}"
+}
+gcode-macro "C" {
+    gcode "S n=2 N=3"
+}
+"#;
+    let (_, line, _, msg) = error("dup-key", extra);
+    assert_eq!(line, 10);
+    assert!(msg.contains("N is given twice"), "{msg}");
+    // At run time (a console call) too.
+    let c = load("dup-ok", "gcode-macro \"S\" {\n    param \"N\" type=\"number\" default=1\n    gcode \"ECHO {N}\"\n}\n", &[]).unwrap();
+    let s = c.macros.get("S").unwrap();
+    let e = s.bind("n=2 N=3", |_| unreachable!()).unwrap_err();
+    assert!(e.contains("N is given twice"), "{e}");
+    // A macro named like a console command loads, with a warning.
+    let c = load(
+        "console-word",
+        "gcode-macro \"PAUSE\" {\n    gcode \"M105\"\n}\n",
+        &[],
+    )
+    .unwrap();
+    assert!(
+        c.warnings.iter().any(|w| w
+            .message
+            .contains("`pause` is also a kiseki-cli console command")),
+        "{:?}",
+        c.warnings
+    );
+}
+
+#[test]
+fn definitely_set_locals_load() {
+    // Set on every path: both branches, before a loop, earlier in one LET,
+    // or before an ABORT-ending branch.
+    let c = load(
+        "definite",
+        r#"
+gcode-macro "M" {
+    param "P" type="number" default=1
+    gcode """
+        IF {P > 0}
+          LET a=1
+        ELSEIF {P < -1}
+          LET a=2
+        ELSE
+          LET a=3
+        END
+        LET n=0 m={n + 1}
+        WHILE {n < 3}
+          LET n={n + 1} k={a}
+          G1 X{k}
+        END
+        IF {P > 100}
+          ABORT too big
+        ELSE
+          LET b=1
+        END
+        ECHO {a + m + b}
+        """
+}
+"#,
+        &[],
+    );
+    assert!(c.is_ok(), "{:?}", c.err().map(|e| e.to_string()));
+}
+
+#[test]
+fn names_and_calls() {
+    let e = error(
+        "builtin",
+        "gcode-macro \"SET_FAN\" {\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("built-in"), "{e:?}");
+    let e = error("control", "gcode-macro \"WHILE\" {\n    gcode \"G28\"\n}\n");
+    assert!(e.3.contains("control word"), "{e:?}");
+    let e = error("g-form", "gcode-macro \"G29\" {\n    gcode \"G28\"\n}\n");
+    assert!(e.3.contains("invalid macro name"), "{e:?}");
+    let e = error(
+        "lower",
+        "gcode-macro \"pa_tower\" {\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("invalid macro name"), "{e:?}");
+    let e = error(
+        "dup",
+        "gcode-macro \"A\" {\n    gcode \"G28\"\n}\ngcode-macro \"A\" {\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("duplicate"), "{e:?}");
+    // Same name as another named node: one namespace.
+    let e = error(
+        "recursion",
+        "gcode-macro \"A\" {\n    gcode \"B\"\n}\ngcode-macro \"B\" {\n    gcode \"A\"\n}\n",
+    );
+    assert!(e.3.contains("calls itself"), "{e:?}");
+    let e = error("self", "gcode-macro \"A\" {\n    gcode \"A\"\n}\n");
+    assert!(e.3.contains("A -> A"), "{e:?}");
+    let e = error(
+        "required",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"number\"\n    gcode \"G28\"\n}\ngcode-macro \"B\" {\n    gcode \"A\"\n}\n",
+    );
+    assert!(e.3.contains("N is required"), "{e:?}");
+    // A harmless extended name may be a body line or a macro.
+    load(
+        "harmless",
+        "gcode-macro \"EXCLUDE_OBJECT_START\" {\n    gcode \"M117 hi\"\n}\ngcode-macro \"B\" {\n    gcode \"EXCLUDE_OBJECT_END\"\n}\n",
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn param_declarations() {
+    let e = error(
+        "ptype",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"int\"\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("int"), "{e:?}");
+    let e = error(
+        "pdefault",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"number\" default=#true\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("is not a number"), "{e:?}");
+    let e = error(
+        "prange",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"number\" default=5 max=1\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("outside min/max"), "{e:?}");
+    let e = error(
+        "plower",
+        "gcode-macro \"A\" {\n    param \"n\" type=\"number\"\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("upper case"), "{e:?}");
+    let e = error(
+        "pexpr",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"number\" default=\"{N + 1}\"\n    gcode \"G28\"\n}\n",
+    );
+    assert_eq!(e.1, 4, "{e:?}");
+    assert!(e.3.contains("unknown name `N`"), "{e:?}");
+    let e = error("nobody", "gcode-macro \"A\" {\n    description \"x\"\n}\n");
+    assert!(e.3.contains("gcode"), "{e:?}");
+}
+
+/// The tower shipped in the Ender config loads.
+#[test]
+fn the_shipped_configs_load() {
+    for f in [
+        "ender3-skr-mini-eddy.kdl",
+        "ender3-skr-mini-test-fixture.kdl",
+    ] {
+        let c = PrinterConfig::load(
+            root().join("configs/printers").join(f),
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{f}: {e}"));
+        if f.contains("eddy") {
+            assert!(c.macros.get("PA_TOWER").is_some());
+        }
+    }
+}
+
+/// `visible` and `group` are checked like any property; the node name is
+/// the one constant.
+#[test]
+fn front_end_hints_are_checked() {
+    let e = error(
+        "vis",
+        "gcode-macro \"A\" visible=1 {\n    gcode \"G28\"\n}\n",
+    );
+    assert_eq!(e.1, 3, "{e:?}");
+    let e = error(
+        "grp",
+        "gcode-macro \"A\" group=\"\" {\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("non-empty string"), "{e:?}");
+    let e = error(
+        "grp2",
+        "gcode-macro \"A\" group=#true {\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("non-empty string"), "{e:?}");
+    assert_eq!(macros::NODE, "gcode-macro");
+    let e = error("old", "macro \"A\" {\n    gcode \"G28\"\n}\n");
+    assert!(e.3.contains("gcode-macro"), "{e:?}");
+}

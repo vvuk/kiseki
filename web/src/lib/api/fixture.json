@@ -86,6 +86,7 @@
       "heater.calibrate",
       "probe.at",
       "mesh.get",
+      "macros.list",
       "gcode_offset.set",
       "gcode_offset.adjust"
     ],
@@ -458,7 +459,7 @@
       }
     },
     "gcode_offset.adjust": {
-      "id": 33,
+      "id": 34,
       "method": "gcode_offset.adjust",
       "params": {
         "x": 0.01,
@@ -467,7 +468,7 @@
       }
     },
     "gcode_offset.set": {
-      "id": 32,
+      "id": 33,
       "method": "gcode_offset.set",
       "params": {
         "x": 0.1,
@@ -503,7 +504,8 @@
       "id": 11,
       "method": "job.start",
       "params": {
-        "file": "benchy.gcode"
+        "file": "benchy.gcode",
+        "run": "PA_TOWER START=0"
       }
     },
     "log.get": {
@@ -562,6 +564,11 @@
     "machine.skip_dwell": {
       "id": 18,
       "method": "machine.skip_dwell",
+      "params": {}
+    },
+    "macros.list": {
+      "id": 32,
+      "method": "macros.list",
       "params": {}
     },
     "mesh.get": {
@@ -948,6 +955,25 @@
     },
     "machine.skip_dwell": {
       "skipped": true
+    },
+    "macros.list": {
+      "macros": [
+        {
+          "description": "Pressure-advance tower",
+          "group": "calibration",
+          "name": "PA_TOWER",
+          "params": [
+            {
+              "default": "0",
+              "max": "2",
+              "min": "0",
+              "name": "START",
+              "type": "number"
+            }
+          ],
+          "visible": true
+        }
+      ]
     },
     "mesh.get": {
       "age_s": 0.25,

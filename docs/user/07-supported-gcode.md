@@ -87,6 +87,14 @@ to the config. The three probing commands take no parameters:
 Z_TILT_ADJUST FOO=1: Z_TILT_ADJUST: takes no parameters (found `FOO=1`); its settings are the config's `z-tilt`
 ```
 
+## Macros
+
+A macro of the printer config is called like an extended command:
+`PA_TOWER START=0 END=1` (keys in any case). It is looked up before the
+unknown-command policy, so a macro may take a name from the harmless
+list (`EXCLUDE_OBJECT_START`) and then runs instead of being skipped; it
+may not take the name of a command above. See [Macros](12-macros.md).
+
 ## Everything else: the unknown-command policy
 
 A command not listed above is unknown. `--unknown` on `kiseki-printer`

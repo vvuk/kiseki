@@ -427,6 +427,24 @@ export interface FileInfo {
   name: string;
   size: number;
 }
+export interface MacroParamInfo {
+  name: string;
+  type: 'number' | 'bool' | 'string';
+  default: string | null;
+  min: string | null;
+  max: string | null;
+}
+export interface MacroInfo {
+  name: string;
+  description: string;
+  /** Front-end hint: false asks a macro list to hide it; still callable. */
+  visible: boolean;
+  group: string | null;
+  params: MacroParamInfo[];
+}
+export interface MacrosResult {
+  macros: MacroInfo[];
+}
 export interface FilesResult {
   dir: string;
   files: FileInfo[];
@@ -581,7 +599,7 @@ export interface Methods {
   'machine.disable': { params: Empty; result: OutputResult };
   'machine.recover': { params: Empty; result: OutputResult };
   'session.reconnect': { params: Empty; result: OutputResult };
-  'job.start': { params: { file: string }; result: JobStartResult };
+  'job.start': { params: { file?: string; run?: string }; result: JobStartResult };
   'job.pause': { params: Empty; result: Ack };
   'job.resume': { params: Empty; result: Ack };
   'job.cancel': { params: Empty; result: Ack };
@@ -602,6 +620,7 @@ export interface Methods {
   'heater.calibrate': { params: { heater: string; target: number; fan?: string }; result: HeaterCalibrateResult };
   'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
   'mesh.get': { params: Empty; result: MeshGetResult };
+  'macros.list': { params: Empty; result: MacrosResult };
   /** Set the live G-code offset of the given axes (mm); applies at the next planned move, also while printing. */
   'gcode_offset.set': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
   /** Add to the live G-code offset (mm per axis, at most max-change each). */

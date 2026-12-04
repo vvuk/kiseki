@@ -154,8 +154,11 @@ fn home(c: &LocalClient) {
 }
 
 fn start(c: &LocalClient, file: &str) -> Result<JobStartResult, ApiError> {
-    c.call(Call::JobStart(JobStartParams { file: file.into() }))
-        .map(|v| serde_json::from_value(v).unwrap())
+    c.call(Call::JobStart(JobStartParams {
+        file: file.into(),
+        run: None,
+    }))
+    .map(|v| serde_json::from_value(v).unwrap())
 }
 
 fn estop(c: &LocalClient) -> EstopResult {
@@ -414,6 +417,7 @@ fn pause_resume_and_typed_calls_refused_while_printing() {
         Call::MachineRecover,
         Call::JobStart(JobStartParams {
             file: "ring.gcode".into(),
+            run: None,
         }),
     ] {
         let m = call.method();
@@ -590,6 +594,7 @@ fn estop_mid_move_halts_within_the_bound() {
         Call::MachineEnable,
         Call::JobStart(JobStartParams {
             file: "ring.gcode".into(),
+            run: None,
         }),
     ] {
         let e = c.call(call).unwrap_err();
@@ -1219,6 +1224,7 @@ fn estop_cancels_everything_queued() {
     queued.push(c.send(Call::MachineDisable));
     queued.push(c.send(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     })));
     r.sleep(100);
     let d = other.state().unwrap();
@@ -1449,6 +1455,7 @@ fn shutdown_during_a_job_start_ends_promptly() {
         let (mut r, c) = Rig::up(seed, &[("ring.gcode", &text)]);
         let _id = c.send(Call::JobStart(JobStartParams {
             file: "ring.gcode".into(),
+            run: None,
         }));
         r.sleep(ms);
         let t0 = r.clock.now();

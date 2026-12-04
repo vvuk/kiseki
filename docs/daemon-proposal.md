@@ -273,7 +273,9 @@ shared crate, `kiseki-httpd`. One front door for both is slice 4.
 
 * **Files.** One flat directory, `<data>/gcode/` (`--data DIR`, default
   `$XDG_DATA_HOME/kiseki/<printer>/`). Slice 1: `files.list` and
-  `job.start {"file": NAME}` only; files get there by `scp` or a slicer's
+  `job.start {"file": NAME}` only (since the macros of extensions slice
+  1 also `job.start {"run": "MACRO KEY=VALUE..."}`: one macro call as the
+  job, its `PROGRESS` the progress); files get there by `scp` or a slicer's
   output folder. Slice 3: upload (`PUT /api/files/NAME` on the TCP port,
   written to a temporary name and renamed), `files.delete`, a size cap.
   Names are single path components (no separators, no `..`, no leading
@@ -604,6 +606,7 @@ socket).
 | `heater.calibrate` `{heater, target, fan?}` | queued | `{heater, model{gain,time_constant,dead_time,fan_loss,ambient}, rms, seconds, samples, config_text, output}` | slice 3: several minutes, heater energised, `progress` events; `machine.abort` ends it with the heater off (no fault), `estop` through the halt |
 | `probe.at` `{x, y}` | queued | `{nozzle, probe, z, samples, spread, output, machine}` | slice 3: one switch-probe measurement, X/Y/Z homed |
 | `mesh.get` | read | `{mesh, age_s}` | slice 3: the bed mesh from the last look at the machine (`null`: none) |
+| `macros.list` | read | `{macros: [{name, description, visible, group, params: [{name, type, default, min, max}]}]}` | extensions slice 1: the config's G-code macros by name, hidden ones included (`visible: false`); defaults as written, min/max as decimal text |
 | `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
 | `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
 | `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; answered from what was asked of the job so far, not from the runner's status (which follows up to 100 ms later): a resume right after a pause is taken, a pause or resume after a cancel is refused "cancelling", a second cancel is accepted; refused `state` when there is nothing to act on |

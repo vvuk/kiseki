@@ -423,6 +423,8 @@ struct Shared {
     config: Mutex<ConfigState>,
     /// A config loaded (at start or by a reload): a machine can come up.
     config_ok: AtomicBool,
+    /// `macros.list`: the macros of the config in use.
+    macros: Mutex<Vec<kiseki_api::MacroInfo>>,
     gcode_dir: PathBuf,
     /// Job files given by path from inside the process
     /// ([`DaemonHandle::start_job_path`]), by (client, request id): taken
@@ -1127,6 +1129,7 @@ impl Daemon {
             },
             config: Mutex::new(config),
             config_ok: AtomicBool::new(config_ok),
+            macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
             gcode_dir,
             job_paths: Mutex::default(),
             unknown,
@@ -1685,7 +1688,11 @@ impl DaemonHandle {
             |n| n.to_string_lossy().into_owned(),
         );
         lock(&self.shared.job_paths).insert((c.0, id), path.to_path_buf());
-        self.submit(c, id, Call::JobStart(kiseki_api::JobStartParams { file }));
+        self.submit(
+            c,
+            id,
+            Call::JobStart(kiseki_api::JobStartParams { file, run: None }),
+        );
     }
 
     /// Emergency stop from outside the API (the SIGUSR1 thread of
@@ -2514,6 +2521,13 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
         Call::MeshGet => s.respond_ok(c, id, &mesh_get(s)),
+        Call::MacrosList => s.respond_ok(
+            c,
+            id,
+            &kiseki_api::MacrosResult {
+                macros: lock(&s.macros).clone(),
+            },
+        ),
         Call::GcodeOffsetSet(ref p) | Call::GcodeOffsetAdjust(ref p) => {
             let v = [p.x, p.y, p.z];
             let change = if matches!(call, Call::GcodeOffsetSet(_)) {
@@ -2719,7 +2733,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     if let Call::JobStart(p) = &call {
                         // From here on nothing else queues (decision 7).
                         let mut l = lock(&s.live);
-                        if l.uploading.contains_key(&p.file) {
+                        if p.run.is_none() && l.uploading.contains_key(&p.file) {
                             drop(l);
                             drop(q);
                             let e = ApiError::state(
@@ -2732,7 +2746,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             return refuse(e);
                         }
                         l.starting = true;
-                        l.job_file = Some(p.file.clone());
+                        l.job_file = Some(p.run.clone().unwrap_or_else(|| p.file.clone()));
                     }
                     q.items.push_back(Queued {
                         client: c,
@@ -3391,7 +3405,7 @@ impl CommandThread {
                 s.refresh(true);
                 s.respond(client, Some(id), r);
             }
-            Call::JobStart(p) => self.job(&m, client, id, &p.file, estop_seq),
+            Call::JobStart(p) => self.job(&m, client, id, &p.file, p.run.as_deref(), estop_seq),
             Call::MachineEndstops => {
                 let r = m
                     .endstops()
@@ -3878,6 +3892,7 @@ impl CommandThread {
         // The new config from here on, also when the bring-up below fails
         // (the retry in `no-device` then uses it).
         s.gcode_offset.set_max_change(new.gcode_offset.max_change);
+        *lock(&s.macros) = convert::macros(&new);
         self.cfg = Some(new);
         {
             let mut c = lock(&s.config);
@@ -3960,11 +3975,38 @@ impl CommandThread {
             self.s.queue.lock().aborted = true;
             m.abort();
         }
+        // A macro looks at the abort mark and the shutdown between its
+        // steps (an emergency stop halts the machine: its next line fails).
+        let sh = self.s.clone();
+        self.it.macro_check = Some(kiseki_gcode::MacroCheck(Arc::new(move || {
+            if sh.queue.lock().aborted {
+                Err("aborted (machine.abort)".into())
+            } else if sh.stopping.load(Ordering::SeqCst) {
+                Err("the daemon is shutting down".into())
+            } else {
+                Ok(())
+            }
+        })));
         let r = self.it.run_line(m, line, n);
         if self.s.queue.lock().aborted {
             m.abort();
         }
         r.map(|o| o.into_iter().collect())
+    }
+
+    /// A console or batch line's error; a macro that a `machine.abort`
+    /// ended (its check, or a line of it the abort cut short) is
+    /// answered `cancelled`, as a plain line's motion is.
+    fn line_error(&self, m: &Machine, e: &GcodeError) -> ApiError {
+        if matches!(e, GcodeError::Macro { .. })
+            && !matches!(m.state(), State::Faulted(_))
+            && self.s.queue.lock().aborted
+        {
+            let mut a = gcode_error(m, e);
+            a.code = ErrorCode::Cancelled;
+            return a;
+        }
+        gcode_error(m, e)
     }
 
     /// After a console line or batch (its motion has ended): an abort
@@ -3980,7 +4022,7 @@ impl CommandThread {
     fn console_line(&mut self, m: &Machine, line: &str) -> Result<OutputResult, ApiError> {
         let out = self
             .run_console_line(m, line, 1)
-            .map_err(|e| gcode_error(m, &e))?;
+            .map_err(|e| self.line_error(m, &e))?;
         m.wait_idle().map_err(|e| self.wait_error(m, &e))?;
         Ok(OutputResult {
             output: out.into_iter().collect(),
@@ -4050,7 +4092,7 @@ impl CommandThread {
                     failed = Some(BatchFailure {
                         line: n,
                         text: line.clone(),
-                        error: gcode_error(m, &e),
+                        error: self.line_error(m, &e),
                     });
                     break;
                 }
@@ -4213,13 +4255,41 @@ impl CommandThread {
 
     /// `job.start`: answered when the job has started; occupies this
     /// thread until the job's final state.
-    fn job(&mut self, m: &Arc<Machine>, client: ClientId, id: u64, file: &str, estop_seq: u64) {
+    fn job(
+        &mut self,
+        m: &Arc<Machine>,
+        client: ClientId,
+        id: u64,
+        file: &str,
+        run: Option<&str>,
+        estop_seq: u64,
+    ) {
         let s = self.s.clone();
         let given = lock(&s.job_paths).remove(&(client.0, id));
+        let both = run.is_some() && !file.is_empty();
+        // A macro job is named by its call line.
+        let file = run.map_or(file, str::trim);
         let open = || -> Result<Job, ApiError> {
-            let path = match given {
-                Some(p) => p,
-                None => files::resolve(&s.gcode_dir, file)?,
+            let path = match (&given, run) {
+                (_, Some(line)) => {
+                    if both {
+                        return Err(ApiError::new(
+                            ErrorCode::BadRequest,
+                            "job.start: give `file` or `run`, not both",
+                        ));
+                    }
+                    if m.config().macros.called_by(line).is_none() {
+                        return Err(ApiError::new(
+                            ErrorCode::BadRequest,
+                            format!(
+                                "job.start: `{line}` does not call a macro of the config (run takes one macro call; a file is `file`)"
+                            ),
+                        ));
+                    }
+                    None
+                }
+                (Some(p), None) => Some(p.clone()),
+                (None, None) => Some(files::resolve(&s.gcode_dir, file)?),
             };
             // Not during an eddy calibration session (PROPOSED, review of
             // slice 1): it would switch heaters on and then fail at its
@@ -4243,16 +4313,18 @@ impl CommandThread {
                     format!("job.start: the machine is {}", m.state()),
                 ));
             }
-            Job::open(
-                &path,
-                JobOptions {
-                    unknown: s.unknown.clone(),
-                    status_interval: s.job_status_interval,
-                    gcode_offset: s.gcode_offset.clone(),
-                    offset_applied: self.it.offset_applied,
-                },
-            )
-            .map_err(|e| ApiError::new(ErrorCode::Io, format!("{file}: {e}")))
+            let opts = JobOptions {
+                unknown: s.unknown.clone(),
+                status_interval: s.job_status_interval,
+                gcode_offset: s.gcode_offset.clone(),
+                offset_applied: self.it.offset_applied,
+                macro_job: false,
+            };
+            match path {
+                None => Ok(Job::macro_call(file, opts)),
+                Some(path) => Job::open(&path, opts)
+                    .map_err(|e| ApiError::new(ErrorCode::Io, format!("{file}: {e}"))),
+            }
         };
         // The job becomes visible under the lock an `estop` latches with:
         // a stop that came while the file was opened (or the motors were
@@ -4389,6 +4461,16 @@ fn machine_error(m: &Machine, e: &MachineError) -> ApiError {
 
 fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
     match e {
+        GcodeError::Macro {
+            msg,
+            source: Some(source),
+            ..
+        } => {
+            let mut a = machine_error(m, source);
+            a.message = msg.clone();
+            a
+        }
+        GcodeError::Macro { msg, .. } => ApiError::new(ErrorCode::Refused, msg.clone()),
         GcodeError::Machine { source, .. } => machine_error(m, source),
         GcodeError::Parse { msg, .. } => ApiError::new(ErrorCode::Refused, msg.clone()),
         GcodeError::Io(e) => ApiError::new(ErrorCode::Io, e.to_string()),

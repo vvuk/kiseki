@@ -26,6 +26,7 @@ pub mod eddy_probe;
 pub mod firmware_options;
 pub mod gcode_offset;
 pub(crate) mod i2c_bus;
+pub mod macros;
 pub mod mesh;
 pub mod neopixel;
 mod parse;
@@ -988,6 +989,8 @@ pub struct PrinterConfig {
     pub bed_mesh: Option<mesh::BedMeshConfig>,
     /// Limits of the live G-code offset (`gcode-offset`; defaults when absent).
     pub gcode_offset: gcode_offset::GcodeOffsetConfig,
+    /// Extended G-code macros (`gcode-macro` nodes), compiled.
+    pub macros: macros::Macros,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -1983,6 +1986,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_probing = None;
     let mut raw_gcode_offset = None;
     let mut raw_mesh = None;
+    let mut raw_macros = Vec::new();
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -2009,6 +2013,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Probing(p) => raw_probing = Some(p),
             Top::GcodeOffset(g) => raw_gcode_offset = Some(g),
             Top::BedMesh(m) => raw_mesh = Some(m),
+            Top::Macro(m) => raw_macros.push(m),
             Top::Skipped => {}
         }
     }
@@ -3035,7 +3040,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     if let Some(d) = x_heater_err {
         return Err(Error(vec![d]));
     }
-    Ok(PrinterConfig {
+    let mut cfg = PrinterConfig {
         machine,
         file: path.to_path_buf(),
         devices,
@@ -3053,6 +3058,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         probing,
         bed_mesh,
         gcode_offset: raw_gcode_offset.unwrap_or_default(),
+        macros: macros::Macros::default(),
         warnings,
-    })
+    };
+    cfg.macros = macros::compile(&raw_macros, &cfg).map_err(Error)?;
+    for d in &cfg.macros.0 {
+        let lower = d.name.to_ascii_lowercase();
+        if macros::CLIENT_WORDS.contains(&lower.as_str()) {
+            cfg.warnings.push(d.origin.diag(
+                format!(
+                    "macro {}: `{lower}` is also a kiseki-cli console command; typed in lower case it runs that command, in upper case this macro",
+                    d.name
+                ),
+                Some("rename the macro to avoid the confusion".into()),
+            ));
+        }
+    }
+    Ok(cfg)
 }

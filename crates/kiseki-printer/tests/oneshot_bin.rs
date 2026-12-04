@@ -145,6 +145,35 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     let o = finish(Proc::new(&mut c), 60);
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     std::fs::remove_file(&bad).unwrap();
+    // A macro body error is a config error with the body's line.
+    let badm = tmp.0.join("badm.kdl");
+    std::fs::write(
+        &badm,
+        "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\ngcode-macro \"M\" {\n    gcode \"\"\"\n        G28\n        G1 X{nope}\n        \"\"\"\n}\n",
+    )
+    .unwrap();
+    let dirs = root().join("configs/printers");
+    let boards = root().join("configs/boards");
+    let mut c = cmd_with(
+        &badm,
+        &tmp,
+        &rt,
+        &[
+            "--include-dir",
+            dirs.to_str().unwrap(),
+            "--board-dir",
+            boards.to_str().unwrap(),
+            "check",
+        ],
+    );
+    let o = finish(Proc::new(&mut c), 60);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("badm.kdl:6:14") && text(&o).contains("unknown name `nope`"),
+        "{}",
+        text(&o)
+    );
+    std::fs::remove_file(&badm).unwrap();
 
     for args in [
         &["run"][..],

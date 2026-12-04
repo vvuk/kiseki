@@ -29,7 +29,7 @@ older text.
 - A **dispatch table** in front of the G-code interpreter: built-in
   commands, macros and extension commands look the same to a console
   line, a G-code file and the API.
-- **Extended G-code macros** (section 4): `macro` nodes in the printer
+- **Extended G-code macros** (section 4): `gcode-macro` nodes in the printer
   config whose body is G-code with parameters, `{}` expressions over live
   printer state, and control lines (`IF`, `WHILE`, `LET`), evaluated line
   by line. No Python needed.
@@ -246,7 +246,7 @@ User decision (2026-12-03): macros are declared **in the printer config**
 in a KDL file of their own and `include`s it, as for any other node.
 
 ```kdl
-macro "PRINT_START" {
+gcode-macro "PRINT_START" {
     description "Heat, home, mesh, prime"
     param "BED" type="number" default=60 min=0 max=120
     param "EXTRUDER" type="number" default=210 min=0 max=300
@@ -258,7 +258,7 @@ macro "PRINT_START" {
 }
 ```
 
-- `macro "NAME"`: the name in the extended-command form the parser
+- `gcode-macro "NAME"`: the name in the extended-command form the parser
   already recognises (`command_name` in `kiseki-gcode`: upper-case
   letters, digits, `_`, not a `G`/`M`/`T` number).
 - `description "..."`: one line for lists and help.
@@ -276,6 +276,13 @@ macro "PRINT_START" {
   relative to the config file that declares the macro.
 - `restore-modes=#false` on the node: the macro does not restore the
   positioning and extrusion modes when it ends (4.7).
+- `visible=#false` and `group="name"` on the node (user, 2026-12-03):
+  hints for front ends that list macros (hide it; a label to group by).
+  They change nothing about calling it. `macros.list` gives every macro
+  with its description, parameters (type, default as written, min, max),
+  `visible` and `group`.
+- The node is `gcode-macro` (user, 2026-12-03, asked as "gcode_macro";
+  hyphenated like every config node). One constant (`macros::NODE`).
 
 An error in a body names the config file (or the body file) and the real
 line in it, and the column.
@@ -731,7 +738,7 @@ As an extended G-code macro in the printer config (as shipped in
 extruder):
 
 ```kdl
-macro "PA_TOWER" {
+gcode-macro "PA_TOWER" group="calibration" {
     description "Pressure-advance tower: single-wall square, advance rises with Z"
     param "START" type="number" default=0 min=0 max=2
     param "END" type="number" default=1 min=0 max=2
@@ -844,7 +851,7 @@ lines from the loop take the same path as file lines (4.7).
 ### 7.2 PRINT_START
 
 ```kdl
-macro "PRINT_START" {
+gcode-macro "PRINT_START" {
     description "Heat, home, mesh, prime"
     param "BED" type="number" default=60 min=0 max=120
     param "EXTRUDER" type="number" default=210 min=0 max=300
@@ -957,7 +964,7 @@ Sizes: rough lines of Rust (or Python) including tests.
 
 | slice | bean | content | touches | size |
 |---|---|---|---|---|
-| **1. Dispatch table and extended G-code macros** | ksk-iimw | `macro` config nodes and the body lexer (4.1, 4.2), expression parser, type checker and evaluator with file/line/column errors, `printer.*` names (4.4), control lines and bounds (4.5), compiled steps run through the caller's `Interpreter`, pause/cancel hook from the job runner, dispatch table (`Builtin`, `Macro`), `job.start {run}` with `PROGRESS`, the modal-state rule, `PA_TOWER` shipped in the Ender config; virtual-time tests: the tower under the daemon on the simulator is one lookahead run per layer, cancel and pause mid-loop, `WHILE` cap, load errors with positions, no change to any existing test G-code file; user guide page | `kiseki-gcode` new `macros` module (1400), `kiseki-config` (200), `kiseki-printer` (300), `kiseki-api` (50), docs | about 2000 |
+| **1. Dispatch table and extended G-code macros** | ksk-iimw | `gcode-macro` config nodes and the body lexer (4.1, 4.2), expression parser, type checker and evaluator with file/line/column errors, `printer.*` names (4.4), control lines and bounds (4.5), compiled steps run through the caller's `Interpreter`, pause/cancel hook from the job runner, dispatch table (`Builtin`, `Macro`), `job.start {run}` with `PROGRESS`, the modal-state rule, `PA_TOWER` shipped in the Ender config; virtual-time tests: the tower under the daemon on the simulator is one lookahead run per layer, cancel and pause mid-loop, `WHILE` cap, load errors with positions, no change to any existing test G-code file; user guide page | `kiseki-gcode` new `macros` module (1400), `kiseki-config` (200), `kiseki-printer` (300), `kiseki-api` (50), docs | about 2000 |
 | **2. Sessions and the host protocol, Rust stand-in** | ksk-zxkq | `session.open/close/call` with accepted semantics (`gcode`, `move`, `pa`, `idle`, `home`), `motion.position`, `heater.set_target`; dispatch `Extension` entries; bridge thread with lockstep; `ext.hello/register/command.add/yield/log`; Rust stand-in host; tests: a loop of 200 moves is one run, falling behind gives a planned stop, cancel mid-loop, estop, hung host, same seed same log | `kiseki-api` (400), `kiseki-printer` (1400), `kiseki-gcode` (50) | about 1850 |
 | **3. Python host** | ksk-rxbo | `kiseki_ext` package (host, loop, printer, wire, testing); `extensions` config block; process start, stderr capture, restart policy, `ext` state; `ext.progress`, `p.config`; the Python `PA_TOWER` as the end-to-end test with real Python; `python3 -m unittest` in the checks; user guide page | `python/` (1200 Python), `kiseki-config` (250), `kiseki-printer` (500), `kiseki-api` (100), docs | about 2050 |
 | **4. Waits, state, handles** | ksk-m19p | `wait.temperature`, `wait.state` off the command thread; `ext.state.set`; move handles with done and print times; the Python `PRINT_START` as a test; web console lists commands (macros and extensions) with help | `kiseki-printer` (700), `kiseki-machine` move sequence (200), `python/` (300), `web/` (200) | about 1400 |
@@ -975,7 +982,7 @@ streams, per-move hooks, in-process Python, `{}` on console lines.
 | decisions.md "Design intentions": Python in-process on one interpreter thread | separate process (user, 2026-12-03); replaced there |
 | extensions-and-api.md: two declared API layers | one API plus the `ext.*` namespace and per-extension namespaces (3.1) |
 | extensions-and-api.md: per-move hooks allowed, batched | out of scope for now (user, 2026-12-03); section 9 |
-| config.md "Macros": "Klipper-style G-code macros with Jinja-type templates" | extended G-code in `macro` nodes of the printer config, `{}` expressions evaluated line by line (section 4); no templates |
+| config.md "Macros": "Klipper-style G-code macros with Jinja-type templates" | extended G-code in `gcode-macro` nodes of the printer config, `{}` expressions evaluated line by line (section 4); no templates |
 | config.md: expression language candidates incl. minijinja, Rhai, Lua, "macros as host extensions" | our own small typed language (4.3); no second scripting engine (user, 2026-12-03) |
 | daemon-proposal.md section 7: an in-process caller is a participant thread submitting through `DaemonHandle` | the extension bridge is that participant; the interpreter is out of process |
 | daemon-proposal.md section 7: macros "expand to queued commands" | they run inside the caller's command on the caller's thread, line by line, not as separate queued commands (a separate queued command could be overtaken by another client's) |
@@ -1020,3 +1027,48 @@ decimal numbers, bools written `true`/`false`.
 Who may connect as a host (5.7) stays PROPOSED without a question:
 daemon-started hosts by socketpair, hand-started ones only when the
 config marks the host `external`.
+
+## As built: slice 1 (ksk-iimw, 2026-12-03)
+
+Section 4 as amended is what was built, on the simulator only (hwtest
+258 for the tower on the Ender 3). Where things are:
+
+- `crates/kiseki-config/src/macros/`: `mod.rs` parses `gcode-macro` nodes,
+  lexes bodies, compiles them to steps (`StepKind`), resolves `printer.`
+  names against the config, checks calls and recursion; `expr.rs` the
+  expression lexer, Pratt parser with type check and evaluator;
+  `number.rs` the number type (`Num`, over `rust_decimal` 1.43, MIT, no
+  default features; adds `arrayvec` and `num-traits` to the build).
+- `crates/kiseki-gcode/src/macros.rs`: `MacroRun`, the lazy evaluator:
+  one step per call, yields plain lines; frames for nested calls (depth
+  8), one `WHILE` pass budget per run (100 000, every level), mode
+  restore on end and unwind, `machine_stop` (a fault or shutdown since
+  the run started). Three loops run a macro, each looking at its stop
+  events before every step: `job.rs` `Runner::run_macro` (a file's
+  macro or the job's: cancel, pause, console lines, machine fault),
+  `job.rs` `Runner::console_macro` (a console macro during a job, on the
+  job's thread: the job's cancel ends it, answered `cancelled`; a fault
+  or emergency stop ends it; a pause waits for its end) and
+  `Interpreter::run_macro` (console and batch outside a job, one-shot
+  modes, a file run by `Interpreter::run`: the caller's `macro_check`,
+  in the daemon `machine.abort` and shutdown, and machine fault).
+- Load checks added in the fix round: definite assignment of locals (a
+  forward data-flow pass over the steps), a `*` outside `{}` in a command
+  line (it would be a checksum), a call key given twice; a macro named
+  like a one-word `kiseki-cli` command loads with a warning.
+- `job.start {"run": "..."}` (`kiseki-api`, `kiseki-printer`),
+  `kiseki-cli print --run`; a macro job's progress is its `PROGRESS`,
+  applied at print time through the job's markers.
+- `kiseki-printer check` reports macro errors with file, line, column.
+
+Deviations from the text above: none of substance. Rounded results
+(`/`, `%`, `sqrt` when not exact, `pi`) are tracked as inexact, so
+`+ - *` on them round instead of failing; exact values never round
+silently. The shipped `PA_TOWER` (in `ender3-skr-mini-eddy.kdl`) adds to
+the listing in 7.1 a prime line 5 mm in front of the tower (in the
+bed-fit check) and refuses a hotend below 170 °C before it moves. At its
+`END` maximum of 2 on that Ender (extruder 10 mm/s, 500 mm/s²) the
+planner's advance reserve (7 mm/s, filament acceleration 2.5 mm/s²)
+slows the tower's sides to about 67 mm/s² of toolhead acceleration and
+caps them at 80 mm/s, above `FEED`; nothing is refused (test
+`the_pa_tower_at_the_largest_advance_is_slowed_not_refused`).

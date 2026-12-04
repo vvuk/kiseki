@@ -27,7 +27,7 @@
 //!   clear-queue                  drop the queued commands not yet started
 //!   reload                       load the config file again (exit 1: it does not load)
 //!   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
-//!   print NAME [--no-wait] | pause | resume | cancel
+//!   print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
 //!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
 //!   probe-at X Y                 one switch-probe measurement
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
@@ -440,7 +440,7 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
   enable | disable | recover | reconnect | estop | abort | skip-dwell | clear-queue | reload
   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
-  print NAME [--no-wait] | pause | resume | cancel
+  print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
   console                      interactive session (line editing on a terminal)
@@ -746,10 +746,24 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
         }
         "print" => {
             let wait = !console && !rest.contains(&"--no-wait");
+            // `print --run MACRO KEY=VALUE...`: one macro call is the job.
+            if let Some(i) = rest.iter().position(|a| *a == "--run") {
+                let call: Vec<&str> = rest[i + 1..]
+                    .iter()
+                    .copied()
+                    .filter(|a| *a != "--no-wait")
+                    .collect();
+                if call.is_empty() {
+                    return Err(Fail::usage(
+                        "print --run MACRO [KEY=VALUE]... (a macro of the config)",
+                    ));
+                }
+                return print(c, "", Some(call.join(" ")), wait, out);
+            }
             let file = rest.iter().find(|a| !a.starts_with("--")).ok_or_else(|| {
-                Fail::usage("print NAME (a name in the daemon's G-code directory: `files`)")
+                Fail::usage("print NAME (a name in the daemon's G-code directory: `files`), or print --run MACRO [KEY=VALUE]...")
             })?;
-            return print(c, file, wait, out);
+            return print(c, file, None, wait, out);
         }
         w if immediate_call(w).is_some() => {
             let call = immediate_call(w).ok_or("immediate")?;
@@ -942,7 +956,13 @@ fn is_final(state: &str) -> bool {
     matches!(state, "done" | "cancelled" | "failed")
 }
 
-fn print(c: &mut Conn, file: &str, wait: bool, out: &mut dyn Write) -> Res<u8> {
+fn print(
+    c: &mut Conn,
+    file: &str,
+    run: Option<String>,
+    wait: bool,
+    out: &mut dyn Write,
+) -> Res<u8> {
     // Subscribed first, so that no status of a short job is missed.
     let mut seen: Vec<JobStatus> = Vec::new();
     if wait {
@@ -953,11 +973,17 @@ fn print(c: &mut Conn, file: &str, wait: bool, out: &mut dyn Write) -> Res<u8> {
             |_| {},
         )?;
     }
-    let s: JobStartResult = c.call(&Call::JobStart(JobStartParams { file: file.into() }), |n| {
-        if let Notification::Job(j) = n {
-            seen.push(j);
-        }
-    })?;
+    let s: JobStartResult = c.call(
+        &Call::JobStart(JobStartParams {
+            file: file.into(),
+            run,
+        }),
+        |n| {
+            if let Notification::Job(j) = n {
+                seen.push(j);
+            }
+        },
+    )?;
     writeln!(
         out,
         "job {} started ({} lines)",
@@ -1270,6 +1296,20 @@ fn parse_offset(rest: &[&str]) -> Result<Option<Call>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_knows_the_one_word_commands() {
+        // A macro named like one of these gets a load warning
+        // (`kiseki_config::macros::CLIENT_WORDS`).
+        for c in COMMANDS {
+            if !c.contains('-') {
+                assert!(
+                    kiseki_config::macros::CLIENT_WORDS.contains(&c),
+                    "{c} missing from kiseki_config::macros::CLIENT_WORDS"
+                );
+            }
+        }
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

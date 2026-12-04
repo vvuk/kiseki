@@ -604,6 +604,7 @@ fn job_start_is_refused_during_a_session() {
     let e = c
         .call(Call::JobStart(kiseki_api::JobStartParams {
             file: "j.gcode".into(),
+            run: None,
         }))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::State, "{e}");

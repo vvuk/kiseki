@@ -16,7 +16,9 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   host daemon (slices 1 to 3b, eddy calibration) with its one-shot modes,
   its CLI client and console and the web control and calibration pages,
   and the firmware build and flash tool (`cargo build-fw`, `--flash`
-  against simulated bootloaders).
+  against simulated bootloaders), extended G-code macros in the printer
+  config with the pressure-advance tower (`docs/user/12-macros.md`;
+  hwtest 258).
 * **Hardware:** the SKR Mini E3 V3.0 in an Ender 3 and a BTT Eddy USB
   (RP2040) on the same printer. Session of 2026-11-30
   (then `ender3-hwtest.kdl`; the session configs are merged into
@@ -169,7 +171,8 @@ run on hardware.
 | Python extensions | `docs/extensions-and-api.md` |
 | CAN stop broadcast | `docs/triggered-stops.md` |
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |
-| config overlays, conditionals, macros | `docs/config.md` |
+| config overlays, conditionals | `docs/config.md` |
+| extensions slices 2 to 5 (Python, sessions) | `docs/extensions-proposal.md` |
 
 ## In progress
 

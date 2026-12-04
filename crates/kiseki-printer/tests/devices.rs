@@ -267,6 +267,7 @@ fn a_device_lost_mid_job_faults_and_only_an_explicit_reconnect_brings_it_back() 
     .unwrap();
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     wait(&c, 600, |d| {
@@ -394,6 +395,7 @@ fn reconnect_is_refused_while_printing_and_while_connecting() {
     wait(&c, 30, |d| d.summary == Summary::Idle);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     let e = c.call(Call::SessionReconnect).unwrap_err();

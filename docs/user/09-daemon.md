@@ -119,7 +119,7 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `eddy status\|start\|accept\|abort` | eddy probe calibration (below) |
 | `offset [z+MM\|z-MM ... \| z=MM ...]` | the live G-code offset (`SET_GCODE_OFFSET`): `offset z-0.02` adds, `offset z=0.1 x=0.2` sets (one form per call); answered at once, also while a print runs; no argument shows it |
 | `files`, `upload LOCAL [NAME] [--http ADDR:PORT]`, `delete NAME` | the G-code directory |
-| `print NAME [--no-wait]`, `pause`, `resume`, `cancel` | a print job; `print` follows it (interrupting the client leaves the job running) |
+| `print NAME [--no-wait]`, `print --run MACRO [KEY=VALUE]...`, `pause`, `resume`, `cancel` | a print job (a file, or one macro call: [Macros](12-macros.md)); `print` follows it (interrupting the client leaves the job running) |
 | `estop` | emergency stop |
 | `abort` | end the running console command (below) |
 | `skip-dwell` | end the `G4` being waited out; the next line runs |

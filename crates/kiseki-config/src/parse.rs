@@ -35,6 +35,7 @@ pub(crate) enum Top {
     Probing(crate::probing::ProbingConfig),
     GcodeOffset(crate::gcode_offset::GcodeOffsetConfig),
     BedMesh(crate::mesh::RawMesh),
+    Macro(crate::macros::RawMacro),
     /// A named node a firmware build does not read: kept by name only, so the
     /// one-namespace check sees it (`Mode::Firmware`).
     Skipped,
@@ -82,13 +83,14 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "temperature-sensor",
     "led",
     "neopixel",
+    crate::macros::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, gcode-macro";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
-const NOT_YET: &[&str] = &["macro"];
+const NOT_YET: &[&str] = &[];
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware";
 
@@ -341,6 +343,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 None,
                 Top::BedMesh(crate::mesh::bed_mesh(ctx, node)?),
             )
+        }
+        crate::macros::NODE => {
+            shape(ctx, node, 1, crate::macros::NODE_PROPS, true);
+            let name = name_arg(ctx, node)?;
+            let m = crate::macros::macro_node(ctx, node, name.clone())?;
+            (crate::macros::NODE, Some(name), Top::Macro(m))
         }
         "input-shaper" | "pressure-advance" => {
             ctx.err_help(
@@ -1559,4 +1567,17 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
         }
     }
     ok.then_some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The list in messages names the macro node by its constant.
+    #[test]
+    fn top_types_name_the_macro_node() {
+        assert!(
+            super::TOP_TYPES
+                .split(", ")
+                .any(|t| t == crate::macros::NODE)
+        );
+    }
 }

@@ -367,6 +367,7 @@ fn reload_is_refused_while_printing() {
     home(&c);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     r.set_next(Ok(changed()));
@@ -693,6 +694,7 @@ fn skip_ends_a_job_dwell_and_the_job_continues() {
     let t0 = r.clock.now();
     c.call(Call::JobStart(JobStartParams {
         file: "dwell.gcode".into(),
+        run: None,
     }))
     .unwrap();
     // Wait (bounded) until the dwell is being waited out.
@@ -806,6 +808,7 @@ fn abort_is_refused_during_a_job() {
     home(&c);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     let e = abort(&c).unwrap_err();
@@ -873,6 +876,7 @@ fn queue_clear_cancels_the_waiters_and_keeps_the_running_command() {
         b.send(Call::MachineHome(HomeParams::default())),
         c.send(Call::JobStart(JobStartParams {
             file: "ring.gcode".into(),
+            run: None,
         })),
     ];
     r.sleep(30);
@@ -949,6 +953,7 @@ fn a_sighup_storm_leaves_the_log_alone() {
     home(&c);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     for _ in 0..300 {
@@ -1064,6 +1069,7 @@ fn reload_while_printing_with_console_lines_waiting() {
     home(&c);
     c.call(Call::JobStart(JobStartParams {
         file: "ring.gcode".into(),
+        run: None,
     }))
     .unwrap();
     // Past the start's homing and heat-up: printing lines.

@@ -242,7 +242,13 @@ pub struct HomeParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobStartParams {
     /// A file name in the daemon's G-code directory (one path component).
+    /// Empty (absent) when `run` is given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// Instead of a file: one macro call (`PA_TOWER START=0 END=0.06`)
+    /// that is the job; its `PROGRESS` lines are the job's progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// `files.delete` parameters.
@@ -439,6 +445,9 @@ pub enum Call {
     /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
     /// look at the machine.
     MeshGet,
+    /// `macros.list` -> [`MacrosResult`]: the G-code macros of the loaded
+    /// config, hidden ones included.
+    MacrosList,
     /// `machine.skip_dwell` -> [`SkipDwellResult`]: end the dwell (`G4`)
     /// being waited out now and go on with the next line (console, batch
     /// or job; also while printing). Nothing dropped, no fault; heat waits
@@ -455,7 +464,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 33] = [
+pub const METHODS: [(&str, Class); 34] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -487,6 +496,7 @@ pub const METHODS: [(&str, Class); 33] = [
     ("heater.calibrate", Class::Queued),
     ("probe.at", Class::Queued),
     ("mesh.get", Class::Read),
+    ("macros.list", Class::Read),
     ("gcode_offset.set", Class::Immediate),
     ("gcode_offset.adjust", Class::Immediate),
 ];
@@ -526,6 +536,7 @@ impl Call {
             Self::HeaterCalibrate(_) => "heater.calibrate",
             Self::ProbeAt(_) => "probe.at",
             Self::MeshGet => "mesh.get",
+            Self::MacrosList => "macros.list",
             Self::GcodeOffsetSet(_) => "gcode_offset.set",
             Self::GcodeOffsetAdjust(_) => "gcode_offset.adjust",
         }
@@ -605,6 +616,7 @@ impl Call {
             "heater.calibrate" => Self::HeaterCalibrate(p(method, params)?),
             "probe.at" => Self::ProbeAt(p(method, params)?),
             "mesh.get" => Self::MeshGet,
+            "macros.list" => Self::MacrosList,
             "gcode_offset.set" => Self::GcodeOffsetSet(p(method, params)?),
             "gcode_offset.adjust" => Self::GcodeOffsetAdjust(p(method, params)?),
             other => {
@@ -1132,6 +1144,46 @@ pub struct MeshGetResult {
     /// Seconds since the look at the machine it comes from (as
     /// `machine_age_s` of the state document).
     pub age_s: f64,
+}
+
+/// One parameter of a G-code macro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MacroParamInfo {
+    /// Upper case.
+    pub name: String,
+    /// `number`, `bool` or `string`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// The default as written (a value, or `{expr}` evaluated at the
+    /// call); `null`: required.
+    pub default: Option<String>,
+    /// Lowest number allowed (decimal text).
+    pub min: Option<String>,
+    /// Highest number allowed (decimal text).
+    pub max: Option<String>,
+}
+
+/// A G-code macro of the config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MacroInfo {
+    /// Upper case; called in any case.
+    pub name: String,
+    /// One line (may be empty).
+    pub description: String,
+    /// Front-end hint: `false` asks front ends that list macros to hide
+    /// it. It is callable either way.
+    pub visible: bool,
+    /// Front-end hint: a label to group macros by.
+    pub group: Option<String>,
+    /// Parameters, in declaration order.
+    pub params: Vec<MacroParamInfo>,
+}
+
+/// Result of `macros.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MacrosResult {
+    /// By name. Empty without a loaded config.
+    pub macros: Vec<MacroInfo>,
 }
 
 /// A file in the G-code directory.
@@ -1822,8 +1874,11 @@ mod tests {
             Call::MachineDisable,
             Call::MachineRecover,
             Call::SessionReconnect,
+            // Both fields, so the web shape check sees `run` (the daemon
+            // refuses the pair).
             Call::JobStart(JobStartParams {
                 file: "a.gcode".into(),
+                run: Some("PA_TOWER".into()),
             }),
             Call::JobPause,
             Call::JobResume,
@@ -1864,6 +1919,7 @@ mod tests {
             }),
             Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
             Call::MeshGet,
+            Call::MacrosList,
             Call::GcodeOffsetSet(GcodeOffsetParams {
                 x: None,
                 y: None,

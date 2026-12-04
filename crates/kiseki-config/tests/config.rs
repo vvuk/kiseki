@@ -406,8 +406,8 @@ fn errors_have_locations_and_suggestions() {
     let e = errors("misc", &[("p.kdl", &src)]);
     assert!(has(&e, "already used by stepper `stepper-x`"));
     assert!(has(&e, "stepper `left` drives no role"));
-    let e = errors("probe", &[("p.kdl", &format!("{MIN}macro \"p\" {{}}\n"))]);
-    assert!(has(&e, "`macro` is not supported yet"));
+    let e = errors("probe", &[("p.kdl", &format!("{MIN}macro \"P\" {{}}\n"))]);
+    assert!(has(&e, "gcode-macro"), "{e:?}");
     // A probe needs its bus and chip.
     let e = errors(
         "eddy_probe2",

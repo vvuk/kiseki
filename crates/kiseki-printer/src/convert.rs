@@ -370,3 +370,31 @@ pub(crate) fn gcode_offset(u: [f64; 3]) -> kiseki_api::GcodeOffsetState {
         z: u[2],
     }
 }
+
+/// `macros.list`: the config's macros, by name.
+pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroInfo> {
+    let mut v: Vec<_> = c
+        .macros
+        .0
+        .iter()
+        .map(|m| kiseki_api::MacroInfo {
+            name: m.name.clone(),
+            description: m.description.clone(),
+            visible: m.visible,
+            group: m.group.clone(),
+            params: m
+                .params
+                .iter()
+                .map(|p| kiseki_api::MacroParamInfo {
+                    name: p.name.clone(),
+                    ty: p.ty.name().to_string(),
+                    default: p.default_text.clone(),
+                    min: p.min.map(|x| x.text()),
+                    max: p.max.map(|x| x.text()),
+                })
+                .collect(),
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
+}

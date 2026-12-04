@@ -55,6 +55,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod job;
+pub mod macros;
 pub mod offset;
 #[cfg(feature = "sim")]
 pub mod sim;
@@ -392,6 +393,18 @@ pub enum GcodeError {
         /// Error.
         source: MachineError,
     },
+    /// A macro failed: where (macro, file and line, the levels that
+    /// called it) and why; the machine's error when a line of it failed
+    /// in the machine.
+    #[error("line {line}: {msg}")]
+    Macro {
+        /// 1-based line number of the call.
+        line: usize,
+        /// Where and what.
+        msg: String,
+        /// The machine's error, if a line failed there.
+        source: Option<Box<MachineError>>,
+    },
     /// Reading the input failed.
     #[error("read: {0}")]
     Io(#[from] std::io::Error),
@@ -489,10 +502,10 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
     let mut frequency = None;
     let mut damping = None;
     let pa = name == "SET_PRESSURE_ADVANCE";
-    for p in body.split_whitespace().skip(1) {
-        let (k, v) = p
-            .split_once('=')
-            .ok_or_else(|| format!("{name}: `{p}` is not KEY=VALUE"))?;
+    let t = body.trim_start();
+    let args = t.get(name.len().min(t.len())..).unwrap_or("");
+    for (k, v) in kiseki_config::macros::key_values(args).map_err(|e| format!("{name}: {e}"))? {
+        let (k, v) = (k.as_str(), v.as_str());
         let key = k.to_ascii_uppercase();
         let number = || -> Result<f64, String> {
             v.parse::<f64>()
@@ -844,46 +857,7 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     let Some(name) = command_name(&body) else {
         return Ok(None);
     };
-    const KNOWN: &[&str] = &[
-        "G0",
-        "G1",
-        "G4",
-        "G21",
-        "G28",
-        "G90",
-        "G91",
-        "G92",
-        "M17",
-        "M18",
-        "M82",
-        "M83",
-        "M84",
-        "M114",
-        "M220",
-        "M221",
-        "M400",
-        "M999",
-        "M104",
-        "M109",
-        "M140",
-        "M190",
-        "M105",
-        "M106",
-        "M107",
-        "Z_TILT_ADJUST",
-        "FORCE_MOVE",
-        "G29",
-        "BED_MESH_CALIBRATE",
-        "BED_MESH_CLEAR",
-        "M900",
-        "SET_PRESSURE_ADVANCE",
-        "SET_INPUT_SHAPER",
-        "SET_VELOCITY_LIMIT",
-        "SET_LED",
-        "SET_FAN",
-        "SET_GCODE_OFFSET",
-        "GET_GCODE_OFFSET",
-    ];
+    const KNOWN: &[&str] = kiseki_config::macros::BUILTIN_COMMANDS;
     let canon = |n: &str| -> String {
         // G01 -> G1.
         if !n.is_char_boundary(1) {
@@ -1181,6 +1155,19 @@ pub struct Interpreter {
     /// A print job runs this interpreter: `SET_GCODE_OFFSET MOVE=1` is
     /// refused.
     pub in_job: bool,
+    /// Asked between the steps of a macro run by [`Interpreter::run_line`]:
+    /// an error (an abort, an emergency stop) ends the macro with it.
+    pub macro_check: Option<MacroCheck>,
+}
+
+/// The check a macro makes between its steps ([`Interpreter::macro_check`]).
+#[derive(Clone)]
+pub struct MacroCheck(pub std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>);
+
+impl std::fmt::Debug for MacroCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MacroCheck")
+    }
 }
 
 /// A receiver of progress lines ([`Interpreter::progress`]): the
@@ -1218,6 +1205,7 @@ impl Default for Interpreter {
             gcode_offset: GcodeOffset::default(),
             offset_applied: [0.0; 3],
             in_job: false,
+            macro_check: None,
         }
     }
 }
@@ -1801,6 +1789,9 @@ impl Interpreter {
         line: &str,
         line_no: usize,
     ) -> Result<Option<String>, GcodeError> {
+        if let Some((def, args)) = macros::called(&m.config().macros, line) {
+            return self.run_macro(m, def, &args, line_no);
+        }
         let Some(c) = parse_line(line).map_err(|msg| GcodeError::Parse { line: line_no, msg })?
         else {
             return Ok(None);
@@ -1810,6 +1801,74 @@ impl Interpreter {
             line: line_no,
             source,
         })
+    }
+
+    /// Run a macro to its end through this interpreter (a console line, a
+    /// `gcode.batch` line, a line of [`Interpreter::run`]): each line it
+    /// yields is parsed and executed as a file line; [`Self::macro_check`]
+    /// is asked between steps. Returns the output (lines' replies and
+    /// `ECHO`s); `PROGRESS` is ignored here (it counts in a job).
+    pub fn run_macro(
+        &mut self,
+        m: &Machine,
+        def: std::sync::Arc<kiseki_config::macros::MacroDef>,
+        args: &str,
+        line_no: usize,
+    ) -> Result<Option<String>, GcodeError> {
+        let fail = |msg: String, source: Option<MachineError>| GcodeError::Macro {
+            line: line_no,
+            msg,
+            source: source.map(Box::new),
+        };
+        let mut run =
+            macros::MacroRun::start(def, args, m, self, "none").map_err(|e| fail(e, None))?;
+        let mut out = Vec::new();
+        let was_stopped = macros::is_stopped(m);
+        loop {
+            // Before every step (each `next` does one): the caller's check
+            // (the daemon: `machine.abort`, shutdown), then the machine (a
+            // fault or an emergency stop ends the macro even inside a loop
+            // with no command lines).
+            let stop = match &self.macro_check {
+                Some(c) => (c.0)().err(),
+                None => None,
+            }
+            .or_else(|| macros::machine_stop(m, was_stopped));
+            if let Some(e) = stop {
+                let at = run.location();
+                run.unwind(self);
+                return Err(fail(format!("{at}: {e}"), None));
+            }
+            let r = match run.next(m, self, "none") {
+                Ok(None) => break,
+                Ok(Some(macros::Yield::Line(t))) => match parse_line(&t) {
+                    Err(msg) => Err((format!("{t}: {msg}"), None)),
+                    Ok(None) => Ok(()),
+                    Ok(Some(c)) => {
+                        self.lines += 1;
+                        match self.execute(m, c) {
+                            Ok(s) => {
+                                out.extend(s);
+                                Ok(())
+                            }
+                            Err(e) => Err((format!("{t}: {e}"), Some(e))),
+                        }
+                    }
+                },
+                Ok(Some(macros::Yield::Echo(s))) => {
+                    out.push(s);
+                    Ok(())
+                }
+                Ok(Some(macros::Yield::Progress(..) | macros::Yield::Step)) => Ok(()),
+                Err(e) => Err((e, None)),
+            };
+            if let Err((msg, source)) = r {
+                let at = run.location();
+                run.unwind(self);
+                return Err(fail(format!("{at}: {msg}"), source));
+            }
+        }
+        Ok((!out.is_empty()).then(|| out.join("\n")))
     }
 
     /// Run every line of `input`, stopping at the first error; output
@@ -2191,6 +2250,17 @@ mod tests {
                 .unwrap_err()
                 .contains("unsupported word")
         );
+    }
+
+    /// The extended names the config treats as harmless are skipped here.
+    #[test]
+    fn harmless_names_agree_with_the_config() {
+        for n in kiseki_config::macros::HARMLESS_EXTENDED {
+            assert!(HARMLESS.contains(n), "{n}");
+        }
+        for n in HARMLESS.iter().filter(|n| !n.starts_with(['M', 'G'])) {
+            assert!(kiseki_config::macros::HARMLESS_EXTENDED.contains(n), "{n}");
+        }
     }
 
     #[test]

@@ -235,6 +235,30 @@ pub fn too_deep(src: &str) -> Option<usize> {
             continue;
         }
         match b[i] {
+            // Multi-line string: to the closing `"""`.
+            b'"' if b.get(i..i + 3) == Some(b"\"\"\"") => {
+                i += 3;
+                while i < b.len() && b.get(i..i + 3) != Some(b"\"\"\"") {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 2;
+            }
+            // Raw string `#"..."#`, `##"""..."""##`: to the quote and as many
+            // hashes (a hash elsewhere is not KDL syntax worth counting).
+            b'#' if matches!(b.get(i + 1), Some(b'#' | b'"')) => {
+                let hashes = b[i..].iter().take_while(|c| **c == b'#').count();
+                if b.get(i + hashes) == Some(&b'"') {
+                    let mut close = vec![b'"'];
+                    close.extend(std::iter::repeat_n(b'#', hashes));
+                    i += hashes + 1;
+                    while i < b.len() && b.get(i..i + close.len()) != Some(&close[..]) {
+                        i += 1;
+                    }
+                    i += close.len() - 1;
+                } else {
+                    i += hashes - 1;
+                }
+            }
             b'"' => {
                 i += 1;
                 while i < b.len() && b[i] != b'"' {
@@ -831,6 +855,40 @@ mod tests {
     }
 
     use super::*;
+
+    /// Multi-line and raw multi-line strings (macro bodies): parsed by the
+    /// kdl crate with the common indentation removed, one line per source
+    /// line; braces and quotes inside them do not count as nesting.
+    #[test]
+    fn multi_line_strings() {
+        let src = "m {\n    gcode \"\"\"\n        G1 X{a + 1}\n          ECHO \\\"q\\\"\n        \"\"\"\n    raw #\"\"\"\n        ECHO \"{x}\" ; {{{\n        \"\"\"#\n}\n";
+        let mut ctx = Ctx::new(Path::new("t.kdl"), src);
+        let doc = parse_document(&mut ctx).expect("parses");
+        let m = &doc.nodes()[0];
+        let g = children(m)[0].entries()[0]
+            .value()
+            .as_string()
+            .unwrap()
+            .to_string();
+        assert_eq!(g, "G1 X{a + 1}\n  ECHO \"q\"");
+        let r = children(m)[1].entries()[0]
+            .value()
+            .as_string()
+            .unwrap()
+            .to_string();
+        assert_eq!(r, "ECHO \"{x}\" ; {{{");
+        // The string's entry span starts on the line of the opening quotes.
+        let off = children(m)[0].entries()[0].span().offset();
+        assert_eq!(line_col(src, off).0, 2);
+        assert_eq!(too_deep(src), None);
+        let deep = format!(
+            "a {}{}\nb \"\"\"\n{}\n\"\"\"",
+            "{ x ".repeat(3),
+            "}".repeat(3),
+            "{".repeat(40)
+        );
+        assert_eq!(too_deep(&deep), None);
+    }
 
     #[test]
     fn suggestions() {

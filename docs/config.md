@@ -3,9 +3,9 @@
 Printer config format 1 is implemented by `crates/kiseki-config`: devices,
 steppers, kinematics, axes, endstops and homing, the extruder, heaters,
 fans, sensors, LEDs, probing, Z tilt, bed mesh, input shaping, pressure
-advance, the eddy-current probe and `include`/`remove`. Conditionals,
-overlays, configuring through the API and macros are design only
-("Design, not implemented" at the end). Board definition files are a
+advance, the eddy-current probe, `gcode-macro` nodes ("Macros" below) and
+`include`/`remove`. Conditionals, overlays and configuring through the API
+are design only ("Design, not implemented" at the end). Board definition files are a
 separate format: [board-definition.md](board-definition.md),
 `crates/kiseki-board`.
 
@@ -448,8 +448,8 @@ not exceed the TMC2209's full scale with the board's sense resistor
 (`0.325 V / (R + 0.02 Ohm) / sqrt 2`, 1.768 A for 0.11 Ohm). A Z homing
 `xy-position` must lie inside the X and Y limits.
 
-Reserved for later format versions (refused as "not supported yet"):
-`macro`.
+`gcode-macro "NAME" [restore-modes=#false] [visible=#false] [group="..."] { description; param ...; gcode }`:
+an extended G-code macro ("Macros" below).
 
 ### One namespace per config
 
@@ -468,10 +468,9 @@ every other named node by name, so the same check refuses the same clashes there
 
 The inventory (`crates/kiseki-config/src/parse.rs` `NAMED_TYPES`):
 `device`, `stepper`, `axis`, `heater`, `fan`, `temperature-sensor`,
-`led`, `neopixel`, `i2c-bus`, `eddy-probe`. Not in it: the singleton
-nodes (`machine`, `kinematics`, `extruder`, `probing`, `z-tilt`,
-`bed-mesh`) and children (a kinematics role, a `homing` block). Macros
-(design only, "Macros" below) would join it when they are built.
+`led`, `neopixel`, `i2c-bus`, `eddy-probe`, `gcode-macro`. Not in it: the
+singleton nodes (`machine`, `kinematics`, `extruder`, `probing`, `z-tilt`,
+`bed-mesh`) and children (a kinematics role, a `homing` block).
 Board objects are not in the config's namespace: they live in the
 board's (`docs/board-definition.md` "One namespace per board") and are
 referenced as `<device>:<name>`.
@@ -1081,6 +1080,49 @@ with `settings` (the chip settings it was made with), `frequency-range`,
   is re-run;
 * a damaged file is a load error.
 
+## Macros
+
+Built (slice 1 of [extensions-proposal.md](extensions-proposal.md),
+section 4 and "As built: slice 1"; user guide:
+[docs/user/12-macros.md](user/12-macros.md)).
+
+```kdl
+gcode-macro "PA_TOWER" {
+    description "..."
+    param "START" type="number" default=0 min=0 max=2
+    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}"
+    gcode """
+        ...extended G-code...
+        """
+}
+```
+
+| node | form |
+|---|---|
+| `gcode-macro "NAME"` | top-level, named (one namespace); upper-case name, not a `G`/`M`/`T` number, not a built-in command or control word; `restore-modes=#false` keeps the modes the body sets (default: `G90`/`G91` and `M82`/`M83` restored when it ends, ASSUMED); `visible=#false` (default `#true`) and `group="name"` (non-empty string, default none): hints for front ends, listed by `macros.list`, no effect on calling |
+| `description "..."` | optional, once |
+| `param "NAME" type="number\|bool\|string" [default=] [min=] [max=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only); no default = required; `min`/`max` for numbers |
+| `gcode "..."` or `gcode file="rel/path.gcode"` | the body: a (multi-line, raw) KDL string, common indentation removed, or a file relative to this config file; exactly once |
+
+The whole config is built first; then every body is compiled against it
+(`crates/kiseki-config/src/macros/`): expressions parsed and
+type-checked, `printer.` names resolved against the config's heaters,
+fans, sensors, axes and extruder, blocks matched, command words checked
+(built-in, harmless or a macro), the parameters of a call checked, the
+call graph searched for recursion, locals checked to be set on every
+path before they are read, a `*` outside `{}` in a command line refused.
+Every problem is a config error with the body's file, real line and
+column. A macro named like a one-word `kiseki-cli` console command
+(`PAUSE`) loads with a warning. `file=` is resolved against the config
+file's directory; an absolute path or `..` is accepted.
+
+Evaluation is incremental with live state, as intended since
+2026-11-25: each line's expressions are evaluated when that line runs.
+Queued versus instantaneous: `printer.position.*` is the queued view,
+`printer.now.position.*` the instantaneous one; temperatures, targets and
+fan duties are instantaneous (a target set by a queued `M104` is seen
+once it has executed).
+
 ## Design, not implemented
 
 Nothing below this heading is built.
@@ -1091,9 +1133,9 @@ Nothing below this heading is built.
   the config.
 - Includes use the same whole-node replace / explicit remove rules as board
   files.
-- Expression language for config conditions and macros: the macro
-  expression language of [extensions-proposal.md](extensions-proposal.md)
-  section 4 is PROPOSED for both (4.9 for conditionals).
+- Expression language for config conditions: the macro expression
+  language of [extensions-proposal.md](extensions-proposal.md) section 4
+  (built for macros) is PROPOSED for conditionals (4.9).
 - No compatibility with Klipper `printer.cfg`.
 
 ### Ownership: user files vs overlays
@@ -1118,40 +1160,11 @@ Nothing below this heading is built.
   say which.
 - Export of the effective config.
 
-### Macros
-
-> Designed in [extensions-proposal.md](extensions-proposal.md) section 4
-> (PROPOSED): extended G-code in macro files, with `{}` expressions and
-> control lines evaluated line by line (user direction 2026-12-03); no
-> templates, no second scripting engine. The list below is the older
-> intent; the proposal wins where they differ.
-
-- Both Python macros and Klipper-style G-code macros with Jinja-type
-  templates.
-- No Klipper macro compatibility.
-- **Incremental evaluation with live state.** A macro is not rendered to text
-  once at its start. It is evaluated command by command, and each command sees
-  variable and printer state as it is at that moment, including changes made by
-  earlier commands in the same macro. (Klipper expands the whole template
-  against a snapshot taken when the macro starts; Kiseki does not.)
-- **Queued versus instantaneous state** (decided 2026-11-25). Motion state
-  (position, velocity, acceleration and the like) has two views:
-  - *Queued* (the default): the state once everything queued before this
-    command has run. For position, that is where the toolhead will be when
-    this command executes.
-  - *Instantaneous*: the state right now, while earlier motion may still be
-    in progress. Available explicitly.
-
-  Measured values such as temperatures and other sensor readings only have an
-  instantaneous view. A macro that needs a reading taken after earlier motion
-  has physically finished must wait for the queue to drain first.
-  PROPOSED, not confirmed: the same split applies to any state that queued
-  commands set (fan speed, heater target), not only to motion state.
-
 ### Open
 
-- The KDL schema for what format 1 does not cover (macros, overlays). The
+- The KDL schema for what format 1 does not cover (overlays). The
   format 1 vocabulary itself is PROPOSED where the sections above say so.
 - Conditionals in the config.
 - Overlay file layout and naming.
-- Expression syntax (PROPOSED in extensions-proposal.md section 4.3).
+- Expression syntax for config conditionals (the macro language of
+  extensions-proposal.md section 4.3 is built; 4.9).
