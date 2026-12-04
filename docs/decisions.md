@@ -1198,3 +1198,17 @@ Details: [firmware-flash-proposal](firmware-flash-proposal.md). Accepted by the 
 | Homing, probing, Z tilt, bed-mesh probing and every other move the machine makes itself (`move_toolhead`, `Machine::move_to` with or without a bed mesh) always use the config's toolhead limits, ignoring any `SET_VELOCITY_LIMIT` override | the override is a print setting; internal moves have their own speeds | DECIDED 2026-12-03 (user) | same |
 | G0/G1 from G-code, including console G0/G1 sent through the daemon, obey the `SET_VELOCITY_LIMIT` override, whether or not a bed mesh is loaded (`Machine::queue_move`) | the same command plans the same way on every path | DECIDED 2026-12-03 (user) | same |
 | A changed square-corner velocity or accel recomputes the junction deviation for later moves (`v_sc'²(1-√½)/(a'√½)`); the Z junction step never rises above the config's | keeps the square-corner speed meaning under a lower accel and stays within the config's junction speeds at every angle | impl | same |
+
+## Live G-code offset (2026-12-03, ksk-d1rt)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| A user offset `u` (X, Y, Z) separate from G92: machine = logical + G92 offset + `u`, added in the G-code layer before bed-mesh compensation (mesh looked up at the shifted XY, fade does not scale `u`); kept across G28, G92, Z tilt, force-move, job start and end; lasts for the daemon session, reset by a restart | babystep a first layer without disturbing G92 or the mesh | DECIDED 2026-12-03 (user) | [gcode-offset-proposal](gcode-offset-proposal.md) |
+| `SET_GCODE_OFFSET [X= Y= Z=]` sets, `[X_ADJUST= Y_ADJUST= Z_ADJUST=]` adds, set and adjust of one axis refused; immediate, on the slice-3b console allow-list; `MOVE=1` idle only; `GET_GCODE_OFFSET`; M114 reports it; no M290 alias | one command name, usable mid-print | DECIDED 2026-12-03 (user) | same |
+| API `gcode_offset.set`/`gcode_offset.adjust` (immediate), state field `gcode_offset`; `kiseki-cli offset z+0.02`/`z=0.1`; web Z buttons -0.05/-0.01/+0.01/+0.05 and X/Y entry, one request per click, never re-sent | typed API like the rest of the daemon | DECIDED 2026-12-03 (user) | same |
+| Takes effect on the first move planned after the command; logical position unchanged, machine position shifts; nothing planned is rewritten; resume after pause uses the current offset | planning point, latency = queue depth, inside the ~1 s bar | DECIDED 2026-12-03 (user) | same |
+| Per-command change limit only, `gcode-offset { max-change }` (mm, per axis; a set limited by its difference); no total bound; axis travel limits apply; homing and probing ignore the offset | catch typos without blocking deliberate large offsets | DECIDED 2026-12-03 (user) | same |
+| Default `max-change` 0.5 mm when the node is absent | bigger than any babystep, catches a typo | PROPOSED | same |
+| `machine.recover`, reconnect and reload keep the offset | not a new session | PROPOSED | same |
+| A Z offset change applies on the next move that moves X, Y or Z, not only on the next move naming Z | a mid-layer nudge must land mid-layer | OPEN | same, section 3.2 |
+| Saving the offset to the config | later follow-up (ksk-kwnq) | OPEN | same |
