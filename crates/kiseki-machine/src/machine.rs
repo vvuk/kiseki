@@ -1378,6 +1378,7 @@ impl Machine {
         health.service_started.store(true, Ordering::Relaxed);
         health.service_beat();
         thermal.health = Some(health.clone());
+        thermal.clock = Some(clock.clone());
         let cornering = {
             let k = &cfg.kinematics;
             let mut c = Cornering::from_square_corner(
@@ -2234,6 +2235,30 @@ impl Machine {
     /// (M400; also the flush before homing and single moves). Errors when
     /// queued motion was dropped by a fault meanwhile.
     pub fn wait_idle(&self) -> Result<(), MachineError> {
+        let t = self.begin_drain()?;
+        let Some((g0, fired)) = t.mark.clone() else {
+            return Ok(());
+        };
+        loop {
+            let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
+                if s.fault_gen != g0 {
+                    return Some(Err(s.gen_error()));
+                }
+                (s.idle && s.pending.is_empty() && fired.load(Ordering::Relaxed)).then_some(Ok(()))
+            });
+            match r {
+                Some(r) => return r,
+                None => Self::drain_state(self.state())?,
+            }
+        }
+    }
+
+    /// The first half of [`Machine::wait_idle`], for a caller that must not
+    /// block (a range wait, an interpreter that polls stops): flush the
+    /// queue and put a mark after everything queued so far. Poll the
+    /// ticket with [`Machine::poll_drain`]. A queue stop reported since the
+    /// last queue call, or a fault, is the error.
+    pub fn begin_drain(&self) -> Result<DrainTicket, MachineError> {
         let g0 = {
             let g = lock(&self.inner);
             if let State::Faulted(r) = &g.state {
@@ -2244,7 +2269,7 @@ impl Machine {
                 return Err(MachineError::Thermal(m));
             }
             if s.idle && s.pending.is_empty() {
-                return Ok(());
+                return Ok(DrainTicket { mark: None });
             }
             s.flush = true;
             s.fault_gen
@@ -2264,26 +2289,40 @@ impl Machine {
             s.idle = false;
         }
         self.queue.notify_all();
-        loop {
-            let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
-                if s.fault_gen != g0 {
-                    return Some(Err(s.gen_error()));
-                }
-                (s.idle && s.pending.is_empty() && fired.load(Ordering::Relaxed)).then_some(Ok(()))
-            });
-            match r {
-                Some(r) => return r,
-                None => match self.state() {
-                    State::Shutdown => {
-                        return Err(MachineError::State {
-                            op: "wait for queued motion",
-                            state: State::Shutdown,
-                        });
-                    }
-                    State::Faulted(r) => return Err(MachineError::Faulted(r)),
-                    _ => {}
-                },
+        Ok(DrainTicket {
+            mark: Some((g0, fired)),
+        })
+    }
+
+    /// Whether the work queued before `t` was made has run and the
+    /// toolhead is at rest; never blocks. Errors as [`Machine::wait_idle`]:
+    /// the queue was stopped or faulted since (its fault generation
+    /// moved), or the machine is Faulted or Shut down.
+    pub fn poll_drain(&self, t: &DrainTicket) -> Result<bool, MachineError> {
+        let Some((g0, fired)) = &t.mark else {
+            return Ok(true);
+        };
+        {
+            let mut s = self.queue.lock();
+            if s.fault_gen != *g0 {
+                return Err(s.gen_error());
             }
+            if s.idle && s.pending.is_empty() && fired.load(Ordering::Relaxed) {
+                return Ok(true);
+            }
+        }
+        Self::drain_state(self.state())?;
+        Ok(false)
+    }
+
+    fn drain_state(state: State) -> Result<(), MachineError> {
+        match state {
+            State::Shutdown => Err(MachineError::State {
+                op: "wait for queued motion",
+                state: State::Shutdown,
+            }),
+            State::Faulted(r) => Err(MachineError::Faulted(r)),
+            _ => Ok(()),
         }
     }
 
@@ -4225,6 +4264,20 @@ impl Inner {
         thermal.all_off(devs, &|i| hub.link_failed(i).is_some());
     }
 
+    /// [`Inner::heaters_off`] for the public all-off: the same pass, its
+    /// unsent zero duties as `device `d`: heater `h`: why`.
+    pub(crate) fn heaters_off_checked(&mut self) -> Vec<String> {
+        let errs = {
+            let Inner {
+                thermal, devs, hub, ..
+            } = &mut *self;
+            thermal.all_off_checked(devs, &|i| hub.link_failed(i).is_some())
+        };
+        errs.into_iter()
+            .map(|(d, h, w)| format!("device `{}`: heater `{h}`: {w}", self.dname(d)))
+            .collect()
+    }
+
     /// `with-motors` fans to idle as the host leaves (after the release).
     pub(crate) fn motor_fans_idle(&mut self) {
         let Inner {
@@ -5137,6 +5190,129 @@ impl TempWait {
     }
 }
 
+/// A flush of the motion queue in progress ([`Machine::begin_drain`]),
+/// polled by [`Machine::poll_drain`].
+#[derive(Debug, Clone)]
+pub struct DrainTicket {
+    /// The queue's fault generation at the flush and the mark's flag;
+    /// `None`: nothing was queued.
+    mark: Option<(u64, Arc<AtomicBool>)>,
+}
+
+/// What a range wait ([`Machine::wait_temperature_range`]) reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemperatureSource {
+    /// A standalone `temperature-sensor`, by name.
+    Sensor(String),
+    /// A heater's own thermistor, by heater name (whatever its target).
+    Heater(String),
+}
+
+impl TemperatureSource {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Sensor(_) => "sensor",
+            Self::Heater(_) => "heater",
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Sensor(n) | Self::Heater(n) => n,
+        }
+    }
+}
+
+/// The longest timeout a range wait accepts.
+pub const RANGE_WAIT_MAX: Duration = Duration::from_secs(1800);
+
+/// A range wait reads its source at most this often.
+pub const RANGE_WAIT_POLL: Duration = Duration::from_millis(100);
+
+/// A source reading older than this (host time since its device's last
+/// report) cannot satisfy a range wait: the `cool` fan's limit
+/// ([`crate::thermal::COOL_STALE_S`]).
+const RANGE_WAIT_FRESH: Duration = Duration::from_secs(1);
+
+/// A reading a range wait may use: finite, from a report at most
+/// [`RANGE_WAIT_FRESH`] old (`age`: since that report; `None`: none yet).
+fn usable_reading(temp: Option<f64>, age: Option<Duration>) -> Option<f64> {
+    temp.filter(|t| t.is_finite())
+        .filter(|_| age.is_some_and(|a| a <= RANGE_WAIT_FRESH))
+}
+
+/// The closed range `minimum ..= maximum` (`None`: no upper bound).
+fn in_range(t: f64, minimum: f64, maximum: Option<f64>) -> bool {
+    t >= minimum && maximum.is_none_or(|m| t <= m)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Resolved {
+    Sensor(usize),
+    Heater(usize),
+}
+
+/// A range wait in progress ([`Machine::begin_temperature_range`]):
+/// the resolved source, the range, the deadline and the drain of the work
+/// queued before it. Read-only: it never sets a target.
+#[derive(Debug, Clone)]
+pub struct RangeWait {
+    source: TemperatureSource,
+    which: Resolved,
+    minimum: f64,
+    maximum: Option<f64>,
+    timeout: Duration,
+    start: Instant,
+    deadline: Instant,
+    drain: DrainTicket,
+    drained: bool,
+    /// Host-clock moment the poll first saw the drain complete (`None`:
+    /// not yet, or nothing was queued at the start): only a reading
+    /// stamped at or after it counts.
+    drained_at: Option<Instant>,
+    last: Option<f64>,
+    /// When a poll first saw the abort flag while the drain was still
+    /// pending (the drain is given `ABORT_SETTLE` to report its stop).
+    abort_seen: Option<Instant>,
+    /// The wait ended on the machine abort (the flag was consumed).
+    aborted: bool,
+}
+
+/// How long an aborted range wait lets its drain settle (the queue stop
+/// the abort causes is consumed with the wait) before it ends anyway.
+const ABORT_SETTLE: Duration = Duration::from_secs(2);
+
+impl RangeWait {
+    /// Whether the wait ended on the machine abort; the poll that saw it
+    /// consumed the abort flag and the drain's stop.
+    pub fn aborted(&self) -> bool {
+        self.aborted
+    }
+
+    /// The source waited on.
+    pub fn source(&self) -> &TemperatureSource {
+        &self.source
+    }
+
+    /// The instant the wait fails unless it has succeeded.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// How long to sleep before the next poll at `now`: one poll period,
+    /// never past the deadline.
+    pub fn sleep_for(&self, now: Instant) -> Duration {
+        RANGE_WAIT_POLL.min(self.deadline.saturating_duration_since(now))
+    }
+
+    fn range_text(&self) -> String {
+        match self.maximum {
+            Some(m) => format!("{} to {} °C", self.minimum, m),
+            None => format!("at least {} °C", self.minimum),
+        }
+    }
+}
+
 /// Result of [`Machine::calibrate_heater`].
 #[derive(Debug, Clone)]
 pub struct Calibration {
@@ -5215,7 +5391,7 @@ impl Machine {
     /// (`queue_action`). Not Ready (nothing can be queued): at once, as
     /// [`Machine::set_temperature`].
     pub fn queue_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
-        let i = {
+        let (i, off_gen) = {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "set a heater")?;
             let i = g.thermal.heater(heater)?;
@@ -5234,11 +5410,16 @@ impl Machine {
                         source: e,
                     })?;
             }
-            i
+            // The off generation under the same lock as the checks: an
+            // all-off after this point drops the target (below).
+            (i, g.thermal.off_gen)
         };
         self.queue_action(
             Duration::ZERO,
             Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+                // Queued before an all-off ([`Machine::turn_off_heaters`]):
+                // dropped, not an error (it must not reheat).
+                Some(th) if th.off_gen != off_gen => Ok(()),
                 Some(th) => th.apply_target(i, target, ctx.devices),
                 None => Err("no thermal state".into()),
             }),
@@ -5577,6 +5758,236 @@ impl Machine {
         }
     }
 
+    /// Every heater off now (TURN_OFF_HEATERS): every target 0, manual
+    /// drive and controller state reset, zero duty sent to every heater
+    /// whose link has not failed, even after an earlier send failed; queued
+    /// targets from before are dropped when they come due (the off
+    /// generation). Fans are untouched. Idempotent; with no heaters it
+    /// succeeds. The pass runs in every state; outside Connected,
+    /// Configured and Ready the state is the error. The heaters whose zero
+    /// duty was not sent are the error (`Thermal`). Success is not a
+    /// physical acknowledgement: the device's duty deadline is the
+    /// backstop for a lost message.
+    pub fn turn_off_heaters(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        let errs = g.heaters_off_checked();
+        Self::thermal_state(&g, "turn off heaters")?;
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(MachineError::Thermal(format!(
+                "every heater target set to 0; zero duty not sent to: {}",
+                errs.join("; ")
+            )))
+        }
+    }
+
+    /// Wait until `source` reads inside the closed range `minimum ..=
+    /// maximum` (`None`: no upper bound), at most `timeout` (0 < timeout <=
+    /// [`RANGE_WAIT_MAX`]). Read-only: no target is set, nothing re-armed.
+    /// The wait starts after the work queued before it (its drain counts in
+    /// `timeout`). Returns the seconds waited. Errors: the range or timeout
+    /// is invalid, no such source of that kind, a sensor fault, a machine
+    /// fault or stop, the timeout. An abort ([`Machine::abort`]) ends it as
+    /// it ends a heat wait: every heater off, the flag cleared, an error.
+    /// See [`Machine::poll_temperature_range`].
+    pub fn wait_temperature_range(
+        &self,
+        source: TemperatureSource,
+        minimum: f64,
+        maximum: Option<f64>,
+        timeout: Duration,
+    ) -> Result<f64, MachineError> {
+        let clk = self.clock.clone();
+        let mut w = self.begin_temperature_range(source, minimum, maximum, timeout)?;
+        loop {
+            match self.poll_temperature_range(&mut w) {
+                Ok(Some(s)) => return Ok(s),
+                Ok(None) => {}
+                Err(e) => {
+                    if w.aborted() {
+                        lock(&self.inner).heaters_off();
+                        return Err(MachineError::Thermal(format!(
+                            "wait for {} `{}` aborted; every heater turned off",
+                            w.source.kind(),
+                            w.source.name()
+                        )));
+                    }
+                    return Err(e);
+                }
+            }
+            clk.sleep(w.sleep_for(clk.now()));
+        }
+    }
+
+    /// Start a range wait without blocking (the interpreter and the job
+    /// runner drive it with [`Machine::poll_temperature_range`]): check the
+    /// range and timeout, resolve the source by name in its own kind only,
+    /// start the deadline and flush the queue ([`Machine::begin_drain`]).
+    pub fn begin_temperature_range(
+        &self,
+        source: TemperatureSource,
+        minimum: f64,
+        maximum: Option<f64>,
+        timeout: Duration,
+    ) -> Result<RangeWait, MachineError> {
+        if !minimum.is_finite() || maximum.is_some_and(|m| !m.is_finite()) {
+            return Err(MachineError::Refused(
+                "temperature range: bounds must be finite numbers".into(),
+            ));
+        }
+        if let Some(m) = maximum
+            && minimum > m
+        {
+            return Err(MachineError::Refused(format!(
+                "temperature range: minimum {minimum} °C is above maximum {m} °C"
+            )));
+        }
+        if timeout.is_zero() || timeout > RANGE_WAIT_MAX {
+            return Err(MachineError::Refused(format!(
+                "temperature wait timeout {timeout:?}: must be above 0 and at most {} s",
+                RANGE_WAIT_MAX.as_secs()
+            )));
+        }
+        let which = {
+            let g = lock(&self.inner);
+            Self::thermal_state(&g, "wait for a temperature")?;
+            match &source {
+                TemperatureSource::Sensor(n) => Resolved::Sensor(g.thermal.sensor(n)?),
+                TemperatureSource::Heater(n) => Resolved::Heater(g.thermal.heater(n)?),
+            }
+        };
+        let start = self.clock.now();
+        let drain = self.begin_drain()?;
+        Ok(RangeWait {
+            source,
+            which,
+            minimum,
+            maximum,
+            timeout,
+            start,
+            deadline: start + timeout,
+            drain,
+            drained: false,
+            drained_at: None,
+            last: None,
+            abort_seen: None,
+            aborted: false,
+        })
+    }
+
+    /// One poll of a range wait; never blocks (call at most every
+    /// [`RANGE_WAIT_POLL`], sleeping outside any lock:
+    /// [`RangeWait::sleep_for`]). `Ok(Some(s))`: the source reads inside
+    /// the range (`s` seconds since the start); `Ok(None)`: not yet. In
+    /// order: a stop or fault (the abort flag: the drain is first given up to
+    /// 2 s to report the stop the abort causes, then the flag
+    /// and that stop are consumed and the wait ends; the
+    /// machine state; a pending thermal alarm; the source device's failed
+    /// link; a diagnosed sensor fault; the drain's stop or fault), then the
+    /// deadline, then the reading. Only a finite reading from a report
+    /// newer than 1 s counts; when work was queued at the start, only one
+    /// stamped at or after the poll that saw the drain complete (with
+    /// nothing queued, the current reading counts at once); none yet is
+    /// no error.
+    pub fn poll_temperature_range(&self, w: &mut RangeWait) -> Result<Option<f64>, MachineError> {
+        let now = self.clock.now();
+        let (kind, name) = (w.source.kind(), w.source.name().to_string());
+        if self.abort.load(Ordering::SeqCst) {
+            // Let the drain settle first: the abort stops queued motion
+            // (a dwell ends with a queue stop, a move faults), and that
+            // stop is consumed here, as `wait_idle` consumes it, so no
+            // later drain inherits it (review finding 2). Bounded: after
+            // ABORT_SETTLE the wait ends regardless.
+            let mut settled = true;
+            if !w.drained {
+                // Ok(true) or an error (the stop, now consumed): settled.
+                if let Ok(false) = self.poll_drain(&w.drain) {
+                    let seen = *w.abort_seen.get_or_insert(now);
+                    if now.saturating_duration_since(seen) < ABORT_SETTLE {
+                        return Ok(None);
+                    }
+                    // The drain has not reported its stop: the motion
+                    // thread has not stepped since the abort. Leave the
+                    // flag raised so it and the owning boundary (console
+                    // line end, macro check) still see the abort and the
+                    // queued motion is stopped, not dropped.
+                    settled = false;
+                }
+                w.drained = true;
+            }
+            // The abort was meant for this wait: consumed as the heat wait
+            // consumes it, after it has acted (review finding 1), unless
+            // the drain never settled (above). Never cleared while a halt
+            // is pending.
+            if settled {
+                clear_abort(&self.abort, &self.halt_gate);
+            }
+            w.aborted = true;
+            return Err(MachineError::Thermal(format!(
+                "wait for {kind} `{name}` aborted"
+            )));
+        }
+        let reading = {
+            let g = lock(&self.inner);
+            Self::thermal_state(&g, "wait for a temperature")?;
+            if let Some(a) = &g.thermal.alarm {
+                return Err(MachineError::Thermal(a.clone()));
+            }
+            let (dev, temp, seen) = match w.which {
+                Resolved::Heater(i) => {
+                    let h = &g.thermal.heaters[i];
+                    (h.cfg.sensor.device, h.temp, h.seen)
+                }
+                Resolved::Sensor(i) => {
+                    let t = &g.thermal.sensors[i];
+                    if let Some(f) = &t.fault {
+                        return Err(MachineError::Thermal(format!(
+                            "temperature-sensor `{name}`: {f}"
+                        )));
+                    }
+                    (t.cfg.sensor.device, t.temp, t.seen)
+                }
+            };
+            if let Some(e) = g.hub.link_failed(dev) {
+                return Err(MachineError::Thermal(format!(
+                    "{kind} `{name}`: device `{}` lost: {e}",
+                    g.dname(dev)
+                )));
+            }
+            (
+                usable_reading(temp, seen.map(|s| now.saturating_duration_since(s))),
+                seen,
+            )
+        };
+        let (reading, seen) = reading;
+        if !w.drained {
+            w.drained = self.poll_drain(&w.drain)?;
+            // Work was queued: a report from before the drain finished
+            // (the last move or dwell still running) must not count.
+            // Read the clock again: `now` is from before the drain was
+            // seen to complete.
+            if w.drained && w.drain.mark.is_some() {
+                w.drained_at = Some(self.clock.now());
+            }
+        }
+        if reading.is_some() {
+            w.last = reading;
+        }
+        if now >= w.deadline {
+            return Err(MachineError::Thermal(format!(
+                "{kind} `{name}` did not read {} within {} s ({})",
+                w.range_text(),
+                w.timeout.as_secs_f64(),
+                w.last
+                    .map_or("no valid reading".into(), |t| format!("last {t:.1} °C"))
+            )));
+        }
+        let after = w.drained_at.is_none_or(|d| seen.is_some_and(|s| s >= d));
+        let inside = after && reading.is_some_and(|t| in_range(t, w.minimum, w.maximum));
+        Ok((w.drained && inside).then(|| now.saturating_duration_since(w.start).as_secs_f64()))
+    }
+
     /// Identify `heater`'s thermal model (docs/thermal.md, "Calibration"):
     /// from a cold, steady heater, full power to 60 % of the way to
     /// `target`, coast half that time, hold that level with bang-bang
@@ -5868,5 +6279,31 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
         }
         FaultCode::InternalError => Some("a firmware internal error"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    #[test]
+    fn usable_readings_are_finite_and_fresh() {
+        let ms = Duration::from_millis;
+        assert_eq!(usable_reading(Some(20.0), Some(ms(0))), Some(20.0));
+        assert_eq!(usable_reading(Some(20.0), Some(ms(1000))), Some(20.0));
+        assert_eq!(usable_reading(Some(20.0), Some(ms(1001))), None, "stale");
+        assert_eq!(usable_reading(Some(20.0), None), None, "never reported");
+        assert_eq!(usable_reading(None, Some(ms(0))), None, "no reading");
+        assert_eq!(usable_reading(Some(f64::NAN), Some(ms(0))), None);
+        assert_eq!(usable_reading(Some(f64::INFINITY), Some(ms(0))), None);
+    }
+
+    #[test]
+    fn the_range_is_closed() {
+        assert!(in_range(20.0, 20.0, Some(20.0)));
+        assert!(in_range(-5.0, -10.0, Some(-5.0)));
+        assert!(!in_range(19.999, 20.0, Some(30.0)));
+        assert!(!in_range(30.001, 20.0, Some(30.0)));
+        assert!(in_range(1e6, 0.0, None));
     }
 }

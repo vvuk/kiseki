@@ -345,7 +345,9 @@ Details: [thermal.md](thermal.md).
      moves, homing, probing, mesh, z-tilt, probe calibration, enable,
      queued motion from idle) refuses and faults the machine at once
      with the halt's reason, before anything moves; every clear of the
-     abort flag (`begin_op`, the heat wait's start and end, `recover`)
+     abort flag (`begin_op`, the heat wait's start and end, a range
+     wait's poll that ends on it, `clear_abort_after_command` at the end
+     of a console line or a job, `recover`)
      goes through `clear_abort`, which leaves it raised (SeqCst: either
      the clear sees the marker, or the halt's later store of the flag
      follows it), so every abort check inside an operation still ends it;
@@ -1132,7 +1134,11 @@ command thread                          motion thread ("machine-motion")
   87.3 s after (the limiter slows less); the others within 1 %. Peak
   µstep per tick unchanged (6.79 Sovol, 0.80 Ender, 3.39 Trident).
 * **Flush points.** `wait_idle` (M400; through the print-time hook, then
-  waiting for the run to end), `home`, `move_to`, `disable`. Position: M114
+  waiting for the run to end), `home`, `move_to`, `disable`. `wait_idle`
+  is `begin_drain` (flush, mark) plus a wait; `poll_drain` checks the
+  same ticket without blocking (the range wait uses it; it fails when the
+  queue's fault generation moved, i.e. a stop or a fault dropped the
+  queue). Position: M114
   reports the queued view (`Machine::queued_pose`); `Machine::position` is
   the instantaneous view (during a run predicted from the streams and the
   clock models).
@@ -1192,7 +1198,10 @@ The seams below were built for thermal support, which is now connected.
   the command thread (name, limits; a disarmed heater is re-armed there),
   applied on the motion thread when print time reaches their point (the
   action gets the thermal state; nothing blocks). On a machine that is not
-  Ready (nothing can be queued) they act at once. Temperature readings are
+  Ready (nothing can be queued) they act at once. A queued heater target
+  carries the thermal off generation read at its check; an all-off
+  (`turn_off_heaters`, every heaters-off) advances it, and an older target
+  is dropped when it comes due (no error). Temperature readings are
   *instantaneous*: M105 and the cold-extrusion guard read them now.
 * **M109 / M190**: `wait_idle()` (the queue runs to its end at rest; a
   flush point), set the target, then wait on the command thread for the

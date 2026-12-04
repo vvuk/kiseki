@@ -924,6 +924,27 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   `extruder`, else the first with `min-extrude-temp`), `bed_heater`
   (named `bed`). Heater commands work from Connected (motors released,
   "cold state"); refused while Faulted.
+* `turn_off_heaters`: every heater target 0 and zero duty sent at once,
+  on every heater whose link has not failed, even after an earlier send
+  failed (the same pass as a fault's heaters-off, `Thermal::all_off_checked`);
+  the heaters whose zero duty was not sent are the error. Fans untouched.
+  It advances the thermal off generation: a target queued before it
+  (`queue_temperature`, M104/M140 in a stream) is dropped when its print
+  time comes, so an earlier line cannot reheat; a later set heats again.
+  Every heaters-off (faults, shutdown, aborted heat waits) advances it too.
+* `wait_temperature_range(TemperatureSource, minimum, maximum, timeout)`
+  and its nonblocking form `begin_temperature_range` /
+  `poll_temperature_range`: a read-only wait for one source (a standalone
+  `temperature-sensor`, or a heater's own thermistor whatever its target)
+  to read inside a closed range, after the work queued before it has run
+  (`begin_drain`/`poll_drain`). Only a finite reading from a report at
+  most 1 s old (host time, stamped as each report is processed) counts; a
+  diagnosed sensor fault, a machine fault or stop, a lost source device
+  or a pending thermal alarm ends it with an error. An abort ends it as
+  it ends a heat wait (every heater off, an error, no fault); the wait
+  consumes the abort flag and the stop the abort caused in the motion it
+  was draining, so no later command inherits either. Timeout at most
+  30 min. docs/std-heater-macros-proposal.md, "As built".
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
   M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `configs/printers/heat.gcode`
   runs on the simulator (206 s machine time).

@@ -169,6 +169,84 @@ host RAM, binary size, CPU time and framed wire bytes unmeasured.
 
 ## As built
 
+**Slice 1, machine (ksk-sm2s).** In `kiseki-machine`, exported from the
+crate root:
+
+* `TemperatureSource::{Sensor(String), Heater(String)}`; `RangeWait`;
+  `RANGE_WAIT_MAX` (1800 s), `RANGE_WAIT_POLL` (100 ms).
+* `Machine::begin_temperature_range(source, minimum, maximum: Option<f64>,
+  timeout) -> Result<RangeWait, MachineError>`: validates finite bounds,
+  `minimum <= maximum`, `0 < timeout <= 1800 s`; resolves the name in the
+  chosen kind only (`no sensor `x` (sensors: a, b)` /
+  `no heater `x` (heaters: a, b)`, `none` when empty: the heater lookup
+  used everywhere now says `none` too); starts the deadline; then
+  `begin_drain` (the deadline covers the drain).
+* `Machine::poll_temperature_range(&mut RangeWait) -> Result<Option<f64>,
+  MachineError>`: nonblocking, `Some(seconds)` on success. Order: the abort
+  flag (error, flag left raised for its owner), machine state (Connected,
+  Configured, Ready), a pending thermal alarm, a diagnosed standalone
+  sensor fault (`temperature-sensor `x`: <reason>`, not a machine fault),
+  the source device's failed link, the drain's stop or fault; then the
+  deadline; then the reading. A reading counts only after the drain, finite,
+  from a report at most 1 s old and, when work was queued at the start,
+  stamped at or after the host-clock moment the poll first saw the drain
+  complete (with nothing queued, the current reading counts at once): `HeaterRt::seen`/`SensorRt::seen` are host
+  `Clock` stamps written as each report is processed (a new `Thermal`, so
+  none, after reconnect). The expiry error is `<kind> `<name>` did not read
+  <a to b °C | at least a °C> within <s> s (last <t> °C | no valid reading)`.
+  `RangeWait::sleep_for(now)` gives the sleep to the next poll (100 ms, never
+  past the deadline).
+* `Machine::wait_temperature_range(...) -> Result<f64, MachineError>`: the
+  blocking loop over the two, sleeping on the machine clock outside the
+  lock. It owns its command, so on an abort it does what an aborted heat
+  wait does: every heater off, the flag cleared, an error (`... aborted;
+  every heater turned off`). It does not clear an abort on entry.
+* `Machine::begin_drain() -> Result<DrainTicket, MachineError>` and
+  `Machine::poll_drain(&DrainTicket) -> Result<bool, MachineError>`:
+  `wait_idle`'s flush/mark and its completion check, split; `wait_idle` is
+  now `begin_drain` plus its old wait. `poll_drain` errors when the queue's
+  fault generation moved (a stop or fault dropped the queue) or the machine
+  is Faulted or Shut down.
+* `Machine::turn_off_heaters() -> Result<(), MachineError>`: under the
+  machine lock, `Inner::heaters_off_checked` -> `Thermal::all_off_checked`
+  (`all_off`, used by every fault and shutdown, is the same pass with its
+  errors dropped): targets 0, manual drive, controller and monitor reset,
+  a zero-duty send attempted on every heater whose link has not failed,
+  whatever earlier sends did; the off generation advances. The pass runs in
+  every state; outside Connected/Configured/Ready the state is then the
+  error; otherwise the unsent heaters are (`every heater target set to 0;
+  zero duty not sent to: device `d`: heater `h`: <why>; ...`). Fans untouched.
+* Queue cutoff: `Thermal::off_gen`; `queue_temperature` reads it under the
+  machine lock with its checks and the queued action drops the target
+  (`Ok`) when the generation has moved by the time it runs (the motion
+  thread holds the machine lock there). Other queued items are untouched.
+* Fixture for all three slices: `configs/sim/trident-chamber-heat.kdl`
+  (`include`s the Trident example, adds `chamber_heat` on `main:HE0` /
+  `main:T0`, max-target 80 °C). Tests: `kiseki-machine/tests/thermal.rs`
+  (`range_wait_*`, `turn_off_heaters_*`,
+  `named_target_above_max_keeps_the_previous_one`) and unit tests
+  `machine::range_tests`.
+* Not exercised end to end: a heater with no first reading and a stale
+  reading on a healthy machine. In the simulator a stalled heater
+  thermistor faults its device and a silent device faults the machine; the
+  freshness and finiteness rule is a unit test, and the silent-device test
+  checks that the last in-range reading never satisfies a wait. A wait
+  right after connect times out with `no valid reading`
+  (`range_wait_with_no_reading_yet_names_it`); a report from before the
+  drain completed never satisfies it
+  (`range_wait_ignores_reports_from_before_the_drain_completed`).
+* `turn_off_heaters` with a real link failure (a severed simulated link):
+  the machine faults on the lost link within one reader wait, so the error
+  a caller sees is the fault naming the device, and every heater on the
+  other devices is sent zero duty
+  (`turn_off_heaters_after_a_real_link_failure_turns_off_the_rest`). The
+  per-heater "zero duty not sent to" list appears only in the window
+  between a failed send and the fault: the hub refuses a send on a port it
+  has already marked failed (that path is the `link failed` branch), and
+  a send error on a not-yet-failed port is a race the simulator cannot
+  produce deterministically, so the `set_heater` error mapping in
+  `Thermal::all_off_checked` has no test. There is no test hook.
+
 ## User decisions (confirmed)
 
 1. Reserve `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT` and `TURN_OFF_HEATERS` as builtins. Ship no macro library or aliases.

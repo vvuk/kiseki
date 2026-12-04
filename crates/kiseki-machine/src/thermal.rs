@@ -138,6 +138,8 @@ pub(crate) struct SensorRt {
     /// Device tick of the last report that carried this sensor (any
     /// reading, valid or not): `None` until the first.
     pub reported: Option<Tick>,
+    /// Host time of that report (the range wait's freshness).
+    pub seen: Option<std::time::Instant>,
 }
 
 /// Where a `cool` fan's reading comes from.
@@ -193,6 +195,9 @@ pub(crate) struct HeaterRt {
     monitor: Monitor,
     pub target: f64,
     pub temp: Option<f64>,
+    /// Host time of the last report of this heater's device (the range
+    /// wait's freshness): `None` until the first.
+    pub seen: Option<std::time::Instant>,
     applied: f64,
     /// The device reports this heater armed (last report).
     pub armed: bool,
@@ -356,11 +361,31 @@ pub(crate) struct Thermal {
     /// Liveness of the machine's supervising threads: no heater duty is
     /// sent unless they are alive (`None`: nothing to watch).
     pub health: Option<std::sync::Arc<crate::health::Health>>,
+    /// Host clock that stamps each report ([`HeaterRt::seen`],
+    /// [`SensorRt::seen`]); `None`: no stamps (readings never fresh).
+    pub clock: Option<kiseki_time::Clock>,
+    /// Advanced by every all-off ([`Thermal::all_off_checked`]): a queued
+    /// target captured under an older generation is not applied. It
+    /// restarts at 0 with a new `Thermal` (a reconnect); that is sound only
+    /// because the queue is rebuilt with it and no queued action survives
+    /// a restart: if queued actions ever outlive a reconnect, this must
+    /// persist across it.
+    pub off_gen: u64,
 }
 
 /// Reports skipped by the disarm rule after a re-arm (reports queued
 /// before the configuration reply still show the heater disarmed).
 const REARM_GRACE: u8 = 2;
+
+/// Names in config order, comma-separated; `none` for an empty list.
+fn name_list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let v: Vec<&str> = names.collect();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
 
 fn duty16(d: f64) -> u16 {
     (d.clamp(0.0, 1.0) * 65_535.0).round() as u16
@@ -499,6 +524,7 @@ impl Thermal {
                 monitor,
                 target: 0.0,
                 temp: None,
+                seen: None,
                 applied: 0.0,
                 last_tick: None,
                 time: 0.0,
@@ -535,6 +561,7 @@ impl Thermal {
                 temp: None,
                 fault: None,
                 reported: None,
+                seen: None,
             });
         }
         let mut fans = Vec::new();
@@ -741,6 +768,8 @@ impl Thermal {
             alarm: None,
             notices,
             health: None,
+            clock: None,
+            off_gen: 0,
         })
     }
 
@@ -763,6 +792,7 @@ impl Thermal {
             None
         };
         let control = control && new_alarm.is_none();
+        let now = self.clock.as_ref().map(|c| c.now());
         for (dev, d) in devs.iter_mut().enumerate() {
             let reports = d.client.take_thermal();
             let rate = f64::from(self.rates.get(dev).copied().unwrap_or(1).max(1));
@@ -778,6 +808,7 @@ impl Thermal {
                         None => 0.0,
                     };
                     h.last_tick = Some(r.tick);
+                    h.seen = now;
                     h.time += dt;
                     h.armed = h.cfg.output.index < 8 && r.armed & (1 << h.cfg.output.index) != 0;
                     if h.rearm_grace > 0 {
@@ -917,6 +948,7 @@ impl Thermal {
                     t.temp = if fault.is_some() { None } else { temp };
                     t.fault = fault;
                     t.reported = Some(r.tick);
+                    t.seen = now;
                 }
                 // Fans: device-forced state and host-side links.
                 for f in self.fans.iter_mut() {
@@ -1054,7 +1086,8 @@ impl Thermal {
     }
 
     /// Every heater off now (targets 0, duty 0 sent; the device's
-    /// deadline is the backstop for a lost message).
+    /// deadline is the backstop for a lost message). Send errors are
+    /// dropped: [`Thermal::all_off_checked`] reports them.
     pub fn all_off<L: BlockingLink>(
         &mut self,
         devs: &mut [Device<L>],
@@ -1062,6 +1095,24 @@ impl Thermal {
     ) where
         L::Error: std::fmt::Debug,
     {
+        let _ = self.all_off_checked(devs, failed);
+    }
+
+    /// [`Thermal::all_off`], returning per heater whose zero duty was not
+    /// sent `(device, heater name, why)`. Every target is cleared and a
+    /// send is attempted on every reachable output whatever an earlier
+    /// send did; the off generation advances (queued targets from before
+    /// are dropped). A send that went out is not a physical acknowledgement.
+    pub fn all_off_checked<L: BlockingLink>(
+        &mut self,
+        devs: &mut [Device<L>],
+        failed: &dyn Fn(usize) -> bool,
+    ) -> Vec<(usize, String, String)>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        self.off_gen = self.off_gen.wrapping_add(1);
+        let mut errs = Vec::new();
         for h in &mut self.heaters {
             h.target = 0.0;
             h.manual = None;
@@ -1069,12 +1120,23 @@ impl Thermal {
             h.monitor.target_changed();
             h.target_changed();
             let dev = h.cfg.output.device;
-            if !failed(dev)
-                && let Some(d) = devs.get_mut(dev)
-            {
-                let _ = d.client.set_heater(h.cfg.output.index, 0, 0);
+            let why = if failed(dev) {
+                Some("link failed".to_string())
+            } else {
+                match devs.get_mut(dev) {
+                    Some(d) => d
+                        .client
+                        .set_heater(h.cfg.output.index, 0, 0)
+                        .err()
+                        .map(|e| e.to_string()),
+                    None => Some("no such device".to_string()),
+                }
+            };
+            if let Some(w) = why {
+                errs.push((dev, h.cfg.name.clone(), w));
             }
         }
+        errs
     }
 
     /// A stepper's driver was enabled or released by the host.
@@ -1266,11 +1328,21 @@ impl Thermal {
             .ok_or_else(|| {
                 MachineError::Refused(format!(
                     "no heater `{name}` (heaters: {})",
-                    self.heaters
-                        .iter()
-                        .map(|h| h.cfg.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    name_list(self.heaters.iter().map(|h| h.cfg.name.as_str()))
+                ))
+            })
+    }
+
+    /// Standalone temperature sensor (`temperature-sensor`) by name; the
+    /// error lists only the sensors.
+    pub fn sensor(&self, name: &str) -> Result<usize, MachineError> {
+        self.sensors
+            .iter()
+            .position(|t| t.cfg.name == name)
+            .ok_or_else(|| {
+                MachineError::Refused(format!(
+                    "no sensor `{name}` (sensors: {})",
+                    name_list(self.sensors.iter().map(|t| t.cfg.name.as_str()))
                 ))
             })
     }

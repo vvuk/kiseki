@@ -670,3 +670,577 @@ fn target_cap_is_max_target() {
     assert!(m.set_temperature("bed", 110.5).is_err());
     assert!(m.calibrate_heater("hotend", 261.0, None).is_err());
 }
+
+// ------------------------------------------ range waits and all heaters off
+
+/// The shared heater-command fixture (`configs/sim/trident-chamber-heat.kdl`:
+/// the Trident example plus `chamber_heat` on main:HE0/main:T0), `edit`
+/// applied to the loaded config, on the simulator in virtual time.
+fn chamber(edit: impl Fn(&mut PrinterConfig)) -> (Machine, SimPrinter) {
+    let mut cfg = PrinterConfig::load(
+        root().join("configs/sim/trident-chamber-heat.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    edit(&mut cfg);
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(4)),
+        ..SimOptions::default()
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    (m, sim)
+}
+
+/// On the Octopus (`main`, device 0): thermistor channels TB, T0, T1, T2;
+/// T1 is the standalone `chamber` sensor.
+const T1_CH: usize = 2;
+
+fn heater(m: &Machine, name: &str) -> HeaterStatus {
+    m.temperatures()
+        .into_iter()
+        .find(|h| h.name == name)
+        .unwrap()
+}
+
+fn sensor(m: &Machine, name: &str) -> SensorStatus {
+    m.sensors().into_iter().find(|s| s.name == name).unwrap()
+}
+
+fn targets(m: &Machine) -> Vec<f64> {
+    m.temperatures().iter().map(|h| h.target).collect()
+}
+
+const S: fn(&str) -> TemperatureSource = |n| TemperatureSource::Sensor(n.into());
+const H: fn(&str) -> TemperatureSource = |n| TemperatureSource::Heater(n.into());
+
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+/// Heat `chamber_heat` and wait on its own thermistor, then on the
+/// independent standalone `chamber` sensor: virtual time passes in the
+/// first, the second is in range at once; no target changes.
+#[test]
+fn range_wait_on_a_heater_and_on_a_standalone_sensor() {
+    let (m, _sim) = chamber(|_| {});
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    m.set_temperature("chamber_heat", 45.0).unwrap();
+    let before = targets(&m);
+    let s = m
+        .wait_temperature_range(H("chamber_heat"), 35.0, Some(46.0), secs(300))
+        .unwrap();
+    let t = heater(&m, "chamber_heat").temp.unwrap();
+    println!("chamber_heat in 35..=46 after {s:.1} s (now {t:.1} °C)");
+    assert!(s > 1.0, "virtual time passed while heating: {s}");
+    assert!((35.0..=46.5).contains(&t), "{t}");
+    assert_eq!(targets(&m), before, "a range wait sets no target");
+    // The standalone sensor at ambient (~22 °C): in range at once.
+    let c = sensor(&m, "chamber").temp.unwrap();
+    assert!((c - 22.0).abs() < 1.5, "{c}");
+    let s = m
+        .wait_temperature_range(S("chamber"), 20.0, Some(30.0), secs(5))
+        .unwrap();
+    assert!(s < 0.05, "immediate: {s}");
+    assert_eq!(targets(&m), before);
+    // Without an upper bound.
+    m.wait_temperature_range(S("chamber"), 0.0, None, secs(5))
+        .unwrap();
+    m.shutdown().unwrap();
+}
+
+/// The range is closed: a steady reading equal to both bounds satisfies
+/// it; a minimum just above it does not (timeout, the last reading named).
+#[test]
+fn range_wait_is_inclusive_at_the_observed_endpoints() {
+    let (m, _sim) = chamber(|_| {});
+    m.clock().sleep(Duration::from_secs(1));
+    let v = sensor(&m, "chamber").temp.unwrap();
+    assert_eq!(v, sensor(&m, "chamber").temp.unwrap());
+    m.wait_temperature_range(S("chamber"), v, Some(v), secs(2))
+        .unwrap();
+    m.wait_temperature_range(S("chamber"), v - 10.0, Some(v), secs(2))
+        .unwrap();
+    m.wait_temperature_range(S("chamber"), v, None, secs(2))
+        .unwrap();
+    let t0 = m.clock().now();
+    let e = m
+        .wait_temperature_range(S("chamber"), v + 1.0, None, Duration::from_millis(700))
+        .unwrap_err()
+        .to_string();
+    let waited = m.clock().elapsed(t0);
+    assert!(
+        e.contains("sensor `chamber` did not read at least")
+            && e.contains("within 0.7 s")
+            && e.contains("last "),
+        "{e}"
+    );
+    assert!(
+        waited >= Duration::from_millis(700) && waited < Duration::from_millis(800),
+        "{waited:?}"
+    );
+    let e = m
+        .wait_temperature_range(
+            S("chamber"),
+            -40.0,
+            Some(v - 1.0),
+            Duration::from_millis(300),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("to "), "{e}");
+}
+
+/// A heater with target 0 cooling down: a wait with only a maximum ends
+/// once it reads below; its target stays 0.
+#[test]
+fn range_wait_for_a_heater_to_cool_with_zero_target() {
+    let (m, _sim) = chamber(|_| {});
+    m.set_temperature("chamber_heat", 70.0).unwrap();
+    m.wait_temperature_range(H("chamber_heat"), 60.0, None, secs(300))
+        .unwrap();
+    m.set_temperature("chamber_heat", 0.0).unwrap();
+    let s = m
+        .wait_temperature_range(H("chamber_heat"), -273.0, Some(40.0), secs(1800))
+        .unwrap();
+    println!("chamber_heat cooled to 40 °C in {s:.0} s");
+    assert!(heater(&m, "chamber_heat").temp.unwrap() <= 40.0);
+    assert_eq!(heater(&m, "chamber_heat").target, 0.0);
+}
+
+/// Arguments are checked before anything starts; a source is looked up in
+/// its own kind only, the error listing that kind.
+#[test]
+fn range_wait_arguments_and_wrong_kind_lookups() {
+    let (m, _sim) = chamber(|_| {});
+    let bad = |src, lo, hi, t| {
+        m.wait_temperature_range(src, lo, hi, t)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(bad(S("chamber"), 30.0, Some(20.0), secs(1)).contains("above maximum"));
+    assert!(bad(S("chamber"), f64::NAN, None, secs(1)).contains("finite"));
+    assert!(bad(S("chamber"), 0.0, Some(f64::INFINITY), secs(1)).contains("finite"));
+    assert!(bad(S("chamber"), 0.0, None, Duration::ZERO).contains("timeout"));
+    assert!(bad(S("chamber"), 0.0, None, secs(1801)).contains("at most 1800 s"));
+    m.wait_temperature_range(S("chamber"), 0.0, None, secs(1800))
+        .unwrap();
+    let e = bad(S("chamber_heat"), 0.0, None, secs(1));
+    assert_eq!(
+        e,
+        "refused (nothing was sent, machine unchanged): no sensor `chamber_heat` (sensors: chamber, bay)",
+        "{e}"
+    );
+    let e = bad(H("chamber"), 0.0, None, secs(1));
+    assert_eq!(
+        e,
+        "refused (nothing was sent, machine unchanged): no heater `chamber` (heaters: hotend, bed, chamber_heat)",
+        "{e}"
+    );
+    let (m2, _sim2) = chamber(|c| {
+        c.sensors.clear();
+        c.fans.retain(|f| f.cool.is_none());
+    });
+    let e = m2
+        .wait_temperature_range(S("chamber"), 0.0, None, secs(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.ends_with("(sensors: none)"), "{e}");
+}
+
+/// A diagnosed standalone sensor fault ends a wait at once (no machine
+/// fault). Waiting through no valid reading, and a stale one, is
+/// `usable_readings_are_finite_and_fresh` (unit): in the simulator a
+/// stalled heater thermistor faults its device and a silent device the
+/// machine, so neither leaves a healthy machine without a reading.
+#[test]
+fn range_wait_sensor_fault_is_an_error_at_once() {
+    let (m, sim) = chamber(|_| {});
+    let th = sim.device(0).thermal();
+    let clk = m.clock().clone();
+    th.lock().unwrap().channel_fault[T1_CH] = Some(kiseki_sim::ChannelFault::Open);
+    clk.sleep(Duration::from_secs(1));
+    assert!(sensor(&m, "chamber").fault.is_some());
+    let t0 = clk.now();
+    let e = m
+        .wait_temperature_range(S("chamber"), -300.0, None, secs(10))
+        .unwrap_err()
+        .to_string();
+    assert!(clk.elapsed(t0) < Duration::from_millis(50));
+    assert!(
+        e.contains("temperature-sensor `chamber`: reads below"),
+        "{e}"
+    );
+    assert!(
+        matches!(m.state(), State::Configured),
+        "a sensor fault is not a machine fault"
+    );
+    // A wait already running ends at the fault.
+    th.lock().unwrap().channel_fault[T1_CH] = None;
+    clk.sleep(Duration::from_secs(1));
+    let r = std::thread::scope(|sc| {
+        let h = clk
+            .spawn_scoped(sc, "wait", || {
+                m.wait_temperature_range(S("chamber"), 100.0, None, secs(10))
+            })
+            .unwrap();
+        clk.sleep(Duration::from_secs(1));
+        th.lock().unwrap().channel_fault[T1_CH] = Some(kiseki_sim::ChannelFault::Short);
+        h.join().unwrap()
+    });
+    let e = r.unwrap_err().to_string();
+    assert!(
+        e.contains("temperature-sensor `chamber`: reads above"),
+        "{e}"
+    );
+}
+
+/// A device that stops reporting: no wait of either kind succeeds on its
+/// last (in-range) reading; the machine faults (the device is lost) and
+/// that is the error.
+#[test]
+fn range_wait_ignores_stale_readings() {
+    let (m, sim) = chamber(|_| {});
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    sim.device(0).mute(true);
+    clk.sleep(Duration::from_millis(1100));
+    for src in [S("chamber"), H("chamber_heat")] {
+        let r = m.wait_temperature_range(src.clone(), -300.0, None, Duration::from_millis(500));
+        let e = r.unwrap_err().to_string();
+        println!("{src:?}: {e}");
+        assert!(e.contains("stopped answering"), "{e}");
+    }
+}
+
+/// An abort before the first poll or during the wait ends it: an error,
+/// every heater off, the flag cleared, no fault.
+#[test]
+fn range_wait_abort_before_and_after_the_first_poll() {
+    let (m, _sim) = chamber(|_| {});
+    let clk = m.clock().clone();
+    m.set_temperature("chamber_heat", 40.0).unwrap();
+    m.abort();
+    let e = m
+        .wait_temperature_range(S("chamber"), 100.0, None, secs(10))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("aborted; every heater turned off"), "{e}");
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    assert!(!m.abort_raised());
+    m.set_temperature("chamber_heat", 40.0).unwrap();
+    let (r, dt) = std::thread::scope(|sc| {
+        let h = clk
+            .spawn_scoped(sc, "wait", || {
+                m.wait_temperature_range(S("chamber"), 100.0, None, secs(10))
+            })
+            .unwrap();
+        clk.sleep(Duration::from_secs(1));
+        let t0 = clk.now();
+        m.abort();
+        let r = h.join().unwrap();
+        (r, clk.elapsed(t0))
+    });
+    assert!(r.unwrap_err().to_string().contains("aborted"));
+    assert!(dt <= Duration::from_millis(150), "{dt:?}");
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    assert!(matches!(m.state(), State::Configured));
+    // The poll alone reports an abort and consumes the flag (the wait it
+    // was meant for ends on it; review finding 1): a later wait is not
+    // aborted by it.
+    m.abort();
+    let mut w = m
+        .begin_temperature_range(S("chamber"), 0.0, None, secs(10))
+        .unwrap();
+    assert!(m.poll_temperature_range(&mut w).is_err());
+    assert!(w.aborted());
+    assert!(!m.abort_raised());
+    let mut w = m
+        .begin_temperature_range(S("chamber"), 0.0, None, secs(10))
+        .unwrap();
+    assert!(m.poll_temperature_range(&mut w).unwrap().is_some());
+    assert!(!w.aborted());
+}
+
+/// An abort while the wait drains a queued dwell: the dwell's queue stop
+/// is consumed with the wait (review finding 2), so the next drain (a
+/// wait, M400) is not failed by it; the machine stays Ready, no fault.
+#[test]
+fn range_wait_abort_during_the_drain_consumes_the_queue_stop() {
+    let (m, _sim) = chamber(|_| {});
+    m.enable().unwrap();
+    let clk = m.clock().clone();
+    m.queue_dwell(secs(5)).unwrap();
+    let mut w = m
+        .begin_temperature_range(S("chamber"), 0.0, None, secs(30))
+        .unwrap();
+    clk.sleep(Duration::from_secs(1));
+    m.abort();
+    let t0 = clk.now();
+    let e = loop {
+        match m.poll_temperature_range(&mut w) {
+            Ok(None) => clk.sleep(w.sleep_for(clk.now())),
+            Ok(Some(_)) => panic!("in range during an aborted drain"),
+            Err(e) => break e.to_string(),
+        }
+        assert!(clk.elapsed(t0) < secs(3), "aborted drain did not settle");
+    };
+    assert!(e.contains("aborted"), "{e}");
+    assert!(w.aborted());
+    assert!(!m.abort_raised());
+    assert_eq!(m.state(), State::Ready);
+    // The abort ended the dwell (the flag was not cleared before the
+    // motion thread saw it), and its stop is not left for the next drain.
+    let t1 = clk.now();
+    m.wait_idle().unwrap();
+    assert!(
+        clk.elapsed(t1) < Duration::from_millis(500),
+        "the dwell ran on"
+    );
+    let mut w = m
+        .begin_temperature_range(S("chamber"), 0.0, None, secs(10))
+        .unwrap();
+    assert!(m.poll_temperature_range(&mut w).unwrap().is_some());
+}
+
+/// The wait starts after the work queued before it: a queued dwell is
+/// drained first, and the drain counts in the timeout.
+#[test]
+fn range_wait_drains_queued_work_first() {
+    let (m, _sim) = chamber(|_| {});
+    m.enable().unwrap();
+    m.queue_dwell(Duration::from_secs(2)).unwrap();
+    let s = m
+        .wait_temperature_range(S("chamber"), 0.0, None, secs(10))
+        .unwrap();
+    assert!((2.0..2.5).contains(&s), "after the dwell: {s}");
+    m.queue_dwell(Duration::from_secs(3)).unwrap();
+    let e = m
+        .wait_temperature_range(S("chamber"), 0.0, None, secs(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("within 1 s"), "{e}");
+    // A queue stop during the drain is the error, not success.
+    m.queue_dwell(Duration::from_secs(3)).unwrap();
+    let mut w = m
+        .begin_temperature_range(S("chamber"), 0.0, None, secs(10))
+        .unwrap();
+    assert_eq!(m.poll_temperature_range(&mut w).unwrap(), None);
+    m.stop_motion("test stop").unwrap();
+    let clk = m.clock().clone();
+    let mut r = Ok(None);
+    for _ in 0..50 {
+        r = m.poll_temperature_range(&mut w);
+        if !matches!(r, Ok(None)) {
+            break;
+        }
+        clk.sleep(w.sleep_for(clk.now()));
+    }
+    assert!(r.is_err(), "{r:?}");
+}
+
+/// A reading reported before the drain completed never satisfies the
+/// wait: the source reads inside the range during a queued dwell and is
+/// out of range from the moment the dwell has run; the wait must not
+/// succeed on the last report from before that moment (it times out).
+#[test]
+fn range_wait_ignores_reports_from_before_the_drain_completed() {
+    let (m, sim) = chamber(|_| {});
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    let v = sensor(&m, "chamber").temp.unwrap();
+    m.enable().unwrap();
+    m.queue_dwell(Duration::from_secs(2)).unwrap();
+    let mut w = m
+        .begin_temperature_range(S("chamber"), v - 5.0, Some(v + 5.0), secs(3))
+        .unwrap();
+    assert_eq!(m.poll_temperature_range(&mut w).unwrap(), None, "draining");
+    // A second ticket behind the wait's own: done when the dwell has run.
+    let probe = m.begin_drain().unwrap();
+    let mut done = false;
+    for _ in 0..1000 {
+        if m.poll_drain(&probe).unwrap() {
+            done = true;
+            break;
+        }
+        clk.sleep(Duration::from_millis(5));
+    }
+    assert!(done, "the dwell ran");
+    let th = sim.device(0).thermal();
+    {
+        let mut t = th.lock().unwrap();
+        let p = t.spec.channels[T1_CH].plant.expect("chamber has a plant");
+        t.plants[p].sensor = v + 40.0;
+        t.plants[p].block = v + 40.0;
+    }
+    // The last report (in range, under 1 s old) is from before the drain.
+    let r = loop {
+        match m.poll_temperature_range(&mut w) {
+            Ok(None) => clk.sleep(w.sleep_for(clk.now())),
+            r => break r,
+        }
+    };
+    let e = r.expect_err("no success on a pre-drain report").to_string();
+    assert!(
+        e.contains("did not read") && e.contains("within 3 s"),
+        "{e}"
+    );
+}
+
+/// Right after connect, before any thermal report has been processed, a
+/// very short wait times out with no valid reading.
+#[test]
+fn range_wait_with_no_reading_yet_names_it() {
+    let (m, _sim) = chamber(|_| {});
+    let e = m
+        .wait_temperature_range(S("chamber"), -300.0, None, Duration::from_millis(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("(no valid reading)"), "{e}");
+}
+
+/// A target above `max-target` is refused and the earlier one kept.
+#[test]
+fn named_target_above_max_keeps_the_previous_one() {
+    let (m, _sim) = chamber(|_| {});
+    m.set_temperature("chamber_heat", 40.0).unwrap();
+    assert!(m.set_temperature("chamber_heat", 80.5).is_err());
+    assert!(m.set_temperature("chamber_heat", -1.0).is_err());
+    assert_eq!(heater(&m, "chamber_heat").target, 40.0);
+    m.set_temperature("chamber_heat", 80.0).unwrap();
+    assert_eq!(heater(&m, "chamber_heat").target, 80.0);
+}
+
+/// All heaters off across both devices: targets 0, the duties reported
+/// afterwards 0, the outputs off; fans untouched; idempotent.
+#[test]
+fn turn_off_heaters_across_devices_leaves_fans() {
+    let (m, sim) = chamber(|_| {});
+    let clk = m.clock().clone();
+    m.set_temperature("hotend", 150.0).unwrap();
+    m.set_temperature("bed", 60.0).unwrap();
+    m.set_temperature("chamber_heat", 60.0).unwrap();
+    m.set_fan("part", 0.5).unwrap();
+    m.set_fan("exhaust", 0.3).unwrap();
+    clk.sleep(Duration::from_secs(3));
+    assert!(m.temperatures().iter().all(|h| h.duty > 0.0), "heating");
+    let fans = m.fans();
+    m.turn_off_heaters().unwrap();
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    clk.sleep(Duration::from_millis(600));
+    assert!(m.temperatures().iter().all(|h| h.duty == 0.0));
+    let tool = m.config().device_index("tool").unwrap();
+    for d in [0, tool] {
+        assert!(
+            sim.device(d)
+                .thermal()
+                .lock()
+                .unwrap()
+                .heater_on
+                .iter()
+                .all(|on| !on)
+        );
+    }
+    let after = m.fans();
+    for (a, b) in fans.iter().zip(&after) {
+        assert_eq!((&a.name, a.duty), (&b.name, b.duty));
+    }
+    m.turn_off_heaters().unwrap();
+    assert!(matches!(m.state(), State::Configured));
+    // No heaters at all: success.
+    let (m2, _sim2) = chamber(|c| {
+        c.heaters.clear();
+        c.fans.retain(|f| f.heater.is_none());
+    });
+    m2.turn_off_heaters().unwrap();
+}
+
+/// A real link failure (the `tool` link severed): the machine faults on
+/// it and the fault, naming the device, is the error; every heater on the
+/// other device is still turned off. (The per-heater "zero duty not sent"
+/// list is only seen in the window between a failed send and the fault.)
+#[test]
+fn turn_off_heaters_after_a_real_link_failure_turns_off_the_rest() {
+    use kiseki_machine::sim::Reattach;
+    let cfg = PrinterConfig::load(
+        root().join("configs/sim/trident-chamber-heat.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(4)),
+        ..SimOptions::default()
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).unwrap())
+        .collect();
+    let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let clk = m.clock().clone();
+    m.set_temperature("hotend", 150.0).unwrap();
+    m.set_temperature("bed", 60.0).unwrap();
+    m.set_temperature("chamber_heat", 60.0).unwrap();
+    clk.sleep(Duration::from_secs(2));
+    assert!(
+        sim.device(0)
+            .thermal()
+            .lock()
+            .unwrap()
+            .heater_on
+            .iter()
+            .any(|on| *on)
+    );
+    let tool = m.config().device_index("tool").unwrap();
+    ports[tool].sever();
+    let mut e = None;
+    for _ in 0..100 {
+        if let Err(x) = m.turn_off_heaters() {
+            e = Some(x.to_string());
+            break;
+        }
+        clk.sleep(Duration::from_millis(20));
+    }
+    let e = e.expect("the severed link is seen within 2 s");
+    assert!(e.contains("device `tool`"), "{e}");
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    clk.sleep(Duration::from_millis(600));
+    assert!(
+        sim.device(0)
+            .thermal()
+            .lock()
+            .unwrap()
+            .heater_on
+            .iter()
+            .all(|on| !on)
+    );
+}
+
+/// A target queued before an all-off does not reheat when its point comes;
+/// other queued work still runs; a set after the cutoff heats again.
+#[test]
+fn turn_off_heaters_cuts_off_queued_targets() {
+    let (m, _sim) = chamber(|_| {});
+    m.enable().unwrap();
+    m.queue_dwell(Duration::from_secs(1)).unwrap();
+    m.queue_temperature("chamber_heat", 50.0).unwrap();
+    m.queue_temperature("bed", 50.0).unwrap();
+    m.queue_fan("exhaust", 0.4).unwrap();
+    m.turn_off_heaters().unwrap();
+    m.wait_idle().unwrap();
+    assert!(targets(&m).iter().all(|&t| t == 0.0), "{:?}", targets(&m));
+    let ex = m.fans().into_iter().find(|f| f.name == "exhaust").unwrap();
+    assert_eq!(ex.duty, 0.4, "nonthermal queued work runs");
+    m.queue_dwell(Duration::from_millis(200)).unwrap();
+    m.queue_temperature("chamber_heat", 50.0).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(heater(&m, "chamber_heat").target, 50.0);
+}

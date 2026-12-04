@@ -1,0 +1,15 @@
+// TEST FIXTURE, simulator only: the Trident example with a third heater,
+// `chamber_heat`, on the Octopus's unused HE0 output and T0 thermistor.
+// The heater commands' tests (range waits on a heater and on a standalone
+// sensor, all heaters off across devices) use it from the machine,
+// G-code and daemon tests. Its thermistor is NOT the standalone
+// `chamber` sensor (main:T1): the two sources stay independent.
+format-version 1
+include "../printers/trident-octopus-ebb36.kdl"
+
+heater "chamber_heat" output="main:HE0" sensor="main:T0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 90
+    max-target 80
+    control "bang-bang" { hysteresis 1; }
+}
