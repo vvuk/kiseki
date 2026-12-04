@@ -1,5 +1,8 @@
 # Host daemon proposal
 
+> For the proposed extension to §16's during-job console allow-list, see
+> [Named heater commands](std-heater-macros-proposal.md). Injected waits remain refused.
+
 > The host binaries are being restructured (`docs/binaries-proposal.md`, ksk-jlr9, user decisions 2026-12-03): `kiseki-daemon` becomes `kiseki-printer` with one-shot subcommands, `kiseki-cli` becomes the client only. Where that proposal differs from this text (its section 10), it wins once accepted; this text is not edited.
 
 Status: **ACCEPTED; slice 1 built on the simulator, slice 2 (real
@@ -1543,4 +1546,3 @@ target not reached); `core.rs` `diag_tests::diagnostics_are_not_a_change`;
 line); `text.rs` and `client.rs` unit tests. Not on hardware: the
 hwtest beans that read these figures (038, 065, 145, 146, 180) name the
 commands.
-
