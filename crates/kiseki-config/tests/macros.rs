@@ -6,7 +6,15 @@
 //! and line.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_config::macros::{StepKind, Type, Value};
+use kiseki_config::macros::{CallStep, StepKind, Type, Value, ValueT, WordT, line, line::args};
+
+/// A line calls a macro of the config.
+fn calls(c: &kiseki_config::PrinterConfig, l: &str) -> bool {
+    matches!(
+        line::text_line(l, &|n| c.macros.get(n).is_some()),
+        line::TextLine::Macro(..)
+    )
+}
 use kiseki_config::*;
 use std::path::{Path, PathBuf};
 
@@ -96,7 +104,7 @@ gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
     assert!(m.visible && m.group.is_none());
     assert!(!o.visible);
     assert_eq!(o.group.as_deref(), Some("calibration"));
-    assert!(c.macros.called_by("OTHER").is_some());
+    assert!(calls(&c, "OTHER"));
     assert_eq!(m.params[0].default_text.as_deref(), Some("30"));
     assert_eq!(
         m.params[2].default_text.as_deref(),
@@ -111,7 +119,9 @@ gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
     assert!(matches!(first.kind, StepKind::Let(_)));
     assert!(matches!(m.steps.last().unwrap().kind, StepKind::Echo(_)));
     // Binding: case-insensitive keys, defaults, ranges.
-    let v = m.bind("len=12", |e| e.eval(&NoEnv)).unwrap();
+    let v = m
+        .bind(&args("len=12").unwrap(), |e| e.eval(&NoEnv))
+        .unwrap();
     assert_eq!(
         v,
         vec![
@@ -121,23 +131,23 @@ gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
         ]
     );
     assert!(
-        m.bind("LEN=0", |e| e.eval(&NoEnv))
+        m.bind(&args("LEN=0").unwrap(), |e| e.eval(&NoEnv))
             .unwrap_err()
             .contains("below its minimum 1")
     );
     assert!(
-        m.bind("FAST=1", |e| e.eval(&NoEnv))
+        m.bind(&args("FAST=1").unwrap(), |e| e.eval(&NoEnv))
             .unwrap_err()
             .contains("true or false")
     );
     assert!(
-        m.bind("SPEED=1", |e| e.eval(&NoEnv))
+        m.bind(&args("SPEED=1").unwrap(), |e| e.eval(&NoEnv))
             .unwrap_err()
             .contains("unknown parameter `SPEED`")
     );
-    assert!(c.macros.called_by("prime LEN=3").is_some());
-    assert!(c.macros.called_by("N10 PRIME").is_some());
-    assert!(c.macros.called_by("G1 X1").is_none());
+    assert!(calls(&c, "prime LEN=3"));
+    assert!(calls(&c, "N10 (c) PRIME"));
+    assert!(!calls(&c, "G1 X1"));
 }
 
 struct NoEnv;
@@ -392,6 +402,13 @@ fn quoted_values_are_strings() {
         let (_, line, _, msg) = error(name, &extra);
         assert_eq!(line, 10, "{name}");
         assert!(msg.contains("a quoted value is a string"), "{name}: {msg}");
+        // The example is the user's own value when it is one of the type.
+        let want = match name {
+            "q-num" => "write it without quotes (`N=5`)",
+            "q-bool" => "write it without quotes (`B=true`)",
+            _ => "write the number without quotes",
+        };
+        assert!(msg.contains(want), "{name}: {msg}");
     }
     let ok = format!("{callee}gcode-macro \"C\" {{\n    gcode \"S N={{1}} B=true\"\n}}\n");
     load("q-ok", &ok, &[]).unwrap();
@@ -440,14 +457,19 @@ fn classic_or_computed_word() {
             k.steps[i].kind
         );
     }
-    let StepKind::Computed(t) = &k.steps[4].kind else {
+    let StepKind::Call(CallStep {
+        word: WordT::Computed { word: t, .. },
+        args,
+    }) = &k.steps[4].kind
+    else {
         panic!("{:?}", k.steps[4].kind)
     };
-    // The line number is dropped: the rendered line starts with the word.
+    // The line number is dropped: the word is the expression alone.
     assert!(
-        matches!(t.0.first(), Some(kiseki_config::macros::Part::Bare(_))),
+        matches!(t.0.as_slice(), [kiseki_config::macros::Part::Expr(_)]),
         "{t:?}"
     );
+    assert_eq!(args.len(), 1);
     assert!(
         matches!(k.steps[5].kind, StepKind::Echo(_)),
         "{:?}",
@@ -472,7 +494,9 @@ gcode-macro "C" {
     // At run time (a console call) too.
     let c = load("dup-ok", "gcode-macro \"S\" {\n    param \"N\" type=\"number\" default=1\n    gcode \"ECHO {N}\"\n}\n", &[]).unwrap();
     let s = c.macros.get("S").unwrap();
-    let e = s.bind("n=2 N=3", |_| unreachable!()).unwrap_err();
+    let e = s
+        .bind(&args("n=2 N=3").unwrap(), |_| unreachable!())
+        .unwrap_err();
     assert!(e.contains("N is given twice"), "{e}");
     // A macro named like a console command loads, with a warning.
     let c = load(
@@ -673,22 +697,23 @@ gcode-macro "OUTER" {
     )
     .unwrap();
     let m = c.macros.get("OUTER").unwrap();
-    let StepKind::Call(n, t) = &m.steps[0].kind else {
+    let StepKind::Call(CallStep {
+        word: WordT::Named(n),
+        args,
+    }) = &m.steps[0].kind
+    else {
         panic!("{:?}", m.steps[0].kind)
     };
     assert_eq!(n, "SAY");
-    assert!(matches!(t.0.last(), Some(kiseki_config::macros::Part::Text(x)) if x.ends_with('"')));
+    // One quoted value: a template of the text and `{MSG}`.
     assert!(
-        t.0.iter()
-            .any(|p| matches!(p, kiseki_config::macros::Part::Quoted(_)))
+        matches!(args.as_slice(), [a] if matches!(a.value, ValueT::Quoted(kiseki_config::macros::Expr::Concat(_)))),
+        "{args:?}"
     );
-    let StepKind::Call(_, t) = &m.steps[1].kind else {
+    let StepKind::Call(CallStep { args, .. }) = &m.steps[1].kind else {
         panic!()
     };
-    assert!(
-        t.0.iter()
-            .any(|p| matches!(p, kiseki_config::macros::Part::Bare(_)))
-    );
+    assert!(matches!(args[0].value, ValueT::Expr(_)), "{args:?}");
     let StepKind::Let(sets) = &m.steps[2].kind else {
         panic!()
     };
@@ -724,6 +749,67 @@ fn quote_load_errors() {
     assert!(m.contains("checksum"), "{m}");
     let (_, _, _, m) = error("quoted-close", &body(r#"SAY T="a}b""#));
     assert!(m.contains("write `}}`"), "{m}");
+    // A computed word is letters, digits, `_` and expressions, as when it
+    // runs (review of ksk-cf0f, 8).
+    for (n, w) in [
+        ("star", "{\"SAY\"}*"),
+        ("eq", "{\"SAY\"}=1"),
+        ("quote", "{\"SAY\"}\"x"),
+    ] {
+        let (_, l, c, m) = error(&format!("computed-word-{n}"), &body(w));
+        assert!(m.contains("a computed command word is letters"), "{n}: {m}");
+        assert_eq!((l, c), (9, 8), "{n}");
+    }
+    // A macro or a built-in takes `KEY=VALUE` only: a bare word is a load
+    // error at the word; a computed line may hold bare words, also with
+    // expressions (review of ksk-cf0f, 3).
+    let (_, _, c, m) = error("bare-macro", &body("SAY T=1 {\"x\"}"));
+    assert!(m.contains("SAY: `{\"x\"}` is not KEY=VALUE"), "{m}");
+    assert_eq!(c, 9);
+    let (_, _, _, m) = error("bare-extended", &body("SET_FAN junk"));
+    assert!(m.contains("SET_FAN: `junk` is not KEY=VALUE"), "{m}");
+    load(
+        "bare-computed",
+        &body("LET c=\"ECHO\" x=\"w\"\n{c} hello {x} X{1 + 1}\nEXCLUDE_OBJECT_START {x}"),
+        &[],
+    )
+    .unwrap();
+}
+
+/// A `( ... )` comment before the command word is skipped, for every kind
+/// of word (review of ksk-cf0f, 1).
+#[test]
+fn leading_comments_before_the_word() {
+    let c = load(
+        "leading-comments",
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"\"\n    gcode \"ECHO {T}\"\n}\ngcode-macro \"K\" {\n    gcode #\"\"\"\n(a) SAY T=1\nN5 (b)(c) SET_FAN FAN=part SPEED=1\n(d) {\"SAY\"} T=2\n(e) IF {true}\n(f) ECHO x\n(g) END\n(h) G1 X1\n(i) LET v=1\n\"\"\"#\n}\n",
+        &[],
+    )
+    .unwrap();
+    let k = c.macros.get("K").unwrap();
+    let kinds: Vec<&StepKind> = k.steps.iter().map(|s| &s.kind).collect();
+    assert!(
+        matches!(kinds[0], StepKind::Call(CallStep { word: WordT::Named(n), .. }) if n == "SAY"),
+        "{kinds:?}"
+    );
+    assert!(
+        matches!(kinds[1], StepKind::Call(CallStep { word: WordT::Named(n), .. }) if n == "SET_FAN"),
+        "{kinds:?}"
+    );
+    assert!(matches!(
+        kinds[2],
+        StepKind::Call(CallStep {
+            word: WordT::Computed { .. },
+            ..
+        })
+    ));
+    assert!(matches!(kinds[3], StepKind::If { .. }), "{kinds:?}");
+    assert!(matches!(kinds[4], StepKind::Echo(_)), "{kinds:?}");
+    assert!(matches!(kinds[5], StepKind::Command(_)), "{kinds:?}");
+    assert!(matches!(kinds[6], StepKind::Let(_)), "{kinds:?}");
+    // And on a run-time line.
+    assert!(calls(&c, "(note) SAY T=1"));
+    assert!(calls(&c, "N3 (a) (b) say"));
 }
 
 #[test]
@@ -762,10 +848,15 @@ gcode-macro "OUTER" {
     ));
     let m = c.macros.get("OUTER").unwrap();
     use kiseki_config::macros::Part;
-    let StepKind::Call(_, t) = &m.steps[0].kind else {
+    let StepKind::Call(CallStep { args, .. }) = &m.steps[0].kind else {
         panic!()
     };
-    assert_eq!(t.0, vec![Part::Text(" T=\"a{b}\"".into())]);
+    assert_eq!(
+        args[0].value,
+        ValueT::Quoted(kiseki_config::macros::Expr::Const(Value::Str(
+            "a{b}".into()
+        )))
+    );
     let StepKind::Let(sets) = &m.steps[1].kind else {
         panic!()
     };
@@ -781,10 +872,19 @@ gcode-macro "OUTER" {
         panic!()
     };
     assert_eq!(t.0, vec![Part::Text("M117 {".into())]);
-    let StepKind::Computed(t) = &m.steps[4].kind else {
+    let StepKind::Call(CallStep {
+        word: WordT::Computed { .. },
+        args,
+    }) = &m.steps[4].kind
+    else {
         panic!("{:?}", m.steps[4].kind)
     };
-    assert!(matches!(t.0.last(), Some(Part::Text(x)) if x == " T=\"a;b (c\""));
+    assert_eq!(
+        args[0].value,
+        ValueT::Quoted(kiseki_config::macros::Expr::Const(Value::Str(
+            "a;b (c".into()
+        )))
+    );
     assert!(matches!(m.steps[5].kind, StepKind::Command(_)));
 }
 
@@ -807,7 +907,7 @@ gcode-macro "P" {
     assert_eq!(m.params[0].description.as_deref(), Some("The first"));
     assert!(!m.params[1].required());
     assert!(
-        m.bind("B=2", |_| unreachable!())
+        m.bind(&args("B=2").unwrap(), |_| unreachable!())
             .unwrap_err()
             .contains("A is required")
     );
@@ -835,4 +935,40 @@ gcode-macro "P" {
         );
         assert!(m.contains(want), "{t}: {m}");
     }
+}
+
+struct StrEnv(&'static str);
+impl macros::Env for StrEnv {
+    fn param(&self, _: usize) -> Value {
+        Value::Str(self.0.into())
+    }
+    fn local(&self, _: usize) -> Option<Value> {
+        None
+    }
+    fn state(&self, _: &macros::StateRef) -> Result<Value, String> {
+        Err("none".into())
+    }
+}
+
+/// A value substituted inside a quoted value of a computed line's text has
+/// `"` and `\` escaped; outside quotes it is inserted as it is (review of
+/// ksk-cf0f, minor 1).
+#[test]
+fn computed_line_text_escapes_values_in_quotes() {
+    let c = load(
+        "quoted-subst",
+        "gcode-macro \"Q\" {\n    param \"V\" type=\"string\"\n    gcode \"\"\"\n        LET c=\"ECHO\"\n        {c} T=\"{V}\" U={V}\n        \"\"\"\n}\n",
+        &[],
+    )
+    .unwrap();
+    let m = c.macros.get("Q").unwrap();
+    let StepKind::Call(CallStep {
+        word: WordT::Computed { text, .. },
+        ..
+    }) = &m.steps[1].kind
+    else {
+        panic!("{:?}", m.steps[1].kind)
+    };
+    let s = text.render(&StrEnv("q\"q\\r")).unwrap();
+    assert_eq!(s, "T=\"q\\\"q\\\\r\" U=q\"q\\r");
 }

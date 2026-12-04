@@ -243,6 +243,25 @@ fn a_macro_from_the_console_and_job_start_refusals() {
     // The console path: a quoted value with spaces.
     let o = gcode(&c, r#"SAY T="Hello World""#).unwrap();
     assert!(format!("{o:?}").contains("Hello World"), "{o:?}");
+    // `gcode.batch` takes the same path: a quoted value, and `( )`
+    // comments before the word (review of ksk-cf0f, not covered there).
+    let b: kiseki_api::BatchResult = serde_json::from_value(
+        c.call(Call::GcodeBatch(kiseki_api::GcodeBatchParams {
+            lines: vec![
+                r#"SAY T="a ; b""#.into(),
+                "(note) SAY T=two".into(),
+                "N5 (c) SET_FAN FAN=part SPEED=0".into(),
+                "(c) M400".into(),
+            ],
+            stats: false,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b.failed, None, "{b:?}");
+    assert_eq!(b.lines, 4, "{b:?}");
+    let texts: Vec<&str> = b.output.iter().map(|o| o.text.as_str()).collect();
+    assert!(texts.contains(&"a ; b") && texts.contains(&"two"), "{b:?}");
     assert!(
         t.params
             .iter()

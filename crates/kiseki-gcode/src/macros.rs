@@ -9,10 +9,13 @@
 //! A macro is compiled when the config loads (`kiseki_config::macros`).
 //! [`MacroRun`] walks its steps lazily: each [`MacroRun::next`] does one
 //! step and evaluates that step's expressions then, against live state, so
-//! an `IF {printer.homed.z}` after a `G28` sees the homing. A command line
-//! comes out as plain text ([`Yield::Line`]) that the caller parses and
-//! executes as any line of a file; a call of another macro is entered
-//! here (depth-capped), so callers only ever see plain lines.
+//! an `IF {printer.homed.z}` after a `G28` sees the homing. A classic
+//! G-code line comes out as text ([`Yield::Line`]) that the caller parses
+//! and executes as any line of a file. A line with `KEY=VALUE` parameters
+//! was compiled to structure: its values are evaluated to typed arguments
+//! and handed over directly, to another macro (entered here, depth-capped)
+//! or to a built-in extended command ([`Yield::Command`], parsed by
+//! [`crate::parse_call`]), never written out and lexed again.
 //!
 //! Each `next` does exactly one step, and every loop that runs a macro
 //! looks at its stop events before each `next`, control steps included:
@@ -31,7 +34,8 @@
 
 use crate::Interpreter;
 use kiseki_config::macros::{
-    Env, MAX_CALL_DEPTH, MAX_WHILE_PASSES, MacroDef, Macros, Num, StateRef, StepKind, Value,
+    Arg, Env, MAX_CALL_DEPTH, MAX_WHILE_PASSES, MacroDef, Macros, Num, StateRef, StepKind, Value,
+    WordT, line,
 };
 use kiseki_machine::Machine;
 use std::sync::Arc;
@@ -39,13 +43,12 @@ use std::sync::Arc;
 /// What a step gives the caller.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Yield {
-    /// An ordinary G-code line to execute.
+    /// An ordinary (classic) G-code line to execute.
     Line(String),
-    /// A line from a body line with a computed command word: a
-    /// macro-syntax line (quoted values; `;` and `(` inside them are
-    /// text), parsed with [`crate::parse_macro_line`] whatever its word
-    /// turned out to be. Never a macro call (that is entered here).
-    MacroLine(String),
+    /// A built-in extended command (or a harmless unknown word) from
+    /// evaluated arguments: the call's text form (for messages) and the
+    /// command, or why its arguments are refused.
+    Command(String, Result<crate::Command, String>),
     /// `ECHO` text.
     Echo(String),
     /// `PROGRESS`: fraction 0..1 and text.
@@ -56,12 +59,12 @@ pub enum Yield {
 }
 
 impl Yield {
-    /// A [`Yield::Line`] or [`Yield::MacroLine`]: its text and its parse
-    /// ([`crate::parse_line`] or [`crate::parse_macro_line`]).
+    /// A [`Yield::Line`] or [`Yield::Command`]: its text and its command
+    /// ([`crate::parse_line`] of the line).
     pub fn parsed(&self) -> Option<(&str, Result<Option<crate::Command>, String>)> {
         match self {
             Yield::Line(t) => Some((t, crate::parse_line(t))),
-            Yield::MacroLine(t) => Some((t, crate::parse_macro_line(t))),
+            Yield::Command(t, c) => Some((t, c.clone().map(Some))),
             _ => None,
         }
     }
@@ -203,11 +206,11 @@ pub struct MacroRun {
 }
 
 impl MacroRun {
-    /// Start `def` with the call's `KEY=VALUE` text; parameters are bound
-    /// (and defaults evaluated) now. Errors name the macro.
+    /// Start `def` with the call's arguments; parameters are bound (and
+    /// defaults evaluated) now. Errors name the macro.
     pub fn start(
         def: Arc<MacroDef>,
-        args: &str,
+        args: &[Arg],
         m: &Machine,
         it: &Interpreter,
         job: &str,
@@ -224,7 +227,7 @@ impl MacroRun {
     fn enter(
         &mut self,
         def: Arc<MacroDef>,
-        args: &str,
+        args: &[Arg],
         view: &StateView<'_>,
     ) -> Result<(), String> {
         if self.frames.len() >= MAX_CALL_DEPTH {
@@ -317,66 +320,73 @@ impl MacroRun {
             let env = FrameEnv { f, view: &view };
             let y = match &step.kind {
                 StepKind::Command(t) => Yield::Line(t.render(&env)?),
-                StepKind::Computed(t) => {
-                    let line = t.render(&env)?;
-                    let (word, rest) = match line.trim_start().split_once(char::is_whitespace) {
-                        Some((w, r)) => (w, r.trim_start()),
-                        None => (line.trim(), ""),
+                StepKind::Call(c) => {
+                    let macros = &m.config().macros;
+                    let (word, text) = match &c.word {
+                        WordT::Named(n) => (n.clone(), None),
+                        WordT::Computed { word, text } => {
+                            let w = word.render(&env)?;
+                            if w.is_empty()
+                                || !w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            {
+                                return Err(format!(
+                                    "the computed command word `{w}` is not one word (letters, digits, `_`)"
+                                ));
+                            }
+                            (w, Some(text))
+                        }
                     };
-                    let up = word.to_ascii_uppercase();
-                    if matches!(
-                        up.as_str(),
-                        "LET" | "IF" | "ELSEIF" | "ELSE" | "WHILE" | "END"
-                    ) {
-                        return Err(format!(
-                            "a computed command word cannot be `{up}`; control lines must be written out"
-                        ));
-                    }
-                    if called(&m.config().macros, &line).is_some() {
-                        // A macro named like a directive is a macro.
-                    } else if up == "ECHO" {
-                        return Ok(Some(Yield::Echo(rest.to_string())));
-                    } else if up == "ABORT" {
-                        return Err(format!("ABORT: {rest}"));
-                    } else if up == "PROGRESS" {
-                        let (f, text) = match rest.split_once(char::is_whitespace) {
-                            Some((f, r)) => (f, r.trim_start()),
-                            None => (rest, ""),
-                        };
-                        let x = f
-                            .parse::<f64>()
-                            .map_err(|_| format!("PROGRESS: `{f}` is not a fraction"))?;
-                        return Ok(Some(Yield::Progress(x.clamp(0.0, 1.0), text.to_string())));
-                    }
-                    match called(&m.config().macros, &line) {
-                        Some((def, args)) => {
-                            // Not seen by the load-time recursion check:
-                            // the depth limit stops a self-call.
-                            self.enter(def, &args?, &view)?;
+                    // The rest of the line as text (`ECHO`, `ABORT`,
+                    // `PROGRESS`, a classic command): only a computed word
+                    // can turn out to be one.
+                    let text = || text.map_or(Ok(String::new()), |t| t.render(&env));
+                    match line::classify(&word, line::Next::End, &|n| macros.get(n).is_some()) {
+                        line::Class::Control(w) => {
+                            return Err(format!(
+                                "a computed command word cannot be `{w}`; control lines must be written out"
+                            ));
+                        }
+                        line::Class::Directive(d) => directive(&d, text()?)?,
+                        line::Class::Macro(n) => {
+                            let def = macros
+                                .get(&n)
+                                .cloned()
+                                .ok_or_else(|| format!("no macro `{n}`"))?;
+                            // A call through a computed word is not seen by
+                            // the load-time recursion check: the depth
+                            // limit stops a self-call.
+                            let args = c.args(&env)?;
+                            self.enter(def, &args, &view)?;
                             Yield::Step
                         }
-                        None => Yield::MacroLine(line),
+                        line::Class::Extended(n) => {
+                            let args = c.args(&env)?;
+                            Yield::Command(call_text(&n, &args), crate::parse_call(&n, &args))
+                        }
+                        line::Class::Unknown(n) => {
+                            let args = c.args(&env)?;
+                            Yield::Command(call_text(&n, &args), Ok(crate::Command::Unknown(n)))
+                        }
+                        // A classic word (`G4`): the line as written, for
+                        // the classic parser.
+                        line::Class::Classic | line::Class::Computed => {
+                            let t = text()?;
+                            Yield::Line(if t.is_empty() {
+                                word
+                            } else {
+                                format!("{word} {t}")
+                            })
+                        }
                     }
                 }
                 StepKind::Echo(t) => Yield::Echo(t.render(&env)?),
                 StepKind::Abort(t) => return Err(format!("ABORT: {}", t.render(&env)?)),
                 StepKind::Progress(e, t) => {
                     let x = match e.eval(&env)? {
-                        Value::Number(x) => x.to_f64().clamp(0.0, 1.0),
+                        Value::Number(x) => x.to_f64(),
                         _ => 0.0,
                     };
-                    Yield::Progress(x, t.render(&env)?)
-                }
-                StepKind::Call(name, args) => {
-                    let args = args.render(&env)?;
-                    let def = m
-                        .config()
-                        .macros
-                        .get(name)
-                        .cloned()
-                        .ok_or_else(|| format!("no macro `{name}`"))?;
-                    self.enter(def, &args, &view)?;
-                    Yield::Step
+                    progress(x, t.render(&env)?)
                 }
                 StepKind::Let(sets) => {
                     // In order: each value sees the assignments before it
@@ -462,14 +472,54 @@ pub fn is_stopped(m: &Machine) -> bool {
     )
 }
 
-/// The macros of the machine's config a line calls, if any: the macro
-/// and the parameters' text (comments removed, quoted values kept as
-/// written), or why the parameters' text is malformed (an unterminated
-/// quote, a bad escape): the call is refused before any line runs.
-pub fn called(macros: &Macros, line: &str) -> Option<(Arc<MacroDef>, Result<String, String>)> {
-    let d = macros.called_by(line)?;
-    Some((
-        d.clone(),
-        kiseki_config::macros::call_args(line).map_err(|e| format!("{}: {e}", d.name)),
-    ))
+/// `PROGRESS`: the fraction clamped to 0..1.
+fn progress(x: f64, text: String) -> Yield {
+    Yield::Progress(x.clamp(0.0, 1.0), text)
+}
+
+/// `ECHO`, `ABORT` or `PROGRESS` reached through a computed command word:
+/// the rest of the line is the text; `PROGRESS` takes its first word as
+/// the fraction.
+fn directive(d: &str, text: String) -> Result<Yield, String> {
+    match d {
+        "ECHO" => Ok(Yield::Echo(text)),
+        "ABORT" => Err(format!("ABORT: {text}")),
+        _ => {
+            let (f, rest) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
+            let x = f
+                .parse::<f64>()
+                .map_err(|_| format!("PROGRESS: `{f}` is not a fraction"))?;
+            Ok(progress(x, rest.trim_start().to_string()))
+        }
+    }
+}
+
+/// A call written out for messages: the word and [`line::args_text`].
+fn call_text(word: &str, args: &[Arg]) -> String {
+    if args.is_empty() {
+        word.to_string()
+    } else {
+        format!("{word} {}", line::args_text(args))
+    }
+}
+
+/// A macro call read from a line: the macro and its arguments, or why
+/// they do not lex.
+pub type Called = (Arc<MacroDef>, Result<Vec<Arg>, String>);
+
+/// The macro of the machine's config a line calls, if any: the macro and
+/// its arguments, or why they do not lex (an unterminated quote, a bad
+/// escape): the call is refused before any line runs.
+pub fn called(macros: &Macros, line: &str) -> Option<Called> {
+    if macros.0.is_empty() {
+        return None;
+    }
+    match line::text_line(line, &|n| macros.get(n).is_some()) {
+        line::TextLine::Macro(n, args) => {
+            let d = macros.get(&n)?.clone();
+            let args = args.map_err(|e| format!("{}: {e}", d.name));
+            Some((d, args))
+        }
+        _ => None,
+    }
 }

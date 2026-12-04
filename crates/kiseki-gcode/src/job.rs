@@ -705,7 +705,7 @@ impl Runner<'_> {
     fn run_macro(
         &mut self,
         def: std::sync::Arc<kiseki_config::macros::MacroDef>,
-        args: &str,
+        args: &[kiseki_config::macros::Arg],
         line_no: usize,
         cb: &mut dyn FnMut(&JobStatus),
     ) -> Result<Flow, String> {
@@ -738,7 +738,7 @@ impl Runner<'_> {
             }
             let r: Result<(), String> = match run.next(self.m, &mut self.it, "printing") {
                 Ok(None) => return Ok(Flow::Go),
-                Ok(Some(y @ (Yield::Line(_) | Yield::MacroLine(_)))) => match y.parsed() {
+                Ok(Some(y @ (Yield::Line(_) | Yield::Command(..)))) => match y.parsed() {
                     None | Some((_, Ok(None))) => Ok(()),
                     Some((t, Err(msg))) => Err(format!("{t}: {msg}")),
                     Some((t, Ok(Some(c)))) => {
@@ -959,27 +959,27 @@ impl Runner<'_> {
             let Some((line, reply)) = lock_inbox(&self.handle.inbox).items.pop_front() else {
                 return;
             };
-            let r = self.console_line(&line, false);
+            let r = self.console_line(&line);
             reply(r);
         }
     }
 
-    /// One console line during the job, or (`macro_syntax`) a
-    /// [`Yield::MacroLine`] of a console macro (never a macro call: the run
-    /// entered those); `docs/daemon-proposal.md` section 16, "What a
-    /// console line may do during a job".
-    fn console_line(&mut self, line: &str, macro_syntax: bool) -> Result<Vec<String>, InjectError> {
-        if !macro_syntax
-            && let Some((def, args)) = crate::macros::called(&self.m.config().macros, line)
-        {
+    /// One console line during the job; `docs/daemon-proposal.md`
+    /// section 16, "What a console line may do during a job".
+    fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
+        if let Some((def, args)) = crate::macros::called(&self.m.config().macros, line) {
             let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
-        let parsed = if macro_syntax {
-            crate::parse_macro_line(line)
-        } else {
-            parse_line(line)
-        };
+        self.console_command(parse_line(line))
+    }
+
+    /// A parsed console line, or a line a console macro yields (never a
+    /// macro call: the run entered those), through the allow-list.
+    fn console_command(
+        &mut self,
+        parsed: Result<Option<Command>, String>,
+    ) -> Result<Vec<String>, InjectError> {
         let c = match parsed {
             Err(msg) => return Err(InjectError::Refused(msg)),
             Ok(None) => return Ok(Vec::new()),
@@ -1060,7 +1060,7 @@ impl Runner<'_> {
     fn console_macro(
         &mut self,
         def: std::sync::Arc<kiseki_config::macros::MacroDef>,
-        args: &str,
+        args: &[kiseki_config::macros::Arg],
     ) -> Result<Vec<String>, InjectError> {
         use crate::macros::{MacroRun, Yield};
         let mut run = MacroRun::start(def, args, self.m, &self.it, "printing")
@@ -1081,28 +1081,22 @@ impl Runner<'_> {
                 Ok(None) => {
                     return Ok(out);
                 }
-                Ok(Some(Yield::Line(t))) => match self.console_line(&t, false) {
-                    Ok(o) => {
-                        out.extend(o);
-                        Ok(())
+                Ok(Some(y @ (Yield::Line(_) | Yield::Command(..)))) => {
+                    let Some((t, parsed)) = y.parsed() else {
+                        continue;
+                    };
+                    match self.console_command(parsed) {
+                        Ok(o) => {
+                            out.extend(o);
+                            Ok(())
+                        }
+                        Err(e) => Err(match e {
+                            InjectError::Refused(s) => InjectError::Refused(format!("{t}: {s}")),
+                            InjectError::Failed(s) => InjectError::Failed(format!("{t}: {s}")),
+                            e => e,
+                        }),
                     }
-                    Err(e) => Err(match e {
-                        InjectError::Refused(s) => InjectError::Refused(format!("{t}: {s}")),
-                        InjectError::Failed(s) => InjectError::Failed(format!("{t}: {s}")),
-                        e => e,
-                    }),
-                },
-                Ok(Some(Yield::MacroLine(t))) => match self.console_line(&t, true) {
-                    Ok(o) => {
-                        out.extend(o);
-                        Ok(())
-                    }
-                    Err(e) => Err(match e {
-                        InjectError::Refused(s) => InjectError::Refused(format!("{t}: {s}")),
-                        InjectError::Failed(s) => InjectError::Failed(format!("{t}: {s}")),
-                        e => e,
-                    }),
-                },
+                }
                 Ok(Some(Yield::Echo(s))) => {
                     out.push(s);
                     Ok(())

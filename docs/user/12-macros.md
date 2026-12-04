@@ -69,6 +69,14 @@ A call is `NAME KEY=VALUE ...`, from the console, a G-code file line, a
 any case: `n=1 N=2`), a value of the wrong type and a value out of range
 refuse the call before any line runs.
 
+The command word is read after leading `( ... )` comments and an `N`
+line number (`(note) N5 SAY T=1` calls `SAY`), the same for a macro, a
+built-in command, a classic G-code word and, in a body, a computed word
+or a control line. A macro or built-in name with a character other than
+a space glued to it (`SAY=1`, `SET_FAN"x"`) is still that command, and
+its arguments are refused (`=1`: no spaces around `=`); any other word
+glued to such a character (`FOO=1`) is an unknown command.
+
 A value is either the text up to the next space (`END=0.8`, `T=abc`,
 taken literally: a `"` inside it is an ordinary character), or a quoted
 value: a `"` right after the `=` starts it and the next unescaped `"`
@@ -90,8 +98,10 @@ ends it. The quotes are not part of the value:
   `SAY T="a{b"` gives `T` the text `a{b`.
 
 A quoted value is a string. Giving one to a number or bool parameter
-refuses the call (`N="5"`: write `N=5`); in a macro body such a call is
-a load error. An unquoted value converts to the parameter's type
+refuses the call, and the message shows the value without its quotes
+(`N="5"`: write `N=5`; a quoted text that is not such a number, `" 5"`
+included, gets "write the number without quotes"); in a macro body such
+a call is a load error. An unquoted value converts to the parameter's type
 (`N=5`, `B=true`), and for a string parameter it is the text as written
 (`T=abc`; `T=5` is the text `5`). The built-in extended commands follow
 the same rule: their name values take quotes (`SET_FAN FAN="part fan"
@@ -112,16 +122,20 @@ as written, joined with spaces. In a macro body written as a KDL
 `"""..."""` string, KDL reads `\"` and `\\` itself: write such a body as
 a raw string (`#"""..."""#`) or in a body file.
 
-Inside a macro body, a `{expr}` inside a quoted value is escaped when it
-is substituted: `OTHER T="{msg}"` passes `msg` intact whatever it holds
-(spaces, `"`, `\`, `;`, `(`). Outside quotes the value is inserted as
-is, but one that would change how the line is read (holding a space,
-`;`, `(`, `)`, `*` or `"`) refuses the line when it runs (`... quote
-it`): `OTHER T={msg}` passes a plain word or number; text goes in
-quotes. This holds on every body line with `KEY=VALUE` parameters
-(calls, extended commands, computed lines), never on classic G-code
-lines. String literals inside `{}` take the same escapes:
-`{"say \"hi\""}`.
+Inside a macro body, a line with `KEY=VALUE` parameters (a call, an
+extended command, a computed line) is read once, when the config loads,
+into its word and its arguments; when it runs, each value is evaluated
+and handed over as a value, never written into a line and read again.
+So `OTHER T="{msg}"` and `OTHER T={msg}` both pass `msg` intact whatever
+it holds (spaces, `"`, `\`, `;`, `(`, `=`). A quoted value is always a
+string (a template of text and expressions); an unquoted whole
+`{expr}` carries the expression's own value (a number stays the exact
+number; a string given to a number parameter is read as a number, so
+`"5"` gives 5 and `"abc"` is refused when the call runs); unquoted text
+with expressions (`T=a{x}`) is its text, typed by the parameter like a
+literal. A call to a macro or a built-in command takes `KEY=VALUE`
+words only: a bare word (`SAY {x}`, `SET_FAN junk`) is a load error. String literals inside `{}` take the same
+escapes: `{"say \"hi\""}`.
 
 ### Braces in a body
 
@@ -144,13 +158,12 @@ is written differently there and in a body: `SAY T="a{b"` on the
 console is `SAY T="a{{b"` in a body.
 
 On a classic G-code line a substituted value is inserted as written, so
-`G1 X{v}` with `v` the string `5 Y7` gives `G1 X5 Y7`; only `KEY=VALUE`
-lines are protected against that. On every line a substituted value
+`G1 X{v}` with `v` the string `5 Y7` gives `G1 X5 Y7`: a classic line is
+text, read by the G-code parser once it is expanded. A substituted value
 holding a line break or any other control character (tab included) is
-refused when the line runs, and so is it in `ECHO`, `ABORT` and
-`PROGRESS` text. On a `KEY=VALUE` line an unquoted value holding `=` is
-also refused unless it sits inside a `KEY=VALUE` word (`T={v}`), so a
-value cannot bring its own key.
+refused when the line runs, on every kind of line: classic lines,
+`ECHO`, `ABORT` and `PROGRESS` text, computed lines, and values handed
+to a macro or a built-in command as values.
 
 Expansion happens once, when the line runs; the expanded line is not
 scanned for braces again, so a substituted string holding `{`, `}`,
@@ -178,32 +191,40 @@ out to be: a `"` after `=` opens a quoted value, `;` and `(` inside it
 are text, and unterminated quotes, bad escapes and spaces around `=`
 are load errors. One exception: a single letter followed by one
 expression (`G{n} X1`, `M{code}`, also `G{n};c`) is a classic G-code
-line. The word is read after a line number and before a comment:
-`N10 {cmd} T=1` is `{cmd} T=1`, and `ECHO{x}` or `IF{c}` is that control
-word. A computed word that renders to `LET`, `IF`, `ELSEIF`, `ELSE`, `WHILE` or
-`END` (any case) is refused when it runs ("a computed command word
-cannot be `IF`; control lines must be written out"). One that renders to
-`ECHO`, `ABORT` or `PROGRESS` works as the written-out word: the
-rendered rest of the line is the text, as written (quotes and escapes
-of a quoted value stay in it; it is not scanned for braces again);
-`PROGRESS` reads a fraction first.
+line. The word is read after comments and a line number and before a
+comment: `(c) N10 {cmd} T=1` is `{cmd} T=1`, and `ECHO{x}` or `IF{c}` is
+that control word. The word is letters, digits, `_` and expressions up
+to a space: `{cmd}*`, `{cmd}=1` and `{cmd}"x` are load errors. Its
+arguments are `KEY=VALUE` words or bare words, each bare word text and
+expressions (`{cmd} X10`, `{cmd} X{v}`, `{cmd} hello {name}`).
 
-When the line runs, its expanded command word decides:
+When the line runs, the word must expand to one word (letters, digits,
+`_`; anything else is refused when it runs). It decides:
 
-* a macro: it is called (`T` gets `a;b`); a macro calling itself this
-  way is not seen at load time and ends at the depth limit (8);
-* a built-in extended command: it runs with the quoted values;
-* a classic command (`G4`): it sees its words with the quotes in them
-  (`P="1;x"`), which it refuses (`unexpected =`);
+* a macro: it is called with the arguments (`T` gets `a;b`); a bare
+  word is refused (`` `hello` is not KEY=VALUE ``); a macro calling
+  itself this way is not seen at load time and ends at the depth limit
+  (8);
+* a built-in extended command: it runs with the arguments, as a
+  written-out line would (a bare word is refused the same way);
+* `LET`, `IF`, `ELSEIF`, `ELSE`, `WHILE` or `END` (any case): refused
+  ("a computed command word cannot be `IF`; control lines must be
+  written out");
+* `ECHO`, `ABORT` or `PROGRESS`: the rest of the line as written is the
+  text, its expressions substituted (spacing kept, a quoted value with
+  its quotes and escapes, a substituted value inside quotes has `"` and `\`
+  escaped, comments removed): `{cmd} hello  {name}`
+  echoes `hello  Ann`; `PROGRESS` takes its first word as the fraction;
+* a classic command (`G1`): the rest of the line as written follows the
+  word and the line is read as a classic line, so `{cmd} X{v}` with `v`
+  2 is `G1 X2`, and `P="1;x"` is refused (`unexpected =`);
 * an unknown word: the same unknown-command policy as a literal line
   (a harmless word such as `EXCLUDE_OBJECT_START` is skipped with a
   note; any other stops the run, `unsupported command`).
 
-Comments are found once, on the line as written; values substituted
-into it are never read as syntax. A computed line and the same line
-written out give the same result for every value: a quoted value
-arrives intact, and an unquoted value that would change the line is
-refused the same way.
+A computed line and the same line written out give the same result for
+every value: a call hands its values over without reading them again,
+and a text or classic line is the same text either way.
 
 String defaults of `param` (`default="\"a b\""`-style quoted text) take
 the same escapes: an unknown `\` sequence in one is a load error.

@@ -4278,19 +4278,22 @@ impl CommandThread {
                             "job.start: give `file` or `run`, not both",
                         ));
                     }
-                    if m.config().macros.called_by(line).is_none() {
-                        return Err(ApiError::new(
-                            ErrorCode::BadRequest,
-                            format!(
-                                "job.start: `{line}` does not call a macro of the config (run takes one macro call; a file is `file`)"
-                            ),
-                        ));
-                    }
-                    if let Err(e) = kiseki_config::macros::call_args(line) {
-                        return Err(ApiError::new(
-                            ErrorCode::BadRequest,
-                            format!("job.start: `{line}`: {e}"),
-                        ));
+                    match kiseki_gcode::macros::called(&m.config().macros, line) {
+                        None => {
+                            return Err(ApiError::new(
+                                ErrorCode::BadRequest,
+                                format!(
+                                    "job.start: `{line}` does not call a macro of the config (run takes one macro call; a file is `file`)"
+                                ),
+                            ));
+                        }
+                        Some((_, Err(e))) => {
+                            return Err(ApiError::new(
+                                ErrorCode::BadRequest,
+                                format!("job.start: `{line}`: {e}"),
+                            ));
+                        }
+                        Some((_, Ok(_))) => {}
                     }
                     None
                 }

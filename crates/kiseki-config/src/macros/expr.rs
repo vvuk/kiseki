@@ -66,8 +66,8 @@ impl Value {
         }
     }
 
-    /// A `LET` literal: a number (`1`, `-0.5`), `true` / `false`, or
-    /// `"text"` in double quotes; anything else is an error.
+    /// A `LET` literal: a number (`1`, `-0.5`), `true` or `false`; anything
+    /// else is an error (a quoted value is lexed by `line`).
     pub fn literal(s: &str) -> Result<Value, String> {
         if let Some(x) = Num::parse(s) {
             Ok(Value::Number(x))
@@ -75,8 +75,6 @@ impl Value {
             Ok(Value::Bool(true))
         } else if s == "false" {
             Ok(Value::Bool(false))
-        } else if s.starts_with('"') {
-            super::quote::unquote(s).map(Value::Str)
         } else {
             Err(format!(
                 "`{s}` is not a value: a number, true, false, \"text\" or a {{expression}}"
@@ -1020,11 +1018,8 @@ mod tests {
         );
         assert_eq!(Value::literal("1"), Ok(Value::Number(Num::int(1))));
         assert_eq!(Value::literal("true"), Ok(Value::Bool(true)));
-        assert_eq!(Value::literal("\"a b\""), Ok(Value::Str("a b".into())));
         assert!(Value::literal("1e3").is_err());
         assert!(Value::literal("word").is_err());
-        assert_eq!(Value::literal(r#""a\"b""#), Ok(Value::Str("a\"b".into())));
-        assert!(Value::literal(r#""a\nb""#).is_err());
         assert!(Value::parse_as("nan", Type::Number).is_err());
         assert!(
             Value::parse_as("1", Type::Bool)

@@ -63,6 +63,7 @@ pub mod testprint;
 pub use offset::{GcodeOffset, OffsetChange, format_offset};
 
 use kiseki_config::Axis;
+use kiseki_config::macros::{Arg, ArgValue, line};
 use kiseki_machine::{Machine, MachineError};
 use std::io::BufRead;
 use std::time::Duration;
@@ -410,22 +411,6 @@ pub enum GcodeError {
     Io(#[from] std::io::Error),
 }
 
-fn strip(line: &str) -> String {
-    let mut out = String::new();
-    let mut paren = false;
-    for c in line.chars() {
-        match c {
-            ';' if !paren => break,
-            '(' => paren = true,
-            ')' => paren = false,
-            '*' if !paren => break,
-            c if !paren => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
 /// Split into words (`G1`, `X10.5`); letters are case-insensitive, spaces
 /// between words are optional.
 fn words(s: &str) -> Result<Vec<(char, String)>, String> {
@@ -461,8 +446,11 @@ fn num(letter: char, v: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{letter} needs a number, found `{v}`"))
 }
 
-/// The command word of a line: `G1`, `M104`, `T0`, or an extended name
-/// (`PRINT_START`), upper case; `None` for an empty line.
+/// The command word of a classic line (one `line::classify` found
+/// classic, from its word on): `G1`, `M104`, `T0` (`G 1` too), upper
+/// case, else its first word as written; `None` for an empty line. It
+/// only names the command: whether the line is classic is decided by
+/// `classify` alone.
 fn command_name(s: &str) -> Option<String> {
     let t = s.trim_start();
     let first = t.chars().next()?;
@@ -493,32 +481,45 @@ fn command_name(s: &str) -> Option<String> {
     Some(format!("{}{}", first.to_ascii_uppercase(), digits))
 }
 
-/// The words of an extended command's `KEY=VALUE` text, quoted values
-/// unquoted (`T="a b"` -> `T=a b`). A quoted value is a string: only the
-/// keys in `text` (names, in upper case) take one; a quoted value for
-/// any other key (a number) is an error.
-pub(crate) fn kv_words(args: &str, text: &[&str]) -> Result<Vec<String>, String> {
-    for w in kiseki_config::macros::quote::split_words(args)? {
-        if let Some((k, v)) = w.split_once('=')
-            && v.starts_with('"')
-            && !text.contains(&k.to_ascii_uppercase().as_str())
+/// An extended command's arguments as `(KEY, value text)` pairs, keys as
+/// written. Every argument is `KEY=VALUE` (a bare word is an error, with
+/// `usage` when given). A quoted value is a string: only the keys in
+/// `text` (names, in upper case) take one; a quoted value for any other
+/// key (a number) is an error.
+pub(crate) fn kv(
+    name: &str,
+    args: &[Arg],
+    text: &[&str],
+    usage: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::with_capacity(args.len());
+    for a in args {
+        let Some(k) = &a.key else {
+            let w = a.value.text();
+            return Err(if usage.is_empty() {
+                format!("{name}: `{w}` is not KEY=VALUE")
+            } else {
+                format!("{name}: `{w}` is not KEY=VALUE ({usage})")
+            });
+        };
+        let ku = k.to_ascii_uppercase();
+        if let ArgValue::Quoted(v) = &a.value
+            && !text.contains(&ku.as_str())
         {
-            return Err(quoted_number(k));
+            let msg = kiseki_config::macros::quoted_not_text(
+                &ku,
+                kiseki_config::macros::Type::Number,
+                Some(v),
+            );
+            return Err(format!("{name}: {msg}"));
         }
+        out.push((k.clone(), a.value.text()));
     }
-    kiseki_config::macros::quote::plain_words(args)
-}
-
-/// A quoted value for a number key.
-fn quoted_number(k: &str) -> String {
-    let k = k.to_ascii_uppercase();
-    format!(
-        "{k} takes a number and a quoted value is a string; write it without quotes (`{k}=0.5`)"
-    )
+    Ok(out)
 }
 
 /// `SET_PRESSURE_ADVANCE` / `SET_INPUT_SHAPER`: `KEY=VALUE` parameters.
-fn extended(name: &str, body: &str) -> Result<Command, String> {
+fn extended(name: &str, args: &[Arg]) -> Result<Command, String> {
     let mut advance = None;
     let mut smooth_time = None;
     let mut axis = None;
@@ -526,13 +527,7 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
     let mut frequency = None;
     let mut damping = None;
     let pa = name == "SET_PRESSURE_ADVANCE";
-    let t = body.trim_start();
-    let args = t.get(name.len().min(t.len())..).unwrap_or("");
-    for (k, v) in kiseki_config::macros::key_values(args).map_err(|e| format!("{name}: {e}"))? {
-        if v.starts_with('"') && !["AXIS", "TYPE"].contains(&k.to_ascii_uppercase().as_str()) {
-            return Err(format!("{name}: {}", quoted_number(&k)));
-        }
-        let v = kiseki_config::macros::quote::unquote(&v).map_err(|e| format!("{name}: {e}"))?;
+    for (k, v) in kv(name, args, &["AXIS", "TYPE"], "")? {
         let (k, v) = (k.as_str(), v.as_str());
         let key = k.to_ascii_uppercase();
         let number = || -> Result<f64, String> {
@@ -593,18 +588,11 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
 /// [MINIMUM_CRUISE_RATIO=] [ACCEL_TO_DECEL=]`: keys in any case and
 /// order; velocity and accel positive, the square-corner velocity not
 /// negative; the last two are checked as numbers and ignored.
-fn parse_velocity_limit(body: &str) -> Result<Command, String> {
+fn parse_velocity_limit(args: &[Arg]) -> Result<Command, String> {
     const NAME: &str = "SET_VELOCITY_LIMIT";
     let (mut velocity, mut accel, mut scv) = (None, None, None);
     let mut ignored: Vec<String> = Vec::new();
-    for p in kv_words(body, &[])
-        .map_err(|e| format!("{NAME}: {e}"))?
-        .iter()
-        .skip(1)
-    {
-        let (k, v) = p
-            .split_once('=')
-            .ok_or_else(|| format!("{NAME}: `{p}` is not KEY=VALUE"))?;
+    for (k, v) in &kv(NAME, args, &[], "")? {
         let key = k.to_ascii_uppercase();
         let n = v
             .parse::<f64>()
@@ -679,7 +667,7 @@ pub fn format_shaping(m: &Machine) -> String {
 /// `SET_LED [LED=<name>] [INDEX=<n>|RANGE=<a>-<b>] [RED=] [GREEN=] [BLUE=] [WHITE=]`
 /// for a `neopixel` (LEDs counted from 1, colours 0..1, a colour not
 /// given is 0); keys in any case and order.
-fn parse_set_led(args: &str) -> Result<Command, String> {
+fn parse_set_led(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "SET_LED [LED=<name>] BRIGHTNESS=<0..1>, or SET_LED [LED=<name>] [INDEX=<n>|RANGE=<a>-<b>] RED=<0..1> GREEN=<0..1> BLUE=<0..1> [WHITE=<0..1>]";
     let (mut name, mut brightness) = (None, None);
     let mut rgbw: [Option<f64>; 4] = [None; 4];
@@ -707,10 +695,8 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
             )
         })
     };
-    for tok in &kv_words(args, &["LED"]).map_err(|e| format!("SET_LED: {e}"))? {
-        let Some((k, v)) = tok.split_once('=') else {
-            return Err(format!("SET_LED: `{tok}` is not KEY=VALUE ({USAGE})"));
-        };
+    for (k, v) in &kv("SET_LED", args, &["LED"], USAGE)? {
+        let tok = format!("{k}={v}");
         let ku = k.to_ascii_uppercase();
         let ch = ["RED", "GREEN", "BLUE", "WHITE"]
             .iter()
@@ -755,13 +741,11 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
 /// case and order, each at most once, at least one distance; `SPEED`
 /// must be finite and above 0.
 /// `SET_FAN FAN=<name> SPEED=<0..1>`.
-fn parse_set_fan(args: &str) -> Result<Command, String> {
+fn parse_set_fan(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "SET_FAN FAN=<name> SPEED=<0..1>";
     let (mut name, mut duty) = (None, None);
-    for tok in &kv_words(args, &["FAN"]).map_err(|e| format!("SET_FAN: {e}"))? {
-        let Some((k, v)) = tok.split_once('=') else {
-            return Err(format!("SET_FAN: `{tok}` is not KEY=VALUE ({USAGE})"));
-        };
+    for (k, v) in &kv("SET_FAN", args, &["FAN"], USAGE)? {
+        let tok = format!("{k}={v}");
         match k.to_ascii_uppercase().as_str() {
             "FAN" if name.is_none() && !v.is_empty() => name = Some(v.to_string()),
             "SPEED" if duty.is_none() => {
@@ -782,14 +766,12 @@ fn parse_set_fan(args: &str) -> Result<Command, String> {
     }
 }
 
-fn parse_force_move(args: &str) -> Result<Command, String> {
+fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
     let mut speed: Option<f64> = None;
-    for tok in &kv_words(args, &[]).map_err(|e| format!("FORCE_MOVE: {e}"))? {
-        let Some((k, v)) = tok.split_once('=') else {
-            return Err(format!("FORCE_MOVE: `{tok}` is not KEY=VALUE ({USAGE})"));
-        };
+    for (k, v) in &kv("FORCE_MOVE", args, &[], USAGE)? {
+        let tok = format!("{k}={v}");
         let i = match k.to_ascii_uppercase().as_str() {
             "X" => 0,
             "Y" => 1,
@@ -877,51 +859,69 @@ fn only_light(m: &Machine, name: Option<String>, kind: LightKind) -> Result<Stri
 /// X, Y, Z, E and F words of a line.
 type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 
-/// Whether the command word of a classically stripped line (after an
-/// optional `N` number) is a built-in command.
-fn known_word(stripped: &str) -> bool {
-    let t = stripped.trim_start();
-    let t = if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
-        t[1..].trim_start_matches(|c: char| c.is_ascii_digit())
-    } else {
-        t
-    };
-    command_name(t).is_some_and(|n| {
-        kiseki_config::macros::BUILTIN_COMMANDS.contains(&n.to_ascii_uppercase().as_str())
-    })
-}
-
 /// Parse one line; `Ok(None)` for an empty or comment-only line.
+///
+/// The line is read by `kiseki_config::macros::line::text_line` (line
+/// number, comments, the command word and what it is). A built-in extended
+/// command (`SET_FAN FAN="part fan" SPEED=1`) is lexed into its arguments
+/// and parsed by [`parse_call`]. A classic line is G-code words (a `"` is
+/// an ordinary character). Any other word (`EXCLUDE_OBJECT_START
+/// NAME="C:\x"`, `ECHO`) is [`Command::Unknown`].
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
-    // Quoted values (`KEY="a b"`) only on extended commands; classic
-    // G-code lines are stripped exactly as always.
-    // An unknown word (`EXCLUDE_OBJECT_START NAME="C:\x"`) is skipped
-    // with a note, so its line is stripped the classic way and never
-    // fails on a quote.
-    let mut body = strip(line);
-    if kiseki_config::macros::quote::quotes_apply(line) && known_word(&body) {
-        body = kiseki_config::macros::quote::strip_comments(line)?;
+    match line::text_line(line, &|_| false) {
+        line::TextLine::Extended(name, args) => {
+            let args = args.map_err(|e| format!("{name}: {e}"))?;
+            parse_call(&name, &args).map(Some)
+        }
+        line::TextLine::Classic(text) => parse_classic(&text),
+        line::TextLine::Word(n) | line::TextLine::Macro(n, _) => Ok(Some(Command::Unknown(n))),
     }
-    parse_stripped(body)
 }
 
-/// Parse one line of macro syntax whatever its command word (a macro
-/// body line whose command word was computed, [`macros::Yield::MacroLine`]):
-/// comments are removed outside quoted values, quotes kept as written. A
-/// classic command then sees its words with the quotes in them; an
-/// unknown word is [`Command::Unknown`] as always.
-pub fn parse_macro_line(line: &str) -> Result<Option<Command>, String> {
-    parse_stripped(kiseki_config::macros::quote::strip_comments(line)?)
+/// Parse a built-in extended command from its arguments (a console or
+/// file line lexed, or a macro body line evaluated). Any other name is
+/// [`Command::Unknown`].
+pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
+    let none = |cmd: Command, after: &str| -> Result<Command, String> {
+        if args.is_empty() {
+            Ok(cmd)
+        } else {
+            Err(format!(
+                "{name}: takes no parameters (found `{}`){after}",
+                line::args_text(args)
+            ))
+        }
+    };
+    match name {
+        "BED_MESH_CALIBRATE" => none(
+            Command::BedMeshCalibrate,
+            "; its settings are the config's `bed-mesh`",
+        ),
+        "BED_MESH_CLEAR" => none(
+            Command::BedMeshClear,
+            "; its settings are the config's `bed-mesh`",
+        ),
+        "Z_TILT_ADJUST" => none(
+            Command::ZTiltAdjust,
+            "; its settings are the config's `z-tilt`",
+        ),
+        "GET_GCODE_OFFSET" => none(Command::GetGcodeOffset, ""),
+        "SET_LED" => parse_set_led(args),
+        "SET_FAN" => parse_set_fan(args),
+        "SET_GCODE_OFFSET" => {
+            let (change, move_now) = offset::parse_set_gcode_offset(args)?;
+            Ok(Command::SetGcodeOffset { change, move_now })
+        }
+        "FORCE_MOVE" => parse_force_move(args),
+        "SET_VELOCITY_LIMIT" => parse_velocity_limit(args),
+        "SET_PRESSURE_ADVANCE" | "SET_INPUT_SHAPER" => extended(name, args),
+        _ => Ok(Command::Unknown(name.to_string())),
+    }
 }
 
-fn parse_stripped(mut body: String) -> Result<Option<Command>, String> {
-    // Line number.
-    let t = body.trim_start();
-    if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
-        let n = t[1..].chars().take_while(|c| c.is_ascii_digit()).count();
-        body = t[1 + n..].to_string();
-    }
-    let Some(name) = command_name(&body) else {
+/// A classic line from its command word on, comments removed.
+fn parse_classic(body: &str) -> Result<Option<Command>, String> {
+    let Some(name) = command_name(body) else {
         return Ok(None);
     };
     const KNOWN: &[&str] = kiseki_config::macros::BUILTIN_COMMANDS;
@@ -940,68 +940,18 @@ fn parse_stripped(mut body: String) -> Result<Option<Command>, String> {
     if !KNOWN.contains(&cname.as_str()) {
         return Ok(Some(Command::Unknown(cname)));
     }
-    for (word, cmd) in [
-        ("BED_MESH_CALIBRATE", Command::BedMeshCalibrate),
-        ("BED_MESH_CLEAR", Command::BedMeshClear),
-        ("G29", Command::BedMeshCalibrate),
-    ] {
-        if cname == word {
-            // The settings live in the config; no parameters (yet).
-            let t = body.trim_start();
-            let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
-            if !args.is_empty() {
-                return Err(format!(
-                    "{word}: takes no parameters (found `{args}`); its settings are the config's `bed-mesh`"
-                ));
-            }
-            return Ok(Some(cmd));
-        }
-    }
-    if cname == "SET_LED" {
-        let t = body.trim_start();
-        return parse_set_led(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
-    }
-    if cname == "SET_FAN" {
-        let t = body.trim_start();
-        return parse_set_fan(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
-    }
-    if cname == "SET_GCODE_OFFSET" {
-        let t = body.trim_start();
-        let (change, move_now) =
-            offset::parse_set_gcode_offset(t.get(name.len().min(t.len())..).unwrap_or(""))?;
-        return Ok(Some(Command::SetGcodeOffset { change, move_now }));
-    }
-    if cname == "GET_GCODE_OFFSET" {
+    if cname == "G29" {
+        // The settings live in the config; no parameters (yet).
         let t = body.trim_start();
         let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
         if !args.is_empty() {
             return Err(format!(
-                "GET_GCODE_OFFSET: takes no parameters (found `{args}`)"
+                "G29: takes no parameters (found `{args}`); its settings are the config's `bed-mesh`"
             ));
         }
-        return Ok(Some(Command::GetGcodeOffset));
+        return Ok(Some(Command::BedMeshCalibrate));
     }
-    if cname == "FORCE_MOVE" {
-        let t = body.trim_start();
-        return parse_force_move(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
-    }
-    if cname == "Z_TILT_ADJUST" {
-        // The settings live in the config; no parameters (yet).
-        let args = body.trim_start()["Z_TILT_ADJUST".len().min(body.trim_start().len())..].trim();
-        if !args.is_empty() {
-            return Err(format!(
-                "Z_TILT_ADJUST: takes no parameters (found `{args}`); its settings are the config's `z-tilt`"
-            ));
-        }
-        return Ok(Some(Command::ZTiltAdjust));
-    }
-    if cname == "SET_VELOCITY_LIMIT" {
-        return parse_velocity_limit(&body).map(Some);
-    }
-    if cname == "SET_PRESSURE_ADVANCE" || cname == "SET_INPUT_SHAPER" {
-        return extended(&cname, &body).map(Some);
-    }
-    let w = words(&body)?;
+    let w = words(body)?;
     let rest = &w[1..];
     let cmd = cname;
     let only = |allowed: &str| -> Result<(), String> {
@@ -1884,7 +1834,7 @@ impl Interpreter {
         &mut self,
         m: &Machine,
         def: std::sync::Arc<kiseki_config::macros::MacroDef>,
-        args: &str,
+        args: &[Arg],
         line_no: usize,
     ) -> Result<Option<String>, GcodeError> {
         let fail = |msg: String, source: Option<MachineError>| GcodeError::Macro {
@@ -1913,7 +1863,7 @@ impl Interpreter {
             }
             let r = match run.next(m, self, "none") {
                 Ok(None) => break,
-                Ok(Some(y @ (macros::Yield::Line(_) | macros::Yield::MacroLine(_)))) => {
+                Ok(Some(y @ (macros::Yield::Line(_) | macros::Yield::Command(..)))) => {
                     match y.parsed() {
                         None => Ok(()),
                         Some((t, Err(msg))) => Err((format!("{t}: {msg}"), None)),
@@ -2382,5 +2332,21 @@ mod tests {
             let line: String = (0..n).map(|_| alpha[next(alpha.len())]).collect();
             let _ = parse_line(&line);
         }
+    }
+}
+
+#[cfg(test)]
+mod line_number_tests {
+    use super::*;
+
+    /// A stray `)` after a line number is dropped as before the macro
+    /// scanner (review of ksk-cf0f, minor 2).
+    #[test]
+    fn stray_paren_after_line_number() {
+        assert_eq!(parse_line("N97)1**T]59E").unwrap(), None);
+        assert_eq!(
+            parse_line("N5)G1 X1").unwrap(),
+            parse_line("G1 X1").unwrap()
+        );
     }
 }

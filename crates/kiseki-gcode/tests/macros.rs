@@ -563,7 +563,7 @@ fn a_spin_is_bounded_and_every_step_is_a_check_point() {
     let mut it = Interpreter::default();
     for name in ["NEST", "OUTER"] {
         let def = cfg.macros.get(name).unwrap().clone();
-        let mut run = MacroRun::start(def, "", &m, &it, "none").unwrap();
+        let mut run = MacroRun::start(def, &[], &m, &it, "none").unwrap();
         let mut calls = 0u64;
         let err = loop {
             let before = run.steps();
@@ -732,13 +732,14 @@ fn the_pa_tower_sets_the_formula_on_every_layer() {
     let layers = (height / layer + 0.5_f64).floor(); // 7: top at 2.1
     let def = cfg.macros.get("PA_TOWER").unwrap().clone();
     let args = format!(" START={start} END={end} HEIGHT={height} LAYER={layer} SIZE=20 FEED=40");
+    let args = kiseki_config::macros::line::args(&args).unwrap();
     let mut run = MacroRun::start(def, &args, &m, &it, "none").unwrap();
     // (advance set, the Z of the next layer move)
     let mut set: Vec<(f64, Option<f64>)> = Vec::new();
     let mut echo = String::new();
     while let Some(y) = run.next(&m, &mut it, "none").unwrap() {
         match y {
-            Yield::Line(t) => {
+            Yield::Line(t) | Yield::Command(t, _) => {
                 if let Some(v) = t.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE=") {
                     set.push((v.parse().unwrap(), None));
                 } else if let Some(z) = t.strip_prefix("G1 Z").and_then(|r| r.split(' ').next())
@@ -886,11 +887,13 @@ fn quoted_values_reach_the_macro_intact() {
             "[x\\y] 0"
         ]
     );
-    // Through another macro: quoted substitution arrives intact; outside
-    // quotes a value that would change how the line splits is refused.
-    let e = it.run_line(&m, "OUTER", 7).map(|o| o.unwrap_or_default());
-    let e = e.unwrap_err().to_string();
-    assert!(e.contains("quote it"), "{e}");
+    // Through another macro: the value arrives intact, quoted or not
+    // (it is handed over as a value, never re-read as a line).
+    let o = it.run_line(&m, "OUTER", 7).unwrap();
+    assert_eq!(
+        o.as_deref(),
+        Some("[Hi \"you\" ; (x) \\ end] 5\n[Hi \"you\" ; (x) \\ end] 0")
+    );
     let mut it2 = Interpreter::default();
     let cfg2 = config(
         "quoted2",
@@ -1134,7 +1137,12 @@ fn computed_command_words() {
     down(m, sim);
     // The rule, by itself.
     assert_eq!(
-        kiseki_gcode::parse_macro_line(r#"SET_FAN FAN="a;b" SPEED=1 ; c"#).unwrap(),
+        kiseki_gcode::parse_call(
+            "SET_FAN",
+            &kiseki_config::macros::line::args(r#"FAN="a;b" SPEED=1 ; c"#).unwrap()
+        )
+        .map(Some)
+        .unwrap(),
         Some(kiseki_gcode::Command::NamedFan {
             name: "a;b".into(),
             duty: 1.0
@@ -1143,9 +1151,10 @@ fn computed_command_words() {
 }
 
 /// A computed call and the same call written out give the same result
-/// for every value: quoted, the value arrives intact; unquoted, a value
-/// that would change how the line splits is refused the same way by
-/// both (review of ksk-pk44, 1).
+/// for every value, quoted or not: the value is handed over as a value,
+/// never written into a line and read again, so every special character
+/// arrives intact (review of ksk-pk44, 1; the structured calls of
+/// ksk-cf0f).
 #[test]
 fn computed_and_literal_calls_agree() {
     let mut extra = String::from(
@@ -1156,37 +1165,44 @@ fn computed_and_literal_calls_agree() {
     extra += &mac("LITQ", r#"        SAY T="{V}""#).replace("    gcode", p);
     extra += &mac("COMU", "        LET c=\"SAY\"\n        {c} T={V}").replace("    gcode", p);
     extra += &mac("COMQ", "        LET c=\"SAY\"\n        {c} T=\"{V}\"").replace("    gcode", p);
+    // Mixed text and an expression, unquoted: its text.
+    extra += &mac("LITM", "        SAY T=<{V}>").replace("    gcode", p);
+    extra += &mac("COMM", "        LET c=\"SAY\"\n        {c} T=<{V}>").replace("    gcode", p);
     let cfg = config("computed-equiv", &extra);
     let mut it = Interpreter::default();
     let (_, _, m, sim) = run(&cfg, &mut it, &[]);
     for v in [
-        "plain", "a;b", "a(b", "a)b", "a*b", "a\"b", "a\\b", "{x}", "a}b", "a{b", "a b", "", "N=7",
+        "plain",
+        "a;b",
+        "a(b",
+        "a)b",
+        "a*b",
+        "a\"b",
+        "a\\b",
+        "{x}",
+        "a}b",
+        "a{b",
+        "a b",
+        "",
+        "N=7",
         "a=b",
+        " lead",
+        "trail ",
+        "T=x U=y",
+        "\"",
+        "\\",
+        "a ; b (c) *d",
     ] {
-        let q = kiseki_config::macros::quote::quote(v);
+        let q = kiseki_config::macros::line::quote(v);
         let mut call = |mac: &str| {
             it.run_line(&m, &format!("{mac} V={q}"), 1)
                 .map_err(|e| e.to_string())
         };
-        let (lu, cu) = (call("LITU"), call("COMU"));
-        let (lq, cq) = (call("LITQ"), call("COMQ"));
-        assert_eq!(lq, Ok(Some(format!("[{v}]"))), "{v:?}");
-        assert_eq!(cq, lq, "{v:?}");
-        match (&lu, &cu) {
-            (Ok(a), Ok(b)) => assert_eq!(a, b, "{v:?}"),
-            (Err(a), Err(b)) => {
-                assert!(
-                    a.contains("quote it") && b.contains("quote it"),
-                    "{v:?}: {a} / {b}"
-                )
-            }
-            _ => panic!("{v:?}: {lu:?} / {cu:?}"),
+        for mac in ["LITU", "LITQ", "COMU", "COMQ"] {
+            assert_eq!(call(mac), Ok(Some(format!("[{v}]"))), "{mac} {v:?}");
         }
-        // `T={V}`: `=` inside the pair is passed by both forms.
-        if v.contains([';', '(', ')', '*', '"', ' ']) {
-            assert!(lu.is_err(), "{v:?}");
-        } else if !v.is_empty() {
-            assert_eq!(lu, Ok(Some(format!("[{v}]"))), "{v:?}");
+        for mac in ["LITM", "COMM"] {
+            assert_eq!(call(mac), Ok(Some(format!("[<{v}>]"))), "{mac} {v:?}");
         }
     }
     down(m, sim);
@@ -1285,7 +1301,7 @@ fn equals_and_control_characters_in_values() {
         "gcode-macro \"SAY\" {\n    param \"N\" type=\"number\" default=0\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}] {N}\"\n}\n",
     );
     let p = "    param \"V\" type=\"string\"\n    gcode";
-    extra += &mac("WORD", "        LET c=\"SAY\"\n        {c} {V}").replace("    gcode", p);
+    extra += &mac("WORD", "        LET c=\"SAY\"\n        {c} T={V}").replace("    gcode", p);
     extra += &mac("CLASSIC", "        G1 X{V}").replace("    gcode", p);
     extra += &mac("MSG", "        M117 {V}").replace("    gcode", p);
     extra += &mac("EC", "        ECHO {V}").replace("    gcode", p);
@@ -1294,13 +1310,12 @@ fn equals_and_control_characters_in_values() {
     let mut it = Interpreter::default();
     let (_, _, m, sim) = run(&cfg, &mut it, &[]);
     let mut call = |mac: &str, v: &str| {
-        let q = kiseki_config::macros::quote::quote(v);
+        let q = kiseki_config::macros::line::quote(v);
         it.run_line(&m, &format!("{mac} V={q}"), 1)
             .map_err(|e| e.to_string())
     };
-    // N=7 as a whole word is refused, and does not set N.
-    let e = call("WORD", "N=7").unwrap_err();
-    assert!(e.contains("holds `=`"), "{e}");
+    // N=7 is a value: delivered as text, it does not set N.
+    assert_eq!(call("WORD", "N=7"), Ok(Some("[N=7] 0".into())));
     // Control characters: refused on every kind of line.
     for mac in ["WORD", "CLASSIC", "MSG", "EC", "QUO"] {
         for v in ["a\nG28", "a\rb", "a\tb", "a\u{1}b"] {
@@ -1349,4 +1364,157 @@ fn computed_echo_abort_progress_and_control_words() {
         );
     }
     down(m, sim);
+}
+
+/// A quoted value for a number shows the user's own value without its
+/// quotes, for macros and built-in commands alike; a quoted text that is
+/// not a number gets a neutral wording.
+#[test]
+fn quoted_number_messages_show_the_value() {
+    let extra = String::from(
+        "gcode-macro \"PA\" {\n    param \"START\" type=\"number\" default=0\n    param \"ON\" type=\"bool\" default=#false\n    gcode \"ECHO {START}\"\n}\n",
+    );
+    let cfg = config("quoted-number-message", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let mut line = |l: &str| it.run_line(&m, l, 1).unwrap_err().to_string();
+    let e = line(r#"PA START="0""#);
+    assert!(e.contains("write it without quotes (`START=0`)"), "{e}");
+    let e = line(r#"PA START="-0.25""#);
+    assert!(e.contains("(`START=-0.25`)"), "{e}");
+    let e = line(r#"PA START="abc""#);
+    assert!(e.contains("write the number without quotes"), "{e}");
+    let e = line(r#"PA ON="true""#);
+    assert!(e.contains("(`ON=true`)"), "{e}");
+    let e = line(r#"PA ON="yes""#);
+    assert!(e.contains("write the bool without quotes"), "{e}");
+    down(m, sim);
+    let e = parse_line(r#"SET_PRESSURE_ADVANCE ADVANCE="0.05""#).unwrap_err();
+    assert!(e.contains("(`ADVANCE=0.05`)"), "{e}");
+    let e = parse_line(r#"SET_FAN FAN=part SPEED="half""#).unwrap_err();
+    assert!(e.contains("write the number without quotes"), "{e}");
+}
+
+/// Review of ksk-cf0f, 1: a `( ... )` comment before the command word
+/// (and around a line number) changes nothing, on console, file and
+/// batch lines and in bodies, for every kind of word.
+#[test]
+fn leading_comments_change_nothing() {
+    use kiseki_gcode::Command;
+    let fan = Some(Command::NamedFan {
+        name: "part".into(),
+        duty: 1.0,
+    });
+    for l in [
+        "(c) SET_FAN FAN=part SPEED=1",
+        "N5 (c) SET_FAN FAN=part SPEED=1",
+        "(a)(b) N5 SET_FAN FAN=part SPEED=1",
+    ] {
+        assert_eq!(parse_line(l), Ok(fan.clone()), "{l}");
+    }
+    for (l, plain) in [
+        ("(c) G1 X1", "G1 X1"),
+        ("(c)N5 G1 X1", "G1 X1"),
+        ("N5(c)G1 X1", "G1 X1"),
+        ("(c) M400", "M400"),
+        ("(c) GET_GCODE_OFFSET", "GET_GCODE_OFFSET"),
+        ("(c) FOO_BAR X=1", "FOO_BAR X=1"),
+        ("(c)", ""),
+    ] {
+        assert_eq!(parse_line(l), parse_line(plain), "{l}");
+    }
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    extra += &mac(
+        "BODY",
+        "        (a) SAY T=1\n        N5 (b) {\"SAY\"} T=2\n        (c) IF {true}\n        (d) ECHO three\n        (e) END",
+    );
+    let cfg = config("leading-comments", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["(note) SAY T=x", "N3 (a) (b) say", "BODY"]);
+    assert_eq!(err, None);
+    assert_eq!(out, ["[x]", "[-]", "[1]\n[2]\nthree"]);
+    down(m, sim);
+}
+
+/// Review of ksk-cf0f, 3: a computed line keeps bare words (templates
+/// of text and expressions). Free text for `ECHO`/`ABORT`/`PROGRESS` and a
+/// classic command, as written (spacing kept); refused for a macro or a
+/// built-in. Review 4: a control character in any substituted value is
+/// refused on every path.
+#[test]
+fn computed_lines_take_bare_words() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n\
+         gcode-macro \"QUIET\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO quiet\"\n}\n",
+    );
+    extra += &mac(
+        "CE",
+        "        LET c=\"ECHO\" x=\"w\"\n        {c} hello  {x}   T=\"a \\\" b\" {1 + 1}",
+    );
+    extra += &mac(
+        "CG",
+        "        LET c=\"G4\" v=0 w=\"x\"\n        {c} P{v}\n        {c} P{w}",
+    );
+    extra += &mac(
+        "CP",
+        "        LET c=\"PROGRESS\" f=0.25\n        {c} {f}  at {c}\n        ECHO done",
+    );
+    extra += &mac("CA", "        LET c=\"ABORT\" x=\"y\"\n        {c} bye {x}");
+    extra += &mac("CM", "        LET c=\"SAY\"\n        {c} {c}");
+    extra += &mac("CX", "        LET c=\"SET_FAN\"\n        {c} FAN=part {c}");
+    let p = "    param \"V\" type=\"string\"\n    gcode";
+    extra += &mac("TE", "        LET c=\"ECHO\"\n        {c} a{V}").replace("    gcode", p);
+    extra += &mac("TG", "        LET c=\"G1\"\n        {c} X{V}").replace("    gcode", p);
+    extra += &mac("TM", "        QUIET T={V}").replace("    gcode", p);
+    extra += &mac("TQ", "        QUIET T=\"{V}\"").replace("    gcode", p);
+    extra += &mac("TF", "        SET_FAN FAN={V} SPEED=1").replace("    gcode", p);
+    extra += &mac("TC", "        LET c=\"QUIET\"\n        {c} T=a{V}").replace("    gcode", p);
+    let cfg = config("computed-bare", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let mut line = |l: &str| it.run_line(&m, l, 1).map_err(|e| e.to_string());
+    assert_eq!(
+        line("CE").unwrap(),
+        Some("hello  w   T=\"a \\\" b\" 2".into())
+    );
+    let e = line("CG").unwrap_err();
+    assert!(e.contains("G4 Px"), "{e}");
+    assert_eq!(line("CP").unwrap(), Some("done".into()));
+    assert!(line("CA").unwrap_err().contains("ABORT: bye y"));
+    let e = line("CM").unwrap_err();
+    assert!(e.contains("SAY: `SAY` is not KEY=VALUE"), "{e}");
+    let e = line("CX").unwrap_err();
+    assert!(e.contains("`SET_FAN` is not KEY=VALUE"), "{e}");
+    assert_eq!(line("TM V=ok").unwrap(), Some("quiet".into()));
+    for mac in ["TE", "TG", "TM", "TQ", "TF", "TC"] {
+        for v in ["a\nG28", "a\tb", "a\u{1}b"] {
+            let q = kiseki_config::macros::line::quote(v);
+            let e = line(&format!("{mac} V={q}")).unwrap_err();
+            assert!(e.contains("control character"), "{mac} {v:?}: {e}");
+        }
+    }
+    down(m, sim);
+}
+
+/// Review of ksk-cf0f, 5 and 7: one quoted-number message, its example
+/// itself accepted; a lex error of a built-in names it.
+#[test]
+fn one_quoted_number_message_and_named_lex_errors() {
+    let e = parse_line(r#"SET_FAN FAN=part SPEED=" 0.5""#).unwrap_err();
+    assert!(e.contains("write the number without quotes"), "{e}");
+    assert!(!e.contains("SPEED= 0.5"), "{e}");
+    let e = parse_line(r#"SET_FAN FAN=part SPEED="0.5""#).unwrap_err();
+    assert!(e.contains("(`SPEED=0.5`)"), "{e}");
+    assert!(parse_line("SET_FAN FAN=part SPEED=0.5").is_ok());
+    for l in [
+        r#"SET_FAN FAN="part SPEED=1"#,
+        r#"SET_FAN FAN="pa\rt" SPEED=1"#,
+        "SET_FAN FAN =part SPEED=1",
+        r#"SET_FAN FAN="part"x SPEED=1"#,
+    ] {
+        let e = parse_line(l).unwrap_err();
+        assert!(e.starts_with("SET_FAN: "), "{l}: {e}");
+    }
 }

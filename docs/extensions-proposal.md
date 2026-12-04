@@ -1139,3 +1139,49 @@ caps them at 80 mm/s, above `FEED`; nothing is refused (test
   line starting with `{` was a load error and `G{n}` was refused as an
   unknown command `G`.
 
+### Structured calls (ksk-cf0f, 2026-12-04)
+
+Supersedes the run-time parts of the two sections above (`Part::Quoted`,
+`Part::Bare`, `Yield::MacroLine`, `parse_macro_line`, `quote.rs`).
+
+- One lexer, `kiseki_config::macros::line`: `head` (leading space and
+  `( ... )` comments, an `N` line number, the command word), `classify`
+  (classic, control, directive, macro, built-in extended, unknown,
+  computed; the one place this is decided), `atoms` (comments, `*`
+  checksum at run time, braces in a body, quoted values and their two
+  escapes) and `words` (the `KEY=VALUE` and bare words). Console, file
+  and batch lines, `job.start {"run"}` (`text_line`) and macro bodies
+  (`compile_one`) all use it. `kiseki_gcode::parse_line` is a match on
+  `text_line`: a classic line arrives as its text from the command word
+  on with comments removed, and the classic parser only reads its
+  letter-and-number words (`command_name` names the command; it does not
+  classify). There is no other comment, line-number or command-word scan.
+- A body line with `KEY=VALUE` parameters (macro call, built-in or
+  harmless extended command, computed word) compiles once at load to
+  `StepKind::Call(CallStep)`: the word (`WordT::Named`, or
+  `WordT::Computed` with the word's template and the rest of the line as
+  a text template) and one `ArgT` per argument, whose value is literal text,
+  a quoted string template, one whole expression, or text mixed with
+  expressions. When it runs, `CallStep::args` evaluates them to `Arg`s
+  (`ArgValue::Text`, `Quoted`, `Typed`): to `MacroDef::bind` for a
+  macro, to `kiseki_gcode::parse_call` for a built-in (yielded as
+  `Yield::Command`). A text line is lexed into the same `Arg`s and
+  takes the same path, so there is one path for "call this with these
+  arguments". Nothing is rendered to text and lexed again.
+- Classic lines (`G1 X{x}`, `M117 {msg}`, `G{n}`) stay text templates
+  (`StepKind::Command`), rendered and yielded as `Yield::Line` to the
+  ordinary parser.
+- A computed word that turns out to be `ECHO`, `ABORT`, `PROGRESS` or a
+  classic command takes the rest of the line as written (the text
+  template, rendered: spacing, quotes and escapes kept); one that is a
+  macro or a built-in takes the evaluated arguments, and a bare word
+  there is refused as for a written-out call (at load for a literal
+  word).
+- Every substituted value goes through `macros::substituted`, which
+  refuses ASCII control characters: in `Template::render` (text lines,
+  computed words and text) and `CallStep::args` (values handed over).
+- `line::args_text` writes arguments out for messages only; nothing
+  lexes it again.
+- One quoted-number message, `macros::quoted_not_text`, for macro
+  parameters and built-in keys.
+
