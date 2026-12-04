@@ -338,9 +338,14 @@ console take only these lines:
 | `M220 S..`, `M221 S..` | speed and flow factors, from about 2 s ahead of the nozzle |
 | `SET_LED ...` | as from the file |
 | `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | the live offset; the next move of the job applies it (`MOVE=1` refused) |
+| `SET_HEATER_TEMPERATURE HEATER=.. TARGET=..` | the heater target changes at once, with the `M104` rule below |
+| `TURN_OFF_HEATERS` | every heater off at once when paused; while printing refused (the hotend at 0 °C is below `min-extrude-temp`): pause or cancel first |
 
 Everything else (moves, `G28`, `G92`, modes, `M84`, `M400`, `G4`, `M109`,
-`M190`, pressure advance and shaper changes) is refused, also while paused.
+`M190`, `TEMPERATURE_WAIT`, pressure advance and shaper changes) is
+refused, also while paused. `machine.abort` is refused while a job runs
+(`job.cancel` ends it); on an idle console it ends a running
+`TEMPERATURE_WAIT`, `M109` or `M190` with every heater turned off.
 
 * While printing, a hotend target below `min-extrude-temp` is refused.
   While paused you may cool it; heat it again before you resume, or the

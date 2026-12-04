@@ -5,7 +5,11 @@
 //! Extended G-code macros under the daemon on the simulated Ender 3, in
 //! virtual time: the shipped `PA_TOWER` as the job (`job.start {run}`)
 //! with its progress, a macro from the console, `machine.abort` reaching a
-//! console macro between its lines, and `job.start {run}` refusals.
+//! console macro between its lines, and `job.start {run}` refusals; the
+//! builtin heater commands (`SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT`,
+//! `TURN_OFF_HEATERS`) on the chamber fixture: idle console, job,
+//! injection, pause, cancel, `machine.abort`, a fault, `session.reconnect`
+//! and a daemon shutdown during a wait.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
@@ -79,12 +83,25 @@ struct Rig {
 
 impl Rig {
     fn up(seed: u64, tag: &str) -> (Rig, LocalClient) {
+        Rig::with(seed, tag, config(tag), &[])
+    }
+
+    /// A daemon on `cfg` with `files` in its G-code directory, idle.
+    fn with(
+        seed: u64,
+        tag: &str,
+        cfg: PrinterConfig,
+        files: &[(&str, &str)],
+    ) -> (Rig, LocalClient) {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-printer-macros-gc-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
         let clock = kiseki_time::World::new(seed);
         let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -92,7 +109,7 @@ impl Rig {
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
         });
-        let mut opts = DaemonOptions::new("ender3-macros", Ok(config(tag)), source, &dir);
+        let mut opts = DaemonOptions::new("ender3-macros", Ok(cfg), source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         let r = Rig {
@@ -286,4 +303,328 @@ fn machine_abort_ends_a_console_macro() {
     assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
     assert!(r.clock.elapsed(t0) < Duration::from_secs(20));
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+// ------------------------------------------------ builtin heater commands
+
+/// The heater-command fixture (`configs/sim/trident-chamber-heat.kdl`):
+/// heaters `hotend`, `bed`, `chamber_heat` (main:HE0/T0, max 80 °C) and
+/// the standalone sensor `chamber` (main:T1) at ambient.
+fn chamber_config() -> PrinterConfig {
+    PrinterConfig::load(
+        root().join("configs/sim/trident-chamber-heat.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn chamber(seed: u64, tag: &str, files: &[(&str, &str)]) -> (Rig, LocalClient) {
+    let (r, c) = Rig::with(seed, tag, chamber_config(), files);
+    c.call(Call::MachineEnable).unwrap();
+    (r, c)
+}
+
+fn target(d: &StateDoc, name: &str) -> f64 {
+    d.heaters.iter().find(|h| h.name == name).unwrap().target
+}
+
+fn all_targets_zero(d: &StateDoc) -> bool {
+    d.heaters.iter().all(|h| h.target == 0.0)
+}
+
+fn start(c: &LocalClient, file: &str) {
+    c.call(Call::JobStart(JobStartParams {
+        file: file.into(),
+        run: None,
+    }))
+    .unwrap();
+}
+
+/// The job's `waiting` text, if a job runs.
+fn waiting(d: &StateDoc) -> Option<&str> {
+    d.job.as_ref().and_then(|j| j.waiting.as_deref())
+}
+
+/// The machine's thermal hardware on device `dev` of the simulator.
+fn thermal(r: &Rig, dev: usize) -> std::sync::Arc<std::sync::Mutex<kiseki_sim::SimThermal>> {
+    r.sim
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .device(dev)
+        .thermal()
+}
+
+/// A console wait that is in range at once, as a responsiveness probe.
+fn console_wait_ok(c: &LocalClient) {
+    let o = gcode(c, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100").unwrap();
+    assert!(o.output.is_empty(), "{o:?}");
+}
+
+/// The three commands from the idle console: no output on success, the
+/// heater wait takes virtual time, all-off zeroes every target; the
+/// errors name the kind and list only that kind.
+#[test]
+fn heater_builtins_in_the_idle_console() {
+    let (r, c) = chamber(21, "hb-console", &[]);
+    let o = gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45").unwrap();
+    assert!(o.output.is_empty(), "{o:?}");
+    assert_eq!(target(&c.state().unwrap(), "chamber_heat"), 45.0);
+    let t0 = r.clock.now();
+    let o = gcode(
+        &c,
+        "TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46",
+    )
+    .unwrap();
+    assert!(o.output.is_empty(), "{o:?}");
+    assert!(r.clock.elapsed(t0) > Duration::from_secs(2));
+    gcode(&c, "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30").unwrap();
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=30").unwrap();
+    let o = gcode(&c, "TURN_OFF_HEATERS").unwrap();
+    assert!(o.output.is_empty(), "{o:?}");
+    assert!(all_targets_zero(&c.state().unwrap()));
+    for (line, want) in [
+        (
+            "TEMPERATURE_WAIT SENSOR=chamber_heat",
+            "no sensor `chamber_heat` (sensors: chamber",
+        ),
+        (
+            "TEMPERATURE_WAIT HEATER=chamber",
+            "no heater `chamber` (heaters: hotend, bed, chamber_heat)",
+        ),
+        (
+            "TEMPERATURE_WAIT SENSOR=chamber HEATER=bed",
+            "supply exactly one of SENSOR or HEATER",
+        ),
+        ("SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=81", "80"),
+        (
+            "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=\"40\"",
+            "quoted",
+        ),
+        ("TURN_OFF_HEATERS NOW=1", "takes no parameters"),
+    ] {
+        let e = gcode(&c, line).unwrap_err();
+        assert!(e.message.contains(want), "{line}: {e:?}");
+    }
+    assert!(
+        all_targets_zero(&c.state().unwrap()),
+        "refusals change nothing"
+    );
+    // A wait that times out is not reachable here in reasonable virtual
+    // time (30 min); the job test covers the deadline.
+    console_wait_ok(&c);
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// A job with the three commands; while its wait runs, lines injected
+/// from the console follow the extrusion guard, a wait is refused, a
+/// pause shows the wait in the status, all-off is allowed when paused;
+/// after resume a new set lets the wait finish and the following lines
+/// run.
+#[test]
+fn heater_builtins_in_a_job_with_injection_and_pause() {
+    let text = "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45\n\
+                TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46\n\
+                SET_HEATER_TEMPERATURE HEATER=bed TARGET=25\n\
+                TURN_OFF_HEATERS\n";
+    let (r, c) = chamber(22, "hb-job", &[("heat.gcode", text)]);
+    start(&c, "heat.gcode");
+    let d = wait(&c, 30, |d| waiting(d).is_some());
+    assert_eq!(waiting(&d), Some("waiting for heater chamber_heat"));
+    // Injected while printing.
+    let e = gcode(&c, "SET_HEATER_TEMPERATURE HEATER=hotend TARGET=10").unwrap_err();
+    assert!(e.message.contains("below the extrusion minimum"), "{e:?}");
+    let e = gcode(&c, "TURN_OFF_HEATERS").unwrap_err();
+    assert!(
+        e.message.contains("pause the job first, or cancel it"),
+        "{e:?}"
+    );
+    let e = gcode(&c, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100").unwrap_err();
+    assert!(e.message.contains("not from the console"), "{e:?}");
+    assert_eq!(target(&c.state().unwrap(), "chamber_heat"), 45.0);
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=20").unwrap();
+    assert_eq!(target(&c.state().unwrap(), "bed"), 20.0);
+    // Pause in the wait: paused, still naming the source.
+    c.call(Call::JobPause).unwrap();
+    let d = wait(&c, 30, |d| {
+        d.job.as_ref().is_some_and(|j| j.state == "paused")
+    });
+    assert_eq!(waiting(&d), Some("waiting for heater chamber_heat"));
+    let e = gcode(&c, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100").unwrap_err();
+    assert!(e.message.contains("not from the console"), "{e:?}");
+    gcode(&c, "TURN_OFF_HEATERS").unwrap();
+    assert!(all_targets_zero(&c.state().unwrap()));
+    r.clock.sleep(Duration::from_secs(2));
+    c.call(Call::JobResume).unwrap();
+    // The heater is off: the wait goes on until a new set heats it.
+    r.clock.sleep(Duration::from_secs(2));
+    let d = c.state().unwrap();
+    assert_eq!(waiting(&d), Some("waiting for heater chamber_heat"));
+    assert_eq!(
+        d.job.as_ref().unwrap().read_line,
+        2,
+        "no line after the wait yet"
+    );
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40").unwrap();
+    let d = wait(&c, 300, |d| d.job.is_none());
+    let last = d.last_job.as_ref().unwrap();
+    assert_eq!(last.status.state, "done", "{:?}", last.output);
+    assert_eq!(last.status.line, 4);
+    assert!(all_targets_zero(&d));
+    console_wait_ok(&c);
+}
+
+/// A job's wait ended by cancel, during the wait and during the drain
+/// before it: Cancelled (not Failed), no line after the wait runs (its
+/// marker target is never set), every heater is off, and a console wait
+/// afterwards succeeds. `machine.abort` is refused while a job prints
+/// (`job.cancel` ends a job): the wait goes on untouched.
+#[test]
+fn cancel_during_job_waits_and_abort_refused() {
+    let marker = "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=50\n";
+    let waits = format!("TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200\n{marker}");
+    let drain = format!("G4 S5\n{waits}");
+    let (r, c) = chamber(
+        23,
+        "hb-stop",
+        &[("wait.gcode", &waits), ("drain.gcode", &drain)],
+    );
+    for file in ["wait.gcode", "drain.gcode"] {
+        gcode(&c, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=30").unwrap();
+        start(&c, file);
+        wait(&c, 30, |d| waiting(d).is_some());
+        r.clock.sleep(Duration::from_secs(1));
+        let e = c.call(Call::MachineAbort).unwrap_err();
+        assert_eq!(e.code, ErrorCode::State, "{e:?}");
+        r.clock.sleep(Duration::from_secs(1));
+        let d = c.state().unwrap();
+        assert_eq!(waiting(&d), Some("waiting for sensor chamber"), "{file}");
+        assert_eq!(target(&d, "bed"), 30.0);
+        let t0 = r.clock.now();
+        c.call(Call::JobCancel).unwrap();
+        let d = wait(&c, 30, |d| d.job.is_none());
+        assert!(r.clock.elapsed(t0) < Duration::from_secs(3), "{file}");
+        let last = d.last_job.as_ref().unwrap();
+        assert_eq!(last.status.state, "cancelled", "{file}: {last:?}");
+        assert!(all_targets_zero(&d), "{file}: {:?}", d.heaters);
+        assert_eq!(d.summary, Summary::Idle, "{file}");
+        console_wait_ok(&c);
+        assert_eq!(
+            target(&c.state().unwrap(), "chamber_heat"),
+            0.0,
+            "no marker"
+        );
+    }
+}
+
+/// `machine.abort` during a console wait: the line ends with the
+/// `aborted` error, every heater is off, no fault; the next console wait
+/// succeeds.
+#[test]
+fn machine_abort_during_a_console_wait() {
+    let (r, c) = chamber(24, "hb-abort", &[]);
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40").unwrap();
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=30").unwrap();
+    let id = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200".into(),
+    }));
+    r.clock.sleep(Duration::from_secs(2));
+    let t0 = r.clock.now();
+    c.call(Call::MachineAbort).unwrap();
+    let resp = c.wait(Some(id), Duration::from_secs(30)).expect("answer");
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(2));
+    let e = resp.error.expect("an error");
+    assert!(
+        e.message.contains("wait for sensor `chamber` aborted"),
+        "{e:?}"
+    );
+    let d = c.state().unwrap();
+    assert!(all_targets_zero(&d), "{:?}", d.heaters);
+    assert_eq!(d.summary, Summary::Idle);
+    console_wait_ok(&c);
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=30").unwrap();
+    assert_eq!(target(&c.state().unwrap(), "chamber_heat"), 30.0);
+}
+
+/// A machine fault during a job's wait (the waited heater's thermistor
+/// shorted): the job fails, the daemon is faulted, the line after the
+/// wait never runs, every target is 0.
+#[test]
+fn machine_fault_during_a_job_wait() {
+    let text = "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45\n\
+                TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=79\n\
+                SET_HEATER_TEMPERATURE HEATER=bed TARGET=50\n";
+    let (r, c) = chamber(25, "hb-fault", &[("fault.gcode", text)]);
+    let cfg = chamber_config();
+    let hc = cfg
+        .heaters
+        .iter()
+        .find(|h| h.name == "chamber_heat")
+        .unwrap();
+    start(&c, "fault.gcode");
+    wait(&c, 30, |d| waiting(d).is_some());
+    r.clock.sleep(Duration::from_secs(1));
+    let th = thermal(&r, hc.output.device);
+    th.lock().unwrap().channel_fault[usize::from(hc.sensor.index)] =
+        Some(kiseki_sim::ChannelFault::Short);
+    let d = wait(&c, 30, |d| d.summary == Summary::Faulted && d.job.is_none());
+    let last = d.last_job.as_ref().unwrap();
+    assert_eq!(last.status.state, "failed", "{last:?}");
+    assert_eq!(last.status.read_line, 2, "no line after the wait");
+    assert!(all_targets_zero(&d), "{:?}", d.heaters);
+    // Faulted: the console refuses heat until a recover.
+    assert!(gcode(&c, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=30").is_err());
+    th.lock().unwrap().channel_fault[usize::from(hc.sensor.index)] = None;
+    r.clock.sleep(Duration::from_secs(1));
+    c.call(Call::MachineRecover).unwrap();
+    c.call(Call::MachineEnable).unwrap();
+    console_wait_ok(&c);
+}
+
+/// `session.reconnect` asked during a console wait is queued behind the
+/// line, not run inside it: the wait goes on until `machine.abort` ends it
+/// (`aborted`, heaters off), then the reconnect runs and the new session
+/// starts with every target 0; a console wait succeeds. Then a daemon
+/// shutdown during a console wait answers the line and ends within the
+/// halt bound.
+#[test]
+fn reconnect_and_shutdown_during_a_console_wait() {
+    let (mut r, c) = chamber(26, "hb-restart", &[]);
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40").unwrap();
+    let id = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200".into(),
+    }));
+    r.clock.sleep(Duration::from_secs(1));
+    let rc = c.send(Call::SessionReconnect);
+    assert!(
+        c.wait(Some(rc), Duration::from_secs(3)).is_none(),
+        "the reconnect waits behind the line"
+    );
+    assert_eq!(target(&c.state().unwrap(), "chamber_heat"), 40.0);
+    c.call(Call::MachineAbort).unwrap();
+    let resp = c.wait(Some(id), Duration::from_secs(30)).expect("answer");
+    let e = resp.error.expect("the wait ends with an error");
+    assert!(e.message.contains("aborted"), "{e:?}");
+    let resp = c.wait(Some(rc), Duration::from_secs(60)).expect("answer");
+    assert!(resp.error.is_none(), "{resp:?}");
+    let d = wait(&c, 60, |d| d.summary == Summary::Idle);
+    assert!(all_targets_zero(&d), "{:?}", d.heaters);
+    c.call(Call::MachineEnable).unwrap();
+    console_wait_ok(&c);
+    // Shutdown during a wait: answered, bounded.
+    gcode(&c, "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40").unwrap();
+    let id = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200".into(),
+    }));
+    r.clock.sleep(Duration::from_secs(1));
+    let t0 = r.clock.now();
+    r.daemon.take().unwrap().shutdown();
+    assert!(r.clock.elapsed(t0) < Duration::from_millis(1500));
+    let resp = c.wait(Some(id), Duration::from_secs(5)).expect("answered");
+    assert!(resp.error.is_some(), "{resp:?}");
+    assert!(r.sim.lock().unwrap().is_none());
 }

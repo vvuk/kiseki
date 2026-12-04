@@ -120,7 +120,7 @@
       "remaining_s": 270.0,
       "state": "printing",
       "total_lines": 9000,
-      "waiting": "extruder",
+      "waiting": "heating extruder",
       "z_mm": 0.4
     },
     "motion": {

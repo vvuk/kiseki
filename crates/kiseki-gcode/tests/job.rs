@@ -111,7 +111,10 @@ fn run_plain(seed: u64) -> (JobReport, Vec<i64>) {
     assert!(seen.len() > 20, "{} status refreshes", seen.len());
     assert!(seen.iter().any(|s| s.done.lines < s.read.lines));
     assert!(seen.iter().any(|s| s.remaining.is_some()));
-    assert!(seen.iter().any(|s| s.waiting.as_deref() == Some("hotend")));
+    assert!(
+        seen.iter()
+            .any(|s| s.waiting.as_deref() == Some("heating hotend"))
+    );
     assert!(
         seen.iter()
             .all(|s| s.done.lines <= s.read.lines && s.done.bytes <= s.read.bytes)
@@ -266,7 +269,8 @@ fn pause_while_waiting_in_m109() {
     let h = j.handle();
     let (mut asked, mut paused) = (false, false);
     let r = j.run(&m, |s: &JobStatus| {
-        if !asked && s.state == JobState::Running && s.waiting.as_deref() == Some("hotend") {
+        if !asked && s.state == JobState::Running && s.waiting.as_deref() == Some("heating hotend")
+        {
             asked = true;
             h.pause();
         }
@@ -729,7 +733,14 @@ fn range_wait_in_a_job_names_its_source_and_clears_it() {
     });
     assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
     assert!(r.output.is_empty(), "no output on success: {:?}", r.output);
-    assert_eq!(seen, ["heater chamber_heat", "sensor chamber"], "{lines:?}");
+    assert_eq!(
+        seen,
+        [
+            "waiting for heater chamber_heat",
+            "waiting for sensor chamber"
+        ],
+        "{lines:?}"
+    );
     assert!(
         lines[0].contains("(waiting for heater chamber_heat)"),
         "{lines:?}"
@@ -776,7 +787,7 @@ fn range_wait_deadline_runs_through_pause_and_expires_while_paused() {
             }
             1 if t > Duration::from_secs(600) => {
                 assert_eq!(s.state, JobState::Paused);
-                assert_eq!(s.waiting.as_deref(), Some("sensor chamber"));
+                assert_eq!(s.waiting.as_deref(), Some("waiting for sensor chamber"));
                 h.resume();
                 step = 2;
             }
@@ -1049,5 +1060,145 @@ fn interpreter_wait_abort_with_a_check_reads_aborted() {
     assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
     assert!(!m.abort_raised());
     assert_eq!(m.state(), State::Ready);
+    down(m, sim);
+}
+
+// ------------------------------------------- heater builtins end to end
+
+/// The chamber fixture with a test macro `CHECK_STATE` that echoes every
+/// heater target and the standalone sensor's reading.
+fn chamber_with_check(seed: u64) -> (Machine, SimPrinter) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-chamber-check");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("top.kdl"),
+        "format-version 1\ninclude \"trident-chamber-heat.kdl\"\n\
+         gcode-macro \"CHECK_STATE\" {\n    gcode #\"\"\"\n\
+         ECHO targets {printer.heaters.hotend.target} {printer.heaters.bed.target} {printer.heaters.chamber_heat.target}\n\
+         ECHO chamber_heat {printer.heaters.chamber_heat.temp} chamber {printer.sensors.chamber.temp}\n\
+         \"\"\"#\n}\n",
+    )
+    .unwrap();
+    let cfg = PrinterConfig::load(
+        dir.join("top.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: vec![root().join("configs/sim")],
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    up(&cfg, seed)
+}
+
+/// The "End to end" acceptance row: named set, a wait on the heater's own
+/// thermistor (takes virtual time), a wait on the standalone sensor at
+/// ambient (in band at once), all-off; then a test macro, before the
+/// end-of-file cleanup, sees every target at 0 and the heater still in
+/// band.
+#[test]
+fn heater_commands_end_to_end() {
+    let (m, sim) = chamber_with_check(51);
+    let text = "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45\n\
+                TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46\n\
+                TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30\n\
+                TURN_OFF_HEATERS\n\
+                CHECK_STATE\n";
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut first_wait: Option<(Duration, Duration)> = None;
+    let mut temp_at_off = None;
+    let r = job(text).run(&m, |s: &JobStatus| {
+        let t = clk.elapsed(t0);
+        if s.waiting.as_deref() == Some("waiting for heater chamber_heat") {
+            let w = first_wait.get_or_insert((t, t));
+            w.1 = t;
+        }
+        if s.waiting.as_deref() == Some("waiting for sensor chamber") {
+            // The heater wait ended: its reading is in band now.
+            temp_at_off = s
+                .heaters
+                .iter()
+                .find(|h| h.name == "chamber_heat")
+                .and_then(|h| h.temp);
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    let (a, b) = first_wait.expect("the heater wait was seen");
+    assert!(
+        b - a > Duration::from_secs(2),
+        "virtual time ran in the wait: {a:?}..{b:?}"
+    );
+    let t = temp_at_off.expect("a reading during the sensor wait");
+    assert!((35.0..=46.0).contains(&t), "{t}");
+    // The macro ran after TURN_OFF_HEATERS and before the cleanup.
+    assert_eq!(r.output.len(), 2, "{:?}", r.output);
+    assert_eq!(r.output[0], "targets 0 0 0", "{:?}", r.output);
+    let w: Vec<f64> = r.output[1]
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    assert!(
+        (35.0..=46.5).contains(&w[0]),
+        "heater still warm: {:?}",
+        r.output
+    );
+    assert!(
+        (20.0..=30.0).contains(&w[1]),
+        "chamber in band: {:?}",
+        r.output
+    );
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    down(m, sim);
+}
+
+/// A cold standalone sensor crosses its range after a scheduled simulated
+/// change; the heater reading stays outside that range all along (only
+/// the selected source counts) and no heater target changes.
+#[test]
+fn cold_standalone_sensor_crosses_its_range_on_a_scheduled_change() {
+    let (m, sim) = chamber_up(52);
+    let th = sim.device(0).thermal();
+    // The Octopus's thermistor channels: TB, T0, T1, T2; T1 is `chamber`.
+    let p = th.lock().unwrap().spec.channels[2]
+        .plant
+        .expect("chamber has a plant");
+    let set = |v: f64| {
+        let mut t = th.lock().unwrap();
+        t.plants[p].sensor = v;
+        t.plants[p].block = v;
+    };
+    set(5.0);
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    let before = targets(&m);
+    let text = "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=40 MAXIMUM=60\n";
+    let t0 = clk.now();
+    let mut changed_at = None;
+    let mut heater_temps = Vec::new();
+    let r = job(text).run(&m, |s: &JobStatus| {
+        let t = clk.elapsed(t0);
+        if let Some(h) = s.heaters.iter().find(|h| h.name == "chamber_heat") {
+            heater_temps.extend(h.temp);
+        }
+        if changed_at.is_none() && t > Duration::from_secs(5) {
+            assert_eq!(s.waiting.as_deref(), Some("waiting for sensor chamber"));
+            set(50.0);
+            changed_at = Some(t);
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    let took = clk.elapsed(t0);
+    let at = changed_at.expect("the change was scheduled");
+    assert!(
+        took >= at && took < at + Duration::from_secs(2),
+        "{at:?} {took:?}"
+    );
+    assert!(!heater_temps.is_empty());
+    assert!(
+        heater_temps.iter().all(|t| !(40.0..=60.0).contains(t)),
+        "{heater_temps:?}"
+    );
+    assert_eq!(targets(&m), before, "a range wait sets no target");
     down(m, sim);
 }

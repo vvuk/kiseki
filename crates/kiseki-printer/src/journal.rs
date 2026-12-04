@@ -111,7 +111,7 @@ mod tests {
             elapsed_s: 30.0,
             paused_s: 0.0,
             remaining_s: Some(200.0),
-            waiting: Some("hotend".into()),
+            waiting: Some("heating hotend".into()),
         }
     }
 

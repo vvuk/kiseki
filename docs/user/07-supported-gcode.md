@@ -62,6 +62,55 @@ A target of 0 is off; one above `max-target` is refused. Heater commands
 work with the motors released. Fans bound to a heater, the motors or a
 temperature cannot be set.
 
+### Named heaters, range waits, all off
+
+Three extended commands work on every printer, from the console and in a
+job, on any heater or standalone `temperature-sensor` by its config name.
+Their names are reserved: a config macro may not use them.
+
+| command | parameters | behaviour |
+|---|---|---|
+| `SET_HEATER_TEMPERATURE` | `HEATER=<name> TARGET=<°C>` | Set that heater's target, no wait. 0 is off; from 0 to the heater's `max-target`; a negative or higher target is refused, never clamped. Queued like `M104` |
+| `TEMPERATURE_WAIT` | `SENSOR=<name>` or `HEATER=<name>` (exactly one), [`MINIMUM=<°C>`] (default 0), [`MAXIMUM=<°C>`] (default none) | Wait until the reading is in the closed range `MINIMUM..MAXIMUM`: queued motion runs out first, then the first fresh reading in range ends the wait. No dwell, no tolerance, no direction. It **never sets a target**: `HEATER=bed MAXIMUM=40` waits for a switched-off bed to cool. `SENSOR` reads a standalone `temperature-sensor`, `HEATER` the heater's own thermistor |
+| `TURN_OFF_HEATERS` | none | Every heater's target to 0 at once, not just hotend and bed, and zero duty sent to each. Targets queued by earlier lines that have not taken effect yet are dropped, so they cannot heat again; a later set heats as usual. Fans, motors and motion are untouched |
+
+All three print nothing on success. Keys are in any case and given once;
+names are exact (bare or quoted). `TARGET`, `MINIMUM` and `MAXIMUM` take an
+unquoted number (`45`, `45.5`, `-10`, `.5`, `1e2`); a quoted number, NaN or
+infinity is refused. `MINIMUM` above `MAXIMUM` is refused.
+
+A wait has a fixed **30-minute deadline** from the moment the line is
+reached. It covers the run-out of queued motion and any time paused: a
+pause and resume does not restart it, and it can expire while paused.
+Expiry is an error naming the source, the range and the last reading (or
+`no valid reading`); in a job the job fails and its usual cleanup turns
+the heaters off; on the console nothing else is changed. A sensor fault on
+the waited `temperature-sensor` ends the wait at once with that fault; a
+machine fault ends it with the fault. `machine.abort` during a console
+wait ends it with `wait for sensor `chamber` aborted; every heater turned
+off`. If the abort comes while the wait is still draining queued
+motion, the heaters go off when the wait returns, which can be up to about
+2 s after the abort. While a job waits its status reads `waiting for sensor chamber`
+(an `M109` reads `heating hotend`).
+
+During a job the console takes `SET_HEATER_TEMPERATURE` and
+`TURN_OFF_HEATERS` at once, with the guard of `M104`: while the job prints
+a target below the extruder's `min-extrude-temp` is refused, and so is
+`TURN_OFF_HEATERS`, which would set it to 0 (pause or cancel first; when
+paused it is taken). `TEMPERATURE_WAIT` is refused from the console while a
+job prints or is paused.
+
+`TURN_OFF_HEATERS` is **not an emergency stop**: it does not stop motion,
+latch anything or refuse later commands; the next line may heat again.
+Its success means zero duty was sent, not that the device confirmed it
+(each heater command still expires on the device within 2 s if the host
+goes quiet). Use `estop` to stop everything.
+
+```text
+TEMPERATURE_WAIT SENSOR=bed: no sensor `bed` (sensors: chamber)
+SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=90: heater `chamber_heat`: target 90 °C is above max-target 80 °C
+```
+
 ## Extended commands
 
 | command | parameters | behaviour |

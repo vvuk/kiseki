@@ -154,9 +154,10 @@ pub struct JobStatus {
     pub remaining: Option<Duration>,
     /// Heaters.
     pub heaters: Vec<HeaterReading>,
-    /// What a wait is waiting for now: the heater an M109/M190 heats
-    /// (its name, `hotend`), or the source of a `TEMPERATURE_WAIT`
-    /// (`sensor chamber`, `heater bed`).
+    /// What the job is waiting for now, as display text set where the
+    /// wait starts: `heating hotend` for an M109/M190, `waiting for
+    /// sensor chamber` or `waiting for heater bed` for a
+    /// `TEMPERATURE_WAIT`.
     pub waiting: Option<String>,
     /// Motion queue health.
     pub queue: QueueHealth,
@@ -199,11 +200,7 @@ impl JobStatus {
             s += &format!(" {} {t}/{:.0}", h.name, h.target);
         }
         if let Some(w) = &self.waiting {
-            if w.starts_with("sensor ") || w.starts_with("heater ") {
-                s += &format!(" (waiting for {w})");
-            } else {
-                s += &format!(" (heating {w})");
-            }
+            s += &format!(" ({w})");
         }
         if !self.queue.idle {
             s += &format!(" q {:.2}s", self.queue.ahead.as_secs_f64());
@@ -818,7 +815,7 @@ impl Runner<'_> {
                 let Some((name, w)) = waited else {
                     return Ok(Flow::Go);
                 };
-                self.waiting = Some(name.clone());
+                self.waiting = Some(format!("heating {name}"));
                 let f = self.wait_heater(&name, w, cb);
                 self.waiting = None;
                 Ok(f)
@@ -837,8 +834,8 @@ impl Runner<'_> {
                     kiseki_machine::RANGE_WAIT_MAX,
                 )?;
                 self.waiting = Some(match w.source() {
-                    TemperatureSource::Sensor(n) => format!("sensor {n}"),
-                    TemperatureSource::Heater(n) => format!("heater {n}"),
+                    TemperatureSource::Sensor(n) => format!("waiting for sensor {n}"),
+                    TemperatureSource::Heater(n) => format!("waiting for heater {n}"),
                 });
                 self.refresh(cb, true);
                 let f = self.wait_range(&mut w, cb);

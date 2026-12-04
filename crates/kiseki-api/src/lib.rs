@@ -1532,7 +1532,9 @@ pub struct JobStatus {
     pub paused_s: f64,
     /// Estimate of the time left, s.
     pub remaining_s: Option<f64>,
-    /// The heater a wait (M109/M190) is waiting for.
+    /// What the job waits for, as display text: `heating hotend` (an
+    /// M109/M190), `waiting for sensor chamber` or `waiting for heater
+    /// bed` (a `TEMPERATURE_WAIT`).
     pub waiting: Option<String>,
 }
 

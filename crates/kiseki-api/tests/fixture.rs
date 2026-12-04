@@ -45,7 +45,7 @@ fn job_status() -> JobStatus {
         elapsed_s: 30.5,
         paused_s: 1.5,
         remaining_s: Some(270.5),
-        waiting: Some("hotend".into()),
+        waiting: Some("heating hotend".into()),
     }
 }
 

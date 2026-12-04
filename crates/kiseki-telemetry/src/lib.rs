@@ -187,7 +187,8 @@ pub struct JobSnap {
     pub paused_s: f64,
     /// Estimated time left, s.
     pub remaining_s: Option<f64>,
-    /// Heater an M109/M190 waits for.
+    /// What the job waits for, as display text (`heating hotend`,
+    /// `waiting for sensor chamber`).
     pub waiting: Option<String>,
 }
 

@@ -947,7 +947,15 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   30 min. docs/std-heater-macros-proposal.md, "As built".
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
   M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `configs/printers/heat.gcode`
-  runs on the simulator (206 s machine time).
+  runs on the simulator (206 s machine time). The builtins
+  `SET_HEATER_TEMPERATURE HEATER= TARGET=` (queued as M104),
+  `TEMPERATURE_WAIT SENSOR=|HEATER= [MINIMUM=] [MAXIMUM=]` (the range
+  wait above, fixed 30-min deadline that also runs while a job is paused)
+  and `TURN_OFF_HEATERS` (`turn_off_heaters` at once) work on any heater or
+  standalone sensor by name, from the console and in a job; user guide
+  page 7, "Named heaters, range waits, all off". A job shows a range wait
+  as `waiting for sensor <name>` / `waiting for heater <name>`, an
+  M109/M190 as `heating <name>` (`JobStatus.waiting` holds that text).
 * CLI: `temps`, `heat <h> <°C>`, `wait <h>`, `fan <f> <0..1>`,
   `calibrate <h> <°C> [fan]`.
 

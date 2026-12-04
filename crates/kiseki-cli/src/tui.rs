@@ -350,7 +350,7 @@ fn job_lines(m: &Model, d: &StateDoc, width: usize) -> Vec<Line<'static>> {
     };
     let mut s = vec![Span::styled(j.state.clone(), m.st(st))];
     if let Some(w) = &j.waiting {
-        s.push(Span::styled(format!("  heating {w}"), m.st(DIM)));
+        s.push(Span::styled(format!("  {w}"), m.st(DIM)));
     }
     v.push(kv(m, "state", s));
     let p = j.progress.unwrap_or(0.0);

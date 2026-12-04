@@ -193,7 +193,7 @@
     <div class="job">
       <div class="jobline">
         <span class="file" title={j.name}>{j.name}</span>
-        <span class="jstate">{j.state}{j.waiting ? ` · heating ${j.waiting}` : ''}</span>
+        <span class="jstate">{j.state}{j.waiting ? ` · ${j.waiting}` : ''}</span>
       </div>
       <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((j.progress ?? 0) * 100)} aria-label="Job progress">
         <span style:width="{(j.progress ?? 0) * 100}%"></span>

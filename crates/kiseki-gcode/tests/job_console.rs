@@ -378,7 +378,7 @@ fn console_target_during_the_files_wait_is_followed() {
     let a: Answers = Arc::default();
     let (mut given, mut after) = (false, None);
     let r = j.run(&m, |s: &JobStatus| {
-        if !given && s.waiting.as_deref() == Some("hotend") {
+        if !given && s.waiting.as_deref() == Some("heating hotend") {
             given = true;
             give(&h, &a, "M104 S0");
             give(&h, &a, "M104 S150");
@@ -418,7 +418,7 @@ fn cooling_while_paused_in_the_files_wait_fails_the_job_cleanly() {
         let a: Answers = Arc::default();
         let mut step = 0;
         let r = j.run(&m, |s: &JobStatus| match step {
-            0 if s.waiting.as_deref() == Some("hotend") => {
+            0 if s.waiting.as_deref() == Some("heating hotend") => {
                 step = 1;
                 h.pause();
             }
@@ -465,7 +465,7 @@ fn bed_turned_off_during_the_files_wait_fails_the_job() {
     let a: Answers = Arc::default();
     let mut given = false;
     let r = j.run(&m, |s: &JobStatus| {
-        if !given && s.waiting.as_deref() == Some("bed") {
+        if !given && s.waiting.as_deref() == Some("heating bed") {
             given = true;
             give(&h, &a, "M140 S0");
         }

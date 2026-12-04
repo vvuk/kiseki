@@ -136,7 +136,7 @@
         "state": "failed",
         "total_bytes": 300000,
         "total_lines": 9000,
-        "waiting": "hotend",
+        "waiting": "heating hotend",
         "z_mm": 0.4
       },
       "topic": "job"
@@ -296,7 +296,7 @@
           "state": "failed",
           "total_bytes": 300000,
           "total_lines": 9000,
-          "waiting": "hotend",
+          "waiting": "heating hotend",
           "z_mm": 0.4
         },
         "last_error": "device `main` does not answer",
@@ -331,7 +331,7 @@
             "state": "failed",
             "total_bytes": 300000,
             "total_lines": 9000,
-            "waiting": "hotend",
+            "waiting": "heating hotend",
             "z_mm": 0.4
           }
         },
@@ -1207,7 +1207,7 @@
         "state": "failed",
         "total_bytes": 300000,
         "total_lines": 9000,
-        "waiting": "hotend",
+        "waiting": "heating hotend",
         "z_mm": 0.4
       },
       "last_error": "device `main` does not answer",
@@ -1242,7 +1242,7 @@
           "state": "failed",
           "total_bytes": 300000,
           "total_lines": 9000,
-          "waiting": "hotend",
+          "waiting": "heating hotend",
           "z_mm": 0.4
         }
       },

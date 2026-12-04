@@ -150,7 +150,7 @@
 
   <Panel title="Job" span={7}>
     {#if job}
-      <p class="jobline"><b>{job.name}</b> <span class="chip">{job.state}</span>{#if job.waiting} waiting for {job.waiting}{/if}</p>
+      <p class="jobline"><b>{job.name}</b> <span class="chip">{job.state}</span>{#if job.waiting} {job.waiting}{/if}</p>
       <progress max="1" value={job.progress ?? 0} aria-label="Job progress"></progress>
       <p class="num stats">
         <span>{pct(job.progress, 1)}</span>

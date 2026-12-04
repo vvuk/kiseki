@@ -363,7 +363,10 @@ fn a_print_starts_reports_progress_and_finishes() {
         jobs.iter().any(|j| j.line < j.read_line),
         "executed lags read"
     );
-    assert!(jobs.iter().any(|j| j.waiting.as_deref() == Some("hotend")));
+    assert!(
+        jobs.iter()
+            .any(|j| j.waiting.as_deref() == Some("heating hotend"))
+    );
     assert!(
         jobs.iter()
             .any(|j| j.progress.is_some_and(|p| p > 0.2 && p < 0.8))

@@ -96,6 +96,7 @@ Everything else. In particular:
 | homing repeatability, switch-probe Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
 | host-loss release, signals, watchdog on a running image | not run (54 partly, above) | 40 to 44, 46 |
 | heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above) | 53, 54, 56 to 61 |
+| builtin heater commands: named set, range wait, all-off, aborted wait | not run | 259 to 261 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
@@ -158,6 +159,7 @@ run on hardware.
 | host binaries: `kiseki-printer` one-shot `check`/`run`/`print`/`exec`/`exec --file` through the daemon core, `gcode.batch`, the API reaching the standalone `machine` prompt (endstops, heater calibration, probe-at, mesh, sensors, LEDs, progress events), `kiseki-cli` as the daemon's client with `console`, the device tool `kiseki-device` (hardware tests 251 to 254) | 9 | `docs/binaries-proposal.md` sections 15 to 19 |
 | host binaries slice 6: the standalone `kiseki-cli --config` path removed (refused with a hint); gap round and fix round: SocketCAN always built on Linux (no `socketcan` feature), eddy poll timing in `eddy.status`, thermal warnings as `warn` events (simulator only) | 9 | `docs/binaries-proposal.md` section 24 |
 | eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
+| builtin heater commands `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT` (passive range wait on a sensor or a heater's thermistor), `TURN_OFF_HEATERS` (every heater off, queued targets cut off) from the console and in jobs (hardware tests 259 to 261) | 7, 9 | `docs/std-heater-macros-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
 | live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
 | `kiseki-cli console` with its own line editor (history, completion, output above the prompt) and the full-screen `kiseki-cli tui` | 9 | `docs/binaries-proposal.md` section 25 |

@@ -65,7 +65,7 @@ fn fixture() -> serde_json::Value {
             elapsed_s: 30.0,
             paused_s: 0.0,
             remaining_s: Some(270.0),
-            waiting: Some("extruder".into()),
+            waiting: Some("heating extruder".into()),
         }),
         motion: MotionSnap {
             idle: false,

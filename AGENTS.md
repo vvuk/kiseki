@@ -95,7 +95,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, segment fit |
 | `docs/host-architecture.md` | machine layer: states, faults, clock service, queue, shaping, homing, Z tilt, bed mesh |
 | `docs/thermal.md` | heaters, fans, sensors, LEDs: device/host split and the safety argument |
-| `docs/std-heater-macros-proposal.md` | three builtin heater commands: named targets, passive sensor or heater range wait, and immediate all-off (confirmed, not built) |
+| `docs/std-heater-macros-proposal.md` | three builtin heater commands: named targets, passive sensor or heater range wait, and immediate all-off (built on the simulator) |
 | `docs/triggered-stops.md` | homing and probing stops, keepalive, host relay |
 | `docs/eddy-probe.md`, `docs/rp2040.md`, `docs/tmc2209.md` | the eddy probe (LDC1612), the RP2040 port and Eddy USB, TMC2209 support, each with datasheet references |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |

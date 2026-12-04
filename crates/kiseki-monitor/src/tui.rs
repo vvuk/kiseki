@@ -115,6 +115,30 @@ impl App {
     }
 }
 
+/// The job line of the header. `waiting` is display text (`heating
+/// hotend`) and is printed as given.
+fn job_line(j: &kiseki_telemetry::JobSnap) -> String {
+    let mut s = format!(" {}  {}", j.name, j.state);
+    match j.total_lines {
+        Some(t) => s += &format!("  line {}/{t}", j.line),
+        None => s += &format!("  line {}", j.line),
+    }
+    if let Some(l) = j.layer {
+        s += &format!("  layer {l}");
+    }
+    if let Some(z) = j.z_mm {
+        s += &format!("  Z{z:.2}");
+    }
+    s += &format!("  elapsed {}", fmt_s(j.elapsed_s));
+    if let Some(r) = j.remaining_s {
+        s += &format!("  left ~{}", fmt_s(r));
+    }
+    if let Some(w) = &j.waiting {
+        s += &format!("  ({w})");
+    }
+    s
+}
+
 /// Draw everything.
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -327,27 +351,7 @@ impl View<'_> {
         );
         let job = self.cur.and_then(|s| s.job.as_ref());
         let jl = match job {
-            Some(j) => {
-                let mut s = format!(" {}  {}", j.name, j.state);
-                match j.total_lines {
-                    Some(t) => s += &format!("  line {}/{t}", j.line),
-                    None => s += &format!("  line {}", j.line),
-                }
-                if let Some(l) = j.layer {
-                    s += &format!("  layer {l}");
-                }
-                if let Some(z) = j.z_mm {
-                    s += &format!("  Z{z:.2}");
-                }
-                s += &format!("  elapsed {}", fmt_s(j.elapsed_s));
-                if let Some(r) = j.remaining_s {
-                    s += &format!("  left ~{}", fmt_s(r));
-                }
-                if let Some(w) = &j.waiting {
-                    s += &format!("  (heating {w})");
-                }
-                s
-            }
+            Some(j) => job_line(j),
             None => " no job".into(),
         };
         let rows = if a.height >= 4 {
@@ -947,5 +951,27 @@ impl View<'_> {
             ),
             a,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiseki_telemetry::JobSnap;
+
+    #[test]
+    fn waiting_is_printed_as_given() {
+        let mut j = JobSnap {
+            name: "a.gcode".into(),
+            state: "printing".into(),
+            ..Default::default()
+        };
+        j.waiting = Some("heating hotend".into());
+        let l = job_line(&j);
+        assert!(l.ends_with("(heating hotend)"), "{l}");
+        assert!(!l.contains("heating heating"), "{l}");
+        j.waiting = Some("waiting for sensor chamber".into());
+        let l = job_line(&j);
+        assert!(l.ends_with("(waiting for sensor chamber)"), "{l}");
     }
 }

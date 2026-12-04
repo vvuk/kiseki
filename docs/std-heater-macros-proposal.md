@@ -1,7 +1,7 @@
 # Three builtin heater commands
 
-Status: **User-confirmed command contract; slices 1 (machine) and 2
-(G-code) built, slice 3 (integration and guides) not** (feature ksk-enc8).
+Status: **Built on the simulator, all three slices; not run on hardware**
+(feature ksk-enc8; hardware tests 259 to 261).
 The three public names are builtins available to every printer, from the
 console and from job G-code. No config changes, macro library or wrappers
 are required or shipped. M104/M109/M140/M190, device firmware, protocol,
@@ -289,19 +289,25 @@ crate root:
   each poll, unless the machine abort flag is raised, it asks
   `Interpreter::macro_check` (the daemon's `machine.abort` mark and its
   shutdown). A stop from the check, a poll that ended on the abort
-  (`RangeWait::aborted`), or a `begin_temperature_range` error with the
-  abort flag raised (an abort that stopped queued motion before the wait
-  began) turns every heater off and errors (`wait for heater `bed`
+  (`RangeWait::aborted`), or a `begin_temperature_range` error that is the
+  drain's queue stop (`MachineError::Thermal`) with the abort flag raised
+  (an abort that stopped queued motion before the wait began; a refused
+  name or range, a bad state or a fault is reported as itself, fix round)
+  turns every heater off and errors (`wait for heater `bed`
   aborted; every heater turned off`, or `... stopped (<why>); ...` for a
   check stop without the machine flag), no fault. The poll consumes the
-  flag (and the queue stop) it acted on; the begin-error branch clears it
-  with `clear_abort_after_command`.
+  flag (and the queue stop) it acted on, except when the 2 s settle ran
+  out without the drain reporting its stop: then the flag is left raised
+  so the owning boundary (console line end, macro check) still sees it and
+  the queued motion is not left running. The begin-error branch clears it
+  with `clear_abort_after_command`. After an abort during the drain the
+  heaters go off when the wait returns, so up to about 2 s after the
+  abort.
   Any other poll error (timeout, fault, sensor fault) is returned as it is.
 * Job runner: `Runner::exec` intercepts the wait (file lines and file
-  macro yields), starts the deadline, sets `JobStatus.waiting` to
-  `sensor <name>` / `heater <name>` (`JobStatus::line` shows `(waiting for
-  sensor chamber)`; an M109's heater name still shows as `(heating
-  hotend)`), and polls every 100 ms with cancel, console lines and pause
+  macro yields), starts the deadline, sets `JobStatus.waiting` (in this slice
+  to `sensor <name>` / `heater <name>`; changed in slice 3 to display
+  text, see below), and polls every 100 ms with cancel, console lines and pause
   looked at first. A pause in the wait is Pausing until the queue is idle,
   then Paused; every pass still polls, so the original deadline expires
   while paused and fails the job; resume goes on with that deadline. Any
@@ -337,14 +343,60 @@ crate root:
   `injected_heater_builtins_follow_the_extrusion_guard`,
   `a_console_macro_yielding_heater_builtins_obeys_the_guard`;
   `kiseki-config` `names_and_calls`.
-* Not done here (slice 3): the "End to end" row, `kiseki-printer` client
-  tests, the user guides, and the `heating <w>` prefix that
-  `kiseki-api`'s text summary, `kiseki-cli`'s TUI and the web monitor put
-  before `waiting` (they show `heating sensor chamber`). `JobStatus::line`
-  tells a range wait from an M109 by the `sensor `/`heater ` prefix of
-  `waiting`, so a heater whose config name begins with `sensor ` or
-  `heater ` would display as a range wait (cosmetic, review nit 7; left
-  for slice 3 with the prefix work).
+* Left for slice 3, done there: the "End to end" row, `kiseki-printer`
+  client tests, the user guides, and the display text of `waiting` (this
+  slice had `JobStatus::line` tell a range wait from an M109 by a
+  `sensor `/`heater ` prefix, and the other consumers prefix `heating`).
+
+**Slice 3, integration and guides (ksk-ivoo).**
+
+* Status text: `JobStatus.waiting` (in `kiseki-gcode`, the API's
+  `JobStatus` and the telemetry `JobSnap`) now holds the display text,
+  set where the wait starts: `heating hotend` for an M109/M190, `waiting
+  for sensor chamber` / `waiting for heater bed` for a range wait.
+  `JobStatus::line`, `kiseki-api`'s text summary, the `kiseki-cli` TUI, the
+  `kiseki-monitor` TUI and the web monitor and control pages print it as it is, with no prefix of
+  their own; nothing parses it, so a heater named `sensor x` no longer
+  displays as a range wait (review nit 7). The wire shape is unchanged
+  (`waiting` stays a string or null); its content changed: a client that
+  read it as a bare heater name now gets `heating <name>`.
+* End to end (`kiseki-gcode/tests/job.rs`): `heater_commands_end_to_end`
+  (the four-line job of the acceptance row, then a config test macro
+  `CHECK_STATE` echoing every target and both readings before the
+  end-of-file cleanup: targets `0 0 0`, the heater still in band, the
+  chamber 20 to 30 °C; virtual time passes in the first wait),
+  `cold_standalone_sensor_crosses_its_range_on_a_scheduled_change` (the
+  chamber plant set to 5 °C, a wait for 40 to 60 °C, the plant moved to
+  50 °C at 5 s: the wait ends within 2 s of it; the heater's readings, all
+  outside the range, never end it; targets unchanged).
+* Daemon (`kiseki-printer/tests/macros.rs`, the chamber fixture under the
+  daemon): `heater_builtins_in_the_idle_console` (success with no output,
+  the errors of each kind), `heater_builtins_in_a_job_with_injection_and_pause`
+  (injected refusals and accepts during the job's wait, pause shows the
+  wait, all-off when paused, the wait waits on after resume until a new
+  set), `cancel_during_job_waits_and_abort_refused` (cancel in the wait
+  and in its drain: Cancelled, no marker line, heaters off, a console
+  wait succeeds), `machine_abort_during_a_console_wait` (the `aborted`
+  text, every heater off, Idle, the next wait succeeds),
+  `machine_fault_during_a_job_wait` (Failed, Faulted, no line after the
+  wait, targets 0, recover and a console wait),
+  `reconnect_and_shutdown_during_a_console_wait`.
+* What the daemon does that the contract did not say: `machine.abort` is
+  refused while a job prints or is paused (`job.cancel` ends a job), so
+  an abort during a job's drain or wait happens only through the
+  machine (the `kiseki-gcode` job tests); `session.reconnect` asked
+  during a console wait is queued behind the line and runs once the line
+  ends (an abort ends it); a daemon shutdown during a console wait
+  answers the line and ends within the 1.5 s halt bound.
+* Not repeated under the daemon: the paused deadline (the 30-minute slow
+  test in `kiseki-gcode`), the console wait timeout (30 min). Injection
+  at the job level is `kiseki-gcode/tests/job_console.rs` (slice 2).
+* Guides: user guide page 7 "Named heaters, range waits, all off", page
+  9's console-during-a-print table; `docs/thermal.md` "Machine and
+  G-code".
+* Hardware: tests 259 (named set and range wait, hotend and bed), 260
+  (all-off removes power, no reheat from a queued target), 261 (aborted
+  wait). None run.
 
 ## User decisions (confirmed)
 

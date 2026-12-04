@@ -51,7 +51,7 @@ pub fn job_line(s: &JobStatus, heaters: &[HeaterState]) -> String {
         o += &format!(" {} {t}/{:.0}", h.name, h.target);
     }
     if let Some(w) = &s.waiting {
-        o += &format!(" (heating {w})");
+        o += &format!(" ({w})");
     }
     o
 }
@@ -288,7 +288,7 @@ pub fn job_summary(j: &JobStatus) -> String {
         let _ = write!(s, ", about {r:.0} s left");
     }
     if let Some(w) = &j.waiting {
-        let _ = write!(s, ", waiting for {w}");
+        let _ = write!(s, ", {w}");
     }
     if let Some(r) = &j.reason {
         let _ = write!(s, " ({r})");
@@ -522,7 +522,7 @@ mod tests {
         s.layer = None;
         s.z_mm = None;
         s.remaining_s = None;
-        s.waiting = Some("bed".into());
+        s.waiting = Some("heating bed".into());
         assert_eq!(job_line(&s, &[]), "running line 120 1:02:05 (heating bed)");
     }
 
