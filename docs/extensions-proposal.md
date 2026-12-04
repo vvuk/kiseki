@@ -306,8 +306,10 @@ unchanged. A slicer's start G-code calls `PRINT_START BED=[...]` with the
 slicer's own substitution, as it does for other firmwares.
 
 **Lexing a body line**: left to right; `{` opens an expression that ends
-at the next `}` (expressions contain no braces; string literals in them
-use `"` and may not contain braces); outside braces, `;` ends the line
+at the next `}` outside a string literal (expressions do not nest
+braces; string literals in them may hold braces); `{{` and `}}` are
+literal braces and a lone `}` is an error (amended 2026-12-04, see "Brace
+escapes" in the as-built part); outside braces, `;` ends the line
 and `(` ... `)` is a comment, as today. Inside braces `;`, `(`, `*` are
 expression characters. Line numbers (`N`) and checksums (`*`) do not
 exist in macro bodies.
@@ -394,7 +396,7 @@ written `printer.heaters["hotend-2"]`. Later, not in the first slice:
 |---|---|
 | `IF {cond}` / `ELSEIF {cond}` / `ELSE` / `END` | conditional |
 | `WHILE {cond}` / `END` | loop; the condition is evaluated before every pass |
-| `LET name={expr}` | create or change a local, written as a G-code parameter: no spaces around `=` (`LET n={n + 1}`; `LET n = {...}` is a load error that says so); the value is a literal (`1`, `true`, `"text"`) or one `{expression}`; several in one line (`LET a=1 b={a + 1}`) are set left to right; scope is one invocation of the macro; the type is fixed by the first `LET` (checked at load) |
+| `LET name={expr}` | create or change a local, written as a G-code parameter: no spaces around `=` (`LET n={n + 1}`; `LET n = {...}` is a load error that says so); the value is a literal (`1`, `true`), one `{expression}`, or a quoted string template (`"text {x}"`, as built); several in one line (`LET a=1 b={a + 1}`) are set left to right; scope is one invocation of the macro; the type is fixed by the first `LET` (checked at load) |
 | `ECHO text {expr}` | a message to the caller's console output (and the job's output) |
 | `PROGRESS {fraction} text` | the job's progress when the macro is the job (3.5); otherwise ignored |
 | `ABORT text {expr}` | stop the macro and its caller with this message |
@@ -1098,3 +1100,42 @@ caps them at 80 mm/s, above `FEED`; nothing is refused (test
   `macros.list` carries both (`MacroParamInfo.required`,
   `.description`). The rule is unchanged: a parameter without a default
   is required.
+
+### Brace escapes and computed command words (2026-12-04)
+
+- One scanner (`kiseki_config::macros::braces`) for every place braces
+  mean substitution: body lines (`lex_line`, `template`), call arguments
+  (`quote::split_words_template`), `IF`/`WHILE`/`PROGRESS` expressions,
+  `LET` values and string `default`s. `{{` and `}}` are literal braces,
+  a lone `}` and an unclosed `{` are load errors; the first `}` outside a
+  string literal closes an expression. The earlier exemptions (a lone
+  `}` in a quoted value or quoted `LET` value was text) are gone, so a
+  config with such a `}`, or a string `default` such as `"a{b"`, that
+  loaded before is now a load error.
+  Substituted values are never rescanned. An expression outside quotes
+  on a `KEY=VALUE` line (call, extended command, computed line) is a
+  `Part::Bare`: a rendered value holding whitespace, `;`, `(`, `)`, `*`
+  or `"` is refused at run time instead of being cut by the comment
+  scan, so a computed line and the same line written out agree.
+- Quoted values are strings (user decisions, 2026-12-04): a quoted `LET`
+  value and a string `default` are templates (`Expr::Concat`, each part
+  rendered as `ECHO` renders it); `LET n="{x}"` and `LET n="5"` are
+  strings. A quoted value given to a number or bool parameter refuses
+  the call (`bind`; at load for a body call, `check_call_keys`), and a
+  quoted value for a number key of a built-in extended command is an
+  error (`kv_words` with the command's text keys). Before, `N="5"`
+  converted like `N=5`.
+- A command word holding an expression (other than one letter followed
+  by one expression, `G{n}`) makes the line a macro-syntax line at load
+  (`StepKind::Computed`). At run time `MacroRun` renders it and calls the
+  macro its word names (depth limit 8; the load-time recursion check
+  cannot see it), or yields `Yield::MacroLine`, which the callers parse
+  with `parse_macro_line` (comments outside quotes, quotes kept): an
+  extended command runs with its quoted values, a classic command sees
+  the quotes, an unknown word follows the unknown-command policy
+  (harmless words skipped with a note, others stop the run). The word
+  is read after an `N` line number (dropped) and before a comment;
+  `ECHO{x}`-style control words are never computed. Before this, a
+  line starting with `{` was a load error and `G{n}` was refused as an
+  unknown command `G`.
+

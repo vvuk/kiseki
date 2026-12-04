@@ -181,52 +181,48 @@ pub fn split_words(args: &str) -> Result<Vec<String>, String> {
 /// Split the `KEY=VALUE ...` text of a macro body line as written (load
 /// time): like [`split_words`], but a `{...}` (outside or inside a quoted
 /// value, string literals inside it included) is an expression and is
-/// kept whole in its word.
+/// kept whole in its word; `{{` and `}}` are kept as written
+/// (`super::braces`).
 pub fn split_words_template(args: &str) -> Result<Vec<String>, String> {
     split(args, true)
 }
 
 fn split(args: &str, braces: bool) -> Result<Vec<String>, String> {
+    let cs: Vec<char> = args.chars().collect();
     let mut words: Vec<String> = Vec::new();
     let mut cur = String::new();
-    let (mut depth, mut instr, mut esc) = (0usize, false, false);
     let mut q = QScan::default();
-    for c in args.chars() {
-        if depth > 0 {
-            if instr {
-                if esc {
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == '"' {
-                    instr = false;
-                }
-            } else if c == '"' {
-                instr = true;
-            } else if c == '{' {
-                depth += 1;
-            } else if c == '}' {
-                depth -= 1;
-                if depth == 0 {
-                    q.expr();
-                }
-            }
-            cur.push(c);
-            continue;
-        }
-        if braces && c == '{' {
-            depth = 1;
-            cur.push(c);
-            continue;
-        }
-        let quoted = q.feed(c)?;
-        if c.is_whitespace() && !quoted {
-            if !cur.is_empty() {
-                words.push(std::mem::take(&mut cur));
-            }
+    let mut i = 0;
+    while i < cs.len() {
+        let (t, n) = if braces {
+            super::braces::tok(&cs, i).map_err(|(_, m)| m)?
         } else {
-            cur.push(c);
+            (
+                super::braces::Tok::Lit {
+                    c: cs[i],
+                    escaped: false,
+                },
+                i + 1,
+            )
+        };
+        match t {
+            super::braces::Tok::Expr { .. } => {
+                q.expr();
+                cur.extend(&cs[i..n]);
+            }
+            super::braces::Tok::Lit { c, .. } => {
+                let quoted = q.feed(c)?;
+                if c.is_whitespace() && !quoted {
+                    if !cur.is_empty() {
+                        words.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    // As written: `{{` stays doubled for the template.
+                    cur.extend(&cs[i..n]);
+                }
+            }
         }
+        i = n;
     }
     q.finish()?;
     if !cur.is_empty() {

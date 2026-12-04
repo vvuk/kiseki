@@ -300,7 +300,21 @@ fn load_errors_name_the_line() {
             5,
             "unknown command `PRNT_START`",
         ),
-        ("computed-cmd", "        {1} X1", 5, "written out"),
+        (
+            "lone-close",
+            "        G1 X1 }",
+            5,
+            "`}` without an opening `{`; write `}}`",
+        ),
+        ("expr-then-close", "        G1 X{1}}", 5, "write `}}`"),
+        ("echo-close", "        ECHO a } b", 5, "write `}}`"),
+        ("let-close", "        LET s=\"a } b\"", 5, "write `}}`"),
+        (
+            "let-unquoted-mixed",
+            "        LET s=a{1}b",
+            5,
+            "quote text with expressions",
+        ),
         ("open-brace", "        G1 X{1", 5, "`{` without `}`"),
         ("nested-brace", "        G1 X{ {1} }", 5, "do not nest"),
         (
@@ -321,6 +335,31 @@ fn load_errors_name_the_line() {
             6,
             "takes nothing after it",
         ),
+        // A quoted LET value is always a string (user decision).
+        (
+            "let-quoted-expr-is-string",
+            "        LET n=\"{P}\"\n        G1 X{n + 1}",
+            6,
+            "string",
+        ),
+        (
+            "let-quoted-number-is-string",
+            "        LET n=\"5\"\n        G1 X{n + 1}",
+            6,
+            "string",
+        ),
+        (
+            "let-template-unknown-name",
+            "        LET s=\"a {P} {nope}\"",
+            5,
+            "unknown name `nope`",
+        ),
+        (
+            "let-template-bad-escape",
+            "        LET s=\"a \\\\q {P}\"",
+            5,
+            "unknown escape",
+        ),
     ];
     for (name, b, line, msg) in cases {
         let extra = format!("{}gcode-macro \"MM\" {{\n    gcode \"G28\"\n}}\n", body(b));
@@ -332,6 +371,88 @@ fn load_errors_name_the_line() {
     // A column points into the expression.
     let e = error("column", &body("        G1 X{1 + foo}"));
     assert_eq!((e.1, e.2), (5, 18), "{e:?}");
+    // A computed line's argument error points past its word, not at the
+    // line start (review of ksk-pk44, 8).
+    let e = error("computed-column", &body("        {\"MM\"} T = 1"));
+    assert_eq!((e.1, e.2), (5, 15), "{e:?}");
+}
+
+/// Quoted values are strings everywhere: a body call giving one to a
+/// number or bool parameter is a load error; string defaults are
+/// templates (untrimmed); a number default mixing text is refused.
+#[test]
+fn quoted_values_are_strings() {
+    let callee = "gcode-macro \"S\" {\n    param \"N\" type=\"number\" default=1\n    param \"B\" type=\"bool\" default=#false\n    gcode \"ECHO {N}\"\n}\n";
+    for (name, call) in [
+        ("q-num", "S N=\\\"5\\\""),
+        ("q-num-expr", "S N=\\\"{1}\\\""),
+        ("q-bool", "S B=\\\"true\\\""),
+    ] {
+        let extra = format!("{callee}gcode-macro \"C\" {{\n    gcode \"{call}\"\n}}\n");
+        let (_, line, _, msg) = error(name, &extra);
+        assert_eq!(line, 10, "{name}");
+        assert!(msg.contains("a quoted value is a string"), "{name}: {msg}");
+    }
+    let ok = format!("{callee}gcode-macro \"C\" {{\n    gcode \"S N={{1}} B=true\"\n}}\n");
+    load("q-ok", &ok, &[]).unwrap();
+    let (_, _, _, msg) = error(
+        "num-default-mixed",
+        "gcode-macro \"D\" {\n    param \"N\" type=\"number\" default=\"1{2}\"\n    gcode \"ECHO {N}\"\n}\n",
+    );
+    assert!(msg.contains("text with expressions is a string"), "{msg}");
+    let c = load(
+        "str-defaults",
+        "gcode-macro \"D\" {\n    param \"A\" type=\"string\" default=\" {{ \"\n    param \"B\" type=\"string\" default=\" a \"\n    param \"C\" type=\"string\" default=\"x{1 + 1}{{y}}\"\n    param \"E\" type=\"string\" default=\"{1 + 1}\"\n    gcode \"ECHO {A}\"\n}\n",
+        &[],
+    )
+    .unwrap();
+    let d = c.macros.get("D").unwrap();
+    let texts: Vec<_> = d
+        .params
+        .iter()
+        .map(|p| p.default_text.clone().unwrap())
+        .collect();
+    assert_eq!(texts, [" { ", " a ", "x{1 + 1}{{y}}", "{1 + 1}"]);
+    // Defaults are evaluated by the run; the trimmed-brace one is text.
+    assert_eq!(
+        d.params[0].default,
+        Some(kiseki_config::macros::Expr::Const(
+            kiseki_config::macros::Value::Str(" { ".into())
+        ))
+    );
+}
+
+/// Classic or computed is decided on the command word after comments
+/// and a line number (review of ksk-pk44, 2, 4 and 5).
+#[test]
+fn classic_or_computed_word() {
+    let c = load(
+        "classic-computed",
+        "gcode-macro \"K\" {\n    gcode \"\"\"\n        LET n=90\n        G{n};c\n        G{n}(c)\n        G{n} ;c\n        N10 {\"KTWO\"} T=1\n        ECHO{n} a=\"b;c\n        \"\"\"\n}\ngcode-macro \"KTWO\" {\n    param \"T\" type=\"number\"\n    gcode \"ECHO {T}\"\n}\n",
+        &[],
+    )
+    .unwrap();
+    let k = c.macros.get("K").unwrap();
+    for i in 1..=3 {
+        assert!(
+            matches!(k.steps[i].kind, StepKind::Command(_)),
+            "{i}: {:?}",
+            k.steps[i].kind
+        );
+    }
+    let StepKind::Computed(t) = &k.steps[4].kind else {
+        panic!("{:?}", k.steps[4].kind)
+    };
+    // The line number is dropped: the rendered line starts with the word.
+    assert!(
+        matches!(t.0.first(), Some(kiseki_config::macros::Part::Bare(_))),
+        "{t:?}"
+    );
+    assert!(
+        matches!(k.steps[5].kind, StepKind::Echo(_)),
+        "{:?}",
+        k.steps[5].kind
+    );
 }
 
 #[test]
@@ -566,7 +687,7 @@ gcode-macro "OUTER" {
     };
     assert!(
         t.0.iter()
-            .any(|p| matches!(p, kiseki_config::macros::Part::Expr(_)))
+            .any(|p| matches!(p, kiseki_config::macros::Part::Bare(_)))
     );
     let StepKind::Let(sets) = &m.steps[2].kind else {
         panic!()
@@ -592,6 +713,79 @@ fn quote_load_errors() {
     assert!(m.contains("checksum"), "{m}");
     let (_, _, _, m) = error("expr-escape", &body(r#"SAY T={"a\q"}"#));
     assert!(m.contains("unknown escape"), "{m}");
+    // A computed command word: a macro-syntax line at load.
+    let (_, _, _, m) = error("computed-open", &body(r#"{"SAY"} T="a;b"#));
+    assert!(m.contains("unterminated"), "{m}");
+    let (_, _, _, m) = error("computed-escape", &body(r#"{"SAY"} T="a\q""#));
+    assert!(m.contains("unknown escape"), "{m}");
+    let (_, _, _, m) = error("computed-space", &body(r#"{"SAY"} T= "a""#));
+    assert!(m.contains("no spaces around"), "{m}");
+    let (_, _, _, m) = error("computed-star", &body(r#"{"SAY"} T=1*2"#));
+    assert!(m.contains("checksum"), "{m}");
+    let (_, _, _, m) = error("quoted-close", &body(r#"SAY T="a}b""#));
+    assert!(m.contains("write `}}`"), "{m}");
+}
+
+#[test]
+fn brace_escapes() {
+    let c = load(
+        "braces",
+        r##"
+gcode-macro "SAY" {
+    param "T" type="string" default="{{x}}"
+    param "U" type="string" default="{\"{\"}"
+    gcode "ECHO {T}"
+}
+gcode-macro "OUTER" {
+    gcode #"""
+        SAY T="a{{b}}"
+        LET s="a }} b"
+        ECHO {{x}} {"}"}
+        M117 {{
+        {"SAY"} T="a;b (c"
+        G{1} X1
+        """#
+}
+"##,
+        &[],
+    )
+    .unwrap();
+    let say = c.macros.get("SAY").unwrap();
+    assert_eq!(say.params[0].default_text.as_deref(), Some("{x}"));
+    assert_eq!(
+        say.params[0].default,
+        Some(kiseki_config::macros::Expr::Const(Value::Str("{x}".into())))
+    );
+    assert!(matches!(
+        say.params[1].default,
+        Some(kiseki_config::macros::Expr::Const(Value::Str(ref s))) if s == "{"
+    ));
+    let m = c.macros.get("OUTER").unwrap();
+    use kiseki_config::macros::Part;
+    let StepKind::Call(_, t) = &m.steps[0].kind else {
+        panic!()
+    };
+    assert_eq!(t.0, vec![Part::Text(" T=\"a{b}\"".into())]);
+    let StepKind::Let(sets) = &m.steps[1].kind else {
+        panic!()
+    };
+    assert_eq!(
+        sets[0].1,
+        kiseki_config::macros::Expr::Const(Value::Str("a } b".into()))
+    );
+    let StepKind::Echo(t) = &m.steps[2].kind else {
+        panic!()
+    };
+    assert_eq!(t.0[0], Part::Text("{x} ".into()));
+    let StepKind::Command(t) = &m.steps[3].kind else {
+        panic!()
+    };
+    assert_eq!(t.0, vec![Part::Text("M117 {".into())]);
+    let StepKind::Computed(t) = &m.steps[4].kind else {
+        panic!("{:?}", m.steps[4].kind)
+    };
+    assert!(matches!(t.0.last(), Some(Part::Text(x)) if x == " T=\"a;b (c\""));
+    assert!(matches!(m.steps[5].kind, StepKind::Command(_)));
 }
 
 #[test]

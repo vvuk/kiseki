@@ -229,6 +229,9 @@ pub enum Expr {
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Function call.
     Call(Func, Vec<Expr>),
+    /// A quoted template value (`"a {x} b"`): each piece rendered as
+    /// `ECHO` renders it ([`Value::render`]) and joined; a string.
+    Concat(Vec<Expr>),
 }
 
 /// What names mean while an expression is checked.
@@ -707,7 +710,7 @@ impl Expr {
                 a.locals(f);
                 b.locals(f);
             }
-            Expr::Call(_, args) => args.iter().for_each(|a| a.locals(f)),
+            Expr::Call(_, args) | Expr::Concat(args) => args.iter().for_each(|a| a.locals(f)),
         }
     }
 
@@ -759,6 +762,13 @@ impl Expr {
                         Err("internal: operator".into())
                     }
                 }
+            }
+            Expr::Concat(ps) => {
+                let mut s = String::new();
+                for p in ps {
+                    s.push_str(&p.eval(env)?.render());
+                }
+                Ok(Value::Str(s))
             }
             Expr::Cond(c, a, b) => {
                 if boolean(c)? {

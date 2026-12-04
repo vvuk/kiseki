@@ -738,10 +738,10 @@ impl Runner<'_> {
             }
             let r: Result<(), String> = match run.next(self.m, &mut self.it, "printing") {
                 Ok(None) => return Ok(Flow::Go),
-                Ok(Some(Yield::Line(t))) => match parse_line(&t) {
-                    Err(msg) => Err(format!("{t}: {msg}")),
-                    Ok(None) => Ok(()),
-                    Ok(Some(c)) => {
+                Ok(Some(y @ (Yield::Line(_) | Yield::MacroLine(_)))) => match y.parsed() {
+                    None | Some((_, Ok(None))) => Ok(()),
+                    Some((t, Err(msg))) => Err(format!("{t}: {msg}")),
+                    Some((t, Ok(Some(c)))) => {
                         self.it.lines += 1;
                         let move_z = matches!(c, Command::Move { .. });
                         let e_before = self.it.e;
@@ -959,19 +959,28 @@ impl Runner<'_> {
             let Some((line, reply)) = lock_inbox(&self.handle.inbox).items.pop_front() else {
                 return;
             };
-            let r = self.console_line(&line);
+            let r = self.console_line(&line, false);
             reply(r);
         }
     }
 
-    /// One console line during the job (`docs/daemon-proposal.md` section
-    /// 16, "What a console line may do during a job").
-    fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
-        if let Some((def, args)) = crate::macros::called(&self.m.config().macros, line) {
+    /// One console line during the job, or (`macro_syntax`) a
+    /// [`Yield::MacroLine`] of a console macro (never a macro call: the run
+    /// entered those); `docs/daemon-proposal.md` section 16, "What a
+    /// console line may do during a job".
+    fn console_line(&mut self, line: &str, macro_syntax: bool) -> Result<Vec<String>, InjectError> {
+        if !macro_syntax
+            && let Some((def, args)) = crate::macros::called(&self.m.config().macros, line)
+        {
             let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
-        let c = match parse_line(line) {
+        let parsed = if macro_syntax {
+            crate::parse_macro_line(line)
+        } else {
+            parse_line(line)
+        };
+        let c = match parsed {
             Err(msg) => return Err(InjectError::Refused(msg)),
             Ok(None) => return Ok(Vec::new()),
             Ok(Some(c)) => c,
@@ -1072,7 +1081,18 @@ impl Runner<'_> {
                 Ok(None) => {
                     return Ok(out);
                 }
-                Ok(Some(Yield::Line(t))) => match self.console_line(&t) {
+                Ok(Some(Yield::Line(t))) => match self.console_line(&t, false) {
+                    Ok(o) => {
+                        out.extend(o);
+                        Ok(())
+                    }
+                    Err(e) => Err(match e {
+                        InjectError::Refused(s) => InjectError::Refused(format!("{t}: {s}")),
+                        InjectError::Failed(s) => InjectError::Failed(format!("{t}: {s}")),
+                        e => e,
+                    }),
+                },
+                Ok(Some(Yield::MacroLine(t))) => match self.console_line(&t, true) {
                     Ok(o) => {
                         out.extend(o);
                         Ok(())

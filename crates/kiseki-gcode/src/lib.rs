@@ -494,9 +494,27 @@ fn command_name(s: &str) -> Option<String> {
 }
 
 /// The words of an extended command's `KEY=VALUE` text, quoted values
-/// unquoted (`T="a b"` -> `T=a b`).
-pub(crate) fn kv_words(args: &str) -> Result<Vec<String>, String> {
+/// unquoted (`T="a b"` -> `T=a b`). A quoted value is a string: only the
+/// keys in `text` (names, in upper case) take one; a quoted value for
+/// any other key (a number) is an error.
+pub(crate) fn kv_words(args: &str, text: &[&str]) -> Result<Vec<String>, String> {
+    for w in kiseki_config::macros::quote::split_words(args)? {
+        if let Some((k, v)) = w.split_once('=')
+            && v.starts_with('"')
+            && !text.contains(&k.to_ascii_uppercase().as_str())
+        {
+            return Err(quoted_number(k));
+        }
+    }
     kiseki_config::macros::quote::plain_words(args)
+}
+
+/// A quoted value for a number key.
+fn quoted_number(k: &str) -> String {
+    let k = k.to_ascii_uppercase();
+    format!(
+        "{k} takes a number and a quoted value is a string; write it without quotes (`{k}=0.5`)"
+    )
 }
 
 /// `SET_PRESSURE_ADVANCE` / `SET_INPUT_SHAPER`: `KEY=VALUE` parameters.
@@ -511,6 +529,9 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
     let t = body.trim_start();
     let args = t.get(name.len().min(t.len())..).unwrap_or("");
     for (k, v) in kiseki_config::macros::key_values(args).map_err(|e| format!("{name}: {e}"))? {
+        if v.starts_with('"') && !["AXIS", "TYPE"].contains(&k.to_ascii_uppercase().as_str()) {
+            return Err(format!("{name}: {}", quoted_number(&k)));
+        }
         let v = kiseki_config::macros::quote::unquote(&v).map_err(|e| format!("{name}: {e}"))?;
         let (k, v) = (k.as_str(), v.as_str());
         let key = k.to_ascii_uppercase();
@@ -576,7 +597,11 @@ fn parse_velocity_limit(body: &str) -> Result<Command, String> {
     const NAME: &str = "SET_VELOCITY_LIMIT";
     let (mut velocity, mut accel, mut scv) = (None, None, None);
     let mut ignored: Vec<String> = Vec::new();
-    for p in kv_words(body)?.iter().skip(1) {
+    for p in kv_words(body, &[])
+        .map_err(|e| format!("{NAME}: {e}"))?
+        .iter()
+        .skip(1)
+    {
         let (k, v) = p
             .split_once('=')
             .ok_or_else(|| format!("{NAME}: `{p}` is not KEY=VALUE"))?;
@@ -682,7 +707,7 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
             )
         })
     };
-    for tok in &kv_words(args)? {
+    for tok in &kv_words(args, &["LED"]).map_err(|e| format!("SET_LED: {e}"))? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("SET_LED: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -733,7 +758,7 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
 fn parse_set_fan(args: &str) -> Result<Command, String> {
     const USAGE: &str = "SET_FAN FAN=<name> SPEED=<0..1>";
     let (mut name, mut duty) = (None, None);
-    for tok in &kv_words(args)? {
+    for tok in &kv_words(args, &["FAN"]).map_err(|e| format!("SET_FAN: {e}"))? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("SET_FAN: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -761,7 +786,7 @@ fn parse_force_move(args: &str) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
     let mut speed: Option<f64> = None;
-    for tok in &kv_words(args)? {
+    for tok in &kv_words(args, &[]).map_err(|e| format!("FORCE_MOVE: {e}"))? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("FORCE_MOVE: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -877,6 +902,19 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     if kiseki_config::macros::quote::quotes_apply(line) && known_word(&body) {
         body = kiseki_config::macros::quote::strip_comments(line)?;
     }
+    parse_stripped(body)
+}
+
+/// Parse one line of macro syntax whatever its command word (a macro
+/// body line whose command word was computed, [`macros::Yield::MacroLine`]):
+/// comments are removed outside quoted values, quotes kept as written. A
+/// classic command then sees its words with the quotes in them; an
+/// unknown word is [`Command::Unknown`] as always.
+pub fn parse_macro_line(line: &str) -> Result<Option<Command>, String> {
+    parse_stripped(kiseki_config::macros::quote::strip_comments(line)?)
+}
+
+fn parse_stripped(mut body: String) -> Result<Option<Command>, String> {
     // Line number.
     let t = body.trim_start();
     if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
@@ -1875,20 +1913,23 @@ impl Interpreter {
             }
             let r = match run.next(m, self, "none") {
                 Ok(None) => break,
-                Ok(Some(macros::Yield::Line(t))) => match parse_line(&t) {
-                    Err(msg) => Err((format!("{t}: {msg}"), None)),
-                    Ok(None) => Ok(()),
-                    Ok(Some(c)) => {
-                        self.lines += 1;
-                        match self.execute(m, c) {
-                            Ok(s) => {
-                                out.extend(s);
-                                Ok(())
+                Ok(Some(y @ (macros::Yield::Line(_) | macros::Yield::MacroLine(_)))) => {
+                    match y.parsed() {
+                        None => Ok(()),
+                        Some((t, Err(msg))) => Err((format!("{t}: {msg}"), None)),
+                        Some((_, Ok(None))) => Ok(()),
+                        Some((t, Ok(Some(c)))) => {
+                            self.lines += 1;
+                            match self.execute(m, c) {
+                                Ok(s) => {
+                                    out.extend(s);
+                                    Ok(())
+                                }
+                                Err(e) => Err((format!("{t}: {e}"), Some(e))),
                             }
-                            Err(e) => Err((format!("{t}: {e}"), Some(e))),
                         }
                     }
-                },
+                }
                 Ok(Some(macros::Yield::Echo(s))) => {
                     out.push(s);
                     Ok(())

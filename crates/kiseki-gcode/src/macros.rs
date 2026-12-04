@@ -41,6 +41,11 @@ use std::sync::Arc;
 pub enum Yield {
     /// An ordinary G-code line to execute.
     Line(String),
+    /// A line from a body line with a computed command word: a
+    /// macro-syntax line (quoted values; `;` and `(` inside them are
+    /// text), parsed with [`crate::parse_macro_line`] whatever its word
+    /// turned out to be. Never a macro call (that is entered here).
+    MacroLine(String),
     /// `ECHO` text.
     Echo(String),
     /// `PROGRESS`: fraction 0..1 and text.
@@ -48,6 +53,18 @@ pub enum Yield {
     /// A control step ran; nothing to do (a point to look at pause and
     /// cancel).
     Step,
+}
+
+impl Yield {
+    /// A [`Yield::Line`] or [`Yield::MacroLine`]: its text and its parse
+    /// ([`crate::parse_line`] or [`crate::parse_macro_line`]).
+    pub fn parsed(&self) -> Option<(&str, Result<Option<crate::Command>, String>)> {
+        match self {
+            Yield::Line(t) => Some((t, crate::parse_line(t))),
+            Yield::MacroLine(t) => Some((t, crate::parse_macro_line(t))),
+            _ => None,
+        }
+    }
 }
 
 struct Frame {
@@ -300,6 +317,47 @@ impl MacroRun {
             let env = FrameEnv { f, view: &view };
             let y = match &step.kind {
                 StepKind::Command(t) => Yield::Line(t.render(&env)?),
+                StepKind::Computed(t) => {
+                    let line = t.render(&env)?;
+                    let (word, rest) = match line.trim_start().split_once(char::is_whitespace) {
+                        Some((w, r)) => (w, r.trim_start()),
+                        None => (line.trim(), ""),
+                    };
+                    let up = word.to_ascii_uppercase();
+                    if matches!(
+                        up.as_str(),
+                        "LET" | "IF" | "ELSEIF" | "ELSE" | "WHILE" | "END"
+                    ) {
+                        return Err(format!(
+                            "a computed command word cannot be `{up}`; control lines must be written out"
+                        ));
+                    }
+                    if called(&m.config().macros, &line).is_some() {
+                        // A macro named like a directive is a macro.
+                    } else if up == "ECHO" {
+                        return Ok(Some(Yield::Echo(rest.to_string())));
+                    } else if up == "ABORT" {
+                        return Err(format!("ABORT: {rest}"));
+                    } else if up == "PROGRESS" {
+                        let (f, text) = match rest.split_once(char::is_whitespace) {
+                            Some((f, r)) => (f, r.trim_start()),
+                            None => (rest, ""),
+                        };
+                        let x = f
+                            .parse::<f64>()
+                            .map_err(|_| format!("PROGRESS: `{f}` is not a fraction"))?;
+                        return Ok(Some(Yield::Progress(x.clamp(0.0, 1.0), text.to_string())));
+                    }
+                    match called(&m.config().macros, &line) {
+                        Some((def, args)) => {
+                            // Not seen by the load-time recursion check:
+                            // the depth limit stops a self-call.
+                            self.enter(def, &args?, &view)?;
+                            Yield::Step
+                        }
+                        None => Yield::MacroLine(line),
+                    }
+                }
                 StepKind::Echo(t) => Yield::Echo(t.render(&env)?),
                 StepKind::Abort(t) => return Err(format!("ABORT: {}", t.render(&env)?)),
                 StepKind::Progress(e, t) => {

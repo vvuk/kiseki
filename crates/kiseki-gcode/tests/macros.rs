@@ -857,7 +857,7 @@ fn quoted_values_reach_the_macro_intact() {
     extra += &mac(
         "OUTER",
         r#"        LET msg="Hi \"you\" ; (x) \\ end"
-        SAY T="{msg}" N="5"
+        SAY T="{msg}" N=5
         SAY T={msg}"#,
     );
     let cfg = config("quoted", &extra);
@@ -887,10 +887,10 @@ fn quoted_values_reach_the_macro_intact() {
         ]
     );
     // Through another macro: quoted substitution arrives intact; outside
-    // quotes the text splits as G-code would and the call is refused.
+    // quotes a value that would change how the line splits is refused.
     let e = it.run_line(&m, "OUTER", 7).map(|o| o.unwrap_or_default());
     let e = e.unwrap_err().to_string();
-    assert!(e.contains("is not KEY=VALUE"), "{e}");
+    assert!(e.contains("quote it"), "{e}");
     let mut it2 = Interpreter::default();
     let cfg2 = config(
         "quoted2",
@@ -932,11 +932,24 @@ fn quoted_values_reach_the_macro_intact() {
         parse_line(r#"G1 X10 (a "quote) Y2"#).unwrap(),
         parse_line("G1 X10 Y2").unwrap()
     );
-    // Extended commands share the rule.
+    // Extended commands share the rule; a quoted value is a string, so
+    // a number key refuses one.
     assert_eq!(
-        parse_line(r#"SET_PRESSURE_ADVANCE ADVANCE="0.1" ; "c"#).unwrap(),
+        parse_line(r#"SET_PRESSURE_ADVANCE ADVANCE=0.1 ; "c"#).unwrap(),
         parse_line("SET_PRESSURE_ADVANCE ADVANCE=0.1").unwrap()
     );
+    for l in [
+        r#"SET_PRESSURE_ADVANCE ADVANCE="0.1""#,
+        r#"SET_FAN FAN=part SPEED="0.5""#,
+        r#"SET_VELOCITY_LIMIT VELOCITY="100""#,
+        r#"SET_GCODE_OFFSET Z="0.1""#,
+        r#"FORCE_MOVE X="1""#,
+        r#"SET_LED LED=x BRIGHTNESS="1""#,
+    ] {
+        let e = parse_line(l).unwrap_err();
+        assert!(e.contains("a quoted value is a string"), "{l}: {e}");
+    }
+    assert!(parse_line(r#"SET_INPUT_SHAPER AXIS="X" TYPE="zv""#).is_ok());
     assert_eq!(
         parse_line(r#"SET_FAN FAN="part fan" SPEED=0.5"#).unwrap(),
         Some(kiseki_gcode::Command::NamedFan {
@@ -969,7 +982,7 @@ fn braces_in_quoted_values() {
     );
     extra += &mac(
         "FFF",
-        r#"        LET s="a } b"
+        r#"        LET s="a }} b"
         SAY T="{s}" N="{"{"}lit{"}"}""#,
     );
     let cfg = config("quoted-braces", &extra);
@@ -1003,22 +1016,6 @@ fn braces_in_quoted_values() {
             .unwrap_err()
             .contains("SPEED")
     );
-}
-
-/// `LET s="a {x} b"`: a `{` in a quoted LET value is an expression, and
-/// LET takes a literal or one whole expression: a load error that names
-/// the way out.
-#[test]
-fn let_quoted_with_open_brace_is_refused_clearly() {
-    let extra = mac(
-        "GGG",
-        r#"        LET x=1
-        LET s="a {x} b""#,
-    );
-    let r = std::panic::catch_unwind(|| config("let-brace", &extra));
-    let e = r.unwrap_err();
-    let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(e.contains("starts an expression"), "{e}");
 }
 
 /// Unknown extended words in a file (sliced object labels) are skipped
@@ -1062,5 +1059,294 @@ fn unknown_words_skip_and_quote_errors() {
             .run(&m, |_| {});
     assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
     assert!(r.output.iter().any(|o| o == "[done]"), "{:?}", r.output);
+    down(m, sim);
+}
+
+/// `{{` and `}}` are literal braces in body text; a substituted value
+/// holding them passes through a nested call as is (never un-doubled).
+#[test]
+fn brace_escapes_echo_and_nest() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    extra += &mac(
+        "LIT",
+        r#"        ECHO {{a}} }}{{ {1 + 1}
+        LET s="x{{{{y}}}}z"
+        SAY T="{s}"
+        SAY T="p{{q}}r"
+        SAY T={s}"#,
+    );
+    extra += &mac("RELAY", r#"        SAY T="{T}""#)
+        .replace("    gcode", "    param \"T\" type=\"string\"\n    gcode");
+    let cfg = config("brace-escapes", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["LIT", r#"RELAY T="a{{b}}c""#]);
+    assert_eq!(err, None, "{out:?}");
+    assert_eq!(
+        out,
+        ["{a} }{ 2\n[x{{y}}z]\n[p{q}r]\n[x{{y}}z]", "[a{{b}}c]"]
+    );
+    down(m, sim);
+}
+
+/// A computed command word: a macro-syntax line at load and at run time,
+/// whatever it resolves to; a self-call through it is stopped by the
+/// depth limit.
+#[test]
+fn computed_command_words() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    extra += &mac(
+        "CMAC",
+        "        LET c=\"SAY\"\n        {c} T=\"a;b (c\" ; comment",
+    );
+    extra += &mac(
+        "CEXT",
+        r#"        {"SET_FAN"} FAN="no;such (fan" SPEED=0.5"#,
+    );
+    extra += &mac("CCLASSIC", r#"        {"G4"} P="1;x""#);
+    extra += &mac(
+        "CUNKNOWN",
+        r#"        {"EXCLUDE_OBJECT_START"} NAME="a;b"
+        ECHO after"#,
+    );
+    extra += &mac("SELF", "        LET c=\"SELF\"\n        {c}");
+    extra += &mac("GN", "        LET n=4\n        G{n} P0\n        ECHO ok");
+    let cfg = config("computed-words", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let mut line = |l: &str| it.run_line(&m, l, 1).map_err(|e| e.to_string());
+    assert_eq!(line("CMAC").unwrap(), Some("[a;b (c]".into()));
+    let e = line("CEXT").unwrap_err();
+    assert!(e.contains("no;such (fan"), "{e}");
+    let e = line("CCLASSIC").unwrap_err();
+    println!("classic: {e}");
+    assert!(e.contains("P=\"1;x\""), "{e}");
+    let o = line("CUNKNOWN").unwrap();
+    println!("unknown: {o:?}");
+    assert!(o.unwrap_or_default().ends_with("after"));
+    let e = line("SELF").unwrap_err();
+    assert!(e.contains("nested deeper than 8"), "{e}");
+    assert_eq!(line("GN").unwrap(), Some("ok".into()));
+    let _ = m.wait_idle();
+    down(m, sim);
+    // The rule, by itself.
+    assert_eq!(
+        kiseki_gcode::parse_macro_line(r#"SET_FAN FAN="a;b" SPEED=1 ; c"#).unwrap(),
+        Some(kiseki_gcode::Command::NamedFan {
+            name: "a;b".into(),
+            duty: 1.0
+        })
+    );
+}
+
+/// A computed call and the same call written out give the same result
+/// for every value: quoted, the value arrives intact; unquoted, a value
+/// that would change how the line splits is refused the same way by
+/// both (review of ksk-pk44, 1).
+#[test]
+fn computed_and_literal_calls_agree() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    let p = "    param \"V\" type=\"string\"\n    gcode";
+    extra += &mac("LITU", "        SAY T={V}").replace("    gcode", p);
+    extra += &mac("LITQ", r#"        SAY T="{V}""#).replace("    gcode", p);
+    extra += &mac("COMU", "        LET c=\"SAY\"\n        {c} T={V}").replace("    gcode", p);
+    extra += &mac("COMQ", "        LET c=\"SAY\"\n        {c} T=\"{V}\"").replace("    gcode", p);
+    let cfg = config("computed-equiv", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    for v in [
+        "plain", "a;b", "a(b", "a)b", "a*b", "a\"b", "a\\b", "{x}", "a}b", "a{b", "a b", "", "N=7",
+        "a=b",
+    ] {
+        let q = kiseki_config::macros::quote::quote(v);
+        let mut call = |mac: &str| {
+            it.run_line(&m, &format!("{mac} V={q}"), 1)
+                .map_err(|e| e.to_string())
+        };
+        let (lu, cu) = (call("LITU"), call("COMU"));
+        let (lq, cq) = (call("LITQ"), call("COMQ"));
+        assert_eq!(lq, Ok(Some(format!("[{v}]"))), "{v:?}");
+        assert_eq!(cq, lq, "{v:?}");
+        match (&lu, &cu) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b, "{v:?}"),
+            (Err(a), Err(b)) => {
+                assert!(
+                    a.contains("quote it") && b.contains("quote it"),
+                    "{v:?}: {a} / {b}"
+                )
+            }
+            _ => panic!("{v:?}: {lu:?} / {cu:?}"),
+        }
+        // `T={V}`: `=` inside the pair is passed by both forms.
+        if v.contains([';', '(', ')', '*', '"', ' ']) {
+            assert!(lu.is_err(), "{v:?}");
+        } else if !v.is_empty() {
+            assert_eq!(lu, Ok(Some(format!("[{v}]"))), "{v:?}");
+        }
+    }
+    down(m, sim);
+}
+
+/// Quoted values are strings: `LET` templates, string default
+/// templates, escapes, a built string through a nested call, and a
+/// quoted value for a number parameter refused at run time.
+#[test]
+fn quoted_templates_and_types() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    param \"N\" type=\"number\" default=0\n    gcode \"ECHO [{T}] {N}\"\n}\n",
+    );
+    extra += &mac(
+        "TPL",
+        r#"        LET x=2
+        LET s="a {x} b {x + 1} \"q\" \\ {{c}};(d)"
+        ECHO {s}
+        LET n="{x}"
+        ECHO {n == "2"}
+        LET f="5"
+        ECHO {f == "5"}
+        ECHO {W} {D}
+        SAY T="{s}" N={x}"#,
+    )
+    .replace(
+        "    gcode",
+        "    param \"W\" type=\"string\" default=\"w {1 + 1} {{lit}}\"\n    param \"D\" type=\"string\" default=\" {{ \"\n    gcode",
+    );
+    let cfg = config("quoted-templates", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["TPL"]);
+    assert_eq!(err, None, "{out:?}");
+    assert_eq!(
+        out,
+        ["a 2 b 3 \"q\" \\ {c};(d)\ntrue\ntrue\nw 2 {lit}  { \n[a 2 b 3 \"q\" \\ {c};(d)] 2"]
+    );
+    let e = it.run_line(&m, r#"SAY N="5""#, 1).unwrap_err().to_string();
+    assert!(e.contains("a quoted value is a string"), "{e}");
+    assert_eq!(
+        it.run_line(&m, "SAY T=5 N=5", 1).unwrap(),
+        Some("[5] 5".into())
+    );
+    down(m, sim);
+}
+
+/// `G{n};c`, `G{n}(c)` and `G{n} ;c` are classic lines; a line number
+/// before a computed word is dropped; `ECHO{x}` is ECHO; a computed word
+/// that renders to `ECHO` echoes (review of
+/// ksk-pk44, 2, 4 and 5).
+#[test]
+fn classic_and_computed_words_at_run_time() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    extra += &mac(
+        "KC",
+        "        LET n=90\n        G{n};c\n        G{n}(c)\n        G{n} ;c\n        N10 {\"SAY\"} T=1\n        ECHO{n} a=\"b;c",
+    );
+    extra += &mac("KCTRL", "        LET c=\"ECHO\"\n        {c} hi");
+    let cfg = config("classic-computed-run", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["KC"]);
+    assert_eq!(err, None, "{out:?}");
+    assert_eq!(out, ["[1]\n90 a=\"b"]);
+    assert_eq!(it.run_line(&m, "KCTRL", 1).unwrap(), Some("hi".into()));
+    down(m, sim);
+}
+
+/// A computed line through the print-job path (`job.start {"run": ...}`
+/// is [`Job::macro_call`]): the macro call and the extended command it
+/// resolves to run as in the console.
+#[test]
+fn computed_line_in_a_macro_job() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    extra += &mac(
+        "CJOB",
+        "        LET c=\"SAY\" v=\"x;y (z)\"\n        {c} T=\"{v}\" ; note\n        PROGRESS {1} done",
+    );
+    let cfg = config("computed-job", &extra);
+    let (m, sim) = up(&cfg, 7);
+    let r = Job::macro_call("CJOB", JobOptions::default()).run(&m, |_| {});
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(r.output.iter().any(|o| o == "[x;y (z)]"), "{:?}", r.output);
+    down(m, sim);
+}
+
+/// A value that starts a word may not bring its own `KEY=`, and no
+/// substituted value may hold a control character (review of
+/// ksk-pk44, round 2).
+#[test]
+fn equals_and_control_characters_in_values() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"N\" type=\"number\" default=0\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}] {N}\"\n}\n",
+    );
+    let p = "    param \"V\" type=\"string\"\n    gcode";
+    extra += &mac("WORD", "        LET c=\"SAY\"\n        {c} {V}").replace("    gcode", p);
+    extra += &mac("CLASSIC", "        G1 X{V}").replace("    gcode", p);
+    extra += &mac("MSG", "        M117 {V}").replace("    gcode", p);
+    extra += &mac("EC", "        ECHO {V}").replace("    gcode", p);
+    extra += &mac("QUO", "        SAY T=\"{V}\"").replace("    gcode", p);
+    let cfg = config("eq-ctl", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let mut call = |mac: &str, v: &str| {
+        let q = kiseki_config::macros::quote::quote(v);
+        it.run_line(&m, &format!("{mac} V={q}"), 1)
+            .map_err(|e| e.to_string())
+    };
+    // N=7 as a whole word is refused, and does not set N.
+    let e = call("WORD", "N=7").unwrap_err();
+    assert!(e.contains("holds `=`"), "{e}");
+    // Control characters: refused on every kind of line.
+    for mac in ["WORD", "CLASSIC", "MSG", "EC", "QUO"] {
+        for v in ["a\nG28", "a\rb", "a\tb", "a\u{1}b"] {
+            let e = call(mac, v).unwrap_err();
+            assert!(e.contains("control character"), "{mac} {v:?}: {e}");
+        }
+    }
+    // Classic lines otherwise insert text as written.
+    assert!(call("MSG", "5 Y7").is_ok());
+    down(m, sim);
+}
+
+/// A computed word rendering to `ECHO`, `ABORT` or `PROGRESS` works as
+/// the written-out word, text as rendered; one rendering to a variable
+/// or control-flow word is refused by name.
+#[test]
+fn computed_echo_abort_progress_and_control_words() {
+    let mut extra = String::new();
+    extra += &mac(
+        "CE",
+        "        LET w=\"echo\"\n        {w} hi {{x}} T=\"a b\"",
+    );
+    extra += &mac("CA", "        LET w=\"ABORT\"\n        {w} stop here");
+    extra += &mac(
+        "CP",
+        "        LET w=\"PROGRESS\"\n        {w} 0.5 half\n        ECHO done",
+    );
+    for w in ["LET", "IF", "ELSEIF", "ELSE", "WHILE", "END"] {
+        extra += &mac(
+            &format!("C{}", w.to_ascii_uppercase()),
+            &format!("        LET w=\"{w}\"\n        {{w}} x"),
+        );
+    }
+    let cfg = config("computed-echo", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let mut line = |l: &str| it.run_line(&m, l, 1).map_err(|e| e.to_string());
+    assert_eq!(line("CE").unwrap(), Some("hi {x} T=\"a b\"".into()));
+    assert!(line("CA").unwrap_err().contains("ABORT: stop here"));
+    assert_eq!(line("CP").unwrap(), Some("done".into()));
+    for w in ["LET", "IF", "ELSEIF", "ELSE", "WHILE", "END"] {
+        let e = line(&format!("C{w}")).unwrap_err();
+        assert!(
+            e.contains(&format!("a computed command word cannot be `{w}`")),
+            "{w}: {e}"
+        );
+    }
     down(m, sim);
 }

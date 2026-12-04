@@ -142,7 +142,7 @@ pub(crate) fn parse_set_gcode_offset(args: &str) -> Result<(OffsetChange, bool),
     const USAGE: &str = "SET_GCODE_OFFSET [X=<mm>] [Y=<mm>] [Z=<mm>] [X_ADJUST=<mm>] [Y_ADJUST=<mm>] [Z_ADJUST=<mm>] [MOVE=1]";
     let mut c = OffsetChange::default();
     let mut mv: Option<bool> = None;
-    for tok in &crate::kv_words(args)? {
+    for tok in &crate::kv_words(args, &[]).map_err(|e| format!("SET_GCODE_OFFSET: {e}"))? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!(
                 "SET_GCODE_OFFSET: `{tok}` is not KEY=VALUE ({USAGE})"
