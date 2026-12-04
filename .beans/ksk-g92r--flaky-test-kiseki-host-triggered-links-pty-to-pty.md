@@ -3,8 +3,11 @@
 title: 'Flaky test: kiseki-host triggered_links pty_to_pty_clean_trigger fails now and then in a full run'
 status: todo
 type: bug
+priority: normal
 created_at: 2026-12-04T21:19:32Z
-updated_at: 2026-12-04T21:19:32Z
+updated_at: 2026-12-04T23:57:47Z
 ---
 
 Failed once in a reviewer's cargo test-quick (2026-12-04, right after a /tmp disk-quota error) and once in a fixer's cargo test-quick the same day; passed when rerun alone both times, and passed in three landing-gate runs. A pty timing test; neither branch touched kiseki-host. Find the real-time dependence and make it deterministic (iteration-capped wait, or virtual time).
+
+Also seen (2026-12-04, landing gate of ksk-enc8, full parallel `cargo test-gate` run): `pty_stalled_motor_link_does_not_delay_the_healthy_one` in the same `triggered_links` binary failed once and passed when the binary was re-run on its own. That branch does not touch kiseki-host.
