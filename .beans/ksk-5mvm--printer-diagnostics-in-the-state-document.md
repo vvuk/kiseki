@@ -1,10 +1,11 @@
 ---
 # ksk-5mvm
 title: Printer diagnostics in the state document
-status: in-progress
+status: completed
 type: feature
+priority: normal
 created_at: 2026-12-04T01:39:38Z
-updated_at: 2026-12-04T01:39:38Z
+updated_at: 2026-12-04T02:20:24Z
 parent: ksk-jlr9
 ---
 
@@ -27,3 +28,8 @@ Built on the simulator: `diagnostics` in `StateDoc` (ignored by the publisher's 
 ## Fix round (review 2026-12-03)
 
 Hold summary per run (batch or job window, `Machine::start_heater_window`; PROPOSED row rewritten per the coordinator's ruling); untouched heaters and heaters without a reading print nothing; a target not reached says so. Mesh readout from the same live motor snapshot as the motor position. Freshness caveat (no look while a command holds the machine; `machine_age_s`) and the hub counter lock stated in the docs; CAN load labelled an upper bound; hwtest 038 names `stepper-x`. Tests: `hold_summary_is_per_batch`, the mid-move mesh case, text unit tests.
+
+
+## Summary of Changes
+
+Landed 2026-12-03. The state document carries an optional `diagnostics` object (clock figures per device, link counters, motor position, bed-mesh correction, per-motor microsteps, simulated toolhead and CAN bus), rebuilt on each look the publisher already takes and ignored by its change check, so it never causes a push by itself; flags (drivers not yet released, heater control mode, fan forced on by the device) sit in the device, heater and fan entries. `kiseki-cli status|temps --verbose` print them. The heater hold summary is a run statistic in `--stats` and a job's end summary, counted from the start of the batch or job. Hwtests 038, 065, 145, 146 and 180 give the real commands (not run since). One review, one fix round (not reviewed again); landing gate passed except the known EBB36 eddy image size failure (ksk-k1u0) and a flaky ownership test that also fails on main (bug bean filed). Simulator only.
