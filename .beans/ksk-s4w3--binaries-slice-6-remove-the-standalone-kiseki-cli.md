@@ -1,11 +1,11 @@
 ---
 # ksk-s4w3
 title: 'Binaries slice 6: remove the standalone kiseki-cli --config path'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-03T18:23:26Z
-updated_at: 2026-12-04T00:24:56Z
+updated_at: 2026-12-04T01:16:35Z
 parent: ksk-jlr9
 blocked_by:
     - ksk-mtl4
@@ -36,3 +36,7 @@ docs/binaries-proposal.md slice 6. GATED: only after the daemon hwtests (epic ks
 - [x] B and C PROPOSED in `docs/decisions.md`; section 24 gap-round table; `docs/user/09-daemon.md`, API tables; `docs/dev/12-status.md` slice 6 row.
 - [x] Beans for the rest: ksk-dtbw (status/temps diagnostics), ksk-v9hw (sim CAN bus total), ksk-km1o (mesh readout), ksk-pylt (heater hold summary), ksk-gnj9 (microsteps).
 
+
+## Summary of Changes
+
+Landed 2026-12-03. The standalone `kiseki-cli --config FILE config|machine|gcode|print` path is deleted (`machine_cmd.rs`, 1626 lines, and its tests); `kiseki-cli --config` is refused with exit 64 and a hint. Its tests moved to `kiseki-printer` (eddy X/Y refusal, idle keep-alive, ownership by one-shots, no HostLost after a clean stop). Restored in the daemon: eddy poll timing and the far advice in `eddy status`, thermal warnings as `warn` events. SocketCAN is always built on Linux (the `socketcan` cargo feature is gone; vcan tests are ignored tests). 72 open hwtest procedures rewritten for `kiseki-printer`, `kiseki-cli` and `kiseki-device` (not run since); hwtest 068 scrapped as superseded by 251. Live docs, `AGENTS.md` and agent definitions updated; capability table in `docs/binaries-proposal.md` section 24. Not built, filed as beans: ksk-dtbw, ksk-v9hw, ksk-km1o, ksk-pylt, ksk-gnj9. One review, one fix round (the fix round, including the SocketCAN gating change, was not reviewed again); landing gate passed except the known EBB36 eddy image size failure (ksk-k1u0). Nothing of this slice has run on hardware.
