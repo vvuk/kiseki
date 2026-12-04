@@ -93,12 +93,37 @@ impl ClockModel {
         }
     }
 
+    /// Longest gap between two samples, seconds, after which the older
+    /// samples are dropped: a quarter of the time the device tick needs
+    /// for 2^31 ticks (268 s at 8 MHz, so 67 s), the span within which
+    /// [`TickExtender`] alone is right.
+    fn stale_gap_s(&self) -> f64 {
+        f64::from(1u32 << 31) / self.nominal_hz.max(1.0) / 4.0
+    }
+
     /// Add an exchange.
+    ///
+    /// After a gap longer than [`ClockModel::stale_gap_s`] since the newest
+    /// sample (a machine that sampled nothing while faulted), the old
+    /// samples are dropped and the model starts over from this one. Its
+    /// tick is extended to the wrap nearest the old model's estimate
+    /// (minutes of extrapolation are far inside half a wrap), so extended
+    /// ticks stay continuous for every caller; the old samples are not
+    /// mixed into the new fit (ksk-c539).
     pub fn add(&mut self, sent: Instant, tick: Tick, received: Instant) {
         let rtt = received.saturating_duration_since(sent);
         let mid = sent + rtt / 2;
         let host_s = mid.saturating_duration_since(self.epoch).as_secs_f64();
-        let tick = self.ext.extend(tick);
+        let tick = match self.obs.last() {
+            Some(last) if host_s - last.host_s > self.stale_gap_s() => {
+                let ext = self.extend_near(tick, mid);
+                self.obs.clear();
+                self.quality = Quality::default();
+                self.ext = TickExtender { last: Some(ext) };
+                ext
+            }
+            _ => self.ext.extend(tick),
+        };
         self.obs.push(ClockObs { host_s, tick, rtt });
         if self.obs.len() > self.window {
             self.obs.remove(0);
@@ -140,6 +165,10 @@ impl ClockModel {
         if v.len() < 2 {
             self.rate = self.nominal_hz;
             self.offset = first.tick as f64 - self.rate * first.host_s;
+            self.quality = Quality {
+                last_s: first.host_s,
+                ..Quality::default()
+            };
             return;
         }
         // Centre for numerical stability.
@@ -384,6 +413,86 @@ mod tests {
         // A wire tick just past the wrap maps beyond 2^32.
         let e = m.extend_near(5, t0);
         assert_eq!(e, u64::from(u32::MAX) + 6);
+    }
+
+    /// ksk-c539: samples, then no sample for longer than half a tick wrap
+    /// at 8 MHz (268 s; a machine faulted for minutes), the device's rate
+    /// drifting by 50 ppm meanwhile, then 8 new samples with lower or
+    /// higher RTT than the old ones. The model must predict from the new
+    /// samples only: before the fix the new ticks were extended 2^32 wrong
+    /// (garbage rate) or, with higher RTT, ignored by the RTT filter (a
+    /// stale extrapolation 17 ms off).
+    #[test]
+    fn resync_after_long_gap_ignores_stale_samples() {
+        for new_rtt_us in [50u64, 2000] {
+            let c = kiseki_time::World::new(0);
+            let mut m = ClockModel::new(8_000_000, &c);
+            let base = c.now() + Duration::from_millis(1);
+            let at = |s: f64| base + Duration::from_secs_f64(s);
+            let r0 = 8_000_000.0 * (1.0 + 20e-6);
+            let off = 4.0e9;
+            let old = |t: f64| off + r0 * t;
+            let sample = |m: &mut ClockModel, t: f64, rtt: f64, f: &dyn Fn(f64) -> f64| {
+                let read = t + rtt / 2.0;
+                m.add(at(t), (f(read) as u64) as u32, at(t + rtt));
+            };
+            let mut t = 0.0;
+            for _ in 0..64 {
+                sample(&mut m, t, 500e-6, &old);
+                t += 0.5;
+            }
+            let tick_before = m.tick_at(at(t));
+            let gap_end = t + 352.0;
+            let r1 = 8_000_000.0 * (1.0 + 70e-6);
+            let new = move |x: f64| old(t) + r1 * (x - t);
+            t = gap_end;
+            for _ in 0..8 {
+                sample(&mut m, t, new_rtt_us as f64 * 1e-6, &new);
+                t += 0.002;
+            }
+            let q = t + 0.1;
+            let err_s = (m.tick_at_f64(at(q)) - new(q)) / r1;
+            assert!(
+                err_s.abs() < 1e-3,
+                "new rtt {new_rtt_us} us: error {err_s} s, {} ppm",
+                m.ppm()
+            );
+            assert!((m.ppm() - 70.0).abs() < 50.0, "ppm {}", m.ppm());
+            // Extended ticks stay continuous across the gap.
+            assert!(m.tick_at(at(q)) > tick_before);
+            assert_eq!(m.len(), 8);
+        }
+    }
+
+    /// ksk-c539: what a restarted model (8 samples) can promise, by the
+    /// spacing of those samples, with an RTT jittering between 300 and
+    /// 700 us. Prints the table; asserts that `recover`'s spacing
+    /// (50 ms) leaves the uncertainty 100 ms ahead under the 350 us limit of a
+    /// triggered move, which 2 ms spacing did not.
+    #[test]
+    fn restarted_model_uncertainty_by_sample_spacing() {
+        let unc_100ms = |spacing: f64| {
+            let c = kiseki_time::World::new(0);
+            let mut m = ClockModel::new(10_000_000, &c);
+            let base = c.now() + Duration::from_millis(1);
+            let at = |s: f64| base + Duration::from_secs_f64(s);
+            let r = 10_000_000.0 * (1.0 - 60e-6);
+            let mut t = 1000.0;
+            for j in 0..8 {
+                let rtt = 300e-6 + f64::from(j % 3) * 200e-6;
+                m.add(at(t), ((r * (t + rtt / 2.0)) as u64) as u32, at(t + rtt));
+                t += spacing;
+            }
+            m.uncertainty(at(t + 0.1)).as_secs_f64() * 1e6
+        };
+        for sp in [0.002, 0.01, 0.02, 0.05] {
+            println!(
+                "spacing {sp}: uncertainty at +100 ms {:.0} us",
+                unc_100ms(sp)
+            );
+        }
+        assert!(unc_100ms(0.002) > 350.0);
+        assert!(unc_100ms(0.05) < 350.0, "{}", unc_100ms(0.05));
     }
 
     #[test]

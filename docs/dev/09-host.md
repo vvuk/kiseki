@@ -224,7 +224,10 @@ which is why triggered moves take extra samples afterwards. It does not
 cover a constant asymmetry between a link's two directions.
 
 Device ticks are 32 bits on the wire and wrap (every 537 s at 8 MHz);
-`TickExtender` widens them to 64 bits. The machine samples every device's
+`TickExtender` widens them to 64 bits. After a gap of more than a quarter
+of 2^31 ticks between samples (67 s at 8 MHz, e.g. a machine Faulted for
+minutes, which samples nothing) the model drops its old samples and starts
+over from the new one, so a re-sync never mixes with a stale fit. The machine samples every device's
 clock in the background (`Machine` service loop) and the queue takes its
 samples asynchronously so a slow link never delays feeding another device.
 

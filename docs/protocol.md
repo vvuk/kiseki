@@ -851,7 +851,16 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
 - Clock model (`clock::ClockModel`): each `GetClock` gives (send, tick,
   receive); the midpoint is the host time of the reading; least-squares fit
   `tick = offset + rate * t` over a sliding window, preferring low-RTT
-  samples. No outlier rejection beyond RTT filtering (PROVISIONAL).
+  samples. No outlier rejection beyond RTT filtering (PROVISIONAL). A
+  sample more than a quarter of 2^31 ticks after the newest (67 s at 8 MHz;
+  a machine that sampled nothing while Faulted) drops the older samples:
+  the model starts over from it, its tick extended to the wrap nearest the
+  old model's estimate so extended ticks stay continuous (ksk-c539). Below
+  that threshold old and new samples still mix, and the RTT filter may
+  prefer the older ones: at 8 MHz after a 60 s gap the extrapolation error
+  100 ms ahead measured 39 to 123 us. A restarted model is a fit over its
+  few new samples (uncertainty large until the service loop adds more);
+  `recover` therefore spaces its 8 samples 50 ms apart.
 - A clock model is required for streaming (`Streamer::new` takes one); there
   is no no-clock fallback.
 

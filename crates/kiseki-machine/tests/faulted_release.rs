@@ -167,3 +167,45 @@ fn a_silent_device_does_not_delay_the_others_and_is_retried() {
     drop(m);
     sim.stop();
 }
+
+/// ksk-c539: Faulted for longer than half a device-tick wrap (215 s at the
+/// simulator's 10 MHz) with no clock sample, then recover. The re-sync
+/// must start the model afresh (not mix its new samples with the stale
+/// ones, which were extended 2^32 ticks wrong or, at equal RTT, kept
+/// in place of the new ones), recover must reach Ready with the drivers
+/// still enabled (its alignment move runs) and a move must work.
+#[test]
+fn recover_after_a_long_faulted_wait_resyncs_from_scratch() {
+    let (m, sim) = faulted("faulted-release-long-wait", "\"off\"");
+    let before = m.status().devices[0].samples;
+    assert!(before > 16, "{before} samples before the fault");
+    m.clock().sleep(Duration::from_secs(300));
+    // The link got faster meanwhile: the new samples have a lower RTT than
+    // the old ones, so without the restart they would be fitted with the
+    // stale ones (a garbage slope).
+    let (down, up) = sim.delay(0).unwrap();
+    down.set(Duration::from_micros(50));
+    up.set(Duration::from_micros(50));
+    assert_eq!(m.recover().unwrap(), State::Ready);
+    assert!(enabled(&sim).iter().all(|e| *e));
+    let d = &m.status().devices[0];
+    assert!(
+        d.samples < 16 && d.samples >= 8,
+        "stale samples kept: {} in the model ({before} before)",
+        d.samples
+    );
+    // The simulated device 0 drifts by 75 ppm; a fit over the new samples
+    // alone (not a garbage slope) finds it, and says it is sure within
+    // the triggered-move limit a moment ahead (350 ms fit, ksk-c539).
+    assert!((d.ppm - 75.0).abs() < 15.0, "ppm {}", d.ppm);
+    assert!(
+        d.uncertainty < Duration::from_micros(350),
+        "uncertainty {:?}",
+        d.uncertainty
+    );
+    m.home(&[Axis::X]).unwrap();
+    m.move_to([Some(30.0), None, None], 20.0).unwrap();
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

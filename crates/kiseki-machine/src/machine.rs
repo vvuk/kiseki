@@ -4364,12 +4364,25 @@ impl Inner {
         }
         for i in 0..self.devs.len() {
             self.recover_halt_point()?;
-            self.devs[i]
-                .sync_clock(8, Duration::from_millis(2))
-                .map_err(|e| MachineError::Device {
-                    device: self.cfg.devices[i].name.clone(),
-                    source: e,
-                })?;
+            // 8 samples 50 ms apart (a 350 ms fit): after a long fault the
+            // model starts over (ksk-c539) and a fit over a few ms has no
+            // useful uncertainty a second ahead (clock.rs test). One
+            // sample at a time with a halt point every 10 ms, so a halt stays
+            // prompt.
+            for k in 0..8 {
+                if k > 0 {
+                    for _ in 0..5 {
+                        self.clock().sleep(Duration::from_millis(10));
+                        self.recover_halt_point()?;
+                    }
+                }
+                self.devs[i]
+                    .sync_clock(1, Duration::ZERO)
+                    .map_err(|e| MachineError::Device {
+                        device: self.cfg.devices[i].name.clone(),
+                        source: e,
+                    })?;
+            }
             self.last_sample[i] = self.clock().now();
         }
         self.recover_halt_point()?;
