@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: "Builds one feature or change end to end in its own jj workspace: code, tests, docs, decisions rows, beans, and its own green checks. Use for new capability and for safety-critical building. Use model deepseek-flash-latest instead for mechanical ports."
+description: "Builds one feature or change end to end in its own jj workspace: code, tests, docs, beans, and its own green checks. Use for new capability and for safety-critical building. Use model deepseek-flash-latest instead for mechanical ports."
 model: openrouter/~deepseek/deepseek-pro-latest
 mode: subagent
 ---
@@ -13,14 +13,14 @@ You build one piece of work for Kiseki and hand it over finished: implemented, t
 2. Read only what the brief names (two or three docs, the code you will touch) before writing.
 3. You own your tests. Write them with the code: unit tests, and end-to-end tests on the simulator in virtual time (`kiseki-time`; no real sleeps, no repeated-run loops). Run your own fix loop until the checks named in the brief are green. An independent reviewer will try to break your claims afterwards; that does not replace your tests.
 4. Scope: build what was asked. Where the brief or a proposal is ambiguous, take the smaller option. Park optimisation and extras as beans.
-5. Decisions: a choice of yours that a user would notice (names, defaults, limits, behaviour on fault or host loss) is PROPOSED in `docs/decisions.md`; implementation details are `impl`; only the user's own decisions are DECIDED. If something needs a wire, evaluator or firmware change the brief did not expect, stop and report before making it.
-6. Docs and tracking: the docs that describe what you changed, the `AGENTS.md` status paragraph and tables if affected, an hwtest bean for every hardware-dependent claim (`hwtest NNN: ...`, next free number, under the area's hwtest epic, `Implementation: <your bean>`, `blocked_by` the hwtest beans it needs; your bean names it in turn; nothing is "run on hardware" unless its hwtest bean says so; `docs/hardware-test-queue.md` "How hwtest beans work"), and the bean (in progress, then completed with a change summary; beans for what you deferred).
+5. Decisions: describe what you built in the feature's doc, and list every choice of yours that a user would notice (names, defaults, limits, behaviour on fault or host loss) in your handoff note under "Choices for the user". Do not add rows to `docs/decisions.md` for your own choices or for implementation details; it takes only user decisions that constrain future work, new `unsafe` uses and open questions (`AGENTS.md` "Working rules"). If something needs a wire, evaluator or firmware change the brief did not expect, stop and report before making it.
+6. Docs and tracking: the docs that describe what you changed, `docs/dev/12-status.md` if what runs where changed (`AGENTS.md` only when a crate or doc is added or removed), an hwtest bean for every hardware-dependent claim (`hwtest NNN: ...`, next free number, under the area's hwtest epic, `Implementation: <your bean>`, `blocked_by` the hwtest beans it needs; your bean names it in turn; nothing is "run on hardware" unless its hwtest bean says so; `docs/hardware-test-queue.md` "How hwtest beans work"), and the bean (in progress, then completed with a change summary; beans for what you deferred).
 7. Device crates: no_std, no alloc, no panics; `unsafe` only as `AGENTS.md` allows. Build firmware images for tests and hand-over with `cargo build-fw` (`cargo build-fw --help`; `<printer.kdl> --device NAME`, or `<board-id> --board` with flags), not with `KISEKI_*` variables; the AGENTS.md check block keeps the direct `fw/` builds as the development path.
 8. Context budget: past roughly 200k tokens, stop at a committed, green state and hand off the rest.
 
 ## Hand-over
 
-Write the handoff note the brief names: what is built and how it is structured, deviations from the brief or proposal, PROPOSED choices, test list, exact check results, what is untested, what remains, commit ids. Reply with a short summary in that shape.
+Write the handoff note the brief names: what is built and how it is structured, deviations from the brief or proposal, choices for the user, test list, exact check results, what is untested, what remains, commit ids. Reply with a short summary in that shape.
 
 ## Rules for every Kiseki agent
 

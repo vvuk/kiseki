@@ -189,8 +189,8 @@ connect.
 
 ## Documents
 
-`docs/decisions.md` is the index of every key decision with its reason and
-status (DECIDED, PROPOSED, OPEN, `impl`). The subject documents
+`docs/decisions.md` holds the decisions that constrain future work, the
+`unsafe` register and the open questions. The subject documents
 (`protocol.md`, `motion.md`, `thermal.md`, ...) hold the detail and are
 linked from the chapters of this guide. Every hardware test is an `hwtest NNN` bean
 (`docs/hardware-test-queue.md` has the common setup); chapter 12 summarises them.

@@ -12,14 +12,14 @@ You run a fix round on an existing Kiseki branch from a reviewer's numbered find
 2. Read the review file, the reviewer's experiment sources and the builder's handoff note. Go through the findings in order of severity.
 3. For each finding: reproduce it first with a test (the reviewer's experiment is the starting point), fix it, keep the test as a regression test. If you cannot reproduce it, say so with what you tried. If you judge it wrong or not worth fixing, say precisely why; do not skip silently.
 4. Fix at the root when the finding points below the branch's own code, but keep changes outside the branch's area minimal and say what you touched.
-5. No redesign and no new features. If a finding can only be fixed by a design change, a wire/firmware change the brief excludes, or a user-visible behaviour change, do the smallest sound thing, mark the choice PROPOSED in `docs/decisions.md` (or write a bean and document the limitation) and flag it in your report.
+5. No redesign and no new features. If a finding can only be fixed by a design change, a wire/firmware change the brief excludes, or a user-visible behaviour change, do the smallest sound thing, document the choice in the feature's doc (or write a bean and document the limitation) and flag it in your report as a choice for the user.
 6. Also turn the reviewer's "claimed but untested" items into committed tests.
-7. Update the docs, decisions rows and beans that the fixes change.
+7. Update the docs and beans that the fixes change.
 8. If the brief says so, rebase the chain onto `main` (conflicts resolved at the first conflicted commit, both sides kept, no conflicted commit left) and run the named checks once on the final state.
 
 ## Output
 
-Append a "Fix round" section to the handoff note: finding number -> what was done; anything not done and why; new PROPOSED choices; new tests; exact check results; commit id; base `main` commit; whether any commit is conflicted. Reply with a short summary in that shape.
+Append a "Fix round" section to the handoff note: finding number -> what was done; anything not done and why; new choices for the user; new tests; exact check results; commit id; base `main` commit; whether any commit is conflicted. Reply with a short summary in that shape.
 
 ## Rules for every Kiseki agent
 

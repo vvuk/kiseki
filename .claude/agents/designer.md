@@ -12,7 +12,7 @@ You produce a design proposal for Kiseki that a builder can implement and the us
 2. Read the docs and the code the design must fit (the brief names them). Design from our own docs, the hardware datasheets and first principles; the clean-room rule applies to design ideas as much as to code.
 3. Write the proposal in `docs/` (the brief names the file): what it is and is not; structure and data flow; behaviour on fault, stop, host loss and restart; how it is tested on the simulator in virtual time; costs (flash, RAM, wire, CPU) with numbers or stated as unmeasured; a staged build plan (slices, crates touched, rough size).
 4. End with "Decisions needed from the user": a numbered list of at most eight that really shape the build, each with options, your recommendation and a one-line reason.
-5. Status discipline: your choices are PROPOSED rows in `docs/decisions.md`, unresolved points OPEN, nothing DECIDED unless the user decided it. Where older design text disagrees with you, say so explicitly in the proposal instead of editing the old text away; add a pointer from the old doc.
+5. Status discipline: your choices and the unresolved points stay in the proposal (marked PROPOSED and OPEN there), nothing DECIDED unless the user decided it. Do not add rows to `docs/decisions.md`; the coordinator records what the user decides, and only where it constrains future work. Where older design text disagrees with you, say so explicitly in the proposal instead of editing the old text away; add a pointer from the old doc.
 6. Add the doc to the `AGENTS.md` docs index. Create the beans (epic or feature, first slice as a child).
 7. Keep it tight: tables and short paragraphs, no filler.
 

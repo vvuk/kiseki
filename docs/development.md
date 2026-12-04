@@ -31,7 +31,7 @@ one at a time; a test still running after 300 s is killed and fails.
 
 ### Two levels of checking
 
-User decision 2026-12-01 (rows in [decisions](decisions.md) "Scope and
+User decision 2026-12-01 ([decisions](decisions.md) "Scope and
 process"; the rule itself is in `AGENTS.md` "Checks and tests").
 
 | | everyday checks | landing gate |
