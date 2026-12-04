@@ -15,14 +15,14 @@ Hardware test 53 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-ps5w
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** not done (the user declined unplugging; it also needs heat).
 
 - [ ] **Closes:** ksk-ps5w (range rules).
 - **Needs:** 51, 52; heaters connected; printer cold.
 - **Do:** start the daemon `kiseki-printer --config
-  configs/printers/ender3-skr-mini-test-fixture.kdl`; from a second terminal
+  configs/printers/ender3-skr-mini-eddy.kdl`; from a second terminal
   `kiseki-cli gcode 'M104 S60'`, after 10 s `kiseki-cli temps`, then pull
   the TH0 plug while it heats; recover (`kiseki-cli recover`), plug it
   back. Repeat shorting the TH0 pins with a jumper wire (sensor short) at

@@ -13,7 +13,7 @@ Hardware test 181 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-qlgv
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 Host-side role on a fan output; nothing new in the firmware. Needs an LED
 strip (or a meter/analyser) on a free fan output and

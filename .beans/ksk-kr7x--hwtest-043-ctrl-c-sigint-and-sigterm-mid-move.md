@@ -18,14 +18,14 @@ Hardware test 43 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-qxvy
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** blt-qxvy review item 8 (exit paths).
 - **Needs:** tests 36-39. Head mid-travel, homed.
 - **Do:**
 
   ```sh
-  kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl exec M17 G28 'G1 X200 F1200'
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M17 G28 'G1 X200 F1200'
   # (a one-shot) press Ctrl-C about 2 s into the X move; then: echo $?
   ```
 

@@ -96,9 +96,8 @@ stepper "extruder" motor="main:E" {
     microsteps 16
     run-current 0.65
     max-current 0.8
-    // Measured 2026-12-02 (ender3-hwtest): with #false a positive E move
-    // retracted. ender3-eddy-usb-hwtest still had #false (VERIFY); the
-    // hardware-measured #true wins.
+    // Measured 2026-12-02 (hwtest 063, ksk-3mr2): with #false a positive E
+    // move retracted; flipped to #true, 100 mm fed measured exact.
     invert-direction #true
 }
 extruder {

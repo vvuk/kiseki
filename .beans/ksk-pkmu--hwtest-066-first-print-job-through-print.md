@@ -15,11 +15,11 @@ Hardware test 66 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-gbpb
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** the job runner (bean ksk-gbpb) on hardware.
 - **Needs:** #65, never unattended, hand on the power switch.
-- **Do:** `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl run
+- **Do:** `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl run
   configs/printers/test-print.gcode` (a one-shot; `print` is an alias of
   `run`) on a terminal; watch the progress line; then run it with output
   piped (`| cat`): plain lines every 10 s.

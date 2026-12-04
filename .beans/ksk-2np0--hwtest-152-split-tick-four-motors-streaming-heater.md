@@ -18,14 +18,14 @@ Implementation: ksk-2v2n
   (b) a logic analyser on a fan output with **VM and the heater supply
   off** (only the fan pin's logic level is observed, no load).
 - **Build:** the profile image of #151. For (b), which runs a config,
-  build it from the config: `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl
+  build it from the config: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl
   --device main --features tick-profile`, and run (b) with
   `--allow-firmware-mismatch` (a cargo feature is part of the build hash).
 - **Do:** (a) #150's stream at the step limit for 30 s with the host
   polling. (b) after (a), VM and the heater supply off, **no fan
   connected** unless the fan rail is off too (as #149): start a 3 s
   capture on FAN0 with the daemon
-  `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --allow-firmware-mismatch`
+  `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl --allow-firmware-mismatch`
   already up (idle) and run `printf 'SET_FAN FAN=part SPEED=0.5\nsleep 2\nSET_FAN FAN=part SPEED=0\n' | kiseki-cli console`
   (`part` = `main:FAN0`, fan 0; bring-up configures the heaters but
   nothing heats them); stop the daemon with Ctrl-C afterwards.

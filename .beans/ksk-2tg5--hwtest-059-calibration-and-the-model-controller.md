@@ -13,11 +13,11 @@ Hardware test 59 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-ps5w
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-ps5w (model controller).
 - **Do:** cold printer; terminal 1 the daemon `kiseki-printer --config
-  configs/printers/ender3-skr-mini-test-fixture.kdl`; terminal 2 `kiseki-cli heater
+  configs/printers/ender3-skr-mini-eddy.kdl`; terminal 2 `kiseki-cli heater
   calibrate hotend 220 part` (about 4 min, live progress);
   copy the printed `control "model" { ... }` into the hotend heater,
   `kiseki-cli reload` (the daemon takes the changed config), then

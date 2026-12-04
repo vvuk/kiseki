@@ -17,14 +17,14 @@ Implementation: ksk-t9n3
   `fw/README.md` "Tick from SRAM") on hardware.
 - **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log); later
   the EBB36 (CAN) with its normal image.
-- **Build:** `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main`
+- **Build:** `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`
   (tick from SRAM by default; the config's image, which the config session
   below needs; `cargo build-fw btt-skr-mini-e3-v3.0 --board` is the same code
   and takes `--allow-firmware-mismatch` there); the fault path: `CARGO_TARGET_DIR=target-ramfail
   cargo build-fw btt-skr-mini-e3-v3.0 --board --features boot-ramtext-test`.
 - **Do:** flash the normal image; boot log; `kiseki-device --serial $DEV
   identify`; a short daemon session (`kiseki-printer --config
-  configs/printers/ender3-skr-mini-test-fixture.kdl`, then `kiseki-cli enable`,
+  configs/printers/ender3-skr-mini-eddy.kdl`, then `kiseki-cli enable`,
   `kiseki-cli home`, a few `kiseki-cli gcode 'G1 X.. Y..'` moves) with the
   motors as usual. Then the
   `boot-ramtext-test` image: boot log, `identify`, `kiseki-cli fault`.

@@ -16,7 +16,7 @@ Hardware test 40 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-pqc3
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** blt-pqc3 (hardware check: release on host loss).
 - **Needs:** test 31 (X motor configured and moving), 12/24 V on, stopwatch
@@ -31,7 +31,7 @@ Implementation: blt-pqc3
 
   Start the stopwatch when the command returns; push the carriage by hand
   every second. Then with a daemon session: start `kiseki-printer
-  --config configs/printers/ender3-skr-mini-test-fixture.kdl`, from a second terminal
+  --config configs/printers/ender3-skr-mini-eddy.kdl`, from a second terminal
   `kiseki-cli enable` and `kiseki-cli home x`, wait 30 s, and `kill -9`
   the `kiseki-printer` process during that wait.
 - **Expected:** the carriage holds torque for about 5 s after the CLI
@@ -42,7 +42,7 @@ Implementation: blt-pqc3
   `Shutdown`, detail 5000), and `motor enable 0` works without a new
   `driver setup` (the configured flag survives). Repeat the `kill -9`
   and reconnect with a daemon instead (start `kiseki-printer --config
-  configs/printers/ender3-skr-mini-test-fixture.kdl` again; `kiseki-cli log`): bring-up
+  configs/printers/ender3-skr-mini-eddy.kdl` again; `kiseki-cli log`): bring-up
   logs the warning that device `main` held fault HostLost (System, Shutdown,
   detail 5000) from a previous session, cleared, and continues (idle, not
   latched); `kiseki-cli enable` then works.

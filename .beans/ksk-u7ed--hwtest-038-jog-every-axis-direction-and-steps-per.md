@@ -17,7 +17,7 @@ Hardware test 38 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-65qw
 
-**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` for `ender3-skr-mini-eddy.kdl`, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` for `ender3-skr-mini-test-fixture.kdl`; the two derive different options, so reflash when you switch (Common setup).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up); the Eddy USB `eddy` device needs its own image (`--device eddy`) only where Z is homed by the probe.
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** NOTE: this entry is WRONG where it says the machine refuses moves before homing because of limits: the machine has no knowledge of limits before homing; it refuses unhomed moves (`NotHomed`) and has no way to set an axis position without homing (bean ksk-z3v9). Directions were found with low-level moves instead (#31). Not run as written; Z is not moved in this setup (belted Z, eddy probe homing).
 
@@ -28,7 +28,7 @@ Implementation: blt-65qw
 - **Do:**
 
   ```sh
-  kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl exec M17 G28 'G1 X100 F3000' 'G1 X150' 'G1 Y100' 'G1 Y150' 'G1 Z20 F300' 'G1 Z10' M114
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M17 G28 'G1 X100 F3000' 'G1 X150' 'G1 Y100' 'G1 Y150' 'G1 Z20 F300' 'G1 Z10' M114
   # one-shot, one G-code line per argument; it releases the motors when it exits, as the old one-shot `machine` run did
   ```
 

@@ -13,7 +13,7 @@ Hardware test 180 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-k4bt
 
-**Image:** the config's image of the config that is run (for the Trident config: one per device as in #132; for the Ender, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` or an edited copy built the same way).
+**Image:** the config's image of the config that is run (for the Trident config: one per device as in #132; for the Ender, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` or an edited copy built the same way).
 
 Host-side law on existing device mechanisms (thermal reports, `fan/set`,
 `FanLink`). Needs a board with a spare thermistor input and fan output

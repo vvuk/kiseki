@@ -17,10 +17,9 @@ the heaters DISCONNECTED; connect a heater only after both pass.**
 
 All on the SKR Mini E3 V3.0. On the user's Ender 3 tests 51-61 and 63 use
 `configs/printers/ender3-skr-mini-eddy.kdl` (the real Ender 3 since 2026-12-03, with the two heaters, FAN0 bound to the hotend,
-first-run targets at most 220 / 70); `configs/printers/ender3-skr-mini-test-fixture.kdl` is the
-generic example. Commands in these tests run against a running daemon:
+first-run targets at most 220 / 70); the copy-and-edit starting point for other setups is the same file. Commands in these tests run against a running daemon:
 terminal 1 `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl`
-(or the example), terminal 2 `kiseki-cli ...` (`temps`, `status`,
+, terminal 2 `kiseki-cli ...` (`temps`, `status`,
 `gcode 'M104 S120'`, `heater calibrate H T [FAN]`) or `kiseki-cli
 console`. The old prompt words are G-code now: `heat hotend T` ->
 `M104 S<T>`, `heat bed T` -> `M140 S<T>`, `wait hotend` -> `M109 S<T>`
