@@ -424,7 +424,7 @@ pub const COMMANDS: [&str; 33] = [
 
 /// The usage text.
 pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
-  status | temps | endstops | mesh [show|calibrate|clear] | log [--after SEQ] [--limit N]
+  status [--verbose] | temps [--verbose] | endstops | mesh [show|calibrate|clear] | log [--after SEQ] [--limit N]
   gcode LINE... | batch FILE|- [--stats] | home [x] [y] [z]
   force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
   enable | disable | recover | reconnect | estop | abort | skip-dwell | clear-queue | reload
@@ -646,12 +646,21 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
     let ignore = |_: Notification| {};
     match *cmd {
         "status" => {
+            let verbose = verbose_flag(rest, "status [--verbose]")?;
             let d: StateDoc = c.call(&Call::StateGet, ignore)?;
             write!(out, "{}", text::status_text(&c.hello.printer, &d))?;
+            if verbose {
+                write!(out, "{}", text::temps_detail_text(&d))?;
+                write!(out, "{}", text::diagnostics_text(&d))?;
+            }
         }
         "temps" => {
+            let verbose = verbose_flag(rest, "temps [--verbose]")?;
             let d: StateDoc = c.call(&Call::StateGet, ignore)?;
             write!(out, "{}", text::temps_text(&d))?;
+            if verbose {
+                write!(out, "{}", text::temps_detail_text(&d))?;
+            }
         }
         "endstops" => {
             let r: EndstopsResult = call_live(c, &Call::MachineEndstops, out)?;
@@ -904,6 +913,15 @@ fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
     }
 }
 
+/// `--verbose` (or `-v`) as the only argument of `status` and `temps`.
+fn verbose_flag(rest: &[&str], usage: &str) -> Res<bool> {
+    match rest {
+        [] => Ok(false),
+        ["--verbose" | "-v"] => Ok(true),
+        _ => Err(Fail::usage(format!("usage: {usage}"))),
+    }
+}
+
 fn is_final(state: &str) -> bool {
     matches!(state, "done" | "cancelled" | "failed")
 }
@@ -949,6 +967,18 @@ fn print(c: &mut Conn, file: &str, wait: bool, out: &mut dyn Write) -> Res<u8> {
             writeln!(out, "{}", text::job_summary(&j))?;
         }
         if is_final(&j.state) {
+            // The heater hold summary is in the finished job's report,
+            // stored just after the final status (at most 1 s of polls).
+            for _ in 0..50 {
+                let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
+                if let Some(lj) = d.last_job.as_ref().filter(|_| d.job.is_none()) {
+                    for h in &lj.heaters {
+                        writeln!(out, "{}", text::hold_line(h))?;
+                    }
+                    break;
+                }
+                c.sleep(Duration::from_millis(20), &|| false)?;
+            }
             return Ok(match j.state.as_str() {
                 "done" => EXIT_OK,
                 "cancelled" => EXIT_CANCELLED,
@@ -1274,6 +1304,16 @@ mod tests {
         ] {
             assert!(parse_force_move(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn status_and_temps_take_only_verbose() {
+        use super::verbose_flag;
+        assert!(matches!(verbose_flag(&[], "status"), Ok(false)));
+        assert!(matches!(verbose_flag(&["--verbose"], "status"), Ok(true)));
+        assert!(matches!(verbose_flag(&["-v"], "temps"), Ok(true)));
+        assert!(verbose_flag(&["--all"], "status").is_err());
+        assert!(verbose_flag(&["-v", "-v"], "status").is_err());
     }
 
     #[test]

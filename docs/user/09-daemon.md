@@ -108,6 +108,7 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | command | does |
 |---|---|
 | `status`, `temps`, `endstops` | state, devices, heaters, sensors, fans, LEDs, job; temperatures only; every endstop read now |
+| `status --verbose`, `temps --verbose` | adds the diagnostics: heater duty, control mode and °C per ADC code; with `status` also the motor-frame position, the bed mesh correction where the toolhead stands, every motor in microsteps, each device's clock (ppm, uncertainty, samples) and link counters, the background clock samples and, under `--sim`, the simulated toolhead and CAN bus. Without `--verbose`, `status` still names drivers not yet confirmed released and a fan forced on by the device |
 | `gcode LINE...` | one console line; returns when its motion has ended |
 | `batch FILE\|- [--stats]` | the lines as console G-code with lookahead across them, no job; stops at the first failure. At most 1 MiB (larger: `upload` and `print`, or `kiseki-printer exec --file`) |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | `G28`, `M17`, `M84`, recover from a fault or emergency stop |
@@ -126,6 +127,25 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `reload`, `reconnect` | reload the config; end the session and bring the devices up again |
 | `log [--after SEQ] [--limit N]` | the event log (last 500 events) |
 | `console` | interactive session |
+
+```sh
+kiseki-cli status --verbose
+```
+
+```text
+...
+motor position: X60.0000 Y200.0000 Z1.2275
+  bed mesh at X60.000 Y200.000: logical Z0.9998, motor Z1.2275, motor - logical +0.2277 = mesh +0.2277 x fade 1.000
+  stepper belt-a: main:0 at -6400 usteps (260.0000 mm)
+  ...
+device main: clock +74.9 ppm, uncertainty 58.1 us, 64 samples; link sent 12866 messages (34760 B of client messages), received 4853 (61279 B)
+background clock samples: 1237
+```
+
+`batch FILE --stats` (and `kiseki-printer ... exec --file FILE --stats`)
+ends with each device's link counters and each heater's hold
+(`  heater hotend: held 60.0 °C within -1.0/-0.5 °C over 22 readings; now 59.3 °C, target 60.0 °C`);
+`print` and `kiseki-printer run` print the hold lines after the job.
 
 Exit codes: 0 done; 1 the daemon answered with an error (refused, a failed
 line, a fault, a failed job); 2 the followed job was cancelled; 3 no daemon

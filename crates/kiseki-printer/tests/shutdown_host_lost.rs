@@ -87,6 +87,7 @@ fn a_normal_daemon_stop_leaves_no_host_lost() {
                     .collect(),
                 notes: Vec::new(),
                 on_close: None,
+                sim: None,
             })
         })
     };

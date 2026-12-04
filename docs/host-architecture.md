@@ -920,8 +920,8 @@ A clear is refused while motion is queued (it runs only at rest; in a job
 it first waits for the queue) and when the new logical Z (the motor Z)
 would be below `position-min` or above `position-max` (a low spot at a low
 Z, where the motors are allowed below the limit): raise Z first.
-`Machine::mesh_readout()` (shown by the removed standalone REPL's
-`position` and `mesh show`; no daemon readout yet, bean ksk-km1o) gives
+`Machine::mesh_readout()` (in the daemon's state document as
+`diagnostics.mesh`, printed by `kiseki-cli status --verbose`; ksk-5mvm) gives
 logical Z, motor Z, the mesh value and fade where the toolhead stands, for
 the first-use check (hardware tests 145-146). Telemetry
 (`kiseki-machine/src/telemetry.rs`) still reports the motor-frame

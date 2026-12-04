@@ -37,7 +37,12 @@ Implementation: blt-65qw
   X/Y move and 10.0 mm for the Z move (within 0.2 mm). If an axis moves the
   wrong way, flip its `invert-direction`; if the distance is off by a
   factor, fix `rotation-distance`/`microsteps`. `M114` prints the
-  position the moves targeted (the old `position` printed the motors'
-  microsteps; no replacement yet, bean ksk-gnj9: no current command prints them).
+  position the moves targeted. For the microsteps run the same lines
+  against a daemon (`kiseki-printer --config configs/printers/ender3-skr-mini.kdl`,
+  then `kiseki-cli gcode ...` line by line) and read `kiseki-cli status
+  --verbose` (ksk-5mvm) after each move: it prints each motor as
+  `  stepper x: main:0 at N usteps (MM mm)`; a 50 mm move changes N by
+  50 x 200 x microsteps / rotation-distance (X: 200 x 16 / 40 = 80 per mm,
+  4000 for 50 mm; take the values from the config).
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

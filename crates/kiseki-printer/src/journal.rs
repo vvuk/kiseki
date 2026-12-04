@@ -87,6 +87,7 @@ pub fn restore(path: &Path) -> Result<Option<JobReport>, String> {
     Ok(Some(JobReport {
         status,
         output: j.output,
+        heaters: Vec::new(),
     }))
 }
 

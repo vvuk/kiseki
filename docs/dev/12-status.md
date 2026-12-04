@@ -156,6 +156,7 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | host binaries slice 6: the standalone `kiseki-cli --config` path removed (refused with a hint); gap round and fix round: SocketCAN always built on Linux (no `socketcan` feature), eddy poll timing in `eddy.status`, thermal warnings as `warn` events (simulator only) | 9 | `docs/binaries-proposal.md` section 24 |
 | eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
+| printer diagnostics in the state document (clock figures, driver release, heater control and ADC resolution, forced fans, motor-frame position, mesh correction, microsteps, link counters, simulated toolhead and CAN bus; never a push by themselves) and the heater hold summary in batch statistics and job ends; `kiseki-cli status/temps --verbose` (hardware tests 038, 065, 145, 146, 180) | 9 | `docs/daemon-proposal.md` section 17 |
 
 ## Design only
 

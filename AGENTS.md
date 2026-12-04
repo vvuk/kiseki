@@ -148,7 +148,7 @@ document, one request per click, never re-sent), simulator only, hardware tests 
 simulator only, hardware test #228): reads never restart a device's
 host-loss timer (a table next to the endpoint keys in `kiseki-proto`);
 a session keeps its devices alive with `kiseki/host/alive`.
-Extensions and the object
+Printer diagnostics (ksk-5mvm, simulator only): clock figures, driver release, heater control and °C per ADC code, forced fans, motor-frame position, bed-mesh correction, microsteps, link counters and the simulated toolhead are kept by the daemon in the state document's `diagnostics` (never a state push by themselves; `kiseki-cli status|temps --verbose`), and the heater hold summary is in `gcode.batch` statistics and a job's end (`docs/daemon-proposal.md` section 17). Extensions and the object
 model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control

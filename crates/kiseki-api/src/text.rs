@@ -7,7 +7,10 @@
 //! job lines, events, batches; `docs/binaries-proposal.md` section 2,
 //! "Progress output", and section 6). Pure formatting, no I/O.
 
-use crate::{BatchFailure, BatchStats, Event, HeaterState, JobStatus, Level, StateDoc};
+use crate::{
+    BatchFailure, BatchStats, Event, HeaterHold, HeaterState, JobStatus, Level, LinkCounters,
+    MeshCorrection, StateDoc,
+};
 use std::fmt::Write;
 
 /// `H:MM:SS` of a number of seconds (negative counts as 0).
@@ -114,7 +117,141 @@ pub fn batch_stats_lines(st: &BatchStats) -> Vec<String> {
             d.can_frames as f64 / secs
         ));
     }
+    for l in &st.links {
+        v.push(format!("  link {}: {}", l.name, link_text(&l.link)));
+    }
+    if let Some(b) = &st.can_bus {
+        let motion = st.planned_s.max(1e-9);
+        let mut line = format!(
+            "  simulated CAN bus: {} frames, {:.0}/s over the run, {:.0}/s over the planned motion",
+            b.frames,
+            b.frames as f64 / secs,
+            b.frames as f64 / motion
+        );
+        if let Some(l) = b.load {
+            line += &format!(
+                " ({:.1} % of classic CAN at {} kbit/s)",
+                l * 100.0,
+                b.bit_rate / 1000
+            );
+        }
+        v.push(line);
+    }
+    v.extend(st.heaters.iter().map(hold_line));
     v
+}
+
+/// The link counters: `sent N messages (B B), received N (B B)`.
+pub fn link_text(l: &LinkCounters) -> String {
+    format!(
+        "sent {} messages ({} B of client messages), received {} ({} B)",
+        l.sent_messages, l.sent_bytes, l.received_messages, l.received_bytes
+    )
+}
+
+/// One heater's hold summary (`exec --file --stats`, a job's end):
+/// `heater NAME: held T °C within -a/+b °C over N readings; now T, target T`.
+pub fn hold_line(h: &HeaterHold) -> String {
+    let held = match (h.target, h.min, h.max) {
+        (Some(t), Some(lo), Some(hi)) => format!(
+            "held {t:.1} °C within {lo:+.1}/{hi:+.1} °C over {} readings",
+            h.samples
+        ),
+        _ => "never settled".into(),
+    };
+    let now = h.temp.map_or("--".into(), |t| format!("{t:.1} °C"));
+    format!(
+        "  heater {}: {held}; now {now}, target {:.1} °C",
+        h.name, h.target_now
+    )
+}
+
+/// The bed mesh line: `bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`.
+pub fn mesh_line(r: &MeshCorrection) -> String {
+    format!(
+        "bed mesh at X{:.3} Y{:.3}: logical Z{:.4}, motor Z{:.4}, motor - logical {:+.4} = mesh {:+.4} x fade {:.3}",
+        r.x,
+        r.y,
+        r.logical_z,
+        r.motor_z,
+        r.motor_z - r.logical_z,
+        r.mesh,
+        r.fade
+    )
+}
+
+/// The diagnostics of `kiseki-cli status --verbose`: motor-frame
+/// position, mesh correction, every motor in microsteps, per device the
+/// clock figures and link counters, the background clock samples, the
+/// simulator's toolhead and CAN bus. Empty without diagnostics.
+pub fn diagnostics_text(d: &StateDoc) -> String {
+    let mut s = String::new();
+    let Some(g) = &d.diagnostics else {
+        return s;
+    };
+    let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
+    let _ = writeln!(
+        s,
+        "motor position: X{} Y{} Z{}",
+        f(g.motor_position[0]),
+        f(g.motor_position[1]),
+        f(g.motor_position[2])
+    );
+    if let Some(m) = &g.mesh {
+        let _ = writeln!(s, "  {}", mesh_line(m));
+    }
+    for m in &g.motors {
+        let _ = writeln!(
+            s,
+            "  stepper {}: {}:{} at {} usteps ({:.4} mm)",
+            m.stepper, m.device, m.index, m.usteps, m.mm
+        );
+    }
+    for dev in &g.devices {
+        let _ = writeln!(
+            s,
+            "device {}: clock {:+.1} ppm, uncertainty {:.1} us, {} samples; link {}",
+            dev.name,
+            dev.clock_ppm,
+            dev.clock_uncertainty_us,
+            dev.clock_samples,
+            link_text(&dev.link)
+        );
+    }
+    let _ = writeln!(s, "background clock samples: {}", g.clock_samples);
+    if let Some(p) = g.sim_toolhead {
+        let _ = writeln!(
+            s,
+            "simulated toolhead: X{:.4} Y{:.4} Z{:.4}",
+            p[0], p[1], p[2]
+        );
+    }
+    if let Some(b) = &g.can_bus {
+        let _ = writeln!(s, "simulated CAN bus: {} frames", b.frames);
+    }
+    s
+}
+
+/// The heater details of `kiseki-cli temps --verbose`: duty, control
+/// mode and °C per ADC code of each heater.
+pub fn temps_detail_text(d: &StateDoc) -> String {
+    let mut s = String::new();
+    for h in &d.heaters {
+        let _ = write!(s, "  heater {}: duty {:.0} %", h.name, h.duty * 100.0);
+        if let Some(c) = &h.control {
+            let _ = write!(s, ", {c}");
+        }
+        let res = d
+            .diagnostics
+            .as_ref()
+            .and_then(|g| g.heaters.iter().find(|x| x.name == h.name))
+            .and_then(|x| x.c_per_code);
+        if let Some(r) = res {
+            let _ = write!(s, ", {r:.2} °C/ADC code here");
+        }
+        let _ = writeln!(s);
+    }
+    s
 }
 
 /// One line per job status for `kiseki-cli` (`print` follow, `status`):
@@ -200,6 +337,19 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
             None => "not homed".into(),
         };
         let _ = writeln!(s, "position X {} Y {} Z {}", axis(0), axis(1), axis(2));
+        let unreleased: Vec<&str> = m
+            .devices
+            .iter()
+            .filter(|d| d.drivers_unreleased)
+            .map(|d| d.name.as_str())
+            .collect();
+        if !unreleased.is_empty() {
+            let _ = writeln!(
+                s,
+                "drivers not yet confirmed released (retried every second): {}",
+                unreleased.join(", ")
+            );
+        }
         for dev in &m.devices {
             match &dev.link_failed {
                 None => {
@@ -217,7 +367,17 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
     }
     s.push_str(&temps_text(d));
     for f in &d.fans {
-        let _ = writeln!(s, "fan {}: {:.0} %", f.name, f.duty * 100.0);
+        let _ = writeln!(
+            s,
+            "fan {}: {:.0} %{}",
+            f.name,
+            f.duty * 100.0,
+            if f.forced {
+                " (forced on by the device: heater link or cooling backstop)"
+            } else {
+                ""
+            }
+        );
     }
     for l in &d.leds {
         match l.brightness {
@@ -338,6 +498,7 @@ mod tests {
             temp: Some(199.6),
             target: 200.0,
             duty: 0.3,
+            control: None,
         };
         assert_eq!(
             job_line(&status(), &[h]),
@@ -361,6 +522,44 @@ mod tests {
         assert_eq!(
             job_end_line(&s, Some("ready")),
             "job failed: 120 lines of 1000, 1:02:05 elapsed (0:00:00 paused) (line 7: unknown command); machine ready"
+        );
+    }
+
+    #[test]
+    fn hold_and_mesh_lines_read_as_the_standalone_ones() {
+        let h = crate::HeaterHold {
+            name: "hotend".into(),
+            target: Some(205.0),
+            min: Some(-0.4),
+            max: Some(0.6),
+            samples: 120,
+            temp: Some(204.9),
+            target_now: 0.0,
+        };
+        assert_eq!(
+            hold_line(&h),
+            "  heater hotend: held 205.0 °C within -0.4/+0.6 °C over 120 readings; now 204.9 °C, target 0.0 °C"
+        );
+        let never = crate::HeaterHold {
+            target: None,
+            min: None,
+            max: None,
+            samples: 0,
+            temp: None,
+            ..h
+        };
+        assert!(hold_line(&never).contains("never settled; now --"));
+        let m = MeshCorrection {
+            x: 10.0,
+            y: 20.0,
+            logical_z: 0.2,
+            motor_z: 0.25,
+            mesh: 0.1,
+            fade: 0.5,
+        };
+        assert_eq!(
+            mesh_line(&m),
+            "bed mesh at X10.000 Y20.000: logical Z0.2000, motor Z0.2500, motor - logical +0.0500 = mesh +0.1000 x fade 0.500"
         );
     }
 }

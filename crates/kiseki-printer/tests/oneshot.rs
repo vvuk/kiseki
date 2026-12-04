@@ -130,10 +130,25 @@ fn run_prints_a_file_by_path_and_exits_0() {
             .any(|o| matches!(o, Out::Job(_, h) if !h.is_empty())),
         "{outs:?}"
     );
-    match outs.last() {
-        Some(Out::Final(f)) => assert!(f.starts_with("job done: 58 lines of 58"), "{f}"),
-        o => panic!("last {o:?}"),
-    }
+    // The end line, then the heater hold summary.
+    let finals: Vec<&str> = outs
+        .iter()
+        .filter_map(|o| match o {
+            Out::Final(f) => Some(f.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        finals[0].starts_with("job done: 58 lines of 58"),
+        "{finals:?}"
+    );
+    assert!(
+        finals[1..]
+            .iter()
+            .any(|f| f.starts_with("  heater bed: held 60.0 °C within")),
+        "{finals:?}"
+    );
+    assert!(matches!(outs.last(), Some(Out::Final(_))));
     // Nothing was copied into the G-code directory.
     assert_eq!(std::fs::read_dir(r.dir.as_path()).unwrap().count(), 0);
     let d = c.state().unwrap();

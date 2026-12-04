@@ -33,8 +33,8 @@ Implementation: ksk-lddy
      offset is non-zero; `eddy status` again.
   2. `mesh calibrate`, then `mesh show`, twice; note H and L as in 145.
   3. and 4. Exactly as 145 steps 3 and 4 (Z1, `M114`, 1 mm blade at
-     H and at L). No replacement yet (bean ksk-km1o) for the mesh readout of the old
-     `position` (motor - logical = mesh x fade): see 145 step 3.
+     H and at L), with `kiseki-cli status --verbose` for the mesh line
+     (motor - logical = mesh x fade, ksk-5mvm): see 145 step 3.
   5. Only then `G1 Z0.2` at H, L and the centre with paper.
 - **Expected:** 1. The reading drops by the shim's thickness (+-0.05 mm)
   only with the shim under the coil point; a drop with it under the

@@ -30,7 +30,7 @@ output.
   30 % (analyser: 30 % duty at 100 Hz or the board's `pwm-hz`); at 40 °C
   about 65 %; at 45 °C and above 100 %. Hold it above 45 °C for five
   minutes: no fault, fan at 100 %.
-- [ ] Above 50 °C (`target + 5`): status shows the fan `forced` (device
+- [ ] Above 50 °C (`target + 5`): `kiseki-cli status` shows the fan `(forced on by the device: ...)` (device
   backstop). Kill the host process (`kill -KILL` the daemon) while above 50 °C: the fan stays at
   full; let the thermistor cool below 50 °C: the fan returns to the last
   duty the host sent (stated behaviour).
@@ -52,6 +52,6 @@ output.
 - [ ] With `max-temp 60` in the `cool` block: warm past 60 °C: machine
   fault within about 1.5 s naming the fan and `max-temp 60`.
 
-Warnings (sensor, `cool` fan at its fault duty) reach the daemon's clients as `warn` events `thermal: ...` (live in `kiseki-cli console`, later in `kiseki-cli log`; slice 6 gap round). The fan's `forced` state is not in `kiseki-cli status` yet (bean on the state document diagnostics).
+Warnings (sensor, `cool` fan at its fault duty) reach the daemon's clients as `warn` events `thermal: ...` (live in `kiseki-cli console`, later in `kiseki-cli log`; slice 6 gap round). The fan's `forced` state is in `kiseki-cli status` (ksk-5mvm): `fan NAME: 100 % (forced on by the device: heater link or cooling backstop)`; `fans[].forced` in the state document.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

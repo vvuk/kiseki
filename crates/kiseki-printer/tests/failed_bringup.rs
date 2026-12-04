@@ -105,6 +105,7 @@ fn a_retried_failing_bring_up_keeps_a_dead_hosts_board_released() {
                     .collect(),
                 notes: Vec::new(),
                 on_close: None,
+                sim: None,
             })
         })
     };

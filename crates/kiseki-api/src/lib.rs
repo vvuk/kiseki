@@ -948,6 +948,38 @@ pub struct BatchStats {
     pub min_queue_time_s: f64,
     /// Per device.
     pub devices: Vec<BatchDeviceStats>,
+    /// Heater hold summary at the end of the batch.
+    #[serde(default)]
+    pub heaters: Vec<HeaterHold>,
+    /// Link counters of each device over the batch.
+    #[serde(default)]
+    pub links: Vec<BatchLinkStats>,
+    /// `--sim` with a simulated CAN bus: its frames over the batch.
+    #[serde(default)]
+    pub can_bus: Option<BatchCanBus>,
+}
+
+/// One device's link counters over a `gcode.batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchLinkStats {
+    /// Device name.
+    pub name: String,
+    /// The counters (differences over the batch).
+    pub link: LinkCounters,
+}
+
+/// A simulated CAN bus over a `gcode.batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchCanBus {
+    /// Frames on the bus, both directions.
+    pub frames: u64,
+    /// Bit rate the load is computed at (the simulated bus does not model
+    /// bit timing), bit/s.
+    pub bit_rate: u64,
+    /// Load over the planned motion time at that bit rate (125 bits per
+    /// 8-byte classic frame, stuffing included), 0..1; `null` without
+    /// planned motion.
+    pub load: Option<f64>,
 }
 
 /// Result of `gcode.batch`.
@@ -1183,6 +1215,10 @@ pub struct DeviceState {
     pub board: String,
     /// Link failure, if any.
     pub link_failed: Option<String>,
+    /// Faulted: the device's driver release is started and not yet
+    /// confirmed (retried every second; an unreachable device stays so).
+    #[serde(default)]
+    pub drivers_unreleased: bool,
 }
 
 /// The machine (`kiseki_machine::Status`), present while a session is up.
@@ -1222,6 +1258,10 @@ pub struct HeaterState {
     pub target: f64,
     /// Output duty, 0..1.
     pub duty: f64,
+    /// Control mode (`bang-bang`, `model`, ...); absent from an older
+    /// daemon.
+    #[serde(default)]
+    pub control: Option<String>,
 }
 
 /// A fan.
@@ -1231,6 +1271,137 @@ pub struct FanState {
     pub name: String,
     /// Duty, 0..1.
     pub duty: f64,
+    /// Running at full power because of its heater link (host or device)
+    /// whatever was set.
+    #[serde(default)]
+    pub forced: bool,
+}
+
+/// Link counters of one device, host side, since the session's
+/// bring-up. A field is absent where the link cannot know it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkCounters {
+    /// Messages (datagrams) written to the link: client and priority
+    /// (stop, alive) messages.
+    pub sent_messages: u64,
+    /// Bytes of the client messages written (datagram bytes, before link
+    /// framing; priority messages not counted).
+    pub sent_bytes: u64,
+    /// Datagrams read from the device.
+    pub received_messages: u64,
+    /// Bytes of those datagrams.
+    pub received_bytes: u64,
+}
+
+/// Clock and link figures of one device (`diagnostics.devices`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceDiagnostics {
+    /// Device name.
+    pub name: String,
+    /// Clock rate error against nominal, ppm.
+    pub clock_ppm: f64,
+    /// Clock model uncertainty now, microseconds.
+    pub clock_uncertainty_us: f64,
+    /// Clock samples in the model.
+    pub clock_samples: u64,
+    /// Link counters.
+    pub link: LinkCounters,
+}
+
+/// A heater's ADC resolution (`diagnostics.heaters`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterDiagnostics {
+    /// Heater name.
+    pub name: String,
+    /// °C per ADC code at the current temperature (`null`: no reading).
+    pub c_per_code: Option<f64>,
+}
+
+/// A motor's position (`diagnostics.motors`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotorDiagnostics {
+    /// Stepper name.
+    pub stepper: String,
+    /// Device name.
+    pub device: String,
+    /// Motor index on the device.
+    pub index: u8,
+    /// Whole microsteps.
+    pub usteps: i64,
+    /// Machine-frame travel, mm.
+    pub mm: f64,
+}
+
+/// The bed mesh correction where the toolhead stands
+/// (`diagnostics.mesh`): `motor_z - logical_z == mesh * fade`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshCorrection {
+    /// Nozzle X, mm.
+    pub x: f64,
+    /// Nozzle Y, mm.
+    pub y: f64,
+    /// Logical Z (G-code, M114), mm.
+    pub logical_z: f64,
+    /// Motor-frame Z, mm.
+    pub motor_z: f64,
+    /// The mesh value at X/Y, mm.
+    pub mesh: f64,
+    /// The fade factor at the logical Z, 0..1.
+    pub fade: f64,
+}
+
+/// A simulated CAN bus (`--sim` with a CAN device): every frame on it,
+/// both directions, since the simulator started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanBusDiagnostics {
+    /// Frames on the bus.
+    pub frames: u64,
+}
+
+/// Diagnostic figures (`diagnostics`): refreshed with every look at the
+/// machine but never a reason by themselves for a `state` notification
+/// (user decision 2026-12-03); `state.get` returns them as of the last
+/// look (`machine_age_s`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostics {
+    /// Per device, in config order.
+    pub devices: Vec<DeviceDiagnostics>,
+    /// Background clock samples taken since the bring-up.
+    pub clock_samples: u64,
+    /// Per heater.
+    pub heaters: Vec<HeaterDiagnostics>,
+    /// The toolhead in the motor frame (the bed mesh in force not
+    /// removed), mm; `null` for an axis that is not homed.
+    pub motor_position: [Option<f64>; 3],
+    /// With a bed mesh in force, its correction where the toolhead stands.
+    pub mesh: Option<MeshCorrection>,
+    /// Every motor.
+    pub motors: Vec<MotorDiagnostics>,
+    /// `--sim`: the simulated toolhead from the emitted microsteps, mm.
+    pub sim_toolhead: Option<[f64; 3]>,
+    /// `--sim` with a simulated CAN bus.
+    pub can_bus: Option<CanBusDiagnostics>,
+}
+
+/// One heater's hold over a run (the last target that settled):
+/// readings minus the target once within 1 °C of it, until the target
+/// changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterHold {
+    /// Heater name.
+    pub name: String,
+    /// The target held, °C (`null`: no target ever settled).
+    pub target: Option<f64>,
+    /// Lowest reading minus the target, °C.
+    pub min: Option<f64>,
+    /// Highest reading minus the target, °C.
+    pub max: Option<f64>,
+    /// Readings counted.
+    pub samples: u64,
+    /// Temperature at the end, °C.
+    pub temp: Option<f64>,
+    /// Target at the end, °C.
+    pub target_now: f64,
 }
 
 /// A temperature sensor without a heater (`temperature-sensor`).
@@ -1303,6 +1474,9 @@ pub struct JobReport {
     pub status: JobStatus,
     /// Its last output lines (200 at most).
     pub output: Vec<String>,
+    /// Heater hold summary at the end of the job.
+    #[serde(default)]
+    pub heaters: Vec<HeaterHold>,
 }
 
 /// The command queue.
@@ -1360,6 +1534,10 @@ pub struct StateDoc {
     /// The live G-code offset (kept for the daemon's life, 0 at start).
     #[serde(default)]
     pub gcode_offset: GcodeOffsetState,
+    /// Diagnostic figures while a machine is up; absent from an older
+    /// daemon.
+    #[serde(default)]
+    pub diagnostics: Option<Diagnostics>,
 }
 
 /// A stationary eddy probe reading.

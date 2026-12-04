@@ -36,6 +36,7 @@ pub(crate) fn machine_state(s: &Status) -> MachineState {
                 name: d.name.clone(),
                 board: d.board.clone(),
                 link_failed: d.link_failed.clone(),
+                drivers_unreleased: s.unreleased.contains(&d.name),
             })
             .collect(),
         lock_hold_max_s: 0.0,
@@ -48,6 +49,7 @@ pub(crate) fn heater(h: &HeaterStatus) -> HeaterState {
         temp: h.temp.and_then(finite),
         target: h.target,
         duty: h.duty,
+        control: Some(h.control.to_string()),
     }
 }
 
@@ -55,7 +57,105 @@ pub(crate) fn fan(f: &FanStatus) -> FanState {
     FanState {
         name: f.name.clone(),
         duty: f.duty,
+        forced: f.forced,
     }
+}
+
+/// Link counters of the machine's hub.
+pub(crate) fn link(l: &kiseki_host::relay::LinkWriteStats) -> kiseki_api::LinkCounters {
+    kiseki_api::LinkCounters {
+        sent_messages: l.normal_written + l.prio_written,
+        sent_bytes: l.normal_bytes,
+        received_messages: l.rx_messages,
+        received_bytes: l.rx_bytes,
+    }
+}
+
+/// `a - b`, counter by counter (saturating).
+pub(crate) fn link_delta(
+    a: &kiseki_api::LinkCounters,
+    b: &kiseki_api::LinkCounters,
+) -> kiseki_api::LinkCounters {
+    kiseki_api::LinkCounters {
+        sent_messages: a.sent_messages.saturating_sub(b.sent_messages),
+        sent_bytes: a.sent_bytes.saturating_sub(b.sent_bytes),
+        received_messages: a.received_messages.saturating_sub(b.received_messages),
+        received_bytes: a.received_bytes.saturating_sub(b.received_bytes),
+    }
+}
+
+/// What a simulator adds to the diagnostics (from [`crate::Links::sim`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SimDiag {
+    /// The simulated toolhead, mm.
+    pub toolhead: [f64; 3],
+    /// Frames on the simulated CAN bus, if there is one.
+    pub can_frames: Option<u64>,
+}
+
+/// The `diagnostics` object from a look at the machine.
+pub(crate) fn diagnostics(s: &Status, sim: Option<SimDiag>) -> kiseki_api::Diagnostics {
+    kiseki_api::Diagnostics {
+        devices: s
+            .devices
+            .iter()
+            .map(|d| kiseki_api::DeviceDiagnostics {
+                name: d.name.clone(),
+                clock_ppm: finite(d.ppm).unwrap_or(0.0),
+                clock_uncertainty_us: finite(d.uncertainty.as_secs_f64() * 1e6).unwrap_or(0.0),
+                clock_samples: d.samples as u64,
+                link: link(&d.link),
+            })
+            .collect(),
+        clock_samples: s.clock_samples,
+        heaters: s
+            .heaters
+            .iter()
+            .map(|h| kiseki_api::HeaterDiagnostics {
+                name: h.name.clone(),
+                c_per_code: h.resolution.and_then(finite),
+            })
+            .collect(),
+        motor_position: s.motor_position.map(|p| p.and_then(finite)),
+        mesh: s.mesh_readout.map(|r| kiseki_api::MeshCorrection {
+            x: r.x,
+            y: r.y,
+            logical_z: r.logical_z,
+            motor_z: r.motor_z,
+            mesh: r.mesh,
+            fade: r.fade,
+        }),
+        motors: s
+            .motors
+            .iter()
+            .map(|m| kiseki_api::MotorDiagnostics {
+                stepper: m.stepper.clone(),
+                device: m.device.clone(),
+                index: m.index,
+                usteps: m.usteps,
+                mm: m.mm,
+            })
+            .collect(),
+        sim_toolhead: sim.map(|d| d.toolhead),
+        can_bus: sim
+            .and_then(|d| d.can_frames)
+            .map(|frames| kiseki_api::CanBusDiagnostics { frames }),
+    }
+}
+
+/// The heater hold summary (`HeaterHold`) of every heater.
+pub(crate) fn holds(v: &[HeaterStatus]) -> Vec<kiseki_api::HeaterHold> {
+    v.iter()
+        .map(|h| kiseki_api::HeaterHold {
+            name: h.name.clone(),
+            target: h.hold.map(|x| x.target),
+            min: h.hold.map(|x| x.min),
+            max: h.hold.map(|x| x.max),
+            samples: h.hold.map_or(0, |x| x.samples),
+            temp: h.temp.and_then(finite),
+            target_now: h.target,
+        })
+        .collect()
 }
 
 pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus) -> JobStatus {

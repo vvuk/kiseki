@@ -818,6 +818,7 @@ fn two_clients_see_one_consistent_state() {
     let strip = |d: &StateDoc| StateDoc {
         t_s: 0.0,
         heaters: Vec::new(),
+        diagnostics: None,
         ..d.clone()
     };
     assert_eq!(strip(&last_state), strip(&got));

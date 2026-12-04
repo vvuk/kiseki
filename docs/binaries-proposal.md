@@ -828,15 +828,15 @@ Capability table (every standalone capability against its replacement):
 | `machine` (interactive prompt, real time) | daemon `kiseki-printer --config FILE [--sim]` + `kiseki-cli console` | the console teaches the old words (decision row of ksk-mtl4) |
 | REPL: quit gate (`quit` twice) and release warnings | none needed | a client that ends releases nothing; the motors release on `disable`, estop, daemon stop |
 | REPL: end of input releases the motors | none needed | as above; ending a one-shot runs the daemon's shutdown (decision 4) |
-| `status` | `kiseki-cli status`, `state.get` | see gap 2: clock and driver-release diagnostics are not in the state document |
+| `status` | `kiseki-cli status [--verbose]`, `state.get` | gap 2, closed by ksk-5mvm: drivers not yet released and forced fans in `status`; clock figures, background samples, link counters and the simulated toolhead under `--verbose` (`diagnostics` in the state document) |
 | `endstops` | `kiseki-cli endstops`, `machine.endstops` | |
 | `home [x y z]` | `kiseki-cli home`, `G28` | |
 | `move X Y Z F` | `G1`/`G0` | |
-| `position` | `M114`, state `position` | |
+| `position` | `M114`, state `position`; `kiseki-cli status --verbose` | motor-frame position, the bed mesh line (`motor - logical = mesh x fade`) and every motor in microsteps (ksk-5mvm; were ksk-km1o, ksk-gnj9) |
 | `enable` / `disable` / `recover` | `kiseki-cli enable` / `disable` / `recover` | |
 | `shutdown` | `kiseki-cli estop` (latched) or `M84` with heaters off | dropped by section 5 |
 | `sleep S` | console `sleep S`; `G4` | |
-| `temps` | `kiseki-cli temps` | see gap 2 (control mode, °C per ADC code, fan forced on); thermal warnings are `warn` events `thermal: ...` (gap 3, closed in the gap round) |
+| `temps` | `kiseki-cli temps [--verbose]` | gap 2 closed by ksk-5mvm (control mode and °C per ADC code under `--verbose`, a forced fan in `status`); thermal warnings are `warn` events `thermal: ...` (gap 3, closed in the gap round) |
 | `heat H T` / `wait H` | `M104`/`M140`, `M109`/`M190` | a heater neither extruder nor bed: OPEN (section 5) |
 | `fan F D` | `SET_FAN FAN=F SPEED=D` | |
 | `led L B` | `SET_LED LED=L BRIGHTNESS=B` | |
@@ -849,7 +849,7 @@ Capability table (every standalone capability against its replacement):
 | `eddy-probe-calibrate start/accept/abort` | `kiseki-cli eddy start/accept/abort` | machine-layer messages now name these |
 | `force-move ...` | `kiseki-cli force-move`, `FORCE_MOVE`, `machine.force_move` | |
 | any G-code line | `gcode.run`, `exec`, console | |
-| `gcode FILE\|-` | `kiseki-printer ... exec --file FILE\|- --stats` | per-device CAN frames are in the statistics; see gap 4 (simulated bus total) |
+| `gcode FILE\|-` | `kiseki-printer ... exec --file FILE\|- --stats` | per-device CAN frames, link counters, the simulated CAN bus total and load (gap 4) and the heater hold lines (ksk-5mvm; were ksk-v9hw, ksk-pylt) |
 | `print FILE` (progress line, `p`/`r`/`c` keys, Ctrl-C cancels, second halts) | `kiseki-printer ... run FILE` (alias `print`) | second signal estops (latched in memory); exit codes of section 2 |
 | `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | the same `kiseki-printer` options | |
 | `--pty`, `--sim-start`, `--sim-scale`, `--sim-bed-tilt`, `--sim-bed-surface` | `--sim-pty` and the same `--sim-*` options | |
@@ -857,7 +857,7 @@ Capability table (every standalone capability against its replacement):
 | SIGINT/SIGTERM: halt, motors kept enabled, exit 130 | one-shot: first signal cancels or aborts (130), second estops (131); the daemon's shutdown releases the motors | decided in section 2 and decision 4 |
 | `print` on real devices exits without releasing the motors | a one-shot ends through the daemon's shutdown (motors released) | decision 4 |
 
-Gaps with no replacement in the first round (1 and 3 are closed by the gap round below; 2 and 4 are beans):
+Gaps with no replacement in the first round (1 and 3 are closed by the gap round below; 2, 4, the mesh readout, the microsteps and the heater hold lines by ksk-5mvm, "Printer diagnostics in the state document", below):
 
 1. **Eddy poll timing.** `eddy-probe` printed the device's poll
    statistics (polls with data since the last query, each poll's min,
@@ -901,3 +901,26 @@ Gap round (simulator only; the shapes in B and C are PROPOSED in
 | CAN build of the daemon | no feature (fix round, PROPOSED in `docs/decisions.md`): SocketCAN is compiled whenever the target is Linux (`kiseki-link`'s `socketcan_io` under `cfg(all(feature = "std", target_os = "linux"))`, the `socketcan` dependency Linux-only; every crate above gates by `cfg(target_os = "linux")`); the `socketcan` feature is gone from `kiseki-link`, `kiseki-host`, `kiseki-sim`, `kiseki-machine`, `kiseki-device` and `kiseki-printer`; on another OS a CAN device is refused at bring-up; the vcan tests are `#[ignore]`d with their setup named | the crates' `Cargo.toml`; `docs/development.md` "SocketCAN"; user guide pages 1, 4 and 5 | builds; vcan tests not run (no `vcan0` here); no CAN hardware run |
 | 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/eddy.rs` `status_reports_poll_timing_and_far_advice` |
 | 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |
+
+### Printer diagnostics in the state document (ksk-5mvm; simulator only)
+
+The five readouts left without a replacement (gaps 2 and 4, the bed mesh
+readout, motor microsteps, the heater hold line; beans ksk-dtbw,
+ksk-km1o, ksk-gnj9, ksk-v9hw, ksk-pylt, merged) are back, kept by the
+daemon (user decisions 2026-12-03 in `docs/decisions.md`). What is in the
+state document and how it is published: `docs/daemon-proposal.md`
+section 17. Clients:
+
+| old readout | now |
+|---|---|
+| `status`: clock ppm, uncertainty, samples per device; background samples | `kiseki-cli status --verbose`: `device NAME: clock +47.2 ppm, uncertainty 289.2 us, 30 samples; link sent ... received ...` and `background clock samples: N` |
+| `status`: drivers not yet confirmed released | `kiseki-cli status` (always): `drivers not yet confirmed released (retried every second): NAMES` |
+| `status`: simulated toolhead | `kiseki-cli status --verbose`: `simulated toolhead: X.. Y.. Z..` (`--sim`) |
+| `temps`: control mode, °C per ADC code | `kiseki-cli temps --verbose` (and `status --verbose`): `  heater NAME: duty D %, bang-bang, 0.14 °C/ADC code here` |
+| `temps`: fan forced on by the device | `kiseki-cli status`: `fan NAME: 100 % (forced on by the device: heater link or cooling backstop)` |
+| `position`: mesh readout, microsteps | `kiseki-cli status --verbose`: `motor position: X.. Y.. Z..`, `  bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`, `  stepper NAME: DEV:I at N usteps (MM mm)` |
+| `gcode` on a CAN simulation: bus frames and load | `exec --file --stats` / `kiseki-cli batch --stats`: `  simulated CAN bus: N frames, R/s over the run, R/s over the planned motion (L % of classic CAN at 1000 kbit/s)` and per device `  link NAME: sent ... received ...` |
+| `gcode`: heater hold line | the same statistics and the end of a job (`kiseki-printer run`, `kiseki-cli print`): `  heater NAME: held T °C within -a/+b °C over N readings; now T °C, target T °C` |
+
+`M114` is unchanged (logical position only).
+

@@ -227,6 +227,12 @@ pub fn run_job(
         &fin,
         machine.as_deref(),
     )));
+    // The heater hold summary of the job that just ended.
+    if let Some(j) = state.as_ref().and_then(|d| d.last_job.as_ref()) {
+        for h in &j.heaters {
+            out(Out::Final(kiseki_api::text::hold_line(h)));
+        }
+    }
     if let Some(code) = stopped_code(sig).filter(|c| *c == EXIT_HALTED) {
         return code;
     }

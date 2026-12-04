@@ -591,7 +591,7 @@ socket).
 
 | method | class | result | notes |
 |---|---|---|---|
-| `state.get` | read | `StateDoc` | the last published document |
+| `state.get` | read | `StateDoc` | the last published document (with `diagnostics` since ksk-5mvm, section 17) |
 | `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `state` subscriber gets the document at once, a new `event` subscriber the kept log (500), a new `job` subscriber the running job's status |
 | (event) `thermal: ...` | — | `warn` event | added by the binaries slice 6 gap round (`docs/binaries-proposal.md` section 24): a thermal warning that is not a fault (a temperature sensor failing or reading again, a `cool` fan at its fault duty), drained by the publisher after each refresh without waiting for the machine lock, one event per change (PROPOSED) |
 | `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
@@ -1452,3 +1452,76 @@ queued before it (bean ksk-a82d); pressure advance tuning (`M900`,
 `SET_PRESSURE_ADVANCE`) and parking or filament moves while paused are
 refused (later features); the injected-line count is not in the state
 document.
+
+## 17. Printer diagnostics in the state document (2026-12-03, ksk-5mvm; simulator only)
+
+User decisions of 2026-12-03 (`docs/decisions.md` "Printer diagnostics
+in the state document"): the daemon keeps these facts, clients only
+decide what to print; they are refreshed at the periodic rate or on an
+explicit request and never cause a state push by themselves.
+
+**Where.** The publisher already looks at the machine every
+`STATE_INTERVAL` (250 ms) with one `Machine::try_status` (never waiting
+for the lock) and rebuilds the document on every look, whether it sends
+it or not; `state.get` answers from that document. So the diagnostics
+are one optional object `diagnostics` in the same `StateDoc`, built from
+the same look: `Machine::status` now also carries the motors (as
+`Machine::position`), the motor-frame toolhead, the mesh readout and each
+link's hub counters, all computed under the lock that look already
+holds, so the lock is held no longer in any way that matters (a few
+float operations per motor) and no new lock is taken. The simulator's
+figures come from a closure the link source hands over (`Links::sim`),
+called by the publisher outside the machine lock. The decision to send
+is `same_but_time`, which now ignores `diagnostics` as it ignores `t_s`
+and `machine_age_s`: a document whose only difference is a diagnostic
+figure is stored (so `state.get` sees it) and not sent. A document sent
+for another reason carries the diagnostics of that look. No new method:
+an explicit `state.get` returns the values as of the last look (at most
+one period old while the machine lock is free; `machine_age_s` says how
+old, exactly as for the rest of the machine part). Nothing here sits on
+the intake or in front of an estop.
+
+**Fields** (all additive, `serde(default)`, so an older client parses):
+
+| where | field | unit / meaning |
+|---|---|---|
+| `machine.devices[]` | `drivers_unreleased` | faulted: release started, not confirmed (a change: pushed) |
+| `heaters[]` | `control` | controller name (`bang-bang`, `model`, ...) |
+| `fans[]` | `forced` | full power because of its heater link (a change: pushed) |
+| `diagnostics.devices[]` | `clock_ppm`, `clock_uncertainty_us`, `clock_samples` | clock model: ppm against nominal, µs now, samples in the model |
+| `diagnostics.devices[].link` | `sent_messages`, `sent_bytes`, `received_messages`, `received_bytes` | host relay hub counters since bring-up: messages written (client, stop, alive), bytes of client messages before framing, datagrams and bytes read |
+| `diagnostics` | `clock_samples` | background clock samples since bring-up |
+| `diagnostics.heaters[]` | `c_per_code` | °C per ADC code at the current temperature |
+| `diagnostics` | `motor_position` | toolhead in the motor frame (bed mesh in force not removed), mm; `null` unhomed |
+| `diagnostics` | `mesh` | with a mesh in force: `x`, `y`, `logical_z`, `motor_z`, `mesh`, `fade` (`motor_z - logical_z == mesh * fade`), where the motors stand |
+| `diagnostics.motors[]` | `stepper`, `device`, `index`, `usteps`, `mm` | whole microsteps and machine-frame mm (predicted from the streams while a run streams) |
+| `diagnostics` | `sim_toolhead` | `--sim`: the simulated toolhead from the emitted microsteps, mm (its Z has the simulator's own origin) |
+| `diagnostics` | `can_bus.frames` | `--sim` with a simulated CAN bus: every frame on it since the simulator started |
+
+No bus load in the state document (a cumulative load has no meaning, and
+USB or SocketCAN cannot know one). Run statistics: `gcode.batch` with
+`stats` adds `heaters` (`HeaterHold`: `target`, `min`, `max`, `samples`
+of the last target that settled, `temp` and `target_now` at the end),
+`links` (each device's counters over the batch) and `can_bus` (`frames`,
+`bit_rate` 1000000, `load` over the planned motion at 125 bits per
+frame; simulated bus only); a finished job's `last_job.heaters` carries
+the same hold summary.
+
+**Tests** (virtual time): `kiseki-printer/tests/diagnostics.rs`
+`diagnostics_alone_never_push_state_and_state_get_is_fresh` (Ender 3,
+homed and idle for 10 s: the clock samples and link counters in
+`state.get` grow; every `state` notification differs from the previous
+one in more than diagnostics (the only other change is the heaters' room
+temperature creeping); with the heaters also ignored the documents at
+both ends are equal; a move pushes with the motor and simulated
+positions of that moment) and
+`trident_diagnostics_mesh_microsteps_can_bus_and_batch_stats` (Trident
+on a simulated CAN bus with a bed mesh: `motor - logical = mesh x fade`,
+the motor-frame Z offset, microsteps, bus frames, control modes and
+resolution, the verbose text; a heated batch: link counters, bus load,
+the hold at 60 °C); `core.rs` `diag_tests::diagnostics_are_not_a_change`;
+`kiseki-printer/tests/oneshot.rs` (the hold line after a job's end
+line); `text.rs` and `client.rs` unit tests. Not on hardware: the
+hwtest beans that read these figures (038, 065, 145, 146, 180) name the
+commands.
+

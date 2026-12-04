@@ -71,6 +71,7 @@ fn state() -> StateDoc {
                 name: "main".into(),
                 board: "btt-skr-mini-e3-v3".into(),
                 link_failed: Some("link lost".into()),
+                drivers_unreleased: true,
             }],
             lock_hold_max_s: 0.25,
         }),
@@ -80,10 +81,12 @@ fn state() -> StateDoc {
             temp: Some(204.5),
             target: 205.5,
             duty: 0.5,
+            control: Some("bang-bang".into()),
         }],
         fans: vec![FanState {
             name: "part".into(),
             duty: 0.5,
+            forced: true,
         }],
         sensors: vec![SensorState {
             name: "chamber".into(),
@@ -100,6 +103,7 @@ fn state() -> StateDoc {
         last_job: Some(JobReport {
             status: job_status(),
             output: vec!["X:1.000 Y:2.000".into()],
+            heaters: vec![heater_hold()],
         }),
         queue: QueueState {
             running: Some("job.start".into()),
@@ -112,6 +116,63 @@ fn state() -> StateDoc {
             y: -0.2,
             z: -0.05,
         },
+        diagnostics: Some(diagnostics()),
+    }
+}
+
+fn link_counters() -> LinkCounters {
+    LinkCounters {
+        sent_messages: 120,
+        sent_bytes: 4096,
+        received_messages: 130,
+        received_bytes: 2048,
+    }
+}
+
+fn heater_hold() -> HeaterHold {
+    HeaterHold {
+        name: "hotend".into(),
+        target: Some(205.0),
+        min: Some(-0.5),
+        max: Some(0.5),
+        samples: 40,
+        temp: Some(204.5),
+        target_now: 205.0,
+    }
+}
+
+fn diagnostics() -> Diagnostics {
+    Diagnostics {
+        devices: vec![DeviceDiagnostics {
+            name: "main".into(),
+            clock_ppm: 12.5,
+            clock_uncertainty_us: 1.5,
+            clock_samples: 32,
+            link: link_counters(),
+        }],
+        clock_samples: 64,
+        heaters: vec![HeaterDiagnostics {
+            name: "hotend".into(),
+            c_per_code: Some(0.25),
+        }],
+        motor_position: [Some(10.5), Some(20.5), Some(0.55)],
+        mesh: Some(MeshCorrection {
+            x: 10.5,
+            y: 20.5,
+            logical_z: 0.5,
+            motor_z: 0.55,
+            mesh: 0.05,
+            fade: 1.0,
+        }),
+        motors: vec![MotorDiagnostics {
+            stepper: "x".into(),
+            device: "main".into(),
+            index: 0,
+            usteps: 1680,
+            mm: 10.5,
+        }],
+        sim_toolhead: Some([10.5, 20.5, 0.55]),
+        can_bus: Some(CanBusDiagnostics { frames: 5000 }),
     }
 }
 
@@ -543,6 +604,16 @@ fn fixture() -> Value {
                         least_queued_s: 0.0,
                         below_guarantee_s: 0.0,
                     }],
+                    heaters: vec![heater_hold()],
+                    links: vec![BatchLinkStats {
+                        name: "main".into(),
+                        link: link_counters(),
+                    }],
+                    can_bus: Some(BatchCanBus {
+                        frames: 500,
+                        bit_rate: 1_000_000,
+                        load: Some(0.25),
+                    }),
                 }),
                 machine: "ready (motors enabled)".into(),
             }),

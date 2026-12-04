@@ -31,20 +31,18 @@ Implementation: none named by a bean id (see "Closes" below)
   heated: bed 60 °C, hotend 205 °C, part fan
   off/half/full on layers 0/1/2, cool-down); watch the summary lines at
   the end. Repeat on the CoreXY with the EBB36 (hotend and extruder on CAN).
-  No replacement yet (bean ksk-pylt): the standalone `gcode` also printed a heater hold
-  line per heater (`heater hotend: held 205.0 °C within ...`); `--stats`
-  prints the motion and device lines only, so the hold band has to be
-  read from `kiseki-cli temps` against a daemon (`kiseki-cli batch FILE
-  --stats` instead of the one-shot) or from the telemetry tap until it is
-  added.
+  `--stats` ends with one hold line per heater (ksk-5mvm):
+  `  heater hotend: held 205.0 °C within -a/+b °C over N readings; now T °C, target T °C`
+  (the last target that settled; the file's cool-down at the end sets
+  target 0, so the line is that of the print target), then
+  `  link main: sent ...` per device.
 - **Expected:** extrusion refused before M109 has heated the hotend (try
   `kiseki-printer --config ... exec M17 'G1 E1'` on a cold machine first:
   "below `min-extrude-temp`", exit 1); no pause
   between moves, no fault, `least queued motion` at or above 100 ms on
   every device; the summary's `heater hotend: held 205.0 °C within ...`
   within ± 4 °C (bang-bang, hysteresis 2) and the bed within ± 3 °C
-  (WAITING on bean ksk-pylt: that summary line is not printed until it
-  is built; this expectation cannot be checked before); the
+  (the `--stats` hold line); the
   part fan changes at the layer starts, not when the file is read (the host
   reads ahead); heaters off and the fan stopped after the last move. Pull
   the hotend thermistor plug mid-print once (second run, a few layers in):

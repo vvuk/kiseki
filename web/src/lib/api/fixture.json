@@ -149,6 +149,59 @@
           "file": "printers/trident.kdl",
           "ok": true
         },
+        "diagnostics": {
+          "can_bus": {
+            "frames": 5000
+          },
+          "clock_samples": 64,
+          "devices": [
+            {
+              "clock_ppm": 12.5,
+              "clock_samples": 32,
+              "clock_uncertainty_us": 1.5,
+              "link": {
+                "received_bytes": 2048,
+                "received_messages": 130,
+                "sent_bytes": 4096,
+                "sent_messages": 120
+              },
+              "name": "main"
+            }
+          ],
+          "heaters": [
+            {
+              "c_per_code": 0.25,
+              "name": "hotend"
+            }
+          ],
+          "mesh": {
+            "fade": 1.0,
+            "logical_z": 0.5,
+            "mesh": 0.05,
+            "motor_z": 0.55,
+            "x": 10.5,
+            "y": 20.5
+          },
+          "motor_position": [
+            10.5,
+            20.5,
+            0.55
+          ],
+          "motors": [
+            {
+              "device": "main",
+              "index": 0,
+              "mm": 10.5,
+              "stepper": "x",
+              "usteps": 1680
+            }
+          ],
+          "sim_toolhead": [
+            10.5,
+            20.5,
+            0.55
+          ]
+        },
         "eddy": {
           "calibrated": {
             "freq_hz": [
@@ -210,6 +263,7 @@
         "fans": [
           {
             "duty": 0.5,
+            "forced": true,
             "name": "part"
           }
         ],
@@ -220,6 +274,7 @@
         },
         "heaters": [
           {
+            "control": "bang-bang",
             "duty": 0.5,
             "name": "hotend",
             "target": 205.5,
@@ -245,6 +300,17 @@
         },
         "last_error": "device `main` does not answer",
         "last_job": {
+          "heaters": [
+            {
+              "max": 0.5,
+              "min": -0.5,
+              "name": "hotend",
+              "samples": 40,
+              "target": 205.0,
+              "target_now": 205.0,
+              "temp": 204.5
+            }
+          ],
           "output": [
             "X:1.000 Y:2.000"
           ],
@@ -285,6 +351,7 @@
           "devices": [
             {
               "board": "btt-skr-mini-e3-v3",
+              "drivers_unreleased": true,
               "link_failed": "link lost",
               "name": "main"
             }
@@ -718,6 +785,11 @@
         }
       ],
       "stats": {
+        "can_bus": {
+          "bit_rate": 1000000,
+          "frames": 500,
+          "load": 0.25
+        },
         "devices": [
           {
             "below_guarantee_s": 0.0,
@@ -730,8 +802,30 @@
         ],
         "distance_mm": 10.0,
         "dwells": 0,
+        "heaters": [
+          {
+            "max": 0.5,
+            "min": -0.5,
+            "name": "hotend",
+            "samples": 40,
+            "target": 205.0,
+            "target_now": 205.0,
+            "temp": 204.5
+          }
+        ],
         "junction_max": 0.0,
         "junction_mean": 0.0,
+        "links": [
+          {
+            "link": {
+              "received_bytes": 2048,
+              "received_messages": 130,
+              "sent_bytes": 4096,
+              "sent_messages": 120
+            },
+            "name": "main"
+          }
+        ],
         "machine_s": 12.5,
         "min_queue_time_s": 0.1,
         "moves": 1,
@@ -935,6 +1029,59 @@
         "file": "printers/trident.kdl",
         "ok": true
       },
+      "diagnostics": {
+        "can_bus": {
+          "frames": 5000
+        },
+        "clock_samples": 64,
+        "devices": [
+          {
+            "clock_ppm": 12.5,
+            "clock_samples": 32,
+            "clock_uncertainty_us": 1.5,
+            "link": {
+              "received_bytes": 2048,
+              "received_messages": 130,
+              "sent_bytes": 4096,
+              "sent_messages": 120
+            },
+            "name": "main"
+          }
+        ],
+        "heaters": [
+          {
+            "c_per_code": 0.25,
+            "name": "hotend"
+          }
+        ],
+        "mesh": {
+          "fade": 1.0,
+          "logical_z": 0.5,
+          "mesh": 0.05,
+          "motor_z": 0.55,
+          "x": 10.5,
+          "y": 20.5
+        },
+        "motor_position": [
+          10.5,
+          20.5,
+          0.55
+        ],
+        "motors": [
+          {
+            "device": "main",
+            "index": 0,
+            "mm": 10.5,
+            "stepper": "x",
+            "usteps": 1680
+          }
+        ],
+        "sim_toolhead": [
+          10.5,
+          20.5,
+          0.55
+        ]
+      },
       "eddy": {
         "calibrated": {
           "freq_hz": [
@@ -996,6 +1143,7 @@
       "fans": [
         {
           "duty": 0.5,
+          "forced": true,
           "name": "part"
         }
       ],
@@ -1006,6 +1154,7 @@
       },
       "heaters": [
         {
+          "control": "bang-bang",
           "duty": 0.5,
           "name": "hotend",
           "target": 205.5,
@@ -1031,6 +1180,17 @@
       },
       "last_error": "device `main` does not answer",
       "last_job": {
+        "heaters": [
+          {
+            "max": 0.5,
+            "min": -0.5,
+            "name": "hotend",
+            "samples": 40,
+            "target": 205.0,
+            "target_now": 205.0,
+            "temp": 204.5
+          }
+        ],
         "output": [
           "X:1.000 Y:2.000"
         ],
@@ -1071,6 +1231,7 @@
         "devices": [
           {
             "board": "btt-skr-mini-e3-v3",
+            "drivers_unreleased": true,
             "link_failed": "link lost",
             "name": "main"
           }

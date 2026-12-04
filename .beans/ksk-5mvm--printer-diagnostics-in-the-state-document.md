@@ -1,0 +1,25 @@
+---
+# ksk-5mvm
+title: Printer diagnostics in the state document
+status: in-progress
+type: feature
+created_at: 2026-12-04T01:39:38Z
+updated_at: 2026-12-04T01:39:38Z
+parent: ksk-jlr9
+---
+
+Merges ksk-dtbw, ksk-km1o, ksk-gnj9, ksk-v9hw, ksk-pylt (user decision 2026-12-03). The daemon keeps clock figures, driver release, heater control mode and ADC resolution, forced fans, motor-frame position, bed-mesh correction, motor microsteps, the simulated toolhead and link counters in the state document (diagnostics never cause a state push by themselves), and the heater hold summary and link/CAN-bus counters in gcode.batch statistics and a job's end summary. Clients: kiseki-cli status/temps [--verbose], batch --stats, exec --file --stats, run/print.
+
+- [x] API types, fixture, web types
+- [x] daemon: diagnostics in the state document, not a change for the publisher
+- [x] batch stats and job end: hold summary, link counters, CAN bus
+- [x] kiseki-cli status/temps --verbose, hold lines
+- [x] tests (virtual time)
+- [x] docs, decisions, hwtest beans
+- [ ] independent review
+
+Hardware tests that read these figures (none new; their procedures name the commands, not run since): hwtest 038 (ksk-u7ed, microsteps), 065 (ksk-xe5h, hold summary), 145 (ksk-dbrm) and 146 (ksk-0ctp) (mesh line), 180 (ksk-o6np, forced fan).
+
+## Progress (builder round 1)
+
+Built on the simulator: `diagnostics` in `StateDoc` (ignored by the publisher's change test), `drivers_unreleased`, `control`, `forced`; `gcode.batch` stats `heaters`, `links`, `can_bus`; `last_job.heaters`; `kiseki-cli status|temps --verbose`, hold lines after `print`/`run` and in `--stats`. Docs: `docs/daemon-proposal.md` section 17, `docs/binaries-proposal.md` section 24, `docs/decisions.md`, user guide page 9, dev chapter 12, AGENTS.md. Awaiting review.

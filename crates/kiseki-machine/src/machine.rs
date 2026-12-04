@@ -462,6 +462,10 @@ pub struct DeviceStatus {
     pub samples: usize,
     /// Link failure, if any.
     pub link_failed: Option<String>,
+    /// Link counters of the host side (the relay hub): messages written
+    /// to the link (client and priority), bytes of the client messages
+    /// (datagram bytes before link framing), datagrams and bytes read.
+    pub link: kiseki_host::relay::LinkWriteStats,
 }
 
 /// Machine status.
@@ -503,6 +507,15 @@ pub struct Status {
     pub neopixels: Vec<crate::NeopixelStatus>,
     /// The bed mesh held and whether it is in force ([`Machine::bed_mesh`]).
     pub mesh: Option<(crate::BedMesh, bool)>,
+    /// Motors (as [`Machine::position`]: predicted from the streams while a
+    /// run streams, else where they stand).
+    pub motors: Vec<MotorPosition>,
+    /// The toolhead in the motor frame (the bed mesh in force not
+    /// removed), from the same motor positions; `None` for an axis that is
+    /// not homed.
+    pub motor_position: [Option<f64>; 3],
+    /// With a bed mesh in force, [`Machine::mesh_readout`].
+    pub mesh_readout: Option<crate::MeshReadout>,
 }
 
 /// Faulted release of one device.
@@ -1779,6 +1792,7 @@ impl Machine {
                     uncertainty: d.clock.uncertainty(now),
                     samples: d.clock.len(),
                     link_failed: g.hub.link_failed(i),
+                    link: g.hub.link_stats(i).unwrap_or_default(),
                 })
                 .collect(),
             clock_samples: g.clock_samples,
@@ -1798,7 +1812,37 @@ impl Machine {
             leds: g.thermal.led_status(),
             neopixels: g.thermal.pixels.iter().map(|p| p.status()).collect(),
             mesh: g.mesh.clone().map(|m| (m, g.comp().is_some())),
+            motors: Self::motors_of(g),
+            motor_position: {
+                let raws: Vec<RawPosition> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
+                let mm: Vec<f64> = g
+                    .motors
+                    .iter()
+                    .zip(&raws)
+                    .map(|(m, &r)| m.mm_at(r))
+                    .collect();
+                let p = g.kin.toolhead_from_motors(&mm);
+                [0, 1, 2].map(|i| g.homed[i].then_some(p[i]))
+            },
+            mesh_readout: g.mesh_readout(),
         }
+    }
+
+    fn motors_of(g: &Inner) -> Vec<MotorPosition> {
+        g.motors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let r = g.live_raw(i);
+                MotorPosition {
+                    stepper: m.stepper.clone(),
+                    device: g.cfg.devices[m.device].name.clone(),
+                    index: m.index,
+                    usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
+                    mm: m.mm_at(r),
+                }
+            })
+            .collect()
     }
 
     /// Toolhead and motor positions.

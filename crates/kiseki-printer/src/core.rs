@@ -103,6 +103,12 @@ const ESTOP_DURING_RECOVER: &str = "emergency stop (during a machine.recover)";
 /// (`no-device`; decision 6). Only then: after a fault or a lost link the
 /// daemon waits for a `session.reconnect`.
 pub const BRING_UP_RETRY: Duration = Duration::from_secs(2);
+/// Bit rate the load of a simulated CAN bus is computed at (the
+/// simulator does not model bit timing), bit/s.
+const SIM_CAN_BIT_RATE: u64 = 1_000_000;
+/// Bits of one 8-byte classic CAN frame, stuffing included (the figure
+/// the load is computed with).
+const CAN_FRAME_BITS: f64 = 125.0;
 /// The reason of an API emergency stop (the machine's fault reason).
 pub const ESTOP_REASON: &str = "emergency stop (api)";
 /// The machine's fault reason after a SIGUSR1 emergency stop.
@@ -121,7 +127,13 @@ pub struct Links {
     pub notes: Vec<String>,
     /// Runs after the session's machine is gone (a simulator stops here).
     pub on_close: Option<Box<dyn FnOnce() + Send>>,
+    /// A simulator's own figures for the diagnostics (`--sim`): read by
+    /// the publisher outside the machine lock; must not block.
+    pub sim: Option<SimDiagFn>,
 }
+
+/// Reads a simulator's figures ([`Links::sim`]).
+pub type SimDiagFn = Arc<dyn Fn() -> convert::SimDiag + Send + Sync>;
 
 /// Opens the device links for a bring-up: a simulated printer
 /// ([`crate::sim_source`]) or the config's real devices
@@ -367,6 +379,8 @@ struct Live {
     /// The latch file could not be read, written or removed: shown in the
     /// state's `last_error` until a later write or remove succeeds.
     latch_file_error: Option<String>,
+    /// The session's simulator figures ([`Links::sim`]).
+    sim: Option<SimDiagFn>,
 }
 
 /// The last look at the machine.
@@ -383,6 +397,8 @@ struct Snap {
     /// the machine lock keeps the previous `eddy` with its own time, never
     /// this look's).
     eddy_at: Instant,
+    /// The simulator's figures at the look (`--sim`).
+    sim: Option<convert::SimDiag>,
 }
 
 struct Published {
@@ -782,6 +798,7 @@ impl Shared {
             }
         };
         let job = job.as_ref().map(convert::job_status);
+        let diagnostics = snap.map(|s| convert::diagnostics(&s.status, s.sim));
         let (machine, heaters, fans, sensors, leds, machine_age_s) = match snap {
             Some(s) => (
                 Some(kiseki_api::MachineState {
@@ -819,6 +836,7 @@ impl Shared {
             ext: BTreeMap::new(),
             eddy,
             gcode_offset: convert::gcode_offset(self.gcode_offset.get()),
+            diagnostics,
         }
     }
 
@@ -875,6 +893,9 @@ impl Shared {
             .as_ref()
             .map_or(Duration::ZERO, |m| m.longest_lock_hold().0);
         drop(machine);
+        // Outside the machine lock (the simulator has its own).
+        let sim_fn = lock(&self.live).sim.clone();
+        let sim = sim_fn.map(|f| f());
         let _g = lock(&self.build);
         let snap = {
             let mut p = lock(&self.published);
@@ -895,6 +916,7 @@ impl Shared {
                     lock_hold,
                     eddy,
                     eddy_at,
+                    sim,
                 });
             }
             p.snap.clone()
@@ -957,6 +979,9 @@ fn same_but_time(a: &StateDoc, b: &StateDoc) -> bool {
     let strip = |d: &StateDoc| StateDoc {
         t_s: 0.0,
         machine_age_s: 0.0,
+        // Diagnostics alone never make a notification (user decision
+        // 2026-12-03): a clock figure or a step count is not a change.
+        diagnostics: None,
         ..d.clone()
     };
     strip(a) == strip(b)
@@ -1086,6 +1111,7 @@ impl Daemon {
             ext: BTreeMap::new(),
             eddy: None,
             gcode_offset: kiseki_api::GcodeOffsetState::default(),
+            diagnostics: None,
         };
         let shared = Arc::new(Shared {
             gcode_offset: GcodeOffset::default(),
@@ -1128,6 +1154,7 @@ impl Daemon {
                 latch_reason: restored
                     .as_ref()
                     .map(|r| format!("{r} (latched before the daemon restarted)")),
+                sim: None,
                 latch_file_error: restored
                     .as_ref()
                     .filter(|r| r.starts_with(LATCH_UNREADABLE))
@@ -2977,6 +3004,7 @@ impl CommandThread {
             Err(e) => return fail(e),
         };
         self.on_close = links.on_close;
+        let sim = links.sim;
         for n in &links.notes {
             s.event(Level::Info, n.clone());
         }
@@ -3056,6 +3084,7 @@ impl CommandThread {
         let estop = {
             let mut l = lock(&s.live);
             l.machine = Some(m.clone());
+            l.sim = sim;
             l.session = Session::Up;
             l.last_error = None;
             l.latched.then(|| {
@@ -3082,6 +3111,7 @@ impl CommandThread {
             if l.session == Session::Up {
                 l.session = Session::Closing;
             }
+            l.sim = None;
             l.machine.take()
         };
         if let Some(t) = self.tap.take() {
@@ -3114,6 +3144,7 @@ impl CommandThread {
             if l.session == Session::Up {
                 l.session = Session::Closing;
             }
+            l.sim = None;
             l.machine.take()
         };
         // Queued and never started.
@@ -3977,6 +4008,16 @@ impl CommandThread {
             self.it.moves,
             self.it.skipped,
         );
+        let sim_fn = lock(&s.live).sim.clone();
+        let links_of = |m: &Machine| -> Vec<kiseki_api::LinkCounters> {
+            m.status()
+                .devices
+                .iter()
+                .map(|d| convert::link(&d.link))
+                .collect()
+        };
+        let links0 = p.stats.then(|| links_of(m));
+        let bus0 = sim_fn.as_ref().and_then(|f| f().can_frames);
         let mut output = Vec::new();
         let mut failed = None;
         let mut ok = 0;
@@ -4029,6 +4070,32 @@ impl CommandThread {
             let st = m.motion_stats();
             let moves = st.moves - before.moves;
             let names: Vec<String> = m.config().devices.iter().map(|d| d.name.clone()).collect();
+            let planned_s = st.planned_s - before.planned_s;
+            let links1 = links_of(m);
+            let links0 = links0.clone().unwrap_or_default();
+            let links = links1
+                .iter()
+                .enumerate()
+                .map(|(i, l)| kiseki_api::BatchLinkStats {
+                    name: names.get(i).cloned().unwrap_or_default(),
+                    link: links0
+                        .get(i)
+                        .map_or(l.clone(), |b| convert::link_delta(l, b)),
+                })
+                .collect();
+            let can_bus = match (bus0, sim_fn.as_ref().and_then(|f| f().can_frames)) {
+                (Some(a), Some(b)) => {
+                    let frames = b.saturating_sub(a);
+                    Some(kiseki_api::BatchCanBus {
+                        frames,
+                        bit_rate: SIM_CAN_BIT_RATE,
+                        load: (planned_s > 0.0).then(|| {
+                            frames as f64 * CAN_FRAME_BITS / planned_s / SIM_CAN_BIT_RATE as f64
+                        }),
+                    })
+                }
+                _ => None,
+            };
             BatchStats {
                 machine_s: m.clock().elapsed(t0).as_secs_f64(),
                 moves,
@@ -4037,7 +4104,7 @@ impl CommandThread {
                 runs: st.runs - before.runs,
                 stops: st.stops - before.stops,
                 distance_mm: st.distance - before.distance,
-                planned_s: st.planned_s - before.planned_s,
+                planned_s,
                 junction_mean: if moves == 0 {
                     0.0
                 } else {
@@ -4062,6 +4129,9 @@ impl CommandThread {
                         }
                     })
                     .collect(),
+                heaters: convert::holds(&m.temperatures()),
+                links,
+                can_bus,
             }
         });
         BatchResult {
@@ -4287,6 +4357,7 @@ impl CommandThread {
         let last_job = JobReport {
             status: convert::job_status(&report.status),
             output: report.output[from..].to_vec(),
+            heaters: convert::holds(&m.temperatures()),
         };
         write_journal(last_job.status.clone(), last_job.output.clone());
         {
@@ -4389,5 +4460,73 @@ mod tests {
         d.steppers.pop();
         assert!(!same_config(&c, &d));
         assert!(same_config(&c, &c.clone()));
+    }
+}
+
+#[cfg(test)]
+mod diag_tests {
+    use super::same_but_time;
+    use kiseki_api::{
+        ConfigState, DeviceDiagnostics, Diagnostics, LinkCounters, QueueState, Session, StateDoc,
+        Summary,
+    };
+
+    fn doc(samples: u64, uncertainty_us: f64, t_s: f64) -> StateDoc {
+        StateDoc {
+            summary: Summary::Idle,
+            t_s,
+            config: ConfigState {
+                ok: true,
+                file: String::new(),
+                errors: Vec::new(),
+            },
+            session: Session::Up,
+            last_error: None,
+            machine: None,
+            machine_age_s: 0.0,
+            heaters: Vec::new(),
+            fans: Vec::new(),
+            sensors: Vec::new(),
+            leds: Vec::new(),
+            job: None,
+            last_job: None,
+            queue: QueueState {
+                running: None,
+                pending: 0,
+            },
+            ext: Default::default(),
+            eddy: None,
+            diagnostics: Some(Diagnostics {
+                devices: vec![DeviceDiagnostics {
+                    name: "main".into(),
+                    clock_ppm: 3.0,
+                    clock_uncertainty_us: uncertainty_us,
+                    clock_samples: samples,
+                    link: LinkCounters {
+                        sent_messages: samples,
+                        sent_bytes: 0,
+                        received_messages: samples,
+                        received_bytes: 0,
+                    },
+                }],
+                clock_samples: samples,
+                heaters: Vec::new(),
+                motor_position: [None; 3],
+                mesh: None,
+                motors: Vec::new(),
+                sim_toolhead: None,
+                can_bus: None,
+            }),
+        }
+    }
+
+    /// User decision 2026-12-03: a clock figure or a counter changing is
+    /// not a change for the publisher.
+    #[test]
+    fn diagnostics_are_not_a_change() {
+        assert!(same_but_time(&doc(1, 1.0, 0.0), &doc(9, 7.5, 3.0)));
+        let mut other = doc(9, 7.5, 3.0);
+        other.summary = Summary::Printing;
+        assert!(!same_but_time(&doc(1, 1.0, 0.0), &other));
     }
 }

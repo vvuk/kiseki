@@ -88,6 +88,8 @@ export interface DeviceState {
   name: string;
   board: string;
   link_failed: S;
+  /** faulted: driver release started, not yet confirmed */
+  drivers_unreleased: boolean;
 }
 
 export interface MachineState {
@@ -108,11 +110,82 @@ export interface HeaterState {
   temp: N;
   target: number;
   duty: number;
+  /** control mode (bang-bang, model, ...) */
+  control: S;
 }
 
 export interface FanState {
   name: string;
   duty: number;
+  /** at full power because of its heater link */
+  forced: boolean;
+}
+
+/** Host-side link counters of one device since the bring-up. */
+export interface LinkCounters {
+  sent_messages: number;
+  sent_bytes: number;
+  received_messages: number;
+  received_bytes: number;
+}
+
+export interface DeviceDiagnostics {
+  name: string;
+  clock_ppm: number;
+  clock_uncertainty_us: number;
+  clock_samples: number;
+  link: LinkCounters;
+}
+
+export interface HeaterDiagnostics {
+  name: string;
+  /** °C per ADC code at the current temperature */
+  c_per_code: N;
+}
+
+export interface MotorDiagnostics {
+  stepper: string;
+  device: string;
+  index: number;
+  usteps: number;
+  mm: number;
+}
+
+/** motor_z - logical_z == mesh * fade */
+export interface MeshCorrection {
+  x: number;
+  y: number;
+  logical_z: number;
+  motor_z: number;
+  mesh: number;
+  fade: number;
+}
+
+export interface CanBusDiagnostics {
+  frames: number;
+}
+
+/** Diagnostic figures: never by themselves a reason for a state notification. */
+export interface Diagnostics {
+  devices: DeviceDiagnostics[];
+  clock_samples: number;
+  heaters: HeaterDiagnostics[];
+  motor_position: N[];
+  mesh: MeshCorrection | null;
+  motors: MotorDiagnostics[];
+  sim_toolhead: [number, number, number] | null;
+  can_bus: CanBusDiagnostics | null;
+}
+
+/** A heater's hold over a run (the last target that settled). */
+export interface HeaterHold {
+  name: string;
+  target: N;
+  min: N;
+  max: N;
+  samples: number;
+  temp: N;
+  target_now: number;
 }
 
 /** A temperature sensor without a heater. */
@@ -153,6 +226,7 @@ export interface JobStatus {
 export interface JobReport {
   status: JobStatus;
   output: string[];
+  heaters: HeaterHold[];
 }
 
 export interface QueueState {
@@ -182,6 +256,8 @@ export interface StateDoc {
   eddy: EddyState | null;
   /** The live G-code offset, mm (0 at daemon start; kept for its life). */
   gcode_offset: GcodeOffsetState;
+  /** Diagnostic figures while a machine is up. */
+  diagnostics: Diagnostics | null;
 }
 
 /** The live G-code offset, mm. */
@@ -323,6 +399,18 @@ export interface BatchStats {
   unknown_skipped: number;
   min_queue_time_s: number;
   devices: BatchDeviceStats[];
+  heaters: HeaterHold[];
+  links: BatchLinkStats[];
+  can_bus: BatchCanBus | null;
+}
+export interface BatchLinkStats {
+  name: string;
+  link: LinkCounters;
+}
+export interface BatchCanBus {
+  frames: number;
+  bit_rate: number;
+  load: N;
 }
 export interface BatchResult {
   lines: number;

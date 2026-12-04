@@ -30,9 +30,10 @@ pub mod journal;
 pub mod oneshot;
 pub mod server;
 
+pub use crate::convert::SimDiag;
 pub use crate::core::{
     ClientId, ConfigLoader, Daemon, DaemonHandle, DaemonOptions, FatalGuard, FatalHook, LinkSource,
-    Links, LocalClient, SIGNAL_CLIENT, Sink, bring_up_fault_is_benign,
+    Links, LocalClient, SIGNAL_CLIENT, SimDiagFn, Sink, bring_up_fault_is_benign,
 };
 
 use kiseki_machine::sim::{SimOptions, SimPrinter};
@@ -72,6 +73,7 @@ pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
                 links,
                 notes,
                 on_close: None,
+                sim: None,
             })
             .map_err(|e| e.to_string())
     })
@@ -94,9 +96,22 @@ pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
             *g = Some(sim);
         }
         let s = s.clone();
+        let d = s.clone();
+        let sim: crate::SimDiagFn = Arc::new(move || {
+            d.lock()
+                .ok()
+                .and_then(|g| {
+                    g.as_ref().map(|sim| SimDiag {
+                        toolhead: sim.toolhead(),
+                        can_frames: sim.can_bus().map(|b| b.frames()),
+                    })
+                })
+                .unwrap_or_default()
+        });
         Ok(Links {
             links,
             notes,
+            sim: Some(sim),
             on_close: Some(Box::new(move || {
                 let sim = s.lock().ok().and_then(|mut g| g.take());
                 if let Some(sim) = sim {

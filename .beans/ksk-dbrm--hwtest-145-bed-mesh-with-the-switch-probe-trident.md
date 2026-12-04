@@ -41,12 +41,11 @@ Implementation: ksk-lddy
      point with the highest value (H) and the lowest (L) and their values
      (bed X/Y = nozzle X/Y for this check).
   3. *Readout at Z1 (full compensation, fade-start 1).* `G1 X<H> Y<H>
-     Z5`, then `G1 Z1`, then `M114`. Same for L. No replacement yet (bean ksk-km1o): the
-     old `position` also printed the mesh readout (`bed mesh at ...:
-     logical Z.., motor Z.., motor - logical .. = mesh .. x fade ..`,
-     `kiseki_gcode::format_mesh_readout`); neither `M114` nor any
-     `kiseki-cli` command prints it, so the motor-minus-logical check of
-     expected 3 cannot be read until it is added.
+     Z5`, then `G1 Z1`, then `M114` and `kiseki-cli status --verbose`
+     (ksk-5mvm), which prints
+     `motor position: X.. Y.. Z..` and
+     `  bed mesh at X.. Y..: logical Z1.0000, motor Z.., motor - logical +.. = mesh +.. x fade 1.000`.
+     Same for L.
   4. *Gap at Z1.* At H and at L (still at Z1) slide the 1 mm feeler blade
      under the nozzle.
   5. Only after 1 to 4 pass: `G1 Z0.2` at H, at L and at the centre,
@@ -59,7 +58,7 @@ Implementation: ksk-lddy
      re-run before anything else).
   2. 25 points, serpentine; range below `max-range 1` (a bed with more is
      refused and says so); the mesh is 0 at X150 Y150.
-  3. `M114` prints `Z:1.0000` and (no replacement yet, see Do 3) a `motor - logical` equal to
+  3. `M114` prints `Z:1.0000` and `status --verbose` a `motor - logical` equal to
      the mesh value printed by `mesh show` for that point, same sign (+
      at H: the motors raise the nozzle over the high spot; - at L), fade
      1.000.
