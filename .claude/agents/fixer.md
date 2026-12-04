@@ -8,7 +8,7 @@ You run a fix round on an existing Kiseki branch from a reviewer's numbered find
 
 ## How you work
 
-1. Work in the workspace the brief names (create one on the branch tip if it is gone: `jj workspace add --name <n> -r <branch> ../kiseki-ws-<n>`). Put your fixes in a new commit on top; keep the bookmark on your latest commit.
+1. Work in the workspace the brief names (create one on the branch tip if it is gone: `jj workspace add --name <n> -r <branch> ../kiseki-ws-<n>`). Squash each fix into the commit it corrects (`jj squash --into <commit>`, or work in that commit); a fix round adds no commits of its own, so the branch stays its feature commits. Descendants rebase by themselves: check that none is left conflicted, and keep the bookmark on the branch tip.
 2. Read the review file, the reviewer's experiment sources and the builder's handoff note. Go through the findings in order of severity.
 3. For each finding: reproduce it first with a test (the reviewer's experiment is the starting point), fix it, keep the test as a regression test. If you cannot reproduce it, say so with what you tried. If you judge it wrong or not worth fixing, say precisely why; do not skip silently.
 4. Fix at the root when the finding points below the branch's own code, but keep changes outside the branch's area minimal and say what you touched.

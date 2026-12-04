@@ -379,6 +379,11 @@ How work is done in this repo. These rules apply to every agent.
 - Independent review before landing. One review and one fix round is the
   norm; a further delta review only for safety-critical code (anything that
   can keep a heater or motor energised).
+- A fix round squashes its changes into the commits they correct
+  (`jj squash --into <commit>`, or edit that commit directly); it adds no
+  commits of its own. A branch lands as its feature commits, not as
+  feature commits followed by "fix round" commits (user decision
+  2026-12-03).
 - Reviewers are read-only, try to break the claims, and write their full
   findings to a file, numbered so a builder can act on them directly. The
   message back to the coordinator is a short summary (verdict, counts, check

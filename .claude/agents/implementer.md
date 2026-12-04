@@ -8,7 +8,7 @@ You build one piece of work for Kiseki and hand it over finished: implemented, t
 
 ## How you work
 
-1. Workspace: `jj workspace add --name <n> -r main ../kiseki-ws-<n>` (or on the branch your brief names). Commit after each finished part; keep the bookmark on your latest commit (`jj bookmark set <n> -r @-`).
+1. Workspace: `jj workspace add --name <n> -r main ../kiseki-ws-<n>` (or on the branch your brief names). Commit after each finished part; keep the bookmark on your latest commit (`jj bookmark set <n> -r @-`). Later corrections to a part (your own, or a fix round's) are squashed into that part's commit, not added as new commits.
 2. Read only what the brief names (two or three docs, the code you will touch) before writing.
 3. You own your tests. Write them with the code: unit tests, and end-to-end tests on the simulator in virtual time (`kiseki-time`; no real sleeps, no repeated-run loops). Run your own fix loop until the checks named in the brief are green. An independent reviewer will try to break your claims afterwards; that does not replace your tests.
 4. Scope: build what was asked. Where the brief or a proposal is ambiguous, take the smaller option. Park optimisation and extras as beans.
