@@ -1777,6 +1777,19 @@ impl Machine {
 
     fn status_of(g: &Inner) -> Status {
         let now = g.clock().now();
+        // Where the motors are now (from the streams while a run streams),
+        // read once for the stepper lines, the motor position and the
+        // mesh readout alike.
+        let raws: Vec<RawPosition> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
+        let live = {
+            let mm: Vec<f64> = g
+                .motors
+                .iter()
+                .zip(&raws)
+                .map(|(m, &r)| m.mm_at(r))
+                .collect();
+            g.kin.toolhead_from_motors(&mm)
+        };
         Status {
             state: g.state.clone(),
             homed: g.homed,
@@ -1812,35 +1825,24 @@ impl Machine {
             leds: g.thermal.led_status(),
             neopixels: g.thermal.pixels.iter().map(|p| p.status()).collect(),
             mesh: g.mesh.clone().map(|m| (m, g.comp().is_some())),
-            motors: Self::motors_of(g),
-            motor_position: {
-                let raws: Vec<RawPosition> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
-                let mm: Vec<f64> = g
-                    .motors
-                    .iter()
-                    .zip(&raws)
-                    .map(|(m, &r)| m.mm_at(r))
-                    .collect();
-                let p = g.kin.toolhead_from_motors(&mm);
-                [0, 1, 2].map(|i| g.homed[i].then_some(p[i]))
-            },
-            mesh_readout: g.mesh_readout(),
+            motors: Self::motors_of(g, &raws),
+            // One snapshot of the live motor positions for both: the mesh
+            // readout is for the position shown, also mid-move.
+            motor_position: [0, 1, 2].map(|i| g.homed[i].then_some(live[i])),
+            mesh_readout: g.mesh_readout_at(live),
         }
     }
 
-    fn motors_of(g: &Inner) -> Vec<MotorPosition> {
+    fn motors_of(g: &Inner, raws: &[RawPosition]) -> Vec<MotorPosition> {
         g.motors
             .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let r = g.live_raw(i);
-                MotorPosition {
-                    stepper: m.stepper.clone(),
-                    device: g.cfg.devices[m.device].name.clone(),
-                    index: m.index,
-                    usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
-                    mm: m.mm_at(r),
-                }
+            .zip(raws)
+            .map(|(m, &r)| MotorPosition {
+                stepper: m.stepper.clone(),
+                device: g.cfg.devices[m.device].name.clone(),
+                index: m.index,
+                usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
+                mm: m.mm_at(r),
             })
             .collect()
     }
@@ -5103,6 +5105,17 @@ impl Machine {
     /// Every heater's state.
     pub fn temperatures(&self) -> Vec<crate::HeaterStatus> {
         lock(&self.inner).thermal.status()
+    }
+
+    /// Start a run window for the heater hold summary (a batch or a job
+    /// starts): readings from before it never count.
+    pub fn start_heater_window(&self) {
+        lock(&self.inner).thermal.start_window();
+    }
+
+    /// Every heater over the run window ([`Self::start_heater_window`]).
+    pub fn heater_window(&self) -> Vec<crate::HeaterRun> {
+        lock(&self.inner).thermal.window()
     }
 
     /// Every LED's state (`led` nodes).

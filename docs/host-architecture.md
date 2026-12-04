@@ -922,7 +922,8 @@ would be below `position-min` or above `position-max` (a low spot at a low
 Z, where the motors are allowed below the limit): raise Z first.
 `Machine::mesh_readout()` (in the daemon's state document as
 `diagnostics.mesh`, printed by `kiseki-cli status --verbose`; ksk-5mvm) gives
-logical Z, motor Z, the mesh value and fade where the toolhead stands, for
+logical Z, motor Z, the mesh value and fade where the toolhead stands (in
+the state document at the live motor position, also mid-move), for
 the first-use check (hardware tests 145-146). Telemetry
 (`kiseki-machine/src/telemetry.rs`) still reports the motor-frame
 toolhead (bean ksk-ce84): a UI showing it sees Z move by the mesh under the

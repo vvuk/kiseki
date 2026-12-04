@@ -130,7 +130,7 @@ pub fn batch_stats_lines(st: &BatchStats) -> Vec<String> {
         );
         if let Some(l) = b.load {
             line += &format!(
-                " ({:.1} % of classic CAN at {} kbit/s)",
+                " (up to {:.1} % of classic CAN at {} kbit/s)",
                 l * 100.0,
                 b.bit_rate / 1000
             );
@@ -149,21 +149,33 @@ pub fn link_text(l: &LinkCounters) -> String {
     )
 }
 
-/// One heater's hold summary (`exec --file --stats`, a job's end):
-/// `heater NAME: held T °C within -a/+b °C over N readings; now T, target T`.
+/// One heater's hold summary over a run (`exec --file --stats`, a job's
+/// end): `heater NAME: held T °C within -a/+b °C over N readings; now T,
+/// target T`; a target set during the run that had not settled by the
+/// end: `...; target T °C not reached by the end; now T`.
 pub fn hold_line(h: &HeaterHold) -> String {
-    let held = match (h.target, h.min, h.max) {
-        (Some(t), Some(lo), Some(hi)) => format!(
+    let mut parts = Vec::new();
+    if let (Some(t), Some(lo), Some(hi)) = (h.target, h.min, h.max) {
+        let mut held = format!(
             "held {t:.1} °C within {lo:+.1}/{hi:+.1} °C over {} readings",
             h.samples
-        ),
-        _ => "never settled".into(),
-    };
+        );
+        if h.earlier > 0 {
+            held += &format!(" (after {} earlier settled targets)", h.earlier);
+        }
+        parts.push(held);
+    }
     let now = h.temp.map_or("--".into(), |t| format!("{t:.1} °C"));
-    format!(
-        "  heater {}: {held}; now {now}, target {:.1} °C",
-        h.name, h.target_now
-    )
+    if h.target_now > 0.0 && !h.settled_now {
+        parts.push(format!(
+            "target {:.1} °C not reached by the end",
+            h.target_now
+        ));
+        parts.push(format!("now {now}"));
+    } else {
+        parts.push(format!("now {now}, target {:.1} °C", h.target_now));
+    }
+    format!("  heater {}: {}", h.name, parts.join("; "))
 }
 
 /// The bed mesh line: `bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`.
@@ -533,6 +545,8 @@ mod tests {
             min: Some(-0.4),
             max: Some(0.6),
             samples: 120,
+            earlier: 0,
+            settled_now: false,
             temp: Some(204.9),
             target_now: 0.0,
         };
@@ -548,7 +562,27 @@ mod tests {
             temp: None,
             ..h
         };
-        assert!(hold_line(&never).contains("never settled; now --"));
+        assert_eq!(
+            hold_line(&HeaterHold {
+                target_now: 80.0,
+                temp: Some(59.1),
+                ..never.clone()
+            }),
+            "  heater hotend: target 80.0 °C not reached by the end; now 59.1 °C"
+        );
+        assert_eq!(
+            hold_line(&HeaterHold {
+                target_now: 80.0,
+                temp: Some(59.1),
+                target: Some(60.0),
+                min: Some(-1.0),
+                max: Some(-0.6),
+                samples: 27,
+                earlier: 1,
+                ..never
+            }),
+            "  heater hotend: held 60.0 °C within -1.0/-0.6 °C over 27 readings (after 1 earlier settled targets); target 80.0 °C not reached by the end; now 59.1 °C"
+        );
         let m = MeshCorrection {
             x: 10.0,
             y: 20.0,

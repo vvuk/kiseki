@@ -978,7 +978,8 @@ pub struct BatchCanBus {
     pub bit_rate: u64,
     /// Load over the planned motion time at that bit rate (125 bits per
     /// 8-byte classic frame, stuffing included), 0..1; `null` without
-    /// planned motion.
+    /// planned motion. An upper bound: every frame of the run counts
+    /// (heat-up waits and dwells too), over the planned motion time only.
     pub load: Option<f64>,
 }
 
@@ -1383,14 +1384,17 @@ pub struct Diagnostics {
     pub can_bus: Option<CanBusDiagnostics>,
 }
 
-/// One heater's hold over a run (the last target that settled):
-/// readings minus the target once within 1 °C of it, until the target
-/// changed.
+/// One heater's hold over a run (a batch or a job): only readings taken
+/// during the run count. Listed only for a heater that had a non-zero
+/// target at some time in the run and has a reading. `target`..`samples`
+/// are the last target that settled during the run (readings minus the
+/// target once within 1 °C of it, until the target changed, only the
+/// run's readings).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeaterHold {
     /// Heater name.
     pub name: String,
-    /// The target held, °C (`null`: no target ever settled).
+    /// The target held, °C (`null`: no target settled during the run).
     pub target: Option<f64>,
     /// Lowest reading minus the target, °C.
     pub min: Option<f64>,
@@ -1398,6 +1402,13 @@ pub struct HeaterHold {
     pub max: Option<f64>,
     /// Readings counted.
     pub samples: u64,
+    /// Targets that settled during the run before this one.
+    #[serde(default)]
+    pub earlier: u64,
+    /// The target at the end settled during the run (`target` is it);
+    /// false with `target_now` above 0: not reached by the end.
+    #[serde(default)]
+    pub settled_now: bool,
     /// Temperature at the end, °C.
     pub temp: Option<f64>,
     /// Target at the end, °C.

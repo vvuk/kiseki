@@ -136,6 +136,8 @@ fn heater_hold() -> HeaterHold {
         min: Some(-0.5),
         max: Some(0.5),
         samples: 40,
+        earlier: 0,
+        settled_now: true,
         temp: Some(204.5),
         target_now: 205.0,
     }

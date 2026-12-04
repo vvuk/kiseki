@@ -131,7 +131,7 @@ fn strip(d: &StateDoc) -> StateDoc {
 fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
     let r = Rig::new(
         41,
-        load(&root().join("configs/printers/ender3-skr-mini.kdl")),
+        load(&root().join("configs/printers/ender3-skr-mini-test-fixture.kdl")),
         SimOptions::default(),
     );
     let c = r.client();
@@ -315,5 +315,98 @@ fn trident_diagnostics_mesh_microsteps_can_bus_and_batch_stats() {
             .iter()
             .any(|l| l.contains("% of classic CAN at 1000 kbit/s"))
     );
+
+    // Mid-move, the mesh readout is for the motor position shown with it
+    // (one snapshot of the live motor positions).
+    run(&c, "G1 X60 Y200 Z12 F6000");
+    run(&c, "M400");
+    let cc = r.client();
+    let mv = r
+        .clock
+        .spawn("move", move || {
+            run(&cc, "G1 X250 Y50 Z2 F1500");
+        })
+        .unwrap();
+    let mut moving = 0;
+    for _ in 0..20 {
+        r.sleep(100);
+        let d = c.state().unwrap();
+        let g = d.diagnostics.as_ref().unwrap();
+        let mc = g.mesh.as_ref().unwrap();
+        let p = g.motor_position.map(Option::unwrap);
+        assert!(
+            (mc.x - p[0]).abs() < 1e-9
+                && (mc.y - p[1]).abs() < 1e-9
+                && (mc.motor_z - p[2]).abs() < 1e-9,
+            "readout {mc:?} vs motor position {p:?}"
+        );
+        if (p[0] - 60.0).abs() > 1.0 && (p[0] - 250.0).abs() > 1.0 {
+            moving += 1;
+        }
+    }
+    mv.join().unwrap();
+    assert!(moving > 0, "no sample taken mid-move");
+    run(&c, "M104 S0");
+}
+
+/// The heater hold summary covers only the run (a batch): a heater with
+/// no target in it prints nothing, a settled target its own readings, a
+/// target not reached says so, and a second batch does not inherit the
+/// first's readings.
+#[test]
+fn hold_summary_is_per_batch() {
+    let r = Rig::new(
+        43,
+        load(&root().join("configs/printers/ender3-skr-mini-test-fixture.kdl")),
+        SimOptions::default(),
+    );
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    run(&c, "M17");
+    let holds = |lines: &[&str]| {
+        let b = batch(&c, lines);
+        assert!(b.failed.is_none(), "{:?}", b.failed);
+        let st = b.stats.unwrap();
+        let text: Vec<String> = text::batch_stats_lines(&st)
+            .into_iter()
+            .filter(|l| l.contains("heater"))
+            .collect();
+        (st.heaters, text)
+    };
+    // No heater touched: no hold line at all.
+    let (h, t) = holds(&["G4 P100"]);
+    assert!(h.is_empty() && t.is_empty(), "{h:?} {t:?}");
+    // One target settled.
+    let (h, t) = holds(&["M109 S60", "G4 P2000"]);
+    assert_eq!(h.len(), 1, "{h:?}");
+    let first = h[0].samples;
+    assert!(
+        h[0].target == Some(60.0) && h[0].settled_now && first > 0,
+        "{h:?}"
+    );
+    assert!(
+        t[0].contains("held 60.0 °C within") && t[0].contains("target 60.0 °C"),
+        "{t:?}"
+    );
+    // A second batch touching nothing new: only its own readings.
+    let (h, _) = holds(&["G4 P500"]);
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert!(
+        h[0].target == Some(60.0) && h[0].samples > 0 && h[0].samples < first,
+        "{h:?} vs {first}"
+    );
+    // A second target set and not settled: said plainly, with the hold of
+    // the earlier one in this batch.
+    let (h, t) = holds(&["G4 P500", "M104 S80", "G4 P200"]);
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert!(!h[0].settled_now && h[0].target == Some(60.0), "{h:?}");
+    assert!(
+        t[0].contains("target 80.0 °C not reached by the end; now "),
+        "{t:?}"
+    );
+    assert!(t[0].starts_with("  heater hotend: held 60.0 °C"), "{t:?}");
+    for l in &t {
+        println!("{l}");
+    }
     run(&c, "M104 S0");
 }

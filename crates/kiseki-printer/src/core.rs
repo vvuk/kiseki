@@ -4002,6 +4002,7 @@ impl CommandThread {
         estop_seq: u64,
     ) -> BatchResult {
         let s = self.s.clone();
+        m.start_heater_window();
         let (t0, before, it_moves, it_skipped) = (
             m.clock().now(),
             m.motion_stats(),
@@ -4129,7 +4130,7 @@ impl CommandThread {
                         }
                     })
                     .collect(),
-                heaters: convert::holds(&m.temperatures()),
+                heaters: convert::holds(&m.heater_window()),
                 links,
                 can_bus,
             }
@@ -4330,6 +4331,7 @@ impl CommandThread {
         );
         let mut last = JobState::Idle;
         let mut last_layer = first.done.layer;
+        m.start_heater_window();
         let report = job.run(m, |st| {
             let changed = st.state != last || st.done.layer != last_layer;
             if changed && !st.state.is_final() {
@@ -4357,7 +4359,7 @@ impl CommandThread {
         let last_job = JobReport {
             status: convert::job_status(&report.status),
             output: report.output[from..].to_vec(),
-            heaters: convert::holds(&m.temperatures()),
+            heaters: convert::holds(&m.heater_window()),
         };
         write_journal(last_job.status.clone(), last_job.output.clone());
         {
@@ -4496,6 +4498,7 @@ mod diag_tests {
             },
             ext: Default::default(),
             eddy: None,
+            gcode_offset: Default::default(),
             diagnostics: Some(Diagnostics {
                 devices: vec![DeviceDiagnostics {
                     name: "main".into(),

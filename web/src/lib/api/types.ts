@@ -177,13 +177,17 @@ export interface Diagnostics {
   can_bus: CanBusDiagnostics | null;
 }
 
-/** A heater's hold over a run (the last target that settled). */
+/** A heater's hold over a run (a batch or a job; only its readings count). */
 export interface HeaterHold {
   name: string;
   target: N;
   min: N;
   max: N;
   samples: number;
+  /** Targets that settled during the run before this one. */
+  earlier: number;
+  /** The target at the end settled during the run. */
+  settled_now: boolean;
   temp: N;
   target_now: number;
 }

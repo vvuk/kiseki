@@ -786,8 +786,13 @@ impl Inner {
     /// Where the toolhead is in both frames and what the mesh adds there
     /// (`None` without a mesh in force).
     pub(crate) fn mesh_readout(&self) -> Option<MeshReadout> {
+        self.mesh_readout_at(self.toolhead())
+    }
+
+    /// [`Self::mesh_readout`] at motor-frame toolhead position `p` (the
+    /// live one while a run streams, so it matches the motor position).
+    pub(crate) fn mesh_readout_at(&self, p: [f64; 3]) -> Option<MeshReadout> {
         let m = self.comp()?;
-        let p = self.toolhead();
         let l = m.to_logical(p);
         Some(MeshReadout {
             x: p[0],

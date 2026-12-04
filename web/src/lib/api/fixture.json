@@ -302,10 +302,12 @@
         "last_job": {
           "heaters": [
             {
+              "earlier": 0,
               "max": 0.5,
               "min": -0.5,
               "name": "hotend",
               "samples": 40,
+              "settled_now": true,
               "target": 205.0,
               "target_now": 205.0,
               "temp": 204.5
@@ -804,10 +806,12 @@
         "dwells": 0,
         "heaters": [
           {
+            "earlier": 0,
             "max": 0.5,
             "min": -0.5,
             "name": "hotend",
             "samples": 40,
+            "settled_now": true,
             "target": 205.0,
             "target_now": 205.0,
             "temp": 204.5
@@ -1182,10 +1186,12 @@
       "last_job": {
         "heaters": [
           {
+            "earlier": 0,
             "max": 0.5,
             "min": -0.5,
             "name": "hotend",
             "samples": 40,
+            "settled_now": true,
             "target": 205.0,
             "target_now": 205.0,
             "temp": 204.5

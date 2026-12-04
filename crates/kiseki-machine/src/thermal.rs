@@ -66,6 +66,29 @@ pub struct HoldStats {
     pub samples: u64,
 }
 
+/// One heater over a run window (a batch or a job, from
+/// [`crate::Machine::start_heater_window`]): only readings taken inside the
+/// window count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaterRun {
+    /// Config name.
+    pub name: String,
+    /// A non-zero target was set at some time in the window.
+    pub touched: bool,
+    /// The last target that settled in the window, with only the
+    /// window's readings (a target settled before the window counts from
+    /// the window's first reading).
+    pub hold: Option<HoldStats>,
+    /// Targets that settled in the window before `hold`'s.
+    pub earlier: u64,
+    /// The target at the end of the window settled in it (`hold` is its).
+    pub settled_now: bool,
+    /// Temperature now, °C.
+    pub temp: Option<f64>,
+    /// Target now, °C.
+    pub target: f64,
+}
+
 /// A target counts as reached (hold statistics start) within this, °C.
 pub const HOLD_SETTLED: f64 = 1.0;
 
@@ -193,6 +216,13 @@ pub(crate) struct HeaterRt {
     /// previous one.
     hold: Option<HoldStats>,
     prev_hold: Option<HoldStats>,
+    /// Run window: the current target's hold over the window's readings,
+    /// the last closed one, the number closed, and whether a non-zero
+    /// target was set in the window.
+    run_cur: Option<HoldStats>,
+    run_last: Option<HoldStats>,
+    run_closed: u64,
+    run_touched: bool,
 }
 
 impl HeaterRt {
@@ -217,11 +247,58 @@ impl HeaterRt {
             }
             None => {}
         }
+        if self.hold.is_some() {
+            match &mut self.run_cur {
+                Some(h) => {
+                    h.min = h.min.min(d);
+                    h.max = h.max.max(d);
+                    h.samples += 1;
+                }
+                None => {
+                    self.run_cur = Some(HoldStats {
+                        target: self.target,
+                        min: d,
+                        max: d,
+                        samples: 1,
+                    })
+                }
+            }
+        }
     }
 
     fn target_changed(&mut self) {
         if let Some(h) = self.hold.take() {
             self.prev_hold = Some(h);
+        }
+        if let Some(h) = self.run_cur.take() {
+            self.run_last = Some(h);
+            self.run_closed += 1;
+        }
+        if self.target > 0.0 {
+            self.run_touched = true;
+        }
+    }
+
+    fn start_window(&mut self) {
+        self.run_cur = None;
+        self.run_last = None;
+        self.run_closed = 0;
+        self.run_touched = self.target > 0.0;
+    }
+
+    fn run(&self) -> HeaterRun {
+        let (hold, earlier) = match self.run_cur {
+            Some(h) => (Some(h), self.run_closed),
+            None => (self.run_last, self.run_closed.saturating_sub(1)),
+        };
+        HeaterRun {
+            name: self.cfg.name.clone(),
+            touched: self.run_touched,
+            hold,
+            earlier,
+            settled_now: self.run_cur.is_some(),
+            temp: self.temp,
+            target: self.target,
         }
     }
 }
@@ -430,6 +507,10 @@ impl Thermal {
                 record_fan: None,
                 hold: None,
                 prev_hold: None,
+                run_cur: None,
+                run_last: None,
+                run_closed: 0,
+                run_touched: false,
                 armed: true,
                 rearm_grace: 0,
                 lowered_from: None,
@@ -1252,6 +1333,18 @@ impl Thermal {
                 hold: h.hold.or(h.prev_hold),
             })
             .collect()
+    }
+
+    /// Start a run window on every heater (a batch or a job starts).
+    pub fn start_window(&mut self) {
+        for h in &mut self.heaters {
+            h.start_window();
+        }
+    }
+
+    /// Every heater over the run window.
+    pub fn window(&self) -> Vec<HeaterRun> {
+        self.heaters.iter().map(HeaterRt::run).collect()
     }
 
     /// LED by name.

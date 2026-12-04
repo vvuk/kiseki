@@ -919,8 +919,8 @@ section 17. Clients:
 | `temps`: control mode, °C per ADC code | `kiseki-cli temps --verbose` (and `status --verbose`): `  heater NAME: duty D %, bang-bang, 0.14 °C/ADC code here` |
 | `temps`: fan forced on by the device | `kiseki-cli status`: `fan NAME: 100 % (forced on by the device: heater link or cooling backstop)` |
 | `position`: mesh readout, microsteps | `kiseki-cli status --verbose`: `motor position: X.. Y.. Z..`, `  bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`, `  stepper NAME: DEV:I at N usteps (MM mm)` |
-| `gcode` on a CAN simulation: bus frames and load | `exec --file --stats` / `kiseki-cli batch --stats`: `  simulated CAN bus: N frames, R/s over the run, R/s over the planned motion (L % of classic CAN at 1000 kbit/s)` and per device `  link NAME: sent ... received ...` |
-| `gcode`: heater hold line | the same statistics and the end of a job (`kiseki-printer run`, `kiseki-cli print`): `  heater NAME: held T °C within -a/+b °C over N readings; now T °C, target T °C` |
+| `gcode` on a CAN simulation: bus frames and load | `exec --file --stats` / `kiseki-cli batch --stats`: `  simulated CAN bus: N frames, R/s over the run, R/s over the planned motion (up to L % of classic CAN at 1000 kbit/s)` (an upper bound: every frame of the run over the planned motion time) and per device `  link NAME: sent ... received ...` |
+| `gcode`: heater hold line | the same statistics and the end of a job (`kiseki-printer run`, `kiseki-cli print`): `  heater NAME: held T °C within -a/+b °C over N readings; now T °C, target T °C`, over the run only (a heater with no target in the run prints nothing; a target not settled by the end: `...; target T °C not reached by the end; now T °C`) |
 
 `M114` is unchanged (logical position only).
 

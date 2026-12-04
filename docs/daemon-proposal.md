@@ -1469,7 +1469,11 @@ the same look: `Machine::status` now also carries the motors (as
 `Machine::position`), the motor-frame toolhead, the mesh readout and each
 link's hub counters, all computed under the lock that look already
 holds, so the lock is held no longer in any way that matters (a few
-float operations per motor) and no new lock is taken. The simulator's
+float operations per motor); the only lock added under it is the hub's
+short counter lock for the link counters (a copy, never held across a
+link write, taken in the same order as telemetry takes it). The motor
+positions are read once per look, so the motor position, the stepper
+lines and the mesh readout describe the same point, also mid-move. The simulator's
 figures come from a closure the link source hands over (`Links::sim`),
 called by the publisher outside the machine lock. The decision to send
 is `same_but_time`, which now ignores `diagnostics` as it ignores `t_s`
@@ -1477,8 +1481,10 @@ and `machine_age_s`: a document whose only difference is a diagnostic
 figure is stored (so `state.get` sees it) and not sent. A document sent
 for another reason carries the diagnostics of that look. No new method:
 an explicit `state.get` returns the values as of the last look (at most
-one period old while the machine lock is free; `machine_age_s` says how
-old, exactly as for the rest of the machine part). Nothing here sits on
+one period old while the machine lock is free; the publisher cannot
+look while a command holds the machine (a homing), so then it can be
+seconds old: clients read `machine_age_s`, which gives the real age,
+exactly as for the rest of the machine part). Nothing here sits on
 the intake or in front of an estop.
 
 **Fields** (all additive, `serde(default)`, so an older client parses):
@@ -1493,18 +1499,22 @@ the intake or in front of an estop.
 | `diagnostics` | `clock_samples` | background clock samples since bring-up |
 | `diagnostics.heaters[]` | `c_per_code` | °C per ADC code at the current temperature |
 | `diagnostics` | `motor_position` | toolhead in the motor frame (bed mesh in force not removed), mm; `null` unhomed |
-| `diagnostics` | `mesh` | with a mesh in force: `x`, `y`, `logical_z`, `motor_z`, `mesh`, `fade` (`motor_z - logical_z == mesh * fade`), where the motors stand |
+| `diagnostics` | `mesh` | with a mesh in force: `x`, `y`, `logical_z`, `motor_z`, `mesh`, `fade` (`motor_z - logical_z == mesh * fade`), at `motor_position` (the same snapshot of the live motor positions, also mid-move) |
 | `diagnostics.motors[]` | `stepper`, `device`, `index`, `usteps`, `mm` | whole microsteps and machine-frame mm (predicted from the streams while a run streams) |
 | `diagnostics` | `sim_toolhead` | `--sim`: the simulated toolhead from the emitted microsteps, mm (its Z has the simulator's own origin) |
 | `diagnostics` | `can_bus.frames` | `--sim` with a simulated CAN bus: every frame on it since the simulator started |
 
 No bus load in the state document (a cumulative load has no meaning, and
 USB or SocketCAN cannot know one). Run statistics: `gcode.batch` with
-`stats` adds `heaters` (`HeaterHold`: `target`, `min`, `max`, `samples`
-of the last target that settled, `temp` and `target_now` at the end),
+`stats` adds `heaters` (`HeaterHold`, over the batch only: `target`,
+`min`, `max`, `samples` of the last target that settled in the batch with
+only the batch's readings, `earlier` targets settled before it,
+`settled_now`, `temp` and `target_now` at the end; no entry for a heater
+with no non-zero target in the batch or no reading),
 `links` (each device's counters over the batch) and `can_bus` (`frames`,
 `bit_rate` 1000000, `load` over the planned motion at 125 bits per
-frame; simulated bus only); a finished job's `last_job.heaters` carries
+frame, an upper bound since every frame of the batch counts; simulated
+bus only); a finished job's `last_job.heaters` carries
 the same hold summary.
 
 **Tests** (virtual time): `kiseki-printer/tests/diagnostics.rs`
@@ -1519,7 +1529,10 @@ positions of that moment) and
 on a simulated CAN bus with a bed mesh: `motor - logical = mesh x fade`,
 the motor-frame Z offset, microsteps, bus frames, control modes and
 resolution, the verbose text; a heated batch: link counters, bus load,
-the hold at 60 °C); `core.rs` `diag_tests::diagnostics_are_not_a_change`;
+the hold at 60 °C; mid-move, the mesh readout at the motor position
+shown), `hold_summary_is_per_batch` (Ender 3: no heater touched, one
+target settled, a second batch without the first's readings, a second
+target not reached); `core.rs` `diag_tests::diagnostics_are_not_a_change`;
 `kiseki-printer/tests/oneshot.rs` (the hold line after a job's end
 line); `text.rs` and `client.rs` unit tests. Not on hardware: the
 hwtest beans that read these figures (038, 065, 145, 146, 180) name the

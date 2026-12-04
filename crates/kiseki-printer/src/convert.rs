@@ -6,7 +6,7 @@
 
 use kiseki_api::{DeviceState, FanState, HeaterState, JobStatus, MachineState};
 use kiseki_gcode::job::JobState;
-use kiseki_machine::{FanStatus, HeaterStatus, State, Status};
+use kiseki_machine::{FanStatus, HeaterRun, HeaterStatus, State, Status};
 
 /// A finite number, or `None` (JSON has no NaN).
 fn finite(v: f64) -> Option<f64> {
@@ -143,15 +143,19 @@ pub(crate) fn diagnostics(s: &Status, sim: Option<SimDiag>) -> kiseki_api::Diagn
     }
 }
 
-/// The heater hold summary (`HeaterHold`) of every heater.
-pub(crate) fn holds(v: &[HeaterStatus]) -> Vec<kiseki_api::HeaterHold> {
+/// The heater hold summary (`HeaterHold`) over the run window: only
+/// heaters with a non-zero target in the window and a reading.
+pub(crate) fn holds(v: &[HeaterRun]) -> Vec<kiseki_api::HeaterHold> {
     v.iter()
+        .filter(|h| h.touched && h.temp.is_some_and(f64::is_finite))
         .map(|h| kiseki_api::HeaterHold {
             name: h.name.clone(),
             target: h.hold.map(|x| x.target),
             min: h.hold.map(|x| x.min),
             max: h.hold.map(|x| x.max),
             samples: h.hold.map_or(0, |x| x.samples),
+            earlier: h.earlier,
+            settled_now: h.settled_now,
             temp: h.temp.and_then(finite),
             target_now: h.target,
         })

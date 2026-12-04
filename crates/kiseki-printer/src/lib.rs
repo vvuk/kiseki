@@ -97,6 +97,9 @@ pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
         }
         let s = s.clone();
         let d = s.clone();
+        // Called by the publisher thread outside the machine lock; it takes
+        // the slot's mutex (as `on_close` does), so `SimPrinter::toolhead`
+        // and `can_bus().frames()` must stay non-blocking reads.
         let sim: crate::SimDiagFn = Arc::new(move || {
             d.lock()
                 .ok()

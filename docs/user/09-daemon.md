@@ -143,8 +143,11 @@ background clock samples: 1237
 ```
 
 `batch FILE --stats` (and `kiseki-printer ... exec --file FILE --stats`)
-ends with each device's link counters and each heater's hold
-(`  heater hotend: held 60.0 °C within -1.0/-0.5 °C over 22 readings; now 59.3 °C, target 60.0 °C`);
+ends with each device's link counters and each heater's hold over that
+run only (`  heater hotend: held 60.0 °C within -1.0/-0.5 °C over 22 readings; now 59.3 °C, target 60.0 °C`;
+a target set in the run and not reached by its end:
+`  heater hotend: held 60.0 °C within -1.0/-0.6 °C over 27 readings; target 80.0 °C not reached by the end; now 59.1 °C`;
+a heater with no target in the run prints nothing);
 `print` and `kiseki-printer run` print the hold lines after the job.
 
 Exit codes: 0 done; 1 the daemon answered with an error (refused, a failed
@@ -204,7 +207,10 @@ printf 'enable\nhome\nG1 X10 F6000\nM114\nendstops\n' | kiseki-cli console
 * **Nothing recovers by itself.** After a fault only `recover` and
   `reconnect` are taken; homing is lost.
 * **The state may lag** while one operation keeps the machine busy
-  (homing): `machine_age_s`, "values N s old" on the web page.
+  (homing): otherwise `state.get` and the diagnostics in it are at most
+  one period (250 ms) old, but the daemon cannot look while a command
+  holds the machine, so read `machine_age_s` for the real age ("values
+  N s old" on the web page).
 * **A daemon bug stops the printer**: any failed thread halts the machine,
   keeps the stop latched and exits 70.
 

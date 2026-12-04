@@ -23,3 +23,7 @@ Hardware tests that read these figures (none new; their procedures name the comm
 ## Progress (builder round 1)
 
 Built on the simulator: `diagnostics` in `StateDoc` (ignored by the publisher's change test), `drivers_unreleased`, `control`, `forced`; `gcode.batch` stats `heaters`, `links`, `can_bus`; `last_job.heaters`; `kiseki-cli status|temps --verbose`, hold lines after `print`/`run` and in `--stats`. Docs: `docs/daemon-proposal.md` section 17, `docs/binaries-proposal.md` section 24, `docs/decisions.md`, user guide page 9, dev chapter 12, AGENTS.md. Awaiting review.
+
+## Fix round (review 2026-12-03)
+
+Hold summary per run (batch or job window, `Machine::start_heater_window`; PROPOSED row rewritten per the coordinator's ruling); untouched heaters and heaters without a reading print nothing; a target not reached says so. Mesh readout from the same live motor snapshot as the motor position. Freshness caveat (no look while a command holds the machine; `machine_age_s`) and the hub counter lock stated in the docs; CAN load labelled an upper bound; hwtest 038 names `stepper-x`. Tests: `hold_summary_is_per_batch`, the mid-move mesh case, text unit tests.

@@ -41,7 +41,7 @@ pub mod eddy_probe;
 pub mod planner;
 pub mod thermal;
 pub use neopixel::{NeopixelStatus, PixelRange};
-pub use thermal::{FanStatus, HeaterStatus, HoldStats, LedStatus, SensorStatus};
+pub use thermal::{FanStatus, HeaterRun, HeaterStatus, HoldStats, LedStatus, SensorStatus};
 mod queue;
 pub mod shaping;
 pub use shaping::Shaping;

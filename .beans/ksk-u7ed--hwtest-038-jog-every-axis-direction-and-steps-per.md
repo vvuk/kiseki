@@ -41,7 +41,7 @@ Implementation: blt-65qw
   against a daemon (`kiseki-printer --config configs/printers/ender3-skr-mini.kdl`,
   then `kiseki-cli gcode ...` line by line) and read `kiseki-cli status
   --verbose` (ksk-5mvm) after each move: it prints each motor as
-  `  stepper x: main:0 at N usteps (MM mm)`; a 50 mm move changes N by
+  `  stepper stepper-x: main:0 at N usteps (MM mm)` (the stepper's name as the config spells it); a 50 mm move changes N by
   50 x 200 x microsteps / rotation-distance (X: 200 x 16 / 40 = 80 per mm,
   4000 for 50 mm; take the values from the config).
 
