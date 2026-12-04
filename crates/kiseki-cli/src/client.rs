@@ -68,6 +68,9 @@ pub const EXIT_CANCELLED: u8 = 2;
 pub const EXIT_NO_DAEMON: u8 = 3;
 /// Exit code: usage.
 pub const EXIT_USAGE: u8 = 64;
+/// A signal ended a terminal console or the TUI (PROPOSED, ksk-opou: the
+/// one-shot binaries' code for a first signal).
+pub const EXIT_SIGNALLED: u8 = 130;
 
 /// A failure with the exit code it ends the client with.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +93,13 @@ impl Fail {
     pub fn no_daemon(m: impl Into<String>) -> Fail {
         Fail {
             code: EXIT_NO_DAEMON,
+            msg: m.into(),
+        }
+    }
+    /// Exit 130.
+    pub fn signalled(m: impl Into<String>) -> Fail {
+        Fail {
+            code: EXIT_SIGNALLED,
             msg: m.into(),
         }
     }
@@ -556,7 +566,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words[0] {
         // Over the TCP port, not the socket.
-        "upload" => upload(&words[1..], out).map(|()| EXIT_OK),
+        "upload" => upload(&words[1..], out).map(|_| EXIT_OK),
         "help" | "--help" | "-h" => {
             writeln!(out, "{USAGE}")?;
             Ok(EXIT_OK)
@@ -714,7 +724,9 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 writeln!(out, "  {:>10}  {}", x.size, x.name)?;
             }
         }
-        "upload" => upload(rest, out)?,
+        "upload" => {
+            upload(rest, out)?;
+        }
         "delete" => {
             let [name] = rest else {
                 return Err(Fail::usage(
@@ -882,7 +894,8 @@ fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
         s
     } else {
-        std::fs::read_to_string(file).map_err(|e| Fail::failed(format!("{file}: {e}")))?
+        std::fs::read_to_string(crate::editor::expand_tilde(file))
+            .map_err(|e| Fail::failed(format!("{file}: {e}")))?
     };
     let lines: Vec<String> = text_in.lines().map(String::from).collect();
     let call = Call::GcodeBatch(GcodeBatchParams { lines, stats });
@@ -1002,8 +1015,9 @@ fn encode_name(name: &str) -> String {
     o
 }
 
-/// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`.
-fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
+/// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`;
+/// a leading `~` of LOCAL is the home directory.
+fn upload(rest: &[&str], out: &mut dyn Write) -> Res<UploadResult> {
     use std::io::Read;
     let mut addr = kiseki_api::DEFAULT_ADDR.to_string();
     let mut pos = Vec::new();
@@ -1020,17 +1034,17 @@ fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
     }
     let (local, name) = match pos[..] {
         [l] => (
-            Path::new(l),
+            crate::editor::expand_tilde(l),
             Path::new(l)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| Fail::usage("upload LOCAL: not a file name"))?
                 .to_string(),
         ),
-        [l, n] => (Path::new(l), n.to_string()),
+        [l, n] => (crate::editor::expand_tilde(l), n.to_string()),
         _ => return Err(Fail::usage("upload LOCAL [NAME] [--http ADDR:PORT]")),
     };
-    let mut f = std::fs::File::open(local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let mut f = std::fs::File::open(&local).map_err(|e| format!("{}: {e}", local.display()))?;
     let len = f.metadata()?.len();
     let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
         Fail::no_daemon(format!(
@@ -1063,7 +1077,7 @@ fn upload(rest: &[&str], out: &mut dyn Write) -> Res {
             u.size,
             if u.replaced { ", replaced" } else { "" }
         )?;
-        return Ok(());
+        return Ok(u);
     }
     match serde_json::from_str::<ApiError>(body) {
         Ok(e) => Err(e.into()),

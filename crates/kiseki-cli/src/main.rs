@@ -21,6 +21,8 @@
 
 mod client;
 mod console;
+mod editor;
+mod term;
 #[cfg(test)]
 mod tests_client;
 

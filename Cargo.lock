@@ -700,6 +700,7 @@ dependencies = [
  "kiseki-machine",
  "kiseki-printer",
  "kiseki-time",
+ "ratatui",
  "serde",
  "serde_json",
 ]

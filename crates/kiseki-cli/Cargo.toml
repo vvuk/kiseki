@@ -13,6 +13,9 @@ serde_json.workspace = true
 serde = { workspace = true, features = ["std"] }
 kiseki-api.workspace = true
 ctrlc = { version = "3.4", features = ["termination"] }
+# MIT. Terminal UI and raw-mode line editing (crossterm backend, re-exported
+# as ratatui::crossterm).
+ratatui = "0.29.0"
 
 [dev-dependencies]
 kiseki-printer.workspace = true

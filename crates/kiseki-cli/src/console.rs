@@ -27,7 +27,9 @@
 use crate::client::{
     self, COMMANDS, Conn, EXIT_FAILED, EXIT_OK, Fail, IMMEDIATE, Res, Transport, Watcher,
 };
-use kiseki_api::{Call, Notification, ServerMessage, Topic, TopicsParams, text};
+use kiseki_api::{
+    Call, Event, Level, Notification, ServerMessage, StateDoc, Topic, TopicsParams, text,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{IsTerminal, Write};
@@ -44,6 +46,9 @@ pub enum Input {
     Interrupt,
     /// End of input (Ctrl-D, end of a script).
     Eof,
+    /// SIGTERM or SIGHUP to a terminal front end: leave now (the running
+    /// line is not waited for; nothing is sent to the printer).
+    Terminate,
 }
 
 /// Where inputs come from; never blocks.
@@ -62,23 +67,116 @@ impl Inputs for std::sync::mpsc::Receiver<Input> {
     }
 }
 
+/// What a line of output is (front ends colour and place it by kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A command's answer.
+    Out,
+    /// A note of the console itself (connected, hints, candidates).
+    Info,
+    /// A failed line.
+    Error,
+    /// An event of this level.
+    Event(Level),
+    /// A progress event of a long operation.
+    Progress,
+    /// A typed line, as the TUI echoes it into its log.
+    Echo,
+}
+
+/// A front end of the console: where inputs come from and output goes.
+/// The plain front end (a pipe, or a terminal without the editor), the
+/// line editor (`term.rs`) and the TUI (`tui.rs`) share one runner.
+pub trait Front {
+    /// The next input, if one is there (never blocks; front ends that
+    /// draw do it here, about every [`client::TICK`]).
+    fn poll(&mut self) -> Option<Input>;
+    /// One line of output.
+    fn line(&mut self, kind: Kind, text: &str);
+    /// An event.
+    fn event(&mut self, e: &Event) {
+        let k = match e.progress {
+            Some(_) => Kind::Progress,
+            None => Kind::Event(e.level),
+        };
+        self.line(k, &text::event_line(e));
+    }
+    /// The runner waits for a line, and something was printed since the
+    /// last prompt.
+    fn prompt(&mut self) {}
+    /// A line started running (`Some`) or ended (`None`).
+    fn busy(&mut self, _running: Option<&str>) {}
+    /// A state document (only when [`Front::wants_state`]).
+    fn state(&mut self, _d: &StateDoc) {}
+    /// Subscribe to the state topic for [`Front::state`].
+    fn wants_state(&self) -> bool {
+        false
+    }
+}
+
 /// The output, shared by the commands and the watcher.
 pub type Out = Rc<RefCell<dyn Write>>;
 
-struct SharedOut(Out);
+/// The plain front end: inputs from a source, output lines written as
+/// they are, `kiseki> ` as the prompt when interactive (exactly the
+/// console before the line editor).
+pub struct PlainFront {
+    inputs: Box<dyn Inputs>,
+    out: Out,
+    interactive: bool,
+}
 
-impl Write for SharedOut {
+impl Front for PlainFront {
+    fn poll(&mut self) -> Option<Input> {
+        self.inputs.poll()
+    }
+    fn line(&mut self, _kind: Kind, text: &str) {
+        let _ = writeln!(self.out.borrow_mut(), "{text}");
+    }
+    fn prompt(&mut self) {
+        if self.interactive {
+            let _ = write!(self.out.borrow_mut(), "kiseki> ");
+            let _ = self.out.borrow_mut().flush();
+        }
+    }
+}
+
+/// A command's output, handed to the front end line by line.
+struct LineOut {
+    st: Rc<RefCell<State>>,
+    part: Vec<u8>,
+}
+
+impl LineOut {
+    fn flush_part(&mut self) {
+        if !self.part.is_empty() {
+            let l = String::from_utf8_lossy(&self.part).into_owned();
+            self.part.clear();
+            self.st.borrow_mut().say(Kind::Out, &l);
+        }
+    }
+}
+
+impl Write for LineOut {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().write(b)
+        for &c in b {
+            if c == b'\n' {
+                let l = String::from_utf8_lossy(&self.part).into_owned();
+                self.part.clear();
+                self.st.borrow_mut().say(Kind::Out, &l);
+            } else {
+                self.part.push(c);
+            }
+        }
+        Ok(b.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.borrow_mut().flush()
+        Ok(())
     }
 }
 
 struct State {
-    inputs: Box<dyn Inputs>,
-    out: Out,
+    front: Box<dyn Front>,
     interactive: bool,
     /// Lines waiting to run.
     queue: VecDeque<String>,
@@ -88,6 +186,8 @@ struct State {
     /// Running a `sleep`; a Ctrl-C ends it.
     sleeping: bool,
     interrupted: bool,
+    /// A signal asked a terminal front end to leave.
+    terminated: bool,
     /// Events up to this `seq` are old.
     after: u64,
     /// Requests sent by the watcher: id -> word.
@@ -97,11 +197,13 @@ struct State {
 }
 
 impl State {
-    fn say(&mut self, l: &str) {
-        let _ = writeln!(self.out.borrow_mut(), "{l}");
+    fn say(&mut self, k: Kind, l: &str) {
+        self.front.line(k, l);
         self.printed = true;
     }
 }
+
+const TERMINATED: &str = "terminated by a signal";
 
 struct Watch(Rc<RefCell<State>>);
 
@@ -111,7 +213,7 @@ impl Watcher for Watch {
         if !st.busy {
             return Ok(());
         }
-        while let Some(i) = st.inputs.poll() {
+        while let Some(i) = st.front.poll() {
             match i {
                 Input::Line(l) => {
                     let w = l.split_whitespace().next().unwrap_or("").to_string();
@@ -134,6 +236,10 @@ impl Watcher for Watch {
                     }
                 }
                 Input::Eof => st.eof = true,
+                Input::Terminate => {
+                    st.terminated = true;
+                    return Err(Fail::signalled(TERMINATED));
+                }
             }
         }
         Ok(())
@@ -145,8 +251,13 @@ impl Watcher for Watch {
             ServerMessage::Notification(Notification::Event(e)) => {
                 if e.seq > st.after {
                     st.after = e.seq;
-                    st.say(&text::event_line(e));
+                    st.front.event(e);
+                    st.printed = true;
                 }
+                true
+            }
+            ServerMessage::Notification(Notification::State(d)) => {
+                st.front.state(d);
                 true
             }
             ServerMessage::Response(r) => {
@@ -154,12 +265,15 @@ impl Watcher for Watch {
                 let Some(w) = st.side.remove(&id) else {
                     return false;
                 };
-                let lines = match r.clone().into_result() {
-                    Ok(v) => client::immediate_text(&w, v).unwrap_or_else(|e| vec![e.msg]),
-                    Err(e) => vec![format!("{w}: {e}")],
+                let (k, lines) = match r.clone().into_result() {
+                    Ok(v) => match client::immediate_text(&w, v) {
+                        Ok(l) => (Kind::Out, l),
+                        Err(e) => (Kind::Error, vec![e.msg]),
+                    },
+                    Err(e) => (Kind::Error, vec![format!("{w}: {e}")]),
                 };
                 for l in lines {
-                    st.say(&l);
+                    st.say(k, &l);
                 }
                 true
             }
@@ -197,9 +311,21 @@ enum Outcome {
     Quit,
 }
 
+/// The line front end to use for this process's terminal: the editor
+/// when stdin and stdout are terminals (and `TERM` is not `dumb`).
+pub fn editor_terminal() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::env::var("TERM").map_or(true, |t| t != "dumb")
+}
+
 /// `kiseki-cli console` on the terminal (or a pipe): the exit code.
 pub fn main(sock: &Path) -> Res<u8> {
     let c = Conn::open(sock)?;
+    if editor_terminal() {
+        let front = crate::term::LineFront::new()?;
+        return run_front(c, Box::new(front), true);
+    }
     let interactive = std::io::stdin().is_terminal();
     let (tx, rx) = std::sync::mpsc::channel();
     let tx2 = tx.clone();
@@ -237,23 +363,36 @@ pub fn main(sock: &Path) -> Res<u8> {
 /// The console over a connection: inputs from `inputs`, output to `out`;
 /// `interactive`: a person at a terminal (prompt, immediate words sent at
 /// once, a failed line does not end the session).
-pub fn run(mut c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) -> Res<u8> {
-    let after = client::last_event_seq(&mut c)?;
-    let _: kiseki_api::TopicsResult = c.call(
-        &Call::Subscribe(TopicsParams {
-            topics: vec![Topic::Event],
-        }),
-        |_| {},
-    )?;
-    let st = Rc::new(RefCell::new(State {
+pub fn run(c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) -> Res<u8> {
+    let front = PlainFront {
         inputs,
         out: out.clone(),
+        interactive,
+    };
+    let r = run_front(c, Box::new(front), interactive);
+    if interactive && r.is_ok() {
+        let _ = writeln!(out.borrow_mut());
+    }
+    r
+}
+
+/// The console over a connection with any front end.
+pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u8> {
+    let after = client::last_event_seq(&mut c)?;
+    let mut topics = vec![Topic::Event];
+    if front.wants_state() {
+        topics.push(Topic::State);
+    }
+    let _: kiseki_api::TopicsResult = c.call(&Call::Subscribe(TopicsParams { topics }), |_| {})?;
+    let st = Rc::new(RefCell::new(State {
+        front,
         interactive,
         queue: VecDeque::new(),
         eof: false,
         busy: false,
         sleeping: false,
         interrupted: false,
+        terminated: false,
         after,
         side: HashMap::new(),
         printed: true,
@@ -262,30 +401,45 @@ pub fn run(mut c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) ->
     c.events_shown = true;
     if interactive {
         let d: kiseki_api::StateDoc = c.call(&Call::StateGet, |_| {})?;
-        st.borrow_mut().say(&format!(
-            "connected to {} ({}); `help` for commands, `quit` to leave",
-            c.hello.printer, d.summary
-        ));
+        let mut s = st.borrow_mut();
+        s.front.state(&d);
+        s.say(
+            Kind::Info,
+            &format!(
+                "connected to {} ({}); `help` for commands, `quit` to leave",
+                c.hello.printer, d.summary
+            ),
+        );
     }
-    let mut w = SharedOut(out.clone());
+    let mut w = LineOut {
+        st: st.clone(),
+        part: Vec::new(),
+    };
     loop {
         let next = st.borrow_mut().queue.pop_front();
         match next {
             Some(line) => {
-                st.borrow_mut().busy = true;
+                {
+                    let mut s = st.borrow_mut();
+                    s.busy = true;
+                    s.front.busy(Some(line.trim()));
+                }
                 let r = run_line(&mut c, &st, &line, &mut w);
+                w.flush_part();
                 {
                     let mut s = st.borrow_mut();
                     s.busy = false;
                     s.printed = true;
+                    s.front.busy(None);
                 }
                 match r {
                     Ok(Outcome::Quit) => break,
                     Ok(Outcome::Done) => {}
+                    Err(e) if st.borrow().terminated => return Err(e),
                     // The connection is gone: nothing more to do.
                     Err(e) if e.code == client::EXIT_NO_DAEMON => return Err(e),
                     Err(e) => {
-                        st.borrow_mut().say(&format!("error: {e}"));
+                        st.borrow_mut().say(Kind::Error, &format!("error: {e}"));
                         if !interactive {
                             return Ok(EXIT_FAILED);
                         }
@@ -299,11 +453,10 @@ pub fn run(mut c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) ->
                         break;
                     }
                     if interactive && s.printed {
-                        let _ = write!(s.out.borrow_mut(), "kiseki> ");
-                        let _ = s.out.borrow_mut().flush();
+                        s.front.prompt();
                         s.printed = false;
                     }
-                    s.inputs.poll()
+                    s.front.poll()
                 };
                 match input {
                     Some(Input::Line(l)) => {
@@ -314,11 +467,13 @@ pub fn run(mut c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) ->
                     Some(Input::Interrupt) => {
                         if interactive {
                             st.borrow_mut().say(
+                                Kind::Info,
                                 "(nothing is running: `quit` to leave, `estop` to stop the printer)",
                             );
                         }
                     }
                     Some(Input::Eof) => st.borrow_mut().eof = true,
+                    Some(Input::Terminate) => return Err(Fail::signalled(TERMINATED)),
                     // Idle: show events as they come.
                     None => {
                         c.pump(&mut |_| {})?;
@@ -326,9 +481,6 @@ pub fn run(mut c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) ->
                 }
             }
         }
-    }
-    if interactive {
-        let _ = writeln!(out.borrow_mut());
     }
     Ok(EXIT_OK)
 }
@@ -375,4 +527,81 @@ fn run_line(c: &mut Conn, st: &Rc<RefCell<State>>, line: &str, w: &mut dyn Write
         _ => client::gcode(c, line, w)?,
     }
     Ok(Outcome::Done)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Records what reaches the front end.
+    struct Rec(Rc<RefCell<Vec<(Kind, String)>>>);
+    impl Front for Rec {
+        fn poll(&mut self) -> Option<Input> {
+            None
+        }
+        fn line(&mut self, kind: Kind, text: &str) {
+            self.0.borrow_mut().push((kind, text.into()));
+        }
+    }
+
+    fn event(seq: u64, level: Level, m: &str) -> ServerMessage {
+        ServerMessage::Notification(Notification::Event(Event {
+            seq,
+            t_s: 1.0,
+            level,
+            message: m.into(),
+            progress: None,
+        }))
+    }
+
+    #[test]
+    fn an_uploads_event_is_always_shown_and_kinds_are_kept() {
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let st = Rc::new(RefCell::new(State {
+            front: Box::new(Rec(got.clone())),
+            interactive: true,
+            queue: VecDeque::new(),
+            eof: false,
+            busy: false,
+            sleeping: false,
+            interrupted: false,
+            terminated: false,
+            after: 0,
+            side: HashMap::new(),
+            printed: false,
+        }));
+        let mut w = Watch(st.clone());
+        assert!(w.message(&event(1, Level::Warn, "something")));
+        assert!(w.message(&event(2, Level::Info, "file a.gcode uploaded (3 bytes)")));
+        // The console cannot tell which daemon `--http` names, so it never
+        // hides an upload event: another client's upload shows too.
+        assert!(w.message(&event(3, Level::Info, "file a.gcode uploaded (3 bytes)")));
+        // Old events are not repeated.
+        assert!(w.message(&event(2, Level::Info, "again")));
+        let mut out = LineOut {
+            st: st.clone(),
+            part: Vec::new(),
+        };
+        write!(out, "two\nlines\npart").unwrap();
+        out.flush_part();
+        assert_eq!(
+            *got.borrow(),
+            [
+                (Kind::Event(Level::Warn), "[warn] something".to_string()),
+                (
+                    Kind::Event(Level::Info),
+                    "[info] file a.gcode uploaded (3 bytes)".to_string()
+                ),
+                (
+                    Kind::Event(Level::Info),
+                    "[info] file a.gcode uploaded (3 bytes)".to_string()
+                ),
+                (Kind::Out, "two".into()),
+                (Kind::Out, "lines".into()),
+                (Kind::Out, "part".into()),
+            ]
+        );
+        assert!(st.borrow().printed);
+    }
 }
