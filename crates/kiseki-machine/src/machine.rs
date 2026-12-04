@@ -2772,7 +2772,7 @@ impl Machine {
         g.eddy_probe_status()
     }
 
-    /// Open a probe calibration session (`eddy-probe-calibrate start`): X and
+    /// Open a probe calibration session (`kiseki-cli eddy start`): X and
     /// Y must be homed; the toolhead moves to the eddy probe's calibration X/Y
     /// and Z becomes unhomed. Then [`Machine::force_move`] Z down until
     /// the nozzle touches the bed and [`Machine::eddy_probe_calibrate_accept`].

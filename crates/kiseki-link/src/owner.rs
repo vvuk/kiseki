@@ -420,7 +420,7 @@ pub fn set_identity_roots(roots: Option<IdentityRoots>) {
 
 /// Test-only environment variables naming a fake by-id directory and a
 /// fake sysfs root, so a test can give a pty a USB identity in a child
-/// process (the real `kiseki-cli`). Read only by debug builds
+/// process (the real `kiseki-printer` or `kiseki-device`). Read only by debug builds
 /// (`debug_assertions`): a release build ignores them, so they cannot
 /// change which locks an installed binary takes.
 pub const TEST_BY_ID_ENV: &str = "KISEKI_TEST_BY_ID_DIR";
@@ -1369,7 +1369,7 @@ mod tests {
     }
 
     /// Review note 9: the lock descriptor is close-on-exec, so a child
-    /// process (`kiseki-cli machine` runs `stty`) never holds a lock.
+    /// process (a program run by the lock's holder, such as `stty`) never holds a lock.
     #[test]
     fn a_child_process_does_not_inherit_a_lock() {
         let _g = no_fork();

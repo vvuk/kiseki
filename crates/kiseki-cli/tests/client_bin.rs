@@ -191,3 +191,26 @@ fn commands_batch_skip_dwell_console_and_exit_codes() {
         .unwrap();
     assert_eq!(o.status.code(), Some(3), "{}", o.stderr_text());
 }
+
+/// Slice 6: the standalone `--config` path is gone; it is refused as a
+/// usage error with a hint naming `kiseki-printer`, before any socket or
+/// device is touched.
+#[test]
+fn the_removed_standalone_path_is_refused_with_a_hint() {
+    for args in [
+        &["--config", "configs/printers/ender3-skr-mini.kdl", "--sim", "machine"][..],
+        &["--config", "x.kdl", "gcode", "f.gcode"][..],
+    ] {
+        let o = Command::new(cli())
+            .current_dir(root())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(64), "{args:?}: {err}");
+        assert!(err.contains("kiseki-printer --config FILE"), "{err}");
+        assert!(err.contains("kiseki-cli console"), "{err}");
+        assert!(o.stdout.is_empty());
+    }
+}

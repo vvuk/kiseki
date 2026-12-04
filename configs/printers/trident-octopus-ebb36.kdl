@@ -8,8 +8,8 @@
 // the Z probe. Host: Raspberry Pi 5.
 //
 // Run it on the simulator:
-//   kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim machine
-//   kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim print configs/printers/test-print.gcode
+//   kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim   (daemon; `kiseki-cli console`)
+//   kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim run configs/printers/test-print.gcode
 //
 // Values are stock-Trident defaults from public Voron build documentation;
 // NOTHING here has run on hardware. SAFETY: Z = 0 after homing means "the

@@ -460,7 +460,7 @@ fn bench_options_stay_out_of_the_option_hash() {
     assert!(!plain.options.shaping_text().contains("link"));
 }
 
-/// `--board-dir DIR` finds a board the way `kiseki-cli --board-dir` does
+/// `--board-dir DIR` finds a board the way `kiseki-printer --board-dir` does
 /// (finding 9).
 #[test]
 fn boards_flag_adds_a_board_directory() {

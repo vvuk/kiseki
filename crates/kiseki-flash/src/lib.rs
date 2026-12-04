@@ -4,8 +4,7 @@
 
 //! The firmware flash step (`docs/firmware-flash-proposal.md`, slice 1).
 //!
-//! One library that `cargo build-fw --flash` calls (and later `kiseki-cli`
-//! and the daemon): no command-line parsing here. The caller describes the
+//! One library that `cargo build-fw --flash` calls (and later the daemon): no command-line parsing here. The caller describes the
 //! image and the device ([`Target`]) and what the user asked for
 //! ([`Request`]); [`plan`] resolves that to a [`FlashPlan`] (a pure
 //! function: the method, how the board will be found, what is checked, the

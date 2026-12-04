@@ -9,7 +9,7 @@
 // --device main` and `--device eddy`.
 //
 // Z: belt-driven through a geared motor; it drops when the motor is not
-// energised (the end of a `kiseki-cli machine` run, `disable`, 5 s after
+// energised (the end of a `kiseki-printer` one-shot, `disable`, 5 s after
 // the host dies, reset). Under `kiseki-printer` the motors stay energised
 // between client commands. Support the carriage before a release.
 //

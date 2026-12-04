@@ -14,15 +14,13 @@
 //! The device-level commands (identify, endpoint calls, drivers, bench,
 //! bootloader, device listing) are `kiseki-device` (section 7).
 //!
-//! Hidden until slice 6 removes it (user decision 2026-12-03): the
-//! standalone path that drives a whole printer in this process
-//! (`machine_cmd.rs`; open hardware test procedures use it):
-//! `kiseki-cli --config FILE [--sim] config|machine|gcode|print ...`.
+//! The standalone path that drove a whole printer in this process
+//! (`kiseki-cli --config FILE ...`) was removed in slice 6 (user decision
+//! 2026-12-03); `--config` is refused with a hint to `kiseki-printer`.
 #![forbid(unsafe_code)]
 
 mod client;
 mod console;
-mod machine_cmd;
 #[cfg(test)]
 mod tests_client;
 
@@ -54,6 +52,12 @@ const MOVED: &[&str] = &[
     "--schema-dir",
 ];
 
+/// The refusal of the removed standalone path (slice 6).
+const CONFIG_GONE: &str = "kiseki-cli: --config is gone: kiseki-cli is the client of a running \
+kiseki-printer. Drive a printer from its config with kiseki-printer: \
+`kiseki-printer --config FILE [--sim] check | run FILE | exec LINE... | exec --file FILE --stats` \
+for one command, or `kiseki-printer --config FILE` as the daemon, then `kiseki-cli console`.";
+
 fn main() -> std::process::ExitCode {
     match real_main() {
         Ok(code) => std::process::ExitCode::from(code),
@@ -67,9 +71,8 @@ fn main() -> std::process::ExitCode {
 fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--config") {
-        // The hidden standalone path (slice 6 removes it).
-        machine_cmd::main(&args)?;
-        return Ok(0);
+        eprintln!("{CONFIG_GONE}");
+        return Ok(client::EXIT_USAGE);
     }
     // A moved device-level command (not a client word).
     let first = args

@@ -32,7 +32,7 @@
 //!   path, USB id, CAN). A device that is absent or does not answer leaves
 //!   the daemon in `no-device`, tried again every 2 s; a link lost later
 //!   faults the machine and needs `session.reconnect`. The link threads
-//!   ask for real-time priority as `kiseki-cli` does (config
+//!   ask for real-time priority as the standalone `kiseki-cli` did (config
 //!   `realtime-priority #false` or `--no-rt` turns it off).
 //! * `--sim`: a simulated printer in virtual time held to real time
 //!   (`--pace N`: N times real time, default 1), or on the real clock with
@@ -54,7 +54,7 @@
 //!   `DIR/job.json` (`job-sim.json` with `--sim`): a job the daemon was
 //!   stopped in is reported `interrupted` at the next start, never
 //!   resumed.
-//! * `--telemetry`: the telemetry tap, as `kiseki-cli print --telemetry`.
+//! * `--telemetry`: the telemetry tap (`docs/monitor.md`) for `kiseki-monitor`.
 //!
 //! SIGINT or SIGTERM: a running job is cancelled, the machine is shut down
 //! (every device halted, heaters off, motors released) and the socket
@@ -102,7 +102,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Simulated link delay and jitter (as `kiseki-cli --sim`: USB-like).
+/// Simulated link delay and jitter (USB-like).
 const SIM_LINK_DELAY: Duration = Duration::from_micros(100);
 const SIM_LINK_JITTER: Duration = Duration::from_micros(50);
 
@@ -619,7 +619,7 @@ fn run(o: Opts) -> Result<i32, String> {
     let source = if o.sim {
         kiseki_printer::sim_source(so).0
     } else {
-        // As kiseki-cli against devices: the link threads ask for
+        // Against devices: the link threads ask for
         // real-time priority unless the config or `--no-rt` says not to.
         let rt = config.as_ref().is_ok_and(|c| c.machine.realtime_priority);
         if rt && !o.no_rt {

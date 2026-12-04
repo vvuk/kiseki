@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The tap address defaults to `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`
-//! (what `kiseki-cli ... print FILE --telemetry` listens on). The terminal
+//! (what `kiseki-printer ... --telemetry` listens on). The terminal
 //! UI is the default; `--web` also serves the WebSocket feed and static
 //! files (default `127.0.0.1:8765`); `--plain` (or no terminal) prints a
 //! summary line per second instead of the UI. `--replay` plays a recording

@@ -117,8 +117,8 @@ pub struct Args {
     /// `@file` (relative to the caller's directory).
     pub config_nodes: Vec<String>,
     /// `--board-dir DIR` (printer-config mode, repeatable): directories
-    /// searched for boards before the config's own, the order `kiseki-cli`
-    /// and the daemon use.
+    /// searched for boards before the config's own, the order `kiseki-printer`
+    /// uses.
     pub board_dirs: Vec<String>,
     /// `--include-dir DIR` (printer-config mode, repeatable).
     pub include_dirs: Vec<String>,
@@ -195,9 +195,9 @@ common:
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
                       opt-level, size-budget-pct
   --board-dir DIR     printer-config mode: a directory searched for boards before the
-                      config's own, ./boards and ../boards (repeatable, as kiseki-cli)
+                      config's own, ./boards and ../boards (repeatable, as kiseki-printer)
   --include-dir DIR   printer-config mode: a directory searched for `include` files not
-                      found beside the including file (repeatable, as kiseki-cli)
+                      found beside the including file (repeatable, as kiseki-printer)
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --print             print the resolved options and the cargo command; build nothing

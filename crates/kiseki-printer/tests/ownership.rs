@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Exclusive device ownership between host processes (ksk-67fo), with the
-//! real `kiseki-printer` and `kiseki-cli` binaries over ptys:
+//! real `kiseki-printer` and `kiseki-device` binaries over ptys:
 //!
 //! * a device another process owns: a second daemon stays in `no-device`
-//!   with the owner in `last_error`, `kiseki-cli --config ... machine` and
-//!   the plain `kiseki-device --serial` are refused, and not one byte reaches
+//!   with the owner in `last_error`, a `kiseki-printer ... exec` one-shot
+//!   and the plain `kiseki-device --serial` are refused, and not one byte reaches
 //!   the device (asserted on the pty's master side);
 //! * a daemon owning a simulated printer keeps it through a
 //!   `session.reconnect` (the port is closed and reopened) against a
@@ -37,14 +37,9 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The `kiseki-cli` binary next to this package's `kiseki-printer`, built
-/// on demand (a test of one package cannot name another package's
-/// binary).
-fn cli_bin() -> PathBuf {
-    sibling_bin("kiseki-cli")
-}
-
-/// The `kiseki-device` binary (the plain device commands), likewise.
+/// The `kiseki-device` binary (the plain device commands) next to this
+/// package's `kiseki-printer`, built on demand (a test of one package
+/// cannot name another package's binary).
 fn device_bin() -> PathBuf {
     sibling_bin("kiseki-device")
 }
@@ -165,9 +160,22 @@ impl Env {
         (i, sock)
     }
 
-    /// Run `kiseki-cli` to completion (bounded by its own link timeouts).
-    fn cli(&self, args: &[&str]) -> Output {
-        self.run(cli_bin(), args)
+    /// Run a `kiseki-printer` one-shot (`exec M114`) on `cfg` to
+    /// completion (bounded by its own link timeouts).
+    fn oneshot(&self, cfg: &Path) -> Output {
+        let board_dir = root().join("configs/boards");
+        self.run(
+            PathBuf::from(env!("CARGO_BIN_EXE_kiseki-printer")),
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "--board-dir",
+                board_dir.to_str().unwrap(),
+                "--no-rt",
+                "exec",
+                "M114",
+            ],
+        )
     }
 
     /// Run `kiseki-device` (the plain device commands) the same way.
@@ -285,17 +293,8 @@ fn a_device_another_process_owns_gets_not_one_byte() {
         },
     );
 
-    // `kiseki-cli --config ... machine` and the plain device tool are refused.
-    let cfg_s = cfg_path.to_str().unwrap();
-    let board_dir = root().join("configs/boards");
-    let o = env.cli(&[
-        "--config",
-        cfg_s,
-        "--board-dir",
-        board_dir.to_str().unwrap(),
-        "--no-rt",
-        "machine",
-    ]);
+    // A `kiseki-printer` one-shot and the plain device tool are refused.
+    let o = env.oneshot(&cfg_path);
     assert!(!o.status.success());
     assert!(in_use_by(&stderr(&o), me, &my_name), "{}", stderr(&o));
     assert!(stderr(&o).contains("device `main`"), "{}", stderr(&o));
@@ -355,16 +354,8 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
                 .is_some_and(|e| in_use_by(e, pid_a, "kiseki-printer"))
     });
 
-    // The CLI, with the config and plain, through the alias.
-    let board_dir = root().join("configs/boards");
-    let o = env.cli(&[
-        "--config",
-        cfg_path.to_str().unwrap(),
-        "--board-dir",
-        board_dir.to_str().unwrap(),
-        "--no-rt",
-        "machine",
-    ]);
+    // A one-shot with the config and the plain device tool, through the alias.
+    let o = env.oneshot(&cfg_path);
     assert!(!o.status.success());
     assert!(
         in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
@@ -612,150 +603,17 @@ fn a_simulator_daemon_takes_no_lock() {
     });
 }
 
-/// Review finding 5: an interactive `kiseki-cli --config ... machine`
-/// session (the one holding an unbraked Z) owns its printer for the whole
-/// session: a second `kiseki-cli --config` and a plain `kiseki-device` are
-/// refused by the lock, naming the session, right after bring-up and with
-/// the motors enabled; the session is unharmed (its next command works);
-/// after it ends the plain CLI talks to the device.
+/// Review finding 5 (first written for the standalone `kiseki-cli
+/// --config ... machine` session, removed in slice 6 of
+/// `docs/binaries-proposal.md`): a running `kiseki-printer` one-shot with
+/// the motors enabled owns its printer for its whole run: a second
+/// one-shot and a plain `kiseki-device` are refused by the lock, naming
+/// it; after it ends the plain device tool talks to the device. (That an
+/// owner keeps the board's USB identity across a reset is
+/// `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration`.)
 #[test]
-fn an_interactive_cli_session_owns_its_printer_until_it_ends() {
-    let mut env = Env::new("clisession");
-    let link = env.dir.join("ttyKISEKI0");
-    let (cfg_path, cfg) = env.config(&link);
-    let (sim, links) = SimPrinter::spawn(
-        &cfg,
-        &SimOptions {
-            pty: true,
-            start: Some([100.0, 100.0, 10.0]),
-            ..SimOptions::default()
-        },
-    )
-    .unwrap();
-    drop(links);
-    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
-    env.sim = Some(sim);
-    let board_dir = root().join("configs/boards");
-    let cfg_s = cfg_path.to_str().unwrap();
-    let mut session = Command::new(cli_bin())
-        .current_dir(root())
-        .env("KISEKI_LOCK_DIR", &env.locks)
-        .args(["--config", cfg_s, "--board-dir"])
-        .arg(&board_dir)
-        .args(["--no-rt", "machine"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = session.id();
-    let mut stdin = session.stdin.take().unwrap();
-    let mut err = session.stderr.take().unwrap();
-    env.children.push(session);
-    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let t2 = text.clone();
-    std::thread::spawn(move || {
-        let mut b = [0u8; 4096];
-        while let Ok(n) = std::io::Read::read(&mut err, &mut b) {
-            if n == 0 {
-                break;
-            }
-            t2.lock()
-                .unwrap()
-                .push_str(&String::from_utf8_lossy(&b[..n]));
-        }
-    });
-    let prompts = || text.lock().unwrap().matches("> ").count();
-    wait_until("session up", Duration::from_secs(60), || {
-        assert!(
-            env.children[0].try_wait().unwrap().is_none(),
-            "session exited: {}",
-            text.lock().unwrap()
-        );
-        prompts() >= 1
-    });
-
-    let refused_both = |env: &Env, when: &str| {
-        let o = env.cli(&[
-            "--config",
-            cfg_s,
-            "--board-dir",
-            board_dir.to_str().unwrap(),
-            "--no-rt",
-            "machine",
-        ]);
-        assert!(!o.status.success(), "{when}");
-        assert!(
-            in_use_by(&stderr(&o), pid, "kiseki-cli"),
-            "{when}: {}",
-            stderr(&o)
-        );
-        let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
-        assert!(!o.status.success(), "{when}");
-        assert!(
-            in_use_by(&stderr(&o), pid, "kiseki-cli"),
-            "{when}: {}",
-            stderr(&o)
-        );
-    };
-    refused_both(&env, "after bring-up");
-
-    // Motors enabled (the unbraked-Z state the session protects).
-    stdin.write_all(b"enable\n").unwrap();
-    wait_until("enable done", Duration::from_secs(60), || prompts() >= 2);
-    refused_both(&env, "motors enabled");
-    // The session is unharmed.
-    stdin.write_all(b"disable\n").unwrap();
-    wait_until("disable done", Duration::from_secs(60), || prompts() >= 3);
-    assert!(
-        !text.lock().unwrap().contains("error:"),
-        "{}",
-        text.lock().unwrap()
-    );
-
-    // End of input ends the session and releases the printer.
-    drop(stdin);
-    wait_until("session exits", Duration::from_secs(60), || {
-        env.children[0].try_wait().unwrap().is_some()
-    });
-    // A fresh pty behind the same name (the simulator keeps the slave
-    // open, so the tty's exclusive flag the session set never clears).
-    if let Some(old) = env.sim.take() {
-        old.stop();
-    }
-    let (sim, links) = SimPrinter::spawn(
-        &cfg,
-        &SimOptions {
-            pty: true,
-            start: Some([100.0, 100.0, 10.0]),
-            ..SimOptions::default()
-        },
-    )
-    .unwrap();
-    drop(links);
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
-    env.sim = Some(sim);
-    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-}
-
-/// Delta review 3: an interactive `kiseki-cli --config ... machine`
-/// session keeps the USB identity of its board for the whole session, not
-/// only while its link is open: the board (a pty given a USB identity by a
-/// fake by-id directory, honoured only by debug builds) "resets" and comes
-/// back on another node while the session runs; a plain `kiseki-device`
-/// opening the new node is refused, naming the session.
-#[test]
-fn a_cli_session_keeps_its_boards_identity_across_a_reset() {
-    let mut env = Env::new("clisessionid");
-    let by_id = env.dir.join("by-id");
-    std::fs::create_dir(&by_id).unwrap();
-    let id_link = by_id.join(format!(
-        "{}sess1{}",
-        kiseki_link::owner::USB_NAME_PREFIX,
-        kiseki_link::owner::USB_NAME_SUFFIX
-    ));
+fn a_running_oneshot_owns_its_printer_until_it_ends() {
+    let mut env = Env::new("oneshotowner");
     let link = env.dir.join("ttyKISEKI0");
     let (cfg_path, cfg) = env.config(&link);
     let spawn = |cfg: &PrinterConfig| {
@@ -772,87 +630,63 @@ fn a_cli_session_keeps_its_boards_identity_across_a_reset() {
         sim
     };
     let sim = spawn(&cfg);
-    let pty0 = sim.pty_path(0).unwrap().to_string();
-    std::os::unix::fs::symlink(&pty0, &link).unwrap();
-    std::os::unix::fs::symlink(&pty0, &id_link).unwrap();
+    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
     env.sim = Some(sim);
     let board_dir = root().join("configs/boards");
-    let mut session = Command::new(cli_bin())
+    // Motors enabled, then a dwell long enough for the checks below.
+    let owner = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
-        .env(kiseki_link::owner::TEST_BY_ID_ENV, &by_id)
         .arg("--config")
         .arg(&cfg_path)
         .arg("--board-dir")
         .arg(&board_dir)
-        .args(["--no-rt", "machine"])
-        .stdin(Stdio::piped())
+        .args(["--no-rt", "exec", "M17", "G4 S120"])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let pid = session.id();
-    let stdin = session.stdin.take().unwrap();
-    let mut err = session.stderr.take().unwrap();
-    env.children.push(session);
-    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let t2 = text.clone();
-    std::thread::spawn(move || {
-        let mut b = [0u8; 4096];
-        while let Ok(n) = std::io::Read::read(&mut err, &mut b) {
-            if n == 0 {
-                break;
-            }
-            t2.lock()
-                .unwrap()
-                .push_str(&String::from_utf8_lossy(&b[..n]));
-        }
-    });
-    wait_until("session up", Duration::from_secs(60), || {
+    let pid = owner.id();
+    env.children.push(owner);
+    let refused = |env: &Env| {
+        let o = env.oneshot(&cfg_path);
+        !o.status.success() && in_use_by(&stderr(&o), pid, "kiseki-printer")
+    };
+    wait_until("the owner holds the lock", Duration::from_secs(60), || {
         assert!(
             env.children[0].try_wait().unwrap().is_none(),
-            "session exited: {}",
-            text.lock().unwrap()
+            "the owner exited"
         );
-        text.lock().unwrap().contains("> ")
+        refused(&env)
     });
-    let plain = |env: &Env, node: &str| {
-        Command::new(device_bin())
-            .current_dir(root())
-            .env("KISEKI_LOCK_DIR", &env.locks)
-            .env(kiseki_link::owner::TEST_BY_ID_ENV, &by_id)
-            .args(["--serial", node, "identify"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    };
-    let o = plain(&env, &pty0);
-    assert!(in_use_by(&stderr(&o), pid, "kiseki-cli"), "{}", stderr(&o));
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
+    assert!(!o.status.success());
+    assert!(in_use_by(&stderr(&o), pid, "kiseki-printer"), "{}", stderr(&o));
+    assert!(
+        env.children[0].try_wait().unwrap().is_none(),
+        "the owner still runs"
+    );
 
-    // The board resets: its old node goes away (the session's link to it
-    // fails and is closed) and it comes back on a new node.
+    // SIGINT: the one-shot aborts its dwell and ends through the daemon's
+    // shutdown, releasing the printer.
+    let st = Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    wait_until("the owner exits", Duration::from_secs(60), || {
+        env.children[0].try_wait().unwrap().is_some()
+    });
+    // A fresh pty behind the same name (the simulator keeps the slave
+    // open, so the tty's exclusive flag the owner set never clears).
     if let Some(old) = env.sim.take() {
         old.stop();
     }
     let sim = spawn(&cfg);
-    let pty1 = sim.pty_path(0).unwrap().to_string();
-    assert_ne!(pty0, pty1);
-    std::fs::remove_file(&id_link).unwrap();
-    std::os::unix::fs::symlink(&pty1, &id_link).unwrap();
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
     env.sim = Some(sim);
-    let o = plain(&env, &pty1);
-    assert!(!o.status.success(), "{}", stderr(&o));
-    assert!(
-        in_use_by(&stderr(&o), pid, "kiseki-cli") && stderr(&o).contains("USB device `sess1`"),
-        "the identity is the session's: {}",
-        stderr(&o)
-    );
-    assert!(
-        env.children[0].try_wait().unwrap().is_none(),
-        "the session still runs"
-    );
-    drop(stdin);
-    wait_until("session exits", Duration::from_secs(60), || {
-        env.children[0].try_wait().unwrap().is_some()
-    });
+    let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
+    assert!(o.status.success(), "{}", stderr(&o));
 }

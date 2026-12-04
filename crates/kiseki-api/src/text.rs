@@ -23,7 +23,7 @@ pub fn hms(secs: f64) -> String {
 /// The live job line: state, percent, lines, layer, Z, elapsed, time
 /// left, heaters (temperature/target) and the heater a wait is for. The
 /// same fields in the same order as the standalone `kiseki-cli print`
-/// line, without its queue figures (not in [`JobStatus`]).
+/// line had (removed in slice 6), without its queue figures (not in [`JobStatus`]).
 pub fn job_line(s: &JobStatus, heaters: &[HeaterState]) -> String {
     let mut o = s.state.clone();
     if let Some(f) = s.progress {

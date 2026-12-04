@@ -22,17 +22,15 @@
 // KISEKI_EDDY_PROBE=EXP1.8,EXP1.6)
 //
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
-// energised. The motors are released by: the end of every `kiseki-cli
-// machine` run (also the interactive one: `quit`, Ctrl-D), `disable`,
-// `shutdown`, 5 s after the host program dies, at reset and power-up, and
+// energised. The motors are released by: the end of every `kiseki-printer`
+// one-shot and the daemon's shutdown, `disable`, an estop, 5 s after the host program dies, at reset and power-up, and
 // by a device-side Shutdown-severity fault (host loss, and the firmware's
 // own self-check faults listed in docs/protocol.md; none needs a heater).
-// Do every Z step in ONE interactive session (`kiseki-cli --config
-// configs/printers/ender3-eddy-hwtest.kdl machine`, one command per line) and
-// support the carriage (a block under it, or a hand) before it ends
-// (docs/eddy-probe.md, "User procedure"; test 192). End of input (a
-// closed terminal, an ended pipe, a dropped SSH session) releases them
-// too: run the session locally or inside tmux/screen.
+// Do every Z step under ONE running daemon (`kiseki-printer --config
+// configs/printers/ender3-eddy-hwtest.kdl`, commands from `kiseki-cli
+// console`; a client that ends releases nothing) and support the carriage
+// (a block under it, or a hand) before the daemon stops
+// (docs/eddy-probe.md, "User procedure"; test 192).
 //
 // NO HEATER is configured (as in ender3-hwtest.kdl).
 format-version 1

@@ -643,7 +643,7 @@ impl Inner {
             }
             if p.session.is_some() {
                 return Err(Self::mesh_err(
-                    "a probe calibration session is open (`eddy-probe-calibrate accept` or `abort`)",
+                    "a probe calibration session is open (`kiseki-cli eddy accept` or `abort`)",
                 ));
             }
         }

@@ -3,7 +3,8 @@
 // simulator-only `kiseki-sim-mainboard` (configs/sim/), which has the
 // seven driver ports this layout needs.
 //
-// Run it on the simulator:  kiseki-cli --config configs/sim/corexy-4z-ebb36.kdl --sim machine
+// Run it on the simulator:  kiseki-printer --config configs/sim/corexy-4z-ebb36.kdl --sim
+//   (the daemon; then `kiseki-cli console`)
 //
 // The Z probe (an inductive probe or a switch) is wired to the EBB36's
 // "Probe" header, pin 1 (PB8, 4.7K pull-up to 3.3V on the board).
