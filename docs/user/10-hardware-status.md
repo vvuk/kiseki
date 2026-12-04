@@ -8,7 +8,7 @@ observed, and what was not done.
 Setup and procedure: [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 
 All hardware runs so far are on one machine: an Ender 3 with a BTT SKR Mini
-E3 V3.0 over USB, in sessions on 2026-11-30 and 2026-12-02, later with a
+E3 V3.0 over USB, in sessions on 2026-11-30, 2026-12-02 and 2026-12-03, later with a
 BTT Eddy USB mounted on the toolhead
 (then `ender3-hwtest.kdl`, `ender3-heat-hwtest.kdl`,
 `ender3-eddy-usb-hwtest.kdl`; merged on 2026-12-03 into
@@ -88,6 +88,7 @@ BTT Eddy USB mounted on the toolhead
 | area | status |
 |---|---|
 | `kiseki-printer` daemon on real devices (two devices, one config) | run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing (then still named `kiseki-daemon`) |
+| daemon emergency stop, lost USB link and `reconnect`, shutdown and kill, the systemd user unit | run on 2026-12-03: a stop during a move takes about 10 ms and leaves the motors enabled; a lost link faults within 0.3 s and the board releases its motors by itself; a killed daemon's board releases them after 5 s; a stop stays latched across a restart. The link was cut in software, not by pulling the cable, and no heater was configured |
 | `kiseki-printer` one-shot commands (`run`, `exec`, `check`) | simulator only |
 | live G-code offset (`SET_GCODE_OFFSET`, `kiseki-cli offset`, web Z buttons) | simulator only (hardware test 255) |
 | everything else of the daemon and `kiseki-cli` (client commands, `console`, uploads, job journal, console lines during a print, `heater calibrate`, `probe-at`, device ownership locks, the web pages) | simulator only |

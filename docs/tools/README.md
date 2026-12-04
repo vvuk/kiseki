@@ -12,6 +12,7 @@ specific to the site.
 docs/build-html.sh                 # docs/dev and docs/user -> docs/_site/
 docs/build-html.sh --out /tmp/site # another output directory
 docs/build-html.sh dev user agent  # name the sets (directories under docs/)
+docs/build-html.sh --out DIR --repo-url https://HOST/OWNER/REPO/blob/main  # a site to publish
 ```
 
 Needs Node 22. The first run installs the pinned dependencies with `npm ci`
@@ -24,6 +25,19 @@ control.
 A *set* is a directory under `docs/` with a `README.md` (its contents page)
 and chapter files, ordered by file name. A chapter's title is its first
 heading; a leading number ("4. Motion") becomes the chapter number.
+
+## Publishing
+
+Links from the guides to source files and other documents are written
+relative to the output directory, which only works with the repository
+beside the site. For a published copy pass `--repo-url` with the address
+those files are browsed at; the links then go there.
+
+The bookmark `gh-pages` holds a built site at its root with a `.nojekyll`
+file, on a commit with no parent in `main`, for GitHub Pages ("deploy
+from a branch", `gh-pages`, `/`). To refresh it, build with `--out` into
+an empty directory, replace the bookmark's files with the result and move
+the bookmark.
 
 ## What the site does
 

@@ -5,7 +5,7 @@
 
 # Build the static HTML site of the Markdown guides into docs/_site/.
 #
-#   docs/build-html.sh [--out DIR] [SET ...]
+#   docs/build-html.sh [--out DIR] [--repo-url URL] [SET ...]
 #
 # SET: a directory under docs/ with a README.md and chapter files (default:
 # dev user). Needs Node 22; the first run installs the pinned dependencies

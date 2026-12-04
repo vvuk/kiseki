@@ -4,7 +4,7 @@
 
 // Static HTML site for the Kiseki Markdown guides.
 //
-//   node build.mjs [--out DIR] [SET ...]
+//   node build.mjs [--out DIR] [--repo-url URL] [SET ...]
 //
 // A SET is a directory under docs/ that holds a README.md (its contents
 // page) and chapter files; the default sets are `dev` and `user`. The
@@ -34,9 +34,13 @@ const docsDir = path.resolve(here, '..');
 
 const args = process.argv.slice(2);
 let outDir = path.join(docsDir, '_site');
+// Base URL for links into the repository (a published site has no
+// repository beside it), e.g. https://host/owner/repo/blob/main
+let repoUrl = null;
 const setDirs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--out') outDir = path.resolve(args[++i]);
+  else if (args[i] === '--repo-url') repoUrl = args[++i].replace(/\/+$/, '');
   else setDirs.push(args[i]);
 }
 if (setDirs.length === 0) setDirs.push('dev', 'user');
@@ -224,7 +228,9 @@ function rewriteLink(href, ctx) {
   }
   // Anything else (source files, other documents) stays a link into the
   // repository, relative to where the page is written.
-  let rel = path.relative(path.dirname(ctx.outFile), target);
+  let rel = repoUrl
+    ? `${repoUrl}/${path.relative(path.resolve(docsDir, '..'), target).split(path.sep).join('/')}`
+    : path.relative(path.dirname(ctx.outFile), target);
   return { href: rel + (frag ? `#${frag}` : ''), kind: 'repo' };
 }
 

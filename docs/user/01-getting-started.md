@@ -32,7 +32,7 @@ CAN (SocketCAN) support is built in on Linux; nothing extra to enable.
 | program | what it is | page |
 |---|---|---|
 | `kiseki-printer` | the printer: runs a printer config on its devices or, with `--sim`, on simulated ones. A daemon by default; `check`, `run FILE` and `exec ...` run one command and exit | [6](06-running-a-print.md), [9](09-daemon.md) |
-| `kiseki-cli` | the client of a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive `console` | [9](09-daemon.md) |
+| `kiseki-cli` | the client of a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive `console` and a full-screen `tui` | [9](09-daemon.md) |
 | `kiseki-device` | device-level debug tool: talks to one board without a printer config | [4](04-talking-to-a-device.md) |
 | `kiseki-monitor` | live statistics of a print (terminal UI, web feed) | [6](06-running-a-print.md#telemetry-and-the-monitor) |
 | `cargo build-fw` | builds and flashes firmware, from the repository root | [2](02-building-firmware.md), [3](03-flashing.md) |

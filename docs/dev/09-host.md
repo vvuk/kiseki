@@ -353,6 +353,18 @@ flowchart LR
   waits for its answer, a `Watcher` looks at the inputs every 50 ms and
   sends the immediate words (`estop`, `abort` for Ctrl-C, `skip-dwell`,
   ...) on the same connection; the intake answers them without the queue.
+  The console's runner talks to its front end through the `Front` trait:
+  plain lines for a pipe, the line editor on a terminal (`editor.rs`: the
+  editing state machine, history, completion; `term.rs`: raw mode, output
+  above the prompt) and the full-screen `kiseki-cli tui` (`tui.rs`, on
+  ratatui: a status panel from the `state` topic, a scrollback log, the
+  input line).
+* **Live G-code offset.** `SET_GCODE_OFFSET` and the immediate
+  `gcode_offset.set`/`adjust` requests keep one user offset per daemon
+  session, separate from G92. The G-code layer adds it to every move
+  target from the next X/Y/Z move on, before bed-mesh compensation, with
+  a per-command change limit
+  ([`docs/gcode-offset-proposal.md`](../gcode-offset-proposal.md)).
 * **One queue.** Everything that changes the machine runs on the command
   thread, one command at a time, so every client shares one modal G-code
   state. A print occupies it; meanwhile other queued commands are refused.
