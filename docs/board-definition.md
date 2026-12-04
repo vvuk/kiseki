@@ -1,10 +1,14 @@
 # Board definition files
 
-Status: **format 1, implemented** by `crates/kiseki-board` (bean `blt-6k02`).
-`kiseki-device board check <file>` loads a file and prints a summary or the errors.
-Examples: `configs/boards/btt-skr-mini-e3-v3.0.board.kdl`, `configs/boards/btt-ebb36-v1.2.board.kdl`,
-and `configs/boards/btt-octopus-v1.1.board.kdl` (abstract base, driver sockets) with its MCU
-variants `btt-octopus-v1.1-{f446,f429,f407,h723}`.
+Board file format 1 is implemented by `crates/kiseki-board`.
+`kiseki-device board check <file>` loads a file and prints a summary or
+the errors.
+
+Examples, in `configs/boards/`: `btt-skr-mini-e3-v3.0.board.kdl`,
+`btt-ebb36-v1.2.board.kdl`, `btt-eddy-usb.board.kdl` (RP2040, with an
+on-board eddy probe) and `btt-octopus-v1.1.board.kdl` (an abstract base
+with driver sockets) with its MCU variants
+`btt-octopus-v1.1-{f446,f429,f407,h723}`.
 
 ## Goals
 
@@ -44,24 +48,108 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 |---|---|---|---|
 | `format-version` R | `1` | | |
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
-| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (firmware build option, see "How the firmware build uses it") | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
+| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
-| `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `mode` O (`uart-bus` only: `"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O (100 or 400; unset: 400) and `internal-pull-ups` O (`#true`/`#false`; unset: `#false`), the bus's clock and the MCU's pull-ups as the board needs them (ksk-i5di, names PROPOSED). The device applies them at run time when a probe on the bus is configured; a printer config overrides them child by child (`i2c-bus "<n>" from="<device>:<bus>" { speed-khz 100 }`, `docs/config.md` "I2C buses"). Not in the board hash (no image holds them) | only buses that the board wiring dedicates to something |
+| `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O | only buses that the board wiring dedicates to something; "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); more kinds are added as boards need them |
-| `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` R (required: polarity from the schematic, no default); `fan` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O (10..=50 000, default 100; only with `pwm=`) | | PWM-capable switched power output. `pwm=` names the timer channel (datasheet alternate-function name; no complementary `CHyN`) that drives the fan by hardware PWM; without it the fan is on the device's software PWM. Checked against the chip's timer table (`crates/kiseki-board/src/timers.rs`, from the datasheet; a pin not listed is an error naming the file), one fan per channel, one frequency per timer. A heater takes neither (heaters stay on software PWM, user decision 2026-11-30). The firmware build also refuses timers it uses itself (TIM2, TIM3, on the G0 TIM16): `docs/thermal.md` "Fan PWM". Absent `pwm=` is left out of the hash |
-| `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O (resistance in the sensor leg inside the divider; a resistor between the divider node and the ADC pin carries no DC current and is not one) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; firmware ADC channel i = i-th `thermistor`, heater i = i-th `heater`, fan i = i-th `fan` (`Board::thermal_index`) |
+| `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `fan` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; "Fan PWM" below |
+| `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
-| `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line. `timer=` names the timer output (datasheet alternate-function name; the complementary `CHyN` is allowed here) that makes the waveform; checked against the chip's timer table like a fan's `pwm=`; without it the firmware only holds the pin low and a printer config cannot use it. The firmware build refuses timers it cannot use or uses itself (G0: only TIM1, TIM16, TIM17 have the update DMA request the driver needs, TIM16 is reserved) and a hardware-PWM fan's timer: `fw/README.md` "Addressable LEDs". SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1, EBB36 `RGB` PD3 = TIM1_CH2N. Absent `timer=` is left out of the hash |
+| `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line; "Neopixel timer" below |
 | `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
-| `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | only `chip`, `reference-clock` (each once; the bus's clock and pull-ups are children of the `i2c-bus`, and `i2c-khz`/`i2c-internal-pull-ups` here are refused with that pointer; the printer config's grammar, `docs/config.md` "Eddy-current probe") | an eddy-current probe fitted to the board (ksk-m73k). At most one. Board facts only: every other child (`offset`, coil settings, calibration) is refused as a printer setting. `kiseki-board` checks the names; the values are read by the printer config's parser (at printer load, in board mode and by `kiseki-device board check`). Not a printer object until a printer config names it with `eddy-probe "<n>" from="<device>:<name>"`; a board-mode build (`cargo build-fw <board> --board`) compiles it in. In the hash as its children in a canonical text (formatting and comments do not count); absent from the hash when the board has none. Replaceable and removable in a `based-on` file |
+| `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | `chip`, `reference-clock` (each once) | an eddy-current probe fitted to the board, at most one; "On-board eddy probe" below |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
 
 Names may not contain `.`, `:` or `@`.
+
+Unknown nodes and properties are errors, not warnings, so that typos are
+caught. A newer `format-version` is how the vocabulary grows.
+
+```kdl
+stepper "X" connector="XM" {
+    step "PB13"; dir "PB12"; enable "PB14" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0
+        sense-ohm 0.11
+        diag "PC0" jumper="X-DIAG"
+    }
+}
+heater "HE0" pin="PC8" connector="E0" active-low=#false
+thermistor "TH0" pin="PA0" pullup-ohm=4700
+```
+
+### Notes on nodes
+
+**Jumpers.** The jumper named by `diag jumper=` must be a top-level
+`jumper` node. A `termination jumper=` and a thermistor's `jumper` child
+*declare* their jumper; there is no top-level node for those.
+
+**I2C bus settings** (ksk-i5di, names PROPOSED). `speed-khz` (100 or 400;
+unset: 400) and `internal-pull-ups` (`#true`/`#false`; unset: `#false`)
+give the bus's clock and the MCU's pull-ups as the board needs them. The
+device applies them at run time when a probe on the bus is configured. A
+printer config overrides them child by child (`i2c-bus "<n>"
+from="<device>:<bus>" { speed-khz 100 }`, [config.md](config.md) "I2C
+buses"). They are not in the board hash: no image holds them.
+
+**Fan PWM.** `pwm=` names the timer channel (the datasheet's
+alternate-function name; no complementary `CHyN`) that drives the fan by
+hardware PWM; without it the fan is on the device's software PWM. `pwm-hz`
+is 10..=50 000, default 100, and only allowed with `pwm=`.
+
+* The pin is checked against the chip's timer table
+  (`crates/kiseki-board/src/timers.rs`, from the datasheet; a pin not
+  listed is an error naming the file). One fan per channel, one frequency
+  per timer.
+* A heater takes neither property: heaters stay on software PWM (user
+  decision 2026-11-30).
+* The firmware build also refuses timers it uses itself (TIM2, TIM3, on
+  the G0 TIM16): [thermal.md](thermal.md) "Fan PWM".
+* An absent `pwm=` is left out of the hash.
+
+**Thermistors.** `series-ohm=` is a resistance in the sensor leg inside
+the divider; a resistor between the divider node and the ADC pin carries
+no DC current and is not one. Firmware ADC channel i is the i-th
+`thermistor`, heater i the i-th `heater` and fan i the i-th `fan`
+(`Board::thermal_index`).
+
+**Neopixel timer.** `timer=` names the timer output (the datasheet's
+alternate-function name; the complementary `CHyN` is allowed here) that
+makes the waveform, checked against the chip's timer table like a fan's
+`pwm=`. Without it the firmware only holds the pin low and a printer
+config cannot use it.
+
+* The firmware build refuses timers it cannot use or uses itself (G0: only
+  TIM1, TIM16 and TIM17 have the update DMA request the driver needs, and
+  TIM16 is reserved) and a hardware-PWM fan's timer: `fw/README.md`
+  "Addressable LEDs".
+* SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1; EBB36 `RGB` PD3 =
+  TIM1_CH2N.
+* An absent `timer=` is left out of the hash.
+
+**On-board eddy probe** (ksk-m73k). The node holds board facts only: its
+children are `chip` and `reference-clock`, in the printer config's grammar
+([config.md](config.md) "Eddy-current probe").
+
+* Every other child (`offset`, coil settings, calibration) is refused as a
+  printer setting. The bus's clock and pull-ups are children of the
+  `i2c-bus`; `i2c-khz` and `i2c-internal-pull-ups` here are refused with
+  that pointer.
+* `kiseki-board` checks the names; the values are read by the printer
+  config's parser (at printer load, in board mode and by `kiseki-device
+  board check`).
+* It is not a printer object until a printer config names it with
+  `eddy-probe "<n>" from="<device>:<name>"`. A board-mode build (`cargo
+  build-fw <board> --board`) compiles it in.
+* It is in the hash as its children in a canonical text (formatting and
+  comments do not count), and absent from the hash when the board has
+  none.
+* It can be replaced and removed in a `based-on` file.
 
 ### One namespace per board
 
@@ -101,31 +189,13 @@ without `@` says it is an MCU pin. The check is `kiseki_kdl::check_namespace`,
 shared with the printer config (`docs/config.md` "One namespace per
 config").
 
-Renamed for the rule: the SKR Mini E3 V3.0's `spi-bus "SPI1"` is
-`"SPI1-BUS"` (the header `SPI1` keeps its silkscreen name), the Eddy
-USB's `i2c-bus "LDC"` is `"LDC-I2C"` (the probe keeps `LDC`), and the
-EBB36's inputs `PB6`, `PB5`, `PB7` are `ENDSTOP-PB6`, `ENDSTOP-PB5`,
-`ENDSTOP-PB7` (PROPOSED names).
+Names the shipped files chose because of this rule (PROPOSED): the SKR
+Mini E3 V3.0's `spi-bus` is `"SPI1-BUS"` (the header `SPI1` keeps its
+silkscreen name), the Eddy USB's `i2c-bus` is `"LDC-I2C"` (the probe keeps
+`LDC`), and the EBB36's inputs on PB6, PB5 and PB7 are `ENDSTOP-PB6`,
+`ENDSTOP-PB5` and `ENDSTOP-PB7`.
 
-The jumper named by `diag jumper=` must be a top-level `jumper` node. A
-`termination jumper=` and a thermistor's `jumper` child *declare* their jumper;
-there is no top-level node for those.
 
-```kdl
-stepper "X" connector="XM" {
-    step "PB13"; dir "PB12"; enable "PB14" active-low=#true
-    driver "tmc2209" {
-        uart-bus "TMC" address=0
-        sense-ohm 0.11
-        diag "PC0" jumper="X-DIAG"
-    }
-}
-heater "HE0" pin="PC8" connector="E0"
-thermistor "TH0" pin="PA0" pullup-ohm=4700
-```
-
-Unknown nodes and properties are errors, not warnings, so that typos are caught.
-A newer `format-version` is how the vocabulary grows.
 
 ## How the printer config uses it
 
@@ -143,34 +213,32 @@ id is looked for beside the board file only. Details:
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="q0eysk1s87ex"   // which physical board this is (device id)
-    jumper "X-DIAG" off              // shorthand for fitted=#false
+    jumper "X-DIAG" off            // shorthand for fitted=#false
 }
 device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" id="toolhead"
 }
 
 stepper "stepper-x" motor="main:X" {
-    microsteps 16
     rotation-distance 40
     run-current 0.8                // amps, sent to the TMC2209 over main:TMC
+}
+axis "x" {
+    position-min 0; position-max 235
     endstop "main:X-STOP" trigger="low"
 }
-
-heater "hotend" output="tool:HE0" {
-    sensor "tool:TH0" type="generic-3950"
-    max-power 1.0
+heater "hotend" output="tool:HE0" sensor="tool:TH0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 285; max-target 270
 }
 fan "part" output="main:FAN0"
-eddy-probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by number
 neopixel "case" output="main:Neopixel1" { count 8; }
 ```
 
-Implemented as printer config format 1 (`crates/kiseki-config`,
-[config.md](config.md)) with two differences from this sketch: a USB link
-is named by `path=` (the `/dev/serial/by-id/` path) rather than
-`serial=`, and the endstop sits on the `axis`, not the `stepper` (any free
-`input`, header or raw pin; see [config.md](config.md)).
-`heater`, `fan`, `eddy-probe` and `led` are not in format 1 yet.
+In a device instance, `jumper "X-DIAG" on` and `jumper "X-DIAG" off` are
+shorthand for `fitted=#true` and `fitted=#false`. Giving both forms on one
+node is an error. The printer config format is described in
+[config.md](config.md).
 
 The host checks the following:
 * that each resource exists and has the right kind (`motor=` requires a `stepper`,
@@ -182,8 +250,8 @@ The host checks the following:
 
 ## How the firmware build uses it
 
-A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) reads the file in
-`build.rs` and generates the following:
+The `kiseki-board` crate (std; used from `build.rs`, not linked into the
+firmware) reads the file in `build.rs` and generates the following:
 
 1. **Chip selection.** The build checks that the `mcu` name matches the
    embassy-stm32 chip feature that the board crate enables, for example
@@ -194,49 +262,60 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    without decoding the part number. RAM length comes from the chip database.
 3. **Clock setup** (`rcc::Config`): HSE at `hse-hz`, or internal if absent. The
    system clock and PLL settings are firmware policy per chip family, not board data.
-   **Build option `tick-in-ram`** (DECIDED 2026-11-29): run the motion
-   tick's code from SRAM. Absent = the family's default (STM32G0 on,
-   H723 off: not implemented there, OPEN); `KISEKI_TICK_IN_RAM=on|off`
-   overrides it per build, like the other device-instance choices. A build
-   option, not a board fact: not in the board hash. Details:
+
+   The `mcu` node's `tick-in-ram` is a build option, not a board fact
+   (decided 2026-11-29): run the motion tick's code from SRAM. Absent means
+   the family's default (STM32G0 on; H723 off, not implemented there,
+   OPEN). `KISEKI_TICK_IN_RAM=on|off` overrides it per build, like the
+   other device-instance choices. It is not in the board hash. Details:
    `fw/README.md` "Tick from SRAM".
 4. **Link init** for the chosen `link` (a build option, defaulting to the first
    listed): the USB driver on the given pins, FDCAN with its pins, or a UART.
 5. **Bus init** for the declared buses, such as the single-wire USART for the TMC
-   drivers. The build fails if the chip database says a pin cannot serve that
-   peripheral function.
-   Implemented (STM32 firmware, PROPOSED): steppers whose `driver` is
-   `"tmc2209"` with `uart-bus "<bus>" address=N` report `DriverInfo {
-   Tmc2209, N }` (`kiseki/driver/info`) and get the driver register bus. All
-   of them must share one `uart-bus`, either `mode "single-wire-resistor"`
-   with both `tx` and `rx`: TX joins the driver line through a resistor, RX
-   taps it directly, so the USART runs full duplex and the MCU receives its
-   own bytes (TMC2209 datasheet figure 4.1, see [tmc2209.md](tmc2209.md));
-   or `mode "single-wire"` with exactly one pin, named by its USART function
-   (`tx=` or `rx=`): the USART runs half duplex on that pin (an `rx=` pin
-   with TX/RX swapped, STM32 CR2.SWAP), open drain with the internal
-   pull-up, reading its own bytes back (EBB36: `rx="PA15"`). Several driver
-   buses are refused at build time until implemented. The
-   host takes `sense-ohm` from the board file. Pin validity is left to the
-   HAL's type checks (the chip database does not exist yet).
+   drivers. Pin validity is left to the HAL's type checks (the chip database
+   does not exist yet).
+
+   Steppers whose `driver` is `"tmc2209"` with `uart-bus "<bus>" address=N`
+   report `DriverInfo { Tmc2209, N }` (`kiseki/driver/info`) and get the
+   driver register bus. All of them must share one `uart-bus`; several
+   driver buses are refused at build time until implemented. The bus is one
+   of:
+
+   * `mode "single-wire-resistor"` with both `tx` and `rx`: TX joins the
+     driver line through a resistor and RX taps it directly, so the USART
+     runs full duplex and the MCU receives its own bytes (TMC2209 datasheet
+     figure 4.1, see [tmc2209.md](tmc2209.md));
+   * `mode "single-wire"` with exactly one pin, named by its USART function
+     (`tx=` or `rx=`): the USART runs half duplex on that pin (an `rx=` pin
+     with TX/RX swapped, STM32 CR2.SWAP), open drain with the internal
+     pull-up, reading its own bytes back (EBB36: `rx="PA15"`).
+
+   The host takes `sense-ohm` from the board file.
 6. **A resource table** (`static RESOURCES: [Resource; N]`) of resource index, kind,
    pins and fixed facts (active level, sense resistor, TMC address), plus a hash of
    the board file. The device reports the hash in `identify`, and the host refuses
    to drive a device whose board hash differs from the file it loaded. At runtime
    the host configures resources by **index**. Names never go over the wire.
-   Implemented so far (STM32 firmware, PROPOSED): motor index = order of the
-   `stepper` nodes; toggle-pin index = the build's spare header pins
-   (`KISEKI_SPARE_PINS`, not in the board hash) in the order given, and
-   nothing else, so a default image has **zero** toggle pins. `led`s belong
-   to the firmware (the first one is the status LED, used for state
-   patterns; user decision 2026-11-26); heaters, fans and `output`s are not
-   toggle pins either; heaters and fans are held inactive from boot,
-   `output`s (e.g. the SKR's PS-ON, a generic output for an external PSU
-   whose polarity the printer config gives) are left hi-Z. The simulator's
-   board-derived device (`SimResources::from_board`) follows the same rule
-   (0 pins). Input index (trigger
-   conditions): the device's **input table** (below). Code and tests:
-   `fw/kiseki-fw-support/src/tables.rs`, `crates/kiseki-board/src/inputs.rs`.
+
+   How the indices are assigned (STM32 firmware, PROPOSED; code and tests
+   in `fw/kiseki-fw-support/src/tables.rs` and
+   `crates/kiseki-board/src/inputs.rs`):
+
+   * **Motors**: the order of the `stepper` nodes.
+   * **Toggle pins**: the build's spare header pins (`KISEKI_SPARE_PINS`,
+     not in the board hash) in the order given, and nothing else, so a
+     default image has **zero** toggle pins. The simulator's board-derived
+     device (`SimResources::from_board`) follows the same rule.
+   * **Inputs** (trigger conditions): the device's input table (below).
+   * `led`s belong to the firmware: the first one is the status LED, used
+     for state patterns (user decision 2026-11-26).
+   * Heaters, fans and `output`s are not toggle pins. Heaters and fans are
+     held inactive from boot; `output`s (e.g. the SKR's PS-ON, a generic
+     output for an external PSU whose polarity the printer config gives)
+     are left hi-Z.
+
+Steppers get their timer or motion-tick binding from firmware policy, not
+from the board file.
 
 ## Pulls and the input table
 
@@ -264,31 +343,35 @@ PROPOSED.
   at bring-up.
 * **Input table.** Every pin a device image can use as a digital input,
   with a stable index computed by the same code on host and firmware build
-  (`Device::input_table`): first every `input` resource in board order,
-  then every header signal pin in board order (headers in resource order,
-  pins in file order) whose MCU pin is not used on-board with the chosen
-  link (`reserved_pins`: SWD, the chosen link, buses, steppers, heaters,
-  fans, LEDs, outputs, on-board devices) and not already listed (aliases
-  appear once). At most 32 (the width of the `kiseki/input/levels` masks).
-  Guard: the device reports a **device build hash** in identify
-  (`DeviceInfo::board_hash` = SHA-256 over the board hash and the chosen
-  link's name, `Device::build_hash`, with the image's firmware-shaping build
-  options folded in on top: `docs/firmware-build-proposal.md` section 6;
-  `kiseki-device board check` prints the base per link), and bring-up compares it
-  with the one computed from the config.
-  The exact link name is covered, not only its kind (two links of one kind
-  have different tables). **Any board-file change, or another link, means
-  reflashing the device.** A raw pin
-  (`@PC14`) names the slot with that MCU pin; MCU pins the board file does
-  not break out have no slot (no chip database yet; add them with a board
-  file `based-on` the vendor one). A slot whose pin is a build-time spare
-  output pin (`KISEKI_SPARE_PINS`) or the build-time status LED pin
-  (`KISEKI_STATUS_PIN`, boards without an `led`; an `led` is a resource and
-  so never in the table) keeps its index but is unavailable
-  (`kiseki/input/cfg` answers `Unavailable`, bring-up fails with that), so
-  indices never depend on those unhashed build options. SKR with USB: 23
-  slots (6 inputs, EXP1 x7, TFT x2, Z-PROBE x2, SPI1 NSS, IO x5); EBB36
-  with CAN: 7 slots (3 inputs, Probe x2, I2C x2).
+  (`Device::input_table`). At most 32 (the width of the
+  `kiseki/input/levels` masks). In order:
+  1. every `input` resource in board order;
+  2. every header signal pin in board order (headers in resource order,
+     pins in file order) whose MCU pin is not used on-board with the
+     chosen link (`reserved_pins`: SWD, the chosen link, buses, steppers,
+     heaters, fans, LEDs, outputs, on-board devices) and is not already
+     listed (aliases appear once).
+
+  SKR with USB: 23 slots (6 inputs, EXP1 x7, TFT x2, Z-PROBE x2, SPI1 NSS,
+  IO x5); EBB36 with CAN: 7 slots (3 inputs, Probe x2, I2C x2).
+* **Build hash.** The device reports a **device build hash** in identify
+  (`DeviceInfo::board_hash`): SHA-256 over the board hash and the chosen
+  link's name (`Device::build_hash`), with the image's firmware-shaping
+  build options folded in on top (`docs/firmware-build-proposal.md`
+  section 6). `kiseki-device board check` prints the base per link, and
+  bring-up compares the reported hash with the one computed from the
+  config. The exact link name is covered, not only its kind: two links of
+  one kind have different tables. **Any board-file change, or another
+  link, means reflashing the device.**
+* **Raw pins.** A raw pin (`@PC14`) names the slot with that MCU pin. MCU
+  pins the board file does not break out have no slot (no chip database
+  yet; add them with a board file `based-on` the vendor one).
+* **Unavailable slots.** A slot whose pin is a build-time spare output pin
+  (`KISEKI_SPARE_PINS`) or the build-time status LED pin
+  (`KISEKI_STATUS_PIN`, for boards without an `led`; an `led` is a
+  resource and so never in the table) keeps its index but is unavailable:
+  `kiseki/input/cfg` answers `Unavailable` and bring-up fails with that.
+  Indices therefore never depend on those unhashed build options.
 * **Run time.** Every slot boots released: input, MCU pull off. The host
   configures the slots the printer config uses (`kiseki/input/cfg`, pull
   up/down/none, or release) at bring-up and checks the `configured` mask
@@ -298,10 +381,6 @@ PROPOSED.
   Embassy `Flex` pin; configuring calls `set_as_input(pull)` (PUPDR
   rewrite, no `unsafe`), a read stays one IDR read. Cost on the SKR image:
   +1236 B flash, +80 B RAM (23 slots).
-
-
-Steppers get their timer or motion-tick binding from firmware policy, not from the
-board file.
 
 ## Pins: aliases, sharing, alternate functions
 
@@ -411,7 +490,7 @@ driver task).
    **Recommendation: typed nodes** with a closed vocabulary, plus `header` for
    anything not dedicated.
 
-## Decided (2026-11-25)
+## Decisions of 2026-11-25
 
 * **References** are `main:X`, `main:EXP1.8` and the raw-pin escape `main:@PB9`.
   A stepper's signals are `main:X.step`, `.dir`, `.enable`, `.diag`. Header pins
@@ -535,14 +614,11 @@ Decided 2026-11-25.
   overlap an error. `kiseki-board` implements this as
   `Board::resolve(&DeviceChoices { link, bootloader, flash_kib, jumpers })`,
   which returns the overridden MCU, the chosen link and the reserved-pin set
-  (non-chosen links' pins are left out). The firmware scaffold takes these
-  choices from `KISEKI_LINK`, `KISEKI_BOOTLOADER` and `KISEKI_FLASH_KIB` (see
-  `fw/README.md`) until the printer config is parsed.
+  (non-chosen links' pins are left out). The firmware build script takes
+  these choices as `KISEKI_LINK`, `KISEKI_BOOTLOADER` and `KISEKI_FLASH_KIB`,
+  which `cargo build-fw` sets from the printer config (`fw/README.md`).
 
-## Jumper shorthand
 
-In a device instance, `jumper "X-DIAG" on` and `jumper "X-DIAG" off` are shorthand
-for `fitted=#true` and `fitted=#false`. Giving both forms on one node is an error.
 
 ## Open questions
 
@@ -562,6 +638,3 @@ for `fitted=#true` and `fitted=#false`. Giving both forms on one node is an erro
 * Non-STM32 capability tables (RP2040).
 * LED/status-pin policy (heartbeat, fault indication).
 * Machine-checkable source citations per fact (currently comments).
-
-
-On-board eddy probe (`eddy-probe "NAME" bus=...`): PROPOSAL in `docs/board-mode-config-proposal.md` section 3 (ksk-g6xe), not built.
