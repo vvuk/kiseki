@@ -262,7 +262,7 @@ probe bus, 0 otherwise.
   bring-up. Since the build hash folds in the bus pins
   (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
   refuses such an image earlier, on its hash, and this device-side check is
-  defence in depth; it is reached only with `kiseki-cli --config ...
+  defence in depth; it is reached only with `kiseki-printer --config ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
   and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
   `configs/printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
@@ -338,8 +338,10 @@ probe bus, 0 otherwise.
   the first one's window; the window is not reset on reconfiguration or
   a new link session). Shape confirmed by the user 2026-12-01 (a general extra-stats feature is future work, ksk-13jx). Only images with the eddy probe have the
   endpoint (fw-core `EddyProbes::EDDY_PROBE`); the others answer it as an
-  unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing. `kiseki-cli --config ... machine`, command
-  `eddy-probe`, prints it after the reading. A poll with DATA is three 47-bit
+  unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing. The standalone `kiseki-cli --config ... machine`
+  command `eddy-probe` printed it after the reading; since that path was
+  removed (slice 6 of `docs/binaries-proposal.md`) nothing shows it (an
+  open point of that slice). A poll with DATA is three 47-bit
   reads, so the real SCL period is about `poll / 141` (10 µs = 100 kHz
   nominal), read without a logic analyser.
 * **Poll** on that rule while fw-core has
@@ -806,7 +808,7 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/eddy_probe.rs`):
 | Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist below the entry height (steps up to about 3x too long); a far start is one move that the device stops at the entry height whatever the step length, and steps much longer jump from the entry to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (the travel bound, 1 mm steps, the lifts) is in believed millimetres**. Precondition: rotation distance verified with a ruler (hardware test 191) |
 | Z moves the wrong way (`invert-direction` wrong) | in range: the first step raises the height, fault; far: the far move drives Z up into its top end for the rest of the bound (no longer bounded by 10 mm: accepted by the user 2026-12-02); the **lifts are blind** (near-bed lift 4 mm, re-arm lift 3 mm with Z unhomed, the calibration sweep's 5.5 mm) and would move down | not bounded by the probe. Precondition: direction verified (hardware test 191) before any probe homing or calibration; in the first-run order 191 comes before every test that lifts (95, 96, 98) |
 | repeated attempts | none needed: each `recover` + `home z` starts from where Z stopped with the same bound (the Z travel), which already covers any start height; there is no "raise Z first" rule (ksk-k3gr) | as one attempt |
-| the drivers release (a Z that drops when not energised) | none in the probe: the motors release at the end of every `kiseki-cli machine` run, on `disable`/`shutdown`/M84, 5 s after host loss, a device-side `Shutdown`-severity fault (host loss and the firmware self-checks of docs/protocol.md; they release every driver with or without a heater) and `faulted-release-timeout` after a host-raised fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step in **one interactive session** and supports the carriage before it ends ("User procedure"; bean ksk-p09v for a general answer) |
+| the drivers release (a Z that drops when not energised) | none in the probe: the motors release when the daemon or a one-shot ends, on `disable`, an estop, M84, 5 s after host loss, a device-side `Shutdown`-severity fault (host loss and the firmware self-checks of docs/protocol.md; they release every driver with or without a heater) and `faulted-release-timeout` after a host-raised fault | the carriage falls onto the bed. The first-run config sets `faulted-release-timeout "off"`; the procedure keeps every Z step under **one running daemon** and supports the carriage before it stops ("User procedure"; bean ksk-p09v for a general answer) |
 | host stalls during the approach | in the steps, each step is a complete bounded triggered move: the device runs at most the one step it holds, armed, then stops; during the far move the device holds the whole far move, armed: the trigger at the entry height still stops it on the device, errors and a stale stream still stop it, and a host lost for longer than the device's host-loss timeout (5 s) halts it (with `host-loss-timeout "off"` nothing of that kind ends it: it runs to the entry trigger, an error or the planned end of the far move, which lies inside the unhomed approach bound); with the probe on another device a stalled relay stops it within the relay keepalive (about 50 ms) | 1 mm of travel in the steps; during the far move the device's own stops: with one device and the whole host stalled (the `kiseki/host/alive` thread too) the far move runs on until the 5 s host-loss timer, **25 mm at 5 mm/s, 50 mm at the 10 mm/s limit** (the device's entry trigger still stops it at the bed, so not a bed hazard); if only the homing thread stalls, `kiseki/host/alive` keeps the device alive and only the device trigger or the end of the bound ends the move |
 
 Device or host: these checks are on the host; the device trigger, the
@@ -831,8 +833,7 @@ planned end and every motor stands there (`at_trigger == planned_end ==
 final_position`), the trigger came after the step had finished and there
 was nothing to stop, so the approach ends normally and the stationary
 reading sets Z (checked against the trigger height as for any arrival).
-The event is reported in the homing notes (the `G28` reply, `kiseki-cli
-machine home`) with the stop-path detail. Why it is safe: the position
+The event is reported in the homing notes (the `G28` reply, the `machine.home` result) with the stop-path detail. Why it is safe: the position
 at the trigger tick equals the planned end only if the converted trigger
 tick lies at or after the start of the step's last sample, so a real
 stop failure is misread only for a trigger within the conversion error
@@ -935,8 +936,7 @@ dwell window are averaged.
 
 User decision 2026-12-02 (ksk-nbu7): Z is brought to the bed by
 **force-move**, a general machine command, not part of the calibration:
-G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, `kiseki-cli ... machine
-"force-move z=-5"`, daemon `machine.force_move {x, y, z}` and
+G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, daemon `machine.force_move {x, y, z}` and
 `kiseki-cli force-move z=-5`. Distances are relative, homed or
 not; there is no budget, no per-move limit and no direction check: any
 value is accepted and the user answers for it. Every axis it moves
@@ -962,55 +962,50 @@ is refused `state` and nothing moves. During a session X/Y motion is
 refused (machine layer, CLI too); `disable`/M84, `reload` and
 `reconnect` run and end the session.
 
-**Through the CLI alone:**
+**Step by step, through the daemon** (the standalone `kiseki-cli --config
+... machine` session this section first described was removed in slice 6
+of `docs/binaries-proposal.md`):
 
-**One interactive session** (review finding 1; the user's Z is belted
+**One running daemon** (review finding 1; the user's Z is belted
 through a geared motor and **drops** when the drivers release). The
-drivers release at the end of every `kiseki-cli machine` run (also the
-interactive one), on `disable`, `shutdown` and M84/M18, 5 s after the
-host program dies (device host-loss timeout), and `faulted-release-
-timeout` after a fault (600 s by default; the first-run config sets it
-`"off"`: a faulted machine then holds its motors until the user acts).
-So every Z step below runs in **one** session:
+drivers release on `disable`, an estop and M84/M18, when the daemon
+stops, 5 s after the host program dies (device host-loss timeout), and
+`faulted-release-timeout` after a fault (600 s by default; the first-run
+config sets it `"off"`: a faulted machine then holds its motors until
+the user acts). A client that ends releases nothing. So every Z step
+below runs under **one** daemon:
 
 ```
-kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl machine
+kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl
+kiseki-cli console          # in another terminal: one command per line
 ```
-
-with no commands: a prompt reads one command per line (the same commands
-as `machine "a; b"`), prints a banner listing what releases the motors,
-warns before `disable`/`shutdown`/M84, and asks for `quit` twice
-(anything else in between cancels); end of input ends it at once with a
-warning and no confirmation (Ctrl-D, an ended pipe, a closed terminal, a
-dropped SSH session): the motors release. Run it on the machine itself
-or inside `tmux`/`screen`.
 
 1. `enable`, then `home x y`.
-2. Check the probe: `eddy-probe` prints the chip ids (0x5449 0x3055), the
+2. Check the probe: `eddy status` prints the chip ids (0x5449 0x3055), the
    calibration state and a reading (frequency, samples, errors). Errors
    here: wiring, `chip address=`, `reference-clock`, `drive-current`,
    bus clock and pull-ups (hardware tests 195, 90, 94).
-3. `eddy-probe-calibrate start`: moves to `calibration-xy` (the coil over
+3. `eddy start`: moves to `calibration-xy` (the coil over
    the bed); Z is now unhomed.
 4. `force-move z=-<mm>` until the nozzle just touches the bed: large
    steps while the gap is clearly larger, then `z=-0.1`, `z=-0.05`; a
    small upward step if you went too far. **WARNING: force-move is blind
    and unlimited; each move goes exactly as far as you type; too far
    presses the nozzle into the bed.**
-5. `eddy-probe-calibrate accept`: this position is Z = 0; the machine goes up
+5. `eddy accept`: this position is Z = 0; the machine goes up
    to 5.5 mm and samples every 0.1 mm on the way down to 0 (settle 50 ms,
    100 ms sampling each), fits, prints RMS and largest residual,
    refuses an RMS above 0.05 mm, a map that is not monotonic, too small
    a range or a reading with errors, and writes `<printer>.eddy-probe.kdl`
    next to the config (atomically). Z is left unhomed at about 0 mm.
-   `eddy-probe-calibrate abort` gives up (Z stays unhomed).
+   `eddy abort` gives up (Z stays unhomed).
 6. Before the first `home z`: raise the nozzle a few mm (`force-move
-   z=3`) and run `eddy-probe`: a numeric height must appear. `far
+   z=3`) and run `eddy status`: a numeric height must appear. `far
    (amplitude-high)` there means homing would not trigger (lower
    `drive-current`, check the sheet and coil; "No metal under the coil").
 7. `home z` from any height: Z moves down in one
    continuous move until the probe reads about 4 mm, then in short
-   checked steps ("Z homing", "The far move"); `eddy-probe` at a known Z
+   checked steps ("Z homing", "The far move"); `eddy status` at a known Z
    should read that height. Watch the first homings: a probe that does
    not see the bed is not stopped by distance before the end of the Z
    travel ("Approach bounds", accepted trade-off). After a fault, fix
@@ -1023,8 +1018,8 @@ or inside `tmux`/`screen`.
    Y127.5`), then `home z`; or set `xy-position`. An automatic move
    before Z homing will come with pre- and post-home commands (bean
    ksk-omuz).
-8. End: `quit`, `quit`: the motors release (the Ender 3's belted Z
-   settles; minor, user note).
+8. End: `disable` (or stop the daemon): the motors release (the Ender
+   3's belted Z settles; minor, user note).
 
 Calibration and homing are done at whatever temperature you choose; no
 temperature compensation ("Temperature drift").
@@ -1032,9 +1027,9 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `kiseki-cli --config configs/printers/ender3-skr-mini.kdl --sim --sim-start
-30,30,6 machine "home x y; eddy-probe-calibrate start; force-move z=-5; ...;
-eddy-probe-calibrate accept; home z"`.
+it: `kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim
+--sim-start 30,30,6`, then `kiseki-cli home x y`, `kiseki-cli eddy start`,
+`kiseki-cli force-move z=-5` ..., `kiseki-cli eddy accept`, `kiseki-cli home z`.
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 

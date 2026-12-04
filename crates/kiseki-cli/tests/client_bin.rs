@@ -198,7 +198,12 @@ fn commands_batch_skip_dwell_console_and_exit_codes() {
 #[test]
 fn the_removed_standalone_path_is_refused_with_a_hint() {
     for args in [
-        &["--config", "configs/printers/ender3-skr-mini.kdl", "--sim", "machine"][..],
+        &[
+            "--config",
+            "configs/printers/ender3-skr-mini.kdl",
+            "--sim",
+            "machine",
+        ][..],
         &["--config", "x.kdl", "gcode", "f.gcode"][..],
     ] {
         let o = Command::new(cli())

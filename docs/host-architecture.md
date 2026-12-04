@@ -3,7 +3,7 @@
 Status: partly implemented. `crates/kiseki-host` (client, clock model,
 streamer, mirror, dynamic calls, relay hub, triggered moves) and the first
 machine slice (`crates/kiseki-config`, `crates/kiseki-machine`,
-`crates/kiseki-gcode`, `kiseki-cli --config`) exist; the sections "Link
+`crates/kiseki-gcode`, `kiseki-printer`) exist; the sections "Link
 threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
 no object model, no Python. The
@@ -154,7 +154,7 @@ then fails loudly when it blocks ("not a participant").
 ## Layering (implemented, PROPOSED)
 
 ```
- kiseki-cli --config (front end)      kiseki-gcode (G-code subset -> Machine calls)
+ kiseki-printer (daemon, one-shots)   kiseki-gcode (G-code subset -> Machine calls)
                       \                /
                 kiseki-machine::Machine            -- core API of the machine
                   | bring-up, supervisor, state, positions, homing
@@ -367,8 +367,10 @@ Details: [thermal.md](thermal.md).
   too. Tests: `crates/kiseki-machine/tests/halt.rs`; daemon sweeps in
   `crates/kiseki-printer/tests/daemon.rs` (docs/daemon-proposal.md
   section 12).
-* `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
-  or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
+* The standalone `kiseki-cli --config` (removed in slice 6 of
+  `docs/binaries-proposal.md`; the one-shots of `kiseki-printer` have
+  their own signal rules there, section 2 and 15) handled SIGINT and
+  SIGTERM (`ctrlc` crate, MIT or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
   running operation returns promptly; then a machine fault: heaters off,
   every device halted; a homing approach is stopped and disarmed at once,
   also between homing stages; the axis is left unhomed). The motors are
@@ -381,7 +383,7 @@ Details: [thermal.md](thermal.md).
   operation running has no effect (the flag is cleared when the next
   operation starts; a halt's is not, see above). A signal during the
   driver settle of `enable` ends it within 20 ms and faults the machine
-  (test `a_signal_during_enable_ends_it` in `kiseki-cli`).
+  (test `a_signal_during_enable_ends_it`, removed with the standalone path).
 * Dropping a `Machine` without `shutdown` halts every device and releases
   every motor, best effort, at most 200 ms per request.
 * SIGKILL (or a crash) cannot be handled. USB (STM32 CDC-ACM): the
@@ -426,8 +428,8 @@ plain `kiseki/clock` read it replaced; every lifeline period is at most
 Sources of traffic, and the gaps found and fixed:
 
 * Idle, `sleep`, G4 dwell, a paused print, a blocked stdin read in the
-  interactive CLI (`kiseki-cli --config ... machine` at its prompt, Z
-  held): the background clock service (a lifeline to every device every
+  daemon waiting for its next client command (Z held; it replaced the
+  standalone interactive prompt, `kiseki-printer/tests/idle_liveness.rs`): the background clock service (a lifeline to every device every
   100 ms; it runs whenever the machine lock is free). Nothing to fix.
   Held for 10 minutes at a 1 s timeout on the simulator
   (`kiseki-machine/tests/liveness.rs`, USB, CAN, probe-only RP2040).
@@ -1615,7 +1617,9 @@ M109/M190 and while paused.
   off. Job files are read as bytes and decoded lossily (odd bytes in
   comments never refuse a file); a line over 64 KiB ends the job. Exit codes: 0 done, 1 failed, 2 cancelled
   (CLI: 130 when Ctrl-C cancelled).
-* **CLI** `kiseki-cli --config FILE [--sim] print FILE`: a live progress
+* **CLI** (the standalone `kiseki-cli --config FILE [--sim] print FILE`
+  until slice 6 of `docs/binaries-proposal.md`; today `kiseki-printer
+  --config FILE [--sim] run FILE`, section 15 there): a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
   (cbreak via `stty`, restored on every exit: normal, signal, panic);

@@ -16,3 +16,13 @@ docs/binaries-proposal.md slice 6. GATED: only after the daemon hwtests (epic ks
 
 
 **Gate narrowed (user decision 2026-12-03):** hwtests 196 to 201 are all completed (session 2026-12-03); the user asked to start this slice without waiting for the rest of epic ksk-esyi. Hwtests 224 and 228 are written against the standalone `machine` session and are rewritten for the daemon in this slice.
+
+## Progress (code and docs part, workspace rm-standalone)
+
+- [x] `machine_cmd.rs` deleted with its dispatch, the `socketcan` feature and the dependencies only it used; `kiseki-cli --config ...` refused (exit 64) with a hint to the `kiseki-printer` one-shots and the daemon + `kiseki-cli console` (test `client_bin` `the_removed_standalone_path_is_refused_with_a_hint`).
+- [x] Capability table in `docs/binaries-proposal.md` section 24; four gaps with no replacement listed there for the user (eddy poll timing, status/temps diagnostics, thermal warnings never surfaced by the daemon, simulated CAN bus total).
+- [x] Tests: `eddy_session.rs` removed (covered by `kiseki-printer/tests/eddy.rs` `xy_motion_is_refused_during_a_session`); `interactive_liveness.rs` removed, replaced by `kiseki-printer/tests/idle_liveness.rs`; `ownership.rs` standalone cases moved onto `kiseki-printer exec` one-shots (`a_running_oneshot_owns_its_printer_until_it_ends` replaces the interactive-session test; the reset-identity case is covered by the daemon's re-enumeration test).
+- [x] Messages and comments naming the standalone commands point at current ones (machine-layer eddy messages, config calibration messages, flash ownership refusal, fwbuild help, printer/monitor/link comments, example configs and G-code headers).
+- [x] Live docs updated (AGENTS.md, README.md, config, protocol, eddy-probe, monitor, hardware-test-queue common setup, host-architecture, development, dev chapters 02/09/10, fw/README, bench agent files); decisions rows (DECIDED slice 6 start, PROPOSED refusal).
+- [ ] Open hwtest procedures rewritten to `kiseki-printer`/`kiseki-cli` (other workspace).
+- [ ] Review.

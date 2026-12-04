@@ -17,15 +17,15 @@ The tap is a **diagnostic stream, not the host's public API**
 |---|---|---|
 | stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
 | tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
-| CLI | `kiseki-cli ... print FILE [--telemetry[=PATH\|ADDR:PORT]] [--pace N]` | starts the tap for a print |
+| host | `kiseki-printer ... [--telemetry[=PATH\|ADDR:PORT]] [--pace N]` (daemon or one-shot `run FILE`) | starts the tap |
 | monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | reader, history, TUI, record/replay, WebSocket and static files |
 
 ## Running
 
 ```sh
 # Simulated Trident print, held to real time so it can be watched:
-kiseki-cli --config configs/printers/trident-octopus-ebb36.kdl --sim \
-    print configs/printers/test-print.gcode --telemetry --pace 1
+kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim \
+    --telemetry --pace 1 run configs/printers/test-print.gcode
 # In another terminal (same machine):
 kiseki-monitor
 # Record, replay (gzip when the name ends in .gz):
@@ -36,7 +36,7 @@ kiseki-monitor --replay run.jsonl.gz --speed 4
 kiseki-monitor --web 127.0.0.1:8765 --plain
 # Monitor on another machine: TCP on the host (bind to a LAN address on
 # purpose only; the stream is unauthenticated):
-kiseki-cli ... print FILE --telemetry=127.0.0.1:7654   # then ssh -L 7654:127.0.0.1:7654
+kiseki-printer ... --telemetry=127.0.0.1:7654 run FILE   # then ssh -L 7654:127.0.0.1:7654
 kiseki-monitor 127.0.0.1:7654
 ```
 

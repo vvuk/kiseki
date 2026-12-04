@@ -370,8 +370,8 @@ Keys 0x1e/0x1f were chosen away from the next free key 0x15 on purpose
 `kiseki/input/levels` (protocol 10) -> `InputLevels { count, levels,
 configured }`: bit `i` of `levels` = input `i` reads high now (0 for an
 input that is not configured), bit `i` of `configured` = input `i` is
-configured. For checking endstop polarity (`kiseki-cli ... machine
-"endstops"`).
+configured. For checking endstop polarity (`kiseki-cli endstops` against the
+daemon, `machine.endstops`).
 
 `kiseki/input/cfg` (key `0x20`, 2026-11-27, bean blt-hrs4) `InputConfig {
 input, pull: Option<InputPull> }` -> `Result<Option<InputPull>,
@@ -655,11 +655,12 @@ it gates enable and heater commands. Tests:
   Each test fails when the clients are not sessions, when the Faulted
   service, the trigger wait, the streamer or the print run's sampler
   sends `kiseki/clock` instead, and when the interval is stretched to
-  1 s (mutations listed in the fix round of the ksk-ah7s handoff). The
-  interactive `kiseki-cli --config F --sim machine` prompt blocks its
-  main thread on stdin and sends nothing: the `Machine`'s service thread
-  keeps the session alive meanwhile (`kiseki-cli/tests/interactive_liveness.rs`
-  runs the real binary on a bare config at 1 s for 3.5 s of real time).
+  1 s (mutations listed in the fix round of the ksk-ah7s handoff). A
+  daemon waiting for its next client command sends nothing of its own:
+  the `Machine`'s service thread keeps the session alive meanwhile
+  (`kiseki-printer/tests/idle_liveness.rs`: enabled, then 30 s of
+  virtual time idle on a bare config at 1 s; it replaced the standalone
+  prompt's test, removed in slice 6 of `docs/binaries-proposal.md`).
 
 ## Driver register bus (protocol 7, PROPOSED)
 

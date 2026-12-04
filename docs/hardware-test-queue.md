@@ -57,7 +57,7 @@ variables in `fw/` still work and give the same images; this file keeps them
 only where the tool has no equivalent (`cargo run` under the debug probe, a
 cargo profile override).
 
-**A test that runs `kiseki-cli --config configs/printers/<x>.kdl ...` (bring-up
+**A test that runs `kiseki-printer --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo build-fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
 in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
@@ -83,8 +83,9 @@ the hash too, so a config always refuses a test or bench image.
 
 **Escape hatch for tests that deliberately run a config against another image**
 (a test or bench image, or an image built for other options, as test 91 does to
-reach the device-side `Bus` refusal): `kiseki-cli --config ... --allow-firmware-mismatch
-...` (CLI only; not the daemon, not the API, not the config). A hash mismatch is
+reach the device-side `Bus` refusal): `kiseki-printer --config ... --allow-firmware-mismatch
+...` (a command-line option of the daemon and its one-shots; not the API,
+not the config). A hash mismatch is
 then a `WARNING: device ... runs firmware that was NOT built for this config`
 line naming both hashes and bring-up goes on; every other check (schema, id,
 previous-id, link kind, the device's own refusals) stays. The entries below say

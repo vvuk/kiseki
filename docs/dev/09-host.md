@@ -6,11 +6,9 @@ calibration, see "The daemon" below). It runs as a long-lived daemon or
 as a one-shot command (`check`, `run`/`print`, `exec`, `exec --file`)
 through the same core. `kiseki-cli` is the daemon's client, and
 `kiseki-device` the device-level debug tool, which talks to one device
-without a printer config. Until slice 6 of
-[`docs/binaries-proposal.md`](../binaries-proposal.md) `kiseki-cli` keeps a
-hidden standalone path (`--config FILE [--sim] config|machine|gcode|print`,
-`machine_cmd.rs`) that drives a whole printer in-process; it calls the
-same `Machine` methods. The daemon has run against the SKR and the Eddy
+without a printer config. The standalone `kiseki-cli --config` path that
+drove a whole printer in-process was removed in slice 6 of
+[`docs/binaries-proposal.md`](../binaries-proposal.md) (section 24). The daemon has run against the SKR and the Eddy
 USB for moves, eddy calibration and Z homing (chapter 12); most of its
 paths are tested on the simulator only. Tokens, extensions and the object model are
 design only ([`docs/extensions-and-api.md`](../extensions-and-api.md),
@@ -22,7 +20,7 @@ Reference: [`docs/host-architecture.md`](../host-architecture.md).
 
 ```mermaid
 flowchart TB
-    CLI["kiseki-printer (daemon, one-shot),<br/>kiseki-device, kiseki-cli standalone"]:::host
+    CLI["kiseki-printer (daemon, one-shot),<br/>kiseki-device"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
@@ -441,8 +439,8 @@ flowchart LR
   printer on a pty
   ([`tests/real_device.rs`](../../crates/kiseki-printer/tests/real_device.rs)).
   The client is tested in `crates/kiseki-cli/src/tests_client.rs` and
-  `crates/kiseki-cli/tests/` (the binary against a daemon, eddy sessions,
-  the console's liveness).
+  `crates/kiseki-cli/tests/client_bin.rs` (the binary against a daemon,
+  the refusal of the removed `--config`).
 
 The web types are checked against the Rust types through a fixture, as the
 telemetry types are (`crates/kiseki-api/tests/fixture.rs`,

@@ -662,7 +662,11 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
     });
     let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
-    assert!(in_use_by(&stderr(&o), pid, "kiseki-printer"), "{}", stderr(&o));
+    assert!(
+        in_use_by(&stderr(&o), pid, "kiseki-printer"),
+        "{}",
+        stderr(&o)
+    );
     assert!(
         env.children[0].try_wait().unwrap().is_none(),
         "the owner still runs"

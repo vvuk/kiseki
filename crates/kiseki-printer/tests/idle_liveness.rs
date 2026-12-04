@@ -40,15 +40,15 @@ fn bare_config() -> PrinterConfig {
 }
 
 fn machine_state(d: &StateDoc) -> String {
-    d.machine.as_ref().map_or_else(String::new, |m| m.state.clone())
+    d.machine
+        .as_ref()
+        .map_or_else(String::new, |m| m.state.clone())
 }
 
 #[test]
 fn an_idle_daemon_holds_the_enabled_drivers_past_the_host_loss_timeout() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "printer-idle-liveness-{}",
-        std::process::id()
-    ));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("printer-idle-liveness-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = kiseki_time::World::new(3);
@@ -61,7 +61,9 @@ fn an_idle_daemon_holds_the_enabled_drivers_past_the_host_loss_timeout() {
     let daemon = Daemon::spawn(&clock, opts).unwrap();
     let c = daemon.handle().client();
     let d = c
-        .wait_state(Duration::from_secs(30), |d| d.summary != Summary::Connecting)
+        .wait_state(Duration::from_secs(30), |d| {
+            d.summary != Summary::Connecting
+        })
         .expect("bring-up");
     assert_eq!(d.summary, Summary::Idle, "{d:?}");
     c.call(Call::MachineEnable).unwrap();

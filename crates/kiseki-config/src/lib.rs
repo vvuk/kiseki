@@ -1252,8 +1252,10 @@ impl PrinterConfig {
                         m.rms
                     ),
                     (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
-                        "made with other chip settings: calibrate again (`kiseki-cli eddy start`)".into(),
-                    (None, _) => "missing: calibrate first (`kiseki-cli eddy start`) before homing Z".into(),
+                        "made with other chip settings: calibrate again (`kiseki-cli eddy start`)"
+                            .into(),
+                    (None, _) =>
+                        "missing: calibrate first (`kiseki-cli eddy start`) before homing Z".into(),
                 }
             );
         }

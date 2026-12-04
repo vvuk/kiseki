@@ -88,16 +88,17 @@ from nothing took 39 s before; the rebuild after the profile change took
 Run a whole printer on the simulator:
 
 ```sh
-cargo run -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl config
-cargo run -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
-    machine "home; move X100 Y100 Z10 F6000; status"
-cargo run -p kiseki-cli -- --config configs/sim/corexy-4z-ebb36.kdl --sim --pty machine   # interactive, devices on ptys
-cargo run -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
-    gcode configs/printers/square.gcode      # virtual time: reports machine time, wall time, speed-up
-cargo run --release -p kiseki-cli -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
-    --unknown warn gcode configs/printers/test-print.gcode   # generated print: motion statistics, segment rates
-cargo run --release -p kiseki-cli -- --config configs/printers/ender3-skr-mini.kdl --sim \
-    print configs/printers/test-print.gcode  # print job: progress line, p/r/c keys on a TTY, Ctrl-C cancels
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl check
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+    exec M17 G28 "G1 X100 Y100 Z10 F6000" M114
+cargo run -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
+cargo run -p kiseki-cli -- console                                                 # its interactive client
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+    exec --file configs/printers/square.gcode --stats   # virtual time: machine time, wall time, speed-up
+cargo run --release -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
+    --unknown warn exec --file configs/printers/test-print.gcode --stats   # motion statistics, segment rates
+cargo run --release -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim \
+    run configs/printers/test-print.gcode  # print job: progress line, Ctrl-C cancels, a second Ctrl-C estops
 cargo run --release -p kiseki-machine --example shaping_experiment   # numbers of docs/motion-shaping-proposal.md
 ```
 
@@ -107,10 +108,11 @@ perimeters of 0.1 mm chords, a boss of 0.05 mm chords, a rounded square,
 zig-zag infill, retractions and z-hop travel; 23 k lines); speed in
 "Virtual-time speed-up".
 
-With `--sim`, `gcode FILE` and `machine "COMMANDS"` run in **virtual time**
-(as fast as the CPU allows; `--seed N` seeds the simulated link jitter);
-the interactive `machine` prompt, `--pty` and `--realtime` run in real time
-(`--sim-scale` applies there only).
+With `--sim`, the one-shots (`check`, `run`, `exec`) run in **virtual
+time** (as fast as the CPU allows; `--seed N` seeds the simulated link
+jitter; `--pace N` holds it to N times real time); the daemon, `--sim-pty`
+and `--realtime` run in real time (`--sim-scale` applies there only).
+`docs/user/06-running-a-print.md` and `09-daemon.md` have the full grammar.
 
 Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/02-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that the check block keeps, and checks:
 
@@ -281,7 +283,7 @@ cargo test --release -p kiseki-host --test triggered_links \
 Real-time tests mark themselves with `#![allow(clippy::disallowed_methods)]`.
 
 Virtual-time speed-up, measured once (2026-11-27, release profile:
-opt-level "s", LTO; `kiseki-cli --sim --sim-start 150,150,10`, default
+opt-level "s", LTO; the standalone `kiseki-cli --sim --sim-start 150,150,10` of the time, default
 100 us link delay and 50 us jitter):
 
 | printer | idle (`machine "sleep 61"`, 60 s virtual) | 1000-move zig-zag G-code (~1750 s machine time) |

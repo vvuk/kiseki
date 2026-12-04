@@ -792,3 +792,103 @@ not seeing the daemon's persisted estop latch.
 
 - Daemon mode's final `daemon.shutdown()` is now under `catch_unwind` too (section 22 covered one-shot only): a panic in it halts and exits 70 (test `signal` `a_panic_in_the_daemon_shutdown_halts_and_exits_70`); a thread failure recorded during the server shutdown or pacer join now exits 70, not 0.
 - Not fixed, tracked in ksk-1afb: a daemon thread's own guard halting while the shutdown runs may still collide (not tested under load); a panic inside the halt leaves it possibly partial until the 3 s exit; in `--sim` a wedged participant can keep the watcher from waking.
+
+## 24. Slice 6 as built (ksk-s4w3; simulator only)
+
+User decision 2026-12-03: the removal started once hwtests 196 to 201
+passed on hardware (session of 2026-12-03), without waiting for the rest
+of epic ksk-esyi.
+
+Removed: `crates/kiseki-cli/src/machine_cmd.rs` (1626 lines) and its
+dispatch; `kiseki-cli`'s `socketcan` feature and its dependencies on
+`kiseki-config`, `kiseki-gcode`, `kiseki-machine`, `kiseki-host` and
+`kiseki-link` (`kiseki-config` and `kiseki-machine` stay as
+dev-dependencies of the in-process client tests). `kiseki-cli --config
+...` (anywhere on the line) is refused with exit 64 and a hint naming the
+`kiseki-printer` one-shots and the daemon with `kiseki-cli console`
+(test `client_bin` `the_removed_standalone_path_is_refused_with_a_hint`).
+
+Tests:
+
+| removed / changed | what it proved | covered now by |
+|---|---|---|
+| `kiseki-cli/tests/eddy_session.rs` | X/Y refused during an eddy calibration session (machine layer, CLI path) | `kiseki-printer/tests/eddy.rs` `xy_motion_is_refused_during_a_session` (in-process through the daemon: G1/G0/G28 X, `machine.home` X/Y, X/Y `machine.force_move`, Z homing, nothing moved) |
+| `kiseki-cli/tests/interactive_liveness.rs` | a session with motors enabled that sends nothing keeps the drivers (1 s host-loss timeout, bare config) | new `kiseki-printer/tests/idle_liveness.rs` (daemon enabled, then 30 s virtual idle, bare config at 1 s: still `ready`, no error); device-side gap measurements in `kiseki-machine/tests/liveness.rs` (ten virtual minutes, USB, CAN, RP2040) |
+| `kiseki-printer/tests/ownership.rs`, standalone `--config ... machine` as the second owner (two tests) | a second owner is refused before it sends a byte, naming the owner | the same tests with a `kiseki-printer ... exec M114` one-shot as the second owner (refused, owner named, the pty master still has 0 bytes) |
+| `ownership.rs` `an_interactive_cli_session_owns_its_printer_until_it_ends` | the owner holds the lock for its whole life with motors enabled; released after it ends | `a_running_oneshot_owns_its_printer_until_it_ends` (a one-shot `exec M17 "G4 S120"` owns it; a second one-shot and `kiseki-device` refused; SIGINT ends it; `kiseki-device identify` then works) |
+| `ownership.rs` `a_cli_session_keeps_its_boards_identity_across_a_reset` | an owner keeps the board's USB identity across a reset | `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration` (the daemon is the owner that spans resets; a one-shot ends on a lost link) |
+| `machine_cmd.rs` unit tests (argument parsing) | the standalone parser | the parser tests of `kiseki-printer` (`main.rs`) |
+
+Capability table (every standalone capability against its replacement):
+
+| standalone | replacement | note |
+|---|---|---|
+| `--config FILE ... config` | `kiseki-printer --config FILE check` | same summary, board-file locations and warnings |
+| `machine "A; B"` (scripted, virtual time) | `kiseki-printer --config FILE [--sim] exec LINE...` (one-shot), or `kiseki-cli batch`/`console` against the daemon | `exec` takes G-code lines; REPL words map below |
+| `machine` (interactive prompt, real time) | daemon `kiseki-printer --config FILE [--sim]` + `kiseki-cli console` | the console teaches the old words (decision row of ksk-mtl4) |
+| REPL: quit gate (`quit` twice) and release warnings | none needed | a client that ends releases nothing; the motors release on `disable`, estop, daemon stop |
+| REPL: end of input releases the motors | none needed | as above; ending a one-shot runs the daemon's shutdown (decision 4) |
+| `status` | `kiseki-cli status`, `state.get` | see gap 2: clock and driver-release diagnostics are not in the state document |
+| `endstops` | `kiseki-cli endstops`, `machine.endstops` | |
+| `home [x y z]` | `kiseki-cli home`, `G28` | |
+| `move X Y Z F` | `G1`/`G0` | |
+| `position` | `M114`, state `position` | |
+| `enable` / `disable` / `recover` | `kiseki-cli enable` / `disable` / `recover` | |
+| `shutdown` | `kiseki-cli estop` (latched) or `M84` with heaters off | dropped by section 5 |
+| `sleep S` | console `sleep S`; `G4` | |
+| `temps` | `kiseki-cli temps` | see gap 2 (control mode, °C per ADC code, fan forced on) and gap 3 (thermal warnings) |
+| `heat H T` / `wait H` | `M104`/`M140`, `M109`/`M190` | a heater neither extruder nor bed: OPEN (section 5) |
+| `fan F D` | `SET_FAN FAN=F SPEED=D` | |
+| `led L B` | `SET_LED LED=L BRIGHTNESS=B` | |
+| `mesh neopixel NAME R G B [W] [@a-b]` | `SET_LED LED=NAME RED= GREEN= BLUE= [WHITE=] [INDEX=\|RANGE=]` | |
+| `calibrate H T [fan]` | `kiseki-cli heater calibrate`, `heater.calibrate` | |
+| `z-tilt` | `Z_TILT_ADJUST` (progress events) | |
+| `mesh calibrate` / `clear` / `show` | `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `kiseki-cli mesh` | |
+| `probe-at X Y` | `kiseki-cli probe-at`, `probe.at` | |
+| `eddy-probe` | `kiseki-cli eddy status`, `eddy.status` | chip ids, calibration, reading; see gap 1 (poll timing) |
+| `eddy-probe-calibrate start/accept/abort` | `kiseki-cli eddy start/accept/abort` | machine-layer messages now name these |
+| `force-move ...` | `kiseki-cli force-move`, `FORCE_MOVE`, `machine.force_move` | |
+| any G-code line | `gcode.run`, `exec`, console | |
+| `gcode FILE\|-` | `kiseki-printer ... exec --file FILE\|- --stats` | per-device CAN frames are in the statistics; see gap 4 (simulated bus total) |
+| `print FILE` (progress line, `p`/`r`/`c` keys, Ctrl-C cancels, second halts) | `kiseki-printer ... run FILE` (alias `print`) | second signal estops (latched in memory); exit codes of section 2 |
+| `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | the same `kiseki-printer` options | |
+| `--pty`, `--sim-start`, `--sim-scale`, `--sim-bed-tilt`, `--sim-bed-surface` | `--sim-pty` and the same `--sim-*` options | |
+| `--unknown`, `--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`, `--force-can-reset` | the same `kiseki-printer` options | |
+| SIGINT/SIGTERM: halt, motors kept enabled, exit 130 | one-shot: first signal cancels or aborts (130), second estops (131); the daemon's shutdown releases the motors | decided in section 2 and decision 4 |
+| `print` on real devices exits without releasing the motors | a one-shot ends through the daemon's shutdown (motors released) | decision 4 |
+
+Gaps with NO replacement (not built here; for the user to decide):
+
+1. **Eddy poll timing.** `eddy-probe` printed the device's poll
+   statistics (polls with data since the last query, each poll's min,
+   max and typical µs, the longest interval between polls) and, for a
+   `far` reading, the advice to check a numeric height before homing Z.
+   `eddy.status` shows neither. Used by hardware tests that read the
+   real SCL period without an analyser (`docs/eddy-probe.md`, tests
+   195, 246). Smallest replacement: one more line in `eddy.status`'s
+   `output` from `Machine::eddy_probe_status().eddy_polls` (daemon only,
+   no API type or wire change).
+2. **Status and temps diagnostics.** Not in the state document: per
+   device clock model (ppm, uncertainty, samples) and the background
+   clock-sample count, the drivers not yet confirmed released, the
+   simulated toolhead (`--sim`), each heater's control mode and °C per
+   ADC code, a fan forced on by the device. Used by bring-up and
+   thermal hardware tests and by developers. Smallest replacement:
+   optional fields in `DeviceState`, `HeaterState`, `FanState` rendered
+   by `kiseki-cli status`/`temps` (an API addition; web fixture).
+3. **Thermal warnings.** `temps` printed `Machine::take_thermal_warnings`
+   (a temperature sensor failing or coming back, a `cool` fan at its
+   fault duty: warnings, not faults); the daemon never drains them, so
+   no client sees them. Smallest replacement: the publisher drains them
+   into `warn` events and the log.
+4. **Simulated CAN bus total.** `gcode` on a CAN simulation printed every
+   frame on the simulated bus (both directions) and the load of classic
+   CAN at 1 Mbit/s; `exec --file --stats` has only the segment frames per
+   device. Developer-only. Smallest replacement: a sim-only line in the
+   one-shot's statistics.
+
+Messages that named the standalone commands now name the current ones
+(the machine layer's eddy messages say `kiseki-cli eddy start|accept|abort`;
+the flash tool's ownership refusal says "end that kiseki-printer or
+kiseki-device run"). The open hwtest procedures that spell `kiseki-cli
+--config` are rewritten separately (beans, not this slice's commit).

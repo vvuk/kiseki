@@ -9,7 +9,7 @@ Board definition files are separate:
 
 ## Format 1 (implemented, PROPOSED vocabulary)
 
-`kiseki-cli --config FILE config` loads, checks and summarises a file.
+`kiseki-printer --config FILE check` loads, checks and summarises a file.
 Examples: `configs/printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
 USB), `configs/sim/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
 simulator-only 7-port mainboard `configs/sim/kiseki-sim-mainboard`,
@@ -391,7 +391,7 @@ Rules (all PROPOSED unless noted):
   base share a directory, and the firmware build script, which loads the
   resolved file, finds the same base as the host). A board not
   found lists the directories searched in order (missing ones marked) and
-  suggests ids found there; `kiseki-cli --config F config` prints the file
+  suggests ids found there; `kiseki-printer --config F check` prints the file
   each board was loaded from and notes a board id that also exists further
   down the list (a `--board-dir` copy shadowing the stock board; a note,
   not an error). `include "<file>"` is a full file name, relative to the
@@ -422,7 +422,7 @@ Rules (all PROPOSED unless noted):
   module named, `plain`, or no comm line) refuses those keys, not ignores
   them, and gives a load-time warning that its current is set by the
   module's VREF potentiometer and is not controlled or checked by Kiseki
-  (shown with the other config warnings by `kiseki-cli ... config`/`machine`),
+  (shown with the other config warnings by `kiseki-printer ... check` and at bring-up),
   one motor per stepper, homing position inside the
   limits, homing speed within the axis limit, the kinematics role mapping.
 * Includes: the same whole-node replace / explicit remove rules as board
@@ -850,7 +850,8 @@ every kind are `probing`, `z-tilt` and `bed-mesh`. Everything specific to the
 LDC1612 eddy-current probe is spelled `eddy-probe`: the top-level node below,
 the `endstop eddy-probe="<name>"` property, the calibration file
 `<config stem>.eddy-probe.kdl`, and the `eddy-probe` and `eddy-probe-calibrate`
-commands of `kiseki-cli machine`. The old spellings (`probe "<name>"`,
+commands of the standalone `kiseki-cli machine` (removed in slice 6 of
+`docs/binaries-proposal.md`; today `kiseki-cli eddy status|start|accept|abort`). The old spellings (`probe "<name>"`,
 `endstop probe=`) are refused with a message that names the new ones. Axis Z has
 one endstop, so a printer that declares both kinds homes Z, meshes and tilts
 with the kind that is its Z endstop; an `eddy-probe` node whose Z endstop is a
