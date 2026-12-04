@@ -1,0 +1,56 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Builds the HTML site of the guides (docs/dev, docs/user) and deploys it to
+# GitHub Pages. Needs the repository's Pages source set to "GitHub Actions".
+name: guides site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/dev/**"
+      - "docs/user/**"
+      - "docs/tools/**"
+      - "docs/build-html.sh"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push waits for the running one, and only
+# the newest waiting run is kept.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/tools/package-lock.json
+      - name: Build the site
+        run: docs/build-html.sh --out "$RUNNER_TEMP/site" --repo-url "https://github.com/${{ github.repository }}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -35,11 +35,12 @@ those files are browsed at (`.../blob/main`); the links then go there. A
 bare `https://github.com/OWNER/REPO` is taken as its `main` branch, and a
 link to a directory goes to `/tree/`.
 
-The bookmark `gh-pages` holds a built site at its root with a `.nojekyll`
-file, on a commit with no parent in `main`, for GitHub Pages ("deploy
-from a branch", `gh-pages`, `/`). To refresh it, build with `--out` into
-an empty directory, replace the bookmark's files with the result and move
-the bookmark.
+The published site is built and deployed by the workflow
+`.github/workflows/pages.yml` (GitHub Pages with the source set to
+"GitHub Actions"; no branch holds the built site). It runs on a push to
+`main` that changes `docs/dev/`, `docs/user/`, `docs/tools/`,
+`docs/build-html.sh` or the workflow itself, and can be started by hand
+from the repository's Actions page.
 
 ## What the site does
 
