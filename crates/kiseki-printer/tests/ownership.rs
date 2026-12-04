@@ -636,9 +636,11 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
         sim
     };
     let sim = spawn(&cfg);
-    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
+    let sim_pty = sim.pty_path(0).unwrap().to_string();
+    std::os::unix::fs::symlink(&sim_pty, &link).unwrap();
     env.sim = Some(sim);
     let board_dir = root().join("configs/boards");
+    let owner_log = env.dir.join("owner.stderr");
     // Motors enabled, then a dwell long enough for the checks below.
     let owner = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
@@ -650,22 +652,36 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
         .args(["--no-rt", "exec", "M17", "G4 S120"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&owner_log).unwrap())
         .spawn()
         .unwrap();
     let pid = owner.id();
     env.children.push(owner);
-    let refused = |env: &Env| {
-        let o = env.oneshot(&cfg_path);
-        !o.status.success() && in_use_by(&stderr(&o), pid, "kiseki-printer")
-    };
+    // No contender runs before the owner holds its lock: one started
+    // earlier can take the lock first and refuse the owner (ksk-zu1d: the
+    // probing one-shot won the race under load). The owner writes
+    // `pid N, program` into the lock file only once it holds the flock; a
+    // pty has no USB id, so this is its only lock.
+    let lock = env
+        .locks
+        .join(kiseki_link::owner::serial_lock_name(&sim_pty).unwrap());
+    let mark = format!("pid {pid},");
     wait_until("the owner holds the lock", Duration::from_secs(60), || {
-        assert!(
-            env.children[0].try_wait().unwrap().is_none(),
-            "the owner exited"
-        );
-        refused(&env)
+        if let Some(st) = env.children[0].try_wait().unwrap() {
+            panic!(
+                "the owner exited ({st}): {}",
+                std::fs::read_to_string(&owner_log).unwrap_or_default()
+            );
+        }
+        std::fs::read_to_string(&lock).is_ok_and(|t| t.starts_with(&mark))
     });
+    let o = env.oneshot(&cfg_path);
+    assert!(!o.status.success());
+    assert!(
+        in_use_by(&stderr(&o), pid, "kiseki-printer"),
+        "{}",
+        stderr(&o)
+    );
     let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
     assert!(
