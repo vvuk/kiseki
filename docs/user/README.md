@@ -25,6 +25,7 @@ strength of these pages.
 | 8 | [Safety and limits](08-safety-and-limits.md) | what the firmware protects against, what it does not, limits |
 | 9 | [The daemon](09-daemon.md) | `kiseki-printer` as a daemon, `kiseki-cli`, the console, files, eddy calibration, the web pages |
 | 10 | [Hardware status](10-hardware-status.md) | what has run on real hardware, and what has not |
+| 11 | [Compared with Klipper](11-compared-with-klipper.md) | how Kiseki differs from Klipper in design, implementation, algorithms and quality gates |
 
 For how the system works inside, see the [developer guide](../dev/README.md).
 
