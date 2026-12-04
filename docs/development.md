@@ -122,6 +122,8 @@ cd fw && cargo build-rp && cargo clippy-rp   # RP2040 (BTT Eddy USB; docs/rp2040
 cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
+Reviewing a branch next to `main`: give each checkout its own `CARGO_TARGET_DIR`; one shared target dir reuses a stale `kiseki-board`/`kiseki-fwbuild` of the other checkout (wrong board paths, hash tests failing).
+
 See `fw/README.md` for board selection (`KISEKI_BOARD`), chip features and
 flashing (probe-rs, SD card, Katapult, ROM DFU for the EBB36).
 

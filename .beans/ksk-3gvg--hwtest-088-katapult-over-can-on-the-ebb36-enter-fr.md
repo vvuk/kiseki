@@ -29,3 +29,5 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
   Katapult node with a UUID. If Katapult never appears on CAN: check its
   build (CAN pins, bit rate) and record whether the README's "F-series
   only" CAN statement holds for the G0B1.
+
+Watchdog (user decision 2026-12-03, ksk-6yzp): every image now has the IWDG on, Katapult included. If Katapult never appears on CAN or resets about 0.5 s after entering, the IWDG survived the reset on this chip: that reopens the decision; report to the user and build this board with `firmware { watchdog #false }` meanwhile (recovery in docs/katapult-interface.md). Measured only on the G0B1 of the SKR (test 45), the EBB36 is the same chip.

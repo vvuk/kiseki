@@ -76,8 +76,37 @@ fn trident_tool_hash_is_pinned() {
     assert_eq!(host_hash("trident-octopus-ebb36.kdl", "tool"), got);
 }
 
-const PIN_SKR: u64 = 0xa64d_6258_a344_81a8;
-const PIN_TOOL: u64 = 0x8aaf_4652_18dc_6a54;
+/// The build hash of `ender3-hwtest` `main` on `main` before ksk-6yzp
+/// (watchdog off by default in a Katapult build, option omitted; domain
+/// string `kiseki-build-options-v1`). An image built then must not pass
+/// the connect check of a config that now means "watchdog on".
+const OLD_DEFAULT_ENDER3_HWTEST: u64 = 0xf93e_d334_fd27_9727;
+
+#[test]
+fn the_watchdog_on_default_hash_differs_from_the_old_default() {
+    let now = host_hash("ender3-hwtest.kdl", "main");
+    assert_ne!(now, OLD_DEFAULT_ENDER3_HWTEST, "{now:#018x}");
+    // The build script side agrees with the host, and an explicit
+    // `watchdog on` is the same image as the omitted option.
+    let opts = |extra: &str| {
+        BuildOptions::parse(
+            Path::new("/options.kdl"),
+            &format!("board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\n{extra}"),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        opts("").build_hash(5),
+        opts("watchdog \"on\"\n").build_hash(5)
+    );
+    assert_ne!(
+        opts("").build_hash(5),
+        opts("watchdog \"off\"\n").build_hash(5)
+    );
+}
+
+const PIN_SKR: u64 = 0x36ab_6265_6c6e_508a;
+const PIN_TOOL: u64 = 0xb394_42cf_ba5b_71a6;
 
 /// `--print` shows the hash the image will report; a cargo feature changes it.
 #[test]
@@ -101,7 +130,7 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
     };
     let plain = line(&[]);
     assert_eq!(plain.build_hash, PIN_SKR);
-    assert!(plain.describe().contains("0xa64d6258a34481a8"));
+    assert!(plain.describe().contains("0x36ab62656c6e508a"));
     let wd = line(&["--features", "watchdog-test"]);
     assert_ne!(wd.build_hash, PIN_SKR);
     let bench = line(&["--features", "bench-stream,panic-test"]);

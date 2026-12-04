@@ -166,7 +166,7 @@ plant).
   superseding the 2026-11-27 Katapult default of off): every chip and
   bootloader, the RP2040 included. The reset into Katapult stops the IWDG
   on the SKR Mini E3 V3.0 (hardware test #45); on the EBB36 (#88) and the
-  Octopus H723 (#110) it is not measured, and if it survived there,
+  Octopus H723 (#110) it is not measured (RM0468 Rev 3 does not settle it), and if it survived there,
   Katapult would be reset during a flash (recovery in
   `docs/katapult-interface.md`). Only an image built with
   `firmware { watchdog #false }` lacks it, and that image does not heat

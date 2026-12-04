@@ -89,7 +89,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     flash-kib 256                         // exists
     heat-without-watchdog #false          // exists
     firmware {                            // NEW, all children optional
-        watchdog #true                    // default: board/bootloader rule as today
+        watchdog #true                    // default: on (user decision 2026-12-03; was a board/bootloader rule)
         tick-in-ram #true                 // default: board file, then family
         step-output "burst"               // "burst" | "timed" (EXPERIMENTAL, G0 only)
         status-pin "PB9"                  // MCU pin or header pin

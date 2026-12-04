@@ -249,7 +249,7 @@ impl BuildOptions {
     pub fn build_hash_with_features(&self, base: u64, features: &[String]) -> u64 {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        h.update(b"kiseki-build-options-v1\n");
+        h.update(b"kiseki-build-options-v2\n");
         h.update(base.to_be_bytes());
         h.update(self.shaping_text().as_bytes());
         let mut fs: Vec<&str> = features.iter().map(String::as_str).collect();
