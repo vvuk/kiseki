@@ -679,3 +679,375 @@ fn bare_long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
     });
     down(m, sim);
 }
+
+// ------------------------------------------------- heater builtins in a job
+
+/// The heater-command fixture (`configs/sim/trident-chamber-heat.kdl`: the
+/// Trident example plus heater `chamber_heat` on main:HE0/main:T0; the
+/// standalone sensor `chamber` reads ambient), enabled.
+fn chamber_up(seed: u64) -> (Machine, SimPrinter) {
+    let cfg = PrinterConfig::load(
+        root().join("configs/sim/trident-chamber-heat.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    up(&cfg, seed)
+}
+
+fn targets(m: &Machine) -> Vec<(String, f64)> {
+    m.temperatures()
+        .into_iter()
+        .map(|h| (h.name, h.target))
+        .collect()
+}
+
+/// A named set and a wait on the heater's own thermistor, then on the
+/// standalone sensor: the wait takes virtual time, the status names the
+/// source (not `heating`) while it waits and clears it after; no output
+/// line; all-off zeroes every target at once.
+#[test]
+fn range_wait_in_a_job_names_its_source_and_clears_it() {
+    let (m, sim) = chamber_up(31);
+    let text = "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45\n\
+                TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46\n\
+                TEMPERATURE_WAIT SENSOR=chamber MINIMUM=0 MAXIMUM=40\n\
+                TURN_OFF_HEATERS\n";
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut seen: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let r = job(text).run(&m, |s: &JobStatus| {
+        if let Some(w) = &s.waiting
+            && seen.last() != Some(w)
+        {
+            seen.push(w.clone());
+            lines.push(s.line());
+        }
+    });
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(r.output.is_empty(), "no output on success: {:?}", r.output);
+    assert_eq!(seen, ["heater chamber_heat", "sensor chamber"], "{lines:?}");
+    assert!(
+        lines[0].contains("(waiting for heater chamber_heat)"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("(waiting for sensor chamber)"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| !l.contains("heating")), "{lines:?}");
+    assert_eq!(r.status.waiting, None);
+    assert!(
+        clk.elapsed(t0) > Duration::from_secs(2),
+        "the heater took time"
+    );
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    down(m, sim);
+}
+
+/// The 30-minute deadline is the wait's own and counts paused time: a
+/// pause and resume does not renew it, and it expires while paused. The
+/// job then fails (not cancelled) with the timeout, no later line is
+/// read, every heater is off.
+#[test]
+fn range_wait_deadline_runs_through_pause_and_expires_while_paused() {
+    let (m, sim) = chamber_up(32);
+    m.set_temperature("chamber_heat", 30.0).unwrap();
+    let text = "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200\n\
+                SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=50\n";
+    let clk = m.clock().clone();
+    let j = job(text);
+    let h = j.handle();
+    let t0 = clk.now();
+    let mut step = 0;
+    let mut states = Vec::new();
+    let r = j.run(&m, |s: &JobStatus| {
+        let t = clk.elapsed(t0);
+        if states.last() != Some(&s.state) {
+            states.push(s.state.clone());
+        }
+        match step {
+            0 if t > Duration::from_secs(5) => {
+                h.pause();
+                step = 1;
+            }
+            1 if t > Duration::from_secs(600) => {
+                assert_eq!(s.state, JobState::Paused);
+                assert_eq!(s.waiting.as_deref(), Some("sensor chamber"));
+                h.resume();
+                step = 2;
+            }
+            2 if t > Duration::from_secs(1200) => {
+                h.pause();
+                step = 3;
+            }
+            _ => {}
+        }
+    });
+    let took = clk.elapsed(t0);
+    let JobState::Failed(why) = &r.status.state else {
+        panic!("{:?}", r.status.state)
+    };
+    assert!(
+        why.contains("sensor `chamber` did not read at least 200") && why.contains("within 1800 s"),
+        "{why}"
+    );
+    assert!(
+        took >= Duration::from_secs(1800) && took < Duration::from_secs(1802),
+        "the deadline was not renewed by the resume: {took:?}"
+    );
+    assert_eq!(
+        states,
+        [
+            JobState::Running,
+            JobState::Pausing,
+            JobState::Paused,
+            JobState::Running,
+            JobState::Pausing,
+            JobState::Paused,
+            r.status.state.clone()
+        ]
+    );
+    assert!(
+        r.status.paused > Duration::from_secs(1100),
+        "{:?}",
+        r.status.paused
+    );
+    assert_eq!(r.status.read.lines, 1, "no line after the failed wait");
+    assert_eq!(r.status.waiting, None);
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    assert_eq!(m.state(), State::Ready);
+    down(m, sim);
+}
+
+/// Cancel during the wait: Cancelled, not Failed; the next line is never
+/// read; heaters off.
+#[test]
+fn cancel_during_a_range_wait() {
+    let (m, sim) = chamber_up(33);
+    m.set_temperature("chamber_heat", 30.0).unwrap();
+    let text = "TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=79\n\
+                SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=50\n";
+    let clk = m.clock().clone();
+    let j = job(text);
+    let h = j.handle();
+    let t0 = clk.now();
+    let r = j.run(&m, |_| {
+        if clk.elapsed(t0) > Duration::from_secs(3) {
+            h.cancel();
+        }
+    });
+    assert_eq!(r.status.state, JobState::Cancelled);
+    assert!(clk.elapsed(t0) < Duration::from_secs(4));
+    assert_eq!(r.status.read.lines, 1);
+    assert_eq!(r.status.waiting, None);
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    down(m, sim);
+}
+
+/// A machine abort while the wait drains queued motion, and while it
+/// polls: the job fails with the abort, no later line, heaters off.
+#[test]
+fn abort_during_the_drain_and_during_the_wait() {
+    for (seed, at, dwell) in [(34, 1, "G4 S5\n"), (35, 3, "")] {
+        let (m, sim) = chamber_up(seed);
+        m.set_temperature("chamber_heat", 30.0).unwrap();
+        let text = format!(
+            "{dwell}TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200\n\
+             SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=50\n"
+        );
+        let clk = m.clock().clone();
+        let t0 = clk.now();
+        let mut aborted = false;
+        let r = job(&text).run(&m, |s: &JobStatus| {
+            if !aborted && clk.elapsed(t0) > Duration::from_secs(at) {
+                if !dwell.is_empty() {
+                    assert!(!s.queue.idle, "still draining the dwell");
+                }
+                aborted = true;
+                m.abort();
+            }
+        });
+        let JobState::Failed(why) = &r.status.state else {
+            panic!("{:?}", r.status.state)
+        };
+        println!("{dwell:?}: {why}; machine {}", m.state());
+        assert!(why.contains("aborted"), "{why}");
+        assert!(clk.elapsed(t0) < Duration::from_secs(at + 1), "{why}");
+        let lines = if dwell.is_empty() { 1 } else { 2 };
+        assert_eq!(r.status.read.lines, lines, "no line after the wait");
+        assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+        // No fault, the queued dwell dropped, the flag consumed.
+        assert_eq!(m.state(), State::Ready);
+        assert!(m.queue_health().idle);
+        assert!(!m.abort_raised(), "the job left the abort flag raised");
+        down(m, sim);
+    }
+}
+
+/// Review finding 1: a job ended by an abort inside `TEMPERATURE_WAIT`
+/// leaves no abort behind: a later console set and wait (in range at once)
+/// succeed and keep the target.
+#[test]
+fn console_wait_after_an_aborted_job_succeeds() {
+    let (m, sim) = chamber_up(41);
+    m.set_temperature("chamber_heat", 30.0).unwrap();
+    let text = "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200\n";
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut aborted = false;
+    let r = job(text).run(&m, |_s: &JobStatus| {
+        if !aborted && clk.elapsed(t0) > Duration::from_secs(2) {
+            aborted = true;
+            m.abort();
+        }
+    });
+    assert!(matches!(&r.status.state, JobState::Failed(w) if w.contains("aborted")));
+    assert!(!m.abort_raised());
+    let mut it = kiseki_gcode::Interpreter::default();
+    it.run_line(
+        &m,
+        "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40",
+        1,
+    )
+    .unwrap();
+    it.run_line(&m, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100", 2)
+        .unwrap();
+    assert!(
+        targets(&m).contains(&("chamber_heat".into(), 40.0)),
+        "{:?}",
+        targets(&m)
+    );
+    down(m, sim);
+}
+
+/// Review finding 2: an abort during the drain of a dwell inside the
+/// job's wait leaves no queue stop behind: the next wait and an M400 on
+/// the console behave normally.
+#[test]
+fn drain_abort_leaves_no_queue_stop_for_the_next_drain() {
+    let (m, sim) = chamber_up(43);
+    let text = "G4 S5\nTEMPERATURE_WAIT SENSOR=chamber MINIMUM=200\n";
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut aborted = false;
+    let r = job(text).run(&m, |_s: &JobStatus| {
+        if !aborted && clk.elapsed(t0) > Duration::from_secs(1) {
+            aborted = true;
+            m.abort();
+        }
+    });
+    assert!(matches!(&r.status.state, JobState::Failed(w) if w.contains("aborted")));
+    assert!(clk.elapsed(t0) < Duration::from_secs(2), "the dwell ran on");
+    assert_eq!(m.state(), State::Ready);
+    let mut it = kiseki_gcode::Interpreter::default();
+    it.run_line(&m, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100", 1)
+        .unwrap();
+    it.run_line(&m, "G4 P10", 2).unwrap();
+    it.run_line(&m, "M400", 3).unwrap();
+    it.run_line(&m, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100", 4)
+        .unwrap();
+    down(m, sim);
+}
+
+/// Review finding 5: an abort raised before an interpreter wait begins,
+/// whose stop of queued motion fails the wait's drain, still ends the
+/// wait as an aborted heat wait: every heater off, the flag consumed.
+#[test]
+fn abort_before_an_interpreter_wait_turns_heaters_off() {
+    let (m, sim) = chamber_up(44);
+    let clk = m.clock().clone();
+    let mut it = kiseki_gcode::Interpreter::default();
+    it.run_line(
+        &m,
+        "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40",
+        1,
+    )
+    .unwrap();
+    it.run_line(&m, "G4 S5", 2).unwrap();
+    // Let the dwell start, then abort with nothing polling: the motion
+    // thread ends the dwell and records its stop.
+    clk.sleep(Duration::from_millis(300));
+    m.abort();
+    clk.sleep(Duration::from_millis(800));
+    let e = it
+        .run_line(&m, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100", 3)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("aborted; every heater turned off"), "{e}");
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    assert!(!m.abort_raised());
+    assert_eq!(m.state(), State::Ready);
+    down(m, sim);
+}
+
+/// Fix round: with the abort flag raised, a wait that fails to start for a
+/// reason of its own (an unknown sensor) reports that reason, not
+/// `aborted`.
+#[test]
+fn abort_raised_with_an_unknown_sensor_reports_the_name() {
+    let (m, sim) = chamber_up(46);
+    let mut it = kiseki_gcode::Interpreter::default();
+    it.run_line(
+        &m,
+        "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40",
+        1,
+    )
+    .unwrap();
+    m.abort();
+    let e = it
+        .run_line(&m, "TEMPERATURE_WAIT SENSOR=nosuch MAXIMUM=100", 2)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no sensor `nosuch`"), "{e}");
+    assert!(!e.contains("aborted"), "{e}");
+    down(m, sim);
+}
+
+/// Review finding 4: with a daemon-like check that reports the abort too,
+/// an abort during an interpreter wait reads `aborted`, not a doubled
+/// `stopped (aborted ...)`; heaters off, the flag consumed, no fault.
+#[test]
+fn interpreter_wait_abort_with_a_check_reads_aborted() {
+    let (m, sim) = chamber_up(45);
+    let clk = m.clock().clone();
+    let mark = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut it = kiseki_gcode::Interpreter::default();
+    let mk = mark.clone();
+    it.macro_check = Some(kiseki_gcode::MacroCheck(std::sync::Arc::new(move || {
+        if mk.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("aborted (machine.abort)".into())
+        } else {
+            Ok(())
+        }
+    })));
+    it.run_line(
+        &m,
+        "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40",
+        1,
+    )
+    .unwrap();
+    let r = std::thread::scope(|sc| {
+        let h = clk
+            .spawn_scoped(sc, "wait", || {
+                it.run_line(&m, "TEMPERATURE_WAIT SENSOR=chamber MINIMUM=200", 2)
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        clk.sleep(Duration::from_secs(1));
+        // The daemon's order: the mark, then the flag.
+        mark.store(true, std::sync::atomic::Ordering::SeqCst);
+        m.abort();
+        h.join().unwrap()
+    });
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("aborted; every heater turned off"), "{e}");
+    assert!(!e.contains("stopped ("), "{e}");
+    assert!(targets(&m).iter().all(|(_, t)| *t == 0.0));
+    assert!(!m.abort_raised());
+    assert_eq!(m.state(), State::Ready);
+    down(m, sim);
+}

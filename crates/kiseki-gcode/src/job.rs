@@ -10,7 +10,8 @@
 //! queues motion). Control comes from any thread through a [`JobHandle`]
 //! (flags only: nothing blocks, so a thread outside a virtual-time world,
 //! a keyboard reader or a signal handler, may use it). The runner looks at
-//! the flags between lines, while it waits in M109/M190 and while paused.
+//! the flags between lines, while it waits in M109/M190 or
+//! `TEMPERATURE_WAIT` and while paused.
 //!
 //! Progress has two views: what was *read* (handed to the machine) and
 //! what has *executed* (print time reached it). The host reads ahead of
@@ -35,7 +36,9 @@
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
-use kiseki_machine::{Machine, MachineError, QueueHealth, State, TempWait};
+use kiseki_machine::{
+    Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
+};
 use std::collections::VecDeque;
 use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -151,7 +154,9 @@ pub struct JobStatus {
     pub remaining: Option<Duration>,
     /// Heaters.
     pub heaters: Vec<HeaterReading>,
-    /// The heater an M109/M190 waits for now.
+    /// What a wait is waiting for now: the heater an M109/M190 heats
+    /// (its name, `hotend`), or the source of a `TEMPERATURE_WAIT`
+    /// (`sensor chamber`, `heater bed`).
     pub waiting: Option<String>,
     /// Motion queue health.
     pub queue: QueueHealth,
@@ -194,7 +199,11 @@ impl JobStatus {
             s += &format!(" {} {t}/{:.0}", h.name, h.target);
         }
         if let Some(w) = &self.waiting {
-            s += &format!(" (heating {w})");
+            if w.starts_with("sensor ") || w.starts_with("heater ") {
+                s += &format!(" (waiting for {w})");
+            } else {
+                s += &format!(" (heating {w})");
+            }
         }
         if !self.queue.idle {
             s += &format!(" q {:.2}s", self.queue.ahead.as_secs_f64());
@@ -567,6 +576,10 @@ impl Job {
         if !matches!(m.state(), State::Faulted(_)) {
             r.all_off();
         }
+        // The job is the command an abort raised during it was meant for:
+        // it ends with the job (review finding 1), as a console line's
+        // ends with the line. Never cleared while a halt is pending.
+        m.clear_abort_after_command();
         // Console lines still waiting are answered; later ones at once.
         let left: Vec<_> = {
             let mut g = lock_inbox(&self.handle.inbox);
@@ -810,6 +823,33 @@ impl Runner<'_> {
                 self.waiting = None;
                 Ok(f)
             }
+            Command::TemperatureWait {
+                source,
+                minimum,
+                maximum,
+            } => {
+                // The deadline starts here and covers the drain of the
+                // motion read so far.
+                let mut w = self.m.begin_temperature_range(
+                    source,
+                    minimum,
+                    maximum,
+                    kiseki_machine::RANGE_WAIT_MAX,
+                )?;
+                self.waiting = Some(match w.source() {
+                    TemperatureSource::Sensor(n) => format!("sensor {n}"),
+                    TemperatureSource::Heater(n) => format!("heater {n}"),
+                });
+                self.refresh(cb, true);
+                let f = self.wait_range(&mut w, cb);
+                self.waiting = None;
+                if matches!(f, Flow::Go) {
+                    // The wait drained motion: everything read has run.
+                    self.done_set(self.read);
+                }
+                self.refresh(cb, true);
+                Ok(f)
+            }
             c => {
                 if let Some(s) = self.it.execute(self.m, c)? {
                     self.output.push(s);
@@ -868,6 +908,72 @@ impl Runner<'_> {
             }
             self.refresh(cb, false);
             clk.sleep(POLL);
+        }
+    }
+
+    /// `TEMPERATURE_WAIT` in a job: the machine's range poll every 100 ms
+    /// (never past the deadline), with cancel, console lines and pause
+    /// looked at first. The deadline is the one `begin_temperature_range`
+    /// started: a pause does not stop or renew it ([`Self::range_paused`]).
+    /// Any poll error (timeout, abort, fault, shutdown, a sensor fault)
+    /// fails the job; its cleanup turns heaters and free fans off (not
+    /// after a fault, whose own path did).
+    fn wait_range(&mut self, w: &mut RangeWait, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        let clk = self.m.clock().clone();
+        loop {
+            if self.flags().cancel.load(Ordering::SeqCst) {
+                return self.cancel(cb);
+            }
+            self.serve_console();
+            if self.flags().pause.swap(false, Ordering::SeqCst)
+                && let Some(f) = self.range_paused(w, cb)
+            {
+                return f;
+            }
+            match self.m.poll_temperature_range(w) {
+                Ok(Some(_)) => return Flow::Go,
+                Ok(None) => {}
+                Err(e) => return Flow::Fail(e.to_string()),
+            }
+            self.refresh(cb, false);
+            clk.sleep(w.sleep_for(clk.now()));
+        }
+    }
+
+    /// A pause inside `TEMPERATURE_WAIT`: Pausing until the motion queued
+    /// before the wait has run, then Paused. The wait's deadline keeps
+    /// running: every pass polls the wait for its errors (expiry, abort,
+    /// fault, a sensor fault), so a wait that times out while paused fails
+    /// the job; a reading in range is not acted on until resume. `None`:
+    /// resumed (the wait goes on with its original deadline).
+    fn range_paused(&mut self, w: &mut RangeWait, cb: &mut dyn FnMut(&JobStatus)) -> Option<Flow> {
+        let clk = self.m.clock().clone();
+        self.set_state(JobState::Pausing);
+        self.refresh(cb, true);
+        let mut paused = false;
+        loop {
+            let t = clk.now();
+            if self.flags().cancel.load(Ordering::SeqCst) {
+                return Some(self.cancel(cb));
+            }
+            self.serve_console();
+            if self.flags().resume.swap(false, Ordering::SeqCst) {
+                self.flags().pause.store(false, Ordering::SeqCst);
+                self.set_state(JobState::Running);
+                self.refresh(cb, true);
+                return None;
+            }
+            if let Err(e) = self.m.poll_temperature_range(w) {
+                return Some(Flow::Fail(e.to_string()));
+            }
+            if !paused && self.m.queue_health().idle {
+                paused = true;
+                self.set_state(JobState::Paused);
+                self.refresh(cb, true);
+            }
+            self.refresh(cb, false);
+            clk.sleep(w.sleep_for(clk.now()));
+            self.paused += clk.elapsed(t);
         }
     }
 
@@ -1034,11 +1140,46 @@ impl Runner<'_> {
             c @ Command::SetGcodeOffset { .. } => {
                 Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect())
             }
+            // As M104: at once, with the same extrusion-minimum refusal.
+            Command::NamedHeater { name, target } => {
+                if printing && let Some(min) = self.extrusion_min(&name)
+                    && target < min
+                {
+                    return Err(InjectError::Refused(format!(
+                        "heater `{name}` to {target} °C while the job prints: below the extrusion minimum ({min} °C), the next extruding move would fault the machine; pause the job first"
+                    )));
+                }
+                self.m.set_temperature(&name, target).map_err(failed)?;
+                Ok(Vec::new())
+            }
+            // Every heater off: when paused, at once; while printing only
+            // if no extruder heater has an extrusion minimum (0 °C would
+            // fail the next extruding move). A refusal changes nothing.
+            Command::TurnOffHeaters => {
+                if printing {
+                    let cfg = self.m.config();
+                    if let Some((name, min)) = cfg
+                        .heaters
+                        .iter()
+                        .find_map(|h| self.extrusion_min(&h.name).map(|m| (h.name.clone(), m)))
+                        .filter(|(_, min)| 0.0 < *min)
+                    {
+                        return Err(InjectError::Refused(format!(
+                            "TURN_OFF_HEATERS while the job prints: heater `{name}` at 0 °C is below the extrusion minimum ({min} °C), the next extruding move would fault the machine; pause the job first, or cancel it"
+                        )));
+                    }
+                }
+                self.m.turn_off_heaters().map_err(failed)?;
+                Ok(Vec::new())
+            }
             Command::SetTemp { wait: Some(_), .. } => Err(InjectError::Refused(
                 "M109/M190 wait for the heater: not from the console while a job prints or is paused (M104/M140 set the target at once)".into(),
             )),
+            Command::TemperatureWait { .. } => Err(InjectError::Refused(
+                "TEMPERATURE_WAIT waits: not from the console while a job prints or is paused".into(),
+            )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET); cancel the job first",
                 command_name(&c)
             ))),
         }

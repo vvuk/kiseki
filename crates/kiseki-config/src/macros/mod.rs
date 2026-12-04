@@ -78,6 +78,9 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "SET_FAN",
     "SET_GCODE_OFFSET",
     "GET_GCODE_OFFSET",
+    "SET_HEATER_TEMPERATURE",
+    "TEMPERATURE_WAIT",
+    "TURN_OFF_HEATERS",
 ];
 
 /// Extended-form names the G-code layer skips as harmless

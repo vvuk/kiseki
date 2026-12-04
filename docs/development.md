@@ -59,6 +59,7 @@ list when it takes 10 s or more in the full parallel run.
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
 | `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay threads, anything real-time in `kiseki-host` or `kiseki-link` |
 | `kiseki-gcode` `safety`: `motion_thread_panic_faults_and_turns_heaters_off`, `service_thread_panic_faults_and_turns_heaters_off`, `abort_during_m109_turns_heaters_off` | fault handling, panics in machine threads, halting, heater-off on abort (`kiseki-machine` supervision, the G-code heater waits) |
+| `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
 | `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example |
 | `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
 | `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |

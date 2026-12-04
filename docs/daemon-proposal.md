@@ -1366,11 +1366,13 @@ paused; everything else is refused `refused`, nothing done):
 | `M104`, `M140` (no wait) | `Machine::set_temperature` at once (not queued at the planning point). While printing (running or pausing), a target below the extrusion minimum for the extruder's heater is refused: the next extruding move would fault the machine (cold extrusion at commit). Paused, any target is allowed |
 | `M106`, `M107` | `Machine::set_fan` at once, the same fan rule as the file's `M106` (`P` index among the manual fans, else `part`) |
 | `SET_FAN FAN= SPEED=` | `Machine::set_fan` at once, as `M106` (a fan bound by `with-motors` or `cool`, or an unknown fan, refused; DECIDED 2026-12-03) |
+| `SET_HEATER_TEMPERATURE HEATER= TARGET=` | `Machine::set_temperature` at once, with the same extrusion-minimum refusal as `M104` while printing (ksk-3wzc) |
+| `TURN_OFF_HEATERS` | `Machine::turn_off_heaters` at once when paused; while printing (running or pausing) refused, nothing changed, when the extruder's heater has an extrusion minimum (0 °C would fault the next extruding move): pause or cancel instead (ksk-3wzc) |
 | `M105`, `M114` | report (M114 in the job's coordinates) |
 | `M220`, `M221` | change the job's speed and flow factors: the stated intent of those lines during a print; they apply from the planning point on and stay for the rest of the job |
 | `SET_LED` | queued at the planning point, as from the file |
 | comments, blank lines, `G21` | nothing, answered with no output |
-| `M109`, `M190` | refused: a blocking wait from the console would hold the job. Use `M104`/`M140` and watch the temperature |
+| `M109`, `M190`, `TEMPERATURE_WAIT` | refused: a blocking wait from the console would hold the job. Use `M104`/`M140` and watch the temperature |
 | moves (`G0`/`G1`), `G28`, `G92`, `G90`/`G91`, `M82`/`M83`, `M17`, `M18`/`M84`, `M400`, `M999`, `G4`, `Z_TILT_ADJUST`, `BED_MESH_*`, `SET_PRESSURE_ADVANCE`/`M900`, `SET_INPUT_SHAPER`, unknown commands | refused. They would move the toolhead away from the job's path (a paused job resumes from where it stopped, so no console move may run while paused either), change the job's modal state (G90/G91, M82/M83, G92 offsets, feed) or its position, or end it (motors released, homing lost). Parking and filament changes while paused are a later feature |
 
 So no modal state leaks into the job: only `M220`/`M221` change the job's

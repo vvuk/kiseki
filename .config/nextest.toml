@@ -30,6 +30,8 @@ default-filter = """
             test(=motion_thread_panic_faults_and_turns_heaters_off)
           | test(=service_thread_panic_faults_and_turns_heaters_off)
           | test(=abort_during_m109_turns_heaters_off)))
+    | (package(kiseki-gcode) & binary(job)
+          & test(=range_wait_deadline_runs_through_pause_and_expires_while_paused))
     | (package(kiseki-gcode) & binary(mesh)
           & test(=trident_home_z_tilt_mesh_and_a_heated_print))
     | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))

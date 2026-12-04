@@ -31,6 +31,9 @@
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the fan named `part` | `set_fan` |
 //! | `SET_FAN FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
+//! | `SET_HEATER_TEMPERATURE HEATER=<name> TARGET=<°C>` | target of any heater by name (0 off, at most its `max-target`; no wait); queued state as M104 | `queue_temperature` |
+//! | `TEMPERATURE_WAIT SENSOR=<name>\|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]` | wait (at most 30 min, after queued motion) until one reading is inside the closed range (MINIMUM default 0, no MAXIMUM: no upper bound); sets no target | `begin_temperature_range`, `poll_temperature_range` |
+//! | `TURN_OFF_HEATERS` | every heater target 0 and zero duty, at once (not queued); fans untouched | `turn_off_heaters` |
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
@@ -64,7 +67,7 @@ pub use offset::{GcodeOffset, OffsetChange, format_offset};
 
 use kiseki_config::Axis;
 use kiseki_config::macros::{Arg, ArgValue, line};
-use kiseki_machine::{Machine, MachineError};
+use kiseki_machine::{Machine, MachineError, TemperatureSource};
 use std::io::BufRead;
 use std::time::Duration;
 
@@ -160,6 +163,24 @@ pub enum Command {
         /// `SPEED=`.
         duty: f64,
     },
+    /// SET_HEATER_TEMPERATURE HEATER= TARGET=: a heater by name, °C.
+    NamedHeater {
+        /// `HEATER=`.
+        name: String,
+        /// `TARGET=`, °C (0 = off).
+        target: f64,
+    },
+    /// TEMPERATURE_WAIT: one reading inside `minimum..=maximum`.
+    TemperatureWait {
+        /// `SENSOR=` or `HEATER=`.
+        source: TemperatureSource,
+        /// `MINIMUM=` (default 0), °C.
+        minimum: f64,
+        /// `MAXIMUM=`, °C (`None`: no upper bound).
+        maximum: Option<f64>,
+    },
+    /// TURN_OFF_HEATERS.
+    TurnOffHeaters,
     /// FORCE_MOVE X= Y= Z= SPEED=: relative distances, mm; speed, mm/s.
     ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
@@ -766,6 +787,177 @@ fn parse_set_fan(args: &[Arg]) -> Result<Command, String> {
     }
 }
 
+/// A value of the heater commands' parameters.
+enum HeaterArg {
+    /// A name (`HEATER=`, `SENSOR=`): bare, quoted or a typed string.
+    Name(String),
+    /// A finite number: unquoted text or a typed number.
+    Num(f64),
+}
+
+/// The `KEY=VALUE` parameters of `SET_HEATER_TEMPERATURE` and
+/// `TEMPERATURE_WAIT` as `(KEY upper case, value)`: keys in any case, each
+/// at most once (in any case), none empty, no bare words, no other keys.
+/// `names` take a nonempty string, kept exactly; `numbers` an unquoted
+/// finite number (a quoted value, a typed string or boolean, NaN or
+/// infinity are errors, never coerced).
+fn heater_params(
+    cmd: &str,
+    args: &[Arg],
+    names: &[&str],
+    numbers: &[&str],
+    usage: &str,
+) -> Result<Vec<(String, HeaterArg)>, String> {
+    use kiseki_config::macros::Value;
+    let mut out: Vec<(String, HeaterArg)> = Vec::with_capacity(args.len());
+    for a in args {
+        let Some(k) = &a.key else {
+            return Err(format!(
+                "{cmd}: `{}` is not KEY=VALUE ({usage})",
+                a.value.text()
+            ));
+        };
+        let ku = k.to_ascii_uppercase();
+        if out.iter().any(|(o, _)| *o == ku) {
+            return Err(format!("{cmd}: {ku} given twice"));
+        }
+        let empty = || format!("{cmd}: {ku} is empty ({usage})");
+        let v = if names.contains(&ku.as_str()) {
+            let s = match &a.value {
+                ArgValue::Text(s) | ArgValue::Quoted(s) | ArgValue::Typed(Value::Str(s)) => {
+                    s.clone()
+                }
+                ArgValue::Typed(v) => {
+                    return Err(format!(
+                        "{cmd}: {ku} is a name, got the {} `{}`",
+                        v.ty().name(),
+                        v.render()
+                    ));
+                }
+            };
+            if s.is_empty() {
+                return Err(empty());
+            }
+            HeaterArg::Name(s)
+        } else if numbers.contains(&ku.as_str()) {
+            let finite = |x: f64, shown: &str| {
+                if x.is_finite() {
+                    Ok(x)
+                } else {
+                    Err(format!(
+                        "{cmd}: {ku} must be a finite number in °C, got `{shown}`"
+                    ))
+                }
+            };
+            let x = match &a.value {
+                ArgValue::Text(t) if t.is_empty() => return Err(empty()),
+                ArgValue::Text(t) => match t.parse::<f64>() {
+                    Ok(x) => finite(x, t)?,
+                    Err(_) => {
+                        return Err(format!(
+                            "{cmd}: {ku} must be a finite number in °C, got `{t}`"
+                        ));
+                    }
+                },
+                ArgValue::Quoted(q) => {
+                    let msg = kiseki_config::macros::quoted_not_text(
+                        &ku,
+                        kiseki_config::macros::Type::Number,
+                        Some(q),
+                    );
+                    return Err(format!("{cmd}: {msg}"));
+                }
+                ArgValue::Typed(Value::Number(n)) => finite(n.to_f64(), &n.text())?,
+                ArgValue::Typed(v) => {
+                    return Err(format!(
+                        "{cmd}: {ku} must be a number, got the {} `{}`",
+                        v.ty().name(),
+                        v.render()
+                    ));
+                }
+            };
+            HeaterArg::Num(x)
+        } else {
+            return Err(format!(
+                "{cmd}: unexpected `{}` ({usage})",
+                line::args_text(std::slice::from_ref(a))
+            ));
+        };
+        out.push((ku, v));
+    }
+    Ok(out)
+}
+
+/// `SET_HEATER_TEMPERATURE HEATER=<name> TARGET=<°C>`: the target is
+/// checked against the heater's `max-target` by the machine before it is
+/// queued; here only that it is a finite number from 0.
+fn parse_set_heater(args: &[Arg]) -> Result<Command, String> {
+    const CMD: &str = "SET_HEATER_TEMPERATURE";
+    const USAGE: &str = "SET_HEATER_TEMPERATURE HEATER=<name> TARGET=<°C>";
+    let (mut name, mut target) = (None, None);
+    for (k, v) in heater_params(CMD, args, &["HEATER"], &["TARGET"], USAGE)? {
+        match v {
+            HeaterArg::Name(n) => name = Some(n),
+            HeaterArg::Num(t) if t < 0.0 => {
+                return Err(format!("{CMD}: {k} must be 0 (off) or above, got {t} °C"));
+            }
+            HeaterArg::Num(t) => target = Some(t),
+        }
+    }
+    match (name, target) {
+        (Some(name), Some(target)) => Ok(Command::NamedHeater { name, target }),
+        _ => Err(format!(
+            "{CMD}: HEATER and TARGET are both needed ({USAGE})"
+        )),
+    }
+}
+
+/// `TEMPERATURE_WAIT SENSOR=<name>|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]`.
+fn parse_temperature_wait(args: &[Arg]) -> Result<Command, String> {
+    const CMD: &str = "TEMPERATURE_WAIT";
+    const USAGE: &str =
+        "TEMPERATURE_WAIT SENSOR=<name>|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]";
+    let (mut source, mut both) = (None, false);
+    let (mut minimum, mut maximum) = (None, None);
+    for (k, v) in heater_params(
+        CMD,
+        args,
+        &["SENSOR", "HEATER"],
+        &["MINIMUM", "MAXIMUM"],
+        USAGE,
+    )? {
+        match (k.as_str(), v) {
+            (k, HeaterArg::Name(n)) => {
+                both |= source.is_some();
+                source = Some(if k == "SENSOR" {
+                    TemperatureSource::Sensor(n)
+                } else {
+                    TemperatureSource::Heater(n)
+                });
+            }
+            ("MINIMUM", HeaterArg::Num(x)) => minimum = Some(x),
+            (_, HeaterArg::Num(x)) => maximum = Some(x),
+        }
+    }
+    let source = match source {
+        Some(s) if !both => s,
+        _ => return Err(format!("{CMD}: supply exactly one of SENSOR or HEATER")),
+    };
+    let minimum = minimum.unwrap_or(0.0);
+    if let Some(mx) = maximum
+        && minimum > mx
+    {
+        return Err(format!(
+            "{CMD}: MINIMUM {minimum} °C is above MAXIMUM {mx} °C"
+        ));
+    }
+    Ok(Command::TemperatureWait {
+        source,
+        minimum,
+        maximum,
+    })
+}
+
 fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
@@ -908,6 +1100,9 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         "GET_GCODE_OFFSET" => none(Command::GetGcodeOffset, ""),
         "SET_LED" => parse_set_led(args),
         "SET_FAN" => parse_set_fan(args),
+        "SET_HEATER_TEMPERATURE" => parse_set_heater(args),
+        "TEMPERATURE_WAIT" => parse_temperature_wait(args),
+        "TURN_OFF_HEATERS" => none(Command::TurnOffHeaters, ""),
         "SET_GCODE_OFFSET" => {
             let (change, move_now) = offset::parse_set_gcode_offset(args)?;
             Ok(Command::SetGcodeOffset { change, move_now })
@@ -1291,6 +1486,14 @@ pub(crate) fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError
             if bed { "bed" } else { "hotend" }
         ))
     })
+}
+
+/// `sensor `chamber`` / `heater `bed`` for messages.
+pub(crate) fn source_text(s: &TemperatureSource) -> String {
+    match s {
+        TemperatureSource::Sensor(n) => format!("sensor `{n}`"),
+        TemperatureSource::Heater(n) => format!("heater `{n}`"),
+    }
 }
 
 /// The fan M106/M107 `P<index>` addresses: the index-th manual fan
@@ -1683,6 +1886,19 @@ impl Interpreter {
                 // Queued state: at the print time of this line (as M106).
                 m.queue_fan(&name, duty)?;
             }
+            Command::NamedHeater { name, target } => {
+                // As M104: checked now, applied at the print time of this
+                // line (at once when not Ready).
+                m.queue_temperature(&name, target)?;
+            }
+            // Immediate, never queued: zero targets now and cut off the
+            // targets queued before it.
+            Command::TurnOffHeaters => m.turn_off_heaters()?,
+            Command::TemperatureWait {
+                source,
+                minimum,
+                maximum,
+            } => self.wait_range(m, source, minimum, maximum)?,
             Command::Nothing => {}
             Command::Unknown(name) => {
                 let harmless = HARMLESS.contains(&name.as_str());
@@ -1769,6 +1985,66 @@ impl Interpreter {
         }
         self.offset_applied = u;
         Ok(())
+    }
+
+    /// `TEMPERATURE_WAIT` outside a job (the job runner drives its own
+    /// loop): the machine's range wait with the fixed deadline
+    /// ([`kiseki_machine::RANGE_WAIT_MAX`], the drain of queued motion
+    /// included), polled on the machine clock. Each poll looks at the
+    /// machine abort flag, the state and faults first; [`Self::macro_check`]
+    /// (the daemon's `machine.abort` mark, its shutdown) is asked before
+    /// every poll, inside the wait, unless the machine abort is already
+    /// raised (the poll then reports it as `aborted`). An abort or a stop
+    /// from the check ends the wait as an aborted heat wait does
+    /// (docs/thermal.md): every heater off, an error, no fault. The poll
+    /// that sees the abort consumes the flag and the stop it caused in
+    /// queued motion; an abort raised before the wait began (its drain
+    /// then fails with that stop) is consumed here the same way.
+    fn wait_range(
+        &self,
+        m: &Machine,
+        source: TemperatureSource,
+        minimum: f64,
+        maximum: Option<f64>,
+    ) -> Result<(), MachineError> {
+        let clk = m.clock().clone();
+        let stopped = |src: &TemperatureSource, why: &str| {
+            let _ = m.turn_off_heaters();
+            MachineError::Thermal(format!(
+                "wait for {} {why}; every heater turned off",
+                source_text(src)
+            ))
+        };
+        let mut w = match m.begin_temperature_range(
+            source.clone(),
+            minimum,
+            maximum,
+            kiseki_machine::RANGE_WAIT_MAX,
+        ) {
+            Ok(w) => w,
+            // Only the drain's stop (a Thermal error) is the abort's own;
+            // a refused name or range, a bad state or a fault is reported
+            // as itself.
+            Err(MachineError::Thermal(_)) if m.abort_raised() => {
+                m.clear_abort_after_command();
+                return Err(stopped(&source, "aborted"));
+            }
+            Err(e) => return Err(e),
+        };
+        loop {
+            if !m.abort_raised()
+                && let Some(Err(e)) = self.macro_check.as_ref().map(|c| (c.0)())
+            {
+                return Err(stopped(w.source(), &format!("stopped ({e})")));
+            }
+            match m.poll_temperature_range(&mut w) {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {}
+                Err(_) if w.aborted() => return Err(stopped(w.source(), "aborted")),
+                Err(e) => return Err(e),
+            }
+            clk.sleep(w.sleep_for(clk.now()));
+        }
     }
 
     /// The first half of M109/M190: flush motion, then set the target
@@ -2017,6 +2293,157 @@ mod tests {
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn heater_builtins_parse() {
+        use kiseki_machine::TemperatureSource as S;
+        assert_eq!(
+            parse_line("SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45").unwrap(),
+            Some(Command::NamedHeater {
+                name: "chamber_heat".into(),
+                target: 45.0
+            })
+        );
+        // Command and keys in any case; the name exact, bare or quoted.
+        assert_eq!(
+            parse_line("set_heater_temperature target=0 heater=\"Bed X\"").unwrap(),
+            Some(Command::NamedHeater {
+                name: "Bed X".into(),
+                target: 0.0
+            })
+        );
+        let wait = |src: S, minimum: f64, maximum: Option<f64>| {
+            Some(Command::TemperatureWait {
+                source: src,
+                minimum,
+                maximum,
+            })
+        };
+        assert_eq!(
+            parse_line("TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30").unwrap(),
+            wait(S::Sensor("chamber".into()), 20.0, Some(30.0))
+        );
+        assert_eq!(
+            parse_line("TEMPERATURE_WAIT HEATER=bed MAXIMUM=40").unwrap(),
+            wait(S::Heater("bed".into()), 0.0, Some(40.0))
+        );
+        // Omitted bounds: at least 0, no upper bound; equal bounds; negative.
+        assert_eq!(
+            parse_line("TEMPERATURE_WAIT SENSOR=c").unwrap(),
+            wait(S::Sensor("c".into()), 0.0, None)
+        );
+        assert_eq!(
+            parse_line("TEMPERATURE_WAIT SENSOR=c MINIMUM=25 MAXIMUM=25").unwrap(),
+            wait(S::Sensor("c".into()), 25.0, Some(25.0))
+        );
+        assert_eq!(
+            parse_line("TEMPERATURE_WAIT SENSOR=c MINIMUM=-10 MAXIMUM=-5").unwrap(),
+            wait(S::Sensor("c".into()), -10.0, Some(-5.0))
+        );
+        assert_eq!(
+            parse_line("TURN_OFF_HEATERS").unwrap(),
+            Some(Command::TurnOffHeaters)
+        );
+        assert_eq!(
+            parse_line("turn_off_heaters ; all").unwrap(),
+            Some(Command::TurnOffHeaters)
+        );
+        let err = |l: &str| parse_line(l).unwrap_err();
+        assert_eq!(
+            err("TEMPERATURE_WAIT SENSOR=a HEATER=b"),
+            "TEMPERATURE_WAIT: supply exactly one of SENSOR or HEATER"
+        );
+        assert_eq!(
+            err("TEMPERATURE_WAIT MINIMUM=1"),
+            "TEMPERATURE_WAIT: supply exactly one of SENSOR or HEATER"
+        );
+        assert!(err("TEMPERATURE_WAIT SENSOR=a MINIMUM=5 MAXIMUM=4").contains("above MAXIMUM"));
+        assert!(err("TEMPERATURE_WAIT SENSOR=a MAXIMUM=-1").contains("above MAXIMUM"));
+        assert!(err("SET_HEATER_TEMPERATURE HEATER=a TARGET=-1").contains("0 (off) or above"));
+        assert!(err("SET_HEATER_TEMPERATURE HEATER=a TARGET=\"5\"").contains("without quotes"));
+        assert!(err("TURN_OFF_HEATERS HEATER=bed").contains("takes no parameters"));
+        for bad in [
+            "SET_HEATER_TEMPERATURE",
+            "SET_HEATER_TEMPERATURE HEATER=a",
+            "SET_HEATER_TEMPERATURE TARGET=5",
+            "SET_HEATER_TEMPERATURE HEATER= TARGET=5",
+            "SET_HEATER_TEMPERATURE HEATER=\"\" TARGET=5",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=nan",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=inf",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=-inf",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=true",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=hot",
+            "SET_HEATER_TEMPERATURE HEATER=a heater=b TARGET=5",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=5 TARGET=6",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=5 SPEED=1",
+            "SET_HEATER_TEMPERATURE a 5",
+            "SET_HEATER_TEMPERATURE HEATER=a TARGET=5 extra",
+            "TEMPERATURE_WAIT SENSOR=a SENSOR=b",
+            "TEMPERATURE_WAIT SENSOR=a sensor=b",
+            "TEMPERATURE_WAIT SENSOR=",
+            "TEMPERATURE_WAIT SENSOR=a MINIMUM=",
+            "TEMPERATURE_WAIT SENSOR=a MAXIMUM=inf",
+            "TEMPERATURE_WAIT SENSOR=a MINIMUM=NaN",
+            "TEMPERATURE_WAIT SENSOR=a MINIMUM=\"20\"",
+            "TEMPERATURE_WAIT SENSOR=a MAXIMUM=false",
+            "TEMPERATURE_WAIT SENSOR=a TARGET=5",
+            "TEMPERATURE_WAIT chamber",
+            "TURN_OFF_HEATERS 1",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn heater_builtins_typed_values() {
+        use kiseki_config::macros::{Num, Value};
+        let a = |k: &str, v: ArgValue| Arg {
+            key: Some(k.into()),
+            value: v,
+        };
+        let num = |x: &str| ArgValue::Typed(Value::Number(Num::parse(x).unwrap()));
+        // A typed number and a typed string name: as the line would be.
+        assert_eq!(
+            parse_call(
+                "SET_HEATER_TEMPERATURE",
+                &[
+                    a("HEATER", ArgValue::Typed(Value::Str("bed".into()))),
+                    a("TARGET", num("60.5")),
+                ]
+            )
+            .unwrap(),
+            Command::NamedHeater {
+                name: "bed".into(),
+                target: 60.5
+            }
+        );
+        // A typed string or boolean for a number is never coerced.
+        for v in [
+            ArgValue::Typed(Value::Str("60".into())),
+            ArgValue::Typed(Value::Bool(true)),
+            ArgValue::Quoted("60".into()),
+        ] {
+            let e = parse_call(
+                "SET_HEATER_TEMPERATURE",
+                &[
+                    a("HEATER", ArgValue::Text("bed".into())),
+                    a("TARGET", v.clone()),
+                ],
+            )
+            .unwrap_err();
+            assert!(
+                e.starts_with("SET_HEATER_TEMPERATURE: TARGET"),
+                "{v:?}: {e}"
+            );
+        }
+        // A typed number is not a name.
+        assert!(
+            parse_call("TEMPERATURE_WAIT", &[a("SENSOR", num("1"))])
+                .unwrap_err()
+                .contains("SENSOR is a name")
+        );
     }
 
     #[test]

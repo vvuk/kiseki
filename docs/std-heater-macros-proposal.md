@@ -1,6 +1,7 @@
 # Three builtin heater commands
 
-Status: **User-confirmed command contract; not implemented** (feature ksk-enc8).
+Status: **User-confirmed command contract; slices 1 (machine) and 2
+(G-code) built, slice 3 (integration and guides) not** (feature ksk-enc8).
 The three public names are builtins available to every printer, from the
 console and from job G-code. No config changes, macro library or wrappers
 are required or shipped. M104/M109/M140/M190, device firmware, protocol,
@@ -183,14 +184,19 @@ crate root:
   `begin_drain` (the deadline covers the drain).
 * `Machine::poll_temperature_range(&mut RangeWait) -> Result<Option<f64>,
   MachineError>`: nonblocking, `Some(seconds)` on success. Order: the abort
-  flag (error, flag left raised for its owner), machine state (Connected,
+  flag (if the drain is still pending, the poll first gives it up to 2 s,
+  returning not-yet, to report the stop the abort causes in queued motion;
+  then the flag and that stop are consumed, `RangeWait::aborted()` is set
+  and the error is `wait for <kind> `<name>` aborted`: the abort was meant
+  for this wait, as for the heat wait; `clear_abort` keeps it raised while
+  a halt is pending; fix round), machine state (Connected,
   Configured, Ready), a pending thermal alarm, a diagnosed standalone
   sensor fault (`temperature-sensor `x`: <reason>`, not a machine fault),
   the source device's failed link, the drain's stop or fault; then the
   deadline; then the reading. A reading counts only after the drain, finite,
   from a report at most 1 s old and, when work was queued at the start,
   stamped at or after the host-clock moment the poll first saw the drain
-  complete (with nothing queued, the current reading counts at once): `HeaterRt::seen`/`SensorRt::seen` are host
+  complete, the clock read again after that poll returns (with nothing queued, the current reading counts at once): `HeaterRt::seen`/`SensorRt::seen` are host
   `Clock` stamps written as each report is processed (a new `Thermal`, so
   none, after reconnect). The expiry error is `<kind> `<name>` did not read
   <a to b °C | at least a °C> within <s> s (last <t> °C | no valid reading)`.
@@ -199,8 +205,9 @@ crate root:
 * `Machine::wait_temperature_range(...) -> Result<f64, MachineError>`: the
   blocking loop over the two, sleeping on the machine clock outside the
   lock. It owns its command, so on an abort it does what an aborted heat
-  wait does: every heater off, the flag cleared, an error (`... aborted;
-  every heater turned off`). It does not clear an abort on entry.
+  wait does: every heater off, an error (`... aborted;
+  every heater turned off`); the poll consumed the flag. It does not clear
+  an abort on entry.
 * `Machine::begin_drain() -> Result<DrainTicket, MachineError>` and
   `Machine::poll_drain(&DrainTicket) -> Result<bool, MachineError>`:
   `wait_idle`'s flush/mark and its completion check, split; `wait_idle` is
@@ -246,6 +253,98 @@ crate root:
   a send error on a not-yet-failed port is a race the simulator cannot
   produce deterministically, so the `set_heater` error mapping in
   `Thermal::all_off_checked` has no test. There is no test hook.
+* Fix round tests: `range_wait_abort_before_and_after_the_first_poll`
+  (the poll consumes the flag), `range_wait_abort_during_the_drain_consumes_the_queue_stop`
+  (the dwell is ended, not run on; the next `wait_idle` and wait succeed;
+  Ready, no fault).
+
+**Slice 2, G-code (ksk-3wzc).** In `kiseki-gcode` and `kiseki-config`:
+
+* `Command::NamedHeater { name, target }`, `Command::TemperatureWait {
+  source, minimum, maximum }`, `Command::TurnOffHeaters`; the three words
+  are in `BUILTIN_COMMANDS` (a config macro of that name is a load error)
+  and in `parse_call`, so a console or file line and a macro's typed
+  `Yield::Command` meet the same checks (`heater_params` in `lib.rs`).
+  Command and keys in any case; a key twice in any case, an unknown key, a
+  bare word or an empty value is an error. `HEATER`/`SENSOR` take a bare,
+  quoted or typed string (a macro's typed string value is accepted as a
+  name), kept exactly; a typed number or boolean is
+  refused (`SENSOR is a name, got the number `1``). `TARGET`, `MINIMUM`,
+  `MAXIMUM` take unquoted text that parses as a finite number (Rust
+  `f64` syntax: exponent forms such as `1e2`, a leading `+`, `.5` and `5.`
+  are accepted; `inf`/`nan` parse but are refused as not finite), or a typed
+  number; a quoted value (`TARGET is a number parameter and a quoted value
+  is a string; ...`), a typed string or boolean (`TARGET must be a number,
+  got the string `50``), NaN or infinity (`must be a finite number in °C`)
+  is refused. A negative `TARGET` is refused at parse (`TARGET must be 0
+  (off) or above`); above `max-target` by the machine before anything is
+  queued. `MINIMUM` defaults to 0; `MINIMUM > MAXIMUM` is refused
+  (`MINIMUM a °C is above MAXIMUM b °C`). `TURN_OFF_HEATERS` with any
+  parameter: `takes no parameters`. No output on success.
+* Interpreter (`Interpreter::execute`: idle console, `gcode.batch`, the
+  one-shot modes, `Interpreter::run_macro`): named set is
+  `queue_temperature` as M104; all-off is `turn_off_heaters` at once. The
+  wait is `begin_temperature_range` with `RANGE_WAIT_MAX` (30 min, the
+  drain included) and `poll_temperature_range` on the machine clock; before
+  each poll, unless the machine abort flag is raised, it asks
+  `Interpreter::macro_check` (the daemon's `machine.abort` mark and its
+  shutdown). A stop from the check, a poll that ended on the abort
+  (`RangeWait::aborted`), or a `begin_temperature_range` error with the
+  abort flag raised (an abort that stopped queued motion before the wait
+  began) turns every heater off and errors (`wait for heater `bed`
+  aborted; every heater turned off`, or `... stopped (<why>); ...` for a
+  check stop without the machine flag), no fault. The poll consumes the
+  flag (and the queue stop) it acted on; the begin-error branch clears it
+  with `clear_abort_after_command`.
+  Any other poll error (timeout, fault, sensor fault) is returned as it is.
+* Job runner: `Runner::exec` intercepts the wait (file lines and file
+  macro yields), starts the deadline, sets `JobStatus.waiting` to
+  `sensor <name>` / `heater <name>` (`JobStatus::line` shows `(waiting for
+  sensor chamber)`; an M109's heater name still shows as `(heating
+  hotend)`), and polls every 100 ms with cancel, console lines and pause
+  looked at first. A pause in the wait is Pausing until the queue is idle,
+  then Paused; every pass still polls, so the original deadline expires
+  while paused and fails the job; resume goes on with that deadline. Any
+  poll error fails the job (its cleanup: heaters and free fans off unless
+  faulted); cancel is Cancelled; no later line is read. `Job::run` ends
+  with `clear_abort_after_command` after its cleanup: an abort raised
+  during a job ends with the job (as a console line's ends with the line),
+  so no later console command inherits it. `waiting` is
+  cleared and the status refreshed on every exit. The `JobStatus` wire
+  shape is unchanged (`waiting` stays a string).
+* Console lines injected into a job (`Runner::console_command`, also for
+  a console macro's yields): named set at once (`set_temperature`), refused
+  below the extruder heater's extrusion minimum while running or pausing,
+  as M104; all-off at once when paused, refused while running or pausing
+  if the extruder's heater has an extrusion minimum (`TURN_OFF_HEATERS
+  while the job prints: heater `hotend` at 0 °C is below the extrusion
+  minimum (170 °C), ...; pause the job first, or cancel it`), changing
+  nothing; `TEMPERATURE_WAIT` refused while running or paused
+  (`TEMPERATURE_WAIT waits: not from the console while a job prints or is
+  paused`). daemon-proposal §16's table lists them.
+* Tests: `kiseki-gcode` lib `heater_builtins_parse`,
+  `heater_builtins_typed_values`; `tests/macros.rs`
+  `heater_builtins_from_a_macro_match_direct_lines`,
+  `interpreter_range_wait_stops_on_the_check_and_on_abort`; `tests/job.rs`
+  `range_wait_in_a_job_names_its_source_and_clears_it`,
+  `range_wait_deadline_runs_through_pause_and_expires_while_paused` (slow
+  list: 30 virtual minutes), `cancel_during_a_range_wait`,
+  `abort_during_the_drain_and_during_the_wait` (Ready, queue idle, flag
+  consumed), and from the fix round `console_wait_after_an_aborted_job_succeeds`,
+  `drain_abort_leaves_no_queue_stop_for_the_next_drain`,
+  `abort_before_an_interpreter_wait_turns_heaters_off`,
+  `interpreter_wait_abort_with_a_check_reads_aborted`; `tests/job_console.rs`
+  `injected_heater_builtins_follow_the_extrusion_guard`,
+  `a_console_macro_yielding_heater_builtins_obeys_the_guard`;
+  `kiseki-config` `names_and_calls`.
+* Not done here (slice 3): the "End to end" row, `kiseki-printer` client
+  tests, the user guides, and the `heating <w>` prefix that
+  `kiseki-api`'s text summary, `kiseki-cli`'s TUI and the web monitor put
+  before `waiting` (they show `heating sensor chamber`). `JobStatus::line`
+  tells a range wait from an M109 by the `sensor `/`heater ` prefix of
+  `waiting`, so a heater whose config name begins with `sensor ` or
+  `heater ` would display as a range wait (cosmetic, review nit 7; left
+  for slice 3 with the prefix work).
 
 ## User decisions (confirmed)
 

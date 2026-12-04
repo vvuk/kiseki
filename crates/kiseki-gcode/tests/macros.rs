@@ -13,7 +13,7 @@ use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::job::{Job, JobOptions, JobState, JobStatus};
 use kiseki_gcode::{GcodeError, Interpreter, parse_line};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
-use kiseki_machine::{Machine, MachineOptions};
+use kiseki_machine::{Machine, MachineOptions, State};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1517,4 +1517,154 @@ fn one_quoted_number_message_and_named_lex_errors() {
         let e = parse_line(l).unwrap_err();
         assert!(e.starts_with("SET_FAN: "), "{l}: {e}");
     }
+}
+
+// ------------------------------------------------------- heater builtins
+
+fn target_of(m: &Machine, name: &str) -> f64 {
+    m.temperatures()
+        .into_iter()
+        .find(|h| h.name == name)
+        .unwrap()
+        .target
+}
+
+/// The three heater builtins from a macro body, with typed values from
+/// expressions, do what the same direct lines do, with no output; a typed
+/// string or boolean for a number is the same error as a quoted number on
+/// a direct line names (never coerced to its text).
+#[test]
+fn heater_builtins_from_a_macro_match_direct_lines() {
+    let mut extra = mac(
+        "HEAT",
+        "        LET t=50 h=\"bed\"\n        SET_HEATER_TEMPERATURE HEATER={h} TARGET={t}\n        TEMPERATURE_WAIT HEATER={h} MINIMUM={t - 100} MAXIMUM={t + 150}",
+    );
+    extra += &mac("OFF", "        TURN_OFF_HEATERS");
+    extra += &mac(
+        "STR",
+        "        LET t=\"50\"\n        SET_HEATER_TEMPERATURE HEATER=bed TARGET={t}",
+    );
+    extra += &mac(
+        "BOOL",
+        "        LET t={1 < 2}\n        TEMPERATURE_WAIT HEATER=bed MAXIMUM={t}",
+    );
+    let cfg = config("heater-builtins", &extra);
+    let (m, sim) = up(&cfg, 21);
+    let clk = m.clock().clone();
+    let mut it = Interpreter::default();
+    assert_eq!(it.run_line(&m, "HEAT", 1).unwrap(), None, "no output");
+    clk.sleep(Duration::from_millis(500));
+    assert_eq!(target_of(&m, "bed"), 50.0);
+    assert_eq!(it.run_line(&m, "OFF", 2).unwrap(), None);
+    assert_eq!(target_of(&m, "bed"), 0.0, "at once, not queued");
+    // The same through direct lines.
+    for l in [
+        "SET_HEATER_TEMPERATURE HEATER=bed TARGET=50",
+        "TEMPERATURE_WAIT HEATER=bed MINIMUM=-50 MAXIMUM=200",
+    ] {
+        assert_eq!(it.run_line(&m, l, 3).unwrap(), None, "{l}");
+    }
+    clk.sleep(Duration::from_millis(500));
+    assert_eq!(target_of(&m, "bed"), 50.0);
+    assert_eq!(it.run_line(&m, "TURN_OFF_HEATERS", 4).unwrap(), None);
+    assert_eq!(target_of(&m, "bed"), 0.0);
+    let e = it.run_line(&m, "STR", 5).unwrap_err().to_string();
+    assert!(
+        e.contains("SET_HEATER_TEMPERATURE: TARGET must be a number, got the string `50`"),
+        "{e}"
+    );
+    let e = it.run_line(&m, "BOOL", 6).unwrap_err().to_string();
+    assert!(
+        e.contains("TEMPERATURE_WAIT: MAXIMUM must be a number"),
+        "{e}"
+    );
+    let e = it
+        .run_line(&m, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=\"50\"", 7)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("TARGET is a number parameter"), "{e}");
+    // Above max-target: refused before anything is queued, never clamped.
+    let e = it
+        .run_line(&m, "SET_HEATER_TEMPERATURE HEATER=bed TARGET=500", 8)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("above max-target"), "{e}");
+    clk.sleep(Duration::from_millis(500));
+    assert_eq!(target_of(&m, "bed"), 0.0);
+    // A wrong-kind name lists only the kind asked for.
+    let e = it
+        .run_line(&m, "TEMPERATURE_WAIT SENSOR=bed", 9)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no sensor `bed` (sensors: "), "{e}");
+    down(m, sim);
+}
+
+/// A range wait run by the interpreter (console, batch) is stopped from
+/// inside the wait: by the caller's check (the daemon's `machine.abort`
+/// mark) and by a machine abort, each within one poll: every heater off,
+/// an error, no fault. The abort flag is left for its owner.
+#[test]
+fn interpreter_range_wait_stops_on_the_check_and_on_abort() {
+    let extra = mac("WAITM", "        TEMPERATURE_WAIT HEATER=bed MINIMUM=500");
+    let cfg = config("heater-wait-stop", &extra);
+    let (m, sim) = up(&cfg, 22);
+    let clk = m.clock().clone();
+    let mut it = Interpreter::default();
+    // The check: raised after a few looks.
+    let looks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let l2 = looks.clone();
+    it.macro_check = Some(kiseki_gcode::MacroCheck(std::sync::Arc::new(move || {
+        if l2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 20 {
+            Err("aborted (machine.abort)".into())
+        } else {
+            Ok(())
+        }
+    })));
+    for line in ["TEMPERATURE_WAIT HEATER=bed MINIMUM=500", "WAITM"] {
+        looks.store(0, std::sync::atomic::Ordering::SeqCst);
+        m.set_temperature("hotend", 100.0).unwrap();
+        let t0 = clk.now();
+        let e = it.run_line(&m, line, 1).unwrap_err().to_string();
+        let took = clk.elapsed(t0);
+        assert!(
+            e.contains(
+                "wait for heater `bed` stopped (aborted (machine.abort)); every heater turned off"
+            ),
+            "{line}: {e}"
+        );
+        assert!(
+            took < Duration::from_secs(3),
+            "{line}: inside the wait: {took:?}"
+        );
+        assert_eq!(target_of(&m, "hotend"), 0.0);
+        assert_eq!(m.state(), State::Ready);
+    }
+    it.macro_check = None;
+    // A machine abort from another thread.
+    m.set_temperature("hotend", 100.0).unwrap();
+    let (r, dt) = std::thread::scope(|sc| {
+        let h = clk
+            .spawn_scoped(sc, "wait", || {
+                let mut it = Interpreter::default();
+                it.run_line(&m, "TEMPERATURE_WAIT HEATER=bed MINIMUM=500", 1)
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        clk.sleep(Duration::from_secs(1));
+        let t0 = clk.now();
+        m.abort();
+        let r = h.join().unwrap();
+        (r, clk.elapsed(t0))
+    });
+    let e = r.unwrap_err().to_string();
+    assert!(
+        e.contains("wait for heater `bed` aborted; every heater turned off"),
+        "{e}"
+    );
+    assert!(dt <= Duration::from_millis(150), "{dt:?}");
+    assert_eq!(target_of(&m, "hotend"), 0.0);
+    assert_eq!(m.state(), State::Ready);
+    assert!(!m.abort_raised(), "consumed by the wait it ended");
+    down(m, sim);
 }

@@ -557,3 +557,163 @@ fn lines_waiting_at_a_halt_are_answered_once_and_never_run() {
         down(m, sim);
     }
 }
+
+// ------------------------------------------------------- heater builtins
+
+/// The heater-command fixture (`configs/sim/trident-chamber-heat.kdl`).
+fn chamber_up(seed: u64) -> (Machine, SimPrinter) {
+    let cfg = PrinterConfig::load(
+        root().join("configs/sim/trident-chamber-heat.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: Vec::new(),
+        },
+    )
+    .unwrap();
+    up(&cfg, seed)
+}
+
+fn target_of(m: &Machine, name: &str) -> f64 {
+    m.temperatures()
+        .into_iter()
+        .find(|h| h.name == name)
+        .unwrap()
+        .target
+}
+
+/// Injected heater builtins while the job prints and while it is paused:
+/// a named set acts at once, under the extrusion minimum it is refused for
+/// the extruder's heater; all-off is refused while printing (nothing
+/// changes, the message says pause or cancel) and acts when paused; an
+/// injected range wait is refused in both. The same rules for the lines a
+/// console macro yields.
+#[test]
+fn injected_heater_builtins_follow_the_extrusion_guard() {
+    let (m, sim) = chamber_up(41);
+    let min = m.config().extruder.as_ref().unwrap().min_extrude_temp;
+    assert!(min > 0.0);
+    m.set_temperature("hotend", min + 20.0).unwrap();
+    // Dwells keep the job printing for a while, a line at a time.
+    let text: String = (0..40).map(|_| "G4 S1\n").collect();
+    let j = job(&text);
+    let h = j.handle();
+    let a: Answers = Arc::default();
+    let mut step = 0;
+    let mut checked = Vec::new();
+    let r = j.run(&m, |s: &JobStatus| {
+        let n = a.lock().unwrap().len();
+        match step {
+            0 if s.state == JobState::Running && s.read.lines > 3 => {
+                give(
+                    &h,
+                    &a,
+                    "SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=40",
+                );
+                give(
+                    &h,
+                    &a,
+                    &format!("SET_HEATER_TEMPERATURE HEATER=hotend TARGET={}", min - 1.0),
+                );
+                give(&h, &a, "TURN_OFF_HEATERS");
+                give(&h, &a, "TEMPERATURE_WAIT SENSOR=chamber MAXIMUM=100");
+                step = 1;
+            }
+            1 if n == 4 => {
+                // Effects seen right after the answers, before the motion
+                // queued ahead has run.
+                checked.push((target_of(&m, "chamber_heat"), target_of(&m, "hotend")));
+                h.pause();
+                step = 2;
+            }
+            2 if s.state == JobState::Paused => {
+                give(&h, &a, "TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=0");
+                give(&h, &a, "TURN_OFF_HEATERS");
+                step = 3;
+            }
+            3 if n == 6 => {
+                checked.push((target_of(&m, "chamber_heat"), target_of(&m, "hotend")));
+                h.cancel();
+                step = 4;
+            }
+            _ => {}
+        }
+    });
+    assert_eq!(r.status.state, JobState::Cancelled);
+    let a = a.lock().unwrap();
+    let res: Vec<_> = a.iter().map(|(_, r)| r.clone()).collect();
+    assert_eq!(res[0], Ok(Vec::new()), "{a:?}");
+    for (i, want) in [
+        (1, "below the extrusion minimum"),
+        (
+            2,
+            "TURN_OFF_HEATERS while the job prints: heater `hotend` at 0 °C is below the extrusion minimum",
+        ),
+        (3, "TEMPERATURE_WAIT waits: not from the console"),
+        (4, "TEMPERATURE_WAIT waits: not from the console"),
+    ] {
+        match &res[i] {
+            Err(InjectError::Refused(e)) => assert!(e.contains(want), "{i}: {e}"),
+            r => panic!("{i}: {r:?}"),
+        }
+    }
+    if let Err(InjectError::Refused(e)) = &res[2] {
+        assert!(e.contains("pause the job first, or cancel it"), "{e}");
+    }
+    assert_eq!(res[5], Ok(Vec::new()), "all-off when paused");
+    // Printing: chamber_heat set at once, hotend unchanged by both refusals.
+    assert_eq!(checked[0], (40.0, min + 20.0));
+    // Paused: everything off.
+    assert_eq!(checked[1], (0.0, 0.0));
+    down(m, sim);
+}
+
+/// The same rules for a console macro's yielded lines: a named set passes,
+/// the refused all-off ends the macro with its location and changes nothing.
+#[test]
+fn a_console_macro_yielding_heater_builtins_obeys_the_guard() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-console-heater-macro");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("top.kdl"),
+        "format-version 1\ninclude \"trident-chamber-heat.kdl\"\n\
+         gcode-macro \"WARM\" {\n    gcode \"SET_HEATER_TEMPERATURE HEATER={\\\"chamber_heat\\\"} TARGET={30 + 5}\\nTURN_OFF_HEATERS\"\n}\n",
+    )
+    .unwrap();
+    let cfg = PrinterConfig::load(
+        dir.join("top.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: vec![root().join("configs/sim")],
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let (m, sim) = up(&cfg, 42);
+    m.set_temperature("hotend", 220.0).unwrap();
+    let text: String = (0..20).map(|_| "G4 S1\n").collect();
+    let j = job(&text);
+    let h = j.handle();
+    let a: Answers = Arc::default();
+    let mut step = 0;
+    let r = j.run(&m, |s: &JobStatus| {
+        if step == 0 && s.state == JobState::Running && s.read.lines > 3 {
+            give(&h, &a, "WARM");
+            step = 1;
+        } else if step == 1 && a.lock().unwrap().len() == 1 {
+            h.cancel();
+            step = 2;
+        }
+    });
+    assert_eq!(r.status.state, JobState::Cancelled);
+    let a = a.lock().unwrap();
+    match &a[0].1 {
+        Err(InjectError::Refused(e)) => {
+            assert!(
+                e.contains("WARM") && e.contains("TURN_OFF_HEATERS while the job prints"),
+                "{e}"
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+    down(m, sim);
+}

@@ -557,6 +557,19 @@ fn names_and_calls() {
         "gcode-macro \"SET_FAN\" {\n    gcode \"G28\"\n}\n",
     );
     assert!(e.3.contains("built-in"), "{e:?}");
+    // The heater builtins are reserved too (ksk-3wzc): a config macro of
+    // that name is a load error, not a wrapper.
+    for name in [
+        "SET_HEATER_TEMPERATURE",
+        "TEMPERATURE_WAIT",
+        "TURN_OFF_HEATERS",
+    ] {
+        let e = error(
+            &format!("builtin-{name}"),
+            &format!("gcode-macro \"{name}\" {{\n    gcode \"G28\"\n}}\n"),
+        );
+        assert!(e.3.contains("built-in"), "{name}: {e:?}");
+    }
     let e = error("control", "gcode-macro \"WHILE\" {\n    gcode \"G28\"\n}\n");
     assert!(e.3.contains("control word"), "{e:?}");
     let e = error("g-form", "gcode-macro \"G29\" {\n    gcode \"G28\"\n}\n");
