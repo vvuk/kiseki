@@ -12,7 +12,7 @@ E3 V3.0 over USB, in sessions on 2026-11-30, 2026-12-02 and 2026-12-03, later wi
 BTT Eddy USB mounted on the toolhead
 (then `ender3-hwtest.kdl`, `ender3-heat-hwtest.kdl`,
 `ender3-eddy-usb-hwtest.kdl`; merged on 2026-12-03 into
-`configs/printers/ender3-skr-mini-eddy.kdl`). **Nothing has been printed.**
+`configs/printers/ender3-skr-mini-eddy.kdl`). **Simple G-code files (a square, a cube) have printed on it without issues.** Nothing larger has been printed yet.
 
 ## Boards
 

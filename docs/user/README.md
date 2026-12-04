@@ -6,7 +6,8 @@ a board.
 
 **Kiseki is early.** A whole printer runs on the simulator. On real
 hardware only parts have run, on one Ender 3 with an SKR Mini E3 V3.0 and
-a BTT Eddy USB; nothing has been printed. [Hardware status](10-hardware-status.md)
+a BTT Eddy USB; simple test prints (a square, a cube) have come out
+without issues. [Hardware status](10-hardware-status.md)
 says exactly what has run. Read [Safety and limits](08-safety-and-limits.md)
 before connecting motors or heaters, and do not run a real print on the
 strength of these pages.

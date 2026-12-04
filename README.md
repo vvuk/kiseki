@@ -8,7 +8,8 @@ are new.
 
 ## Status
 
-Early. Not usable for printing yet.
+Early. Simple G-code files (a square, a cube) have printed on an Ender 3
+without issues; not yet ready for general printing.
 
 - Done: a hardware-free spike. Wire protocol, CAN framing, the device logic
   running in a simulator, clock synchronisation, and bit-exact motion
@@ -16,8 +17,8 @@ Early. Not usable for printing yet.
 - First hardware bring-up on an Ender 3 with a BTT SKR Mini E3 V3.0 board
   over USB: the firmware in `fw/` (Embassy) has been flashed and has run on
   the board (boot, USB, identify, clock exchange, motion-tick cost with
-  drivers held off). No motor has been driven, no heater switched, nothing
-  homed or printed; the `hwtest` beans list what is still owed.
+  drivers held off). Motion, homing, heating and simple prints have
+  since run; `docs/dev/12-status.md` has the current account.
   See `fw/README.md` for building and flashing.
 - Host machine, on the simulator only: printer config (KDL), bring-up from
   it, cartesian and CoreXY kinematics, a print-time queue with lookahead,

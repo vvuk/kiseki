@@ -35,7 +35,8 @@ Where it stands, in short (the full account, with the hwtest numbers, is
 - **Hardware:** an Ender 3 with the SKR Mini E3 V3.0 (STM32G0B1, USB) and a
   BTT Eddy USB (RP2040): motion, homing, heating, extruding, eddy-probe Z
   homing through the daemon, flashing by Katapult and the RP2040 ROM.
-  Nothing has been printed. The EBB36 (CAN) and Octopus H723 images build
+  It has printed simple G-code files (a square, a cube) without issues;
+  nothing more has been printed. The EBB36 (CAN) and Octopus H723 images build
   and have never run.
 - Hardware target order: SKR Ender 3, then Voron Trident (Octopus + EBB36),
   then Sovol Zero.

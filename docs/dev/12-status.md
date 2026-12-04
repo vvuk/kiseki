@@ -32,7 +32,7 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   eddy calibration and Z homing ran through the daemon. Session of
   2026-12-03: the daemon's emergency stop, link loss and reconnect,
   shutdown and kill, and the systemd unit.
-  **Nothing has been printed.**
+  **Simple G-code files (a square, a cube) have printed on it without issues.**
 * The EBB36 (CAN) and Octopus H723 firmware images build but have never
   run.
 
@@ -80,18 +80,6 @@ Ender 3.
 | the daemon: shutdown and kill | SIGTERM: exit in 0.1 s, motors released; SIGKILL: the board released its motors between 4.8 and 5.1 s; an emergency stop stays latched across a restart; the heater part not run | 200 |
 | the daemon as a systemd user unit | idle after start, stop in 0.15 s with drivers released and the socket removed | 201 |
 
-Two real defects were found this way and fixed:
-
-* **The motion interrupt starved thread mode** (ksk-sta8, ksk-2823). The
-  first image's SysTick body took longer than its period, so USB never
-  enumerated. This led to the idle-cost work, the split of the tick into a
-  fast path plus one chore, and the overrun guard.
-* **Lost replies under load** (ksk-t9n3). With four motors streaming, the
-  device's transmit queue overflowed and dropped replies; the host matched
-  replies by sequence number alone and miscounted credit. This led to the
-  reply reserve, back-pressure on requests and in-order reply matching
-  (chapter 3).
-
 ## What has not run on hardware
 
 Everything else. In particular:
@@ -102,7 +90,7 @@ Everything else. In particular:
 | homing repeatability, switch-probe Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
 | host-loss release, signals, watchdog on a running image | not run (54 partly, above) | 40 to 44, 46 |
 | heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above) | 53, 54, 56 to 61 |
-| a print | not run | 62 to 68 |
+| a print | simple G-code files (a square, a cube) printed without issues; the individual tests not yet recorded | 62 to 68 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
