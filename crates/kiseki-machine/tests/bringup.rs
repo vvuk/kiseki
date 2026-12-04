@@ -40,7 +40,7 @@ fn board_hash_mismatch_says_reflash() {
 /// its hand-set step limit (review of ksk-afus, finding 7).
 #[test]
 fn burst_limit_bench_image_is_refused() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let normal = cfg.expected_build(0).hash;
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     // The hash `build.rs` reports for `KISEKI_BURST_LIMIT=25` (the same
@@ -165,7 +165,7 @@ fn background_service_keeps_clocks_fresh() {
 /// config asks for; the whole message, in virtual time.
 #[test]
 fn generic_image_is_refused_with_what_differs() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let b = cfg.expected_build(0);
     assert!(b.derived);
     assert_ne!(b.hash, b.no_options);
@@ -195,7 +195,7 @@ fn generic_image_is_refused_with_what_differs() {
 /// An image from before the options were hashed (the base hash) is named so.
 #[test]
 fn image_from_before_the_option_hash_is_named() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     so.board_hash = vec![Some(cfg.expected_build(0).base)];
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
@@ -214,7 +214,7 @@ fn image_from_before_the_option_hash_is_named() {
 /// An image with some other hash: both hashes are named.
 #[test]
 fn other_options_name_both_hashes() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let b = cfg.expected_build(0);
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     so.board_hash = vec![Some(0x1111_2222_3333_4444)];
@@ -341,7 +341,7 @@ fn a_refused_later_device_leaves_an_ordinary_fault_uncleared() {
 /// `HostLost`) and brings the board up normally.
 #[test]
 fn an_accepted_bring_up_after_a_refusal_reports_host_lost() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (sim, mut links) = SimPrinter::spawn(&cfg, &sim_opts([100.0, 100.0, 10.0])).unwrap();
     let MachineLink::Virtual(link) = links.remove(0) else {
         panic!("a virtual link")
@@ -395,7 +395,7 @@ fn an_accepted_bring_up_after_a_refusal_reports_host_lost() {
 /// warning naming the device and both hashes, and bring-up goes on.
 #[test]
 fn allow_firmware_mismatch_warns_and_continues() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let b = cfg.expected_build(0);
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     so.board_hash = vec![Some(0x1111_2222_3333_4444)];
@@ -424,7 +424,7 @@ fn allow_firmware_mismatch_warns_and_continues() {
 fn allow_firmware_mismatch_keeps_the_other_checks() {
     // A config whose device id is wrong still fails with the flag: the
     // simulator names itself by the config, so rename the config's id.
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     so.board_hash = vec![Some(0x1111_2222_3333_4444)];
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();

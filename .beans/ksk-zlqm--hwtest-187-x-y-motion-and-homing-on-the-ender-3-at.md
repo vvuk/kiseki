@@ -14,18 +14,18 @@ Hardware test 187 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 Implementation: none named by a bean id (see "Closes" below)
 Related beans named in the text: ksk-dphk
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** that the 10 kHz G0 burst tick moves and homes the real
   printer as the 20 kHz build did (the hardware session of 2026-11-30 homed
   and moved X/Y at 20 kHz). Needs the user at the printer.
 - **Equipment:** the Ender 3 with the SKR Mini E3 V3.0, VM on, the
-  hardware-session config `configs/printers/ender3-hwtest.kdl`.
-- **Do:** the config's image (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`, flash), then the
+  hardware-session config `configs/printers/ender3-skr-mini-eddy.kdl`.
+- **Do:** the config's image (`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`, flash), then the
   same steps as the hardware session: `kiseki-device --serial $DEV
   identify` (no other program running; expect `motion_tick_ticks 800`,
   `max_steps_per_tick 12` since ksk-dphk), then the daemon
-  `kiseki-printer --config configs/printers/ender3-hwtest.kdl` and from a
+  `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl` and from a
   second terminal `kiseki-cli enable`, `kiseki-cli home x y`, then
   `kiseki-cli batch configs/printers/hwtest-xy-square.gcode --stats`.
 - **Expected:** homing X/Y as at 20 kHz; the trigger is sampled every

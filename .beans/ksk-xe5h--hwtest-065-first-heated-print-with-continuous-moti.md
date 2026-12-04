@@ -18,7 +18,7 @@ Hardware test 65 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: none named by a bean id (see "Closes" below)
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** thermal control during queued runs and print-time
   thermal G-code on hardware.
@@ -26,7 +26,7 @@ Implementation: none named by a bean id (see "Closes" below)
   and #63 (with filament, guard on), bed levelled, hand on the power
   switch, never unattended.
 - **Do:** `(echo M17; cat configs/printers/test-print.gcode) | kiseki-printer
-  --config configs/printers/ender3-skr-mini.kdl exec --file - --stats` (a
+  --config configs/printers/ender3-skr-mini-test-fixture.kdl exec --file - --stats` (a
   one-shot; the `M17` in front because `exec` does not enable the motors;
   heated: bed 60 °C, hotend 205 °C, part fan
   off/half/full on layers 0/1/2, cool-down); watch the summary lines at

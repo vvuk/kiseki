@@ -223,7 +223,7 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
 
 #[test]
 fn homing_outcomes() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     // Short travel so a missing trigger is found quickly.
     cfg.axes[0].max = 20.0;
     // Physically past the X endstop: already triggered at arm.

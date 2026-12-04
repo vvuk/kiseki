@@ -1,10 +1,11 @@
 ---
 # ksk-nutc
 title: 'Eddy probe: first run on the Ender 3 (hardware tests 195, 190-194, 90-104)'
-status: todo
+status: scrapped
 type: task
+priority: normal
 created_at: 2026-12-01T20:12:25Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-04T01:46:56Z
 parent: ksk-ppoi
 ---
 
@@ -13,7 +14,7 @@ First hardware run of the eddy probe on the Ender 3 (SKR Mini E3 V3.0, coil boar
 - [ ] I2C waveform first: test 195 (internal pull-ups, 100 kHz)
 - [ ] Wiring and chip: tests 90, 91
 - [ ] Z facts with printers/ender3-hwtest.kdl: 191 (direction, rotation distance), 192 (Z disabled / reset)
-- [ ] Fill the two PLACEHOLDERs in printers/ender3-eddy-hwtest.kdl (Z invert-direction, probe offset); check the user-stated rotation-distance 8
+- [x] User decision: how an unhomed Z gets near the bed: guarded zjog of a typed distance (decided 2026-12-01; every Z step in one interactive session, Z session rule in the test queue)
 - [x] User decision: how an unhomed Z gets near the bed: guarded zjog of a typed distance (decided 2026-12-01; every Z step in one interactive session, Z session rule in the test queue)
 - [ ] 190 first light, 93, 94, 193
 - [ ] 95, 96 calibration
@@ -44,3 +45,7 @@ First hardware run of the eddy probe on the Ender 3 (SKR Mini E3 V3.0, coil boar
 - hwtest 193 (ksk-cwj1, completed)
 - hwtest 194 (ksk-r41k, todo)
 - hwtest 195 (ksk-09w7, todo)
+
+## Reasons for Scrapping
+
+The EXP1 bare-coil probe wiring and its config `ender3-eddy-hwtest.kdl` are gone (user decision 2026-12-03, ksk-67cr): the printer probes with the BTT Eddy USB (`configs/printers/ender3-skr-mini-eddy.kdl`). This test only makes sense for the coil on EXP1.8/EXP1.6.

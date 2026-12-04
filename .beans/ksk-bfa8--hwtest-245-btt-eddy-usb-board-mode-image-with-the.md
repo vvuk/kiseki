@@ -23,7 +23,7 @@ Implementation: ksk-m73k
   `i2c-bus "LDC" { speed-khz 400; internal-pull-ups #false }`, which
   changes the board hash again: the bench config's image now reports
   `0x84131b55db600387` (`cargo build-fw
-  configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --print`), and
+  configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print`), and
   the board must be reflashed once with it before the host connects. The
   ksk-ekpa note below is resolved: every bus mode is one image. The
   options `eddy-probe-khz`/`-pullups` no longer appear in `--print`, and
@@ -39,7 +39,7 @@ Implementation: ksk-m73k
   hash (bench image `0x6292c50c8b8ecf28` before, `0xbc3f0b21d5f5e158`
   after, same options), so the host refuses that board at connect until it
   is reflashed once with the bench config's image. Show the plan first:
-  `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy
+  `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy
   --flash --print` (hash `0xbc3f0b21d5f5e158`), then the same without
   `--print` (the user or the bench agent only). Note ksk-ekpa: this
   image reports the same build hash as a no-option image (100 kHz /
@@ -50,11 +50,11 @@ Implementation: ksk-m73k
   --config-node 'link "usb" id="eddy"' --flash --print` (config shows
   `eddy-probe "LDC" from="main:LDC" { }`, options `eddy-probe-khz "400"`,
   `eddy-probe-pullups "external"`); then the same without `--print`. Make a
-  copy of `configs/printers/ender3-eddy-usb-hwtest.kdl` without the two
+  copy of `configs/printers/ender3-skr-mini-eddy.kdl` without the two
   bus lines (`i2c-khz 100`, `i2c-internal-pull-ups #true`) and read the
   probe through it as in 213 (chip ids, 60 s of readings).
 - **Expected:** the flash comes back as `eddy`; chip ids 0x5449 0x3055;
   readings as in 213/217 at 400 kHz (typical poll about 0.7 ms), no bus
   error in 60 s. Afterwards re-flash the bench image
-  (`cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device
+  (`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device
   eddy --flash`).

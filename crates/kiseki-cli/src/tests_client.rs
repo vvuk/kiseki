@@ -86,7 +86,7 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = kiseki_machine::sim::with_model_calibration(
             PrinterConfig::load(
-                root().join("configs/printers/ender3-skr-mini.kdl"),
+                root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
                 &LoadOptions::default(),
             )
             .unwrap(),
@@ -98,7 +98,7 @@ impl Rig {
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
         });
-        let opts = DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, &dir);
+        let opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         let r = Rig {
             clock,
@@ -193,7 +193,10 @@ fn commands_map_to_requests_and_render() {
     let mut c = r.conn();
     let (res, out) = r.run(&mut c, &["status"]);
     assert_eq!(res, Ok(EXIT_OK));
-    assert!(out.starts_with("printer ender3-skr-mini: idle\n"), "{out}");
+    assert!(
+        out.starts_with("printer ender3-skr-mini-test-fixture: idle\n"),
+        "{out}"
+    );
     assert!(out.contains("heater hotend: "), "{out}");
     assert!(out.contains("neopixel strip: 10 LEDs"), "{out}");
     let (res, out) = r.run(&mut c, &["temps"]);
@@ -354,7 +357,7 @@ fn ctrl_c_aborts_the_running_line_and_typed_lines_wait() {
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert!(took < 100.0, "{took} {out}");
     assert!(
-        out.starts_with("connected to ender3-skr-mini (idle)"),
+        out.starts_with("connected to ender3-skr-mini-test-fixture (idle)"),
         "{out}"
     );
     let abort = out.find("abort requested for gcode.run").expect(&out);
@@ -381,7 +384,9 @@ fn estop_typed_while_a_line_runs_is_sent_at_once() {
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert!(took < 100.0, "{took} {out}");
     let h = out.find("halted: heaters off").expect(&out);
-    let s = out.find("printer ender3-skr-mini: ").expect(&out);
+    let s = out
+        .find("printer ender3-skr-mini-test-fixture: ")
+        .expect(&out);
     assert!(h < s, "{out}");
     assert!(
         out.contains("\nerror: fault: "),

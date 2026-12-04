@@ -36,7 +36,7 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
 }
 
 fn ender(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
-    config_text(test, &edit(text("ender3-skr-mini.kdl")))
+    config_text(test, &edit(text("ender3-skr-mini-test-fixture.kdl")))
 }
 
 /// Motor-frame Z minus the simulator's physical Z (homing on the probe

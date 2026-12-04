@@ -21,7 +21,7 @@
 //! * `b`: every motor the config drives on device 0, replaying the
 //!   segments the print-time queue sends for `--gcode` (default
 //!   `configs/printers/test-print.gcode`) with `--config` (default
-//!   `configs/printers/ender3-skr-mini.kdl`), recorded on a simulated printer in
+//!   `configs/printers/ender3-skr-mini-test-fixture.kdl`), recorded on a simulated printer in
 //!   virtual time with this device's step limit and motion tick rate (so
 //!   the replay is the recorded motion in steps per second on any tick
 //!   rate);
@@ -140,7 +140,7 @@ impl Opts {
         let mut o = Opts {
             profiles: vec!['a', 'b', 'c', 'd'],
             seconds: 20.0,
-            config: "configs/printers/ender3-skr-mini.kdl".into(),
+            config: "configs/printers/ender3-skr-mini-test-fixture.kdl".into(),
             gcode: "configs/printers/test-print.gcode".into(),
             board_dirs: Vec::new(),
             include_dirs: Vec::new(),
@@ -1793,7 +1793,7 @@ mod tests {
             "0.5".into(),
         ])
         .unwrap();
-        o.config = format!("{root}/configs/printers/ender3-skr-mini.kdl");
+        o.config = format!("{root}/configs/printers/ender3-skr-mini-test-fixture.kdl");
         o.gcode = format!("{root}/configs/printers/test-print.gcode");
         o
     }

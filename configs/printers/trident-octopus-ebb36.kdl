@@ -16,7 +16,7 @@
 // probe triggered", NOT "nozzle on the bed". Measure the probe's Z offset
 // (homing `position` of the z axis) BEFORE any print, or G-code at Z 0.2
 // crashes the nozzle into the bed or hovers. BEFORE THE FIRST REAL RUN, VERIFY every
-// value marked VERIFY (the same checks as configs/printers/ender3-skr-mini.kdl:
+// value marked VERIFY (the same checks as configs/printers/ender3-skr-mini-test-fixture.kdl:
 // endstop polarity with `machine "endstops"`, directions by a short jog,
 // run currents against the motors' ratings, thermistor parts and readings).
 //

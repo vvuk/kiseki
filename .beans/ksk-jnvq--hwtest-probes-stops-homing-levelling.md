@@ -18,11 +18,11 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 board (0x2A, own 12 MHz oscillator and 3.3 V regulator, **no I2C
 pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
-`cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` (the
+`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (the
 bus pins come from the config's `i2c-bus`; its 100 kHz and pull-ups are set at run time, ksk-i5di; by hand
 `<board> --board --config-node 'i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6"' --config-node 'eddy-probe "p" bus="b" {}'` without the config's `link id=` builds a different image, which the config
 refuses); config
-`configs/printers/ender3-eddy-hwtest.kdl` (no PLACEHOLDER since 2026-12-02: Z
+`configs/printers/ender3-skr-mini-eddy.kdl` (no PLACEHOLDER since 2026-12-02: Z
 `invert-direction #false` measured, probe `offset x=-40 y=-10` user-stated). Where a test below names EXP1.4/
 EXP1.5 or 400 kHz, the user's printer uses this instead.
 
@@ -37,7 +37,7 @@ and the firmware self-checks of `docs/protocol.md`, heater or not)
 machine holds Z until the user acts). So: run every Z step of a test
 against **one running daemon**, never as a series of one-shot `exec`
 calls (each one releases at its end): terminal 1 `kiseki-printer
---config configs/printers/ender3-eddy-hwtest.kdl` (keep it running, on
+--config configs/printers/ender3-skr-mini-eddy.kdl` (keep it running, on
 the machine itself or inside `tmux`/`screen`, so a dropped SSH session
 does not stop it), terminal 2 `kiseki-cli console` (one command per
 line: `status`, `enable`, `home z`, `force-move z=-1`, `probe-at X Y`,
@@ -48,8 +48,7 @@ enabled while the daemon runs. Ctrl-C in the console aborts the running
 line (`machine.abort`), and an abort **faults the machine** with every
 device halted: the drivers stay enabled only until the config's
 `faulted-release-timeout` (default 600 s) and then release, so Z drops
-then unless the config sets it "off" (both eddy first-run configs,
-`ender3-eddy-hwtest.kdl` and `ender3-eddy-usb-hwtest.kdl`, do; any
+then unless the config sets it "off" (`ender3-skr-mini-eddy.kdl` does; any
 other config used for a Z test must set it "off" too, or the carriage is
 supported before that timeout runs out). Never rely on Ctrl-C to hold Z.
 **Start:** carriage supported (resting on the bed or a block), bed
@@ -66,7 +65,7 @@ later).
 **Order for the first run on the Ender 3** (added 2026-12-01, ksk-qp36,
 fix round): **195** (I2C waveform with the internal pull-ups, drivers
 off: FIRST, before the chip-ID test), 90, 91 (chip and bus, drivers
-off), 191, 192 (Z axis facts, with `configs/printers/ender3-hwtest.kdl`; then
+off), 191, 192 (Z axis facts, with `configs/printers/ender3-skr-mini-eddy.kdl`; then
 the Z direction is filled since 2026-12-02), 190 (first light with the eddy config, drivers
 off), 93, 94, 193 (getting to the bed), 95, 96 (calibration), 194
 (approach bounds), 98, 97, 99, 100, 101, 102, 103, 104. 92 is the

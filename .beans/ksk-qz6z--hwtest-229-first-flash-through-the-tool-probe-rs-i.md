@@ -33,7 +33,7 @@ Implementation: ksk-nku4
   the new image, the board re-enumerates under its id on the same USB path
   within 10 s and reports the build hash just built.
 - **Equipment:** the SKR on USB in the Ender 3, the J-Link on its SWD
-  header (the only probe attached), `configs/printers/ender3-hwtest.kdl`,
+  header (the only probe attached), `configs/printers/ender3-skr-mini-eddy.kdl`,
   the image of this change on the board already (the schema changed: an
   older image is "another schema", whose identity cannot be checked; flash
   it once by hand per `fw/README.md`, or accept the IDENTITY NOT CHECKED
@@ -43,13 +43,13 @@ Implementation: ksk-nku4
 - **Do:**
 
   ```sh
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main \
       --flash --flash-method probe-rs --print          # the plan; touches nothing
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main \
       --flash --flash-method probe-rs                  # answer y to "Flash main through probe ...?"
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot: brings the board up once, exit 0
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M114   # one-shot: brings the board up once, exit 0
   # Then once more with no probe attached (unplug the J-Link):
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
   ```
 
 - **Expected:** `--print` shows the plan with the `probe-rs read ... b32

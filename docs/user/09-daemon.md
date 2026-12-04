@@ -10,13 +10,13 @@ runs one print job at a time and publishes its state. The clients are
 ```sh
 cargo build --release -p kiseki-printer -p kiseki-cli
 (cd web && npm ci && npm run build)        # only for the web pages
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim     # simulated
-kiseki-printer --config configs/printers/ender3-hwtest.kdl             # the config's devices
+kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim     # simulated
+kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl       # the config's devices
 ```
 
 ```text
 sim: virtual time, paced at 1x real time
-printer `ender3-skr-mini`; G-code files in /home/you/.local/share/kiseki/ender3-skr-mini/gcode
+printer `ender3-skr-mini-test-fixture`; G-code files in /home/you/.local/share/kiseki/ender3-skr-mini-test-fixture/gcode
 api: unix socket /run/user/1000/kiseki.sock (mode 0600)
 api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files from .../web/dist)
 ```
@@ -96,7 +96,7 @@ kiseki-cli gcode M114
 ```
 
 ```text
-printer ender3-skr-mini: idle
+printer ender3-skr-mini-test-fixture: idle
 machine configured
 position X not homed Y not homed Z not homed
 device main (btt-skr-mini-e3-v3.0): connected
@@ -139,7 +139,7 @@ error: state: gcode.run: an emergency stop is latched; machine.recover first
 
 ```text
 $ kiseki-cli console
-connected to ender3-skr-mini (idle); `help` for commands, `quit` to leave
+connected to ender3-skr-mini-test-fixture (idle); `help` for commands, `quit` to leave
 kiseki> enable
 machine ready (motors enabled)
 kiseki> G4 S600
@@ -267,7 +267,7 @@ kiseki-cli home z
 
 ```text
 this position is Z = 0; up to the top, then sampling every height on the way down
-51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /tmp/kiseki-sim-ender3-skr-mini.eddy-probe.kdl
+51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /tmp/kiseki-sim-ender3-skr-mini-test-fixture.eddy-probe.kdl
 ```
 
 **`force-move` moves blind**: each move goes exactly as far as typed. The
@@ -319,7 +319,7 @@ echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
 ```
 
 ```text
-{"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini","instance":"...","methods":[...]}
+{"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini-test-fixture","instance":"...","methods":[...]}
 > {"id":1,"method":"gcode.run","params":{"line":"M114"}}
 {"id":1,"result":{"output":["X:50.0000 Y:50.0000 Z:3.9991 E:0.0000"],"machine":"ready (motors enabled)"}}
 > {"id":2,"method":"subscribe","params":{"topics":["state"]}}

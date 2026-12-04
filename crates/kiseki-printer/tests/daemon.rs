@@ -28,7 +28,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -65,7 +65,7 @@ impl Rig {
     /// A daemon on a simulated printer in a new virtual world, with
     /// `files` in its G-code directory. Returns before bring-up ends.
     fn new(seed: u64, files: &[(&str, &str)]) -> Rig {
-        Rig::new_with(seed, files, "ender3-skr-mini", config())
+        Rig::new_with(seed, files, "ender3-skr-mini-test-fixture", config())
     }
 
     /// As [`Rig::new`] on the printer config `cfg` named `name`.
@@ -176,7 +176,7 @@ fn bring_up_reaches_idle() {
     let c = r.client();
     let h = c.hello().unwrap();
     assert_eq!((h.kind.as_str(), h.api), ("hello", kiseki_api::API_VERSION));
-    assert_eq!(h.printer, "ender3-skr-mini");
+    assert_eq!(h.printer, "ender3-skr-mini-test-fixture");
     assert_eq!(h.instance.len(), 16);
     assert!(h.methods.iter().any(|m| m == "estop"));
     // The API answers during bring-up; nothing queues.

@@ -33,16 +33,16 @@ Implementation: ksk-nku4
 - **Do:**
 
   ```sh
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main \
       --flash --flash-method probe-rs --print          # the plan; touches nothing
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # the daemon, idle
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # the daemon, idle
   kiseki-cli enable      # X (and every driver: enable cannot name one axis) holds
   kill -KILL %1          # a dead host (no shutdown, its device lock goes with it); start the stopwatch
   # at once, and again every 2 s until 10 s after the kill:
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
   # then, with X holding again and no host (the daemon started again,
   # `kiseki-cli enable`, `kill -KILL` it; X holds until the board's host-loss timeout):
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --force-release
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --force-release
   ```
 
 - **Expected:** `--print` touches nothing. The repeated runs exit 2 with

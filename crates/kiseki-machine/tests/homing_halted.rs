@@ -52,7 +52,7 @@ fn assert_halted_report(r: Result<Vec<HomingReport>, MachineError>, m: &Machine)
 
 #[test]
 fn switch_homing_halted_from_outside_faults_and_says_so() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.axes[0].max = 20.0;
     let (m, sim) = bring_up(&cfg, &sim_opts([10.0, 10.0, 3.0]));
     // Never triggers: the approach is still running at 100 ms.
@@ -91,7 +91,7 @@ fn sensorless_homing_halted_from_outside_faults_and_says_so() {
 /// behaviour (not a fault).
 #[test]
 fn a_missed_trigger_on_a_healthy_device_is_still_did_not_trigger() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.axes[0].max = 20.0;
     let (m, sim) = bring_up(&cfg, &sim_opts([10.0, 10.0, 3.0]));
     sim.device(0).set_input(0, InputSource::Level(false));

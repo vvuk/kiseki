@@ -475,7 +475,7 @@ fn a_socket_client_drives_a_daemon_in_virtual_time() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root.join("configs/printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -490,7 +490,12 @@ fn a_socket_client_drives_a_daemon_in_virtual_time() {
     });
     let daemon = Daemon::spawn(
         &clock,
-        DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, std::env::temp_dir()),
+        DaemonOptions::new(
+            "ender3-skr-mini-test-fixture",
+            Ok(cfg),
+            source,
+            std::env::temp_dir(),
+        ),
     )
     .unwrap();
     let local = daemon.handle().client();
@@ -627,7 +632,7 @@ fn force_moves_on_the_socket_all_run() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root.join("configs/printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),
@@ -640,7 +645,12 @@ fn force_moves_on_the_socket_all_run() {
     });
     let daemon = Daemon::spawn(
         &clock,
-        DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, std::env::temp_dir()),
+        DaemonOptions::new(
+            "ender3-skr-mini-test-fixture",
+            Ok(cfg),
+            source,
+            std::env::temp_dir(),
+        ),
     )
     .unwrap();
     let local = daemon.handle().client();

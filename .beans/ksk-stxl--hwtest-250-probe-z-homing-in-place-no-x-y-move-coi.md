@@ -17,7 +17,7 @@ Implementation: ksk-k3gr
 - [ ] **Closes:** ksk-k3gr (user decisions 2026-12-02): with no
   `xy-position` `home z` never moves X or Y; it refuses with the coil
   outside the X/Y limits (simulated: `home_z_in_place_never_moves_x_or_y`).
-- **Config:** a COPY of `configs/printers/ender3-eddy-usb-hwtest.kdl`
+- **Config:** a COPY of `configs/printers/ender3-skr-mini-eddy.kdl`
   with its `xy-position 117.5 117.5` line (Z `homing` block) removed
   (the committed file keeps it until pre-home commands exist, bean
   ksk-omuz, user decision 2026-12-02); coil `offset x=-40 y=-10`,

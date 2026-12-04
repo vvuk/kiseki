@@ -15,7 +15,7 @@ Hardware test 39 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-65qw
 
-**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` for `ender3-skr-mini-eddy.kdl`, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` for `ender3-skr-mini-test-fixture.kdl`; the two derive different options, so reflash when you switch (Common setup).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** `home x`, `home y` once each (10 mm/s, second 2 mm/s, retract 5): `reference shift +0.30 / -0.025 mm, overshoot 0, stop latency 0.00 ms`, end X 5 / Y 5; correct direction, smooth. PASSED once; the 5-repeat repeatability not done; Z not homed.
 
@@ -25,7 +25,7 @@ Implementation: blt-65qw
 - **Do:**
 
   ```sh
-  kiseki-printer --config configs/printers/ender3-skr-mini.kdl &   # the daemon (terminal 1)
+  kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl &   # the daemon (terminal 1)
   kiseki-cli endstops                                     # every switch reads open (test 36)
   kiseki-cli enable
   kiseki-cli home x; kiseki-cli home y; kiseki-cli home z; kiseki-cli gcode M114

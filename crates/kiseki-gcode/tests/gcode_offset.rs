@@ -26,7 +26,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: Vec::new(),

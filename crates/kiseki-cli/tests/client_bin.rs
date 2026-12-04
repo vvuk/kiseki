@@ -66,7 +66,7 @@ impl Daemon {
             .current_dir(root())
             .args([
                 "--config",
-                "configs/printers/ender3-skr-mini.kdl",
+                "configs/printers/ender3-skr-mini-test-fixture.kdl",
                 "--sim",
                 "--pace",
                 "20",
@@ -129,7 +129,10 @@ fn commands_batch_skip_dwell_console_and_exit_codes() {
     let d = Daemon::start("a");
     let o = d.cli(&["status"]);
     assert_eq!(o.status.code(), Some(0));
-    assert!(o.stdout_text().starts_with("printer ender3-skr-mini: idle"));
+    assert!(
+        o.stdout_text()
+            .starts_with("printer ender3-skr-mini-test-fixture: idle")
+    );
     assert_eq!(d.cli(&["enable"]).status.code(), Some(0));
     let f = d.dir.join("b.gcode");
     std::fs::write(&f, "G28\nG1 X50 F6000\nG4 P100\n").unwrap();
@@ -200,7 +203,7 @@ fn the_removed_standalone_path_is_refused_with_a_hint() {
     for args in [
         &[
             "--config",
-            "configs/printers/ender3-skr-mini.kdl",
+            "configs/printers/ender3-skr-mini-test-fixture.kdl",
             "--sim",
             "machine",
         ][..],

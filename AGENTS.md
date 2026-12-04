@@ -21,17 +21,17 @@ triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): the firmware has run
 on the board (boot, USB CDC-ACM enumeration, identify, clock exchange, motion
 tick cost measured with a bench image, drivers held off). Hardware session
-2026-11-30 on the Ender 3 (normal image, `configs/printers/ender3-hwtest.kdl`): fans
+2026-11-30 on the Ender 3 (normal image, then `ender3-hwtest.kdl`; the Ender 3 configs of these sessions are merged into `configs/printers/ender3-skr-mini-eddy.kdl` since 2026-12-03): fans
 FAN0/FAN2 switched on hardware PWM (by ear), both thermistors read at room
 temperature, TMC2209 setup and read-back over UART, X/Y/Z enabled and holding,
 X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
 square from G-code; no heater switched, E and Z never moved, nothing printed
 (hwtest beans). Hardware session 2026-12-02
-(`configs/printers/ender3-heat-hwtest.kdl`, watchdog on): the watchdog does
+(then `ender3-heat-hwtest.kdl`, watchdog on): the watchdog does
 not survive the reset into Katapult (test 45; since 2026-12-03 every
 image has the watchdog on, ksk-6yzp; EBB36 and H723 not measured), Kiseki's Katapult client flashed the SKR, hotend
 held at 200 °C and bed at 60 °C on bang-bang, the extruder direction
-fixed and 100 mm of filament fed measured exact; nothing printed. Third part of that day (the Ender 3 with a BTT Eddy USB on the toolhead, `configs/printers/ender3-eddy-usb-hwtest.kdl`, driven through the daemon, then named `kiseki-daemon`): Z moved (direction fixed, hwtests 191, 193), X, Y and Z moves through the daemon (197), Z homed through the host relay by the Eddy USB probe (216: 60 homings, 40 at 3 mm/s and 20 at 5 mm/s, after two fixes for 3 faults in 25, with the earlier stepped approach; the current continuous approach has not run on hardware). The firmware crate
+fixed and 100 mm of filament fed measured exact; nothing printed. Third part of that day (the Ender 3 with a BTT Eddy USB on the toolhead, then `ender3-eddy-usb-hwtest.kdl`, driven through the daemon, then named `kiseki-daemon`): Z moved (direction fixed, hwtests 191, 193), X, Y and Z moves through the daemon (197), Z homed through the host relay by the Eddy USB probe (216: 60 homings, 40 at 3 mm/s and 20 at 5 mm/s, after two fixes for 3 faults in 25, with the earlier stepped approach; the current continuous approach has not run on hardware). The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
 the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
 with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),
@@ -175,10 +175,8 @@ continuous triggered move until the reading enters the calibrated range,
 then in checked 1 mm steps, refuses an implausible start reading and with
 Z unhomed may run the whole Z travel (user decision 2026-12-02: homes
 from any height; a probe that never sees the bed is not stopped by
-distance; ksk-k3gr, "Approach bounds", simulator only); first-run config `configs/printers/ender3-eddy-hwtest.kdl`
-(loads since 2026-12-02, its two blanks filled; hardware tests
-195, 190-194; every Z step in one interactive `machine` session because
-the belted Z drops on release); the probe bus clock (400 or 100 kHz)
+distance; ksk-k3gr, "Approach bounds", simulator only); the EXP1 bare-coil first-run config is gone (2026-12-03; the
+printer's config is `configs/printers/ender3-skr-mini-eddy.kdl` with the Eddy USB); the probe bus clock (400 or 100 kHz)
 and the MCU's internal pull-ups are settings of the bus, applied by the
 device at run time (ksk-i5di, user decision 2026-12-02; `i2c-bus { speed-khz;
 internal-pull-ups }` in the board file or the printer config, the probe
@@ -435,15 +433,15 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-eddy-usb --board --print >/dev/null
 # the same for every device of every config in configs/printers/ (add a line
 # when a config or device is added)
-for c in ender3-skr-mini ender3-hwtest ender3-heat-hwtest ender3-eddy-hwtest; do \
-  cargo build-fw configs/printers/$c.kdl --device main --print >/dev/null || break; done \
+cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --print >/dev/null \
+  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
 # the flash plan (dry run: touches no board, runs no probe-rs)
-cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print | grep -q 'method        katapult' \
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
+  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print | grep -q 'method        katapult' \
+  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
 # and one real image through the tool, the tightest (EBB36 CAN with its config id

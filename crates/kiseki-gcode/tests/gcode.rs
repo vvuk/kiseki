@@ -19,7 +19,7 @@ fn root() -> PathBuf {
 fn square_program_on_the_simulator() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -125,7 +125,7 @@ fn generated_program(n: usize) -> String {
 fn long_program(n: usize) {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -175,7 +175,7 @@ fn long_generated_program_in_virtual_time() {
 fn heating_program_on_the_simulator() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -245,7 +245,7 @@ fn heating_program_on_the_simulator() {
 fn small_slicer_style_print_with_extrusion() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -312,7 +312,7 @@ fn small_slicer_style_print_with_extrusion() {
 fn e_modes_flow_and_resets() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -363,7 +363,7 @@ fn e_modes_flow_and_resets() {
 fn generated_test_print_runs_with_the_default_policy() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -400,7 +400,7 @@ fn generated_test_print_runs_with_the_default_policy() {
 fn force_move_moves_unhomed_and_unhomes() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),

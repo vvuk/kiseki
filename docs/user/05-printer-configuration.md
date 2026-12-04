@@ -8,11 +8,11 @@ board files: [`docs/board-definition.md`](../board-definition.md).
 ## Checking a config
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl check
+kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
 ```
 
 ```text
-printer configs/printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
+printer configs/printers/ender3-skr-mini-test-fixture.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
   device main: board btt-skr-mini-e3-v3.0 (hash 583d05fa6f9f6104), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 36ab62656c6e508a
     board file: configs/printers/../boards/btt-skr-mini-e3-v3.0.board.kdl
   stepper stepper-x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
@@ -36,11 +36,8 @@ the including file, then in each `--include-dir DIR`.
 
 | file | machine |
 |---|---|
-| `configs/printers/ender3-skr-mini.kdl` | Ender 3, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 homes Z |
-| `configs/printers/ender3-hwtest.kdl` | the hardware-test Ender 3: X/Y endstops, thermistors as `temperature-sensor`s, no heater |
-| `configs/printers/ender3-heat-hwtest.kdl` | the same with heaters (a layer over `ender3-hwtest.kdl`), watchdog on, bang-bang |
-| `configs/printers/ender3-eddy-usb-hwtest.kdl` | the hardware-test Ender 3 plus a BTT Eddy USB as a second device; Z homed by it |
-| `configs/printers/ender3-eddy-hwtest.kdl` | first-run config for an eddy probe wired to the SKR |
+| `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture and example (not a real printer): Ender 3 style, SKR Mini E3 V3.0, eddy probe on the SKR's EXP1 homes Z |
+| `configs/printers/ender3-skr-mini-eddy.kdl` | the real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device, Z homed by it, both heaters (bang-bang, first-run limits), FAN0 bound to the hotend |
 | `configs/printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB, three Z motors, EBB36 toolhead on CAN, sensorless X/Y |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors, simulator-only mainboard, EBB36 toolhead |
 | `configs/sim/sovol-zero-sim.kdl` | simulator-only fast CoreXY (1200 mm/s) for host-speed measurements |
@@ -49,7 +46,7 @@ Values to check on the real machine are marked `VERIFY` in the files.
 
 ## A worked example
 
-`configs/printers/ender3-skr-mini.kdl`, shortened. Units are mm, mm/s,
+`configs/printers/ender3-skr-mini-test-fixture.kdl`, shortened. Units are mm, mm/s,
 mm/s² and amperes unless a name says otherwise.
 
 ### Devices and links
@@ -259,7 +256,7 @@ make to one axis, mm. Without the node: 0.5 mm.
 The Eddy USB is an RP2040 board with an LDC1612 and a coil thermistor, on
 its own USB cable. It runs Kiseki as a probe-only device (no motors), and
 Z homes through it with the host relaying the stop to the mainboard. From
-`configs/printers/ender3-eddy-usb-hwtest.kdl`:
+`configs/printers/ender3-skr-mini-eddy.kdl`:
 
 ```kdl
 device "eddy" board="btt-eddy-usb" {
@@ -307,7 +304,7 @@ Calibrate it as any eddy probe ([page 9](09-daemon.md#calibrating-the-eddy-probe
 
 A config may start with `include "common.kdl"` lines and then `remove` or
 replace nodes, so a variant is a small file over a shared one
-(`ender3-heat-hwtest.kdl` over `ender3-hwtest.kdl`). Details: `docs/config.md`.
+(for example a `common.kdl` shared by two printers). Details: `docs/config.md`.
 
 ## Validation errors
 

@@ -23,7 +23,7 @@ Implementation: ksk-lddy
   hold only until `faulted-release-timeout`, "off" in this config).
 - **Do (first use, in order; stop at the first mismatch):** one daemon
   session (Z session rule: `kiseki-printer --config
-  configs/printers/ender3-eddy-hwtest.kdl` running, these lines in
+  configs/printers/ender3-skr-mini-eddy.kdl` running, these lines in
   `kiseki-cli console`), `enable` first.
   1. *Coil offset, before any mesh.* `home`; `G1 X117.5 Y117.5 Z2.5`
      (the nozzle at the homing point, the coil at that plus `offset`;

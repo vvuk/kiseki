@@ -21,7 +21,7 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root.join("configs/printers/ender3-skr-mini.kdl"),
+            root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -39,7 +39,7 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
         start: Some([100.0, 100.0, 10.0]),
         ..SimOptions::default()
     });
-    let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(cfg), source, &dir);
+    let mut opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
     opts.latch_file = Some(dir.join("estop-latched"));
     let exits: Arc<Mutex<Vec<String>>> = Arc::default();
     let e = exits.clone();

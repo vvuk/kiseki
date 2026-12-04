@@ -20,7 +20,8 @@ fn root() -> PathBuf {
 /// The Ender 3 example with `extra` appended.
 fn config(test: &str, extra: &str) -> PrinterConfig {
     let mut text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     text.push_str(extra);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("periph-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -308,8 +309,10 @@ fn calibration_asks_stop_outside_the_machine_lock() {
 #[test]
 fn motor_fan_config_errors() {
     let load = |extra: &str| {
-        let mut text =
-            std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        let mut text = std::fs::read_to_string(
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        )
+        .unwrap();
         text.push_str(extra);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-errors");
         std::fs::create_dir_all(&dir).unwrap();

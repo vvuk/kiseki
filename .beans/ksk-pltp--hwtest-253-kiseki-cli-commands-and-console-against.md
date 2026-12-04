@@ -13,16 +13,16 @@ blocked_by:
 
 Hardware test 253. Implementation: ksk-mtl4 (docs/binaries-proposal.md section 19, docs/user/09-daemon.md "The command-line client" and "The console").
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main`.
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`.
 
 - [ ] **Closes:** `kiseki-cli` commands and the interactive `console` against `kiseki-printer` on the SKR: lines run in order with their output, a typed `estop` and Ctrl-C reach the printer while a line runs, a scripted console stops at the first failing line, leaving the console changes nothing on the printer.
 
-- **Equipment:** the Ender 3 with the SKR on USB, printer config `configs/printers/ender3-hwtest.kdl`; hand near the power switch (X/Y move). Nothing heated, Z and E not moved.
+- **Equipment:** the Ender 3 with the SKR on USB, printer config `configs/printers/ender3-skr-mini-eddy.kdl`; hand near the power switch (X/Y move). Nothing heated, Z and E not moved.
 - **Do:**
 
 ```sh
 cargo build --release -p kiseki-printer -p kiseki-cli
-target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --no-listen &
+target/release/kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl --no-listen &
 C=target/release/kiseki-cli
 # (a)
 $C status; $C temps; $C endstops; echo $?

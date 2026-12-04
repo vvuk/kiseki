@@ -24,7 +24,8 @@ use std::time::Duration;
 
 fn bare_config() -> PrinterConfig {
     let mut cfg = PrinterConfig::load(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/printers/ender3-skr-mini.kdl"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../configs/printers/ender3-skr-mini-test-fixture.kdl"),
         &LoadOptions::default(),
     )
     .unwrap();

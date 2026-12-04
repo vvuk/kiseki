@@ -91,7 +91,7 @@ fn trident_home_z_tilt_mesh_and_a_heated_print() {
 
 #[test]
 fn ender_home_mesh_and_a_heated_print() {
-    let cfg = load("ender3-skr-mini.kdl");
+    let cfg = load("ender3-skr-mini-test-fixture.kdl");
     let r = print_with(&cfg, [30.0, 30.0, 12.0], bed(117.5, 117.5), "G29");
     assert!(r.stats.error.is_none(), "{:?}", r.stats.error);
     let out = r.output.join("\n");
@@ -116,7 +116,7 @@ fn mesh_commands_parse() {
 
 #[test]
 fn clear_and_refusals_through_gcode() {
-    let cfg = load("ender3-skr-mini.kdl");
+    let cfg = load("ender3-skr-mini-test-fixture.kdl");
     let so = SimOptions {
         seed: 2,
         start: Some([30.0, 30.0, 12.0]),

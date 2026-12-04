@@ -172,7 +172,7 @@ fn heated_print_with(printer: &str, cfg: PrinterConfig, can_bus: bool, max_s: f6
 
 #[test]
 fn heated_print_on_the_cartesian_printer() {
-    heated_print("ender3-skr-mini.kdl", false);
+    heated_print("ender3-skr-mini-test-fixture.kdl", false);
 }
 
 /// CoreXY: hotend and extruder on the toolhead over the simulated CAN bus,
@@ -243,7 +243,7 @@ fn heated_print_on_the_trident_example() {
 fn heated_print_at_finer_microsteps() {
     use kiseki_config::Axis;
     for (printer, can_bus, ms) in [
-        ("ender3-skr-mini.kdl", false, 64),
+        ("ender3-skr-mini-test-fixture.kdl", false, 64),
         ("corexy-4z-ebb36.kdl", true, 32),
     ] {
         let mut cfg = config(printer);
@@ -263,7 +263,7 @@ fn heated_print_at_finer_microsteps() {
 /// is per extruder.
 #[test]
 fn cold_extrusion_is_refused_unless_allowed() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     assert_eq!(cfg.extruder.as_ref().unwrap().min_extrude_temp, 170.0);
     assert_eq!(
         cfg.extruder.as_ref().unwrap().heater.as_deref(),
@@ -295,7 +295,7 @@ fn cold_extrusion_is_refused_unless_allowed() {
 /// when the command thread reads them.
 #[test]
 fn thermal_gcode_takes_effect_at_print_time() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.extruder.as_mut().unwrap().allow_cold = true;
     let (m, sim) = up(&cfg, 4, false);
     let mut it = Interpreter::default();
@@ -344,7 +344,7 @@ fn thermal_gcode_takes_effect_at_print_time() {
 /// part fan, queued on after it, stays off).
 #[test]
 fn thermal_fault_mid_print_stops_everything() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(&cfg, 5, false);
     let (dev, out, sensor) = heater_out(&cfg, "hotend");
     let mut it = Interpreter::default();
@@ -477,8 +477,8 @@ fn shaped(name: &str) -> PrinterConfig {
 #[test]
 fn shaped_heated_print_on_the_cartesian_printer() {
     heated_print_with(
-        "ender3-skr-mini.kdl",
-        shaped("ender3-skr-mini.kdl"),
+        "ender3-skr-mini-test-fixture.kdl",
+        shaped("ender3-skr-mini-test-fixture.kdl"),
         false,
         228.0,
     );
@@ -500,7 +500,7 @@ fn shaped_heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 /// shaping between moves; bad values stop the job.
 #[test]
 fn shaping_gcode_sets_the_machine() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(&cfg, 3, false);
     let mut it = Interpreter::default();
     let mut out = Vec::new();

@@ -1484,7 +1484,7 @@ The printer config names the bus too (`i2c-bus "probe" scl=... sda=...` or
 `from=` a board bus, used by `eddy-probe "eddy" bus="probe"`); the host sends it with the probe configuration and the firmware
 **refuses a bus it was not built for** (`EddyProbeError::Bus` at bring-up,
 a warning in the device log naming the pins it was built for). So the
-config and the build must agree: `configs/printers/ender3-skr-mini.kdl` uses
+config and the build must agree: `configs/printers/ender3-skr-mini-test-fixture.kdl` uses
 `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
 
 Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
@@ -1521,7 +1521,7 @@ image uses no USART1, whose TX/RX these pins also carry). **The user's
 Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
-with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); config `configs/printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
+with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); its config was removed 2026-12-03 (the printer now uses the Eddy USB, `configs/printers/ender3-skr-mini-eddy.kdl`). Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).

@@ -15,7 +15,7 @@ use kiseki_machine::sim::SimPrinter;
 use kiseki_machine::*;
 
 fn run(tx: kiseki_sim::SimTx) -> Result<(), MachineError> {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let so = kiseki_machine::sim::SimOptions {
         tx: Some(tx),
         ..sim_opts([100.0, 100.0, 20.0])

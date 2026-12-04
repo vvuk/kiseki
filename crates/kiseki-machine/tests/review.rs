@@ -16,7 +16,7 @@ use kiseki_sim::InputSource;
 use std::time::Duration;
 
 fn ender(start: [f64; 3]) -> (Machine, SimPrinter, kiseki_config::PrinterConfig) {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts(start));
     (m, sim, cfg)
 }
@@ -56,7 +56,7 @@ fn refusals_leave_the_machine_unchanged() {
 
 #[test]
 fn long_slow_moves_stream_under_credit() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     // Short cruise pieces (0.4 s, 4000 motion ticks at the SKR's 10 kHz):
     // an 11 s move needs about 30 segments, the queue holds 16.
@@ -127,7 +127,7 @@ fn endstop_query_and_polarity_check() {
 
 #[test]
 fn unhomed_fast_approach_is_bounded_by_the_travel() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.axes[0].max = 20.0;
     let (m, sim) = bring_up(&cfg, &sim_opts([10.0, 10.0, 3.0]));
     sim.device(0).set_input(0, InputSource::Level(false));
@@ -142,7 +142,7 @@ fn unhomed_fast_approach_is_bounded_by_the_travel() {
 
 #[test]
 fn step_rate_beyond_the_device_is_refused_at_bring_up() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let mut so = sim_opts([20.0, 20.0, 3.0]);
     // 1 step per tick at 20 kHz = 20 k steps/s < 400 mm/s x 80.
     so.max_steps_per_tick = Some(1);
@@ -282,7 +282,7 @@ fn simulated_board_is_refused_on_a_real_link() {
 
 #[test]
 fn tiny_lead_still_starts_together() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let m = Machine::start(
         cfg,

@@ -16,7 +16,7 @@
 //! column and a hint.
 //!
 //! ```no_run
-//! let cfg = kiseki_config::PrinterConfig::load("configs/printers/ender3-skr-mini.kdl", &Default::default())?;
+//! let cfg = kiseki_config::PrinterConfig::load("configs/printers/ender3-skr-mini-test-fixture.kdl", &Default::default())?;
 //! println!("{}", cfg.summary());
 //! # Ok::<(), kiseki_config::Error>(())
 //! ```

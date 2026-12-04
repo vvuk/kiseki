@@ -913,7 +913,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 
 ## Config
 
-`docs/config.md`, "Heaters and fans". Example: `configs/printers/ender3-skr-mini.kdl`.
+`docs/config.md`, "Heaters and fans". Example: `configs/printers/ender3-skr-mini-test-fixture.kdl`.
 
 ## Machine and G-code
 

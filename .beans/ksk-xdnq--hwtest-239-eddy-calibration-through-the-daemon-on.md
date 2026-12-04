@@ -17,12 +17,10 @@ Implementation: ksk-ffhm
 - [ ] **Closes:** slice 1 of `docs/eddy-calibration-daemon-proposal.md` on
   hardware: the daemon holds the session; a new calibration is in force
   without a restart.
-- **Prerequisites:** `configs/printers/ender3-eddy-hwtest.kdl` does not
-  load until its PLACEHOLDERs are measured and filled in: run tests 195
-  and 190 to 194 first (in their order), which fill in the Z facts (Z
-  rotation distance, direction, travel, the probe's offsets and its
-  calibration position).
-- **Do:** `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`;
+- **Prerequisites:** `configs/printers/ender3-skr-mini-eddy.kdl` with the
+  Z facts measured (191, 193; the EXP1 coil tests 195, 190 were scrapped
+  2026-12-03 with that setup).
+- **Do:** `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl`;
   then `kiseki-cli enable`, `home x y`, `eddy start`, lower with
   `kiseki-cli force-move z=-10`, `z=-1`, `z=-0.1`, `z=-0.05`
   until the nozzle just touches the bed, `eddy accept`, then `kiseki-cli home z` and `reload` (since ksk-nbu7: no `eddy jog`, no

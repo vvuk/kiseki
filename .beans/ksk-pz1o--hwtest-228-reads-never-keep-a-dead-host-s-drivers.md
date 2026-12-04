@@ -55,9 +55,9 @@ Implementation: ksk-ah7s
   lifeline and its device lock go with it); the read-only polling tool is
   `kiseki-device`, unchanged.
 - **Equipment:** the SKR on USB with the image of this change
-  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`; the
+  (`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`; the
   schema hash changed, an older image is refused),
-  a copy of `configs/printers/ender3-hwtest.kdl`, never committed,
+  a copy of `configs/printers/ender3-skr-mini-eddy.kdl`, never committed,
   `/tmp/ender3-bare-1s.kdl`, with `host-loss-timeout 1` added to the device
   block (the shortest timeout) and every `temperature-sensor` and `fan`
   node deleted (no heater, fan or LED is then commanded; `kiseki-printer
@@ -96,7 +96,7 @@ Implementation: ksk-ah7s
   `clear-fault` reports `HostLost`. (c) the move completes ("motor 3
   moved; N driver status reads ... ok"), no `HostLost`. Fail: torque still
   there 5 s after the kill in (a), or a release during (b) or (c).
-  If (b) is run with the unmodified `ender3-hwtest.kdl` it does NOT test
+  If (b) is run with the unmodified `ender3-skr-mini-eddy.kdl` it does NOT test
   the lifeline (the fans' commands keep the board alive): only the bare
   copy counts.
 - **Output to keep:** time of the kill and of the release (stopwatch), the

@@ -288,7 +288,7 @@ fn extruder_speeds(
 /// `max-velocity`. The moves are planned with room for it.
 #[test]
 fn advance_across_a_junction_stays_within_max_velocity() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.kinematics.max_accel = 200.0;
     let x = cfg.extruder.as_mut().unwrap();
     x.max_velocity = 4.0;
@@ -322,7 +322,7 @@ fn advance_across_a_junction_stays_within_max_velocity() {
 #[test]
 fn a_retraction_after_an_advanced_move_stays_within_its_limit() {
     for steps in [None, Some(2u8)] {
-        let mut cfg = config("ender3-skr-mini.kdl");
+        let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         let x = cfg.extruder.as_mut().unwrap();
         x.pressure_advance = 0.1;
         x.pressure_advance_smooth_time = 0.04;
@@ -365,7 +365,7 @@ fn a_retraction_after_an_advanced_move_stays_within_its_limit() {
 #[test]
 fn advance_random_paths_stay_within_the_extruder_limit() {
     for (seed, k, w) in [(21u64, 0.05, 0.04), (22, 0.6, 0.02), (23, 0.02, 0.1)] {
-        let mut cfg = config("ender3-skr-mini.kdl");
+        let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         let x = cfg.extruder.as_mut().unwrap();
         x.max_velocity = 12.0;
         x.max_only_velocity = 12.0;
@@ -446,7 +446,7 @@ fn shaped_limits_of_the_example_printers() {
         damping: 0.1,
     };
     for (name, corexy) in [
-        ("ender3-skr-mini.kdl", false),
+        ("ender3-skr-mini-test-fixture.kdl", false),
         ("corexy-4z-ebb36.kdl", true),
         ("trident-octopus-ebb36.kdl", true),
     ] {

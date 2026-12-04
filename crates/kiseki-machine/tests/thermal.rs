@@ -22,7 +22,8 @@ fn root() -> PathBuf {
 /// The Ender 3 example, with `edit` applied to its text.
 fn config(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
     let text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("thermal-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");

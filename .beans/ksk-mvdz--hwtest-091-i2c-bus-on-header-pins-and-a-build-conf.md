@@ -1,11 +1,11 @@
 ---
 # ksk-mvdz
-title: "hwtest 091: I2C bus on header pins and a build/config mismatch"
-status: todo
+title: 'hwtest 091: I2C bus on header pins and a build/config mismatch'
+status: scrapped
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-04T01:46:56Z
 parent: ksk-jnvq
 ---
 
@@ -42,3 +42,7 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   test 246 covers switching them at run time instead.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+## Reasons for Scrapping
+
+The EXP1 bare-coil probe wiring and its config `ender3-eddy-hwtest.kdl` are gone (user decision 2026-12-03, ksk-67cr): the printer probes with the BTT Eddy USB (`configs/printers/ender3-skr-mini-eddy.kdl`). This test only makes sense for the coil on EXP1.8/EXP1.6.

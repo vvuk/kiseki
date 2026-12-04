@@ -12,11 +12,11 @@ blocked_by:
 
 Hardware test 254. Implementation: ksk-autx (the run-dwell split: a `G4` inside a run of moves is committed in pieces of `DWELL_PIECE`, 250 ms, `crates/kiseki-machine/src/queue.rs` `commit`; `machine.skip_dwell` on a run dwell). Found by the binaries review (finding 5): the split changes the segment stream of every print with a dwell; hwtest 253 covers only an idle console dwell.
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main`.
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`.
 
 - [ ] **Closes:** a long dwell between extruding moves on the SKR runs as hold pieces with no underrun or fault, the end position is exact, and `skip-dwell` during it ends the dwell within about 0.5 s.
 
-- **Equipment:** the Ender 3 with the SKR on USB, `configs/printers/ender3-hwtest.kdl`; hand near the power switch. Nothing heated: the file extrudes only if the cold-extrusion guard is off for the test, otherwise use X/Y moves only (a dwell between X/Y moves inside one run exercises the same split).
+- **Equipment:** the Ender 3 with the SKR on USB, `configs/printers/ender3-skr-mini-eddy.kdl`; hand near the power switch. Nothing heated: the file extrudes only if the cold-extrusion guard is off for the test, otherwise use X/Y moves only (a dwell between X/Y moves inside one run exercises the same split).
 - **Do:**
 
 ```sh
@@ -32,9 +32,9 @@ G4 P30000
 G1 X20 Y20 F3000
 M114
 ' > /tmp/dwell.gcode
-target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl run /tmp/dwell.gcode
+target/release/kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl run /tmp/dwell.gcode
 # second run, with the daemon, skipping the second dwell:
-target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # listens on 127.0.0.1:8780 for the upload
+target/release/kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # listens on 127.0.0.1:8780 for the upload
 C=target/release/kiseki-cli
 $C upload /tmp/dwell.gcode && $C print dwell.gcode --no-wait   # returns at once (without --no-wait, print follows the job to its end)
 #   the second dwell has started when the head has stopped at X20 Y40 (back-left

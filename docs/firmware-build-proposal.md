@@ -489,7 +489,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
 
   | image | tool | direct (`fw/`, variables) | result |
   |---|---|---|---|
-  | ender3-skr-mini, main | `configs/printers/ender3-skr-mini.kdl --device main` | `KISEKI_BOARD=btt-skr-mini-e3-v3.0 KISEKI_LINK=usb KISEKI_DEVICE_ID=replace-with-your-id KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external KISEKI_NEOPIXEL=board cargo build --release` | identical |
+  | ender3-skr-mini-test-fixture, main | `configs/printers/ender3-skr-mini-test-fixture.kdl --device main` | `KISEKI_BOARD=btt-skr-mini-e3-v3.0 KISEKI_LINK=usb KISEKI_DEVICE_ID=replace-with-your-id KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external KISEKI_NEOPIXEL=board cargo build --release` | identical |
   | ender3-hwtest, main | `ender3-hwtest.kdl --device main` | `... KISEKI_DEVICE_ID=jv4d97r6md1r KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off` | identical |
   | ender3-eddy-hwtest, main | `ender3-eddy-hwtest.kdl --device main` | `... KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal KISEKI_NEOPIXEL=off` | identical |
   | trident, main (H723) | `trident-octopus-ebb36.kdl --device main` | `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_LINK=usb KISEKI_DEVICE_ID=trident-octopus KISEKI_NEOPIXEL=off cargo build-h7` | identical |
@@ -526,7 +526,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   hash is `kiseki_board::BuildOptions::build_hash(base)`; the firmware build
   scripts (STM32 and RP2040) call it on their resolved options, so an options
   file and the variables give the same value. Measured: the `BOARD_HASH`
-  constants of the tool builds of `ender3-skr-mini` `main`
+  constants of the tool builds of `ender3-skr-mini-test-fixture` `main`
   (`0x852116e1c09f0631`) and the Trident `tool` (`0x14ea11dda5a90e90`; both pinned as literals in `crates/kiseki-fwbuild/tests/pinned_hash.rs`, review fix round) are the
   values `PrinterConfig::expected_build` gives; tool and direct (variables)
   builds of both are byte-identical.

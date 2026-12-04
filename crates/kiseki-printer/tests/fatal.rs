@@ -30,7 +30,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -72,7 +72,8 @@ impl Rig {
             boot_fault: vec![boot_fault.to_vec()],
             ..SimOptions::default()
         });
-        let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, dir);
+        let mut opts =
+            DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, dir);
         opts.latch_file = Some(dir.join("estop-latched"));
         let fatal: Arc<Mutex<Vec<String>>> = Arc::default();
         let f = fatal.clone();

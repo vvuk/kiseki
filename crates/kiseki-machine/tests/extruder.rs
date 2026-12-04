@@ -97,7 +97,7 @@ fn check_all(m: &Machine, sim: &SimPrinter) {
 
 #[test]
 fn cartesian_print_with_extrusion_ends_on_every_target() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(
         &cfg,
         &sim_opts([100.0, 100.0, 20.0]),
@@ -204,7 +204,7 @@ fn cold_extrusion_guard_refuses_before_queueing() {
             Err("hotend at 25 C, below 170 C".into())
         }
     }
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(
         &cfg,
         &sim_opts([100.0, 100.0, 20.0]),
@@ -230,7 +230,7 @@ fn cold_extrusion_guard_refuses_before_queueing() {
 
 #[test]
 fn refusal_deep_in_the_queue_leaves_earlier_motion_to_end_at_rest() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(
         &cfg,
         &sim_opts([100.0, 100.0, 20.0]),
@@ -325,7 +325,7 @@ fn device_lost_mid_queue_faults_and_halts_the_other() {
 /// machine (halt all, homing lost), never silently.
 #[test]
 fn host_stall_within_the_queue_time_guarantee_is_harmless_on_both_printers() {
-    for name in ["ender3-skr-mini.kdl", "corexy-4z-ebb36.kdl"] {
+    for name in ["ender3-skr-mini-test-fixture.kdl", "corexy-4z-ebb36.kdl"] {
         let cfg = config(name);
         for (stall_ms, ok) in [(80u64, true), (400, false)] {
             let q = QueueOptions {

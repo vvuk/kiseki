@@ -1,0 +1,94 @@
+// Test base for board_probe.rs: the Ender 3 with the SKR Mini E3 V3.0 and no
+// probe (the former ender3-hwtest.kdl without comments).
+format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="jv4d97r6md1r"
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+kinematics "cartesian" {
+    max-velocity 50
+    max-accel 500
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
+    e "extruder"
+}
+stepper "stepper-x" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #true
+}
+stepper "stepper-y" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #true
+}
+stepper "stepper-z" motor="main:Z" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #false
+}
+stepper "extruder" motor="main:E" {
+    rotation-distance 33.5
+    microsteps 16
+    run-current 0.65
+    max-current 0.8
+    invert-direction #true
+}
+extruder {
+    max-velocity 10
+    max-accel 500
+    max-extrude-only-velocity 10
+    max-extrude-only-accel 500
+    instantaneous-velocity 1
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+axis "x" {
+    position-min 0
+    position-max 235
+    endstop "main:X-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 10
+        second-speed 2
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 235
+    endstop "main:Y-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 10
+        second-speed 2
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 5
+    max-accel 100
+}
+temperature-sensor "hotend" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0
+    max-temp 275
+}
+temperature-sensor "bed" sensor="main:THB" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0
+    max-temp 120
+}
+fan "fan0" output="main:FAN0"
+fan "fan2" output="main:FAN2"

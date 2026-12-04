@@ -318,19 +318,22 @@ fn refusals() {
 
 #[test]
 fn the_tool_needs_only_the_firmware_part_of_the_config() {
-    // The Ender 3 eddy first-run config: the firmware that measures the
-    // probe builds from the same file (the tool reads only its firmware part).
-    let f = repo().join("configs/printers/ender3-eddy-hwtest.kdl");
-    let p = plan_file(&f, "").unwrap();
-    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.8,EXP1.6"));
+    // The real Ender 3: its `main` firmware builds from the same file as
+    // the host runs (the tool reads only its firmware part).
+    let f = repo().join("configs/printers/ender3-skr-mini-eddy.kdl");
+    let p = plan_file(&f, "--device main").unwrap();
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
     assert_eq!(opt(&p, OptionKey::DeviceId), Some("jv4d97r6md1r"));
 }
 
 #[test]
 fn bench_options_work_in_printer_mode() {
-    let f = repo().join("configs/printers/ender3-hwtest.kdl");
-    let p = plan_file(&f, "--set step-mirror=PB5,PB8,PB9 --features bench-stream").unwrap();
+    let f = repo().join("configs/printers/ender3-skr-mini-eddy.kdl");
+    let p = plan_file(
+        &f,
+        "--device main --set step-mirror=PB5,PB8,PB9 --features bench-stream",
+    )
+    .unwrap();
     assert!(text(&p).contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(p.cargo_args.join(" ").ends_with("--features bench-stream"));
     assert!(
@@ -368,7 +371,7 @@ fn every_device_of_every_example_printer_resolves() {
             let p = plan_file(&path, &format!("--device {}", d.name))
                 .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), d.name));
             n += 1;
-            // The Eddy USB of `ender3-eddy-usb-hwtest.kdl` is the one
+            // The Eddy USB of `ender3-skr-mini-eddy.kdl` is the one
             // RP2040 device; every other example device is an STM32.
             let krate = if p.board_file.to_string_lossy().contains("btt-eddy-usb") {
                 "-p kiseki-fw-rp"
@@ -382,7 +385,10 @@ fn every_device_of_every_example_printer_resolves() {
             );
         }
     }
-    assert!(n >= 5, "ender3 x3 and the Trident's two devices: {n}");
+    assert!(
+        n >= 5,
+        "the ender3 fixture, the Ender 3's two and the Trident's two devices: {n}"
+    );
 }
 
 /// Slice 4: the hash the firmware build script reports for a tool build (the

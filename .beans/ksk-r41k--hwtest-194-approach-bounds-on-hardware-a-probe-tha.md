@@ -15,8 +15,9 @@ Implementation: ksk-qp36, ksk-k3gr
 
 - [ ] **Closes:** the ksk-qp36 checks (`docs/eddy-probe.md`, "Approach
   bounds"): implausible start refused, the optional unhomed bound
-  `home-max-approach` (10 mm, written in `ender3-eddy-hwtest.kdl` for the
-  first runs; since ksk-k3gr the default is the Z travel), the range
+  `home-max-approach` (no config sets it since ksk-k3gr, the default is the
+  Z travel; for part (b) add `home-max-approach 10` to a copy of
+  `ender3-skr-mini-eddy.kdl`, the EXP1 config that had it is gone, 2026-12-03), the range
   entry stop of the continuous far move, the in-range progress check. Before the
   first real Z homing (98). After 191 (direction and rotation distance
   are preconditions).

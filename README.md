@@ -23,7 +23,7 @@ Early. Not usable for printing yet.
   it, cartesian and CoreXY kinematics, a print-time queue with lookahead,
   homing, heaters, fans and the extruder, probing, Z tilt, bed mesh, slicer
   G-code and print jobs
-  (`cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/small-print.gcode`).
+  (`cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/small-print.gcode`).
   One-shot simulator runs (`run FILE`, `exec LINE...`, `exec --file FILE --stats`) run
   in deterministic virtual time, much faster than real time; `--realtime`
   forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)

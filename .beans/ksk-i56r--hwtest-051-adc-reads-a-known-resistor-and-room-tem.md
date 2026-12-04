@@ -13,7 +13,7 @@ Hardware test 51 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-ps5w
 
-**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl`, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` for `ender3-skr-mini.kdl`; the two derive different options, so reflash when you switch (Common setup).
+**Image:** the image of the config each step runs: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` for `ender3-skr-mini-eddy.kdl`, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` for `ender3-skr-mini-test-fixture.kdl`; the two derive different options, so reflash when you switch (Common setup).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
 

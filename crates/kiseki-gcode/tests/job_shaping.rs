@@ -24,7 +24,7 @@ fn root() -> PathBuf {
 fn config(shaped: bool) -> PrinterConfig {
     let mut cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()

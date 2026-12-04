@@ -17,7 +17,7 @@ use kiseki_proto::{FaultCode, HostTimeout};
 use std::time::Duration;
 
 fn ender(start: [f64; 3]) -> (Machine, SimPrinter, kiseki_config::PrinterConfig) {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts(start));
     (m, sim, cfg)
 }
@@ -90,7 +90,7 @@ fn latch_host_lost_unseen(m: &Machine) {
 
 #[test]
 fn recover_clears_a_fault_the_machine_did_not_see() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let so = sim_opts([20.0, 20.0, 3.0]);
     let (m, sim) = bring_up(&cfg, &so);
     latch_host_lost_unseen(&m);
@@ -115,7 +115,7 @@ fn recover_clears_a_fault_the_machine_did_not_see() {
 
 #[test]
 fn faulted_host_keeps_devices_alive() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let so = sim_opts([20.0, 20.0, 3.0]);
     let (m, sim) = bring_up(&cfg, &so);
     m.with_devices(|devs, _| {
@@ -153,7 +153,7 @@ fn faulted_host_keeps_devices_alive() {
 
 #[test]
 fn homing_plan_is_validated_before_any_motion() {
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     // Only the slow approach is too slow to queue whole.
     cfg.axes[0].homing.as_mut().unwrap().second_speed = Some(0.1);
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
@@ -181,7 +181,7 @@ fn homing_plan_is_validated_before_any_motion() {
 
 #[test]
 fn endstop_input_beyond_the_levels_bitmask_is_refused_at_connect() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let mut bad = cfg.clone();
     let a = bad.axes.iter_mut().find(|a| a.endstop.is_some()).unwrap();

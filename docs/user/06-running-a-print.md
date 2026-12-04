@@ -72,7 +72,7 @@ the printer is up). SIGHUP is ignored.
 ## A G-code file
 
 ```sh
-(echo M17; cat configs/printers/square.gcode) | kiseki-printer --config configs/printers/ender3-skr-mini.kdl \
+(echo M17; cat configs/printers/square.gcode) | kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl \
     --sim --sim-start 20,20,3 --quiet exec --file - --stats
 ```
 
@@ -90,7 +90,7 @@ motion: 9 moves (9 queued), 1 dwells, 1 runs, 1 full stops inside runs; 689.6 mm
 ## A print job
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/small-print.gcode
+kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/small-print.gcode
 ```
 
 ```text

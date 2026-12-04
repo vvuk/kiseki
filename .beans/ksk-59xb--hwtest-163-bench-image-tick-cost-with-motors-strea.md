@@ -58,7 +58,7 @@ Related beans named in the text: ksk-t9n3
   $DEVICE --serial $DEV bench stream --profile d --seconds 60
   ```
   (`--profile all` runs the four in a row; `b` and `d` first record
-  `configs/printers/test-print.gcode` on a simulated `configs/printers/ender3-skr-mini.kdl`
+  `configs/printers/test-print.gcode` on a simulated `configs/printers/ender3-skr-mini-test-fixture.kdl`
   printer, a few seconds of CPU.) No second process on the same tty
   (two readers of one CDC-ACM port steal each other's bytes); the bench
   command itself polls `kiseki/system/timing` during the run, which is

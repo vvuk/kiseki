@@ -19,8 +19,8 @@ STM32F4 support.
 ## From a printer config (the usual way)
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini.kdl --device main
-cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy     # the RP2040 probe
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main        # the SKR
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
 cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print   # show, build nothing
 ```
 

@@ -1,5 +1,5 @@
 ; Motion-only test program: home, a square, a diagonal, relative moves.
-; kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim exec --file configs/printers/square.gcode --stats  (start with M17: console lines do not enable the motors)
+; kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim exec --file configs/printers/square.gcode --stats  (start with M17: console lines do not enable the motors)
 G28                 ; home X, Y, Z
 G90
 G1 Z5 F600

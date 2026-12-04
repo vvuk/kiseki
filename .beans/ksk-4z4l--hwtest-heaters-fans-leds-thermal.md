@@ -16,12 +16,10 @@ Hardware tests of this area, one hwtest bean each (`beans list -S hwtest`). Comm
 the heaters DISCONNECTED; connect a heater only after both pass.**
 
 All on the SKR Mini E3 V3.0. On the user's Ender 3 tests 51-61 and 63 use
-`configs/printers/ender3-heat-hwtest.kdl` (the wired machine of
-`ender3-hwtest.kdl` plus the two heaters, FAN0 bound to the hotend,
-first-run targets at most 220 / 70; its header lists what must pass before
-the first heat-up); `configs/printers/ender3-skr-mini.kdl` is the
+`configs/printers/ender3-skr-mini-eddy.kdl` (the real Ender 3 since 2026-12-03, with the two heaters, FAN0 bound to the hotend,
+first-run targets at most 220 / 70); `configs/printers/ender3-skr-mini-test-fixture.kdl` is the
 generic example. Commands in these tests run against a running daemon:
-terminal 1 `kiseki-printer --config configs/printers/ender3-heat-hwtest.kdl`
+terminal 1 `kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl`
 (or the example), terminal 2 `kiseki-cli ...` (`temps`, `status`,
 `gcode 'M104 S120'`, `heater calibrate H T [FAN]`) or `kiseki-cli
 console`. The old prompt words are G-code now: `heat hotend T` ->

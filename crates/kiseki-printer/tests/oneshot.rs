@@ -26,7 +26,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),
@@ -64,7 +64,8 @@ impl Rig {
             Some(e) => Err(e.into()),
             None => source(cfg),
         });
-        let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, &dir);
+        let mut opts =
+            DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);
         opts.retry = None;
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         Rig {

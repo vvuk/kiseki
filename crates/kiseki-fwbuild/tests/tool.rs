@@ -782,7 +782,7 @@ fn config_node_diagnostics_and_files() {
 fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
     let cases: [(&str, usize, &str, &[&str]); 3] = [
         (
-            "configs/printers/ender3-hwtest.kdl",
+            "configs/printers/ender3-skr-mini-eddy.kdl",
             0,
             "btt-skr-mini-e3-v3.0",
             &[
@@ -922,7 +922,7 @@ fn board_mode_compiles_the_boards_probe_in() {
 #[test]
 fn board_mode_probe_hash_is_the_printer_configs() {
     // the bench config takes the board's probe and bus unchanged
-    let file = "configs/printers/ender3-eddy-usb-hwtest.kdl";
+    let file = "configs/printers/ender3-skr-mini-eddy.kdl";
     let cfg = kiseki_config::PrinterConfig::load(
         repo().join(file),
         &kiseki_config::LoadOptions::default(),
@@ -940,7 +940,6 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("i5di-from");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // `include "ender3-hwtest.kdl"` is found through the include dir
     let printers = repo().join("configs/printers");
     let text = std::fs::read_to_string(repo().join(file)).unwrap()
         + "\ni2c-bus \"ldc\" from=\"eddy:LDC-I2C\" { speed-khz 100; internal-pull-ups #true; }\n";

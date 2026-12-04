@@ -88,16 +88,16 @@ from nothing took 39 s before; the rebuild after the profile change took
 Run a whole printer on the simulator:
 
 ```sh
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl check
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl check
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
     exec M17 G28 "G1 X100 Y100 Z10 F6000" M114
 cargo run -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
 cargo run -p kiseki-cli -- console                                                 # its interactive client
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
     exec --file configs/printers/square.gcode --stats   # virtual time: machine time, wall time, speed-up
 cargo run --release -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
     --unknown warn exec --file configs/printers/test-print.gcode --stats   # motion statistics, segment rates
-cargo run --release -p kiseki-printer -- --config configs/printers/ender3-skr-mini.kdl --sim \
+cargo run --release -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     run configs/printers/test-print.gcode  # print job: progress line, Ctrl-C cancels, a second Ctrl-C estops
 cargo run --release -p kiseki-machine --example shaping_experiment   # numbers of docs/motion-shaping-proposal.md
 ```
@@ -294,14 +294,14 @@ opt-level "s", LTO; the standalone `kiseki-cli --sim --sim-start 150,150,10` of 
 
 | printer | idle (the removed standalone `machine "sleep 61"`, 60 s virtual; measured 2026-11-27 with that path) | 1000-move zig-zag G-code (~1750 s machine time) |
 |---|---|---|
-| ender3-skr-mini (1 device) | ~350x (0.17 s wall) | 168x (10.5 s wall) |
+| ender3-skr-mini-test-fixture (1 device) | ~350x (0.17 s wall) | 168x (10.5 s wall) |
 | corexy-4z-ebb36 (2 devices) | ~118x (0.51 s wall) | 81x (21.6 s wall) |
 
 `configs/printers/test-print.gcode` (23 k moves, continuous with lookahead):
 
 | printer | machine time | wall | speed-up | `--stop-at-corners` |
 |---|---|---|---|---|
-| ender3-skr-mini | 250 s | 2.0 s | 123x | 516 s machine time |
+| ender3-skr-mini-test-fixture | 250 s | 2.0 s | 123x | 516 s machine time |
 | corexy-4z-ebb36 (E on the toolhead) | 231 s | 3.4 s | 68x | 439 s |
 
 (Stopping at every move with the old ~100 ms start lead per move would add

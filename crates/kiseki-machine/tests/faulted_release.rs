@@ -15,9 +15,10 @@ use kiseki_machine::*;
 use std::time::Duration;
 
 fn faulted(test: &str, timeout: &str) -> (Machine, SimPrinter) {
-    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl"))
-        .unwrap()
-        + &format!("machine {{\n    faulted-release-timeout {timeout}\n}}\n");
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            + &format!("machine {{\n    faulted-release-timeout {timeout}\n}}\n");
     let cfg = config_text(test, &text);
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 3.0]));
     m.home(&[Axis::X]).unwrap();

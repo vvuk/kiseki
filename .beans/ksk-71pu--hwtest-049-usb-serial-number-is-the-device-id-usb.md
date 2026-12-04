@@ -15,7 +15,7 @@ Hardware test 49 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-v79r
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-v79r (hardware check, USB part).
 - **Needs:** test 1 (flashing). Firmware from this change.
@@ -31,7 +31,7 @@ Implementation: ksk-v79r
   cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="Bad_Id"'   # must fail
   ls -l /dev/serial/by-id/
   # printer config with `link "usb" id="bench-main"` instead of path=:
-  kiseki-printer --config configs/printers/ender3-skr-mini.kdl exec M114   # one-shot: bring-up once, exit 0 (3 with the error)
+  kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl exec M114   # one-shot: bring-up once, exit 0 (3 with the error)
   ```
 - **Expected:** the by-id entry is
   `usb-Kiseki_Kiseki_device_<12 base-32 chars>-if00` (no `i l o u`); the

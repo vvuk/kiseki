@@ -61,7 +61,7 @@ fn ender3_skr_mini_main_hash_is_pinned() {
          neopixel \"board\"\n",
     );
     assert_eq!(got, PIN_SKR, "{got:#018x}");
-    assert_eq!(host_hash("ender3-skr-mini.kdl", "main"), got);
+    assert_eq!(host_hash("ender3-skr-mini-test-fixture.kdl", "main"), got);
 }
 
 #[test]
@@ -76,7 +76,8 @@ fn trident_tool_hash_is_pinned() {
     assert_eq!(host_hash("trident-octopus-ebb36.kdl", "tool"), got);
 }
 
-/// The build hash of `ender3-hwtest` `main` on `main` before ksk-6yzp
+/// The build hash of `ender3-hwtest` `main` (now merged into
+/// `ender3-skr-mini-eddy`, same device node) on `main` before ksk-6yzp
 /// (watchdog off by default in a Katapult build, option omitted; domain
 /// string `kiseki-build-options-v1`). An image built then must not pass
 /// the connect check of a config that now means "watchdog on".
@@ -84,7 +85,7 @@ const OLD_DEFAULT_ENDER3_HWTEST: u64 = 0xf93e_d334_fd27_9727;
 
 #[test]
 fn the_watchdog_on_default_hash_differs_from_the_old_default() {
-    let now = host_hash("ender3-hwtest.kdl", "main");
+    let now = host_hash("ender3-skr-mini-eddy.kdl", "main");
     assert_ne!(now, OLD_DEFAULT_ENDER3_HWTEST, "{now:#018x}");
     // The build script side agrees with the host, and an explicit
     // `watchdog on` is the same image as the omitted option.
@@ -119,7 +120,7 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
     let line = |extra: &[&str]| -> kiseki_fwbuild::plan::Plan {
         let mut v: Vec<String> = vec![
             repo()
-                .join("configs/printers/ender3-skr-mini.kdl")
+                .join("configs/printers/ender3-skr-mini-test-fixture.kdl")
                 .display()
                 .to_string(),
             "--device".into(),

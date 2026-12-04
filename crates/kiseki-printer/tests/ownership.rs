@@ -106,8 +106,10 @@ impl Env {
 
     /// The example Ender 3 with link line `link_line`.
     fn config_with(&self, link_line: &str) -> (PathBuf, PrinterConfig) {
-        let text =
-            std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        let text = std::fs::read_to_string(
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        )
+        .unwrap();
         let usb = r#"link "usb" id="replace-with-your-id""#;
         assert!(text.contains(usb));
         let p = self.dir.join("printer.kdl");
@@ -582,7 +584,11 @@ fn a_simulator_daemon_takes_no_lock() {
     let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
-        .args(["--config", "configs/printers/ender3-skr-mini.kdl", "--sim"])
+        .args([
+            "--config",
+            "configs/printers/ender3-skr-mini-test-fixture.kdl",
+            "--sim",
+        ])
         .args(["--no-rt", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")

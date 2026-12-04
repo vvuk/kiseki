@@ -264,8 +264,8 @@ probe bus, 0 otherwise.
   refuses such an image earlier, on its hash, and this device-side check is
   defence in depth; it is reached only with `kiseki-printer --config ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
-  and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; the user's Ender 3 (first run,
-  `configs/printers/ender3-eddy-hwtest.kdl`): `scl="main:EXP1.8"
+  and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; a coil board on EXP1.8/EXP1.6 (the user's former bare-coil setup,
+  whose config was removed 2026-12-03): `scl="main:EXP1.8"
   sda="main:EXP1.6"` and `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`.
 * **Bus clock and pull-ups are set at run time** (user decision
   2026-12-02, ksk-i5di; it replaces the build options of 2026-12-01).
@@ -484,8 +484,7 @@ on hardware (test 94).
 
 ## Latency budget and overshoot
 
-At 400 kHz (the default) as below; at 100 kHz (the user's first run,
-`configs/printers/ender3-eddy-hwtest.kdl`) the poll period is 2 ms and the
+At 400 kHz (the default) as below; at 100 kHz (the user's former bare-coil setup) the poll period is 2 ms and the
 three reads take 1.41 ms: the firmware share grows from about 2.0 ms to
 about 3.1 ms and the total from about 8 ms to **about 10.1 ms**
 (`EddyProbeConfig::stop_latency_s`: 8 ms + 1 ms longer poll + 3 x 352 µs
@@ -976,7 +975,7 @@ the user acts). A client that ends releases nothing. So every Z step
 below runs under **one** daemon:
 
 ```
-kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl
+kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl
 kiseki-cli console          # in another terminal: one command per line
 ```
 
@@ -1027,7 +1026,7 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim
+it: `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim
 --sim-start 30,30,6`, then `kiseki-cli home x y`, `kiseki-cli eddy start`,
 `kiseki-cli force-move z=-5` ..., `kiseki-cli eddy accept`, `kiseki-cli home z`.
 

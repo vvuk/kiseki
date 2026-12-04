@@ -45,8 +45,8 @@ Implementation: ksk-qung
   `bring-up failed: ...`, `kiseki-printer` `core.rs` `bring_up`), then
   exits 3. So (a) and (b) close the same claims as before.
 - **Equipment:** the SKR on USB with the image of this change
-  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`),
-  `configs/printers/ender3-hwtest.kdl`, and two copies of it, never
+  (`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`),
+  `configs/printers/ender3-skr-mini-eddy.kdl`, and two copies of it, never
   committed: `/tmp/wrong-id.kdl` with `id=` on the device's link changed to
   another valid id (refused with `IdMismatch` after identify only), and
   `/tmp/too-fast.kdl` with the kinematics `max-velocity` raised from 50 to
@@ -62,17 +62,17 @@ Implementation: ksk-qung
 
   ```sh
   # (a) refused in pass 1
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # terminal 1: the daemon, idle
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # terminal 1: the daemon, idle
   kiseki-cli enable                                               # X, Y, Z and E hold
   kill -KILL <pid of the daemon>                                  # a dead host: no shutdown
   for i in $(seq 30); do kiseki-printer --config /tmp/wrong-id.kdl --board-dir configs/boards exec M114; sleep 2; done
   #   each run a one-shot: one bring-up, refused, exit 3
   # (a second variant: `while true; do kiseki-device identify; sleep 0.2; done`)
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # the daemon again
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # the daemon again
   kiseki-cli status; kiseki-cli log                               # idle; the HostLost warning
   kill -TERM <pid of the daemon>
   # (b) refused after pass 1 (start the one-shot at once after the kill)
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl &
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &
   kiseki-cli enable
   kill -KILL <pid of the daemon>
   # (note the time of the kill: the shaft holds)

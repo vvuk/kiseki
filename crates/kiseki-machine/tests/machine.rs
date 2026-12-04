@@ -158,7 +158,7 @@ fn square_and_diagonal(m: &Machine, sim: &SimPrinter, slack: [f64; 3], pts: &[[f
 
 #[test]
 fn cartesian_end_to_end() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([30.0, 25.0, 4.0]));
     // Not homed: refused, nothing moved.
     match m.move_to([Some(10.0), None, None], 50.0) {

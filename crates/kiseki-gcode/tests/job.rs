@@ -23,7 +23,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -507,13 +507,14 @@ fn a_file_with_non_utf8_bytes_prints() {
 
 /// ksk-ah7s: the Ender 3 config with the shortest host-loss timeout (1 s).
 fn config_1s() -> PrinterConfig {
-    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl"))
-        .unwrap()
-        .replacen(
-            "    link \"usb\" id=\"replace-with-your-id\"\n",
-            "    link \"usb\" id=\"replace-with-your-id\"\n    host-loss-timeout 1\n",
-            1,
-        );
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replacen(
+                "    link \"usb\" id=\"replace-with-your-id\"\n",
+                "    link \"usb\" id=\"replace-with-your-id\"\n    host-loss-timeout 1\n",
+                1,
+            );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-liveness");
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("printer.kdl");

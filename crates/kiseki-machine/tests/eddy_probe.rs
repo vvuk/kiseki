@@ -31,7 +31,8 @@ const KEEPALIVE_BOUND_MS: f64 = 50.0;
 /// test's own run writes `printer.eddy probe.kdl` there).
 fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     let text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let mut cfg = config_text(&format!("eddy-probe-{test}"), &text);
     let p = cfg.eddy_probe.as_mut().unwrap();
     // `config_text` injects the simulator's model calibration: remove it
@@ -46,7 +47,7 @@ fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
 /// the unhomed approach may run the whole Z travel, user decision
 /// 2026-12-02).
 fn ender() -> kiseki_config::PrinterConfig {
-    config("ender3-skr-mini.kdl")
+    config("ender3-skr-mini-test-fixture.kdl")
 }
 
 /// The same with the optional tighter bound `home-max-approach 10`.
@@ -628,7 +629,7 @@ fn fault_in_range_from(fault: SimEddyProbeFault, at: f64, start: f64) -> (Machin
 fn reading_frozen_mid_approach_stops_above_the_bed() {
     let (e, _, stop) = fault_in_range(SimEddyProbeFault::Stuck, 3.2);
     assert!(e.to_string().contains("stuck"), "{e}");
-    let trig = config("ender3-skr-mini.kdl")
+    let trig = config("ender3-skr-mini-test-fixture.kdl")
         .eddy_probe
         .unwrap()
         .trigger_height;
@@ -784,7 +785,8 @@ fn eddy_usb_config(text: &str) -> String {
 #[test]
 fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     )
     .replace(
         "    link \"usb\" id=\"eddy-usb\"\n",
@@ -837,7 +839,8 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
 #[test]
 fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     )
     .replace(
         "    link \"usb\" id=\"eddy-usb\"\n",
@@ -923,7 +926,8 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
 #[test]
 fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     )
     .replace(
         "        speed 5                     // at most the probe's limit (10 mm/s)",
@@ -960,7 +964,8 @@ fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
 #[test]
 fn eddy_probe_on_an_eddy_probe_only_usb_device() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     );
     struct Case {
         speed: f64,
@@ -1186,7 +1191,8 @@ fn steps_longer_than_believed_stop_the_approach() {
 #[test]
 fn bus_clock_and_pull_ups_are_applied_at_run_time() {
     let text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let slow = text.replace(
         "    speed-khz 400             // the default: fast mode",
         "    speed-khz 100\n    internal-pull-ups #true",
@@ -1282,7 +1288,8 @@ fn session_refuses_xy_motion_and_disable_closes_it() {
 /// homing result, the true height afterwards and the trigger height.
 fn trigger_after_step_end(delay: Duration) -> (Result<Vec<HomingReport>, MachineError>, f64, f64) {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     );
     let cfg = config_text("eddy-probe-at-rest-trigger", &t);
     let trig = cfg.eddy_probe.as_ref().unwrap().trigger_height;
@@ -1417,7 +1424,9 @@ fn home_from_200(name: &str, cfg_text: &str, drift: Vec<f64>) -> Duration {
 /// Single device: the probe on the mainboard with the Z motor.
 #[test]
 fn home_from_200_mm_on_one_device() {
-    let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+    let t =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     home_from_200("eddy-probe-200-one-device", &t, vec![]);
 }
 
@@ -1427,7 +1436,8 @@ fn home_from_200_mm_on_one_device() {
 #[test]
 fn home_from_200_mm_with_the_probe_on_a_motorless_usb_device() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     );
     home_from_200("eddy-probe-200-usb", &t, vec![150.0, -150.0]);
 }
@@ -1445,7 +1455,9 @@ fn home_from_200_mm_with_the_probe_on_a_can_toolhead() {
 /// item 6).
 #[test]
 fn home_from_200_mm_at_1600_steps_per_mm() {
-    let t = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+    let t =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     // The Z stepper's `rotation-distance 8` line carries a comment; the
     // 16 microsteps follow it.
     let z_at = t.find("stepper \"stepper-z\"").expect("the Z stepper");
@@ -1574,7 +1586,8 @@ fn start_in_range_homes_with_steps() {
 #[test]
 fn probe_device_lost_mid_far_move_stops_the_motor_device() {
     let t = eddy_usb_config(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     );
     let cfg = config_text("eddy-probe-200-usb-lost", &t);
     let pdev = cfg.eddy_probe.as_ref().unwrap().device;

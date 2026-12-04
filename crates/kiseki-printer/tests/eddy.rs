@@ -69,8 +69,10 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let text =
-            std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        let text = std::fs::read_to_string(
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        )
+        .unwrap();
         std::fs::write(dir.join("printer.kdl"), edit(text)).unwrap();
         let cfg = load(&dir).unwrap();
         let p = cfg.eddy_probe.as_ref().unwrap();

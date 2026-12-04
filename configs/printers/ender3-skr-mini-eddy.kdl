@@ -1,19 +1,30 @@
-// Hardware-session config for the Ender 3 + SKR Mini E3 V3.0 with the BTT
-// Eddy USB as a second device (sessions of 2026-12-02): the machine of
-// `ender3-hwtest.kdl` (device id, X/Y directions and currents measured
-// 2026-11-30) plus the Eddy USB on its own USB cable, MOUNTED on the
-// toolhead, and Z homing by its probe through the host relay (hardware
-// tests 191, 193, 96, 214 to 216, 239).
+// The Ender 3 as it is built: SKR Mini E3 V3.0 (device `main`) and the BTT
+// Eddy USB (device `eddy`) on its own USB cable, mounted on the toolhead;
+// Z homed by the Eddy probe through the host relay. Merges the hardware
+// configs of 2026-11-30 to 2026-12-02 (ender3-hwtest, ender3-heat-hwtest,
+// ender3-eddy-usb-hwtest; user decision 2026-12-03).
 //
-// Images: `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl
-// --device main` and `--device eddy`.
+// Measured on hardware (hwtest beans): device id, X/Y directions, X/Y
+// endstops and homing (2026-11-30); Z direction, Z moves and Z homing by
+// the Eddy probe (hwtests 191, 193, 197, 214, 216); extruder direction and
+// 100 mm feed with rotation distance 33.5 (2026-12-02); hotend held at
+// 200 C and bed at 60 C on bang-bang (2026-12-02, heater config of
+// ender3-heat-hwtest); fans on FAN0/FAN2, thermistors at room temperature.
+// NOT measured: nothing has been printed with this config; the Z rotation
+// distance is user-stated (ruler check open); the bound FAN0 rule and the
+// part-cooling fan during a print have not run on hardware.
+//
+// Images: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl
+// --device main` and `--device eddy`. Eddy calibration:
+// `ender3-skr-mini-eddy.eddy-probe.kdl` beside this file (generated,
+// not committed).
 //
 // Z: belt-driven through a geared motor; it drops when the motor is not
 // energised (the end of a `kiseki-printer` one-shot, `disable`, 5 s after
 // the host dies, reset). Under `kiseki-printer` the motors stay energised
 // between client commands. Support the carriage before a release.
 //
-// NO HEATER is configured (as in ender3-hwtest.kdl).
+// Heaters: keep one hand on the power switch until a print has run.
 format-version 1
 
 machine {
@@ -21,8 +32,8 @@ machine {
     // (`recover`, `disable` or the end of the session) instead of
     // releasing after 600 s: a Z that drops must not fall onto the bed
     // while nobody watches. The cost: a faulted machine holds its
-    // motors (warm, drawing current) indefinitely; no heater is
-    // configured here. Restore the default (leave this out) once Z
+    // motors (warm, drawing current) indefinitely; the heaters are
+    // switched off by the fault as always. Restore the default (leave this out) once Z
     // cannot drop (docs/decisions.md, PROPOSED 2026-12-01).
     faulted-release-timeout "off"
 }
@@ -85,7 +96,10 @@ stepper "extruder" motor="main:E" {
     microsteps 16
     run-current 0.65
     max-current 0.8
-    invert-direction #false // VERIFY: + feeds filament
+    // Measured 2026-12-02 (ender3-hwtest): with #false a positive E move
+    // retracted. ender3-eddy-usb-hwtest still had #false (VERIFY); the
+    // hardware-measured #true wins.
+    invert-direction #true
 }
 extruder {
     max-velocity 10
@@ -172,19 +186,32 @@ eddy-probe "probe" from="eddy:LDC" {
     }
 }
 
-temperature-sensor "hotend" sensor="main:TH0" {
+// Heaters from ender3-heat-hwtest.kdl (held at 200 C / 60 C on hardware,
+// 2026-12-02): same sensor type and limits as the room-temperature reads,
+// conservative first-run targets, bang-bang (no model fitted yet).
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0                    // colder reads as an open sensor
+    max-temp 275                  // hard limit: the device shuts down at it
+    max-target 220                // highest target the host accepts (first runs)
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
     sensor-type "epcos-b57560g104f"
     min-temp 0
-    max-temp 275
+    max-temp 120
+    max-target 70                 // first runs
+    control "bang-bang" { hysteresis 1; }
 }
 temperature-sensor "coil" sensor="eddy:TH0" {
     sensor-type "ntc-100k-3950"
 }
-temperature-sensor "bed" sensor="main:THB" {
-    sensor-type "epcos-b57560g104f"
-    min-temp 0
-    max-temp 120
-}
 
-fan "fan0" output="main:FAN0"
+// FAN0 = heat-break fan: follows the hotend (on above 50 C).
+fan "fan0" output="main:FAN0" {
+    heater "hotend"
+    on-above 50
+}
+// FAN2 = part cooling (M106/M107).
 fan "fan2" output="main:FAN2"

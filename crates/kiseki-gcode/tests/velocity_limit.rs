@@ -20,7 +20,7 @@ fn config() -> PrinterConfig {
         PrinterConfig::load(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
-                .join("configs/printers/ender3-skr-mini.kdl"),
+                .join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::<PathBuf>::new(),
                 ..Default::default()

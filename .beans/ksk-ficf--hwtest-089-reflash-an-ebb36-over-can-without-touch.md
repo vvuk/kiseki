@@ -13,7 +13,7 @@ Hardware test 89 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EBB36 CAN V1.2 (75-89)"; the test itself names no bean)
 
-**Image:** the config's image: `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main` for `ender3-eddy-hwtest.kdl`, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` for `ender3-hwtest.kdl` (reflash when you switch).
+**Image:** the config's image: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`.
 
 - [ ] **Closes:** the normal flashing path in `fw/README.md` ("Flash the
   EBB36").

@@ -53,8 +53,8 @@ kiseki-device clock        # rate 10000638.2 Hz (+63.82 ppm), max residual 59 ti
 A whole simulated printer from a config, homed and moved in virtual time:
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl check
-kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim \
+kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
+kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     exec M17 G28 "G1 X50 Y50 F6000" M114
 ```
 

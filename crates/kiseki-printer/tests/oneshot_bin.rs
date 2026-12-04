@@ -22,7 +22,7 @@ fn root() -> PathBuf {
 }
 
 fn config() -> PathBuf {
-    root().join("configs/printers/ender3-skr-mini.kdl")
+    root().join("configs/printers/ender3-skr-mini-test-fixture.kdl")
 }
 
 static DIRS: AtomicU32 = AtomicU32::new(0);
@@ -511,7 +511,7 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
         Dir::new("latch-r"),
         Dir::new("latch-x"),
     );
-    let dir = xdg.0.join("kiseki/ender3-skr-mini");
+    let dir = xdg.0.join("kiseki/ender3-skr-mini-test-fixture");
     std::fs::create_dir_all(&dir).unwrap();
     let latch = dir.join("estop-latched");
     std::fs::write(&latch, "estop from the API\n").unwrap();

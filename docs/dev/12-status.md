@@ -19,7 +19,8 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   against simulated bootloaders).
 * **Hardware:** the SKR Mini E3 V3.0 in an Ender 3 and a BTT Eddy USB
   (RP2040) on the same printer. Session of 2026-11-30
-  (`configs/printers/ender3-hwtest.kdl`): two fans on hardware PWM, both
+  (then `ender3-hwtest.kdl`; the session configs are merged into
+  `configs/printers/ender3-skr-mini-eddy.kdl` since 2026-12-03): two fans on hardware PWM, both
   thermistors, the TMC2209s over UART, X/Y/Z holding, X and Y moved and
   homed, a 40 mm XY square from G-code. Sessions of 2026-12-02
   (`ender3-heat-hwtest.kdl`, `ender3-eddy-usb-hwtest.kdl`): the watchdog

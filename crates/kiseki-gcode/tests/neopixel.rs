@@ -23,7 +23,8 @@ fn root() -> PathBuf {
 /// The Ender 3 example with `extra` appended.
 fn load(test: &str, extra: &str) -> PrinterConfig {
     let mut text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     // The example's own chain, if any, is replaced by the test's.
     if let Some(i) = text.find("\nneopixel ") {
         let end = text[i + 1..]
@@ -217,7 +218,8 @@ fn chain_beyond_the_device_buffer_is_refused() {
 /// to be dropped silently when the thermal bring-up skipped the device).
 fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
     let mut text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let a = text.find("heater \"hotend\"").unwrap();
     let b = text.find("// An addressable LED strip").unwrap();
     text.replace_range(a..b, "");
@@ -365,7 +367,8 @@ fn index_errors_say_what_is_wrong() {
 #[test]
 fn queued_colour_follows_a_shaped_move() {
     let base =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     // Device ticks: the simulator's default tick rate.
     let tick_hz = 10_000_000.0;
     // (first step, last step, red frame start) of one move and a colour

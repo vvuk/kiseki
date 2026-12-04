@@ -68,11 +68,11 @@ config (`--serial`, `--can`, `devices`) take any image. Where an entry below
 says "the default image" and then runs a config, build the config's image
 instead (the hardware session of 2026-11-30 ran before this check existed).
 
-The image of a config is the image of its options, not of the printer: the three
-Ender 3 configs derive different options (`ender3-skr-mini.kdl`: eddy probe on
-EXP1.4/EXP1.5 at 400 kHz with external pull-ups and the LED driver;
-`ender3-hwtest.kdl`: no eddy probe and no LED driver; `ender3-eddy-hwtest.kdl`:
-EXP1.8/EXP1.6 at 100 kHz on the internal pull-ups, no LED driver), and a Trident
+The image of a config is the image of its options, not of the printer: the two
+Ender 3 configs derive different options (`ender3-skr-mini-test-fixture.kdl`, the
+simulator fixture: eddy probe on EXP1.4/EXP1.5 and the LED driver;
+`ender3-skr-mini-eddy.kdl`, the real printer: no eddy probe on `main` (the Eddy USB
+is its own device) and no LED driver), and a Trident
 has one image per device. **Switching between configs on the same board needs a
 reflash** with the other config's image. The image now on the bench board predates
 the build-option check (it reports only the board and link): the first

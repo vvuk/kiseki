@@ -13,11 +13,11 @@ Hardware test 58 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: ksk-ps5w
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-ps5w (timing).
 - **Do:** with the daemon `kiseki-printer --config
-  configs/printers/ender3-skr-mini.kdl` running and both heaters holding
+  configs/printers/ender3-skr-mini-test-fixture.kdl` running and both heaters holding
   temperature (`kiseki-cli gcode 'M140 S60'`, `kiseki-cli gcode 'M104
   S200'`, wait for them), run the square program (`kiseki-cli enable`,
   `kiseki-cli batch configs/printers/square.gcode --stats`) and read the

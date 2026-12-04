@@ -13,7 +13,7 @@ Hardware test 220 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-2j7t
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - **Energised:** X and Y drivers enabled and homed before the reload
   (the reload releases them). No heater, no Z, no E.
@@ -24,7 +24,7 @@ Implementation: ksk-2j7t
   motors released) and brings the board up again with the new config;
   a reload after an `estop` comes up halted and latched.
 - **Equipment:** as #197 (`$C` is `kiseki-cli`); a copy of
-  `configs/printers/ender3-hwtest.kdl` the daemon was started with, to edit.
+  `configs/printers/ender3-skr-mini-eddy.kdl` the daemon was started with, to edit.
 - **Do:**
 
   ```sh

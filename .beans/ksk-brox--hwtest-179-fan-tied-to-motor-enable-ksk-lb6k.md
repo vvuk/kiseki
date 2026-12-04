@@ -13,7 +13,7 @@ Hardware test 179 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-lb6k
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 Host-side rule; nothing new in the firmware. Needs a board with drivers
 powered (motors may stay unplugged if the drivers tolerate it; otherwise

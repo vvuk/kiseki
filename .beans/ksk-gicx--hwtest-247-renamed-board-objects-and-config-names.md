@@ -20,9 +20,9 @@ Implementation: ksk-xnrj
   (`spi-bus "SPI1-BUS"`, `input "ENDSTOP-PB6"`.., `i2c-bus "LDC-I2C"`),
   so every image built before it is refused at connect.
 - **Do:** reflash the SKR with `cargo build-fw
-  configs/printers/ender3-hwtest.kdl --device main` (Katapult; the
+  configs/printers/ender3-skr-mini-eddy.kdl --device main` (Katapult; the
   recovery as in Common setup), then `kiseki-printer --config
-  configs/printers/ender3-hwtest.kdl exec M114` (a one-shot bring-up; or
+  configs/printers/ender3-skr-mini-eddy.kdl exec M114` (a one-shot bring-up; or
   the daemon session the next test needs). Repeat for the Eddy USB with
   the 245 command.
 - **Expected:** the host connects and reports the new build hash

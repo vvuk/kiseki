@@ -18,12 +18,12 @@ Implementation: ksk-k3gr
   any height): the continuous far move, its stop at the range entry
   height, the checked steps after it, and every device kept alive over a
   40 s triggered move (with the Eddy USB the relay keepalive too).
-- **Config:** `configs/printers/ender3-eddy-usb-hwtest.kdl` (probe on the
+- **Config:** `configs/printers/ender3-skr-mini-eddy.kdl` (probe on the
   Eddy USB, no `home-max-approach`, `position-max 250`, homing `speed
   5`, `xy-position 117.5 117.5`: the coil goes to the bed centre for
   Z homing, user decision 2026-12-02), images as in 245/247.
 - **Do:** one daemon session (Z session rule: `kiseki-printer --config
-  configs/printers/ender3-eddy-usb-hwtest.kdl` running, the lines below in
+  configs/printers/ender3-skr-mini-eddy.kdl` running, the lines below in
   `kiseki-cli console`), `enable`, `home x y`,
   `home z` (no manual move: the config's `xy-position` puts the coil over
   the bed centre first), then `G1 Z200` and `home z` (the homed path from 200 mm).

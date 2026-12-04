@@ -11,9 +11,10 @@ use kiseki_config::Axis;
 
 #[test]
 fn single_approach_homes_on_the_fast_trigger() {
-    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl"))
-        .unwrap()
-        .replacen("second-speed 5\n", "second-approach #false\n", 1);
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replacen("second-speed 5\n", "second-approach #false\n", 1);
     let cfg = config_text("single-approach", &text);
     assert_eq!(
         cfg.axis(Axis::X).homing.as_ref().unwrap().second_speed,

@@ -28,7 +28,7 @@ fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../configs/printers/ender3-skr-mini.kdl"),
+                .join("../../configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),

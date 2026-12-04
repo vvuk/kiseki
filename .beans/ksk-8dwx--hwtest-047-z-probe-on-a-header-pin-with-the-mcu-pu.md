@@ -18,15 +18,15 @@ Hardware test 47 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02;
 
 Implementation: blt-hrs4
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** blt-hrs4 (header-pin trigger inputs, pull configuration).
 - **Needs:** tests 36-39. An NPN (open-collector) inductive probe or a
   plain switch to GND on the SKR `Z-PROBE` header, pin 2 (PC14).
-- **Do:** in `configs/printers/ender3-skr-mini.kdl` set axis Z's endstop to
+- **Do:** in `configs/printers/ender3-skr-mini-test-fixture.kdl` set axis Z's endstop to
   `endstop "main:Z-PROBE.2" trigger="low"` (the board default MCU pull
   for PC14 is up). Start the daemon `kiseki-printer --config
-  configs/printers/ender3-skr-mini.kdl`; from a second terminal
+  configs/printers/ender3-skr-mini-test-fixture.kdl`; from a second terminal
   `kiseki-cli endstops` with the probe open and triggered; then
   `kiseki-cli enable` and `kiseki-cli home z`. Stop the daemon (Ctrl-C),
   set `pull="none"` and repeat (the loader's warning is in the daemon's

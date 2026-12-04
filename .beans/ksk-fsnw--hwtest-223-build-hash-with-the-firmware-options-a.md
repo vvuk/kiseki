@@ -22,18 +22,18 @@ Implementation: ksk-9973
   connect with a text that says so; the plain debug CLI (no `--config`) still
   talks to both. Run on the simulator only so far (the two hashes of the
   build artefacts and of the host agree for the Ender 3 and Trident devices).
-- **Equipment:** the SKR on USB, `configs/printers/ender3-hwtest.kdl`, a way to flash (README.md).
+- **Equipment:** the SKR on USB, `configs/printers/ender3-skr-mini-eddy.kdl`, a way to flash (README.md).
 - **Do:**
 
   ```sh
   (cd fw && cargo build --release)   # a direct build: no options; flash fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
   # flash it, then:
   kiseki-device devices                                              # lists the device; build hash
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot bring-up
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main # the config's image
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M114   # one-shot bring-up
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main # the config's image
   # flash it, then:
   kiseki-device devices
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M114
   ```
 
 - **Pass:** with the direct-build image `devices` and the other
@@ -42,7 +42,7 @@ Implementation: ksk-9973
   firmware options (...) Rebuild and flash the firmware for this device
   (`cargo build-fw <printer config> --device main`)`; with the config's image
   the one-shot connects (exit 0).
-- **Also:** flash `cargo build-fw configs/printers/ender3-hwtest.kdl --device
+- **Also:** flash `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device
   main --features bench-stream` (a bench image of the config): the one-shot
   is refused with both hashes (cargo features are part of the hash); with
   `kiseki-printer --config ... --allow-firmware-mismatch exec M114` it prints

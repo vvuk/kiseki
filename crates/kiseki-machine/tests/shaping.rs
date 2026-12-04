@@ -184,7 +184,7 @@ fn residual_amplitude(u: &[f64], dt: f64, f: f64, zeta: f64) -> f64 {
 #[test]
 fn shaped_prints_end_exactly_on_every_target() {
     for (name, start) in [
-        ("ender3-skr-mini.kdl", [100.0, 100.0, 20.0]),
+        ("ender3-skr-mini-test-fixture.kdl", [100.0, 100.0, 20.0]),
         ("corexy-4z-ebb36.kdl", [150.0, 150.0, 20.0]),
     ] {
         let mut ends = Vec::new();
@@ -325,7 +325,7 @@ fn unshaped_run_at(
     motion_tick_ticks: Option<u32>,
 ) -> ((usize, u64), Vec<Request>) {
     // The stream was recorded without the example's LED strip.
-    let mut cfg = config_without_neopixels(test, "ender3-skr-mini.kdl");
+    let mut cfg = config_without_neopixels(test, "ender3-skr-mini-test-fixture.kdl");
     // The recorded streams date from when the example's Z stepper was
     // `invert-direction #true`; the example has since been corrected for
     // the real printer (2026-12-02), so pin the recorded direction here.
@@ -420,7 +420,7 @@ fn fitted_stream_stays_within_the_bound_of_the_exact_one() {
     };
     let (_, ex) = unshaped_run("exact-stream", exact, false);
     let (_, fitted) = unshaped_run("fitted-stream", same_plan, false);
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let tol = cfg.devices[0].merge_tolerance;
     let bound = tol + 2.0 * KINK_TOLERANCE + 2e-3;
     // Per motor, per stream (a run): positions after every tick.
@@ -475,7 +475,7 @@ fn fitted_stream_stays_within_the_bound_of_the_exact_one() {
 fn shaper_removes_the_residual_vibration_of_its_mode() {
     let (f, zeta) = (47.0, 0.1);
     let run = |sh: Option<ShaperConfig>| -> f64 {
-        let mut cfg = config("ender3-skr-mini.kdl");
+        let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         cfg.axes[0].input_shaper = sh;
         let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
         m.queue_move([Some(100.0), Some(100.0), None], None, 100.0)
@@ -524,7 +524,7 @@ fn shaper_removes_the_residual_vibration_of_its_mode() {
 fn advance_is_the_coefficient_times_the_filament_speed() {
     let (k, r, v) = (0.05, 0.04, 100.0);
     for x_shaper in [None, Some(shaper(ShaperKind::Mzv, 40.0))] {
-        let mut cfg = config("ender3-skr-mini.kdl");
+        let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         cfg.axes[0].input_shaper = x_shaper;
         let x = cfg.extruder.as_mut().unwrap();
         x.pressure_advance = k;
@@ -590,7 +590,7 @@ fn advance_is_the_coefficient_times_the_filament_speed() {
 #[test]
 fn advance_across_junctions_and_retractions() {
     let k = 0.05;
-    let mut cfg = config("ender3-skr-mini.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     let x = cfg.extruder.as_mut().unwrap();
     x.pressure_advance = k;
     x.pressure_advance_smooth_time = 0.02;
@@ -667,7 +667,7 @@ fn advance_across_junctions_and_retractions() {
 fn a_large_advance_slows_the_moves_within_the_extruder_limits() {
     let mut times = Vec::new();
     for k in [0.0, 0.5] {
-        let mut cfg = config("ender3-skr-mini.kdl");
+        let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         let x = cfg.extruder.as_mut().unwrap();
         x.max_velocity = 8.0;
         x.pressure_advance = k;
@@ -764,7 +764,7 @@ fn stops_and_dwells_end_at_rest_on_the_commanded_pose() {
 /// the next run.
 #[test]
 fn run_time_setters() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
     assert!(!m.shaping().active());
     assert!(
@@ -902,7 +902,7 @@ fn random_ops(m: &Machine, sim: &SimPrinter, start: [f64; 3], seed: u64, count: 
 #[test]
 fn random_operations_conserve_every_motor_position() {
     for (name, start) in [
-        ("ender3-skr-mini.kdl", [100.0, 100.0, 5.0]),
+        ("ender3-skr-mini-test-fixture.kdl", [100.0, 100.0, 5.0]),
         ("corexy-4z-ebb36.kdl", [150.0, 150.0, 5.0]),
     ] {
         for seed in [1u64, 2] {
@@ -1014,7 +1014,7 @@ fn stops_and_halts_inside_cubic_segments_leave_host_and_device_in_agreement() {
     for halt in [false, true] {
         for at in (300..2700).step_by(450) {
             let cfg = shaped(
-                "ender3-skr-mini.kdl",
+                "ender3-skr-mini-test-fixture.kdl",
                 ShaperKind::Mzv,
                 ShaperKind::Zvd,
                 0.04,

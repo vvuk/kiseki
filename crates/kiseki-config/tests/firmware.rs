@@ -235,9 +235,9 @@ fn typos_in_skipped_names_are_refused() {
 
 #[test]
 fn the_firmware_view_ignores_what_a_build_does_not_read() {
-    // A copy of the eddy-hwtest printer with a PLACEHOLDER in the offset: the
+    // A copy of the real Ender 3 with a PLACEHOLDER in the offset: the
     // full load refuses it, the firmware view does not.
-    let p = root().join("configs/printers/ender3-eddy-hwtest.kdl");
+    let p = root().join("configs/printers/ender3-skr-mini-eddy.kdl");
     let text = std::fs::read_to_string(&p).unwrap();
     let blank = text.replace(
         "offset x=-40 y=-10",
@@ -248,22 +248,19 @@ fn the_firmware_view_ignores_what_a_build_does_not_read() {
     let full = PrinterConfig::load(&p, &opts()).unwrap_err().to_string();
     assert!(full.contains("PLACEHOLDER"), "{full}");
     let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
-    assert_eq!(v.devices.len(), 1);
+    assert_eq!(v.devices.len(), 2);
     let probe = v.eddy_probe.unwrap();
-    assert_eq!(probe.device, 0);
-    assert_eq!(probe.pin_refs, Some(("EXP1.8".into(), "EXP1.6".into())));
-    assert!(matches!(
-        probe.bus,
-        kiseki_config::eddy_probe::EddyProbeBusConfig::Pins { .. }
-    ));
+    assert_eq!(probe.device, 1);
     assert!(v.neopixels.is_empty());
 }
 
 #[test]
 fn the_example_printers_load_as_firmware_views() {
-    let ender =
-        PrinterConfig::load_firmware(root().join("configs/printers/ender3-skr-mini.kdl"), &opts())
-            .unwrap();
+    let ender = PrinterConfig::load_firmware(
+        root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        &opts(),
+    )
+    .unwrap();
     let p = ender.eddy_probe.unwrap();
     assert_eq!(p.device, 0);
     assert_eq!(p.pin_refs, Some(("EXP1.4".into(), "EXP1.5".into())));
@@ -343,7 +340,7 @@ fn a_remove_of_a_skipped_node_that_is_not_there_is_refused_as_in_the_full_load()
 
 #[test]
 fn the_full_load_reads_the_node_and_the_property_too() {
-    let text = std::fs::read_to_string(root().join("configs/printers/ender3-hwtest.kdl"))
+    let text = std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-eddy.kdl"))
         .unwrap()
         .replace(
             "link \"usb\" id=\"jv4d97r6md1r\"",

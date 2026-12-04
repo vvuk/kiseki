@@ -128,7 +128,8 @@ fn idle_usb_and_can_session_holds_ten_minutes() {
 #[test]
 fn idle_single_usb_session_holds_ten_minutes() {
     let text =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     slow(&mut so);
     idle_ten_minutes("liveness-ender3", &text, so);
@@ -137,7 +138,8 @@ fn idle_single_usb_session_holds_ten_minutes() {
 #[test]
 fn idle_session_with_a_probe_only_rp2040_holds_ten_minutes() {
     let text = eddy_usb(
-        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap(),
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
     );
     let mut so = sim_opts([100.0, 100.0, 10.0]);
     slow(&mut so);
@@ -147,7 +149,8 @@ fn idle_session_with_a_probe_only_rp2040_holds_ten_minutes() {
 // ---- bare configs: only the lifeline can hold the drivers ----
 
 fn ender3_text() -> String {
-    std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+        .unwrap()
 }
 
 #[test]

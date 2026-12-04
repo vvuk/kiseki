@@ -103,8 +103,11 @@ axis "z" {
 
 #[test]
 fn example_printers_load() {
-    let c =
-        PrinterConfig::load(root().join("configs/printers/ender3-skr-mini.kdl"), &opts()).unwrap();
+    let c = PrinterConfig::load(
+        root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        &opts(),
+    )
+    .unwrap();
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::Cartesian);
     assert_eq!(c.steppers.len(), 4);
@@ -177,7 +180,7 @@ fn example_printers_load() {
     );
     assert!(
         p.calibration_file
-            .ends_with("configs/printers/ender3-skr-mini.eddy-probe.kdl")
+            .ends_with("configs/printers/ender3-skr-mini-test-fixture.eddy-probe.kdl")
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -618,7 +621,7 @@ fn mutated_configs_never_panic() {
         (x % m.max(1) as u64) as usize
     };
     for which in [
-        "configs/printers/ender3-skr-mini.kdl",
+        "configs/printers/ender3-skr-mini-test-fixture.kdl",
         "configs/sim/corexy-4z-ebb36.kdl",
     ] {
         let src: Vec<char> = std::fs::read_to_string(root().join(which))
@@ -2062,7 +2065,8 @@ fn bed_mesh_loads_and_diagnostics() {
     // The eddy probe on the Ender: the reading height must stay inside the
     // calibration.
     let ender =
-        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini.kdl")).unwrap();
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
     let c = load("bm-ender", &[("printer.kdl", &ender)]).unwrap();
     assert_eq!(c.bed_mesh.as_ref().unwrap().count, (5, 5));
     let e = errors(
@@ -2276,82 +2280,40 @@ fn neopixel_errors_are_explained() {
     }
 }
 
-/// The first-run eddy config for the Ender 3 loads as committed (both its
-/// former blanks were filled 2026-12-02: the Z direction and the probe
-/// offset), with the probe homing Z, the small Z travel and the first-run
-/// approach bound. The placeholder mechanism still stops the loader: a
-/// "PLACEHOLDER" string written into a copy of the text is refused at its
+/// The real Ender 3 (`ender3-skr-mini-eddy.kdl`, user decision 2026-12-03)
+/// loads as committed, with the hardware-measured values it merges: two
+/// devices, Z homed by the Eddy USB probe, the measured directions and
+/// both heaters. The placeholder mechanism still stops the loader at its
 /// line.
 #[test]
-fn ender3_eddy_hwtest_loads_and_a_placeholder_still_stops_the_loader() {
-    let path = root().join("configs/printers/ender3-eddy-hwtest.kdl");
+fn ender3_skr_mini_eddy_loads_and_a_placeholder_still_stops_the_loader() {
+    let path = root().join("configs/printers/ender3-skr-mini-eddy.kdl");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        !text
-            .lines()
-            .any(|l| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//")),
-        "the committed file has no placeholder left"
-    );
-    PrinterConfig::load(&path, &opts()).unwrap();
+    let c = PrinterConfig::load(&path, &opts()).unwrap();
+    assert_eq!(c.devices.len(), 2);
+    let p = c.eddy_probe.as_ref().unwrap();
+    assert_eq!(p.offset, (-40.0, -10.0));
+    assert_eq!(p.max_approach, None);
+    let st = |n: &str| c.steppers.iter().find(|s| s.name == n).unwrap();
+    assert_eq!(st("stepper-z").rotation_distance, 8.0);
+    assert!(!st("stepper-z").invert);
+    assert!(st("stepper-x").invert && st("stepper-y").invert);
+    assert!(st("extruder").invert, "measured 2026-12-02");
+    assert_eq!(st("extruder").rotation_distance, 33.5);
+    let names: Vec<_> = c.heaters.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["hotend", "bed"]);
     let blank = text.replace(
         "offset x=-40 y=-10",
         "offset x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"",
     );
     assert_ne!(blank, text, "the offset line is not found");
-    let e = load("eddy-hwtest-blank", &[("p.kdl", &blank)]).unwrap_err();
+    let e = load("skr-mini-eddy-blank", &[("p.kdl", &blank)]).unwrap_err();
     let line = blank
         .lines()
         .position(|l| l.contains("\"PLACEHOLDER\"") && !l.trim_start().starts_with("//"))
         .unwrap()
         + 1;
     assert!(e.to_string().contains(&format!("p.kdl:{line}:")), "{e}");
-    let filled = text.clone();
-    let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
-    let p = c.eddy_probe.as_ref().unwrap();
-    assert_eq!(p.max_approach, Some(10.0));
-    assert_eq!(p.clock_hz, 12.0e6);
-    assert_eq!(p.fref_divider, 1);
-    assert_eq!(c.axis(kiseki_config::Axis::Z).max, 30.0);
-    // User decisions 2026-12-01: Z rotation distance 8, EXP1.8/EXP1.6
-    // (PA9/PA10) at 100 kHz on the internal pull-ups, a faulted machine
-    // never releases on its own.
-    let z = c.steppers.iter().find(|s| s.name == "stepper-z").unwrap();
-    assert_eq!(z.rotation_distance, 8.0);
-    assert!(matches!(
-        &p.bus,
-        kiseki_config::eddy_probe::EddyProbeBusConfig::Pins { scl, sda } if scl == "PA9" && sda == "PA10"
-    ));
-    assert_eq!(
-        p.wire_bus(),
-        kiseki_proto::EddyProbeBus::Pins {
-            scl: 0x09,
-            sda: 0x0A
-        }
-    );
-    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
-    assert_eq!(p.address, 0x2a);
-    assert_eq!(p.offset, (-40.0, -10.0));
-    assert_eq!(c.machine.faulted_release, None);
-    // 100 kHz: 2 ms poll, about 10.1 ms worst-case stop latency.
-    assert!((p.poll_s() - 0.002).abs() < 1e-12);
-    assert!(
-        (p.stop_latency_s() - 0.010_056).abs() < 1e-9,
-        "{}",
-        p.stop_latency_s()
-    );
-    // Only standard and fast mode.
-    let bad = filled.replace("speed-khz 100", "speed-khz 200");
-    assert_ne!(bad, filled);
-    let e = load("eddy-hwtest-khz", &[("p.kdl", &bad)]).unwrap_err();
-    assert!(e.to_string().contains("speed-khz"), "{e}");
-    // Defaults: 400 kHz, external pull-ups, 8 ms.
-    let def = filled
-        .replace("speed-khz 100", "")
-        .replace("internal-pull-ups #true", "");
-    let c = load("eddy-hwtest-def", &[("p.kdl", &def)]).unwrap();
-    let p = c.eddy_probe.as_ref().unwrap();
-    assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
-    assert!((p.stop_latency_s() - 0.008).abs() < 1e-12);
 }
 
 /// The old eddy-probe names (before the rename, ksk-hycy) are refused with

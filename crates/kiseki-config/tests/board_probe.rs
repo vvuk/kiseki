@@ -22,10 +22,10 @@ fn eddy_board(probe: &str) -> String {
     )
 }
 
-/// The Ender 3 bench machine plus an Eddy USB device on `board`, then `tail`.
+/// The Ender 3 without a probe (`tests/data/ender3-no-probe.kdl`) plus an Eddy USB device on `board`, then `tail`.
 fn printer(board: &str, tail: &str) -> String {
     format!(
-        "include \"ender3-hwtest.kdl\"\nformat-version 1\ndevice \"eddy\" board=\"{board}\" {{\n    link \"usb\" id=\"eddy\"\n}}\n{tail}\n"
+        "include \"ender3-no-probe.kdl\"\nformat-version 1\ndevice \"eddy\" board=\"{board}\" {{\n    link \"usb\" id=\"eddy\"\n}}\n{tail}\n"
     )
 }
 
@@ -44,7 +44,7 @@ fn dir(test: &str, files: &[(&str, &str)]) -> (PathBuf, LoadOptions) {
     .unwrap();
     let opts = LoadOptions {
         board_dirs: vec![d.clone(), root().join("configs/boards")],
-        include_dirs: vec![root().join("configs/printers")],
+        include_dirs: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data")],
     };
     (d, opts)
 }

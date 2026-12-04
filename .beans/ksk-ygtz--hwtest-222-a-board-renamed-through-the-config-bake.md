@@ -22,12 +22,12 @@ Implementation: ksk-i0s8
   (`previous-id=`) instead of only "not found". Run on the simulator only so
   far.
 - **Equipment:** the SKR on USB, the printer config of the first hardware
-  session (`configs/printers/ender3-hwtest.kdl`), a copy of it with a new `id=`
+  session (`configs/printers/ender3-skr-mini-eddy.kdl`), a copy of it with a new `id=`
   and `previous-id="jv4d97r6md1r"`, a debug probe or Katapult to flash.
 - **Do:**
 
   ```sh
-  cp configs/printers/ender3-hwtest.kdl /tmp/ender3-renamed.kdl
+  cp configs/printers/ender3-skr-mini-eddy.kdl /tmp/ender3-renamed.kdl
   # edit /tmp/ender3-renamed.kdl: link "usb" id="renamed-skr" previous-id="jv4d97r6md1r"
   # run from the repository top; the copy is outside configs/, so it needs the board directory
   B="--board-dir $PWD/configs/boards"

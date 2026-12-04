@@ -1,7 +1,7 @@
 ; Heating test program: what a slicer start sequence does with the
 ; heaters, then a short move sequence and a cool-down. M104/M140/M106/M107
 ; are queued: they take effect at their point of the print.
-; kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/heat.gcode
+; kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/heat.gcode
 M140 S60            ; bed target, no wait
 M104 S150           ; hotend preheat, no wait
 G28                 ; home while heating

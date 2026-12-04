@@ -335,11 +335,8 @@ fn a_missing_board_does_not_cascade_into_homing_errors() {
 #[test]
 fn the_example_configs_load_with_no_option() {
     for f in [
-        "printers/ender3-skr-mini.kdl",
-        "printers/ender3-hwtest.kdl",
-        "printers/ender3-heat-hwtest.kdl",
-        "printers/ender3-eddy-hwtest.kdl",
-        "printers/ender3-eddy-usb-hwtest.kdl",
+        "printers/ender3-skr-mini-test-fixture.kdl",
+        "printers/ender3-skr-mini-eddy.kdl",
         "printers/trident-octopus-ebb36.kdl",
         "sim/corexy-4z-ebb36.kdl",
         "sim/sovol-zero-sim.kdl",
@@ -354,7 +351,7 @@ fn the_example_configs_load_with_no_option() {
 fn a_config_copied_outside_the_repo_needs_board_dir() {
     let d = dir("copied");
     std::fs::copy(
-        root().join("configs/printers/ender3-skr-mini.kdl"),
+        root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
         d.join("p.kdl"),
     )
     .unwrap();

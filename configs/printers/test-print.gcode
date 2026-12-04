@@ -1,5 +1,5 @@
 ; Generated test print (kiseki-gcode example gen_test_print).
-; Run: kiseki-printer --config configs/printers/ender3-skr-mini.kdl --sim run configs/printers/test-print.gcode
+; Run: kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/test-print.gcode
 ;FLAVOR:Marlin
 M73 P0 R4
 M117 Test print

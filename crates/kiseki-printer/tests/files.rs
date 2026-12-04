@@ -31,7 +31,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: Vec::new(),
@@ -68,7 +68,12 @@ fn spawn_sim(clock: &Clock, seed: u64, data: &Path) -> (Daemon, kiseki_printer::
         start: Some([100.0, 100.0, 10.0]),
         ..SimOptions::default()
     });
-    let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, data.join("gcode"));
+    let mut opts = DaemonOptions::new(
+        "ender3-skr-mini-test-fixture",
+        Ok(config()),
+        source,
+        data.join("gcode"),
+    );
     opts.job_status_interval = Duration::from_millis(100);
     opts.journal_file = Some(data.join("job.json"));
     (Daemon::spawn(clock, opts).unwrap(), sim)
@@ -552,7 +557,12 @@ fn estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file() {
         ..SimOptions::default()
     });
     let latch = data.join("estop-latched");
-    let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, data.join("gcode"));
+    let mut opts = DaemonOptions::new(
+        "ender3-skr-mini-test-fixture",
+        Ok(config()),
+        source,
+        data.join("gcode"),
+    );
     opts.latch_file = Some(latch.clone());
     let d = Daemon::spawn(&clock, opts).unwrap();
     let c = d.handle().client();

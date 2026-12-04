@@ -22,16 +22,16 @@ Implementation: ksk-67fo
   the tty's `TIOCEXCL` clears on the owner's last close (a pty held open
   by the simulator never clears it).
 - **Equipment:** the SKR on USB with its normal image
-  (`cargo build-fw configs/printers/ender3-hwtest.kdl --device main`),
-  `configs/printers/ender3-hwtest.kdl`.
+  (`cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main`),
+  `configs/printers/ender3-skr-mini-eddy.kdl`.
 - **Do:**
 
   ```sh
-  target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # idle
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114        # refused (one-shot, exit 3, owner hint)
+  target/release/kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # idle
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M114        # refused (one-shot, exit 3, owner hint)
   kiseki-device --serial /dev/ttyACM0 identify                                   # refused (other name)
   kiseki-device --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
-  target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
+  target/release/kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl --socket /tmp/b.sock --no-listen &
   kiseki-cli --socket /tmp/b.sock status                                      # no-device, owner named
   kiseki-cli reconnect                                               # first daemon: idle again; b still no-device
   kill -KILL <pid of the first daemon>
@@ -58,7 +58,7 @@ Implementation: ksk-67fo
   #   board enumerates may instead say "changed while it was being
   #   opened": also a refusal, nothing sent).
   # A board reset by its button while a daemon session (with `kiseki-cli console` attached) owns it:
-  kill -TERM <daemon>; kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # then: kiseki-cli console
+  kill -TERM <daemon>; kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # then: kiseki-cli console
   #   in another shell, after pressing reset: kiseki-device --serial /dev/ttyACM0 identify -> refused (kiseki-printer)
   ```
 

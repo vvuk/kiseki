@@ -22,13 +22,13 @@ Implementation: ksk-ymwh
 - **Do:**
 
   ```sh
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # the daemon, idle
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl &   # the daemon, idle
   kiseki-cli enable                                               # X (and every driver) holds
   kill -KILL %1      # no shutdown: X keeps holding until the host-loss timeout (the daemon's lock goes with it)
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect the refusal
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash   # expect the refusal
   # power-cycle, then double-press reset within 0.5 s: Katapult waits
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect: not found, refused
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --port /dev/serial/by-path/<katapult node>
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash   # expect: not found, refused
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --port /dev/serial/by-path/<katapult node>
   ```
 
 - **Expected:** step 1 `motor 0 is enabled and holding ... Nothing was

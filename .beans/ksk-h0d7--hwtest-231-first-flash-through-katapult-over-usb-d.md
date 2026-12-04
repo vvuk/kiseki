@@ -37,17 +37,17 @@ Open issue: ksk-pkgs (the recorded result failed part of this test).
   the USB id Katapult enumerates with, the time it takes to appear on the
   same USB port path, the new image starting after COMPLETE.
 - **Equipment:** the SKR on USB in the Ender 3 with Katapult at
-  `0x0800_0000` (application at `0x0800_2000`), `configs/printers/ender3-hwtest.kdl`,
+  `0x0800_0000` (application at `0x0800_2000`), `configs/printers/ender3-skr-mini-eddy.kdl`,
   a Kiseki image of this schema on the board (else the run uses the
   1200-baud touch and asks about the unknown state: answer only after
   checking the drivers are off).
 - **Do:**
 
   ```sh
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print   # the plan; touches nothing
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print   # the plan; touches nothing
   ls -l /dev/serial/by-id/; lsusb                                                   # before
-  cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash           # answer y
-  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot: brings the board up once, exit 0
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash           # answer y
+  kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl exec M114   # one-shot: brings the board up once, exit 0
   ```
 
 - **Expected:** `--print` says `method katapult (bootloader katapult, USB

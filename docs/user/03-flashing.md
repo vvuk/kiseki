@@ -12,8 +12,8 @@ picks another.
 | Eddy USB (RP2040) | `rp2040-rom` | `--uf2-dir` (a drive you mounted) |
 
 ```sh
-cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print   # the plan; touches nothing
-cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print   # the plan; touches nothing
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash
 ```
 
 References: [`fw/README.md`](../../fw/README.md),
@@ -101,7 +101,7 @@ to skip the question). Without a printer config give the interface and id:
 ## Debug probe (probe-rs)
 
 ```sh
-cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
 ```
 
 Exactly one probe must be attached, or name it with `--probe`. Before
@@ -144,7 +144,7 @@ Without access the flash stops before writing and prints the rule.
 **A running board** (the usual case):
 
 ```sh
-cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device eddy --flash
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash
 ```
 
 The tool asks the firmware to reboot into the ROM, takes only the boot

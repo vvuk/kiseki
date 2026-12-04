@@ -21,7 +21,7 @@ use std::time::Duration;
 const TARGET: Duration = Duration::from_millis(100);
 
 fn ender() -> (Arc<Machine>, SimPrinter) {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 10.0]));
     (Arc::new(m), sim)
 }

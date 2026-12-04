@@ -10,7 +10,7 @@ Board definition files are separate:
 ## Format 1 (implemented, PROPOSED vocabulary)
 
 `kiseki-printer --config FILE check` loads, checks and summarises a file.
-Examples: `configs/printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
+Examples: `configs/printers/ender3-skr-mini-test-fixture.kdl` (cartesian, SKR Mini E3 V3.0 on
 USB), `configs/sim/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
 simulator-only 7-port mainboard `configs/sim/kiseki-sim-mainboard`,
 Z probe on the EBB36's `Probe` header pin on CAN).
@@ -898,7 +898,7 @@ eddy-probe "eddy" bus="probe" {           // the printer bus above
     home-max-approach 50    // mm, 1..1000, optional (default unset: the Z travel plus 2 x retract): a tighter bound on the approach with Z unhomed (PROPOSED)
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position; required without one)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
-    calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
+    calibration "ender3-skr-mini-test-fixture.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
 }
 axis "z" {

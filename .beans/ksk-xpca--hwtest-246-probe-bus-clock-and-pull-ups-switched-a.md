@@ -23,16 +23,16 @@ Implementation: ksk-i5di
   (`fw/kiseki-fw-rp/src/ldc1612.rs`). Tested on the host (mock bus,
   `ldc1612_task_tests.rs`) and the simulator only.
 - **Prerequisites:** the images flashed (the user or the bench agent):
-  `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main
-  --flash` and `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl
+  `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main
+  --flash` and `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl
   --device eddy --flash` (check each with `--print` first). Both change
   their build hash with this branch (the Eddy USB board file changed; see 245).
-  The Eddy USB bench config (`ender3-eddy-usb-hwtest.kdl`) now runs the
+  The Eddy USB bench config (`ender3-skr-mini-eddy.kdl`) now runs the
   board at 400 kHz with external pull-ups (it ran 100 kHz/internal on
   `main` through its build options); the config summary line shows it.
 - **Do (SKR):** with the config as it is (`speed-khz 100; internal-pull-ups
   #true`), start the daemon `kiseki-printer --config
-  configs/printers/ender3-eddy-hwtest.kdl` (never enables) and from a
+  configs/printers/ender3-skr-mini-eddy.kdl` (never enables) and from a
   second terminal `for i in $(seq 30); do kiseki-cli eddy status; sleep 1;
   done`: chip ids, 30 s of readings. Then edit the bus to
   `speed-khz 400; internal-pull-ups #false`, `kiseki-cli reload` (the
@@ -41,7 +41,7 @@ Implementation: ksk-i5di
   analyser on SCL, measure the clock in each run. Stop the daemon with
   Ctrl-C at the end.
 - **Do (Eddy USB):** the bench config as is (board bus, 400 kHz, pull-ups
-  off), the same way (daemon on `configs/printers/ender3-eddy-usb-hwtest.kdl`,
+  off), the same way (daemon on `configs/printers/ender3-skr-mini-eddy.kdl`,
   `kiseki-cli eddy status` once a second): chip ids and 60 s of readings;
   then add `i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100;
   internal-pull-ups #true; }`, `kiseki-cli reload` and repeat without

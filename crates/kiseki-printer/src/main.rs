@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn the_simulator_writes_its_eddy_calibration_to_the_temp_dir() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let cfg = root.join("configs/printers/ender3-skr-mini.kdl");
+        let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
         let file = |sim| {
             load_config(&cfg, &[], &[], sim)
                 .ok()
@@ -1431,7 +1431,7 @@ mod tests {
     #[test]
     fn a_missing_board_dir_is_a_config_error_even_when_the_board_is_found() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let cfg = root.join("configs/printers/ender3-skr-mini.kdl");
+        let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
         assert!(load_config(&cfg, &[], &[], true).is_ok());
         let e = load_config(&cfg, &[PathBuf::from("/nonexistent-board-dir")], &[], true)
             .err()

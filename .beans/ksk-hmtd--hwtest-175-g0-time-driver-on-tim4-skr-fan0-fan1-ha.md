@@ -13,7 +13,7 @@ Hardware test 175 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-8syf
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 **Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `configs/printers/ender3-hwtest.kdl`):** second item: no analyser on PC6/PC7/PB15; watched by ear: FAN0 (heat-break fan) and FAN2 (part cooling) spin at 50 %, 100 %, 25 % (audible speed difference) and stop at 0 %; the other fan stays still. Both warble audibly at 50 % and 25 % (100 Hz PWM, bean ksk-vr0m). FAN1 not connected. Boot log (first item): `fan PWM on TIM3: 100000 mHz ...` and `fan PWM on TIM15: ...` lines present. Frequency not measured.
 

@@ -56,7 +56,7 @@ fn temp_dir() -> PathBuf {
 fn ender3() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),

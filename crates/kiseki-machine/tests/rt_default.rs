@@ -14,7 +14,7 @@ use kiseki_machine::*;
 
 #[test]
 fn simulated_links_never_request_realtime() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     // The config default is "requested" (for real devices).
     assert!(cfg.machine.realtime_priority);
     assert_eq!(HubConfig::realtime().rt_priority, Some(DEFAULT_RT_PRIORITY));

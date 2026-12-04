@@ -13,7 +13,7 @@ Hardware test 226 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: ksk-12l3
 
-**Image:** the config's image, `cargo build-fw configs/printers/ender3-hwtest.kdl --device main` (Common setup).
+**Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main` (Common setup).
 
 - **Energised:** X and Y drivers enabled and homed; the air print of #224
   (XY moves only, no heater switched, no extrusion); FAN0 (`part`) switched

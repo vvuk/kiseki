@@ -32,7 +32,7 @@ fn root() -> PathBuf {
 fn config() -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/ender3-skr-mini.kdl"),
+            root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -103,7 +103,8 @@ impl Rig {
                 )
             }
         });
-        let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, &dir);
+        let mut opts =
+            DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
         opts.telemetry = tap.map(|l| {
             Tap::bind(TapOptions {

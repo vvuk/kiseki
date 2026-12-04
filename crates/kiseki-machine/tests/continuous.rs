@@ -47,7 +47,7 @@ fn check_end(m: &Machine, sim: &SimPrinter, t: [f64; 3]) {
 
 #[test]
 fn stop_at_corners_streams_every_move_in_one_run() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let so = sim_opts([100.0, 100.0, 20.0]);
     let q = QueueOptions {
         stop_at_corners: true,
@@ -132,7 +132,7 @@ fn lookahead_keeps_speed_through_shallow_corners() {
 
 #[test]
 fn input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let so = sim_opts([100.0, 100.0, 20.0]);
     let (m, sim) = bring_up_with(&cfg, &so, QueueOptions::default());
     let pts = zigzag(10);
