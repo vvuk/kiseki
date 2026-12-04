@@ -70,7 +70,7 @@ board resources as `main:<name>`.
 |---|---|
 | `link "usb" id="<device id>"` | USB, found by device id (`kiseki-device devices` lists it) |
 | `link "usb" path="/dev/serial/by-id/..."` | a serial port by path |
-| `link "can" interface="can0" id="<device id>"` | CAN, found by discovery |
+| `link "can" interface="can0" id="<device id>"` | CAN, found by discovery; `kiseki-printer` must be built with `--features socketcan` |
 | `link "usb" sim=#true` | a simulated device |
 
 The `id=` is also baked into the firmware built for this device

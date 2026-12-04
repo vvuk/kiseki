@@ -17,5 +17,5 @@ Firmware: `cargo build-fw btt-ebb36-v1.2 --board`
 image flashed over ROM DFU at `0x0800_0000`); `--config-node 'link "usb"'` for the USB-C bench image;
 `--config-node 'firmware { status-pin "PB9" }'` keeps SWD/RTT usable (the board LED is on SWDIO).
 Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
-`fw/README.md` "CAN link"; `kiseki-cli` built with `--features socketcan`;
+`fw/README.md` "CAN link"; `kiseki-device` (and `kiseki-printer` for daemon steps) built with `--features socketcan`;
 `candump -e can0` in a second terminal. Beans: blt-1x5e, ksk-11xe.

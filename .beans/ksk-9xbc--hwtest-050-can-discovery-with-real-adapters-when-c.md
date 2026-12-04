@@ -19,10 +19,9 @@ Implementation: ksk-v79r, blt-1x5e, ksk-11xe
   or a CAN bridge mainboard, `can0` up at 1 Mbit/s (`ip link set can0 type
   can bitrate 1000000`, firmware built with the default
   `bitrate=` of the `--config-node` link); `kiseki-device` and
-  `kiseki-printer` built with CAN in one invocation (`cargo build -p
-  kiseki-printer -p kiseki-device --features kiseki-device/socketcan`:
-  `kiseki-printer` has no `socketcan` feature of its own and gets SocketCAN
-  only through this shared build); `candump can0` in a second terminal.
+  `kiseki-printer` built with CAN (`cargo build --release -p kiseki-printer
+  -p kiseki-device --features kiseki-printer/socketcan,kiseki-device/socketcan`;
+  each has its own `socketcan` feature since the slice 6 gap round); `candump can0` in a second terminal.
 - **Do:**
 
   ```sh
