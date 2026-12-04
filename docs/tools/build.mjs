@@ -35,7 +35,8 @@ const docsDir = path.resolve(here, '..');
 const args = process.argv.slice(2);
 let outDir = path.join(docsDir, '_site');
 // Base URL for links into the repository (a published site has no
-// repository beside it), e.g. https://host/owner/repo/blob/main
+// repository beside it), e.g. https://host/owner/repo/blob/main. A bare
+// https://github.com/owner/repo is taken as its main branch.
 let repoUrl = null;
 const setDirs = [];
 for (let i = 0; i < args.length; i++) {
@@ -43,6 +44,7 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--repo-url') repoUrl = args[++i].replace(/\/+$/, '');
   else setDirs.push(args[i]);
 }
+if (repoUrl && /^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(repoUrl)) repoUrl += '/blob/main';
 if (setDirs.length === 0) setDirs.push('dev', 'user');
 
 // Names shown for known sets; any other directory is titled by its README.
@@ -228,8 +230,11 @@ function rewriteLink(href, ctx) {
   }
   // Anything else (source files, other documents) stays a link into the
   // repository, relative to where the page is written.
+  // GitHub shows a file under /blob/ and a directory under /tree/.
+  const isDir = fs.existsSync(target) && fs.statSync(target).isDirectory();
+  const base = repoUrl && isDir ? repoUrl.replace(/\/blob\/([^/]+)$/, '/tree/$1') : repoUrl;
   let rel = repoUrl
-    ? `${repoUrl}/${path.relative(path.resolve(docsDir, '..'), target).split(path.sep).join('/')}`
+    ? `${base}/${path.relative(path.resolve(docsDir, '..'), target).split(path.sep).join('/')}`
     : path.relative(path.dirname(ctx.outFile), target);
   return { href: rel + (frag ? `#${frag}` : ''), kind: 'repo' };
 }

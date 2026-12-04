@@ -31,7 +31,9 @@ heading; a leading number ("4. Motion") becomes the chapter number.
 Links from the guides to source files and other documents are written
 relative to the output directory, which only works with the repository
 beside the site. For a published copy pass `--repo-url` with the address
-those files are browsed at; the links then go there.
+those files are browsed at (`.../blob/main`); the links then go there. A
+bare `https://github.com/OWNER/REPO` is taken as its `main` branch, and a
+link to a directory goes to `/tree/`.
 
 The bookmark `gh-pages` holds a built site at its root with a `.nojekyll`
 file, on a commit with no parent in `main`, for GitHub Pages ("deploy
