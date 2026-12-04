@@ -112,7 +112,13 @@ budget or direction check, every moved axis unhomed (G-code
 `FORCE_MOVE X= Y= Z=`, `machine force-move z=-5`, daemon
 `machine.force_move`, `kiseki-cli force-move`); it replaces the
 eddy jog, its budget, `max-descent`, `reset-jog` and the stale-jog rule,
-and Z is brought to the bed with it for calibration. Tokens and extensions
+and Z is brought to the bed with it for calibration. Live G-code offset
+(ksk-d1rt, simulator only, hardware test 255; `docs/gcode-offset-proposal.md`):
+`SET_GCODE_OFFSET` / `GET_GCODE_OFFSET`, one offset per daemon session
+added to every move target from the next X/Y/Z move on (mesh looked up at
+the shifted XY), per-command `gcode-offset { max-change }` (default 0.5 mm),
+on the console allow-list during a print, API `gcode_offset.set`/`adjust`
+(immediate), state field, `kiseki-cli offset`, web Z buttons. Tokens and extensions
 are not built (slices 4 and 5). Host binaries slice 4 (ksk-x7kz): the device-level commands of `kiseki-cli` (`identify`, `call`, `driver`, `bench`, `bootloader`, `devices`, `home`, `sync-toggle`, `--serial`, `--can`) are now `kiseki-device` (`docs/binaries-proposal.md` section 18). Host binaries slice 5 (ksk-mtl4, simulator only, hardware test 253): `kiseki-cli [--socket SOCK] COMMAND` is the client of a running `kiseki-printer` (`--daemon` refused; status with sensors and LEDs, temps, endstops, mesh, batch `--stats`, skip-dwell, heater calibrate with live progress, probe-at; exit codes 0/1/2/3/64) and `kiseki-cli console` the interactive session (events live, Ctrl-C aborts the running line, typed `estop` sent at once, scripts from a pipe stop at the first failure; section 19). Host binaries slice 6 (ksk-s4w3, user decision 2026-12-03 after hwtests 196 to 201): the standalone `kiseki-cli --config ...` path is removed (`--config` refused, exit 64, with a hint to `kiseki-printer`; section 24 maps every standalone capability to its replacement). Host binaries slice 1 (ksk-ifx4,
 `docs/binaries-proposal.md` section 15, simulator only, hardware test 251):
 `kiseki-printer --config X [--sim] check | run FILE | print FILE | exec

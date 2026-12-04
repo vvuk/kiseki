@@ -55,9 +55,11 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod job;
+pub mod offset;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod testprint;
+pub use offset::{GcodeOffset, OffsetChange, format_offset};
 
 use kiseki_config::Axis;
 use kiseki_machine::{Machine, MachineError};
@@ -194,6 +196,16 @@ pub enum Command {
         /// `DAMPING=`.
         damping: Option<f64>,
     },
+    /// SET_GCODE_OFFSET: set or adjust the live G-code offset; `MOVE=1`
+    /// also queues a move of just the change.
+    SetGcodeOffset {
+        /// The change.
+        change: offset::OffsetChange,
+        /// `MOVE=1`.
+        move_now: bool,
+    },
+    /// GET_GCODE_OFFSET.
+    GetGcodeOffset,
     /// G21 (and other no-ops).
     Nothing,
     /// A command this layer does not know (its name, upper case).
@@ -869,6 +881,8 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "SET_VELOCITY_LIMIT",
         "SET_LED",
         "SET_FAN",
+        "SET_GCODE_OFFSET",
+        "GET_GCODE_OFFSET",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -909,6 +923,22 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     if cname == "SET_FAN" {
         let t = body.trim_start();
         return parse_set_fan(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
+    }
+    if cname == "SET_GCODE_OFFSET" {
+        let t = body.trim_start();
+        let (change, move_now) =
+            offset::parse_set_gcode_offset(t.get(name.len().min(t.len())..).unwrap_or(""))?;
+        return Ok(Some(Command::SetGcodeOffset { change, move_now }));
+    }
+    if cname == "GET_GCODE_OFFSET" {
+        let t = body.trim_start();
+        let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
+        if !args.is_empty() {
+            return Err(format!(
+                "GET_GCODE_OFFSET: takes no parameters (found `{args}`)"
+            ));
+        }
+        return Ok(Some(Command::GetGcodeOffset));
     }
     if cname == "FORCE_MOVE" {
         let t = body.trim_start();
@@ -1142,6 +1172,15 @@ pub struct Interpreter {
     /// Told every progress line of a long operation (Z tilt, bed mesh) as
     /// it happens; the lines are also in the command's output.
     pub progress: Option<ProgressSink>,
+    /// The live G-code offset (shared with the daemon session; a default
+    /// interpreter has its own cell).
+    pub gcode_offset: GcodeOffset,
+    /// The offset the last planned move used, per x y z (machine =
+    /// logical + G92 offset + this).
+    pub offset_applied: [f64; 3],
+    /// A print job runs this interpreter: `SET_GCODE_OFFSET MOVE=1` is
+    /// refused.
+    pub in_job: bool,
 }
 
 /// A receiver of progress lines ([`Interpreter::progress`]): the
@@ -1176,6 +1215,9 @@ impl Default for Interpreter {
             noted: Vec::new(),
             moves: 0,
             progress: None,
+            gcode_offset: GcodeOffset::default(),
+            offset_applied: [0.0; 3],
+            in_job: false,
         }
     }
 }
@@ -1191,7 +1233,7 @@ impl Interpreter {
             if i == 3 {
                 format!("{:.4}", self.e)
             } else if homed[i] {
-                format!("{:.4}", q[i] - self.offset[i])
+                format!("{:.4}", q[i] - self.offset[i] - self.offset_applied[i])
             } else {
                 "?".to_string()
             }
@@ -1289,16 +1331,28 @@ impl Interpreter {
                 let homed = m.homed();
                 let mut target = [None; 3];
                 let mut unhomed = String::new();
+                // The live offset: a move naming any of X/Y/Z carries the
+                // change on all three (user decision 2026-12-03); an
+                // unnamed axis moves by the change alone, if homed.
+                let u = self.gcode_offset.get();
+                let names_xyz = xyz.iter().any(Option::is_some);
+                let mut applied = self.offset_applied;
                 for a in Axis::ALL {
                     let i = a.index();
+                    let du = u[i] - self.offset_applied[i];
                     if let Some(v) = xyz[i] {
                         if self.absolute {
-                            target[i] = Some(v + self.offset[i]);
+                            target[i] = Some(v + self.offset[i] + u[i]);
+                            applied[i] = u[i];
                         } else if homed[i] {
-                            target[i] = Some(q[i] + v);
+                            target[i] = Some(q[i] + v + du);
+                            applied[i] = u[i];
                         } else {
                             unhomed.push_str(&a.name().to_uppercase());
                         }
+                    } else if names_xyz && du != 0.0 && homed[i] {
+                        target[i] = Some(q[i] + du);
+                        applied[i] = u[i];
                     }
                 }
                 if !unhomed.is_empty() {
@@ -1321,6 +1375,7 @@ impl Interpreter {
                     let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
                     m.queue_move(target, e_target, speed)?;
                     self.moves += 1;
+                    self.offset_applied = applied;
                 }
                 if let Some(d) = delta {
                     self.e += d;
@@ -1332,6 +1387,13 @@ impl Interpreter {
                 // Homing defines the machine frame: X/Y/Z offsets reset.
                 for i in 0..3 {
                     self.offset[i] = 0.0;
+                }
+                // The live offset is kept; the next move applies it on the
+                // homed axes only (the others still carry what was applied).
+                for a in Axis::ALL {
+                    if axes.is_empty() || axes.contains(&a) {
+                        self.offset_applied[a.index()] = 0.0;
+                    }
                 }
                 // Absorbed events (rare) go to the reply, so the log
                 // shows them.
@@ -1350,9 +1412,10 @@ impl Interpreter {
                 // mid-move: its G92 offset no longer applies. A refusal
                 // that never started leaves the axis homed, offset kept.
                 let homed = m.homed();
-                for ((o, v), h) in self.offset.iter_mut().zip(d).zip(homed) {
+                for (i, (v, h)) in d.iter().zip(homed).enumerate() {
                     if v.is_some_and(|v| v != 0.0) && !h {
-                        *o = 0.0;
+                        self.offset[i] = 0.0;
+                        self.offset_applied[i] = 0.0;
                     }
                 }
                 let r = r?;
@@ -1376,6 +1439,7 @@ impl Interpreter {
                 // Z was re-homed (or is unhomed after a failure): the
                 // Z offset of G92 no longer applies.
                 self.offset[2] = 0.0;
+                self.offset_applied[2] = 0.0;
                 let r = r?;
                 out.push(format_ztilt_report(&r));
                 return Ok(Some(out.join("\n")));
@@ -1522,7 +1586,7 @@ impl Interpreter {
                 let q = m.queued_pose()?;
                 for i in 0..3 {
                     if let Some(v) = xyz[i] {
-                        self.offset[i] = q[i] - v;
+                        self.offset[i] = q[i] - self.offset_applied[i] - v;
                     }
                 }
                 if let Some(v) = e {
@@ -1531,7 +1595,43 @@ impl Interpreter {
             }
             Command::Enable => m.enable()?,
             Command::Disable => m.disable()?,
-            Command::ReportPosition => return Ok(Some(self.format_position(m))),
+            Command::ReportPosition => {
+                let mut s = self.format_position(m);
+                let u = self.gcode_offset.get();
+                if u != [0.0; 3] {
+                    s.push('\n');
+                    s.push_str(&format_offset(u));
+                }
+                return Ok(Some(s));
+            }
+            Command::GetGcodeOffset => return Ok(Some(format_offset(self.gcode_offset.get()))),
+            Command::SetGcodeOffset { change, move_now } => {
+                if move_now && self.in_job {
+                    return Err(MachineError::Refused(
+                        "SET_GCODE_OFFSET MOVE=1: not during a print or while paused (the next move applies the change)".into(),
+                    ));
+                }
+                self.gcode_offset
+                    .set_max_change(m.config().gcode_offset.max_change);
+                if move_now {
+                    // Atomic: an unhomed axis refuses the whole command
+                    // before the offset changes, so a retry cannot apply
+                    // the change twice.
+                    let new = self
+                        .gcode_offset
+                        .preview(&change)
+                        .map_err(MachineError::Refused)?;
+                    self.check_offset_move_homed(m, new)?;
+                }
+                let (_, new) = self
+                    .gcode_offset
+                    .apply(&change)
+                    .map_err(MachineError::Refused)?;
+                if move_now {
+                    self.move_offset_change(m)?;
+                }
+                return Ok(Some(format_offset(new)));
+            }
             Command::SpeedFactor(p) => self.speed_factor = p / 100.0,
             Command::FlowFactor(p) => self.flow_factor = p / 100.0,
             Command::WaitIdle => m.wait_idle()?,
@@ -1617,6 +1717,53 @@ impl Interpreter {
             }
         }
         Ok(None)
+    }
+
+    /// `SET_GCODE_OFFSET MOVE=1`: queue a move of just the offset change
+    /// not yet applied (machine-frame delta, current feed; the planner caps
+    /// it by the axis limits).
+    fn check_offset_move_homed(&self, m: &Machine, u: [f64; 3]) -> Result<(), MachineError> {
+        let homed = m.homed();
+        let mut unhomed = String::new();
+        for a in Axis::ALL {
+            let i = a.index();
+            if u[i] - self.offset_applied[i] != 0.0 && !homed[i] {
+                unhomed.push_str(&a.name().to_uppercase());
+            }
+        }
+        if unhomed.is_empty() {
+            Ok(())
+        } else {
+            Err(MachineError::NotHomed { axes: unhomed })
+        }
+    }
+
+    fn move_offset_change(&mut self, m: &Machine) -> Result<(), MachineError> {
+        let u = self.gcode_offset.get();
+        let q = m.queued_pose()?;
+        let homed = m.homed();
+        let mut target = [None; 3];
+        let mut unhomed = String::new();
+        for a in Axis::ALL {
+            let i = a.index();
+            let du = u[i] - self.offset_applied[i];
+            if du != 0.0 {
+                if homed[i] {
+                    target[i] = Some(q[i] + du);
+                } else {
+                    unhomed.push_str(&a.name().to_uppercase());
+                }
+            }
+        }
+        if !unhomed.is_empty() {
+            return Err(MachineError::NotHomed { axes: unhomed });
+        }
+        if target.iter().any(Option::is_some) {
+            m.queue_move(target, None, self.feed / 60.0)?;
+            self.moves += 1;
+        }
+        self.offset_applied = u;
+        Ok(())
     }
 
     /// The first half of M109/M190: flush motion, then set the target

@@ -245,6 +245,15 @@ bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-en
 and fade. `z-tilt` (see `trident-octopus-ebb36.kdl`) lists each Z motor's
 pivot and the probe points.
 
+### Live G-code offset
+
+```kdl
+gcode-offset { max-change 0.5; }
+```
+
+The largest change one `SET_GCODE_OFFSET` (or `kiseki-cli offset`) may
+make to one axis, mm. Without the node: 0.5 mm.
+
 ## A second device: the BTT Eddy USB
 
 The Eddy USB is an RP2040 board with an LDC1612 and a coil thermistor, on

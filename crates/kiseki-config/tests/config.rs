@@ -2541,3 +2541,24 @@ fn a_reference_to_another_kind_says_what_it_found() {
     let e = errors("ns-board-kind", &[("p.kdl", &src)]);
     assert!(has(&e, "`SPI1-BUS` is a spi-bus"), "{e:?}");
 }
+
+#[test]
+fn gcode_offset_node() {
+    let c = load("go-none", &[("p.kdl", &with(""))]).unwrap();
+    assert_eq!(c.gcode_offset.max_change, 0.5);
+    assert!(c.gcode_offset.origin.is_none());
+    let c = load(
+        "go-set",
+        &[("p.kdl", &with("gcode-offset { max-change 5.0 }"))],
+    )
+    .unwrap();
+    assert_eq!(c.gcode_offset.max_change, 5.0);
+    for (t, bad, msg) in [
+        ("go-zero", "gcode-offset { max-change 0 }", "outside"),
+        ("go-neg", "gcode-offset { max-change -1 }", "outside"),
+        ("go-unk", "gcode-offset { max-total 1 }", "max-total"),
+    ] {
+        let e = errors(t, &[("p.kdl", &with(bad))]);
+        assert!(has(&e, msg), "{t}: {e:?}");
+    }
+}

@@ -20,6 +20,9 @@
   const open = $derived(view.link === 'open' && !view.problem);
   const idle = $derived(open && summary === 'idle');
   const job = $derived(d?.job ?? null);
+  // X/Y offset entry (blank: that axis stays).
+  let offX = $state<number | null>(null);
+  let offY = $state<number | null>(null);
   const tone = $derived(
     summary === null
       ? 'muted'
@@ -172,6 +175,20 @@
       <button disabled={!open || job?.state !== 'running'} onclick={() => view.run('job.pause', {})}>Pause</button>
       <button disabled={!open || (job?.state !== 'paused' && job?.state !== 'pausing')} onclick={() => view.run('job.resume', {})}>Resume</button>
       <button disabled={!open || !job} onclick={() => view.run('job.cancel', {})}>Cancel</button>
+    </div>
+    <div class="row offset">
+      <span title="Live G-code offset: applies at the next planned move, also while printing (one request per click, never re-sent)">
+        G-code offset <span class="num">X {fmt(d?.gcode_offset.x, 3)} Y {fmt(d?.gcode_offset.y, 3)} Z {fmt(d?.gcode_offset.z, 3)}</span>
+      </span>
+    </div>
+    <div class="row">
+      Z
+      {#each [-0.05, -0.01, 0.01, 0.05] as mm (mm)}
+        <button disabled={!open || view.isBusy('gcode_offset.adjust')} onclick={() => view.adjustOffset('z', mm)}>{mm > 0 ? '+' : ''}{mm}</button>
+      {/each}
+      <label>X <input type="number" step="0.01" bind:value={offX} aria-label="X offset, mm" /></label>
+      <label>Y <input type="number" step="0.01" bind:value={offY} aria-label="Y offset, mm" /></label>
+      <button disabled={!open || view.isBusy('gcode_offset.set') || (offX == null && offY == null)} onclick={() => view.setOffsetXY(offX, offY)}>Set XY</button>
     </div>
   </Panel>
 

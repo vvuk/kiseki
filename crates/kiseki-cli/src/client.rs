@@ -30,6 +30,8 @@
 //!   print NAME [--no-wait] | pause | resume | cancel
 //!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
 //!   probe-at X Y                 one switch-probe measurement
+//!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
+//!                                (several axes, all one form); none: show
 //!   eddy status|start|accept|abort
 //!   console                      interactive session (`console.rs`)
 //! ```
@@ -43,11 +45,11 @@ use kiseki_api::{
     AbortEffect, AbortResult, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
     EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
     FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams, GcodeBatchParams,
-    GcodeRunParams, HeaterCalibrateParams, HeaterCalibrateResult, Hello, HomeParams,
-    JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, MeshGetResult,
-    Notification, OutputResult, ProbeAtParams, ProbeAtResult, QueueClearResult, ReloadOutcome,
-    ReloadResult, Response, ServerMessage, SkipDwellResult, StateDoc, Topic, TopicsParams,
-    UploadResult, text,
+    GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams,
+    HeaterCalibrateResult, Hello, HomeParams, JobStartParams, JobStartResult, JobStatus,
+    LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
+    ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response, ServerMessage,
+    SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
 };
 use kiseki_time::Clock;
 use serde_json::Value;
@@ -384,7 +386,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 32] = [
+pub const COMMANDS: [&str; 33] = [
     "status",
     "temps",
     "endstops",
@@ -412,6 +414,7 @@ pub const COMMANDS: [&str; 32] = [
     "cancel",
     "heater",
     "probe-at",
+    "offset",
     "eddy",
     "console",
     "help",
@@ -428,6 +431,7 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
   print NAME [--no-wait] | pause | resume | cancel
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
+  offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
   console                      interactive session
 SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: kiseki-device.";
 
@@ -820,6 +824,13 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             }
             writeln!(out, "machine {}", r.machine)?;
         }
+        "offset" => {
+            let u = match parse_offset(rest).map_err(Fail::usage)? {
+                None => c.call::<StateDoc>(&Call::StateGet, ignore)?.gcode_offset,
+                Some(call) => c.call::<GcodeOffsetState>(&call, ignore)?,
+            };
+            writeln!(out, "{}", offset_text(u))?;
+        }
         "eddy" => eddy(c, rest, out)?,
         other => return Err(Fail::usage(format!("unknown command `{other}`\n{USAGE}"))),
     }
@@ -1157,9 +1168,88 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
     Ok(())
 }
 
+/// `gcode offset X:.. Y:.. Z:..`.
+fn offset_text(u: GcodeOffsetState) -> String {
+    format!("gcode offset X:{:.4} Y:{:.4} Z:{:.4}", u.x, u.y, u.z)
+}
+
+/// `offset` arguments: `z+0.02`, `z-0.02` (adjust) or `z=0.1` (set), one
+/// form per call, each axis once; none: `None` (show).
+fn parse_offset(rest: &[&str]) -> Result<Option<Call>, String> {
+    const USAGE: &str = "offset [z+MM | z-MM | z=MM] (x, y, z; all adjust or all set)";
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let mut p = GcodeOffsetParams::default();
+    let mut set = None;
+    for a in rest {
+        let mut ch = a.chars();
+        let axis = ch.next().map(|c| c.to_ascii_lowercase());
+        let tail = ch.as_str();
+        let (is_set, num) = match tail.strip_prefix('=') {
+            Some(n) => (true, n),
+            None if tail.starts_with('+') || tail.starts_with('-') => (false, tail),
+            None => return Err(format!("`{a}`: {USAGE}")),
+        };
+        if set.is_some_and(|s| s != is_set) {
+            return Err(format!(
+                "`{a}`: give all axes as adjust (z+MM) or all as set (z=MM)"
+            ));
+        }
+        set = Some(is_set);
+        let v = num
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("`{a}`: not a distance in mm ({USAGE})"))?;
+        let slot = match axis {
+            Some('x') => &mut p.x,
+            Some('y') => &mut p.y,
+            Some('z') => &mut p.z,
+            _ => return Err(format!("`{a}`: the axis is x, y or z ({USAGE})")),
+        };
+        if slot.is_some() {
+            return Err(format!("`{a}`: axis given twice"));
+        }
+        *slot = Some(v);
+    }
+    Ok(Some(if set == Some(true) {
+        Call::GcodeOffsetSet(p)
+    } else {
+        Call::GcodeOffsetAdjust(p)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::panic)]
+    fn offset_arguments() {
+        assert_eq!(parse_offset(&[]).unwrap(), None);
+        let Some(Call::GcodeOffsetAdjust(p)) = parse_offset(&["z+0.02", "X-1"]).unwrap() else {
+            panic!("adjust expected");
+        };
+        assert_eq!((p.x, p.y, p.z), (Some(-1.0), None, Some(0.02)));
+        let Some(Call::GcodeOffsetSet(p)) = parse_offset(&["z=0.1", "y=-0.5"]).unwrap() else {
+            panic!("set expected");
+        };
+        assert_eq!((p.x, p.y, p.z), (None, Some(-0.5), Some(0.1)));
+        for bad in [
+            &["z"][..],
+            &["z0.1"],
+            &["e+1"],
+            &["z+a"],
+            &["z+1", "z+2"],
+            &["z+1", "x=2"],
+            &["z=nan"],
+            &[""],
+        ] {
+            assert!(parse_offset(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

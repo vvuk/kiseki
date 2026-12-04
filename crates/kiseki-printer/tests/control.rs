@@ -9,8 +9,9 @@
 
 use kiseki_api::{
     AbortEffect, AbortResult, ApiError, BatchResult, Call, ErrorCode, EstopResult,
-    GcodeBatchParams, GcodeRunParams, HomeParams, JobStartParams, LogGetParams, LogResult,
-    QueueClearResult, ReloadOutcome, ReloadResult, SkipDwellResult, StateDoc, Summary,
+    GcodeBatchParams, GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HomeParams,
+    JobStartParams, LogGetParams, LogResult, QueueClearResult, ReloadOutcome, ReloadResult,
+    SkipDwellResult, StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
@@ -1091,4 +1092,73 @@ fn reload_while_printing_with_console_lines_waiting() {
     }
     assert_eq!(c.state().unwrap().summary, Summary::Printing);
     c.call(Call::JobCancel).unwrap();
+}
+
+// ---- gcode_offset ----
+
+fn offset(c: &LocalClient, set: bool, z: f64) -> Result<GcodeOffsetState, ApiError> {
+    let p = GcodeOffsetParams {
+        z: Some(z),
+        ..GcodeOffsetParams::default()
+    };
+    c.call(if set {
+        Call::GcodeOffsetSet(p)
+    } else {
+        Call::GcodeOffsetAdjust(p)
+    })
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
+/// `gcode_offset.*` is immediate (answered while a console dwell runs),
+/// shows in the state document, applies at the next move, is shared with
+/// the console's SET_GCODE_OFFSET, checked against max-change, and kept by
+/// estop + recover, a changed-config reload and a reconnect.
+#[test]
+fn gcode_offset_api_state_and_session_life() {
+    let (r, c) = Rig::up(61, &[]);
+    home(&c);
+    gcode(&c, "G1 X50 Y50 Z5 F6000").unwrap();
+    let w = send_gcode(&c, "G4 S600");
+    r.sleep(500);
+    let u = offset(&c, false, -0.1).unwrap();
+    assert_eq!(
+        u,
+        GcodeOffsetState {
+            x: 0.0,
+            y: 0.0,
+            z: -0.1
+        }
+    );
+    assert!(!c.answered(w), "the dwell is still running");
+    assert_eq!(c.state().unwrap().gcode_offset.z, -0.1);
+    abort(&c).unwrap();
+    let _ = answer(&c, w, 5);
+    gcode(&c, "G1 X60").unwrap();
+    assert!((r.toolhead()[2] - 4.9).abs() < 0.01, "{:?}", r.toolhead());
+    // Over the default limit: refused, nothing changed.
+    let e = offset(&c, false, 0.7).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+    assert!(e.message.contains("max-change"), "{e:?}");
+    let e = offset(&c, true, 0.5).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+    // The console's G-code changes the same cell.
+    gcode(&c, "SET_GCODE_OFFSET Z_ADJUST=0.3").unwrap();
+    assert!((c.state().unwrap().gcode_offset.z - 0.2).abs() < 1e-9);
+    // estop + recover keep it.
+    c.call(Call::Estop).unwrap();
+    c.call(Call::MachineRecover).unwrap();
+    assert!((c.state().unwrap().gcode_offset.z - 0.2).abs() < 1e-9);
+    // A changed config (session ended and brought up again) keeps it.
+    r.set_next(Ok(changed()));
+    assert_eq!(reload(&c).unwrap().outcome, ReloadOutcome::Reloaded);
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    assert!((c.state().unwrap().gcode_offset.z - 0.2).abs() < 1e-9);
+    c.call_within(Call::SessionReconnect, Duration::from_secs(60))
+        .unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    assert!((c.state().unwrap().gcode_offset.z - 0.2).abs() < 1e-9);
+    // And the next move after homing carries it.
+    home(&c);
+    gcode(&c, "G1 X50 Y50 Z5 F6000").unwrap();
+    assert!((r.toolhead()[2] - 5.2).abs() < 0.01, "{:?}", r.toolhead());
 }

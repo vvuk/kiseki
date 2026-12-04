@@ -85,7 +85,9 @@
       "machine.endstops",
       "heater.calibrate",
       "probe.at",
-      "mesh.get"
+      "mesh.get",
+      "gcode_offset.set",
+      "gcode_offset.adjust"
     ],
     "printer": "trident",
     "type": "hello"
@@ -211,6 +213,11 @@
             "name": "part"
           }
         ],
+        "gcode_offset": {
+          "x": 0.1,
+          "y": -0.2,
+          "z": -0.05
+        },
         "heaters": [
           {
             "duty": 0.5,
@@ -379,6 +386,24 @@
       "method": "gcode.run",
       "params": {
         "line": "G28 X"
+      }
+    },
+    "gcode_offset.adjust": {
+      "id": 33,
+      "method": "gcode_offset.adjust",
+      "params": {
+        "x": 0.01,
+        "y": 0.02,
+        "z": -0.01
+      }
+    },
+    "gcode_offset.set": {
+      "id": 32,
+      "method": "gcode_offset.set",
+      "params": {
+        "x": 0.1,
+        "y": -0.2,
+        "z": 0.05
       }
     },
     "heater.calibrate": {
@@ -723,6 +748,16 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "gcode_offset.adjust": {
+      "x": 0.1,
+      "y": -0.2,
+      "z": 0.04
+    },
+    "gcode_offset.set": {
+      "x": 0.1,
+      "y": -0.2,
+      "z": 0.04
+    },
     "heater.calibrate": {
       "config_text": "control \"model\" { gain 300; }",
       "heater": "hotend",
@@ -964,6 +999,11 @@
           "name": "part"
         }
       ],
+      "gcode_offset": {
+        "x": 0.1,
+        "y": -0.2,
+        "z": -0.05
+      },
       "heaters": [
         {
           "duty": 0.5,

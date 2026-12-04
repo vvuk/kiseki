@@ -24,6 +24,7 @@
 
 pub mod eddy_probe;
 pub mod firmware_options;
+pub mod gcode_offset;
 pub(crate) mod i2c_bus;
 pub mod mesh;
 pub mod neopixel;
@@ -985,6 +986,8 @@ pub struct PrinterConfig {
     pub probing: probing::ProbingConfig,
     /// Bed mesh, if configured.
     pub bed_mesh: Option<mesh::BedMeshConfig>,
+    /// Limits of the live G-code offset (`gcode-offset`; defaults when absent).
+    pub gcode_offset: gcode_offset::GcodeOffsetConfig,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -1978,6 +1981,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_i2c_buses = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
+    let mut raw_gcode_offset = None;
     let mut raw_mesh = None;
     for it in items {
         match it.top {
@@ -2003,6 +2007,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::I2cBus(b) => raw_i2c_buses.push(b),
             Top::ZTilt(z) => raw_ztilt = Some(z),
             Top::Probing(p) => raw_probing = Some(p),
+            Top::GcodeOffset(g) => raw_gcode_offset = Some(g),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Skipped => {}
         }
@@ -3047,6 +3052,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         z_tilt,
         probing,
         bed_mesh,
+        gcode_offset: raw_gcode_offset.unwrap_or_default(),
         warnings,
     })
 }

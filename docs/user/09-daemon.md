@@ -116,6 +116,7 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `probe-at X Y` | one switch-probe measurement at X Y |
 | `heater calibrate HEATER TARGET [FAN]` | identify a heater's model (several minutes, progress live); prints the `control "model" { ... }` text for the config. Start cold; `abort` ends it with the heater off |
 | `eddy status\|start\|accept\|abort` | eddy probe calibration (below) |
+| `offset [z+MM\|z-MM ... \| z=MM ...]` | the live G-code offset (`SET_GCODE_OFFSET`): `offset z-0.02` adds, `offset z=0.1 x=0.2` sets (one form per call); answered at once, also while a print runs; no argument shows it |
 | `files`, `upload LOCAL [NAME] [--http ADDR:PORT]`, `delete NAME` | the G-code directory |
 | `print NAME [--no-wait]`, `pause`, `resume`, `cancel` | a print job; `print` follows it (interrupting the client leaves the job running) |
 | `estop` | emergency stop |
@@ -236,6 +237,7 @@ console take only these lines:
 | `M105`, `M114` | temperatures, position |
 | `M220 S..`, `M221 S..` | speed and flow factors, from about 2 s ahead of the nozzle |
 | `SET_LED ...` | as from the file |
+| `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | the live offset; the next move of the job applies it (`MOVE=1` refused) |
 
 Everything else (moves, `G28`, `G92`, modes, `M84`, `M400`, `G4`, `M109`,
 `M190`, pressure advance and shaper changes) is refused, also while paused.
@@ -299,6 +301,12 @@ resume and cancel, the last job, the event log and the emergency stop. It
 reconnects by itself. The `Monitor` section is fed by `kiseki-monitor --web`
 on its own port ([page 6](06-running-a-print.md#telemetry-and-the-monitor)),
 not by the daemon.
+
+The Job panel of `#/control` shows the live G-code offset with Z buttons
+(-0.05, -0.01, +0.01, +0.05 mm) and X/Y fields with "Set XY". Each click
+sends one request and is never re-sent; the value shown comes from the
+daemon's state, so a click whose answer was lost shows up there or not
+at all.
 
 ## Scripts
 

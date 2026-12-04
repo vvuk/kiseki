@@ -33,6 +33,7 @@ pub(crate) enum Top {
     I2cBus(crate::i2c_bus::RawI2cBus),
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::ProbingConfig),
+    GcodeOffset(crate::gcode_offset::GcodeOffsetConfig),
     BedMesh(crate::mesh::RawMesh),
     /// A named node a firmware build does not read: kept by name only, so the
     /// one-namespace check sees it (`Mode::Firmware`).
@@ -83,7 +84,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "neopixel",
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -323,6 +324,14 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 "probing",
                 None,
                 Top::Probing(crate::probing::probing(ctx, node)?),
+            )
+        }
+        "gcode-offset" => {
+            shape(ctx, node, 0, &[], true);
+            (
+                "gcode-offset",
+                None,
+                Top::GcodeOffset(crate::gcode_offset::gcode_offset(ctx, node)?),
             )
         }
         "bed-mesh" => {

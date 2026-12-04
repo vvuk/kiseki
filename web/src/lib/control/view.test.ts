@@ -116,6 +116,28 @@ describe('control view', () => {
     view.stop();
   });
 
+  it('sends one offset request per click, never re-sent', async () => {
+    const { view, s } = rig();
+    const r = view.adjustOffset('z', -0.01);
+    expect(s.sent.filter((m) => m.method === 'gcode_offset.adjust')).toHaveLength(1);
+    expect(s.last('gcode_offset.adjust').params).toEqual({ z: -0.01 });
+    s.push({ id: s.last('gcode_offset.adjust').id, result: fixture.results['gcode_offset.adjust'] });
+    expect(await r).toEqual({ x: 0.1, y: -0.2, z: 0.04 });
+    const f = view.adjustOffset('z', 1);
+    s.push({ id: s.last('gcode_offset.adjust').id, error: { code: 'refused', message: 'max-change', summary: null } });
+    expect(await f).toBeNull();
+    expect(view.failure).toMatch(/gcode_offset.adjust: refused/);
+    expect(s.sent.filter((m) => m.method === 'gcode_offset.adjust')).toHaveLength(2);
+    expect(await view.setOffsetXY(null, null)).toBeNull();
+    const x = view.setOffsetXY(0.2, null);
+    expect(s.last('gcode_offset.set').params).toEqual({ x: 0.2 });
+    s.push({ id: s.last('gcode_offset.set').id, result: fixture.results['gcode_offset.set'] });
+    await x;
+    s.push(fixture.notifications.state);
+    expect(view.state?.gcode_offset).toEqual({ x: 0.1, y: -0.2, z: -0.05 });
+    view.stop();
+  });
+
   it('uploads, deletes and lists again', async () => {
     const puts: string[] = [];
     let answer = { ok: true, status: 201, body: JSON.stringify(fixture.upload) };

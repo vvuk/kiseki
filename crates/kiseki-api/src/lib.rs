@@ -313,6 +313,34 @@ pub struct ProbeAtParams {
     pub y: f64,
 }
 
+/// `gcode_offset.set` / `gcode_offset.adjust` parameters: per axis a new
+/// value (set) or a change (adjust), mm; an absent axis is unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcodeOffsetParams {
+    /// X, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Y, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Z, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f64>,
+}
+
+/// The live G-code offset, mm (state document `gcode_offset`; result of
+/// `gcode_offset.set` and `gcode_offset.adjust`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct GcodeOffsetState {
+    /// X, mm.
+    pub x: f64,
+    /// Y, mm.
+    pub y: f64,
+    /// Z, mm.
+    pub z: f64,
+}
+
 /// `log.get` page size without a `limit`.
 pub const LOG_PAGE_DEFAULT: u32 = 100;
 /// The largest `log.get` page (the whole kept log).
@@ -416,11 +444,18 @@ pub enum Call {
     /// or job; also while printing). Nothing dropped, no fault; heat waits
     /// are not ended. With no dwell it does nothing.
     MachineSkipDwell,
+    /// `gcode_offset.set` -> [`GcodeOffsetState`]: set the live G-code
+    /// offset of the given axes (as `SET_GCODE_OFFSET X= Y= Z=`); takes
+    /// effect at the next planned move, also during a print.
+    GcodeOffsetSet(GcodeOffsetParams),
+    /// `gcode_offset.adjust` -> [`GcodeOffsetState`]: add to the live
+    /// G-code offset (as `SET_GCODE_OFFSET Z_ADJUST=`).
+    GcodeOffsetAdjust(GcodeOffsetParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 31] = [
+pub const METHODS: [(&str, Class); 33] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -452,6 +487,8 @@ pub const METHODS: [(&str, Class); 31] = [
     ("heater.calibrate", Class::Queued),
     ("probe.at", Class::Queued),
     ("mesh.get", Class::Read),
+    ("gcode_offset.set", Class::Immediate),
+    ("gcode_offset.adjust", Class::Immediate),
 ];
 
 impl Call {
@@ -489,6 +526,8 @@ impl Call {
             Self::HeaterCalibrate(_) => "heater.calibrate",
             Self::ProbeAt(_) => "probe.at",
             Self::MeshGet => "mesh.get",
+            Self::GcodeOffsetSet(_) => "gcode_offset.set",
+            Self::GcodeOffsetAdjust(_) => "gcode_offset.adjust",
         }
     }
 
@@ -515,6 +554,7 @@ impl Call {
             Self::MachineForceMove(p) => serde_json::to_value(p),
             Self::HeaterCalibrate(p) => serde_json::to_value(p),
             Self::ProbeAt(p) => serde_json::to_value(p),
+            Self::GcodeOffsetSet(p) | Self::GcodeOffsetAdjust(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -565,6 +605,8 @@ impl Call {
             "heater.calibrate" => Self::HeaterCalibrate(p(method, params)?),
             "probe.at" => Self::ProbeAt(p(method, params)?),
             "mesh.get" => Self::MeshGet,
+            "gcode_offset.set" => Self::GcodeOffsetSet(p(method, params)?),
+            "gcode_offset.adjust" => Self::GcodeOffsetAdjust(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -1315,6 +1357,9 @@ pub struct StateDoc {
     /// eddy probe or no machine is up.
     #[serde(default)]
     pub eddy: Option<EddyState>,
+    /// The live G-code offset (kept for the daemon's life, 0 at start).
+    #[serde(default)]
+    pub gcode_offset: GcodeOffsetState,
 }
 
 /// A stationary eddy probe reading.
@@ -1630,6 +1675,16 @@ mod tests {
             }),
             Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
             Call::MeshGet,
+            Call::GcodeOffsetSet(GcodeOffsetParams {
+                x: None,
+                y: None,
+                z: Some(0.1),
+            }),
+            Call::GcodeOffsetAdjust(GcodeOffsetParams {
+                x: Some(0.2),
+                y: None,
+                z: Some(-0.02),
+            }),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

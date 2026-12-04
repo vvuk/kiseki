@@ -70,6 +70,8 @@ temperature cannot be set.
 | `SET_LED` | `BRIGHTNESS=<0..1>` [`LED=<name>`] | An `led`. Queued |
 | `SET_LED` (neopixel) | `RED=` `GREEN=` `BLUE=` [`WHITE=`] (0..1), `INDEX=<n>` or `RANGE=<a>-<b>` (from 1), [`LED=<name>`] | A `neopixel` chain, changed in one step. Queued |
 | `FORCE_MOVE` | `X=` `Y=` `Z=` (mm, relative), [`SPEED=<mm/s>`, default 5] | Move homed or not, with **no limit, budget or direction check**: exactly as far as given. Every moved axis becomes unhomed. Waits for queued motion. Used to bring an unhomed Z to the bed |
+| `SET_GCODE_OFFSET` | `X=` `Y=` `Z=` (set, mm) or `X_ADJUST=` `Y_ADJUST=` `Z_ADJUST=` (add, mm); not both for one axis; [`MOVE=1`] | The live G-code offset ("babystep"): added to every move target from the next move on that names X, Y or Z (all three axes ride on it; an E-only move carries none). Nothing already planned changes, so it lands after the motion already queued (about 0.1 s, longer during one long move). Each command may change an axis by at most `max-change` (config `gcode-offset { max-change }`, default 0.5 mm; for a set, the difference to the current value). Kept across `G28`, `G92`, jobs, recover, reconnect and reload; 0 again when the daemon restarts; homing and probing ignore it. `MOVE=1` queues a move of just the change (idle only, refused in a print). Allowed from the console during a print and while paused |
+| `GET_GCODE_OFFSET` | none | Print the offset (`M114` adds a `gcode offset` line when it is not zero) |
 | `Z_TILT_ADJUST` | none | Level the Z motors (`z-tilt`), then home Z again |
 | `BED_MESH_CALIBRATE`, `G29` | none | Probe the `bed-mesh` grid and apply it |
 | `BED_MESH_CLEAR` | none | Drop the mesh (logical Z changes by the compensation that was in force) |

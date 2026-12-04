@@ -257,3 +257,12 @@ pub(crate) fn calibration(
         config_text,
     }
 }
+
+/// The live G-code offset as the API gives it.
+pub(crate) fn gcode_offset(u: [f64; 3]) -> kiseki_api::GcodeOffsetState {
+    kiseki_api::GcodeOffsetState {
+        x: u[0],
+        y: u[1],
+        z: u[2],
+    }
+}

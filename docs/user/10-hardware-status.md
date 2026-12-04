@@ -88,6 +88,7 @@ BTT Eddy USB mounted on the toolhead
 |---|---|
 | `kiseki-printer` daemon on real devices (two devices, one config) | run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing (then still named `kiseki-daemon`) |
 | `kiseki-printer` one-shot commands (`run`, `exec`, `check`) | simulator only |
+| live G-code offset (`SET_GCODE_OFFSET`, `kiseki-cli offset`, web Z buttons) | simulator only (hardware test 255) |
 | everything else of the daemon and `kiseki-cli` (client commands, `console`, uploads, job journal, console lines during a print, `heater calibrate`, `probe-at`, device ownership locks, the web pages) | simulator only |
 | `kiseki-device` identify, clock, driver, motor, move, bench, bootloader | run on the SKR |
 | `kiseki-device` `stream`, `home`, `sync-toggle`, CAN | **never run** |

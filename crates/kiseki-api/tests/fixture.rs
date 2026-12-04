@@ -107,6 +107,11 @@ fn state() -> StateDoc {
         },
         ext: Default::default(),
         eddy: Some(eddy_state()),
+        gcode_offset: GcodeOffsetState {
+            x: 0.1,
+            y: -0.2,
+            z: -0.05,
+        },
     }
 }
 
@@ -335,6 +340,16 @@ fn fixture() -> Value {
         }),
         Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
         Call::MeshGet,
+        Call::GcodeOffsetSet(GcodeOffsetParams {
+            x: Some(0.1),
+            y: Some(-0.2),
+            z: Some(0.05),
+        }),
+        Call::GcodeOffsetAdjust(GcodeOffsetParams {
+            x: Some(0.01),
+            y: Some(0.02),
+            z: Some(-0.01),
+        }),
     ];
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
@@ -468,6 +483,13 @@ fn fixture() -> Value {
                 output: vec!["probe at X75.000 Y102.500".into()],
                 machine: "ready (motors enabled)".into(),
             }),
+            Call::GcodeOffsetSet(_) | Call::GcodeOffsetAdjust(_) => {
+                serde_json::to_value(GcodeOffsetState {
+                    x: 0.1,
+                    y: -0.2,
+                    z: 0.04,
+                })
+            }
             Call::MeshGet => serde_json::to_value(MeshGetResult {
                 mesh: Some(MeshState {
                     min: [20.0, 20.0],

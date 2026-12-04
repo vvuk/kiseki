@@ -6,7 +6,7 @@
 // console, the event log and the job, fed by the API client.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
-import type { ApiError, ConsoleEntry, Event, FileInfo, Hello, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
 export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -131,6 +131,22 @@ export class ControlView {
       const i = this.busy.indexOf(method);
       this.busy = this.busy.filter((_, k) => k !== i);
     }
+  }
+
+  /** Live G-code offset: add `mm` to one axis. One request per call,
+   * never re-sent (a lost answer is not retried: the state shows the
+   * value in force). */
+  adjustOffset(axis: 'x' | 'y' | 'z', mm: number): Promise<GcodeOffsetState | null> {
+    return this.run('gcode_offset.adjust', { [axis]: mm });
+  }
+
+  /** Live G-code offset: set X and Y (mm; a blank field stays). */
+  setOffsetXY(x: number | null, y: number | null): Promise<GcodeOffsetState | null> {
+    const p: { x?: number; y?: number } = {};
+    if (x != null && Number.isFinite(x)) p.x = x;
+    if (y != null && Number.isFinite(y)) p.y = y;
+    if (p.x === undefined && p.y === undefined) return Promise.resolve(null);
+    return this.run('gcode_offset.set', p);
   }
 
   /** One console line. Its outcome arrives on the `console` topic like

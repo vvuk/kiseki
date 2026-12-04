@@ -622,6 +622,21 @@ probe): Z homes toward `min` with an `xy-position` and `probe-offset` is
 given; `lift` inside the Z limits above the trigger `position`;
 `probe-speed` at most the homing speed and the Z `max-velocity`.
 
+### Live G-code offset (2026-12-03, ksk-d1rt)
+
+Limits of `SET_GCODE_OFFSET` and the `gcode_offset.*` API
+([gcode-offset-proposal.md](gcode-offset-proposal.md)). Code:
+`crates/kiseki-config/src/gcode_offset.rs`.
+
+```kdl
+gcode-offset {
+    max-change 0.5     // largest change of one command, per axis, mm (default 0.5; above 0, at most 1000)
+}
+```
+
+No bound on the total offset (user decision); axis travel limits still
+apply to every move.
+
 ### Bed mesh (PROPOSED, 2026-11-28, ksk-lddy)
 
 A grid of bed heights measured with the Z probe and applied as Z

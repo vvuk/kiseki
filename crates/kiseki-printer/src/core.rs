@@ -47,7 +47,7 @@ use kiseki_api::{
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
-use kiseki_gcode::{Command, GcodeError, Interpreter, UnknownPolicy};
+use kiseki_gcode::{Command, GcodeError, GcodeOffset, Interpreter, OffsetChange, UnknownPolicy};
 use kiseki_machine::telemetry::{BoundTap, Tap};
 use kiseki_machine::{
     EddyProbeSessionInfo, FanStatus, Machine, MachineError, MachineLink, MachineOptions, State,
@@ -397,6 +397,10 @@ struct Published {
 
 struct Shared {
     clock: Clock,
+    /// The live G-code offset of the session (`docs/gcode-offset-proposal.md`):
+    /// shared by the console interpreter and every job's; kept across
+    /// recover, reconnect and reload, 0 at daemon start.
+    gcode_offset: GcodeOffset,
     t0: Instant,
     hello: Hello,
     /// The config part of the state (changed by `config.reload`).
@@ -814,6 +818,7 @@ impl Shared {
             queue,
             ext: BTreeMap::new(),
             eddy,
+            gcode_offset: convert::gcode_offset(self.gcode_offset.get()),
         }
     }
 
@@ -1080,8 +1085,10 @@ impl Daemon {
             },
             ext: BTreeMap::new(),
             eddy: None,
+            gcode_offset: kiseki_api::GcodeOffsetState::default(),
         };
         let shared = Arc::new(Shared {
+            gcode_offset: GcodeOffset::default(),
             clock: clock.clone(),
             t0: clock.now(),
             hello: Hello {
@@ -2480,6 +2487,45 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
         Call::MeshGet => s.respond_ok(c, id, &mesh_get(s)),
+        Call::GcodeOffsetSet(ref p) | Call::GcodeOffsetAdjust(ref p) => {
+            let v = [p.x, p.y, p.z];
+            let change = if matches!(call, Call::GcodeOffsetSet(_)) {
+                OffsetChange {
+                    set: v,
+                    ..OffsetChange::default()
+                }
+            } else {
+                OffsetChange {
+                    adjust: v,
+                    ..OffsetChange::default()
+                }
+            };
+            match s.gcode_offset.apply(&change) {
+                Ok((old, new)) => {
+                    if old != new {
+                        s.event(
+                            Level::Info,
+                            format!(
+                                "{} by client {}: {}",
+                                call.method(),
+                                c.0,
+                                kiseki_gcode::format_offset(new)
+                            ),
+                        );
+                        s.refresh(true);
+                    }
+                    s.respond_ok(c, id, &convert::gcode_offset(new));
+                }
+                Err(e) => s.respond(
+                    c,
+                    Some(id),
+                    Err(ApiError::new(
+                        ErrorCode::Refused,
+                        e.replacen("SET_GCODE_OFFSET", call.method(), 1),
+                    )),
+                ),
+            }
+        }
         Call::QueueClear => {
             let why = format!("cancelled by queue.clear (client {})", c.0);
             let mut n = drop_queued(s, &why);
@@ -2842,6 +2888,12 @@ struct CommandThread {
 impl CommandThread {
     fn run(mut self) {
         self.it.unknown = self.s.unknown.clone();
+        self.it.gcode_offset = self.s.gcode_offset.clone();
+        if let Some(c) = &self.cfg {
+            self.s
+                .gcode_offset
+                .set_max_change(c.gcode_offset.max_change);
+        }
         // Z tilt and bed mesh progress as events while they run (the
         // lines are in the command's output as well).
         let weak = Arc::downgrade(&self.s);
@@ -3697,6 +3749,7 @@ impl CommandThread {
         // The console's modal state belonged to the old machine.
         self.it = Interpreter {
             unknown: self.s.unknown.clone(),
+            gcode_offset: self.s.gcode_offset.clone(),
             ..Interpreter::default()
         };
         // A shutdown that arrived while the session ended: no new bring-up
@@ -3793,6 +3846,7 @@ impl CommandThread {
         }
         // The new config from here on, also when the bring-up below fails
         // (the retry in `no-device` then uses it).
+        s.gcode_offset.set_max_change(new.gcode_offset.max_change);
         self.cfg = Some(new);
         {
             let mut c = lock(&s.config);
@@ -3803,6 +3857,7 @@ impl CommandThread {
         lock(&s.live).last_error = None;
         self.it = Interpreter {
             unknown: s.unknown.clone(),
+            gcode_offset: s.gcode_offset.clone(),
             ..Interpreter::default()
         };
         s.event(Level::Info, "config reload: a new config applies");
@@ -4122,6 +4177,8 @@ impl CommandThread {
                 JobOptions {
                     unknown: s.unknown.clone(),
                     status_interval: s.job_status_interval,
+                    gcode_offset: s.gcode_offset.clone(),
+                    offset_applied: self.it.offset_applied,
                 },
             )
             .map_err(|e| ApiError::new(ErrorCode::Io, format!("{file}: {e}")))

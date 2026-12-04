@@ -342,6 +342,12 @@ pub struct JobOptions {
     pub unknown: UnknownPolicy,
     /// Status refresh (and callback) interval, machine time. PROPOSED 250 ms.
     pub status_interval: Duration,
+    /// The live G-code offset cell the job's interpreter shares (the
+    /// daemon session's; default: a cell of its own).
+    pub gcode_offset: crate::GcodeOffset,
+    /// The part of the offset already in the machine position when the
+    /// job starts (the console interpreter's `offset_applied`).
+    pub offset_applied: [f64; 3],
 }
 
 impl Default for JobOptions {
@@ -349,6 +355,8 @@ impl Default for JobOptions {
         Self {
             unknown: UnknownPolicy::Harmless,
             status_interval: Duration::from_millis(250),
+            gcode_offset: crate::GcodeOffset::default(),
+            offset_applied: [0.0; 3],
         }
     }
 }
@@ -497,6 +505,9 @@ impl Job {
             m,
             it: Interpreter {
                 unknown: self.opts.unknown.clone(),
+                gcode_offset: self.opts.gcode_offset.clone(),
+                offset_applied: self.opts.offset_applied,
+                in_job: true,
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),
@@ -542,6 +553,11 @@ impl Job {
                 "the job ended ({state}) before the line ran"
             ))));
         }
+        let u = r.it.gcode_offset.get();
+        if u != [0.0; 3] {
+            r.output.push(crate::format_offset(u));
+        }
+        r.it.in_job = false;
         r.set_state(state);
         // A panicking callback cannot undo the stop above.
         let _ = catch(|| r.refresh(&mut on_status, true));
@@ -871,12 +887,18 @@ impl Runner<'_> {
             | Command::FlowFactor(_)
             | Command::Led { .. }
             | Command::Pixels { .. }
+            | Command::GetGcodeOffset
             | Command::Nothing) => Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect()),
+            // The live offset (user decision 2026-12-03): applies at the
+            // next move the job plans; MOVE=1 is refused by the interpreter.
+            c @ Command::SetGcodeOffset { .. } => {
+                Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect())
+            }
             Command::SetTemp { wait: Some(_), .. } => Err(InjectError::Refused(
                 "M109/M190 wait for the heater: not from the console while a job prints or is paused (M104/M140 set the target at once)".into(),
             )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET); cancel the job first",
                 command_name(&c)
             ))),
         }

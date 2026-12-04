@@ -180,6 +180,15 @@ export interface StateDoc {
   ext: { [name: string]: unknown };
   /** Eddy probe calibration state; null without an eddy probe or a machine. */
   eddy: EddyState | null;
+  /** The live G-code offset, mm (0 at daemon start; kept for its life). */
+  gcode_offset: GcodeOffsetState;
+}
+
+/** The live G-code offset, mm. */
+export interface GcodeOffsetState {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface EddyReading {
@@ -501,6 +510,10 @@ export interface Methods {
   'heater.calibrate': { params: { heater: string; target: number; fan?: string }; result: HeaterCalibrateResult };
   'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
   'mesh.get': { params: Empty; result: MeshGetResult };
+  /** Set the live G-code offset of the given axes (mm); applies at the next planned move, also while printing. */
+  'gcode_offset.set': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
+  /** Add to the live G-code offset (mm per axis, at most max-change each). */
+  'gcode_offset.adjust': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
 }
 export type Method = keyof Methods;
 

@@ -1,6 +1,6 @@
 # Live G-code offset (babystepping): proposal
 
-Status: ACCEPTED (user decisions 2026-12-03). Design only, nothing built.
+Status: ACCEPTED (user decisions 2026-12-03). Built on the simulator, slices 1 and 2 (ksk-d1rt; section 13); not run on hardware (hwtest 255).
 Implementation bean and hwtest bean: see "Beans" at the end.
 
 ## 1. What it is and is not
@@ -67,14 +67,11 @@ After planning, `u_applied = u`. The logical position is unchanged by an
 offset change; the machine position shifts by the change on the next move
 that names the axis. Nothing already planned is rewritten.
 
-Open point inside the rule (impl, PROPOSED): a move that names only E
-(retract) or only X/Y does not carry a Z change; the Z change waits for the
-next move naming Z. Slicers name Z at every layer change and on most first
-layer travel moves only through G1 Z; the first layer usually has one Z
-move. Alternative: every XYZ move carries the full `u` on all three axes.
-The doc recommends this alternative for Z only (Z applies on the next move
-of any kind that moves X, Y or Z), because a first layer must see the
-nudge mid-layer. This is decision 1 below.
+Decided (user, 2026-12-03, option A): a change of any axis rides on the
+next move that names any of X, Y or Z, on all three axes: an axis the move
+does not name moves by `u - u_applied` (if homed). A move naming only E
+carries none. So the row "axis not named in the move" above holds only for
+a move that names no X/Y/Z axis at all.
 
 ### 3.3 Other places that use the frames
 
@@ -82,7 +79,7 @@ nudge mid-layer. This is decision 1 below.
 |---|---|
 | G92 | `offset[i] = q[i] - u_applied[i] - v` (G92 does not touch `u`) |
 | M114 | logical = `q - g92 - u_applied`; adds a line `gcode offset X.. Y.. Z..` when non-zero |
-| G28, Z tilt, force-move | still reset G92 offsets; `u` kept; `u_applied` set to 0 for the reset axes (the machine frame is redefined, the next move applies the full `u`) |
+| G28, Z tilt, force-move | still reset G92 offsets; `u` kept; `u_applied` set to 0 for the homed or reset axes only (the machine frame is redefined there, the next move applies the full `u` on them; a partial `G28 X` leaves the other axes' `u_applied` alone) |
 | homing, probing, Z tilt and bed-mesh probing moves | never use `u` (machine's own moves) |
 | axis travel limits | checked by the machine on the machine-frame target, `u` included |
 | job start / end | `u` kept |
@@ -113,7 +110,7 @@ console command or a job line.
 
 | rule | value |
 |---|---|
-| per-command change, per axis (adjust value; for a set, `|new - old|`) | `gcode-offset { max-change 5.0 }` in the printer config, mm; default 0.5 mm when the node is absent (PROPOSED) |
+| per-command change, per axis (adjust value; for a set, `|new - old|`) | `gcode-offset { max-change 5.0 }` in the printer config, mm; default 0.5 mm when the node is absent (DECIDED 2026-12-03) |
 | total offset bound | none (user decision) |
 | axis travel | the machine-frame target is checked as for any move; a move that would leave travel is refused as today (in a print: the job faults with the axis named) |
 | non-finite value | refused |
@@ -130,9 +127,9 @@ line) delays it until that move ends; acceptable, stated in the user guide.
 
 | event | `u` |
 |---|---|
-| estop, latch, `machine.recover` | kept (PROPOSED: a recover is not a new session) |
+| estop, latch, `machine.recover` | kept (DECIDED 2026-12-03) |
 | `machine.abort`, job cancel, job fault | kept |
-| device fault, `session.reconnect`, `config.reload` | kept (PROPOSED: carried by the daemon core into the new `Machine`) |
+| device fault, `session.reconnect`, `config.reload` | kept (DECIDED 2026-12-03, "keep it for now, may revisit"; carried by the daemon core into the new `Machine`) |
 | daemon restart | reset to 0 (never persisted) |
 | host loss | device side unchanged; nothing in the device knows `u` |
 
@@ -178,17 +175,53 @@ planning.
 
 ## 12. Decisions
 
-User-decided 2026-12-03: everything in sections 1 to 6 except the rows
-marked PROPOSED. Still to confirm:
+User-decided 2026-12-03: everything in sections 1 to 7, and the four
+points left open in the first round:
 
-1. Z change on the next move of any kind vs only on the next move naming
-   Z (section 3.2). Recommend: any X/Y/Z move carries the Z change, so a
-   first-layer nudge lands mid-layer.
-2. `machine.recover` keeps `u`. Recommend: keep; a recover is not a new
-   session.
-3. Reconnect and reload keep `u`. Recommend: keep, same reason.
-4. Default `max-change` 0.5 mm without the node. Recommend: 0.5; larger
-   than any babystep, small enough to catch a typo.
+1. A change (Z, or X/Y) applies on the next move that names any of X, Y
+   or Z, on all three axes (option A).
+2. `machine.recover` keeps `u`.
+3. Reconnect and config reload keep `u` ("keep it for now, may revisit").
+4. Default `max-change` 0.5 mm without the node.
+
+## 13. As built (ksk-d1rt, simulator only)
+
+| part | where |
+|---|---|
+| the cell (`GcodeOffset`: `u` and `max-change` under one lock; `apply` checks a whole change, nothing changes on a refusal), `SET_GCODE_OFFSET` parsing, `format_offset` | `crates/kiseki-gcode/src/offset.rs` |
+| target rule, G92, M114 (extra line `gcode offset X:.. Y:.. Z:..` when non-zero), G28 / force-move / Z tilt reset `offset_applied`, `GET_GCODE_OFFSET`, `MOVE=1` | `crates/kiseki-gcode/src/lib.rs` (`Interpreter::gcode_offset`, `offset_applied`, `in_job`) |
+| job: shares the cell (`JobOptions::gcode_offset`), starts from the console's `offset_applied`, allow-list, summary line at the job's end | `crates/kiseki-gcode/src/job.rs` |
+| `gcode-offset { max-change }` | `crates/kiseki-config/src/gcode_offset.rs` (range above 0 to 1000 mm) |
+| daemon: one cell in `Shared`, given to every interpreter it makes; `max-change` set from the config at start and on reload; `gcode_offset.set`/`adjust` on the intake thread (immediate; an event in the log when the value changes); state field | `crates/kiseki-printer/src/core.rs` |
+| API types `GcodeOffsetParams`, `GcodeOffsetState` | `crates/kiseki-api` |
+| `kiseki-cli offset` | `crates/kiseki-cli/src/client.rs` |
+| web `#/control`: offset line, Z buttons, X/Y entry with "Set XY" (Job panel) | `web/src/routes/Control.svelte`, `web/src/lib/control/view.svelte.ts` |
+
+Differences from the design above:
+
+- `SET_GCODE_OFFSET` as G-code travels the console path (`gcode.run`): it
+  waits behind a running console command; during a job it is injected and
+  runs between job lines. Only the API methods change the cell at once
+  (section 4 called the G-code form immediate). DECIDED 2026-12-03 (user confirmed).
+- `MOVE=1` is refused in any job interpreter (also from a line of the
+  file). With an unhomed axis that has a pending change, `MOVE=1` refuses
+  the whole command before anything is stored (atomic: the offset is
+  unchanged, a retry cannot apply the change twice; fix round, review
+  finding 1 and 4). DECIDED 2026-12-03 (user confirmed).
+- `kiseki-cli offset` takes all axes of one call in one form (all adjust
+  or all set): one request per call. DECIDED 2026-12-03 (user confirmed).
+- Z tilt keeping `u` and `probe_point` ignoring it: tested on the Trident
+  config (`ztilt_and_probe_point_ignore_the_offset`).
+
+Tests: `crates/kiseki-gcode/tests/gcode_offset.rs` (target rule G90/G91,
+option A, E-only, X/Y; G28, G92, force-move, homing ignores; MOVE=1 (also unhomed, atomic); partial G28;
+limits incl. config and travel; mesh at the shifted XY and unfaded; jobs:
+across jobs, summary, console during print and pause, MOVE=1 refused),
+`offset.rs` unit tests, `kiseki-config` `gcode_offset_node`,
+`kiseki-printer` `control.rs` `gcode_offset_api_state_and_session_life`
+(immediate during a dwell, state, refusal codes, console shares the cell,
+estop + recover, reload, reconnect), `kiseki-cli` `offset_arguments`,
+web `view.test.ts` (one request per click) and the API fixture.
 
 ## Beans
 
