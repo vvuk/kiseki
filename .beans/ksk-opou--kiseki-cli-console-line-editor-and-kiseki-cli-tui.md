@@ -23,5 +23,5 @@ User request 2026-12-03: readline-like editing in `kiseki-cli console` (own edit
 - `tui.rs`: `kiseki-cli tui` (status panel, scrollback log, input line, footer; degrades on small terminals; refused without a terminal, exit 64).
 - `client.rs`: `~` expansion in `upload`/`batch`, `tui` command word.
 - Tests: editor units, runner upload rule, TUI rendering and TUI sessions on the simulated daemon in virtual time, binary refusal test.
-- Docs: user guide 09 (Line editing, The TUI), binaries-proposal section 25, decisions rows (PROPOSED), AGENTS.md.
+- Docs: user guide 09 (Line editing, The TUI), binaries-proposal section 25, decisions rows (confirmed by the user 2026-12-03), AGENTS.md.
 - Deferred: ksk-hofb (daemon file name completion).
