@@ -9,6 +9,7 @@
 //! ```text
 //! kiseki-cli [--socket SOCK] COMMAND ...     (`kiseki-cli help` lists the commands)
 //! kiseki-cli [--socket SOCK] console         interactive session
+//! kiseki-cli [--socket SOCK] tui             full-screen session (`tui.rs`)
 //! ```
 //!
 //! The device-level commands (identify, endpoint calls, drivers, bench,
@@ -25,6 +26,7 @@ mod editor;
 mod term;
 #[cfg(test)]
 mod tests_client;
+mod tui;
 
 /// Device-level commands that moved to `kiseki-device` (slice 4 of
 /// `docs/binaries-proposal.md`): the name of a removed command (found in

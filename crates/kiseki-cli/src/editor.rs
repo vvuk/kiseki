@@ -76,6 +76,7 @@ pub trait Completer {
 }
 
 /// No completion.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct NoCompletion;
 
 impl Completer for NoCompletion {
@@ -119,6 +120,7 @@ impl Editor {
     }
 
     /// The cursor (in characters).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cursor(&self) -> usize {
         self.cursor
     }

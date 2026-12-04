@@ -496,7 +496,7 @@ fn run_line(c: &mut Conn, st: &Rc<RefCell<State>>, line: &str, w: &mut dyn Write
         "help" => {
             writeln!(w, "{HELP}\n{}", client::USAGE)?;
         }
-        "console" => return Err(Fail::usage("already in the console")),
+        "console" | "tui" => return Err(Fail::usage("already in the console")),
         "sleep" => {
             let secs: f64 = words
                 .get(1)

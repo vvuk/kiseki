@@ -222,3 +222,18 @@ fn the_removed_standalone_path_is_refused_with_a_hint() {
         assert!(o.stdout.is_empty());
     }
 }
+
+/// `kiseki-cli tui` without a terminal is a usage error with a hint to
+/// the console (before any connection).
+#[test]
+fn tui_without_a_terminal_is_refused() {
+    let o = Command::new(cli())
+        .current_dir(root())
+        .args(["--socket", "/nonexistent/kiseki.sock", "tui"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(64), "{err}");
+    assert!(err.contains("kiseki-cli console"), "{err}");
+}

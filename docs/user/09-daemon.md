@@ -126,7 +126,8 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `clear-queue` | drop every waiting command |
 | `reload`, `reconnect` | reload the config; end the session and bring the devices up again |
 | `log [--after SEQ] [--limit N]` | the event log (last 500 events) |
-| `console` | interactive session |
+| `console` | interactive session (line editing on a terminal) |
+| `tui` | full-screen session: status panel, log, input line (below) |
 
 ```sh
 kiseki-cli status --verbose
@@ -152,7 +153,11 @@ a heater with no target in the run prints nothing);
 
 Exit codes: 0 done; 1 the daemon answered with an error (refused, a failed
 line, a fault, a failed job); 2 the followed job was cancelled; 3 no daemon
-on the socket, or the connection lost; 64 usage. Errors carry a code:
+on the socket, or the connection lost; 64 usage; 130 a signal (SIGTERM, SIGHUP)
+ended the terminal console or the TUI (the terminal is restored and nothing is
+sent to the printer; a signal during a blocking `upload` is acted on when the
+upload returns; the plain console on a pipe treats SIGTERM like Ctrl-C and
+aborts the running line). Errors carry a code:
 
 ```text
 error: state: gcode.run: an emergency stop is latched; machine.recover first
@@ -189,6 +194,75 @@ kiseki> quit
 ```sh
 printf 'enable\nhome\nG1 X10 F6000\nM114\nendstops\n' | kiseki-cli console
 ```
+
+### Line editing
+
+When stdin and stdout are both terminals (and `TERM` is not `dumb`) the
+console edits the line itself. Output that arrives while you type
+(events, the answers of `estop` or `abort` typed during a line) is printed
+above the prompt, and the prompt comes back with your partly typed line
+and cursor where they were.
+
+| key | does |
+|---|---|
+| Left, Right, Ctrl-B, Ctrl-F | move by character |
+| Ctrl-Left, Ctrl-Right, Alt-B, Alt-F | move by word |
+| Home, End, Ctrl-A, Ctrl-E | start, end of the line |
+| Backspace, Delete | delete a character |
+| Ctrl-K, Ctrl-U | delete to the end, to the start (Ctrl-Y puts it back) |
+| Ctrl-W, Alt-D | delete the word before, after the cursor |
+| Up, Down, Ctrl-P, Ctrl-N | history (the line being typed is kept) |
+| Ctrl-R | search the history backwards (Ctrl-R again: older; Enter puts the match on the line and a second Enter runs it, so text typed into a search is never run as another line; a failing search keeps what you typed; Esc or Ctrl-G cancels) |
+| Tab | complete the command word, or a local path after `upload` and `batch` |
+| Ctrl-L | redraw |
+| Ctrl-C | while a line runs: `abort`; at the prompt: clear the line (on an empty line: a hint) |
+| Ctrl-D | on an empty line: leave |
+
+The history is kept in `$XDG_STATE_HOME/kiseki/history` (else
+`~/.local/state/kiseki/history`), the last 1000 lines; each line you
+enter is appended at once, so two consoles add to the same file (a file of more
+than 2000 lines is cut to 1000 when a console starts; a bad byte costs only
+that line's text); if it cannot be read or written the console works without it. Colours (prompt, errors, event
+levels) are off when `NO_COLOR` is set.
+
+A leading `~` in a local file name (`upload ~/prints/cube.gcode`,
+`batch ~/start.gcode`) is your home directory, as a shell would give it;
+G-code lines and daemon file names are never changed.
+
+After `upload` the console prints its own answer, and the daemon's
+`file ... uploaded` event follows as well: the console cannot tell which
+daemon `--http` names, so it never hides an event (another client's upload of
+the same file must not go unseen).
+
+## The TUI
+
+```sh
+kiseki-cli tui
+```
+
+A full-screen form of the console: the same lines, words, immediate
+commands and Ctrl-C, with
+
+* a status panel at the top, live from the daemon: the state (a red
+  `HALTED` bar with the reason while an emergency stop or fault is
+  latched), the machine state, position with the homed axes in green, the
+  G-code offset when it is not zero, lost links, the command queue; the
+  job with its file, state, a progress bar, line, layer, Z, elapsed and
+  remaining time (the last job when none runs); heaters with
+  temperature, target and power, temperature sensors, fans;
+* a log of what you typed (echoed when it runs; a line typed while
+  another runs is shown as `queued: ...` first), the answers, and the
+  events coloured by level, each with the daemon's clock;
+* the input line with the editor, history and completion above;
+* a footer with the printer and what is running.
+
+Extra keys: PgUp/PgDn scroll the log a page, Shift-Up/Shift-Down a line;
+End follows the newest lines again (the log title shows how far back
+you are). The log keeps the last 5000 entries. On a small terminal the
+panel shrinks to one status line, then disappears. There is no
+single-key estop: type `estop` and Enter, as in the console. Leaving
+(`quit`, Ctrl-D) changes nothing on the printer. Without a terminal
+`kiseki-cli tui` refuses with exit 64; use `kiseki-cli console`.
 
 ## Rules to know
 

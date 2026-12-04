@@ -924,3 +924,48 @@ section 17. Clients:
 
 `M114` is unchanged (logical position only).
 
+## 25. Console line editor and `kiseki-cli tui` as built (ksk-opou; simulator and pty only)
+
+User request 2026-12-03. `kiseki-cli` gained:
+
+* `editor.rs`: a line editor as a pure state machine (key in; buffer,
+  cursor, action out): movement and kill keys, history with the typed
+  line kept, reverse search, Tab completion (`ConsoleCompleter`: the
+  command words; local paths after `upload` and `batch`), horizontal
+  scrolling by display width; the history file
+  (`$XDG_STATE_HOME/kiseki/history`, else `~/.local/state/kiseki/history`,
+  1000 lines, errors ignored); `expand_tilde`, used where `upload` and
+  `batch` open their local file (so the one-shot CLI does it too).
+* `console.rs`: one runner (`run_front`) for every front end through the
+  `Front` trait (inputs, output lines with a `Kind`, events, busy, state
+  documents). `PlainFront` is the console as before (pipes, files, a
+  terminal on stdin only): script semantics, exit codes and output
+  unchanged. The runner drops the daemon's event of this connection's own
+  upload once (`Conn::uploaded`), since the answer said the same.
+* `term.rs`: `LineFront`, the editor on the terminal in raw mode
+  (crossterm through `ratatui::crossterm`); each output line clears the
+  prompt line, prints, and redraws the prompt with the typed text and
+  cursor. Ctrl-C is a key: abort while a line runs, else the editor's.
+  SIGTERM/SIGHUP (and a SIGINT from outside) end the session through the
+  front end's restore; a panic hook restores the terminal; a lost daemon
+  returns through the same drop. Colours unless `NO_COLOR`.
+* `tui.rs`: `kiseki-cli tui`, a ratatui front end (`TuiFront`, generic
+  over the back end so tests draw on `TestBackend`): status panel from
+  the `state` topic, scrollback log (5000 entries, wrapped, PgUp/PgDn,
+  Shift-Up/Down, End follows), the editor's input line, a footer. Three
+  panel columns from 90 columns, two below, one status line on small
+  terminals, none on tiny ones. No mouse capture (it would take the
+  terminal's own text selection away). Refused without a terminal (exit
+  64).
+
+No wire, API or daemon change. Daemon file names are not completed for
+`print`/`delete` (the front end has no connection of its own; bean).
+Tests: editor unit tests, the runner's upload-event rule, TUI rendering
+tests (tiny terminals, scrollback), and TUI sessions over the shared
+runner against the simulated daemon in virtual time (a job in progress,
+an estop latch with Ctrl-C abort, scrollback and follow, a small
+terminal); the existing console tests unchanged. Run by hand in tmux
+against `kiseki-printer --sim`: the upload case, type-ahead redraw, a
+print and an estop in the TUI, a lost daemon from both front ends
+(terminal restored, exit 3).
+

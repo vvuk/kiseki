@@ -162,7 +162,7 @@ pub fn completer() -> ConsoleCompleter {
         words: COMMANDS
             .iter()
             .copied()
-            .filter(|w| *w != "console")
+            .filter(|w| !matches!(*w, "console" | "tui"))
             .collect(),
     }
 }

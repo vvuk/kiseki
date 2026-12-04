@@ -396,7 +396,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 33] = [
+pub const COMMANDS: [&str; 34] = [
     "status",
     "temps",
     "endstops",
@@ -427,6 +427,7 @@ pub const COMMANDS: [&str; 33] = [
     "offset",
     "eddy",
     "console",
+    "tui",
     "help",
     "sleep",
     "quit",
@@ -442,7 +443,8 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   print NAME [--no-wait] | pause | resume | cancel
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
-  console                      interactive session
+  console                      interactive session (line editing on a terminal)
+  tui                          full-screen session: status panel, log, input line
 SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: kiseki-device.";
 
 /// The commands that are answered at once even while a queued command
@@ -572,6 +574,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
             Ok(EXIT_OK)
         }
         "console" => crate::console::main(&sock),
+        "tui" => crate::tui::main(&sock),
         w if !COMMANDS.contains(&w) || matches!(w, "sleep" | "quit") => {
             Err(Fail::usage(format!("unknown command `{w}`\n{USAGE}")))
         }
