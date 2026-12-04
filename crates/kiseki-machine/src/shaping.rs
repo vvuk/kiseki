@@ -175,6 +175,27 @@ impl Shaping {
         }
     }
 
+    /// The advance key `(K/w, w/2)` of this setting; `(0, 0)` when off.
+    pub fn advance_key(&self) -> (f64, f64) {
+        advance_key(self.advance, self.smooth_time)
+    }
+
+    /// Whether a change from `self` to `next` can take effect at a move
+    /// boundary inside a run (bean ksk-9ubx): only the advance changes,
+    /// a transform stage is running (`self` is active), and the new
+    /// advance window fits the stage's common delay `D`, which a run keeps
+    /// from its start.
+    pub fn live_change(&self, next: &Shaping) -> bool {
+        if self.x != next.x || self.y != next.y {
+            return false;
+        }
+        let Some(t) = self.taps() else {
+            return false;
+        };
+        let (g, h) = next.advance_key();
+        g == 0.0 || h <= t.delay + 1e-12
+    }
+
     /// The impulse sets per channel, aligned; `None` when nothing is on.
     pub fn taps(&self) -> Option<Taps> {
         if !self.active() {
@@ -221,6 +242,25 @@ impl Shaping {
     }
 }
 
+/// The advance key `(K/w, w/2)` of advance `k` with smooth time `w`;
+/// `(0, 0)` when off.
+pub fn advance_key(k: f64, w: f64) -> (f64, f64) {
+    if k > 0.0 && w > 0.0 {
+        (k / w, w / 2.0)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// The advance impulse set with key `(g, h)` centred at delay `d`.
+fn advance_set((g, h): (f64, f64), d: f64) -> Vec<(f64, f64)> {
+    if g > 0.0 {
+        vec![(g, (d - h).max(0.0)), (1.0, d), (-g, d + h)]
+    } else {
+        vec![(1.0, d)]
+    }
+}
+
 /// Aligned impulse sets (see the module docs, "Time alignment").
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taps {
@@ -258,6 +298,33 @@ struct MotorTap {
     /// Microsteps per mm of the channel times the impulse amplitude.
     coef: f64,
     delay: f64,
+    /// Advanced channel: the advance epoch the impulse belongs to (it sees
+    /// only that epoch's filament, held at its ends outside it).
+    ep: Option<usize>,
+    /// Subtracted from the channel value (an epoch's start, except the
+    /// first's; see [`Epoch`]).
+    off: f64,
+}
+
+/// A stretch of a run under one pressure advance setting (bean
+/// ksk-9ubx). The advanced filament `a(t)` is split at the epoch starts
+/// `T_e` into pieces `a_e(t) = a(clamp(t, T_e, T_{e+1}))`; each is shaped
+/// with its own impulse set (all centred at the run's common delay, each
+/// summing to 1), and `Σ_e S_e[a_e] - Σ_{e>=1} a(T_e)` is the shaped
+/// advanced filament. Every term is a sum of shifted continuous functions,
+/// so the result is continuous; with one epoch it is the single-set
+/// formula; after the last impulse of the last epoch it equals `a(t)`.
+#[derive(Debug, Clone)]
+struct Epoch {
+    /// Start, print time s (the first piece of the first move under the
+    /// setting; minus infinity for the first epoch).
+    t0: f64,
+    /// Advanced filament at the start, mm.
+    a0: f64,
+    /// `(K/w, w/2)`.
+    key: (f64, f64),
+    /// Impulses (amplitude, delay).
+    set: Vec<(f64, f64)>,
 }
 
 /// The transform stage of one run: the planned pieces still needed (the
@@ -276,21 +343,29 @@ pub struct Stage {
     /// Planned end, print time s.
     end: f64,
     started: bool,
-    advancing: bool,
+    /// Advance epochs still needed, oldest first (at least one).
+    epochs: Vec<Epoch>,
 }
 
 impl Stage {
     /// A stage for a run that starts at rest.
     pub fn new(shaping: &Shaping) -> Option<Self> {
+        let taps = shaping.taps()?;
+        let epochs = vec![Epoch {
+            t0: f64::NEG_INFINITY,
+            a0: 0.0,
+            key: shaping.advance_key(),
+            set: taps.chan[4].clone(),
+        }];
         Some(Self {
-            taps: shaping.taps()?,
+            taps,
             hist: VecDeque::new(),
             before: [0.0; CHANNELS],
             after: [0.0; CHANNELS],
             adv: 0.0,
             end: 0.0,
             started: false,
-            advancing: shaping.advancing(),
+            epochs,
         })
     }
 
@@ -304,14 +379,48 @@ impl Stage {
         self.end
     }
 
-    /// Whether `m`'s filament is advanced (see the module docs).
-    pub fn advanced(&self, m: &MoveSpec) -> bool {
-        self.advancing && m.kind == Kind::Move && !m.extrude_only() && m.dir[3] > 0.0
+    /// Whether `m`'s filament is advanced (see the module docs), under
+    /// the advance it was queued with.
+    pub fn advanced(m: &MoveSpec) -> bool {
+        advance_key(m.advance.0, m.advance.1).0 > 0.0
+            && m.kind == Kind::Move
+            && !m.extrude_only()
+            && m.dir[3] > 0.0
+    }
+
+    /// Start a new advance epoch at print time `t0` when `m` was queued
+    /// under another advance than the last epoch's.
+    fn epoch_for(&mut self, m: &MoveSpec, t0: f64) {
+        let key = advance_key(m.advance.0, m.advance.1);
+        let d = self.taps.delay;
+        let Some(last) = self.epochs.last_mut() else {
+            return;
+        };
+        if last.key == key {
+            return;
+        }
+        let set = advance_set(key, d);
+        self.taps.span = self.taps.span.max(d + key.1);
+        if !self.started {
+            // Nothing given yet: the run starts under this setting.
+            last.key = key;
+            last.set = set;
+            return;
+        }
+        self.epochs.push(Epoch {
+            t0,
+            a0: self.adv,
+            key,
+            set,
+        });
     }
 
     /// Append the pieces of the next committed move (contiguous in time).
     pub fn push_move(&mut self, m: &MoveSpec, pieces: &[Piece]) {
-        let adv = self.advanced(m);
+        if let Some(p) = pieces.first() {
+            self.epoch_for(m, p.t0);
+        }
+        let adv = Self::advanced(m);
         let e0 = m.start[3];
         let origin = [m.start[0], m.start[1], m.start[2], e0 - self.adv, self.adv];
         if !self.started {
@@ -347,8 +456,12 @@ impl Stage {
         self.after = [m.end[0], m.end[1], m.end[2], m.end[3] - self.adv, self.adv];
     }
 
-    /// Forget pieces that ended before print time `t`.
+    /// Forget pieces that ended before print time `t`, and advance epochs
+    /// no impulse sees any more.
     pub fn trim(&mut self, t: f64) {
+        while self.epochs.len() > 1 && self.epochs[1].t0 + self.taps.span < t {
+            self.epochs.remove(0);
+        }
         while self.hist.len() > 1 && self.hist.front().is_some_and(|p| p.t1 < t) {
             if let Some(p) = self.hist.pop_front() {
                 let s1 = p.s(p.t1);
@@ -382,15 +495,69 @@ impl Stage {
         }
     }
 
+    /// Tap `t`'s channel value around `probe` (shifted by its delay) as a
+    /// polynomial in the time since `tr`, less its offset.
+    fn tap_poly(&self, t: &MotorTap, tr: f64, probe: f64) -> [f64; 3] {
+        let (tr, probe) = (tr - t.delay, probe - t.delay);
+        let mut p = match t.ep {
+            Some(e) => {
+                let next = self.epochs.get(e + 1);
+                match self.epochs.get(e) {
+                    Some(ep) if probe < ep.t0 => [ep.a0, 0.0, 0.0],
+                    _ => match next {
+                        Some(n) if probe >= n.t0 => [n.a0, 0.0, 0.0],
+                        _ => self.chan_poly(t.chan, tr, probe),
+                    },
+                }
+            }
+            None => self.chan_poly(t.chan, tr, probe),
+        };
+        p[0] -= t.off;
+        p
+    }
+
+    /// The impulses of every channel with factors `k` (per channel; the
+    /// advanced channel uses `k[3]` like the plain one).
+    fn taps_with(&self, k: [f64; 4]) -> Vec<MotorTap> {
+        let mut out = Vec::new();
+        for (c, kc) in k.iter().enumerate() {
+            if *kc == 0.0 {
+                continue;
+            }
+            for (a, d) in &self.taps.chan[c] {
+                out.push(MotorTap {
+                    chan: c,
+                    coef: kc * a,
+                    delay: *d,
+                    ep: None,
+                    off: 0.0,
+                });
+            }
+        }
+        if k[3] != 0.0 {
+            for (e, ep) in self.epochs.iter().enumerate() {
+                for (a, d) in &ep.set {
+                    out.push(MotorTap {
+                        chan: 4,
+                        coef: k[3] * a,
+                        delay: *d,
+                        ep: Some(e),
+                        off: if e == 0 { 0.0 } else { ep.a0 },
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// The shaped channel pose at print time `t` (x, y, z, plain and
     /// advanced filament; the extruder is the sum of the last two).
     pub fn pose_at(&self, t: f64) -> [f64; CHANNELS] {
-        [0, 1, 2, 3, 4].map(|c| {
-            self.taps.chan[c]
-                .iter()
-                .map(|(a, d)| a * self.chan_poly(c, t - d, t - d)[0])
-                .sum()
-        })
+        let mut out = [0.0; CHANNELS];
+        for tap in self.taps_with([1.0; 4]) {
+            out[tap.chan] += tap.coef * self.tap_poly(&tap, t, t)[0];
+        }
+        out
     }
 
     /// The planned (unshaped) channel pose at print time `t`.
@@ -399,21 +566,7 @@ impl Stage {
     }
 
     fn motor_taps(&self, map: &MotorMap) -> Vec<MotorTap> {
-        let mut out = Vec::new();
-        for c in 0..CHANNELS {
-            let k = map.c[c.min(3)];
-            if k == 0.0 {
-                continue;
-            }
-            for (a, d) in &self.taps.chan[c] {
-                out.push(MotorTap {
-                    chan: c,
-                    coef: k * a,
-                    delay: *d,
-                });
-            }
-        }
-        out
+        self.taps_with(map.c)
     }
 
     /// The times in `(lo, hi)` at which a motor's shaped trajectory
@@ -447,7 +600,7 @@ impl Stage {
     fn motor_poly(&self, map: &MotorMap, taps: &[MotorTap], tr: f64, probe: f64) -> [f64; 3] {
         let mut out = [map.base, 0.0, 0.0];
         for t in taps {
-            let p = self.chan_poly(t.chan, tr - t.delay, probe - t.delay);
+            let p = self.tap_poly(t, tr, probe);
             out[0] += t.coef * p[0];
             out[1] += t.coef * p[1];
             out[2] += t.coef * p[2];
@@ -609,6 +762,72 @@ mod tests {
         assert!((p[0] - 10.0).abs() < 1e-12 && p[1].abs() < 1e-12, "{p:?}");
         // Before everything: the start.
         assert_eq!(st.planned_at(-1.0)[0], 0.0);
+    }
+
+    /// Moves queued under different advance settings: the shaped extruder
+    /// position is continuous across every change, leads by the move's
+    /// own `K` times the filament speed once the window has passed the
+    /// change, and ends on the planned position (bean ksk-9ubx).
+    #[test]
+    fn advance_epochs_are_continuous_and_end_on_the_plan() {
+        let w = 0.04;
+        let sh = Shaping {
+            advance: 0.04,
+            smooth_time: w,
+            ..Shaping::default()
+        };
+        let mut st = Stage::new(&sh).unwrap();
+        // Filament 1 mm per mm of path at 10 mm/s; each move 1 s.
+        let ks = [0.04, 0.08, 0.0, 0.02, 0.06];
+        let mut from = [0.0; 4];
+        for (i, k) in ks.iter().enumerate() {
+            let to = [from[0] + 10.0, 0.0, 0.0, from[3] + 10.0];
+            let mut m = MoveSpec::line(from, to, 10.0, 100.0).unwrap();
+            m.advance = (*k, if i == 4 { 0.02 } else { w });
+            let p = Piece {
+                t0: i as f64,
+                duration: 1.0,
+                origin: m.start,
+                dir: m.dir,
+                s0: 0.0,
+                v: m.length,
+                a: 0.0,
+            };
+            st.push_move(&m, &[p]);
+            from = to;
+        }
+        let mut trimmed = st.clone();
+        trimmed.trim(trimmed.end() - trimmed.taps().span - 0.05);
+        let d = st.taps().delay;
+        let e = |t: f64| {
+            let p = st.pose_at(t);
+            p[3] + p[4]
+        };
+        let dt = 1e-5;
+        let n = ((ks.len() as f64 + 0.2) / dt) as usize;
+        let mut worst = 0.0f64;
+        let mut prev = e(-0.1);
+        for j in 1..=n {
+            let x = e(-0.1 + j as f64 * dt);
+            worst = worst.max((x - prev).abs());
+            prev = x;
+        }
+        // At 10 mm/s with a gain of at most 2 per side: < 50 mm/s.
+        assert!(worst < 50.0 * dt, "step {worst}");
+        for (i, k) in ks.iter().enumerate() {
+            // Mid-move: the lead is K v.
+            let t = i as f64 + 0.5 + d;
+            let lead = e(t) - st.planned_at(t - d)[3] - st.planned_at(t - d)[4];
+            assert!((lead - k * 10.0).abs() < 1e-9, "move {i}: {lead}");
+        }
+        let end = ks.len() as f64 + st.taps().span + 0.01;
+        assert!((e(end) - 50.0).abs() < 1e-9, "{}", e(end));
+        // Trimmed to what the last move still needs: the same trajectory.
+        for j in 0..200 {
+            let t = ks.len() as f64 - 0.9 + j as f64 * 0.005;
+            let (a, b) = (st.pose_at(t), trimmed.pose_at(t));
+            assert!((a[3] + a[4] - b[3] - b[4]).abs() < 1e-9, "{t}: {a:?} {b:?}");
+        }
     }
 
     #[test]

@@ -146,6 +146,10 @@ name = "shaping_limits"
 required-features = ["sim"]
 
 [[test]]
+name = "advance_live"
+required-features = ["sim"]
+
+[[test]]
 name = "periph"
 required-features = ["sim"]
 

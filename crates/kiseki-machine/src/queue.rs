@@ -424,6 +424,18 @@ pub(crate) struct QueueState {
     /// (`Inner::advance_limits`); `None` without (the config's
     /// `instantaneous-velocity` as it is).
     pub e_jump: Option<(f64, f64)>,
+    /// Pressure advance `(K, smooth time)` in force: every move queued is
+    /// tagged with it (`MoveSpec::advance`), so a change applies to the
+    /// moves queued after it, in order.
+    pub advance: (f64, f64),
+    /// After a change of pressure advance inside a run, until the next
+    /// move is queued: the `(K, smooth time)` of the moves queued before
+    /// the change (the old side of the epoch boundary, kept through
+    /// further changes before that move) and the filament speed, mm/s,
+    /// allowed on either side of the junction into that move (`None`: no
+    /// limit; `Machine::set_pressure_advance`). Taken by the next move
+    /// queued, whatever its kind.
+    pub advance_change: Option<((f64, f64), Option<f64>)>,
     /// Counts changes of the shaping settings: a move planned under older
     /// settings is planned again instead of being queued.
     pub shaping_gen: u64,
@@ -457,6 +469,8 @@ impl QueueState {
             skip_dwell: false,
             dwell_from: None,
             e_jump: None,
+            advance: (0.0, 0.0),
+            advance_change: None,
             shaping_gen: 0,
         }
     }
@@ -628,6 +642,9 @@ struct Run {
     /// Input shaping / pressure advance in force for this run (`None`:
     /// off, the pieces go to the generators untouched).
     shape: Option<crate::shaping::Stage>,
+    /// `shape` was set up (at the first commit, from the shapers in force
+    /// and the advance the first move was queued with).
+    shape_init: bool,
 }
 
 impl Run {
@@ -949,6 +966,7 @@ impl Inner {
                     t.v_max = w.spec.v_max;
                     t.accel = w.spec.accel;
                     t.v_junction = w.spec.v_junction;
+                    t.advance = w.spec.advance;
                     w.spec = t;
                     w.after.clear();
                     kept.push_back(w);
@@ -960,14 +978,15 @@ impl Inner {
         }
         if kept.is_empty() {
             // At rest already: end the run's streams with a zero dwell.
-            let pose = eng
-                .run
-                .as_ref()
-                .and_then(|r| r.last_spec)
-                .map_or_else(|| self.pose(), |m| m.end);
+            let last = eng.run.as_ref().and_then(|r| r.last_spec);
+            let pose = last.map_or_else(|| self.pose(), |m| m.end);
+            let mut spec = MoveSpec::dwell(pose, 0.0);
+            if let Some(l) = last {
+                spec.advance = l.advance;
+            }
             kept.push_back(WinItem {
                 exempt: true,
-                spec: MoveSpec::dwell(pose, 0.0),
+                spec,
                 after: Vec::new(),
                 dwell_start: None,
             });
@@ -1525,7 +1544,8 @@ impl Inner {
             started: false,
             actions: Vec::new(),
             end_check_since: None,
-            shape: crate::shaping::Stage::new(&self.shaping),
+            shape: None,
+            shape_init: false,
         });
         Ok(())
     }
@@ -1777,6 +1797,12 @@ impl Inner {
         let epoch = run.epoch;
         let end_pose = w.spec.end;
         let n = pieces.len();
+        if !run.shape_init {
+            run.shape_init = true;
+            let mut sh = self.shaping;
+            (sh.advance, sh.smooth_time) = w.spec.advance;
+            run.shape = crate::shaping::Stage::new(&sh);
+        }
         if let Some(stage) = &mut run.shape {
             // The transform stage: the shaped trajectory up to the end of
             // this move (it needs committed motion only); the final stop

@@ -1504,15 +1504,93 @@ global constants, would give some of it back (bean ksk-znog).
 `pressure-advance-smooth-time` in `extruder` ([config.md](config.md)).
 Run time: `Machine::set_input_shaper`, `Machine::set_pressure_advance`
 (G-code `SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE`, `M900 K`). A setter
-checks its values first (a bad value is refused at once), does nothing
+checks its values first (a bad value is refused at once) and does nothing
 when they are already in force (a slicer that repeats `M900 K<same>` does
-not stop the toolhead), and otherwise waits for queued motion to end (like
-M400), so settings never change inside a run; the next run uses them. The
-change is made with nothing queued and nothing running, under the machine
-and queue locks; a move another thread planned under the old settings and
-has not queued yet is planned again (`QueueState::shaping_gen`). `M900`
-takes `K` only; any other parameter is an error like any unknown
-parameter.
+not stop the toolhead). `M900` takes `K` only; any other parameter is an
+error like any unknown parameter.
+
+*Pressure advance inside a run* (bean ksk-9ubx). Every move is tagged
+when it is queued with the advance in force (`MoveSpec::advance`, from
+`QueueState::advance`), like the toolhead limits: a change applies to the
+moves queued after the command, in order, and the committed prefix is
+never altered. A change is made at once, without waiting, when the run
+can take it (`Shaping::live_change`): only the advance changes, advance
+or a shaper is already on (so the run has a transform stage), and the new
+half window `w/2` is at most the stage's common delay `D`, which a run
+keeps from its start (the stage is set up at the run's first commit from
+the shapers and the first move's tag). `D` never grows along a chain of
+such changes, so every later tag fits the stage of whichever run carries
+it. Otherwise (a shaper change, turning advance on with nothing shaping,
+a longer smooth time than the run allows) the setter waits for queued
+motion to end (like M400) and changes the settings at rest, under the
+machine and queue locks, as before. Either way a move another thread
+planned under the old settings and has not queued yet is planned again
+(`QueueState::shaping_gen`).
+
+The stage splits the advanced filament `a(t)` at the first piece of each
+move whose tag differs from the one before (*epochs*, `shaping::Epoch`):
+`a_e(t) = a(clamp(t, T_e, T_{e+1}))`. Each epoch's part is shaped with
+its own impulse set (`+g, 1, -g` at `D - h, D, D + h`, `(g, h) =
+(K/w, w/2)`; a single impulse at `D` when off), and the shaped advanced
+filament is `Σ_e S_e[a_e] - Σ_{e>=1} a(T_e)`. Each term is a sum of shifted
+continuous functions, so the extruder position is continuous; with one
+epoch it is the former formula; once the last impulse has passed, every
+set sums to 1 and the extruder is on the planned position, so nothing is
+lost or gained. The advance of a move is that of its own tag once the
+window has passed its start; across the boundary the lead moves from
+`K_o v` to `K_n v` within `max(w)` (the transition is `w` long when only
+`K` changes). Old epochs are dropped once no impulse sees them. Plain
+filament, X, Y and Z are untouched. Tests:
+`shaping::tests::advance_epochs_are_continuous_and_end_on_the_plan`,
+`crates/kiseki-machine/tests/advance_live.rs`.
+
+Limits through a change (`Inner::advance_change_cap`): outside
+`|t - T| <= max(h)` of the boundary only one epoch's term is non-zero and
+the proofs above hold. Inside, the advance term is
+`g_o (q_o(t + h_o) - q_o(t - h_o)) + g_n (q_n(t + h_n) - q_n(t - h_n))`.
+Two limits hold the filament speed `q_T` at the junction where the
+boundary lies:
+
+- *Speed.* The extruder runs at most `(1 + g_o + g_n) Q`, `Q` the largest
+  planned filament speed within `W = 2 max(h)` of `T`, and
+  `Q <= q_T + rate W + jump (W / w_min + 1)` (`rate`, `jump` the larger of
+  both settings'; without advance the extruder's acceleration over the
+  largest cross-section and its `instantaneous-velocity`). So
+  `q_T <= e_lim / (1 + g_o + g_n) - rate W - jump (W / w_min + 1)`. When
+  that bound is negative even a stop at the boundary would not hold the
+  limit (`rate W + jump (...)` alone exceeds it), so the change is not
+  taken inside the run: it waits for the queue like a shaper change
+  (`ChangeCap::Wait`). This happens with a slow extruder or a large `g`:
+  on the Ender test fixture (`rate W + jump (...)` = 7.3 mm/s at `w` =
+  0.04 s) for `K` 0.03 to 0.05 with `max-velocity` below about 22 mm/s,
+  or with `g_o + g_n` above about 5.8 at its 50 mm/s.
+- *Step.* Each epoch's filament speed is cut off at `T`, so the advance
+  term steps at `T - h` and at `T + h`: by `(g_n - g_o) q_T` each when the
+  smooth time is unchanged (or one side is off), else by `g_o q_T` and
+  `g_n q_T` at separate times. Each step is held to the extruder's
+  `instantaneous-velocity`, as at a corner:
+  `q_T <= instantaneous-velocity / |g_n - g_o|` (`/ max(g_o, g_n)` when
+  the smooth time changes). A continuous hand-over between epochs would
+  avoid the step but needs higher-degree pieces; not built.
+
+The junction into the first move queued after the change, whatever its
+kind (a travel or retraction included, since the boundary is at its
+start), gets the smaller limit on the filament speed of the moves on
+either side (`QueueState::advance_change`, applied in
+`Machine::push_with`). Further changes before that move keep the old side
+of the boundary: the limit is computed from the setting of the last move
+queued to the newest one. What it costs on the Ender test fixture
+(`instantaneous-velocity` 1 mm/s, `w` 0.04 s, a 0.4 x 0.2 line,
+150 mm/s): `K` 0.03 to 0.04 slows the junction to 122 mm/s, 0.03 to 0.05
+to 61 mm/s, 0.03 to 0 to 41 mm/s, about 3 to 40 ms per change; turning
+advance on or off with a small smooth time (`g` = 4) slows it to under
+10 mm/s. Tests: `advance_change_steps_the_extruder_within_instantaneous_velocity`,
+`two_advance_changes_before_a_move_limit_the_outer_pair`,
+`advance_change_before_a_travel_keeps_the_limits`,
+`advance_change_waits_when_no_junction_speed_holds_the_limits`,
+`advance_changes_stay_within_the_extruders_limit`. The extruder's
+acceleration inside the window is not bounded separately (tested on the
+wire only).
 
 **Toolhead limits at run time** (`SET_VELOCITY_LIMIT`, ksk-6x8w).
 `Machine::set_toolhead_limits` sets the toolhead velocity, acceleration
@@ -1558,10 +1636,11 @@ is (impl): nothing correlates the two today; a consumer that does must add
 
 **Not built.** Calibration (resonance measurement, advance tuning
 patterns: beans ksk-2xzs, ksk-3f6m), EI and other shapers (ksk-2ehi), a
-change of settings without a stop (ksk-9ubx), cubic refit (ksk-g79n),
+shaper change without a stop (pressure advance changes without one,
+ksk-9ubx), cubic refit (ksk-g79n),
 tighter (path-aware) limits and the corner floor of the segment-rate
 limit (ksk-znog).
-Nothing has run on hardware: hwtest 176 to 178.
+Nothing has run on hardware: hwtest 176 to 178, 257 (advance changed inside a run).
 
 ## Print jobs (implemented, PROPOSED)
 

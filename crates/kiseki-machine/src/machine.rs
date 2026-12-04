@@ -1434,8 +1434,15 @@ impl Machine {
         // A driver may already be energised (a host restart inside the
         // device's host-loss timeout): the motor fans follow the device.
         lock(&inner).seed_motor_state();
-        let e_jump = lock(&inner).advance_junction();
-        queue.lock().e_jump = e_jump;
+        let (e_jump, sh) = {
+            let g = lock(&inner);
+            (g.advance_junction(), g.shaping)
+        };
+        {
+            let mut s = queue.lock();
+            s.e_jump = e_jump;
+            s.advance = (sh.advance, sh.smooth_time);
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let service = {
             let (inner, stop, h) = (inner.clone(), stop.clone(), health.clone());
@@ -2398,7 +2405,8 @@ impl Machine {
     /// Set (or with `None` remove) the input shaper of axis X or Y. A
     /// value equal to the one in force changes nothing and does not wait;
     /// otherwise waits for queued motion to end first (the toolhead comes
-    /// to rest): a shaper never changes inside a run.
+    /// to rest): a shaper never changes inside a run (bean ksk-9ubx: only
+    /// pressure advance does).
     pub fn set_input_shaper(
         &self,
         axis: Axis,
@@ -2423,9 +2431,12 @@ impl Machine {
 
     /// Set pressure advance (`advance` s, 0 turns it off) and/or its
     /// smoothing window (`smooth_time` s); `None` keeps a value. Values
-    /// equal to those in force change nothing and do not wait; otherwise
-    /// waits for queued motion to end first (the toolhead comes to rest):
-    /// the advance never changes inside a run.
+    /// equal to those in force change nothing. Otherwise the new values
+    /// apply to the moves queued after the call, without waiting, when
+    /// the run under way can take them at a move boundary
+    /// ([`crate::Shaping::live_change`]: advance or shaping is already on
+    /// and the new smooth time is at most twice the run's common delay);
+    /// else the call waits for queued motion to end first, as before.
     pub fn set_pressure_advance(
         &self,
         advance: Option<f64>,
@@ -2459,6 +2470,40 @@ impl Machine {
         if want == self.shaping() {
             return Ok(());
         }
+        {
+            // Inside a run, at a move boundary, without a stop (ksk-9ubx).
+            let mut g = lock(&self.inner);
+            let busy = g.engine.active() || !self.queue.lock().pending.is_empty();
+            let mut next = g.shaping;
+            change(&mut next)?;
+            if busy && g.shaping.live_change(&next) {
+                let mut s = self.queue.lock();
+                // The old side of the boundary: the setting of the last
+                // move queued, also through several changes before the
+                // next move.
+                let from = s
+                    .advance_change
+                    .map_or((g.shaping.advance, g.shaping.smooth_time), |c| c.0);
+                let mut old = g.shaping;
+                (old.advance, old.smooth_time) = from;
+                match g.advance_change_cap(old, next) {
+                    ChangeCap::Wait => {}
+                    cap => {
+                        let limit = match cap {
+                            ChangeCap::Limit(q) => Some(q),
+                            _ => None,
+                        };
+                        g.shaping = next;
+                        let e_jump = g.advance_junction();
+                        s.e_jump = e_jump;
+                        s.advance = (next.advance, next.smooth_time);
+                        s.advance_change = Some((from, limit));
+                        s.shaping_gen += 1;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         // Under both locks: nothing queued, nothing running. A move being
@@ -2475,6 +2520,8 @@ impl Machine {
         let e_jump = g.advance_junction();
         let mut s = self.queue.lock();
         s.e_jump = e_jump;
+        s.advance = (next.advance, next.smooth_time);
+        s.advance_change = None;
         s.shaping_gen += 1;
         Ok(())
     }
@@ -2596,6 +2643,19 @@ impl Machine {
                         cornering.e_window = window;
                     }
                     m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
+                    m.advance = s.advance;
+                    if let Some((_, Some(cap))) = s.advance_change.take() {
+                        // The first move after a change of pressure advance
+                        // inside a run, whatever its kind: the epoch
+                        // boundary is at its start, and the filament speed
+                        // on either side of that junction is limited
+                        // (`Machine::set_pressure_advance`).
+                        let e = s.last.as_ref().map_or(0.0, |l| l.dir[3].abs());
+                        let e = e.max(m.dir[3].abs());
+                        if e > 0.0 {
+                            m.v_junction = m.v_junction.min(cap / e);
+                        }
+                    }
                     s.last = Some(m);
                     s.tail = Some(m.end);
                     s.pending.push_back(Item::Move(m));
@@ -3344,6 +3404,18 @@ pub(crate) fn step_cap(max_steps_per_tick: u8) -> f64 {
 /// clock-rate estimate.
 pub(crate) const STEP_MARGIN: f64 = 0.995;
 
+/// What a change of pressure advance inside a run needs at its boundary
+/// ([`Inner::advance_change_cap`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ChangeCap {
+    /// No limit: the advance does not change.
+    Free,
+    /// The filament speed, mm/s, allowed on either side of the junction.
+    Limit(f64),
+    /// No junction speed holds the limits: wait for the queue instead.
+    Wait,
+}
+
 /// Extruder limits under pressure advance ([`Inner::advance_limits`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdvanceLimits {
@@ -3584,11 +3656,16 @@ impl Inner {
     /// configured `instantaneous-velocity` over `max(1, K/w)`, and at most
     /// an eighth of the lowest velocity limit over `K/w`.
     pub(crate) fn advance_limits(&self) -> Option<AdvanceLimits> {
+        self.advance_limits_for(&self.shaping)
+    }
+
+    /// [`Inner::advance_limits`] under the settings `sh`.
+    pub(crate) fn advance_limits_for(&self, sh: &crate::Shaping) -> Option<AdvanceLimits> {
         let x = self.cfg.extruder.as_ref()?;
-        if !self.shaping.advancing() {
+        if !sh.advancing() {
             return None;
         }
-        let (k, g) = (self.shaping.advance, self.shaping.advance_gain());
+        let (k, g) = (sh.advance, sh.advance_gain());
         let mut step = f64::INFINITY;
         for i in 0..self.motors.len() {
             let c3 = self.motor_map(i).c[3].abs();
@@ -3616,6 +3693,90 @@ impl Inner {
             reserve_only: k * rate / 2.0 + 1.5 * gj,
             accel_reserve: 2.0 * g * rate,
         })
+    }
+
+    /// The filament speed allowed at the junction where a change of
+    /// pressure advance from `old` to `next` takes effect inside a run (see
+    /// `docs/host-architecture.md`, "Settings").
+    ///
+    /// With keys `(g, h) = (K/w, w/2)` of the old and the new setting and
+    /// the boundary at print time `T`, the advance term of the extruder's
+    /// speed is `g_o (q_o(t + h_o) - q_o(t - h_o)) + g_n (q_n(t + h_n) -
+    /// q_n(t - h_n))`, `q_o` (`q_n`) the advanced filament speed before
+    /// (after) `T` and 0 elsewhere (`crate::shaping`, epochs). Two limits
+    /// on the filament speed `q_T` at the junction:
+    ///
+    /// - Speed: outside `|t - T| <= max(h)` only one term is non-zero and
+    ///   it is the single setting's term, bounded as before. Inside, the
+    ///   extruder runs at most `(1 + g_o + g_n) Q`, `Q` the largest planned
+    ///   filament speed within `2 max(h)` of `T`, and `Q <= q_T + rate W +
+    ///   jump (W / w_min + 1)` (`W = 2 max(h)`; `rate` and `jump` the
+    ///   larger of the two settings', [`Inner::advance_limits`]; without
+    ///   advance the extruder's acceleration and `instantaneous-velocity`).
+    ///   So `q_T <= e_lim / (1 + g_o + g_n) - rate W - jump (W / w_min + 1)`.
+    /// - Step: each epoch's filament speed is cut off at `T`, so the
+    ///   advance term steps at `T - h` and `T + h`: by `(g_n - g_o) q_T`
+    ///   each when `h_o = h_n`, else by `g_o q_T` and `g_n q_T` at
+    ///   separate times. Each step is held to the extruder's
+    ///   `instantaneous-velocity`, as at any junction.
+    ///
+    /// [`ChangeCap::Wait`] when the speed limit is negative: even a stop at
+    /// the boundary would not hold it, so the change waits for the queue.
+    pub(crate) fn advance_change_cap(
+        &self,
+        old: crate::Shaping,
+        next: crate::Shaping,
+    ) -> ChangeCap {
+        let Some(x) = self.cfg.extruder.as_ref() else {
+            return ChangeCap::Free;
+        };
+        let (lo, ln) = (
+            self.advance_limits_for(&old),
+            self.advance_limits_for(&next),
+        );
+        let (ko, kn) = (old.advance_key(), next.advance_key());
+        if ko == kn {
+            return ChangeCap::Free;
+        }
+        // Per side: (e_lim, rate, jump, w).
+        let fallback = |w: f64| {
+            let area = std::f64::consts::PI * x.filament_diameter * x.filament_diameter / 4.0;
+            let rate = x
+                .max_accel
+                .min(x.max_cross_section / area * self.cfg.kinematics.max_accel);
+            (x.max_velocity, rate, x.e_jump, w)
+        };
+        let get = |l: Option<AdvanceLimits>, sh: crate::Shaping| match l {
+            Some(l) => (l.e_lim, l.rate, l.jump, sh.smooth_time),
+            None => fallback(f64::INFINITY),
+        };
+        let (a, b) = (get(lo, old), get(ln, next));
+        let e_lim = a.0.min(b.0);
+        let rate = a.1.max(b.1);
+        let jump = a.2.max(b.2);
+        let big_w = 2.0 * ko.1.max(kn.1);
+        let w_min = a.3.min(b.3);
+        let steps = if w_min.is_finite() && w_min > 0.0 {
+            big_w / w_min + 1.0
+        } else {
+            1.0
+        };
+        let q = e_lim / (1.0 + ko.0 + kn.0) - rate * big_w - jump * steps;
+        if q < 0.0 {
+            return ChangeCap::Wait;
+        }
+        // The steps at `T - h` and `T + h`.
+        let dg = if ko.1 == kn.1 || ko.0 == 0.0 || kn.0 == 0.0 {
+            (kn.0 - ko.0).abs()
+        } else {
+            ko.0.max(kn.0)
+        };
+        let step = if dg > 0.0 {
+            x.e_jump / dg
+        } else {
+            f64::INFINITY
+        };
+        ChangeCap::Limit(q.min(step))
     }
 
     /// The cornering parameters `(e_jump, e_window)` pressure advance

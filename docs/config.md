@@ -736,9 +736,14 @@ kept within per-axis speeds whose sum is the belt motors' step limit; it
 costs nothing unless `max-velocity` is above half of that limit.
 
 Both can be changed at run time (`SET_INPUT_SHAPER`,
-`SET_PRESSURE_ADVANCE`, `M900 K`); a change waits for queued motion to end
-(a command that changes nothing does not wait) and is not written back to
-the file.
+`SET_PRESSURE_ADVANCE`, `M900 K`) and are not written back to the file. A
+pressure advance change applies to the moves queued after it without
+stopping the toolhead when the run under way can take it, slowing the
+toolhead at that point just enough to keep the extruder's speed step
+within `instantaneous-velocity` (see
+[host-architecture.md](host-architecture.md), "Settings"); a shaper change,
+and an advance change the run cannot take, waits for queued motion to end
+(a command that changes nothing does not wait).
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

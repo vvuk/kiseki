@@ -75,10 +75,10 @@ temperature cannot be set.
 | `Z_TILT_ADJUST` | none | Level the Z motors (`z-tilt`), then home Z again |
 | `BED_MESH_CALIBRATE`, `G29` | none | Probe the `bed-mesh` grid and apply it |
 | `BED_MESH_CLEAR` | none | Drop the mesh (logical Z changes by the compensation that was in force) |
-| `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` | Pressure advance for later moves (0 = off); waits for queued motion when it changes. No parameters: report |
+| `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` | Pressure advance for moves queued after it (0 = off), without stopping the toolhead while advance (or an input shaper) is already on, `SMOOTH_TIME` does not grow beyond what the run started with and the extruder's limits can be held through the change (the toolhead may slow at that point, as at a corner); otherwise it waits for queued motion when it changes. No parameters: report |
 | `M900` | `K<s>` | `SET_PRESSURE_ADVANCE ADVANCE=<s>` |
 | `SET_VELOCITY_LIMIT` | `VELOCITY=`, `ACCEL=`, `SQUARE_CORNER_VELOCITY=` | Toolhead limits for moves queued after it, without stopping; capped at the config's `kinematics` values (with a note). `MINIMUM_CRUISE_RATIO=` and `ACCEL_TO_DECEL=` are accepted and ignored. Homing and probing keep the config's values; a print job, a reconnect and a reload restore them. No parameters: report |
-| `SET_INPUT_SHAPER` | `AXIS=X\|Y`, `TYPE=zv\|mzv\|zvd\|none`, `FREQUENCY=`, `DAMPING=` | Set or remove an axis's shaper for later moves. No parameters: report |
+| `SET_INPUT_SHAPER` | `AXIS=X\|Y`, `TYPE=zv\|mzv\|zvd\|none`, `FREQUENCY=`, `DAMPING=` | Set or remove an axis's shaper for later moves; waits for queued motion when it changes. No parameters: report |
 
 Settings changed by G-code last until the host stops; they are not written
 to the config. The three probing commands take no parameters:

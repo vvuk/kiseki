@@ -95,7 +95,7 @@ Everything else. In particular:
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
-| input shaping, pressure advance | not run | 176 to 178 |
+| input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
 | host daemon against real devices: a pulled cable and the retry after plugging in, reload, files, console during a print, eddy calibration session rules, one-shot and client binaries, the live G-code offset | not run | 220, 221, 225, 226, 239 to 244, 251 to 255 |
 | device ownership locks, host liveness, bring-up refusal making boards safe | not run | 224, 227, 228 |

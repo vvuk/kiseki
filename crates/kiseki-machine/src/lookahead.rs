@@ -73,6 +73,10 @@ pub struct MoveSpec {
     pub accel: f64,
     /// Largest entry speed allowed by the corner with the previous move.
     pub v_junction: f64,
+    /// Pressure advance `(K s, smooth time s)` in force when the move was
+    /// queued (set by the queue; the transform stage advances the move's
+    /// filament with it, `crate::shaping`).
+    pub advance: (f64, f64),
 }
 
 impl MoveSpec {
@@ -99,6 +103,7 @@ impl MoveSpec {
             v_max,
             accel,
             v_junction: 0.0,
+            advance: (0.0, 0.0),
         })
     }
 
@@ -113,6 +118,7 @@ impl MoveSpec {
             v_max: 0.0,
             accel: 1.0,
             v_junction: 0.0,
+            advance: (0.0, 0.0),
         }
     }
 
