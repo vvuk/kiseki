@@ -17,7 +17,9 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   firmware drives a bus there.
 - **Do:** the user's wiring (EXP1.8/EXP1.6), `i2c-bus "probe"
   scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100; internal-pull-ups
-  #true }` and `eddy-probe "eddy" bus="probe"` (ksk-i5di), `machine "eddy-probe"`.
+  #true }` and `eddy-probe "eddy" bus="probe"` (ksk-i5di); start the daemon
+  `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl` and from a
+  second terminal `kiseki-cli eddy status`; stop the daemon with Ctrl-C.
 - **Image:** `cargo build-fw configs/printers/ender3-eddy-hwtest.kdl --device main`
   (the config's bus, clock and pull-ups).
 - **Expected:** chip ids read. A device-side `Bus` refusal ("built for another
@@ -28,11 +30,15 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   (defence in depth, `docs/eddy-probe.md`) is exercised by running the config
   with `--allow-firmware-mismatch` against the other image: build once without
   the probe options (`cargo build-fw btt-skr-mini-e3-v3.0 --board`, bus
-  PB6/PB7), run `kiseki-cli --config ... --allow-firmware-mismatch machine
-  "eddy-probe"`: a WARNING line with both hashes, then configuration is refused
+  PB6/PB7), start `kiseki-printer --config ... --allow-firmware-mismatch`
+  and from a second terminal `kiseki-cli eddy status` (and `kiseki-cli
+  log`): a WARNING line with both hashes, then configuration is refused
   `Bus` with the host message naming the eddy-probe option, and the device log
   names the pins it was built for (PB6/PB7); Z homing refuses with that message.
-  Without the flag the same image ends at bring-up with the build-hash refusal.
+  Without the flag the same image ends at bring-up with the build-hash refusal
+  (the daemon stays `no-device`; `kiseki-cli status` names it).
 - **Also (bus clock and pull-ups):** OBSOLETE since ksk-i5di: the clock and
   pull-ups are no longer in the image, so there is no mismatch to refuse;
   test 246 covers switching them at run time instead.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

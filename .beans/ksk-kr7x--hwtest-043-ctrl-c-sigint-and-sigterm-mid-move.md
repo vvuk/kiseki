@@ -25,20 +25,25 @@ Implementation: blt-qxvy
 - **Do:**
 
   ```sh
-  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home; move X200 F1200"
-  # press Ctrl-C about 2 s into the X move; then: echo $?
+  kiseki-printer --config configs/printers/ender3-skr-mini.kdl exec M17 G28 'G1 X200 F1200'
+  # (a one-shot) press Ctrl-C about 2 s into the X move; then: echo $?
   ```
 
   Repeat with `kill -TERM <pid>` from a second terminal, then with
   `kill -KILL <pid>`. Then press Ctrl-C during a homing approach
-  (`machine "home z"`, about 2 s in; the Z approach can take ~50 s), and
-  once during bring-up (right after starting the command).
+  (`kiseki-printer --config ... exec M17 'G28 Z'`, about 2 s in; the Z
+  approach can take ~50 s), and once during bring-up (right after
+  starting the command). A first SIGINT/SIGTERM of a one-shot `exec`
+  clears the queue and aborts the running line, then ends through the
+  daemon's shutdown (every device halted, heaters off, motors released),
+  exit 130; a second signal is the emergency stop, exit 131.
 - **Expected:** SIGINT and SIGTERM: the X motor stops within about 20 ms
   of the signal (logic analyser on X STEP, or by eye: no further travel),
-  the CLI prints `signal: halting every device and releasing the motors`,
-  every motor goes slack right after (driver ENABLE inactive), exit code
+  the one-shot reports the aborted line and ends through its shutdown (the
+  old CLI's `signal: halting every device and releasing the motors` line
+  is gone), every motor goes slack right after (driver ENABLE inactive), exit code
   130. During the Z homing approach: Z stops at once (not at the end of
-  the approach), the CLI exits within about 0.5 s with code 130, Z is not
+  the approach), the one-shot exits within about 0.5 s with code 130, Z is not
   homed. During bring-up: bring-up finishes, the machine shuts down, exit
   130, nothing stays energised. SIGKILL (USB): the kernel closes the port,
   DTR drops and the firmware stops the move at once (the head does not
@@ -46,3 +51,5 @@ Implementation: blt-qxvy
   (5 s default) every motor goes slack, and the next bring-up warns that
   the latched `HostLost` fault (`StopMotion`, detail 0) was cleared. (On
   CAN the queued move would instead run to its end before the release.)
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

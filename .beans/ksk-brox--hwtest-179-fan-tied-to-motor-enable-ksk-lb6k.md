@@ -24,17 +24,20 @@ and a printer config with
 fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
 ```
 
-- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine` then `enable`: the
+- [ ] The daemon `kiseki-printer --config configs/printers/<x>.kdl` running, then `kiseki-cli enable` (the commands below are `kiseki-cli` commands or lines of `kiseki-cli console`): the
   fan output goes to 100 % within about 0.5 s of the enable (meter:
   supply voltage across the fan header; analyser: the PWM pin constant
   active).
 - [ ] `disable`: the fan stays on for 10 s (+0.25 s), then stops.
-- [ ] `enable`, then kill the host process (SIGKILL): the drivers release
+- [ ] `enable`, then kill the host process (SIGKILL the daemon): the drivers release
   after the host-loss timeout (default 5 s); the fan stays on (stated
   behaviour: last duty kept). Reset the board: fan off.
-- [ ] `enable`, SIGKILL the host and start `machine` again within the
+- [ ] `enable`, SIGKILL the daemon and start it again within the
   host-loss timeout (set `host-loss-timeout 30` for this step): the fan is
   on from the connect (the drivers still hold), not switched off; once
   bring-up has released the drivers it runs `off-delay` more and stops.
-- [ ] `enable`, `home`, a few jogs: the fan stays on throughout; `fan
-  controller 0.5` is refused ("set by its `with-motors` rule").
+- [ ] `enable`, `home`, a few jogs (`G1 X.. Y..` moves): the fan stays on
+  throughout; `SET_FAN FAN=controller SPEED=0.5` is refused ("set by its
+  `with-motors` rule").
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

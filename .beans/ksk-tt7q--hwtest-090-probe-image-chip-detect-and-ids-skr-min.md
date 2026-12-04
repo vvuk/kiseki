@@ -20,9 +20,10 @@ Implementation: ksk-g84e
   SCL), EXP1.6 (PA10, SDA), 5 V from EXP1 pin 1 (the coil board
   regulates), GND; build the image in the section header; check the
   defmt log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
-  `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; `kiseki-cli --config
-  configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (drivers off: the
-  command does not enable). (Other boards: EXP1.4/EXP1.5, 3.3 V from SPI1
+  `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; start
+  the daemon `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`
+  and from a second terminal `kiseki-cli eddy status` (drivers off: neither
+  enables); stop the daemon with Ctrl-C. (Other boards: EXP1.4/EXP1.5, 3.3 V from SPI1
   pin 7 unless the coil board has a regulator.)
 - **Expected:** reply `Ok` with ids 0x5449 / 0x3055 and the log line
   `ldc1612: at 0x2a`; address 0x2B (ADDR low) gives `NoChip`; with
@@ -32,3 +33,5 @@ Implementation: ksk-g84e
   oscillator (the config's `reference-clock` is required; VERIFY its
   `hz=`); with SDA or the coil board unplugged configuration fails
   `NoChip`, Z homing refuses with that message, X/Y still work.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

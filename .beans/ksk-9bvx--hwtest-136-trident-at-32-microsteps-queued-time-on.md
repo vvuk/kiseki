@@ -22,8 +22,15 @@ Implementation: ksk-7dhw
   (A/B at 32 microsteps), heaters disconnected, no filament
   (`allow-cold-extrusion` or no E moves); a G-code file of small circles
   made of 0.2 mm segments (or the slicer's arcs) at 50 to 150 mm/s.
-- **Do:** `kiseki-cli --config ... print FILE` (or `gcode FILE`); read the
-  per-device `min_buffered` and `below_guarantee` the CLI prints.
+- **Do:** `kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl
+  exec --file FILE --stats` (a one-shot; `exec` does not enable the
+  motors, so the file starts with `M17` and its homing); read the
+  per-device `least queued motion ... ms, ... s below the ... ms
+  guarantee` lines `--stats` prints (formerly `min_buffered` and
+  `below_guarantee`). (`kiseki-printer ... run FILE` runs it as a job but
+  prints no queue figures.)
 - **Expected:** no `QueueUnderrun`; Octopus least queued time at or above
   100 ms, `below_guarantee` 0; the motion is smooth (no stutter at
   segment joins).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

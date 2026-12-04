@@ -25,11 +25,15 @@ Implementation: blt-65qw
 - **Do:**
 
   ```sh
-  $CLI --config configs/printers/ender3-skr-mini.kdl machine "endstops"   # every switch reads open (test 36)
-  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home x; home y; home z; position"
+  kiseki-printer --config configs/printers/ender3-skr-mini.kdl &   # the daemon (terminal 1)
+  kiseki-cli endstops                                     # every switch reads open (test 36)
+  kiseki-cli enable
+  kiseki-cli home x; kiseki-cli home y; kiseki-cli home z; kiseki-cli gcode M114
   ```
 
-  Repeat each axis 5 times from different starting points.
+  Repeat each axis 5 times from different starting points (`kiseki-cli
+  disable`, move the axis by hand, `kiseki-cli enable`, `kiseki-cli home
+  x`). Stop the daemon (Ctrl-C) at the end.
 - **Expected:** each axis approaches fast, backs off 5 mm (Z 2 mm),
   approaches slowly, and ends 5 mm (Z 2 mm) from the endstop. The reported
   reference shift of repeated homings agrees within one microstep
@@ -40,3 +44,5 @@ Implementation: blt-65qw
   reports `stays triggered` with the switch open, the level is inverted;
   change `trigger=` and repeat. There is no endstop query command yet, so
   this is the check. Record the right level in the example config.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

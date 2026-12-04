@@ -21,8 +21,10 @@ jumper "Neo-PWR1" on 5 V. Default image (`cargo build-fw btt-skr-mini-e3-v3.0 --
 Config: the `neopixel "strip"` node of
 `configs/printers/ender3-skr-mini.kdl` with `count` set to the strip.
 
-- [ ] Bring-up (`kiseki-cli --config configs/printers/ender3-skr-mini.kdl machine`): the strip shows the `default` colour.
-- [ ] `neopixel strip 1 0 0`, `neopixel strip 0 1 0 @2`, `neopixel strip 0 0 1 @1-3`, G-code `SET_LED RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
+- [ ] Bring-up (the daemon `kiseki-printer --config configs/printers/ender3-skr-mini.kdl`; the lines below through `kiseki-cli gcode '...'` or `kiseki-cli console`): the strip shows the `default` colour.
+- [ ] `SET_LED LED=strip RED=1 GREEN=0 BLUE=0`, `SET_LED LED=strip INDEX=2 RED=0 GREEN=1 BLUE=0`, `SET_LED LED=strip RANGE=1-3 RED=0 GREEN=0 BLUE=1`, `SET_LED RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
 - [ ] `max-brightness 0.25`: visibly dimmer; current at full white about a quarter of the uncapped value (meter in the 5 V line).
 - [ ] An SK6812RGBW strip with `color-order "GRBW"`: `WHITE=1` lights the white LED only.
-- [ ] Machine fault and host kill: the strip keeps its colours; board reset: the strip keeps what it had latched or goes dark (LED-dependent), the data line is low.
+- [ ] Machine fault and host kill (`kill -KILL` the daemon): the strip keeps its colours; board reset: the strip keeps what it had latched or goes dark (LED-dependent), the data line is low.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

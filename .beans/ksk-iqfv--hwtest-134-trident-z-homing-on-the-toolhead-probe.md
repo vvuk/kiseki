@@ -17,10 +17,14 @@ Related beans named in the text: ksk-o3tw
 **Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** three Z motors moving and stopping together on a CAN-side probe.
-- **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); in the machine
-  REPL `home x`, `home y`, `home z` at bed centre, 10 times; mark each lead
+- **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); with the
+  daemon `kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl`
+  running, in `kiseki-cli console`: `enable`, then `home x`, `home y`,
+  `home z` at bed centre, 10 times; mark each lead
   screw's coupler and compare before and after the 10 homes.
 - **Expected:** no relative drift of the three couplers across the homes
   (the motors stop on near-identical ticks; the per-motor stop ticks in the
   stop report, when printed, agree within one motion tick); Z repeat spread
   below 0.02 mm; probe polarity as configured.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -25,17 +25,28 @@ Implementation: none named by a bean id (see "Closes" below)
 - **Needs:** #55 (first heat-up), #59 if the model controller is used, #62
   and #63 (with filament, guard on), bed levelled, hand on the power
   switch, never unattended.
-- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode
-  configs/printers/test-print.gcode` (heated: bed 60 °C, hotend 205 °C, part fan
+- **Do:** `(echo M17; cat configs/printers/test-print.gcode) | kiseki-printer
+  --config configs/printers/ender3-skr-mini.kdl exec --file - --stats` (a
+  one-shot; the `M17` in front because `exec` does not enable the motors;
+  heated: bed 60 °C, hotend 205 °C, part fan
   off/half/full on layers 0/1/2, cool-down); watch the summary lines at
   the end. Repeat on the CoreXY with the EBB36 (hotend and extruder on CAN).
+  No replacement yet: the standalone `gcode` also printed a heater hold
+  line per heater (`heater hotend: held 205.0 °C within ...`); `--stats`
+  prints the motion and device lines only, so the hold band has to be
+  read from `kiseki-cli temps` against a daemon (`kiseki-cli batch FILE
+  --stats` instead of the one-shot) or from the telemetry tap until it is
+  added.
 - **Expected:** extrusion refused before M109 has heated the hotend (try
-  `G1 E1` on a cold machine first: "below `min-extrude-temp`"); no pause
+  `kiseki-printer --config ... exec M17 'G1 E1'` on a cold machine first:
+  "below `min-extrude-temp`", exit 1); no pause
   between moves, no fault, `least queued motion` at or above 100 ms on
   every device; the summary's `heater hotend: held 205.0 °C within ...`
   within ± 4 °C (bang-bang, hysteresis 2) and the bed within ± 3 °C; the
-  part fan changes at the layer starts, not when the file is read (the CLI
+  part fan changes at the layer starts, not when the file is read (the host
   reads ahead); heaters off and the fan stopped after the last move. Pull
   the hotend thermistor plug mid-print once (second run, a few layers in):
   the machine faults (`SensorRange`), heater LED dark at once, motion
   stops, the fan keeps running.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

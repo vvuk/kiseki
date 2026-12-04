@@ -29,7 +29,7 @@ Implementation: ksk-3kkc
   1. timed bench: `cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed" }' --set step-mirror=PB5,PB8,PB9 --features bench-stream`
   2. burst bench, same pins: `cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream`
   3. normal image (unchanged behaviour): `cargo build-fw btt-skr-mini-e3-v3.0 --board`
-  4. host: `cargo build --release -p kiseki-cli` (repo root).
+  4. host: `cargo build --release -p kiseki-device` (repo root).
 - **Do:** flash (1); check the boot log: `interrupt priorities read back
   (boot, ...): SysTick 1 (want 1), NVIC lines 0..31 min 0 max 2 (0 not at
   their level, step events line Some(15); ...)`, motion tick 10000 Hz
@@ -70,3 +70,5 @@ Implementation: ksk-3kkc
     reports).
   Record measured cycles per event, per motor and per step here and in
   `docs/motion.md`.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

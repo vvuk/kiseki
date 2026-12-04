@@ -31,7 +31,7 @@ Implementation: ksk-v79r
   cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link "usb" id="Bad_Id"'   # must fail
   ls -l /dev/serial/by-id/
   # printer config with `link "usb" id="bench-main"` instead of path=:
-  $CLI --config configs/printers/ender3-skr-mini.kdl machine status
+  kiseki-printer --config configs/printers/ender3-skr-mini.kdl exec M114   # one-shot: bring-up once, exit 0 (3 with the error)
   ```
 - **Expected:** the by-id entry is
   `usb-Kiseki_Kiseki_device_<12 base-32 chars>-if00` (no `i l o u`); the
@@ -42,8 +42,10 @@ Implementation: ksk-v79r
   override the entry becomes `usb-Kiseki_Kiseki_device_bench-main-if00`
   and the log says `(KISEKI_DEVICE_ID)`; the bad id stops the build with
   the charset message. The machine finds the board by id; with a wrong id
-  in the config bring-up says `no Kiseki USB device with id ...` and lists
+  in the config bring-up says (`bring-up failed: ...`, exit 3) `no Kiseki USB device with id ...` and lists
   the ids found. Flash firmware with an older schema (a build from before
   this change will not do: it has no stable identify; use a later
   schema-changing build) and check `devices --usb-details` says
   `INCOMPATIBLE ... reflash`.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

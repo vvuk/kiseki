@@ -19,10 +19,15 @@ Implementation: ksk-ps5w
 - **Needs:** 55. The hotend thermistor can be pulled out of its block
   (most Ender hotends: a screw clamp).
 - **Do:** with the printer cold, pull the thermistor out of the block
-  (leave it wired, in air) and run `$M "heat hotend 120"`.
+  (leave it wired, in air), start the daemon `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl` and from a second terminal
+  `kiseki-cli gcode 'M104 S120'`; watch `kiseki-cli temps` and
+  `kiseki-cli log`.
 - **Expected:** "not heating" host fault after about 20 s (the reading
   does not rise 2 °C at full power), heater off; with the host rule
   disabled for the test (`runaway { heating-window 600 }` in a copy of the
   config) the device's own rule faults `HeatingStalled` at 30 s
   (`device-window`). The block must not exceed about 150 °C during the
   test (stop it with the switch otherwise).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

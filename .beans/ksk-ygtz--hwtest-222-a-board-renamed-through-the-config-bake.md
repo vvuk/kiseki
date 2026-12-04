@@ -32,14 +32,16 @@ Implementation: ksk-i0s8
   # run from the repository top; the copy is outside configs/, so it needs the board directory
   B="--board-dir $PWD/configs/boards"
   cargo build-fw /tmp/ender3-renamed.kdl --device main $B --print # id and its source line
-  kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # board still has the old image
+  kiseki-printer --config /tmp/ender3-renamed.kdl $B exec M114    # one-shot; board still has the old image
   cargo build-fw /tmp/ender3-renamed.kdl --device main $B         # build, flash it (README.md)
   ls /dev/serial/by-id/ ; kiseki-device devices                      # the new id
-  kiseki-cli --config /tmp/ender3-renamed.kdl $B machine status   # connects
+  kiseki-printer --config /tmp/ender3-renamed.kdl $B exec M114    # connects
   ```
 
-- **Pass:** before flashing, the error reads `ERROR: a device with the
+- **Pass:** before flashing, the one-shot exits 3 and the error (after `bring-up failed:`) reads `a device with the
   previous id `jv4d97r6md1r` is present, and device `main` is `renamed-skr`
   now: this board has old firmware. Rebuild and flash ...` and nothing connects; after flashing, `devices` lists
   `renamed-skr` and the connect succeeds.
 - **Output to keep:** the error text, `ls /dev/serial/by-id/` before and after.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

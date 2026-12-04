@@ -18,12 +18,17 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   carriage (the start of every session, Z session rule).
 - **Equipment:** as 191; a block or a hand under the carriage; the bed
   clear under the nozzle.
-- **Do:** carriage lifted by hand to 20 mm (ruler), `enable` in the
-  interactive session: does Z hold? Then, hand under the carriage,
-  `disable` (warned); then (re-enabled and raised again) reset the board
-  (`reboot` or the reset button) and power-cycle it; finally `quit`,
-  `quit` with the hand under it.
+- **Do:** carriage lifted by hand to 20 mm (ruler), `enable` in one
+  daemon session (`kiseki-printer --config ...` running, `kiseki-cli
+  console` or `kiseki-cli enable`): does Z hold? Then, hand under the
+  carriage, `disable`; then (re-enabled and raised again) reset the board
+  (`reboot` or the reset button) and power-cycle it (the daemon faults
+  on the lost link; `kiseki-cli reconnect` brings it up again); finally,
+  re-enabled and with the hand under it, stop the daemon with Ctrl-C in
+  its terminal (its shutdown releases).
 - **Expected:** `enable` holds the carriage where the hand left it.
   Record for each release: does the carriage drop, how far, how fast,
   does it stop on its own (gear friction) or on the bed. Every release
   in the list of the Z session rule is expected to drop it.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

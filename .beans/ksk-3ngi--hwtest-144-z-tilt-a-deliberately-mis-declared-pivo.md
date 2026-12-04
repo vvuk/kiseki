@@ -20,8 +20,11 @@ Implementation: none named by a bean id (see "Closes" below)
   which swapped front pivots correct anyway, so the undo would not be
   exercised).
 - **Do:** swap the X of `z-front-left` and `z-front-right` in a scratch
-  copy of the config; `home; z-tilt`; then `probe-at` the three points.
+  copy of the config; with the daemon on that copy, in `kiseki-cli
+  console`: `enable`, `home`, `Z_TILT_ADJUST`; then `probe-at` the three points.
 - **Expected:** the run stops after the second probing pass with
   "diverging ... pivots are probably mis-declared ... undone", Z still
   homed; the three `probe-at` heights match the ones before the run within
   the probe repeatability (the undo restored the bed).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

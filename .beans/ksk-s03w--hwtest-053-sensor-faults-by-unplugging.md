@@ -21,11 +21,16 @@ Implementation: ksk-ps5w
 
 - [ ] **Closes:** ksk-ps5w (range rules).
 - **Needs:** 51, 52; heaters connected; printer cold.
-- **Do:** `$M "heat hotend 60; sleep 10; temps"`, then pull the TH0 plug
-  while it heats; recover (`recover`), plug it back. Repeat shorting the
-  TH0 pins with a jumper wire (sensor short) at a 60 °C target.
+- **Do:** start the daemon `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl`; from a second terminal
+  `kiseki-cli gcode 'M104 S60'`, after 10 s `kiseki-cli temps`, then pull
+  the TH0 plug while it heats; recover (`kiseki-cli recover`), plug it
+  back. Repeat shorting the TH0 pins with a jumper wire (sensor short) at
+  a 60 °C target.
 - **Expected:** within 0.5 s of the unplug the machine faults with
   `SensorRange` (or `SensorJump` when the edge fell mid-report) on
   `Heater(1)`, the HE0 LED goes dark and stays dark; `recover` clears it
   only with the sensor back in place (else it faults again within 0.25
   s). The bed is turned off too (every heater off on any fault).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

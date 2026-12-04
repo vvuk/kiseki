@@ -15,7 +15,7 @@ Implementation: ksk-g84e
 
 - [ ] **Closes:** the lift-first path of probe Z homing (ksk-g84e, host round).
 - **Do:** only after 191 (direction verified: the lift below is blind).
-  One session (Z session rule). After a calibration, move Z (homed) to
+  One daemon session (Z session rule). After a calibration, move Z (homed) to
   about 1 mm above the bed and `home z`; then repeat from 2.5 mm (below
   trigger 2 + safe start 1). If the lift goes down, `invert-direction`
   is wrong: hand under the carriage, stop.
@@ -26,3 +26,5 @@ Implementation: ksk-g84e
   already past the trigger at arm, it lifts once (`2 x retract` clamped to
   the axis top when Z was homed, else 3 mm = trigger 2 + 1), reads again
   and either retries once or refuses; it never lifts a second time.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

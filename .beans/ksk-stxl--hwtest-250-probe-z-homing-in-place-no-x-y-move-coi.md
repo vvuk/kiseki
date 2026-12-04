@@ -22,10 +22,12 @@ Implementation: ksk-k3gr
   (the committed file keeps it until pre-home commands exist, bean
   ksk-omuz, user decision 2026-12-02); coil `offset x=-40 y=-10`,
   `calibration-xy 117.5 117.5`. Never commit the copy.
-- **Do:** one session. (0) `home` (all axes, as G28): X and Y home,
-  then Z is refused at the X/Y home corner. (a) `move X140 Y150`, Z a
-  few cm up, `home z`. (b) `move X20 Y150` (coil at X-20, outside), `home z`. (c)
-  `move X140 Y150` and `home z` again; then a paper test at that spot and
+- **Do:** one daemon session (Z session rule: `kiseki-printer --config
+  COPY` running, the lines below in `kiseki-cli console`, `enable`
+  first). (0) `home` (all axes, as G28): X and Y home,
+  then Z is refused at the X/Y home corner. (a) `G1 X140 Y150`, Z a
+  few cm up, `home z`. (b) `G1 X20 Y150` (coil at X-20, outside), `home z`. (c)
+  `G1 X140 Y150` and `home z` again; then a paper test at that spot and
   at X117.5+40 Y117.5+10 (the calibration spot) after homing there.
 - **Expected:** (0) X and Y home, Z refused at once: the coil at
   X-35.00 Y-5.00 outside the limits, "move the toolhead so the coil is
@@ -37,3 +39,5 @@ Implementation: ksk-k3gr
   limits, nothing moves, the machine stays ready. (c) homes; the paper
   test agrees at both spots within the bed's flatness (Z 0 follows the
   bed under the coil where it homed).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

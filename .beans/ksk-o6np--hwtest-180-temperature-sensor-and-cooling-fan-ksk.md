@@ -23,7 +23,7 @@ without a bed heater and its `THB` + `FAN2`), a 100 k NTC that can be
 warmed by hand or a hot-air source, a fan or a meter/analyser on the fan
 output.
 
-- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine`, `temps`/status: the
+- [ ] The daemon `kiseki-printer --config configs/printers/<x>.kdl` running, `kiseki-cli temps`/`kiseki-cli status`: the
   sensor reads room temperature within 2 °C of a reference thermometer;
   fan off.
 - [ ] Warm the thermistor slowly through 35 °C: the fan starts at about
@@ -31,13 +31,13 @@ output.
   about 65 %; at 45 °C and above 100 %. Hold it above 45 °C for five
   minutes: no fault, fan at 100 %.
 - [ ] Above 50 °C (`target + 5`): status shows the fan `forced` (device
-  backstop). Kill the host process while above 50 °C: the fan stays at
+  backstop). Kill the host process (`kill -KILL` the daemon) while above 50 °C: the fan stays at
   full; let the thermistor cool below 50 °C: the fan returns to the last
   duty the host sent (stated behaviour).
 - [ ] With `max-duty 0.5` and a smaller `target` (e.g. 40, `min-temp` 30)
   and heat the thermistor past `target + 5`: the fan stays at 50 % (no
   `forced`, no hunting between 50 % and 100 %), the cap is honoured and
-  the temperature simply rises; kill the host: the fan keeps 50 % (no
+  the temperature simply rises; kill the host (`kill -KILL` the daemon): the fan keeps 50 % (no
   device backstop for a capped fan, bean ksk-8e93).
 - [ ] With the sensor on another board than the fan (Trident: `cool
   "hotend"` on a main-board fan): at start no warning and no burst at full
@@ -51,3 +51,5 @@ output.
   law. Short the input: same with `reads above max-temp`.
 - [ ] With `max-temp 60` in the `cool` block: warm past 60 °C: machine
   fault within about 1.5 s naming the fan and `max-temp 60`.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

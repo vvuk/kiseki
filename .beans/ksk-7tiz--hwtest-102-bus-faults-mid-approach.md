@@ -14,7 +14,7 @@ Hardware test 102 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z probe: LDC1612 (90-105, 190-195)"; the test itself names no bean)
 
 - [ ] **Closes:** timeouts, bus recovery and the stop on faults.
-- **Do:** one session (Z session rule). During a Z approach at 5 mm/s
+- **Do:** one daemon session (Z session rule). During a Z approach at 5 mm/s
   (the Z `max-velocity`) from 8 mm unhomed or from up to 28 mm with Z
   homed (hand on the power switch and under the carriage), pull in turn
   SDA, SCL, the coil board's power, and short SDA to GND; then restore
@@ -41,3 +41,5 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   STM32 pins went to analog mode and floated on this wiring). With the
   analyser (optional) on the first-run image: during the pauses between
   failures both lines sit high, no stray edges.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

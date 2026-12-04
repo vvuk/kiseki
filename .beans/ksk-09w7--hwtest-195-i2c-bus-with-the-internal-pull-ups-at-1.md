@@ -27,7 +27,7 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
 > bus shows errors. Not measured in that case: the real SCL period and
 > therefore the real stop latency (assume the slow-rise figures, about 12
 > ms, until the firmware reports its transfer time, bean ksk-yr89).
-> **Since ksk-yr89 the firmware reports it:** `machine "eddy-probe"` prints
+> **Since ksk-yr89 the firmware reports it:** the standalone `machine "eddy-probe"` printed
 > "eddy probe polls with data ...: N, each MIN..MAX us (typical T us),
 > longest interval between polls I us". Record all four. A poll with data
 > is three 47-bit reads: SCL period about T / 141 (10 µs nominal: about
@@ -35,6 +35,10 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
 > 1 410 and 2 500 µs, I at most max(2 000, MAX + 500) + 500 µs. The
 > firmware share of the stop latency is then about I + MAX + 0.6 ms;
 > enter it in `docs/eddy-probe.md` "Latency budget and overshoot".
+> **No replacement yet:** `kiseki-cli eddy status` (the daemon's
+> `eddy.status`) prints the chip ids, calibration and reading but not this
+> poll-timing line, so the four figures cannot be read through the current
+> binaries until it is added; record the rest and say so in the result.
 > **Fail: MAX above 3 000 µs** (a bit slower than about 60 kHz
 > effective): the task tolerates transfers up to the 4 ms timeout, which
 > gives STATUS reads up to about 12.5 ms apart and a stop latency near
@@ -56,10 +60,12 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   oscilloscope for the rise time.
 - **Do:** boot; check the log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
   `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; capture and decode I2C during
-  `kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"`
-  (configuration and sampling; does not enable) and then 10 minutes of
-  sampling with the probe configured (`defmt` log on RTT or the daemon
-  log).
+  the bring-up of `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl`
+  (the daemon, left running; configuration and sampling; never enables)
+  and `kiseki-cli eddy status` from a second terminal, and then 10 minutes
+  of sampling with the probe configured, the daemon still running
+  (`defmt` log on RTT or the daemon log, `kiseki-cli log`). Stop the
+  daemon with Ctrl-C at the end.
 - **Expected (analyser terms; every item is something it can show):**
   - idle: both lines high (the analyser's threshold), no activity before
     the first command;
@@ -84,14 +90,15 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
     about 2.4 ms) is longer than 2 ms and the poll rule starts the next
     one 0.5 ms after it ends (about 2.9 ms apart, ksk-yr89; never back to
     back): record the cadence and the poll length and compare them with
-    the device's report (`machine "eddy-probe"`), they feed
+    the device's report (the poll-timing line above; no replacement yet
+    in `kiseki-cli eddy status`), they feed
     `docs/eddy-probe.md` "Latency budget and overshoot" (about 12 ms stop
     latency at the slow end);
   - no `Bus` failure, no `SdaStuck`/`SclStuck` and no bus-recovery line
     in the defmt log over the 10 minutes.
   - **The rise time itself (30 to 70 %), the 0.7 VDD level and the data
     set-up are NOT judged by the analyser.** They need an oscilloscope:
-    optional extra step, SCL and SDA idle-high and during `eddy-probe`:
+    optional extra step, SCL and SDA idle-high and during `kiseki-cli eddy status`:
     expect about 1.7 µs (0.6 to 4.7 µs), above the 1 µs the I2C
     specification allows at 100 kHz (record it); SDA settled before each
     SCL rise; SCL high above 2.31 V. Without a scope the decoded ACKs, the
@@ -99,3 +106,5 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   If frames fail, NACK or the SCL period is above 20 µs: report it, do not
   continue to 90 (the options then are a shorter cable or another wiring:
   user decision).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

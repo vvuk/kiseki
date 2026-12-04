@@ -21,11 +21,18 @@ Implementation: blt-mupm, ksk-mted
 - **Equipment:** the Trident (`configs/printers/trident-octopus-ebb36.kdl`, jumpers
   MOTOR0-DIAG and MOTOR1-DIAG fitted, no switches on DIAG0/DIAG1), motor
   supply on; optionally a scope on DIAG0.
-- **Do:** `machine`, then `endstops` with the motors enabled and still;
-  then pull one jumper and read again; then `driver status` on MOTOR0.
+- **Do:** the daemon `kiseki-printer --config
+  configs/printers/trident-octopus-ebb36.kdl` running, then `kiseki-cli
+  enable` and `kiseki-cli endstops` with the motors enabled and still;
+  then pull one jumper and `kiseki-cli endstops` again; then stop the
+  daemon (Ctrl-C) and `kiseki-device --serial <octopus> driver status
+  0` (motor 0 = MOTOR0; driver status is a device command, not a daemon
+  one).
 - **Expected:** both DIAG inputs read not triggered at rest with the
   jumpers fitted (the module drives DIAG low; idle high would mean the
   jumper is missing and the board pull-up wins, or the module's DIAG is
   not push-pull: then homing refuses with "reads active at standstill");
   with a jumper pulled the input reads high (pull-up). Record what was
   seen.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

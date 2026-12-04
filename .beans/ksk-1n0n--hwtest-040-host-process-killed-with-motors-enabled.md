@@ -30,18 +30,21 @@ Implementation: blt-pqc3
   ```
 
   Start the stopwatch when the command returns; push the carriage by hand
-  every second. Then with a machine session:
-  `$CLI --config configs/printers/ender3-skr-mini.kdl machine "home x; sleep 30"`
-  and `kill -9` the `kiseki-cli` process during the `sleep`.
+  every second. Then with a daemon session: start `kiseki-printer
+  --config configs/printers/ender3-skr-mini.kdl`, from a second terminal
+  `kiseki-cli enable` and `kiseki-cli home x`, wait 30 s, and `kill -9`
+  the `kiseki-printer` process during that wait.
 - **Expected:** the carriage holds torque for about 5 s after the CLI
   exits, then can be pushed (release at 5 s +- 0.1 s; record the time).
-  During the `sleep 30` nothing releases (the clock service keeps the
+  During the 30 s wait nothing releases (the clock service keeps the
   device fed); after `kill -9` the motors release about 5 s later. On
   reconnect `$DEVICE --serial $DEV clear-fault` reports `HostLost` (severity
   `Shutdown`, detail 5000), and `motor enable 0` works without a new
   `driver setup` (the configured flag survives). Repeat the `kill -9`
-  and reconnect with a machine session instead
-  (`$CLI --config configs/printers/ender3-skr-mini.kdl machine "status"`): bring-up
-  prints `warning: device `main` held fault HostLost (System, Shutdown,
-  detail 5000) from a previous session; cleared` and continues; `enable`
-  then works.
+  and reconnect with a daemon instead (start `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl` again; `kiseki-cli log`): bring-up
+  logs the warning that device `main` held fault HostLost (System, Shutdown,
+  detail 5000) from a previous session, cleared, and continues (idle, not
+  latched); `kiseki-cli enable` then works.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

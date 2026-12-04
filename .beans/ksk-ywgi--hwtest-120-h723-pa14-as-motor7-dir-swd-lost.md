@@ -28,7 +28,10 @@ Implementation: ksk-kv0j, ksk-4jsr (named in the queue section "Octopus V1.1 H72
   The image of (b) is built with `--config-node 'firmware { unused-motors "MOTOR7" }'`, so a config that
   does not derive it (a `firmware { unused-motors "MOTOR7" }` node) is refused
   by the build-hash check before the host sees the unavailable motor: for the
-  config that puts a stepper on MOTOR7, run `kiseki-cli --config ...
-  --allow-firmware-mismatch machine` (WARNING with both hashes, then the
-  `unused-motors` refusal naming MOTOR7); the configs for MOTOR0..MOTOR6 carry
+  config that puts a stepper on MOTOR7, run `kiseki-printer --config ...
+  --allow-firmware-mismatch exec M114` (a one-shot bring-up: WARNING with
+  both hashes, then the `unused-motors` refusal naming MOTOR7, exit 3);
+  the configs for MOTOR0..MOTOR6 carry
   the `unused-motors` in their `firmware` node and use the config's image.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

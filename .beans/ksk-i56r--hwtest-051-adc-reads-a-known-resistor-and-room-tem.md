@@ -20,10 +20,11 @@ Implementation: ksk-ps5w
 - [ ] **Closes:** ksk-ps5w (ADC path).
 - **Needs:** firmware with this branch flashed (with the IWDG: `--config-node 'firmware { watchdog #true }'` for Katapult builds, else heating is refused), 24 V off (USB power is
   enough), thermistors unplugged, a 10 kΩ and a 100 kΩ 1 % resistor.
-- **Do:** plug the 100 kΩ resistor into TH0 and the 10 kΩ into THB, run
-  `$M "temps"`; then plug both thermistors back and run `$M "temps"` again
-  after the printer has stood at room temperature for an hour (room
-  thermometer next to it).
+- **Do:** plug the 100 kΩ resistor into TH0 and the 10 kΩ into THB, start
+  the daemon `kiseki-printer --config ...` and run `kiseki-cli temps` from
+  a second terminal; stop the daemon (Ctrl-C); then plug both thermistors
+  back and do the same again after the printer has stood at room
+  temperature for an hour (room thermometer next to it).
 - **Expected:** 100 kΩ reads 25 °C ± 1 on an `ntc-100k-3950` /
   `epcos-b57560g104f` heater (R25 = 100 kΩ); 10 kΩ reads 87.7 °C on the
   3950 beta curve (85.4 °C on the EPCOS table) ± 1 (resistor tolerance);
@@ -31,3 +32,5 @@ Implementation: ksk-ps5w
   room temperature ± 3 °C. Note the RTT log line listing the ADC channels
   (`ADC ["TH0", "THB"]`). Readings steady to ± 0.3 °C at room
   temperature (noise).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

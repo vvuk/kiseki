@@ -31,15 +31,21 @@ Implementation: ksk-i5di
   board at 400 kHz with external pull-ups (it ran 100 kHz/internal on
   `main` through its build options); the config summary line shows it.
 - **Do (SKR):** with the config as it is (`speed-khz 100; internal-pull-ups
-  #true`), `kiseki-cli --config configs/printers/ender3-eddy-hwtest.kdl
-  machine "eddy-probe"`: chip ids, 30 s of readings. Then edit the bus to
-  `speed-khz 400; internal-pull-ups #false` and run again without
-  reflashing; then back to 100/`#true`. With an analyser on SCL, measure
-  the clock in each run.
+  #true`), start the daemon `kiseki-printer --config
+  configs/printers/ender3-eddy-hwtest.kdl` (never enables) and from a
+  second terminal `for i in $(seq 30); do kiseki-cli eddy status; sleep 1;
+  done`: chip ids, 30 s of readings. Then edit the bus to
+  `speed-khz 400; internal-pull-ups #false`, `kiseki-cli reload` (the
+  changed config brings the session up again) and read again without
+  reflashing; then back to 100/`#true` and `kiseki-cli reload`. With an
+  analyser on SCL, measure the clock in each run. Stop the daemon with
+  Ctrl-C at the end.
 - **Do (Eddy USB):** the bench config as is (board bus, 400 kHz, pull-ups
-  off): chip ids and 60 s of readings; then add `i2c-bus "ldc"
-  from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }` and repeat
-  without reflashing; then remove it again.
+  off), the same way (daemon on `configs/printers/ender3-eddy-usb-hwtest.kdl`,
+  `kiseki-cli eddy status` once a second): chip ids and 60 s of readings;
+  then add `i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100;
+  internal-pull-ups #true; }`, `kiseki-cli reload` and repeat without
+  reflashing; then remove it again and `kiseki-cli reload`.
 - **Expected:** every run reads chip ids 0x5449 0x3055 and steady readings,
   no reflash between runs, and the same build hash reported each time.
   SKR coil board without pull-ups: 100 kHz with internal pull-ups works
@@ -52,3 +58,5 @@ Implementation: ksk-i5di
   the boot log may carry one `SdaStuck`/`SclStuck` bus warning: the task
   clears the (floating) bus once before the host's first configuration;
   nothing is read or pushed meanwhile (not a fault).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -29,24 +29,26 @@ Implementation: ksk-9973
   (cd fw && cargo build --release)   # a direct build: no options; flash fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
   # flash it, then:
   kiseki-device devices                                              # lists the device; build hash
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot bring-up
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main # the config's image
   # flash it, then:
   kiseki-device devices
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114
   ```
 
-- **Pass:** with the direct-build image `devices` and `kiseki-cli` without
-  `--config` work, and `machine status` fails with `ERROR: device `main` runs
+- **Pass:** with the direct-build image `devices` and the other
+  `kiseki-device` commands work, and the one-shot fails (exit 3, `bring-up failed:`) with `device `main` runs
   firmware that was not built for this config: its image was built with no
   firmware options (...) Rebuild and flash the firmware for this device
   (`cargo build-fw <printer config> --device main`)`; with the config's image
-  `machine status` connects.
+  the one-shot connects (exit 0).
 - **Also:** flash `cargo build-fw configs/printers/ender3-hwtest.kdl --device
-  main --features bench-stream` (a bench image of the config): `machine status`
+  main --features bench-stream` (a bench image of the config): the one-shot
   is refused with both hashes (cargo features are part of the hash); with
-  `kiseki-cli --config ... --allow-firmware-mismatch machine status` it prints
+  `kiseki-printer --config ... --allow-firmware-mismatch exec M114` it prints
   `WARNING: device `main` runs firmware that was NOT built for this config`
   with both hashes and then connects (a bench image holds drivers off).
-  The daemon has no such flag.
+  The flag is now a `kiseki-printer` option (daemon and one-shot alike).
 - **Output to keep:** both error/status outputs, the two build hashes from `devices`, the WARNING line.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -19,9 +19,9 @@ Implementation: ksk-nku4
   during the test: **a held Z drops on reset** (the belted Z of this Ender,
   "Z session rule" above), so before starting rest the carriage on the bed
   or on a block and keep it supported throughout. Before the test: no
-  daemon or `kiseki-cli` session running, every driver off (the board
-  freshly powered, or `kiseki-cli --config ... machine status` shows none
-  enabled).
+  `kiseki-printer` (daemon or one-shot) or `kiseki-device` running, every
+  driver off (the board freshly powered, or the last daemon stopped with
+  Ctrl-C/SIGTERM, whose shutdown releases every driver).
 - [ ] **Closes:** `cargo build-fw ... --flash` (flash slice 1) on a real
   board and a real J-Link (run on the simulator over ptys with a fake
   `probe-rs` only: `crates/kiseki-flash/tests/pty.rs`): `probe-rs list`
@@ -47,7 +47,7 @@ Implementation: ksk-nku4
       --flash --flash-method probe-rs --print          # the plan; touches nothing
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
       --flash --flash-method probe-rs                  # answer y to "Flash main through probe ...?"
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot: brings the board up once, exit 0
   # Then once more with no probe attached (unplug the J-Link):
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
   ```
@@ -63,7 +63,7 @@ Implementation: ksk-nku4
   the question, the two `running: probe-rs ...` lines (each with `--probe
   1366:0101:<serial> --non-interactive`) with probe-rs's own progress, then
   `flashed main: <elf> build hash 0x..., came back as <id>` (exit 0);
-  `machine status` brings the board up (build hash accepted). If the read
+  the one-shot `exec M114` brings the board up (build hash accepted, exit 0). If the read
   is refused by probe-rs (its help says it reads RAM only), the run says
   `IDENTITY NOT CHECKED (`probe-rs read` of the UID failed ...)` and asks:
   record that and answer n (then the identity check needs another read
@@ -82,3 +82,5 @@ Implementation: ksk-nku4
   expect a normal success. Pressing Ctrl-C twice cuts the write (partial
   image); recovery is the same rerun. The interrupt handling itself is
   tested on ptys with a fake probe-rs (`crates/kiseki-flash/tests/pty.rs`).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

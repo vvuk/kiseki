@@ -20,9 +20,11 @@ Implementation: none named by a bean id (see "Closes" below)
 - **Equipment:** heaters start DISCONNECTED (queue convention): first check
   the thermistor readings cold, then connect the heaters, with the bed
   pad's thermal fuse fitted and the SSR rated for it.
-- **Do:** in `kiseki-cli --config ... machine`: `temps` (cold readings), then
-  `heat bed 60`, `heat hotend 200`; meter the SSR input; watch `temps`;
-  pull the CAN cable while the hotend heats.
+- **Do:** the daemon `kiseki-printer --config
+  configs/printers/trident-octopus-ebb36.kdl` running; from a second
+  terminal `kiseki-cli temps` (cold readings), then `kiseki-cli gcode
+  'M140 S60'`, `kiseki-cli gcode 'M104 S200'`; meter the SSR input; watch
+  `kiseki-cli temps`; pull the CAN cable while the hotend heats.
 - **Expected:** cold readings near room temperature; SSR input switches about
   once per second; bed reaches 60 °C and holds within ±2 °C; hotend holds
   its target; with CAN pulled the EBB36 shuts its heater off within the
@@ -30,3 +32,5 @@ Implementation: none named by a bean id (see "Closes" below)
   reported during normal heating (the runaway monitor limits in
   docs/thermal.md are the pass/fail numbers for a deliberately
   unplugged thermistor: heater off and fault).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

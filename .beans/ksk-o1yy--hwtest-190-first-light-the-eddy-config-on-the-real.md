@@ -23,14 +23,20 @@ Implementation: ksk-qp36
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
 - **Do:** `configs/printers/ender3-eddy-hwtest.kdl` (no placeholder left; the
-  offset is user-stated, check it with a ruler); `kiseki-cli --config
-  configs/printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (does not enable)
+  offset is user-stated, check it with a ruler); start the daemon
+  `kiseki-printer --config configs/printers/ender3-eddy-hwtest.kdl` (never
+  enables) and from a second terminal `kiseki-cli eddy status`
   with the coil in free air (lifted well away from any metal), then held
-  by hand about 10, 5, 3, 2 and 1 mm above the sheet, `eddy-probe` at each.
-- **Expected:** bring-up prints no probe warning and `eddy-probe` shows ids
+  by hand about 10, 5, 3, 2 and 1 mm above the sheet, `kiseki-cli eddy
+  status` at each; `kiseki-cli log` for the bring-up's messages; stop the
+  daemon with Ctrl-C.
+- **Expected:** bring-up prints no probe warning (daemon output and
+  `kiseki-cli log`) and `eddy status` shows ids
   0x5449 0x3055, "not calibrated", and a reading: in free air FAR
   (amplitude-high) or a steady frequency; near the sheet a frequency that
   rises as the coil gets closer, no error flags at 1 to 5 mm. Record the
   free-air frequency (or FAR) and the frequency at each height: they are
   the input for the plausibility span check in 194. No motor energised
   at any time.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

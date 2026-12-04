@@ -18,19 +18,21 @@ Implementation: ksk-v79r, blt-1x5e, ksk-11xe
 - **Needs:** two CAN boards (e.g. EBB36) on one bus with a USB-CAN adapter
   or a CAN bridge mainboard, `can0` up at 1 Mbit/s (`ip link set can0 type
   can bitrate 1000000`, firmware built with the default
-  `bitrate=` of the `--config-node` link); `kiseki-cli` built
-  with `--features socketcan` (`cargo build -p kiseki-cli --features
-  socketcan`); `candump can0` in a second terminal.
+  `bitrate=` of the `--config-node` link); `kiseki-device` and
+  `kiseki-printer` built with CAN in one invocation (`cargo build -p
+  kiseki-printer -p kiseki-device --features kiseki-device/socketcan`:
+  `kiseki-printer` has no `socketcan` feature of its own and gets SocketCAN
+  only through this shared build); `candump can0` in a second terminal.
 - **Do:**
 
   ```sh
   $DEVICE devices --can can0                  # passive: nothing changes
   $DEVICE devices --can can0 --reset          # resets node ids, then lists
-  $CLI --config <printer with both by id> machine status    # bring-up
-  # with that machine session running, in another terminal:
+  kiseki-printer --config <printer with both by id> &    # the daemon: bring-up; kiseki-cli status
+  # with that daemon session running, in another terminal:
   $DEVICE devices --can can0                  # passive, does not disturb it
   $DEVICE devices --can can0 --reset          # must refuse: devices answer busy
-  # stop the machine session (Ctrl-C) and at once:
+  # stop the daemon (Ctrl-C) and at once:
   $DEVICE devices --can can0 --reset          # waits ~5 s (host-loss timeout), then resets
   # power a third board while the session runs, then run devices again;
   # give two boards the same --config-node 'link "usb" id="and"' run devices once more.
@@ -51,3 +53,5 @@ Implementation: ksk-v79r, blt-1x5e, ksk-11xe
   is listed unassigned. Duplicate ids are listed with a warning; bring-up
   of a config naming that id fails. A whole passive scan of two boards
   takes well under 1 s.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

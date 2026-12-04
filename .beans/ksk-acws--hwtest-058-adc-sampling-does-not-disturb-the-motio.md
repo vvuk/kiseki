@@ -16,9 +16,14 @@ Implementation: ksk-ps5w
 **Image:** the config's image, `cargo build-fw configs/printers/ender3-skr-mini.kdl --device main` (Common setup: any other image is refused when the config brings the machine up).
 
 - [ ] **Closes:** ksk-ps5w (timing).
-- **Do:** with both heaters holding temperature, run the square program
-  (`kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode configs/printers/square.gcode`)
-  and read the RTT log line `motion tick max cost`.
+- **Do:** with the daemon `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl` running and both heaters holding
+  temperature (`kiseki-cli gcode 'M140 S60'`, `kiseki-cli gcode 'M104
+  S200'`, wait for them), run the square program (`kiseki-cli enable`,
+  `kiseki-cli batch configs/printers/square.gcode --stats`) and read the
+  RTT log line `motion tick max cost`.
 - **Expected:** the max cost stays below the 400-tick period and within
   about 10 % of the value without heaters (the thermal work in the
   interrupt is a few comparisons per tick plus 2 ADC loads every 15.6 ms).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

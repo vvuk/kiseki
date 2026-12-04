@@ -23,8 +23,10 @@ Implementation: ksk-t9n3
   and takes `--allow-firmware-mismatch` there); the fault path: `CARGO_TARGET_DIR=target-ramfail
   cargo build-fw btt-skr-mini-e3-v3.0 --board --features boot-ramtext-test`.
 - **Do:** flash the normal image; boot log; `kiseki-device --serial $DEV
-  identify`; a short `--config configs/printers/ender3-skr-mini.kdl machine`
-  session (home, a few moves) with the motors as usual. Then the
+  identify`; a short daemon session (`kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl`, then `kiseki-cli enable`,
+  `kiseki-cli home`, a few `kiseki-cli gcode 'G1 X.. Y..'` moves) with the
+  motors as usual. Then the
   `boot-ramtext-test` image: boot log, `identify`, `kiseki-cli fault`.
 - **Expected:** normal image: boot log `tick-in-ram: 12924 bytes of tick
   code run from SRAM` (the count of this build), identify answers, the
@@ -37,3 +39,5 @@ Implementation: ksk-t9n3
   the normal SKR image (tick from SRAM) flashed, enumerates on USB,
   `identify` answers. Not yet: the boot log line, the `machine` session,
   the `boot-ramtext-test` image.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

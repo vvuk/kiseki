@@ -24,7 +24,7 @@ Implementation: ksk-3kkc, ksk-afus
   (>= 24 MHz) on EXP1 PB5/PB8/PB9 for the mirror images.
 - **Build:** `fw/target/steptime-b/`: `skr-bench-timed.elf`,
   `skr-bench-timed-mirror.elf`, `skr-bench-burst-mirror.elf`,
-  `skr-normal.elf`; host `cargo build --release -p kiseki-cli`.
+  `skr-normal.elf`; host `cargo build --release -p kiseki-device`.
 - **Do:** flash `skr-bench-timed.elf`; boot log `max 1 steps/tick`;
   `kiseki-device --serial DEV bench stream --profile all`, save the report;
   then `skr-bench-burst-mirror.elf` and `skr-bench-timed-mirror.elf` with
@@ -46,3 +46,5 @@ Implementation: ksk-3kkc, ksk-afus
   * PB5 toggles exactly every 100 us (one per motion tick entry) in both
     images; the timed image's handler entries no longer bunch with the
     marker.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

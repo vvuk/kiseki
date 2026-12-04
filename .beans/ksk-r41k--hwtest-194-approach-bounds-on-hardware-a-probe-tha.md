@@ -22,7 +22,7 @@ Implementation: ksk-qp36, ksk-k3gr
   are preconditions).
 - **Equipment:** calibrated probe (96), a feeler gauge, a ruler, hand on
   the power switch for every approach.
-- **Do:** one session (Z session rule), X/Y homed:
+- **Do:** one daemon session (Z session rule), X/Y homed:
   (a) Plausibility: compare the free-air frequency from 190 with the
   calibration's `f_lo`, `f_hi` (the calibration file): it must lie within
   one span below `f_lo`. Then, on a **copy** of the calibration file
@@ -30,10 +30,12 @@ Implementation: ksk-qp36, ksk-k3gr
   `f_hi`, the points) by 1.33 and keep its `settings` line unchanged
   (changing `reference-clock` in the config would only trip the
   settings check, "made with other chip settings", not the plausibility
-  check), restart the session and `home z`: refused before any motion
+  check), `kiseki-cli reload` (the changed config ends the session and
+  brings it up again: Z releases, carriage supported first; `enable`)
+  and `home z`: refused before any motion
   with "plausible" in the message; restore the calibration.
   (b) No metal / coil lifted: the nozzle about 12 mm above the bed (193's
-  force-moves, then `eddy-probe-calibrate abort`; above the config's explicit
+  force-moves, then `eddy abort`; above the config's explicit
   10 mm bound on purpose, so the bound ends the approach before the bed;
   without that line the approach would run the Z travel, the accepted
   trade-off); lift the coil off its mount and hold it in free air, `home z`.
@@ -55,3 +57,5 @@ Implementation: ksk-qp36, ksk-k3gr
   between them (audible); record the approach time from 8 mm (about 2.5
   s expected at 3 mm/s; report it). After a fault, `recover` and `home z`
   again works from where Z stopped (no raise needed; ksk-k3gr).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

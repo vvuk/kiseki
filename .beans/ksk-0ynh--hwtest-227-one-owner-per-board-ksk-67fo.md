@@ -28,7 +28,7 @@ Implementation: ksk-67fo
 
   ```sh
   target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # idle
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status       # refused
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114        # refused (one-shot, exit 3, owner hint)
   kiseki-device --serial /dev/ttyACM0 identify                                   # refused (other name)
   kiseki-device --serial /dev/serial/by-id/usb-Kiseki_* identify                 # refused
   target/release/kiseki-printer --config configs/printers/ender3-hwtest.kdl --socket /tmp/b.sock --no-listen &
@@ -57,9 +57,9 @@ Implementation: ksk-67fo
   #   node the daemon's retry needs; a poll that lands exactly while the
   #   board enumerates may instead say "changed while it was being
   #   opened": also a refusal, nothing sent).
-  # A board reset by its button during an interactive session:
-  kill -TERM <daemon>; kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
-  #   in another shell, after pressing reset: kiseki-device --serial /dev/ttyACM0 identify -> refused (kiseki-cli)
+  # A board reset by its button while a daemon session (with `kiseki-cli console` attached) owns it:
+  kill -TERM <daemon>; kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # then: kiseki-cli console
+  #   in another shell, after pressing reset: kiseki-device --serial /dev/ttyACM0 identify -> refused (kiseki-printer)
   ```
 
 - **Expected:** each refusal prints `... is in use by another Kiseki
@@ -67,7 +67,7 @@ Implementation: ksk-67fo
   daemon's log shows no session error (both run as the same non-root
   user); `ls $XDG_RUNTIME_DIR/kiseki` lists
   `dev-166-*.lock` and `usb-*.lock`. While the board is unplugged or
-  between replug and retry no `kiseki-cli` reaches it under any name (the
+  between replug and retry no other Kiseki program reaches it under any name (the
   firmware's link statistics, if read later, show no stray Identify), and
   `dev-166-*` of a node the board no longer has is not locked (`flock -n
   $XDG_RUNTIME_DIR/kiseki/dev-166-0.lock true` succeeds after the board moved to
@@ -77,3 +77,5 @@ Implementation: ksk-67fo
   CDC-ACM tty at the instant it appears (the unit test reads this
   machine's sysfs for plugged boards; the ownership tests use ptys behind
   a fake by-id directory).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

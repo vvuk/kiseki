@@ -19,10 +19,16 @@ Implementation: ksk-gbpb
 
 - [ ] **Closes:** the job runner (bean ksk-gbpb) on hardware.
 - **Needs:** #65, never unattended, hand on the power switch.
-- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl print
-  configs/printers/test-print.gcode` on a terminal; watch the progress line; then
-  run it with output piped (`| cat`): plain lines every 10 s.
+- **Do:** `kiseki-printer --config configs/printers/ender3-skr-mini.kdl run
+  configs/printers/test-print.gcode` (a one-shot; `print` is an alias of
+  `run`) on a terminal; watch the progress line; then run it with output
+  piped (`| cat`): plain lines every 10 s.
 - **Expected:** the line advances with the motion (executed view, at most
   25 lines behind), layer and Z match the print, the estimate settles after
   the first layer; at the end `job done`, heaters and part fan off, exit
-  code 0, motors still enabled (they release at the host-loss timeout).
+  code 0. The standalone `print` left the motors enabled (released at the
+  host-loss timeout); the one-shot `run` ends through the daemon's
+  shutdown and releases them at once (`docs/binaries-proposal.md` section
+  2, user decision 2026-12-03): expect the motors released at exit.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

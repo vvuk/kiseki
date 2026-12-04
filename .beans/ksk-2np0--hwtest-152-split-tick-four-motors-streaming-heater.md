@@ -24,10 +24,11 @@ Implementation: ksk-2v2n
 - **Do:** (a) #150's stream at the step limit for 30 s with the host
   polling. (b) after (a), VM and the heater supply off, **no fan
   connected** unless the fan rail is off too (as #149): start a 3 s
-  capture on FAN0 and run
-  `$CLI --config configs/printers/ender3-skr-mini.kdl --allow-firmware-mismatch machine "fan part 0.5; sleep 2"`
+  capture on FAN0 with the daemon
+  `kiseki-printer --config configs/printers/ender3-skr-mini.kdl --allow-firmware-mismatch`
+  already up (idle) and run `printf 'SET_FAN FAN=part SPEED=0.5\nsleep 2\nSET_FAN FAN=part SPEED=0\n' | kiseki-cli console`
   (`part` = `main:FAN0`, fan 0; bring-up configures the heaters but
-  nothing heats them).
+  nothing heats them); stop the daemon with Ctrl-C afterwards.
 - **Expected:** (a) no `TickOverrun`; `motion tick cost max` at most
   about 200 (50 % target; #150's limit 320) and the fast-path max from
   the `tick split` line: record both in ksk-2v2n. (b) 100 Hz with every
@@ -36,3 +37,5 @@ Implementation: ksk-2v2n
   the capture (100 periods) is 50 % within 0.1 % (the remainder is carried
   across periods, `thermal::Pwm`; it holds by construction, the capture
   checks the firmware does it).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

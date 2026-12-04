@@ -22,7 +22,9 @@ Implementation: ksk-ymwh
 - **Do:**
 
   ```sh
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine   # enable x, then quit (X holds)
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # the daemon, idle
+  kiseki-cli enable                                               # X (and every driver) holds
+  kill -KILL %1      # no shutdown: X keeps holding until the host-loss timeout (the daemon's lock goes with it)
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect the refusal
   # power-cycle, then double-press reset within 0.5 s: Katapult waits
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash   # expect: not found, refused
@@ -44,3 +46,5 @@ Implementation: ksk-ymwh
   application start, after CONNECT`, then the identity question (answer
   y; with `--yes` added it is not asked: the shared rule, user decision
   2026-12-02), then as 231, exit 0.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

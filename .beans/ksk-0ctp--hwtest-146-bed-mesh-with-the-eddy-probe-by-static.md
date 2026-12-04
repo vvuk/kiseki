@@ -16,28 +16,35 @@ Implementation: ksk-lddy
 - [ ] **Closes:** the eddy mesh by stationary calibrated readings, sign and
   coil offset included (ksk-lddy).
 - **Equipment:** the Ender 3 with the LDC1612 coil, calibrated
-  (`eddy-probe-calibrate`) at printing temperature; a 1 mm feeler blade, paper;
+  (`kiseki-cli eddy start`/`accept`) at printing temperature; a 1 mm feeler blade, paper;
   a flat steel shim 1 to 2 mm thick (calipered). Operator at the e-stop
-  for every move below Z5, as in 145 (Ctrl-C halts; the REPL has no abort).
-- **Do (first use, in order; stop at the first mismatch):**
-  1. *Coil offset, before any mesh.* `home`; `move X117.5 Y117.5 Z2.5`
+  for every move below Z5, as in 145 (in the console a typed `estop`
+  halts at once and latches; Ctrl-C aborts the running line).
+- **Do (first use, in order; stop at the first mismatch):** one daemon
+  session (Z session rule: `kiseki-printer --config
+  configs/printers/ender3-eddy-hwtest.kdl` running, these lines in
+  `kiseki-cli console`), `enable` first.
+  1. *Coil offset, before any mesh.* `home`; `G1 X117.5 Y117.5 Z2.5`
      (the nozzle at the homing point, the coil at that plus `offset`;
-     with `offset x=0 y=0` both over the same point); `eddy-probe` and note the
+     with `offset x=0 y=0` both over the same point); `eddy status` and note the
      height. Lay the shim on the bed directly under the coil (at nozzle
-     X/Y plus `offset`); `eddy-probe` again. Move it to under the nozzle if the
-     offset is non-zero; `eddy-probe` again.
-  2. `mesh calibrate; mesh show` twice; note H and L as in 145.
-  3. and 4. Exactly as 145 steps 3 and 4 (Z1, `position`, 1 mm blade at
-     H and at L).
-  5. Only then `move Z0.2` at H, L and the centre with paper.
+     X/Y plus `offset`); `eddy status` again. Move it to under the nozzle if the
+     offset is non-zero; `eddy status` again.
+  2. `mesh calibrate`, then `mesh show`, twice; note H and L as in 145.
+  3. and 4. Exactly as 145 steps 3 and 4 (Z1, `M114`, 1 mm blade at
+     H and at L). No replacement yet for the mesh readout of the old
+     `position` (motor - logical = mesh x fade): see 145 step 3.
+  5. Only then `G1 Z0.2` at H, L and the centre with paper.
 - **Expected:** 1. The reading drops by the shim's thickness (+-0.05 mm)
   only with the shim under the coil point; a drop with it under the
   nozzle instead (non-zero offset) means `offset` is wrong. 2. Every
   reading numeric (no FAR, no errors); the two meshes agree within twice
   `sample-tolerance 0.01` (record the worst; if larger, raise
   `sample-tolerance`); range below `max-range`; after `mesh calibrate`
-  `position` shows logical Z2.5 (applying does not change the logical
+  `M114` shows logical Z2.5 (applying does not change the logical
   position; the motors move by the mesh times the fade there). 3. to 5.
   As 145. A point with no metal under the coil (move the region off the
   sheet in a scratch config) stops the run with "reads far" and applies
   nothing.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

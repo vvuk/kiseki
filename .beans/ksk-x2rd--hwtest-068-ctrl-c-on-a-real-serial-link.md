@@ -20,6 +20,13 @@ Implementation: none named by a bean id (see "Closes" below)
 - **Needs:** #66.
 - **Do:** Ctrl-C once during a `print`; second print: Ctrl-C twice;
   then Ctrl-C during `machine "home"` (outside a job).
+- **No replacement yet:** this tests the standalone CLI's signal
+  handling (`kiseki-cli --config ... print` and `machine`, removed in
+  ksk-s4w3) and its "motors kept enabled" rule; the one-shot
+  `kiseki-printer ... run`/`exec` that replaces it releases the motors at
+  its end and exits 131 on a second signal (`docs/binaries-proposal.md`
+  section 2), which hwtest 251 (ksk-gma4) covers. Procedure left as it
+  was.
 - **Expected:** once: clean cancel as in #67, exit 130. Twice: immediate
   halt (fault path), heaters off, exit 130, motors stay energised until the
   device host-loss timeout (default 5 s) releases them. Outside a job: same

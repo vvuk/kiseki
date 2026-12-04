@@ -25,14 +25,18 @@ Implementation: none named by a bean id (see "Closes" below)
 - [ ] **Closes:** continuous streaming (print-time queue) on hardware.
 - **Needs:** tests 36-39 (homing, direction), the toolhead **off the bed**:
   home, then `G1 Z30` so nothing can touch; hand near the power switch.
-- **Do:** `kiseki-cli --config configs/printers/ender3-skr-mini.kdl gcode configs/printers/square.gcode`,
+- **Do:** start the daemon `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl`; from a second terminal
+  `kiseki-cli enable`, `kiseki-cli batch configs/printers/square.gcode --stats`,
   then a file of 200 short moves (`G1 X..` zig-zag with 0.5 mm steps at
-  F3000, generated like `configs/printers/test-print.gcode` without E words) and
-  `machine "status"` afterwards.
+  F3000, generated like `configs/printers/test-print.gcode` without E words)
+  with `kiseki-cli batch FILE --stats`, and `kiseki-cli status` afterwards.
 - **Expected:** no pause between moves (one run), no fault, `status`
-  Ready, position equal to the last target; the CLI's motion line reports
+  Ready, position equal to the last target; the `--stats` motion line reports
   1 run and 0 stops for collinear moves. Listen for stalls at the zig-zag
   corners (5 mm/s square-corner speed). Measure, if a logic analyser is at
-  hand, the STEP gap at a junction: none. Repeat with `--no-rt` off/on and
+  hand, the STEP gap at a junction: none. Repeat with the daemon's `--no-rt` off/on and
   report any `QueueUnderrun` (host too slow: the device queue holds only a
   few ms of short moves).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

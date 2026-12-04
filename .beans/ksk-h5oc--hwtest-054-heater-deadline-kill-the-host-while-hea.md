@@ -19,10 +19,15 @@ Implementation: ksk-ps5w
 
 - [ ] **Closes:** ksk-ps5w (deadline).
 - **Needs:** 52.
-- **Do:** `$M "heat hotend 80; wait hotend; sleep 600"` and, while it holds
-  80 °C, `kill -KILL` the CLI from a second terminal; watch the HE0 LED
-  and a stopwatch. Repeat with the USB cable pulled instead.
+- **Do:** start the daemon `kiseki-printer --config
+  configs/printers/ender3-skr-mini.kdl`; from a second terminal
+  `kiseki-cli gcode 'M104 S80'` and `kiseki-cli gcode 'M109 S80'`; while it
+  holds 80 °C, `kill -KILL` the daemon (the host); watch the HE0 LED and a
+  stopwatch. Repeat with the USB cable pulled instead (the daemon running).
 - **Expected:** the LED goes dark at most 2.25 s after the kill (the last
   command's deadline is 2 s after the report it answered; USB pull: at
   once, the session ends), well before the 5 s host-loss timeout; the
-  next bring-up reports the latched `HostLost` fault and clears it.
+  next bring-up (the daemon started again; `kiseki-cli log`) reports the
+  latched `HostLost` fault and clears it.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

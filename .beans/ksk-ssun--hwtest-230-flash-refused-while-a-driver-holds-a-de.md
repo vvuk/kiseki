@@ -18,7 +18,10 @@ Implementation: ksk-nku4
   is configured. The user is present for the whole test: step 4 releases X
   on purpose and resets the board. **A held Z drops on reset**: Z is never
   enabled here, but rest the carriage on the bed or a block anyway and keep
-  it supported throughout.
+  it supported throughout. (Note for the rewritten procedure: `kiseki-cli
+  enable` energises every driver, X, Y, Z and E, as the old session's
+  `enable x` already did, since neither can name one axis; Z rests on its
+  support.)
 - [ ] **Closes:** the board-state check on hardware: `GetPosition.enabled`
   read through the tool, the refusal before anything is reset, the tool's
   reads not restarting the host-loss timer (X releases at the timeout
@@ -32,13 +35,13 @@ Implementation: ksk-nku4
   ```sh
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main \
       --flash --flash-method probe-rs --print          # the plan; touches nothing
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine
-  #   > enable x ; then kill -KILL the kiseki-cli process from another
-  #   terminal (a dead host); start the stopwatch
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl &   # the daemon, idle
+  kiseki-cli enable      # X (and every driver: enable cannot name one axis) holds
+  kill -KILL %1          # a dead host (no shutdown, its device lock goes with it); start the stopwatch
   # at once, and again every 2 s until 10 s after the kill:
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs
-  # then, after a new `machine` session enabled X and quit normally (the
-  # session's lifeline ends; X holds until the board's host-loss timeout):
+  # then, with X holding again and no host (the daemon started again,
+  # `kiseki-cli enable`, `kill -KILL` it; X holds until the board's host-loss timeout):
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --flash-method probe-rs --force-release
   ```
 
@@ -50,7 +53,9 @@ Implementation: ksk-nku4
   the runs continue; afterwards a run proceeds to `probe-rs list` and the
   identity check (answer n at the question). Fail: X still holding 7 s
   after the kill. The `--force-release` run (if X still holds; otherwise
-  repeat it within the timeout of a fresh `enable x`) prints `main: motor 0
+  repeat it within the timeout of a fresh `kiseki-cli enable` and kill) prints `main: motor 0
   is enabled and holding`, the `WARNING: flashing resets main ... Z axis
   DROPS ...` text, the identity line, asks, flashes after y, X releases at
   the reset, and the run ends with `flashed main: ...`.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

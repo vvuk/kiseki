@@ -28,12 +28,16 @@ Implementation: blt-65qw
 - **Do:**
 
   ```sh
-  $CLI --config configs/printers/ender3-skr-mini.kdl machine "home; move X100 F3000; move X150; move Y100; move Y150; move Z20 F300; move Z10; position"
+  kiseki-printer --config configs/printers/ender3-skr-mini.kdl exec M17 G28 'G1 X100 F3000' 'G1 X150' 'G1 Y100' 'G1 Y150' 'G1 Z20 F300' 'G1 Z10' M114
+  # one-shot, one G-code line per argument; it releases the motors when it exits, as the old one-shot `machine` run did
   ```
 
 - **Expected:** X moves right (+), Y moves the bed so the nozzle goes
   toward the back (+), Z goes up (+); a ruler shows 50.0 mm for each 50 mm
   X/Y move and 10.0 mm for the Z move (within 0.2 mm). If an axis moves the
   wrong way, flip its `invert-direction`; if the distance is off by a
-  factor, fix `rotation-distance`/`microsteps`. `position` prints the
-  same microsteps the moves targeted.
+  factor, fix `rotation-distance`/`microsteps`. `M114` prints the
+  position the moves targeted (the old `position` printed the motors'
+  microsteps; no replacement yet: no current command prints them).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -21,10 +21,13 @@ Implementation: ksk-xnrj
   so every image built before it is refused at connect.
 - **Do:** reflash the SKR with `cargo build-fw
   configs/printers/ender3-hwtest.kdl --device main` (Katapult; the
-  recovery as in Common setup), then `kiseki-cli --config
-  configs/printers/ender3-hwtest.kdl machine status` (or the session the
-  next test needs). Repeat for the Eddy USB with the 245 command.
+  recovery as in Common setup), then `kiseki-printer --config
+  configs/printers/ender3-hwtest.kdl exec M114` (a one-shot bring-up; or
+  the daemon session the next test needs). Repeat for the Eddy USB with
+  the 245 command.
 - **Expected:** the host connects and reports the new build hash
   (`cargo build-fw ... --print` shows the expected one); an old image is
   refused at connect with the build-hash message. The steppers now report
   as `stepper-x`, `stepper-y`, `stepper-z` in the summary and logs.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

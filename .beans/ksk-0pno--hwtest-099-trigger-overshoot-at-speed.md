@@ -17,7 +17,7 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   250 samples/s on a 400 kHz bus, about 10.1 ms at 100 kHz with a 10 µs
   bit, about 11.5 to 12 ms at the slow-rise SCL period (195),
   `docs/eddy-probe.md`).
-- **Do:** one session (Z session rule), Z homed, start at 8 mm. Home Z
+- **Do:** one daemon session (Z session rule), Z homed, start at 8 mm. Home Z
   at 2, 3, 4 and 5 mm/s (`homing { speed }`; Z `max-velocity` is 5 in
   the first-run config); record the reported overshoot and stop latency.
   The approach runs 1 mm steps (2/3 mm near the trigger) at `max-accel
@@ -31,3 +31,5 @@ Implementation: ksk-i5di, ksk-qp36 (named in the queue section "Eddy-current Z p
   mm/s, 51 µm at 5 mm/s), up to about 12 ms at the slow end (36 µm at 3
   mm/s, 60 µm at 5 mm/s); the nozzle never touches
   the bed during the approach.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -21,7 +21,7 @@ Implementation: ksk-b1jt
   1. Board powered, port closed: **slow blink** 500 ms on / 500 ms off.
   2. `$DEVICE --serial $DEV host-timeout 30` then, within 30 s, keep the port
      open with traffic (`$DEVICE --serial $DEV clock` in a loop, or a
-     `machine` session): **heartbeat**, two 100 ms flashes per second. With
+     running `kiseki-printer` daemon): **heartbeat**, two 100 ms flashes per second. With
      the port closed again: back to the slow blink.
   3. Latch a fault (e.g. test 14's step-burst limit, or enable a motor and
      let the host-loss timeout expire): **fast blink** 100/100 ms until
@@ -32,3 +32,5 @@ Implementation: ksk-b1jt
      `NoSuchPin` for pin 0 and reports `pins: 0`.
   5. Panic (`panic-test`, test 22): LED **steady on** for ~0.5 s, then the
      watchdog reset restarts the slow blink.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

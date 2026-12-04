@@ -18,11 +18,15 @@ Implementation: ksk-ximf
 - [ ] **Closes:** `configs/printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
 - **Equipment:** Voron Trident with Octopus V1.1 H723 (USB) and EBB36 CAN V1.2
   on a USB-CAN adapter (`can0`, 1 Mbit/s), motor power on, heaters unplugged.
-- **Do:** fill in both device ids; `kiseki-cli --config ... config`, then
-  `kiseki-cli --config ... machine` (bring-up) and quit it. With the machine
-  NOT running (it owns the devices), one device at a time:
+- **Do:** fill in both device ids; `kiseki-printer --config ... check`,
+  then the bring-up as a one-shot, `kiseki-printer --config ... exec M114`
+  (brings both devices up once, exit 0, then shuts down; or start the
+  daemon, `kiseki-cli status`, and stop it with Ctrl-C). With no
+  `kiseki-printer` running (it owns the devices), one device at a time:
   `kiseki-device --serial <octopus> driver read MOTOR0` .. `MOTOR4`, and
   `kiseki-device --can can0 --id <ebb36> driver read E` (single-device
-  commands; check `kiseki-cli --help` for the exact flags of the build).
+  commands; `kiseki-device` with no command prints its usage).
 - **Expected:** both devices found; five socket TMC2209s attach and verify;
   the EBB36 TMC2209 answers; no config errors.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

@@ -33,7 +33,8 @@ Implementation: ksk-dhie
   site, lost ticks, overruns, tick/fast/chore max and typical, per-site
   holds. (3) During (1), a `kiseki/system/timing` read every second
   (the bench command does this): no lost tick from the read itself.
-  (4) Normal image: identify, a short stream (`machine` or `gcode` on a
+  (4) Normal image: identify, a short stream (`kiseki-printer --config ...
+  exec --file FILE`, the file starting with `M17`, on a
   config with the drivers unpowered or the motors free), close the port
   mid-stream and reopen: no stale reply, motion stopped; `#166` (1)
   repeated on this image.
@@ -80,3 +81,5 @@ Implementation: ksk-dhie
   group stop while the link is busy with telemetry: the stop takes
   effect within a motion tick of its arrival (`ready` no longer waits
   behind queued topics, second review of ctx3, major 1).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

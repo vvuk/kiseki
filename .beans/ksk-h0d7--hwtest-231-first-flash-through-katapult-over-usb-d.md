@@ -20,8 +20,9 @@ Open issue: ksk-pkgs (the recorded result failed part of this test).
   into the new image): **a held Z drops on reset** (the belted Z of this
   Ender, "Z session rule" above), so before starting rest the carriage on
   the bed or on a block and keep it supported throughout. Before the test:
-  no daemon or `kiseki-cli` session running, every driver off (freshly
-  powered, or `kiseki-cli --config ... machine status` shows none enabled).
+  no `kiseki-printer` (daemon or one-shot) or `kiseki-device` running,
+  every driver off (freshly powered, or the last daemon stopped with
+  Ctrl-C/SIGTERM, whose shutdown releases every driver).
   The J-Link stays attached as the way back (test 229's command) but is
   not used.
 - [ ] **Closes:** `cargo build-fw ... --flash` with the `katapult` method
@@ -46,7 +47,7 @@ Open issue: ksk-pkgs (the recorded result failed part of this test).
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash --print   # the plan; touches nothing
   ls -l /dev/serial/by-id/; lsusb                                                   # before
   cargo build-fw configs/printers/ender3-hwtest.kdl --device main --flash           # answer y
-  kiseki-cli --config configs/printers/ender3-hwtest.kdl machine status
+  kiseki-printer --config configs/printers/ender3-hwtest.kdl exec M114   # one-shot: brings the board up once, exit 0
   ```
 
 - **Expected:** `--print` says `method katapult (bootloader katapult, USB
@@ -69,7 +70,7 @@ Open issue: ksk-pkgs (the recorded result failed part of this test).
   0x..., came back as <id>`, exit 0, in total about 5 to 15 s (record it).
   The come-back line (the new build hash reported by the board) is what
   proves the write; the read-back is an early diagnostic.
-  `machine status` brings the board up.
+  The one-shot `exec M114` brings the board up (exit 0).
   Failures and what they mean (each message names the assumption that
   failed, `docs/katapult-interface.md` "Assumptions not yet confirmed"):
   - CONNECT refused (MCU string, application start, block size) or the
@@ -101,3 +102,5 @@ Open issue: ksk-pkgs (the recorded result failed part of this test).
 **Result 2026-12-02, second part (hardware session, Eddy USB on its own USB cable, not mounted, lying on the bench; SKR in the Ender 3 as `main`; `configs/printers/ender3-eddy-usb-hwtest.kdl`, branch eddy-usb-hw1):** not run as written, but the first Katapult flash of the SKR on hardware happened here: `cargo build-fw configs/printers/ender3-eddy-usb-hwtest.kdl --device main --flash`, the old image on another schema. Without a terminal: refused, state unknown, nothing touched (exit 2). With `--accept-unknown-state`: the 1200-baud touch was reported as FAILED (`Broken pipe`, `Nothing was reset`, exit 2) although the board had entered Katapult (1d50:6177 on the same port 7-1.4): bean ksk-pkgs. Then `--port <the Katapult node> --yes`: written, verified, came back as `jv4d97r6md1r` with build hash 792dbebae1725e3b, exit 0, 5.9 s (132312 bytes). Fixed since (ksk-pkgs, fake environment only): the error of a DTR request after the port is open is reported and the flash goes on to the wait for Katapult. Hardware re-check owed: this command against an SKR image on another schema, expecting one run, exit 0.
 
 **Result 2026-12-02, third part (hardware session ksk-5ocr: SKR Mini E3 V3.0 in the Ender 3 as `main`, BTT Eddy USB mounted on the toolhead on its own USB cable, offset x=-40 y=-10; `configs/printers/ender3-eddy-usb-hwtest.kdl`; driven through `kiseki-daemon`, no real-time priority):** the first run reset the SKR into Katapult and then failed: `/dev/ttyACM1: Permission denied` (the node was accessible a moment later: opened before udev had applied the access rule; as ksk-18st on the RP2040). The old image was intact. A second run with `--port /dev/ttyACM1 --yes` wrote and verified the image; the board came back as `jv4d97r6md1r` with build hash `f93ed334fd2d9727`. That run's output showed no result line after the identity warning (not investigated). Drivers off throughout. Not done: the refusals, an interrupted flash.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

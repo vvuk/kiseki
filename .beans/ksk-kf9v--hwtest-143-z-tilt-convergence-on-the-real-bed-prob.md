@@ -17,12 +17,17 @@ Implementation: none named by a bean id (see "Closes" below)
   the probe's repeatability against `sample-tolerance 0.01`.
 - **Equipment:** the Trident with its switch probe on the EBB36, bed at
   printing temperature (heat-soaked 10 min).
-- **Do:** (a) `probe-at 150 150` ten times; (b) loosen nothing, turn one
-  lead screw by hand about a quarter turn with the motors released, then
-  `home; z-tilt`; (c) `z-tilt` again right after.
+- **Do:** the daemon `kiseki-printer --config
+  configs/printers/trident-octopus-ebb36.kdl` running, the lines in one
+  `kiseki-cli console`: (a) `enable`, `home`, `probe-at 150 150` ten
+  times; (b) loosen nothing, `disable`, turn one lead screw by hand about
+  a quarter turn with the motors released, then `enable`, `home`,
+  `Z_TILT_ADJUST`; (c) `Z_TILT_ADJUST` again right after.
 - **Expected:** (a) range of the ten heights at most 0.005 mm (half of
   `sample-tolerance`: two samples then agree within it; record it; if
   larger, raise `sample-tolerance` and `tolerance` together to twice the
   range); (b) "done after" 2 to 4 rounds, final spread at most 0.01 mm, the printed per-iteration
   heights shrinking each round; (c) round 0 already within tolerance
   ("already level, nothing moved") or one small round.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

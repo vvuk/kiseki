@@ -23,17 +23,21 @@ led "case" output="main:FAN2" { default 0.25; }
 ```
 
 - [ ] Reset the board with the host not running: the LED is off.
-- [ ] `kiseki-cli --config configs/printers/<x>.kdl machine`: after bring-up the
+- [ ] The daemon `kiseki-printer --config configs/printers/<x>.kdl` (commands below through `kiseki-cli` or `kiseki-cli console`): after bring-up the
   LED is at 25 % (analyser: 25 % duty at the output's PWM frequency;
   SKR FAN2 is hardware PWM on TIM15_CH2, 100 Hz unless `pwm-hz` says
   otherwise). Visible flicker at 100 Hz: note it, and try `pwm-hz=1000`
   in the board file.
-- [ ] `led case 1`, `led case 0`, G-code `SET_LED BRIGHTNESS=0.5`: the
+- [ ] `SET_LED LED=case BRIGHTNESS=1`, `SET_LED LED=case BRIGHTNESS=0`, `SET_LED BRIGHTNESS=0.5`: the
   output follows (100 %, off, 50 %).
 - [ ] With the LED on: raise a machine fault (unplug the hotend
-  thermistor of a configured, powered heater, or press Ctrl-C during a
-  `move` which halts and keeps the drivers), then kill the host: the LED
-  stays on in both; `led case 0` after the thermistor fault still works
+  thermistor of a configured, powered heater, or press Ctrl-C in
+  `kiseki-cli console` during a `G1` move, which aborts it: the machine
+  faults and keeps the drivers), then kill the host (`kill -KILL` the
+  daemon): the LED stays on in both; `SET_LED LED=case BRIGHTNESS=0`
+  after the thermistor fault still works
   while the host is alive; reset the board: off.
 - [ ] A config with `led` on `main:FAN4` (Octopus) or `max-power 0` is
-  refused by `kiseki-cli --config ... config` with a message.
+  refused by `kiseki-printer --config ... check` with a message.
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.

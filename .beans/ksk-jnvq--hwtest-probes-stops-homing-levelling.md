@@ -28,27 +28,34 @@ EXP1.5 or 400 kHz, the user's printer uses this instead.
 
 **Z session rule (every test that energises Z on the Ender 3).** Z is
 belted through a geared motor and **drops** when the drivers release:
-at the end of every `kiseki-cli machine` run (also the interactive one),
-on `disable`, `shutdown` and M84, 5 s after the host program dies, at
-reset and power-up, and on a device-side `Shutdown`-severity fault (host
-loss and the firmware self-checks of `docs/protocol.md`, heater or not)
+on `disable`, `estop` and M84/M18, at the end of every `kiseki-printer`
+run (the daemon's shutdown on Ctrl-C/SIGTERM, and every one-shot
+`run`/`exec` when it exits), 5 s after the host program dies, at reset
+and power-up, and on a device-side `Shutdown`-severity fault (host loss
+and the firmware self-checks of `docs/protocol.md`, heater or not)
 (`faulted-release-timeout` is "off" in the first-run config: a faulted
-machine holds Z until the user acts). **End of input also releases, with
-no confirmation**: Ctrl-D, an ended pipe, a closed terminal and a dropped
-SSH session all end the session (the CLI prints the warning if it can),
-and Z falls. Run the session on the machine itself or inside
-`tmux`/`screen`; never pipe commands into it. So: run every
-Z step of a test in **one interactive session** (`kiseki-cli --config
-configs/printers/ender3-eddy-hwtest.kdl machine`, one command per line; it
-warns before anything that releases and asks for `quit` twice).
+machine holds Z until the user acts). So: run every Z step of a test
+against **one running daemon**, never as a series of one-shot `exec`
+calls (each one releases at its end): terminal 1 `kiseki-printer
+--config configs/printers/ender3-eddy-hwtest.kdl` (keep it running, on
+the machine itself or inside `tmux`/`screen`, so a dropped SSH session
+does not stop it), terminal 2 `kiseki-cli console` (one command per
+line: `status`, `enable`, `home z`, `force-move z=-1`, `probe-at X Y`,
+`eddy status`, G-code such as `G1 X100 F3000` and `M114`; or one
+`kiseki-cli COMMAND` per step). Leaving the console (Ctrl-D, `quit`, a
+closed terminal) changes nothing on the printer: the motors stay
+enabled while the daemon runs. Ctrl-C in the console aborts the running
+line (`machine.abort`), it does not release.
 **Start:** carriage supported (resting on the bed or a block), bed
 clear; lift the carriage by hand to **20 mm above the bed measured with
 a ruler (never above 22 mm)** and hold it, `enable`. (Since ksk-nbu7,
 2026-12-02, Z is lowered blind by `force-move z=...`, which has no budget
 and no limit: every move goes exactly as far as typed.) **End:** Z
 lowered to a few mm or a block under the carriage, hand under it,
-`quit`, `quit`. Do not press Ctrl-C with the carriage over the bed (it
-releases 5 s later).
+`disable` (or stop the daemon with Ctrl-C in its terminal, which
+releases the same way). Do not stop or kill the daemon with the carriage
+over the bed and no hand under it (Ctrl-C releases at once, a kill 5 s
+later).
 
 **Order for the first run on the Ender 3** (added 2026-12-01, ksk-qp36,
 fix round): **195** (I2C waveform with the internal pull-ups, drivers
@@ -62,3 +69,5 @@ this printer. Tests 190-195 are at the end of this section. **Needs the
 user at the printer:** 191 to 194 and 94 to 104 (Z moves or the coil is
 handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 (the analyser for 195).
+
+Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
