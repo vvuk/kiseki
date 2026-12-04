@@ -965,9 +965,11 @@
           "params": [
             {
               "default": "0",
+              "description": "First pressure advance",
               "max": "2",
               "min": "0",
               "name": "START",
+              "required": false,
               "type": "number"
             }
           ],

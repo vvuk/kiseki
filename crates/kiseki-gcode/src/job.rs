@@ -644,7 +644,16 @@ impl Runner<'_> {
             let new_layer = self.layer_of(&buf);
             let called = crate::macros::called(&self.m.config().macros, &buf);
             let r = if let Some((def, args)) = called {
-                match self.run_macro(def, &args, line_no, cb) {
+                let r = match args {
+                    Ok(args) => self.run_macro(def, &args, line_no, cb),
+                    Err(msg) => Err(GcodeError::Macro {
+                        line: line_no,
+                        msg,
+                        source: None,
+                    }
+                    .to_string()),
+                };
+                match r {
                     Ok(Flow::Go) => Ok(()),
                     Ok(f) => return self.end_wait(f),
                     Err(e) => Err(e),
@@ -959,6 +968,7 @@ impl Runner<'_> {
     /// 16, "What a console line may do during a job").
     fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
         if let Some((def, args)) = crate::macros::called(&self.m.config().macros, line) {
+            let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
         let c = match parse_line(line) {

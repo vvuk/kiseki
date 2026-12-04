@@ -75,8 +75,8 @@ impl Value {
             Ok(Value::Bool(true))
         } else if s == "false" {
             Ok(Value::Bool(false))
-        } else if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-            Ok(Value::Str(s[1..s.len() - 1].to_string()))
+        } else if s.starts_with('"') {
+            super::quote::unquote(s).map(Value::Str)
         } else {
             Err(format!(
                 "`{s}` is not a value: a number, true, false, \"text\" or a {{expression}}"
@@ -310,6 +310,24 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
             i += 1;
             let mut s = String::new();
             while i < cs.len() && cs[i] != '"' {
+                if cs[i] == '\\' {
+                    match cs.get(i + 1) {
+                        Some(&e @ ('"' | '\\')) => {
+                            s.push(e);
+                            i += 2;
+                            continue;
+                        }
+                        Some(&e) => {
+                            return err(
+                                i,
+                                format!(
+                                    "unknown escape `\\{e}` in a string (only `\\\"` and `\\\\`)"
+                                ),
+                            );
+                        }
+                        None => {}
+                    }
+                }
                 s.push(cs[i]);
                 i += 1;
             }
@@ -995,6 +1013,8 @@ mod tests {
         assert_eq!(Value::literal("\"a b\""), Ok(Value::Str("a b".into())));
         assert!(Value::literal("1e3").is_err());
         assert!(Value::literal("word").is_err());
+        assert_eq!(Value::literal(r#""a\"b""#), Ok(Value::Str("a\"b".into())));
+        assert!(Value::literal(r#""a\nb""#).is_err());
         assert!(Value::parse_as("nan", Type::Number).is_err());
         assert!(
             Value::parse_as("1", Type::Bool)

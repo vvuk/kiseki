@@ -391,6 +391,8 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
                     default: p.default_text.clone(),
                     min: p.min.map(|x| x.text()),
                     max: p.max.map(|x| x.text()),
+                    required: p.required(),
+                    description: p.description.clone(),
                 })
                 .collect(),
         })

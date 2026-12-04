@@ -229,16 +229,16 @@ fan "fan2" output="main:FAN2"
 // modes are restored at the end.
 gcode-macro "PA_TOWER" group="calibration" {
     description "Pressure-advance tower: single-wall square, advance rises with Z"
-    param "START" type="number" default=0 min=0 max=2
-    param "END" type="number" default=1 min=0 max=2
-    param "HEIGHT" type="number" default=40 min=2 max=200
-    param "SIZE" type="number" default=40 min=10 max=150
-    param "LAYER" type="number" default=0.2 min=0.05 max=0.6
-    param "WIDTH" type="number" default=0.45 min=0.2 max=1.2
-    param "FEED" type="number" default=40 min=5 max=300
-    param "FIRST_FEED" type="number" default=20 min=5 max=300
-    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}"
-    param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}"
+    param "START" type="number" default=0 min=0 max=2 description="Pressure advance at the first layer, s"
+    param "END" type="number" default=1 min=0 max=2 description="Pressure advance at the top layer, s"
+    param "HEIGHT" type="number" default=40 min=2 max=200 description="Tower height, mm"
+    param "SIZE" type="number" default=40 min=10 max=150 description="Side of the square, mm"
+    param "LAYER" type="number" default=0.2 min=0.05 max=0.6 description="Layer height, mm"
+    param "WIDTH" type="number" default=0.45 min=0.2 max=1.2 description="Line width, mm"
+    param "FEED" type="number" default=40 min=5 max=300 description="Print speed, mm/s"
+    param "FIRST_FEED" type="number" default=20 min=5 max=300 description="Print speed of the prime line and first layer, mm/s"
+    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}" description="Tower centre X, mm (default: bed centre)"
+    param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Tower centre Y, mm (default: bed centre)"
     gcode """
         LET h={SIZE / 2}
         IF {X - h < printer.config.axes.x.min or X + h > printer.config.axes.x.max or Y - h - 5 < printer.config.axes.y.min or Y + h > printer.config.axes.y.max}

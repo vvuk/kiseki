@@ -12,7 +12,7 @@ command is never silently ignored when it could matter. The parser is
 |---|---|
 | words | a letter and a number (`G1`, `X10.5`); case-insensitive; spaces optional (`G1X10Y5`) |
 | leading zeros | `G01` is `G1` |
-| comments | `;` to end of line, `( ... )` inline |
+| comments | `;` to end of line, `( ... )` inline; on extended commands and macro calls not inside a quoted value (`KEY="a ; b"`, see the macros page) |
 | line numbers, checksums | a leading `N12` and a trailing `*71` are accepted; the checksum is **not verified** |
 | extended commands | a name such as `BED_MESH_CALIBRATE`, case-insensitive, with `KEY=value` parameters |
 

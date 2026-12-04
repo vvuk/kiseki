@@ -405,11 +405,13 @@ pub fn is_stopped(m: &Machine) -> bool {
 }
 
 /// The macros of the machine's config a line calls, if any: the macro
-/// and the parameters' text.
-pub fn called(macros: &Macros, line: &str) -> Option<(Arc<MacroDef>, String)> {
+/// and the parameters' text (comments removed, quoted values kept as
+/// written), or why the parameters' text is malformed (an unterminated
+/// quote, a bad escape): the call is refused before any line runs.
+pub fn called(macros: &Macros, line: &str) -> Option<(Arc<MacroDef>, Result<String, String>)> {
     let d = macros.called_by(line)?;
     Some((
         d.clone(),
-        kiseki_config::macros::call_args(line).to_string(),
+        kiseki_config::macros::call_args(line).map_err(|e| format!("{}: {e}", d.name)),
     ))
 }

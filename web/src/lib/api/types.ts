@@ -433,6 +433,10 @@ export interface MacroParamInfo {
   default: string | null;
   min: string | null;
   max: string | null;
+  /** A call must give it (it has no default). */
+  required: boolean;
+  /** Front-end hint: what it does. */
+  description: string | null;
 }
 export interface MacroInfo {
   name: string;

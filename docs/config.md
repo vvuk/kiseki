@@ -1101,7 +1101,7 @@ gcode-macro "PA_TOWER" {
 |---|---|
 | `gcode-macro "NAME"` | top-level, named (one namespace); upper-case name, not a `G`/`M`/`T` number, not a built-in command or control word; `restore-modes=#false` keeps the modes the body sets (default: `G90`/`G91` and `M82`/`M83` restored when it ends, ASSUMED); `visible=#false` (default `#true`) and `group="name"` (non-empty string, default none): hints for front ends, listed by `macros.list`, no effect on calling |
 | `description "..."` | optional, once |
-| `param "NAME" type="number\|bool\|string" [default=] [min=] [max=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only); no default = required; `min`/`max` for numbers |
+| `param "NAME" type="number\|bool\|string" [default=] [min=] [max=] [required=] [description=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only); no default = required (`required=#true` states it, a load error with `default`); `min`/`max` for numbers; `description` a hint for front ends. A call's value may be quoted: `T="Hello World"`, escapes `\"` and `\\` (`docs/user/12-macros.md`) |
 | `gcode "..."` or `gcode file="rel/path.gcode"` | the body: a (multi-line, raw) KDL string, common indentation removed, or a file relative to this config file; exactly once |
 
 The whole config is built first; then every body is compiled against it

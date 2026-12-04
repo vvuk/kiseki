@@ -845,3 +845,222 @@ fn a_multi_assignment_let_assigns_in_order() {
     assert_eq!(out, ["b=2", "b=2 a=1", "80 6 8"]);
     down(m, sim);
 }
+
+/// Quoted parameter values: from the console, from another macro with a
+/// substituted value holding a space, `"`, `;` and `(`, and from a file
+/// line; classic G-code lines with a stray `"` are unchanged.
+#[test]
+fn quoted_values_reach_the_macro_intact() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    param \"N\" type=\"number\" default=0\n    gcode \"ECHO [{T}] {N}\"\n}\n",
+    );
+    extra += &mac(
+        "OUTER",
+        r#"        LET msg="Hi \"you\" ; (x) \\ end"
+        SAY T="{msg}" N="5"
+        SAY T={msg}"#,
+    );
+    let cfg = config("quoted", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(
+        &cfg,
+        &mut it,
+        &[
+            r#"SAY T="Hello World""#,
+            r#"SAY T="\"""#,
+            r#"SAY T="""#,
+            r#"SAY T=abc N=2 ; comment "x"#,
+            r#"say t="a ; b ( c" n=1 ; real comment"#,
+            r#"N10 SAY T="x\\y""#,
+        ],
+    );
+    assert_eq!(err, None, "{out:?}");
+    assert_eq!(
+        out,
+        [
+            "[Hello World] 0",
+            "[\"] 0",
+            "[] 0",
+            "[abc] 2",
+            "[a ; b ( c] 1",
+            "[x\\y] 0"
+        ]
+    );
+    // Through another macro: quoted substitution arrives intact; outside
+    // quotes the text splits as G-code would and the call is refused.
+    let e = it.run_line(&m, "OUTER", 7).map(|o| o.unwrap_or_default());
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("is not KEY=VALUE"), "{e}");
+    let mut it2 = Interpreter::default();
+    let cfg2 = config(
+        "quoted2",
+        &(String::from(
+            "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\"\n    gcode \"ECHO [{T}]\"\n}\n",
+        ) + &mac(
+            "OUTER",
+            r#"        LET msg="Hi \"you\" ; (x) \\ end"
+        SAY T="{msg}""#,
+        )),
+    );
+    down(m, sim);
+    let (out, err, m, sim) = run(&cfg2, &mut it2, &["OUTER"]);
+    assert_eq!(err, None);
+    assert_eq!(out, [r#"[Hi "you" ; (x) \ end]"#]);
+    // Errors refuse the call before any line runs.
+    for (l, want) in [
+        (r#"SAY T="open ; x"#, "unterminated"),
+        (r#"SAY T="a\n""#, "unknown escape `\\n`"),
+        (r#"SAY T="a"b"#, "after the closing quote"),
+    ] {
+        let e = it2.run_line(&m, l, 1).unwrap_err().to_string();
+        assert!(e.contains(want), "{l}: {e}");
+    }
+    // A file line.
+    let r = job("SAY T=\"x ; y\" ; c\n").run(&m, |_| {});
+    assert!(r.output.iter().any(|o| o == "[x ; y]"), "{:?}", r.output);
+    down(m, sim);
+    // Classic lines: a `"` is an ordinary character, comments as before.
+    assert!(matches!(
+        parse_line(r#"M117 5" nozzle ; note"#),
+        Ok(Some(kiseki_gcode::Command::Unknown(_)))
+    ));
+    assert_eq!(
+        parse_line(r#"G1 X10 ; say "hi"#).unwrap(),
+        parse_line("G1 X10").unwrap()
+    );
+    assert_eq!(
+        parse_line(r#"G1 X10 (a "quote) Y2"#).unwrap(),
+        parse_line("G1 X10 Y2").unwrap()
+    );
+    // Extended commands share the rule.
+    assert_eq!(
+        parse_line(r#"SET_PRESSURE_ADVANCE ADVANCE="0.1" ; "c"#).unwrap(),
+        parse_line("SET_PRESSURE_ADVANCE ADVANCE=0.1").unwrap()
+    );
+    assert_eq!(
+        parse_line(r#"SET_FAN FAN="part fan" SPEED=0.5"#).unwrap(),
+        Some(kiseki_gcode::Command::NamedFan {
+            name: "part fan".into(),
+            duty: 0.5
+        })
+    );
+    assert!(parse_line(r#"SET_FAN FAN="x SPEED=1"#).is_err());
+}
+
+/// At run time a quoted value is opaque text: a `{` or `}` in it (typed,
+/// or substituted from a string) means nothing. In a body line a `{...}`
+/// in quotes is an expression; a literal brace comes from one
+/// (`{"{"}`). `LET s="a } b"` is a literal. (Review of ksk-ic5u, 1 and 3.)
+#[test]
+fn braces_in_quoted_values() {
+    let mut extra = String::from(
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    param \"N\" type=\"string\" default=\"0\"\n    gcode \"ECHO [{T}] {N}\"\n}\n",
+    );
+    extra += &mac(
+        "DDD",
+        r#"        LET u={"a{b"}
+        SAY T="{u}" N=2"#,
+    );
+    extra += &mac(
+        "EEE",
+        r#"        LET u={"x{"}
+        LET v={"}y"}
+        SAY T="{u}" N="{v}""#,
+    );
+    extra += &mac(
+        "FFF",
+        r#"        LET s="a } b"
+        SAY T="{s}" N="{"{"}lit{"}"}""#,
+    );
+    let cfg = config("quoted-braces", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(
+        &cfg,
+        &mut it,
+        &[
+            r#"SAY T="a{b" N=3"#,
+            r#"SAY T="x{" N="7}""#,
+            "DDD",
+            "EEE",
+            "FFF",
+        ],
+    );
+    assert_eq!(err, None, "{out:?}");
+    assert_eq!(
+        out,
+        ["[a{b] 3", "[x{] 7}", "[a{b] 2", "[x{] }y", "[a } b] {lit}"]
+    );
+    down(m, sim);
+    assert_eq!(
+        parse_line(r#"SET_FAN FAN="a{b" SPEED=1"#).unwrap(),
+        Some(kiseki_gcode::Command::NamedFan {
+            name: "a{b".into(),
+            duty: 1.0
+        })
+    );
+    assert!(
+        parse_line(r#"SET_FAN FAN="a{" SPEED="}1""#)
+            .unwrap_err()
+            .contains("SPEED")
+    );
+}
+
+/// `LET s="a {x} b"`: a `{` in a quoted LET value is an expression, and
+/// LET takes a literal or one whole expression: a load error that names
+/// the way out.
+#[test]
+fn let_quoted_with_open_brace_is_refused_clearly() {
+    let extra = mac(
+        "GGG",
+        r#"        LET x=1
+        LET s="a {x} b""#,
+    );
+    let r = std::panic::catch_unwind(|| config("let-brace", &extra));
+    let e = r.unwrap_err();
+    let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(e.contains("starts an expression"), "{e}");
+}
+
+/// Unknown extended words in a file (sliced object labels) are skipped
+/// with a note whatever their quotes hold, as before quoting existed;
+/// stray `)` is dropped on extended lines too; spaces around `=` are
+/// named. (Review of ksk-ic5u, 2, 4 and 5.)
+#[test]
+fn unknown_words_skip_and_quote_errors() {
+    for l in [
+        r#"EXCLUDE_OBJECT_DEFINE NAME="part"#,
+        r#"EXCLUDE_OBJECT_START NAME="C:\x""#,
+    ] {
+        assert!(
+            matches!(parse_line(l), Ok(Some(kiseki_gcode::Command::Unknown(_)))),
+            "{l}"
+        );
+    }
+    assert_eq!(
+        parse_line("SET_FAN FAN=part) SPEED=1").unwrap(),
+        parse_line("SET_FAN FAN=part SPEED=1").unwrap()
+    );
+    for l in [
+        r#"SET_FAN FAN= "part" SPEED=1"#,
+        r#"SET_FAN FAN ="part" SPEED=1"#,
+    ] {
+        let e = parse_line(l).unwrap_err();
+        assert!(e.contains("no spaces around `=`"), "{l}: {e}");
+    }
+    let cfg = config(
+        "unknown-words",
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"-\"\n    gcode \"ECHO [{T}]\"\n}\n",
+    );
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    for l in [r#"SAY T= "x""#, r#"SAY T ="x""#] {
+        let e = it.run_line(&m, l, 1).unwrap_err().to_string();
+        assert!(e.contains("no spaces around `=`"), "{l}: {e}");
+    }
+    let r =
+        job("EXCLUDE_OBJECT_DEFINE NAME=\"part\nEXCLUDE_OBJECT_START NAME=\"C:\\x\"\nSAY T=done\n")
+            .run(&m, |_| {});
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(r.output.iter().any(|o| o == "[done]"), "{:?}", r.output);
+    down(m, sim);
+}

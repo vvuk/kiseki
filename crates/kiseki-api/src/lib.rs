@@ -1161,6 +1161,12 @@ pub struct MacroParamInfo {
     pub min: Option<String>,
     /// Highest number allowed (decimal text).
     pub max: Option<String>,
+    /// A call must give it (it has no default).
+    #[serde(default)]
+    pub required: bool,
+    /// Front-end hint: what it does.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// A G-code macro of the config.

@@ -16,6 +16,7 @@
 
 pub mod expr;
 pub mod number;
+pub mod quote;
 
 pub use expr::{Env, Expr, StateRef, Type, Value};
 pub use number::Num;
@@ -108,29 +109,22 @@ pub const RESTORE_MODES_DEFAULT: bool = true;
 /// key before the `=`; the value may be empty. Shared by the extended
 /// commands, macro calls and `LET`.
 pub fn key_values(args: &str) -> Result<Vec<(String, String)>, String> {
-    let mut words: Vec<String> = Vec::new();
-    let (mut cur, mut depth) = (String::new(), 0usize);
-    for c in args.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if c.is_whitespace() && depth == 0 {
-            if !cur.is_empty() {
-                words.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(c);
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
+    kv_pairs(quote::split_words(args)?)
+}
+
+/// [`key_values`] of a body line as written (load time): a `{...}` is an
+/// expression, kept whole in its value ([`quote::split_words_template`]).
+pub fn key_values_template(args: &str) -> Result<Vec<(String, String)>, String> {
+    kv_pairs(quote::split_words_template(args)?)
+}
+
+fn kv_pairs(words: Vec<String>) -> Result<Vec<(String, String)>, String> {
     words
         .into_iter()
         .map(|w| match w.split_once('=') {
-            Some((k, v)) if !k.is_empty() && !k.contains('{') => Ok((k.to_string(), v.to_string())),
+            Some((k, v)) if !k.is_empty() && !k.contains(['{', '"']) => {
+                Ok((k.to_string(), v.to_string()))
+            }
             _ => Err(format!("`{w}` is not KEY=VALUE")),
         })
         .collect()
@@ -153,6 +147,7 @@ pub(crate) struct RawParam {
     default: Option<RawDefault>,
     min: Option<Num>,
     max: Option<Num>,
+    description: Option<String>,
 }
 
 /// A `gcode-macro` node before its body is compiled.
@@ -387,7 +382,13 @@ fn kdl_num(ctx: &mut Ctx<'_>, e: &kiseki_kdl::kdl::KdlEntry) -> Option<Num> {
 }
 
 fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Option<RawParam> {
-    shape(ctx, c, 1, &["type", "default", "min", "max"], false);
+    shape(
+        ctx,
+        c,
+        1,
+        &["type", "default", "min", "max", "required", "description"],
+        false,
+    );
     let off = c.span().offset();
     let name = str_arg(ctx, c, 0, "the parameter name")?;
     let upper = name
@@ -447,6 +448,42 @@ fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Option<RawPara
             }
         }),
     };
+    // A parameter without a default is required; `required=#true` says so
+    // explicitly, and contradicts a default.
+    if let Some(e) = prop(c, "required") {
+        let req = v_bool(ctx, e)?;
+        if req && default.is_some() {
+            ctx.err(
+                e.span().offset(),
+                format!(
+                    "parameter `{name}`: `required=#true` and a `default` contradict each other (a parameter with a default is optional)"
+                ),
+            );
+            return None;
+        }
+        if !req && default.is_none() {
+            ctx.err(
+                e.span().offset(),
+                format!(
+                    "parameter `{name}`: `required=#false` needs a `default` (a parameter without one is required)"
+                ),
+            );
+            return None;
+        }
+    }
+    let description = match prop(c, "description") {
+        None => None,
+        Some(e) => match e.value() {
+            KdlValue::String(d) => Some(d.clone()),
+            _ => {
+                ctx.err(
+                    e.span().offset(),
+                    "`description` is a string (`description=\"First pressure advance\"`)",
+                );
+                return None;
+            }
+        },
+    };
     let mut bound = |k: &str| -> Option<Option<Num>> {
         match prop(c, k) {
             None => Some(None),
@@ -480,6 +517,7 @@ fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Option<RawPara
         default,
         min,
         max,
+        description,
     })
 }
 
@@ -492,6 +530,9 @@ pub enum Part {
     Text(String),
     /// `{expr}`.
     Expr(Expr),
+    /// `{expr}` inside a quoted value (`T="{msg}"`): its text is escaped
+    /// (`"` and `\\`) when rendered, so it arrives intact.
+    Quoted(Expr),
 }
 
 /// A line with `{}` expressions.
@@ -502,7 +543,7 @@ impl Template {
     /// Its expressions.
     pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.0.iter().filter_map(|p| match p {
-            Part::Expr(e) => Some(e),
+            Part::Expr(e) | Part::Quoted(e) => Some(e),
             Part::Text(_) => None,
         })
     }
@@ -514,6 +555,7 @@ impl Template {
             match p {
                 Part::Text(t) => s.push_str(t),
                 Part::Expr(e) => s.push_str(&e.eval(env)?.render()),
+                Part::Quoted(e) => s.push_str(&quote::escape(&e.eval(env)?.render())),
             }
         }
         Ok(s)
@@ -579,6 +621,15 @@ pub struct ParamDef {
     pub min: Option<Num>,
     /// Highest number allowed.
     pub max: Option<Num>,
+    /// Front-end hint: what the parameter does.
+    pub description: Option<String>,
+}
+
+impl ParamDef {
+    /// A call must give it: it has no default.
+    pub fn required(&self) -> bool {
+        self.default.is_none()
+    }
 }
 
 /// A compiled macro.
@@ -628,6 +679,7 @@ impl MacroDef {
                 return Err(format!("unknown parameter `{k}` ({})", self.param_list()));
             };
             let p = &self.params[i];
+            let v = quote::unquote(&v).map_err(|e| format!("{key}: {e}"))?;
             let x = Value::parse_as(&v, p.ty).map_err(|e| format!("{key} {e}"))?;
             vals[i] = Some(x);
         }
@@ -702,8 +754,10 @@ impl Macros {
     }
 }
 
-/// `called_by`'s split: the text after the command word.
-pub fn call_args(line: &str) -> &str {
+/// `called_by`'s split: the text after the command word, comments
+/// removed (quote-aware: a `;` or `(` inside a quoted value is kept); an
+/// unterminated quoted value or a bad escape is an error.
+pub fn call_args(line: &str) -> Result<String, String> {
     let t = line.trim_start();
     let t = if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
         t[1..]
@@ -717,8 +771,7 @@ pub fn call_args(line: &str) -> &str {
         .unwrap_or(t.len());
     // A comment ends the parameters, as on any G-code line.
     let rest = &t[n..];
-    let end = rest.find([';', '(']).unwrap_or(rest.len());
-    &rest[..end]
+    quote::strip_comments(rest)
 }
 
 // ------------------------------------------------------------------ compile
@@ -852,17 +905,25 @@ struct Lexed {
     code: String,
 }
 
-/// Remove comments (`;` to the end, `( ... )`) outside braces; check the
-/// braces. Comment characters are replaced by nothing, so columns of the
-/// code before a comment stay those of the line.
+/// Remove comments (`;` to the end, `( ... )`) outside braces and, on
+/// a line quoting applies to ([`quote::quotes_apply`]), outside quoted
+/// values; check the braces and the quotes. Comment characters are
+/// replaced by nothing, so columns of the code before a comment stay
+/// those of the line. Inside `{}`, string literals take `\"` and `\\`.
 fn lex_line(raw: &str) -> Result<Lexed, (usize, String)> {
+    let quoting = quote::quotes_apply(raw);
     let mut code = String::new();
-    let (mut brace, mut instr, mut paren) = (None::<usize>, false, false);
+    let (mut brace, mut instr, mut esc, mut paren) = (None::<usize>, false, false, false);
+    let mut q = quote::QScan::default();
     for (i, c) in raw.chars().enumerate() {
         if paren {
             if c == ')' {
                 paren = false;
             }
+            continue;
+        }
+        if brace.is_none() && quoting && c != '{' && q.feed(c).map_err(|e| (i, e))? {
+            code.push(c);
             continue;
         }
         match (brace, c) {
@@ -873,15 +934,26 @@ fn lex_line(raw: &str) -> Result<Lexed, (usize, String)> {
                 code.push(c);
             }
             (None, '}') => return Err((i, "`}` without `{`".into())),
-            (Some(_), '"') => {
-                instr = !instr;
+            (Some(_), _) if instr => {
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    instr = false;
+                }
                 code.push(c);
             }
-            (Some(_), '{') if !instr => {
+            (Some(_), '"') => {
+                instr = true;
+                code.push(c);
+            }
+            (Some(_), '{') => {
                 return Err((i, "`{` inside `{}`: expressions do not nest braces".into()));
             }
-            (Some(_), '}') if !instr => {
+            (Some(_), '}') => {
                 brace = None;
+                q.expr();
                 code.push(c);
             }
             _ => code.push(c),
@@ -889,6 +961,9 @@ fn lex_line(raw: &str) -> Result<Lexed, (usize, String)> {
     }
     if let Some(b) = brace {
         return Err((b, "`{` without `}`".into()));
+    }
+    if quoting {
+        q.finish().map_err(|e| (raw.chars().count(), e))?;
     }
     Ok(Lexed { code })
 }
@@ -910,19 +985,32 @@ impl BodyCx<'_> {
     }
 }
 
-/// `text {expr} text` into parts; `col0` is the code's column in the line.
-fn template(code: &str, col0: usize, scope: &dyn Scope) -> Result<Template, (usize, String)> {
+/// `text {expr} text` into parts; `col0` is the code's column in the
+/// line. With `quoting`, an expression inside a quoted value is a
+/// [`Part::Quoted`], and a `*` outside quoted values and braces is a
+/// load error (it would start a G-code checksum).
+fn template(
+    code: &str,
+    col0: usize,
+    scope: &dyn Scope,
+    quoting: bool,
+) -> Result<Template, (usize, String)> {
     let cs: Vec<char> = code.chars().collect();
     let mut parts = Vec::new();
     let mut text = String::new();
+    let mut q = quote::QScan::default();
     let mut i = 0;
     while i < cs.len() {
         if cs[i] == '{' {
             let start = i + 1;
             let mut j = start;
-            let mut instr = false;
+            let (mut instr, mut esc) = (false, false);
             while j < cs.len() && !(cs[j] == '}' && !instr) {
-                if cs[j] == '"' {
+                if instr && esc {
+                    esc = false;
+                } else if instr && cs[j] == '\\' {
+                    esc = true;
+                } else if cs[j] == '"' {
                     instr = !instr;
                 }
                 j += 1;
@@ -933,9 +1021,23 @@ fn template(code: &str, col0: usize, scope: &dyn Scope) -> Result<Template, (usi
             if !text.is_empty() {
                 parts.push(Part::Text(std::mem::take(&mut text)));
             }
-            parts.push(Part::Expr(e));
+            parts.push(if quoting && q.inside() {
+                Part::Quoted(e)
+            } else {
+                Part::Expr(e)
+            });
+            q.expr();
             i = j + 1;
         } else {
+            if quoting {
+                let quoted = q.feed(cs[i]).map_err(|e| (col0 + i, e))?;
+                if cs[i] == '*' && !quoted {
+                    return Err((
+                        col0 + i,
+                        "`*` outside `{}` starts a G-code checksum and would be dropped; write the arithmetic inside the braces (`X{a * 2}`)".into(),
+                    ));
+                }
+            }
             text.push(cs[i]);
             i += 1;
         }
@@ -948,7 +1050,8 @@ fn template(code: &str, col0: usize, scope: &dyn Scope) -> Result<Template, (usi
 
 /// A `*` outside `{}` in a command line would start a G-code checksum,
 /// which the line parser drops silently (`G1 X{a}*2` moves to `a`): a
-/// load error, so arithmetic is written inside the braces.
+/// load error, so arithmetic is written inside the braces. (Lines with
+/// quoting check this in [`template`], where quoted values are known.)
 fn no_checksum(t: &Template, col0: usize) -> Result<(), (usize, String)> {
     if t.0
         .iter()
@@ -1125,6 +1228,7 @@ fn compile_one(
             }),
             min: p.min,
             max: p.max,
+            description: p.description.clone(),
         });
     }
     let src_lines: Option<Vec<&str>> = m.body_src.as_deref().map(|s| s.lines().collect());
@@ -1272,7 +1376,7 @@ fn compile_one(
                     if t.is_empty() {
                         return Err((col0, "LET needs name={value}".into()));
                     }
-                    let kvs = key_values(t).map_err(|e| {
+                    let kvs = key_values_template(t).map_err(|e| {
                         let outside: String = {
                             let mut d = 0usize;
                             t.chars()
@@ -1320,7 +1424,17 @@ fn compile_one(
                             let at = rest_col + code_t[word.len()..].find(vt).unwrap_or(0);
                             expr::parse(&vt[1..vt.len() - 1], &scope!())
                                 .map_err(|ExprError { at: a, msg }| (at + 1 + a, msg))?
-                        } else if vt.contains(['{', '}']) {
+                        } else if vt.starts_with('"') && vt.contains('{') {
+                            // A `{` in a quoted value of a body line is an
+                            // expression; LET takes a literal or one whole
+                            // expression, so the string goes in braces.
+                            return Err((
+                                rest_col,
+                                format!(
+                                    "LET: `{{` in the quoted value of `{k}` starts an expression; write a string holding braces as one whole expression (`{k}={{\"a {{ b\"}}`)"
+                                ),
+                            ));
+                        } else if !vt.starts_with('"') && vt.contains(['{', '}']) {
                             return Err((
                                 rest_col,
                                 format!(
@@ -1356,7 +1470,7 @@ fn compile_one(
                 }
                 "ECHO" | "ABORT" => {
                     let t = rest.trim_start();
-                    let tl = template(t, rest_col + rest.len() - t.len(), &scope!())?;
+                    let tl = template(t, rest_col + rest.len() - t.len(), &scope!(), false)?;
                     Ok(Some(if upper == "ECHO" {
                         StepKind::Echo(tl)
                     } else {
@@ -1376,7 +1490,7 @@ fn compile_one(
                     let f = sole_expr(&t[..=close], c1, &scope!(), Type::Number, "PROGRESS")?;
                     let after = &t[close + 1..];
                     let a = after.trim_start();
-                    let tl = template(a, c1 + close + 1 + after.len() - a.len(), &scope!())?;
+                    let tl = template(a, c1 + close + 1 + after.len() - a.len(), &scope!(), false)?;
                     Ok(Some(StepKind::Progress(f, tl)))
                 }
                 _ => {
@@ -1395,8 +1509,7 @@ fn compile_one(
                         if let Some(callee) = all.iter().find(|x| x.name == cwu) {
                             let args = &code_t[cw.len()..];
                             check_call_keys(callee, args).map_err(|e| (col0, e))?;
-                            let tl = template(args, col0 + cw.chars().count(), &scope!())?;
-                            no_checksum(&tl, col0)?;
+                            let tl = template(args, col0 + cw.chars().count(), &scope!(), true)?;
                             return Ok(Some(StepKind::Call(cwu, tl)));
                         }
                         let known = BUILTIN_COMMANDS.contains(&cwu.as_str())
@@ -1417,8 +1530,11 @@ fn compile_one(
                             ));
                         }
                     }
-                    let tl = template(code_t, col0, &scope!())?;
-                    no_checksum(&tl, col0)?;
+                    let quoting = quote::quotes_apply(code_t);
+                    let tl = template(code_t, col0, &scope!(), quoting)?;
+                    if !quoting {
+                        no_checksum(&tl, col0)?;
+                    }
                     Ok(Some(StepKind::Command(tl)))
                 }
             }
@@ -1574,7 +1690,7 @@ fn set_else(steps: &mut [Step], at: usize, to: usize) {
 /// A call inside a body: its literal keys are parameters of the callee,
 /// and every required one is given.
 fn check_call_keys(callee: &RawMacro, args: &str) -> Result<(), String> {
-    let kvs = key_values(args).map_err(|e| format!("{}: {e}", callee.name))?;
+    let kvs = key_values_template(args).map_err(|e| format!("{}: {e}", callee.name))?;
     let mut given = Vec::new();
     for (k, _) in &kvs {
         let ku = k.to_ascii_uppercase();

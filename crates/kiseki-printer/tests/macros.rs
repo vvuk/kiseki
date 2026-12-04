@@ -36,6 +36,10 @@ fn config(tag: &str) -> PrinterConfig {
         dir.join("top.kdl"),
         r#"format-version 1
 include "ender3-skr-mini-test-fixture.kdl"
+gcode-macro "SAY" {
+    param "T" type="string" required=#true description="What to say"
+    gcode "ECHO {T}"
+}
 gcode-macro "SPIN" visible=#false group="test" {
     gcode """
         LET i=0
@@ -225,6 +229,20 @@ fn a_macro_from_the_console_and_job_start_refusals() {
         ("START", "number", Some("0"))
     );
     assert_eq!(start.max.as_deref(), Some("2"));
+    assert!(!start.required);
+    assert_eq!(
+        start.description.as_deref(),
+        Some("Pressure advance at the first layer, s")
+    );
+    let say = l.macros.iter().find(|m| m.name == "SAY").unwrap();
+    assert!(say.params[0].required);
+    assert_eq!(say.params[0].description.as_deref(), Some("What to say"));
+    // A job of one call with a quoted value is checked before it starts.
+    let e = c.call(run(r#"SAY T="open"#)).unwrap_err();
+    assert!(e.message.contains("unterminated"), "{e:?}");
+    // The console path: a quoted value with spaces.
+    let o = gcode(&c, r#"SAY T="Hello World""#).unwrap();
+    assert!(format!("{o:?}").contains("Hello World"), "{o:?}");
     assert!(
         t.params
             .iter()

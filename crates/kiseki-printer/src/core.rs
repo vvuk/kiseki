@@ -4286,6 +4286,12 @@ impl CommandThread {
                             ),
                         ));
                     }
+                    if let Err(e) = kiseki_config::macros::call_args(line) {
+                        return Err(ApiError::new(
+                            ErrorCode::BadRequest,
+                            format!("job.start: `{line}`: {e}"),
+                        ));
+                    }
                     None
                 }
                 (Some(p), None) => Some(p.clone()),

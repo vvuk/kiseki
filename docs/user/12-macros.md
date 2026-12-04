@@ -36,8 +36,12 @@ gcode-macro "PRIME_LINE" {
 * `param "NAME" type="number|bool|string"`: names upper case. `default`
   is a value of the type (`60`, `#true`, `"text"`) or an expression in
   quotes and braces (`"{...}"`) evaluated at the call; it may read
-  `printer.` names only. No default: the parameter is required. `min=`
-  and `max=` for numbers.
+  `printer.` names only. No default: the parameter is required.
+  `required=#true` says so explicitly; it is a load error together with
+  a `default` (and `required=#false` without a `default` is one too).
+  `min=` and `max=` for numbers. `description="..."`: what the
+  parameter does, a hint for front ends (listed by `macros.list`, with
+  `required`).
 * `gcode """..."""`: the body, a KDL multi-line string; its common
   indentation is removed. Use a raw string, `gcode #"""..."""#`, if the
   body contains `\` or `"` that KDL would read as escapes. Or
@@ -58,10 +62,67 @@ gcode-macro "PRIME_LINE" {
 A call is `NAME KEY=VALUE ...`, from the console, a G-code file line, a
 `gcode.batch` line or another macro. Unknown keys, a key given twice (in
 any case: `n=1 N=2`), a value of the wrong type and a value out of range
-refuse the call before any line runs. A value is the text up to the next
-space, taken literally: a string parameter given `T="x"` is `"x"` with
-its quotes, and a value cannot hold a space, `;` or `(` (the line's
-comment starts there, even inside quotes).
+refuse the call before any line runs.
+
+A value is either the text up to the next space (`END=0.8`, `T=abc`,
+taken literally: a `"` inside it is an ordinary character), or a quoted
+value: a `"` right after the `=` starts it and the next unescaped `"`
+ends it. The quotes are not part of the value:
+
+* `T="Hello World"` gives `T` the text `Hello World`;
+* `T="\""` gives `T` a single `"`; `T=""` is the empty string;
+* inside the quotes `\"` is a `"` and `\\` a `\`; any other `\`
+  sequence is an error that refuses the call (more escapes may be added
+  later);
+* inside the quotes a space, `;`, `(` and `*` are ordinary characters: a
+  comment starts only after the closing quote
+  (`SAY T="a ; b" ; comment`);
+* an unterminated quote, or text right after the closing quote
+  (`T="a"b`), refuses the call before any line runs;
+* no spaces around the `=`: `T= "x"` and `T ="x"` are refused with
+  that message;
+* on a call line (console, file, `gcode.batch`) braces mean nothing:
+  `SAY T="a{b"` gives `T` the text `a{b`.
+
+Quoting only delimits: `N="5"` is the text `5` and converts like `N=5`
+for a number parameter. The same rule holds for the built-in extended
+commands (`SET_FAN FAN="part fan" SPEED=0.5`, `SET_PRESSURE_ADVANCE`,
+`SET_GCODE_OFFSET`, ...). Classic G-code lines (`G1`, `M117`, any
+letter-and-number command) never have quoted values: a `"` there is an
+ordinary character and `;` starts a comment as always, so
+`M117 5" nozzle ; note` is unchanged. A line whose command word is
+neither a built-in command nor a macro (`EXCLUDE_OBJECT_START
+NAME="C:\x"`, sliced object labels) is skipped with a note as before:
+its quotes are never checked. `ECHO`, `ABORT` and `PROGRESS` text
+is free text: quotes there are printed as written.
+
+From a shell, put the G-code quotes inside the shell's:
+`kiseki-cli print --run SAY 'T="Hello World"'`; each argument is passed
+as written, joined with spaces. In a macro body written as a KDL
+`"""..."""` string, KDL reads `\"` and `\\` itself: write such a body as
+a raw string (`#"""..."""#`) or in a body file.
+
+Inside a macro body, a `{expr}` inside a quoted value is escaped when it
+is substituted: `OTHER T="{msg}"` passes `msg` intact whatever it holds
+(spaces, `"`, `\`, `;`, `(`). Outside quotes the text is inserted as is,
+so `OTHER T={msg}` with a `msg` holding a space splits there as G-code
+would, and the call is refused (`... is not KEY=VALUE`). String
+literals inside `{}` take the same escapes: `{"say \"hi\""}`.
+
+In a body line, braces inside a quoted value are always an expression.
+Expansion happens once, when the line runs; the expanded line is not
+scanned for braces again, so a substituted string holding `{` or `}`
+arrives as written. A literal brace in a body line's quoted value is
+written as an expression: `SAY T="{"{"}x{"}"}"` gives `{x}`, and
+`LET s={"a { b"}` makes a string holding one. A lone `}` in quotes is
+text (`LET s="a } b"`); a `{` in a quoted `LET` value is a load error
+that names the `{"..."}` form. A body line whose command word is
+itself an expression (`{cmd} T="a;b"`) has its comments removed at
+load time without quote rules (the `;` starts a comment there); write
+the command word as text when its values are quoted.
+
+String defaults of `param` (`default="\"a b\""`-style quoted text) take
+the same escapes: an unknown `\` sequence in one is a load error.
 
 ## Control lines
 
@@ -85,7 +146,8 @@ WHILE {n < 10}
 END
 ```
 
-A `LET` value is a number (`1`, `-0.5`), `true`, `false`, `"text"` or one
+A `LET` value is a number (`1`, `-0.5`), `true`, `false`, `"text"` (with
+the escapes `\"` and `\\`) or one
 `{expression}`. A local's type is fixed by its first `LET`. Locals are
 lower case by convention; they live for one run of the macro.
 Indentation is free. `;` and `( ... )` are comments, as in any G-code

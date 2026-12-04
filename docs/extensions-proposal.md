@@ -262,12 +262,16 @@ gcode-macro "PRINT_START" {
   already recognises (`command_name` in `kiseki-gcode`: upper-case
   letters, digits, `_`, not a `G`/`M`/`T` number).
 - `description "..."`: one line for lists and help.
-- `param "NAME" type="number|bool|string" [default=] [min=] [max=]`:
+- `param "NAME" type="number|bool|string" [default=] [min=] [max=]
+  [required=] [description=]`:
   parameter names upper case; `default` a literal of the type, or
   `"{expr}"` evaluated at the call (it may read `printer.` names, so it
-  can depend on the machine); no default = required. Parameters arrive
+  can depend on the machine); no default = required (`required=#true`
+  states it; with a `default` it is a load error); `description` a hint
+  for front ends. Parameters arrive
   as any extended command's: `PRINT_START BED=60 MESH=false`, keys in any
-  case. Unknown keys, wrong types and out-of-range values refuse the call
+  case; a value may be quoted (`T="Hello World"`, escapes `\"` and
+  `\\`), see "As built". Unknown keys, wrong types and out-of-range values refuse the call
   before any line runs.
 - `gcode """..."""`: the body, extended G-code in a KDL multi-line
   string (a raw one, `#"""..."""#`, when the body has `\` or `"` that
@@ -1072,3 +1076,25 @@ planner's advance reserve (7 mm/s, filament acceleration 2.5 mm/s²)
 slows the tower's sides to about 67 mm/s² of toolhead acceleration and
 caps them at 80 mm/s, above `FEED`; nothing is refused (test
 `the_pa_tower_at_the_largest_advance_is_slowed_not_refused`).
+
+### Quoted values and parameter hints (ksk-ic5u, 2026-12-04)
+
+- A `"` right after the `=` of a `KEY=VALUE` word opens a quoted value
+  on a line whose command is an extended command or a macro
+  (`kiseki_config::macros::quote`); the next unescaped `"` closes it.
+  Inside, `\"` and `\\` are the escapes (any other is an error), and a
+  space, `;`, `(` and `*` are text. The value is unquoted when bound
+  (`bind`) or parsed by a built-in extended command. Unterminated quotes
+  and text after the closing quote refuse the call before any line
+  runs (`job.start {run}` checks at intake). Classic `G`/`M`/`T` lines
+  and the `ECHO`/`ABORT`/`PROGRESS` text are unchanged: no quoting.
+- Load time agrees with run time: `lex_line` skips comments outside
+  quoted values; a `{expr}` inside a quoted value compiles to
+  `Part::Quoted` and is escaped when rendered, so `OTHER T="{msg}"`
+  passes any string intact; outside quotes it is inserted as is. Expression
+  string literals and `LET` string literals take the same two escapes.
+- `param` takes `required=#true` (no default; with a `default` a load
+  error; `required=#false` needs a `default`) and `description="..."`;
+  `macros.list` carries both (`MacroParamInfo.required`,
+  `.description`). The rule is unchanged: a parameter without a default
+  is required.

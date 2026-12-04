@@ -493,6 +493,12 @@ fn command_name(s: &str) -> Option<String> {
     Some(format!("{}{}", first.to_ascii_uppercase(), digits))
 }
 
+/// The words of an extended command's `KEY=VALUE` text, quoted values
+/// unquoted (`T="a b"` -> `T=a b`).
+pub(crate) fn kv_words(args: &str) -> Result<Vec<String>, String> {
+    kiseki_config::macros::quote::plain_words(args)
+}
+
 /// `SET_PRESSURE_ADVANCE` / `SET_INPUT_SHAPER`: `KEY=VALUE` parameters.
 fn extended(name: &str, body: &str) -> Result<Command, String> {
     let mut advance = None;
@@ -505,6 +511,7 @@ fn extended(name: &str, body: &str) -> Result<Command, String> {
     let t = body.trim_start();
     let args = t.get(name.len().min(t.len())..).unwrap_or("");
     for (k, v) in kiseki_config::macros::key_values(args).map_err(|e| format!("{name}: {e}"))? {
+        let v = kiseki_config::macros::quote::unquote(&v).map_err(|e| format!("{name}: {e}"))?;
         let (k, v) = (k.as_str(), v.as_str());
         let key = k.to_ascii_uppercase();
         let number = || -> Result<f64, String> {
@@ -569,7 +576,7 @@ fn parse_velocity_limit(body: &str) -> Result<Command, String> {
     const NAME: &str = "SET_VELOCITY_LIMIT";
     let (mut velocity, mut accel, mut scv) = (None, None, None);
     let mut ignored: Vec<String> = Vec::new();
-    for p in body.split_whitespace().skip(1) {
+    for p in kv_words(body)?.iter().skip(1) {
         let (k, v) = p
             .split_once('=')
             .ok_or_else(|| format!("{NAME}: `{p}` is not KEY=VALUE"))?;
@@ -675,7 +682,7 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
             )
         })
     };
-    for tok in args.split_whitespace() {
+    for tok in &kv_words(args)? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("SET_LED: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -726,7 +733,7 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
 fn parse_set_fan(args: &str) -> Result<Command, String> {
     const USAGE: &str = "SET_FAN FAN=<name> SPEED=<0..1>";
     let (mut name, mut duty) = (None, None);
-    for tok in args.split_whitespace() {
+    for tok in &kv_words(args)? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("SET_FAN: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -754,7 +761,7 @@ fn parse_force_move(args: &str) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
     let mut speed: Option<f64> = None;
-    for tok in args.split_whitespace() {
+    for tok in &kv_words(args)? {
         let Some((k, v)) = tok.split_once('=') else {
             return Err(format!("FORCE_MOVE: `{tok}` is not KEY=VALUE ({USAGE})"));
         };
@@ -845,9 +852,31 @@ fn only_light(m: &Machine, name: Option<String>, kind: LightKind) -> Result<Stri
 /// X, Y, Z, E and F words of a line.
 type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 
+/// Whether the command word of a classically stripped line (after an
+/// optional `N` number) is a built-in command.
+fn known_word(stripped: &str) -> bool {
+    let t = stripped.trim_start();
+    let t = if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        t[1..].trim_start_matches(|c: char| c.is_ascii_digit())
+    } else {
+        t
+    };
+    command_name(t).is_some_and(|n| {
+        kiseki_config::macros::BUILTIN_COMMANDS.contains(&n.to_ascii_uppercase().as_str())
+    })
+}
+
 /// Parse one line; `Ok(None)` for an empty or comment-only line.
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
+    // Quoted values (`KEY="a b"`) only on extended commands; classic
+    // G-code lines are stripped exactly as always.
+    // An unknown word (`EXCLUDE_OBJECT_START NAME="C:\x"`) is skipped
+    // with a note, so its line is stripped the classic way and never
+    // fails on a quote.
     let mut body = strip(line);
+    if kiseki_config::macros::quote::quotes_apply(line) && known_word(&body) {
+        body = kiseki_config::macros::quote::strip_comments(line)?;
+    }
     // Line number.
     let t = body.trim_start();
     if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
@@ -1790,6 +1819,11 @@ impl Interpreter {
         line_no: usize,
     ) -> Result<Option<String>, GcodeError> {
         if let Some((def, args)) = macros::called(&m.config().macros, line) {
+            let args = args.map_err(|msg| GcodeError::Macro {
+                line: line_no,
+                msg,
+                source: None,
+            })?;
             return self.run_macro(m, def, &args, line_no);
         }
         let Some(c) = parse_line(line).map_err(|msg| GcodeError::Parse { line: line_no, msg })?

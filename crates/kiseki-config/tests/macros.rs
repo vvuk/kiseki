@@ -524,3 +524,121 @@ fn front_end_hints_are_checked() {
     let e = error("old", "macro \"A\" {\n    gcode \"G28\"\n}\n");
     assert!(e.3.contains("gcode-macro"), "{e:?}");
 }
+
+#[test]
+fn quoted_values_in_bodies() {
+    // A `;`, `(` and `*` inside a quoted value are text; braces inside
+    // quotes are expressions (escaped when rendered); an expression's
+    // string literal takes `\"`.
+    let c = load(
+        "quoted",
+        r##"
+gcode-macro "SAY" {
+    param "T" type="string" default=""
+    gcode "ECHO {T}"
+}
+gcode-macro "OUTER" {
+    param "MSG" type="string" default="a \"b\""
+    gcode #"""
+        SAY T="x ; y ( z * {MSG}" ; a real comment
+        SAY T={"x\"y"}
+        LET s="q\\r"
+        SET_PRESSURE_ADVANCE ADVANCE=0.1 ; (not quoted) "
+        M117 5" nozzle ; a G-code line with a stray quote
+        """#
+}
+"##,
+        &[],
+    )
+    .unwrap();
+    let m = c.macros.get("OUTER").unwrap();
+    let StepKind::Call(n, t) = &m.steps[0].kind else {
+        panic!("{:?}", m.steps[0].kind)
+    };
+    assert_eq!(n, "SAY");
+    assert!(matches!(t.0.last(), Some(kiseki_config::macros::Part::Text(x)) if x.ends_with('"')));
+    assert!(
+        t.0.iter()
+            .any(|p| matches!(p, kiseki_config::macros::Part::Quoted(_)))
+    );
+    let StepKind::Call(_, t) = &m.steps[1].kind else {
+        panic!()
+    };
+    assert!(
+        t.0.iter()
+            .any(|p| matches!(p, kiseki_config::macros::Part::Expr(_)))
+    );
+    let StepKind::Let(sets) = &m.steps[2].kind else {
+        panic!()
+    };
+    assert_eq!(
+        sets[0].1,
+        kiseki_config::macros::Expr::Const(Value::Str("q\\r".into()))
+    );
+}
+
+#[test]
+fn quote_load_errors() {
+    let body = |b: &str| {
+        format!(
+            "gcode-macro \"SAY\" {{\n    param \"T\" type=\"string\" default=\"\"\n    gcode \"ECHO {{T}}\"\n}}\ngcode-macro \"M\" {{\n    gcode #\"\"\"\n{b}\n\"\"\"#\n}}\n"
+        )
+    };
+    let (_, _, _, m) = error("unterminated", &body(r#"SAY T="open ; x"#));
+    assert!(m.contains("unterminated"), "{m}");
+    let (_, _, _, m) = error("bad-escape", &body(r#"SAY T="a\n""#));
+    assert!(m.contains("unknown escape"), "{m}");
+    let (_, _, _, m) = error("star", &body(r#"SET_FAN FAN="a*" SPEED=1*3"#));
+    assert!(m.contains("checksum"), "{m}");
+    let (_, _, _, m) = error("expr-escape", &body(r#"SAY T={"a\q"}"#));
+    assert!(m.contains("unknown escape"), "{m}");
+}
+
+#[test]
+fn param_required_and_description() {
+    let c = load(
+        "required",
+        r#"
+gcode-macro "P" {
+    param "A" type="number" required=#true description="The first"
+    param "B" type="number" default=1 required=#false
+    gcode "G4 P{A + B}"
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    let m = c.macros.get("P").unwrap();
+    assert!(m.params[0].required());
+    assert_eq!(m.params[0].description.as_deref(), Some("The first"));
+    assert!(!m.params[1].required());
+    assert!(
+        m.bind("B=2", |_| unreachable!())
+            .unwrap_err()
+            .contains("A is required")
+    );
+    for (t, p, want) in [
+        (
+            "req-default",
+            r#"type="number" default=1 required=#true"#,
+            "contradict",
+        ),
+        (
+            "notreq-nodefault",
+            r#"type="number" required=#false"#,
+            "needs a `default`",
+        ),
+        ("req-type", r#"type="number" required="yes""#, ""),
+        (
+            "desc-type",
+            r#"type="number" default=1 description=5"#,
+            "description",
+        ),
+    ] {
+        let (_, _, _, m) = error(
+            t,
+            &format!("gcode-macro \"P\" {{\n    param \"A\" {p}\n    gcode \"G4\"\n}}\n"),
+        );
+        assert!(m.contains(want), "{t}: {m}");
+    }
+}

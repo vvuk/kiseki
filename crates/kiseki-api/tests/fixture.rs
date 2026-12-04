@@ -567,6 +567,8 @@ fn fixture() -> Value {
                         default: Some("0".into()),
                         min: Some("0".into()),
                         max: Some("2".into()),
+                        required: false,
+                        description: Some("First pressure advance".into()),
                     }],
                 }],
             }),
