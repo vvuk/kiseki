@@ -2,6 +2,14 @@
 
 **DESIGN, NOT IMPLEMENTED.**
 
+> Extensions and macros are now designed in
+> [extensions-proposal.md](extensions-proposal.md) (PROPOSED, 2026-12-03):
+> Python runs in a separate extension host process, not in-process; one
+> API instead of two layers; per-move hooks out of scope for now; plain
+> macros are extended G-code, not Python and not templates. Its
+> section 11 lists what it changes on this page; where they disagree, it
+> wins.
+
 The daemon and its first API are specified in
 [daemon-proposal.md](daemon-proposal.md) (accepted 2026-11-30; slice 1
 built on the simulator: `crates/kiseki-api`, `crates/kiseki-printer`). It

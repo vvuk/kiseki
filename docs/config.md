@@ -1091,9 +1091,9 @@ Nothing below this heading is built.
   the config.
 - Includes use the same whole-node replace / explicit remove rules as board
   files.
-- Expression language for config conditions and macros: OPEN, to be
-  compared (small typed expression language, minijinja, Rhai, Lua, macros
-  as host extensions) when macros are designed.
+- Expression language for config conditions and macros: the macro
+  expression language of [extensions-proposal.md](extensions-proposal.md)
+  section 4 is PROPOSED for both (4.9 for conditionals).
 - No compatibility with Klipper `printer.cfg`.
 
 ### Ownership: user files vs overlays
@@ -1119,6 +1119,12 @@ Nothing below this heading is built.
 - Export of the effective config.
 
 ### Macros
+
+> Designed in [extensions-proposal.md](extensions-proposal.md) section 4
+> (PROPOSED): extended G-code in macro files, with `{}` expressions and
+> control lines evaluated line by line (user direction 2026-12-03); no
+> templates, no second scripting engine. The list below is the older
+> intent; the proposal wins where they differ.
 
 - Both Python macros and Klipper-style G-code macros with Jinja-type
   templates.
@@ -1148,4 +1154,4 @@ Nothing below this heading is built.
   format 1 vocabulary itself is PROPOSED where the sections above say so.
 - Conditionals in the config.
 - Overlay file layout and naming.
-- Expression language (undecided; see the list above).
+- Expression syntax (PROPOSED in extensions-proposal.md section 4.3).

@@ -318,6 +318,9 @@ shared crate, `kiseki-httpd`. One front door for both is slice 4.
 
 ## 7. Seams for extensions and macros
 
+> Designed in [extensions-proposal.md](extensions-proposal.md) (PROPOSED,
+> 2026-12-03); its section 11 says where it differs from this section.
+
 Only where they attach; their design is not part of this proposal.
 
 | seam | where | what attaches |

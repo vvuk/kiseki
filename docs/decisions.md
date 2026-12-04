@@ -287,13 +287,31 @@ history at revision `d90c92ab`.
 - Web front end: Svelte 5, TypeScript and Vite in one project that the
   control and configuration pages grow from (user, 2026-11-28).
 
+## Extensions and macros
+
+Design: `docs/extensions-proposal.md` (PROPOSED).
+
+- Extensions are Python in a separate process (an extension host the
+  daemon starts and supervises, talking over the daemon API), not
+  in-process. In-process embedding may come later; the design neither
+  rules it out nor depends on it (user, 2026-12-03).
+- One extension host runs many extensions, and several hosts are
+  possible; an extension's identity (commands, state, faults,
+  cancellation) is per extension, not per connection (user, 2026-12-03).
+- The programming model is an async function with a `printer` object,
+  not a generator of commands (user, 2026-12-03).
+- Plain macros are extended G-code in the printer config (control lines
+  and `{}` expressions), evaluated line by line; scripting beyond that is CPython in the
+  extension host; no embedded second scripting engine (user, 2026-12-03).
+- Per-move hooks are out of scope for now; the design must not close the
+  door to them (user, 2026-12-03).
+
 ## Design intentions, not built
 
 From `docs/extensions-and-api.md` and `docs/config.md`; revisit when the
 work starts.
 
-- Python extensions in-process on one interpreter thread, never in print
-  time; native Rust extensions as crates in a custom host build.
+- Native Rust extensions as crates in a custom host build.
 - The front-end API is a clean break from Moonraker. No Klipper macro or
   `printer.cfg` compatibility.
 - Config: KDL with includes; the host never rewrites user files (overlays

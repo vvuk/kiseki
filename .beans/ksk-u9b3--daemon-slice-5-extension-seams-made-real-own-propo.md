@@ -1,10 +1,11 @@
 ---
 # ksk-u9b3
 title: 'Daemon slice 5: extension seams made real (own proposal first)'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-11-30T22:18:01Z
-updated_at: 2026-11-30T22:18:01Z
+updated_at: 2026-12-04T05:36:11Z
 parent: ksk-a7ay
 ---
 
