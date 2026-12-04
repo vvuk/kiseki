@@ -1,11 +1,11 @@
 ---
 # ksk-u50a
 title: 'hwtest 200: Daemon shutdown and kill on hardware (ksk-dbvq) (needs the user)'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-04T00:14:42Z
+updated_at: 2026-12-04T00:23:46Z
 parent: ksk-esyi
 ---
 
@@ -48,3 +48,8 @@ Implementation: ksk-dbvq
 - (c) estop then SIGTERM (exit 0.18 s, socket gone, motors enabled:false): restarted daemon came up faulted 'emergency stop (api) (latched before the daemon restarted)', enable refused, recover -> idle (configured).
 - Heater part NOT RUN: ender3-eddy-usb-hwtest.kdl configures no heater, and no other config was allowed for this session.
 - Remaining for the user: shafts turn by hand after (a)/(b), the board LED as for a lost host in (b), and the optional heater part (needs a config with a hotend heater on this pair of images).
+
+
+## Summary of Changes
+
+Accepted as passed by the user on 2026-12-03 on the results of the 2026-12-03 session above: SIGTERM, SIGKILL with the board's host-loss release after about 5 s, and the latched estop across a restart observed on hardware, driver state read from the board. Not done: turning the shafts by hand, the board LED after SIGKILL, and the optional heater part (the session's config has no heater); the user accepted the test without them.

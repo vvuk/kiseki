@@ -1,11 +1,11 @@
 ---
 # ksk-yy3i
 title: 'hwtest 196: Daemon on the SKR: bring-up, status, absent device (ksk-dbvq)'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-04T00:14:42Z
+updated_at: 2026-12-04T00:23:46Z
 parent: ksk-esyi
 ---
 
@@ -50,3 +50,8 @@ Implementation: ksk-dbvq
 - (b) bring-up: idle 0.45 s after the daemon started (status polled every 0.1 s); machine configured (motors released); main and eddy connected; sensors hotend 22.2 °C, bed 22.1 °C (coil 35.6 °C, the known high reading); no heater (the config has none); fans 0 %. Real-time priority refused: one warning per link thread (rx0, tx0, rx1, tx1) in the event log plus one 'note' line for the motion thread on stderr; nothing else.
 - (a) SOFTWARE STAND-IN, not the pull: a copy of the config with main's id changed to a non-existent one: no-device, last error 'cannot open USB device absent0000: no Kiseki USB device with id ... (found: eddy, jv4d97r6md1r)'; after about 15 s the event log held exactly one 'bring-up failed' error (no repeat every 2 s); stderr printed no bring-up error at all (only the event log has it).
 - Open for the user's hands: (a) with the cable really out and the 'idle within 3 s of the board enumerating' after plugging in; shafts turn by hand (the device reported every motor enabled:false after the daemon's runs).
+
+
+## Summary of Changes
+
+Accepted as passed by the user on 2026-12-03 on the results of the 2026-12-03 session above: bring-up, status with both devices and the real-time priority warnings observed on hardware; the absent-device part by a software stand-in (a config naming a device id that does not exist). Not done by hand: the cable out and back in with idle within 3 s, and turning the shafts; the user accepted the test without them.
