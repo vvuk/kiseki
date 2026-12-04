@@ -32,7 +32,9 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   eddy calibration and Z homing ran through the daemon. Session of
   2026-12-03: the daemon's emergency stop, link loss and reconnect,
   shutdown and kill, and the systemd unit.
-  **Simple G-code files (a square, a cube) have printed on it without issues.**
+  **Simple G-code files (a square, a cube) have printed on it without issues**,
+  as daemon print jobs, with the client, console, TUI, web pages, one-shot
+  commands, live G-code offset, force-move, fans and LEDs in use.
 * The EBB36 (CAN) and Octopus H723 firmware images build but have never
   run.
 
@@ -79,6 +81,8 @@ Ender 3.
 | the daemon: USB link lost (unbind, not a pulled cable) | faulted 0.27 s after the loss when idle, 0.03 s mid-move; motion stopped at the loss; the board released its motors by itself (HostLost); `reconnect` back to idle in 0.39 s | 199 |
 | the daemon: shutdown and kill | SIGTERM: exit in 0.1 s, motors released; SIGKILL: the board released its motors between 4.8 and 5.1 s; an emergency stop stays latched across a restart; the heater part not run | 200 |
 | the daemon as a systemd user unit | idle after start, stop in 0.15 s with drivers released and the socket removed | 201 |
+| printing | simple G-code files (a square, a cube) printed without issues as daemon print jobs: heated, extruding while moving, fans (`M106`, bound fans) and LEDs on; uploads, files, the job journal, console lines during a print and the web pages in use. Reported by the user; the individual tests carry no recorded results yet | 62 to 68, 179 to 181, 225, 226 |
+| host programs on the printer | `kiseki-cli` client commands, `console` and `tui`; `kiseki-printer` one-shot `run`, `exec`, `check`; the live G-code offset; force-move. Reported by the user; no results recorded yet | 240, 251 to 255 |
 
 ## What has not run on hardware
 
@@ -90,14 +94,13 @@ Everything else. In particular:
 | homing repeatability, switch-probe Z homing, driver bus under load | not run | 23 to 25, 32 to 35, 39 |
 | host-loss release, signals, watchdog on a running image | not run (54 partly, above) | 40 to 44, 46 |
 | heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above) | 53, 54, 56 to 61 |
-| a print | simple G-code files (a square, a cube) printed without issues; the individual tests not yet recorded | 62 to 68 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
-| host daemon against real devices: a pulled cable and the retry after plugging in, reload, files, console during a print, eddy calibration session rules, one-shot and client binaries, the live G-code offset | not run | 220, 221, 225, 226, 239 to 244, 251 to 255 |
+| host daemon against real devices: a pulled cable and the retry after plugging in, reload, a daemon killed mid-print, eddy calibration session rules, `heater calibrate` | not run | 220, 221, 225, 241 to 244, 252 |
 | device ownership locks, host liveness, bring-up refusal making boards safe | not run | 224, 227, 228 |
 | `cargo build-fw --flash`: probe-rs, Katapult over USB and CAN (the Katapult client itself flashed the SKR in test 45) | not run | 229 to 232, 236 to 238 |
 | image's build options checked at connect | not run | 223 |
@@ -120,7 +123,10 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 122 940 B (ksk-i5di) | 120 KiB: 60 B over, does not link (ksk-k1u0) |
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 136 572 B | 384 KiB (35 %) |
 
-## Implemented, simulator only
+## Implemented
+
+Tested on the simulator. The two tables above say which of these have also
+run on hardware.
 
 | subject | chapter | reference |
 |---|---|---|
@@ -134,7 +140,7 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |
-| print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
+| print jobs, telemetry, monitor, web UI (print jobs and the web pages have run on hardware) | 9 | `docs/monitor.md` |
 | fans tied to motor enable, temperature sensors, cooling fans, single-colour LEDs | 7 | `docs/thermal.md` "Bound fans", "LEDs" |
 | cubic segments for dense stretches | 4 | `docs/motion.md` "Cubic fit of dense stretches" |
 | RP2040 probe-only device (Eddy USB): Z homing through the host relay (hardware: 216, stepped approach; the continuous approach is simulator only) | 5, 8 | `docs/rp2040.md` |
@@ -145,14 +151,14 @@ image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
 | host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
 | host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (run on hardware 2026-12-03, tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
 | host daemon slice 2b: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (simulator only; hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |
-| host daemon slice 3a: upload (`PUT /api/files/NAME`), `files.delete`, job journal with the `interrupted` last job after a restart, file requests off the intake, server threads joined; web Files panel (simulator and real sockets only; hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |
+| host daemon slice 3a: upload (`PUT /api/files/NAME`), `files.delete`, job journal with the `interrupted` last job after a restart, file requests off the intake, server threads joined; web Files panel (hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |
 | host daemon slice 3b: console lines during a print and while paused, under an allow-list (hardware test 226) | 9 | `docs/daemon-proposal.md` section 16 |
 | host binaries: `kiseki-printer` one-shot `check`/`run`/`print`/`exec`/`exec --file` through the daemon core, `gcode.batch`, the API reaching the standalone `machine` prompt (endstops, heater calibration, probe-at, mesh, sensors, LEDs, progress events), `kiseki-cli` as the daemon's client with `console`, the device tool `kiseki-device` (hardware tests 251 to 254) | 9 | `docs/binaries-proposal.md` sections 15 to 19 |
 | host binaries slice 6: the standalone `kiseki-cli --config` path removed (refused with a hint); gap round and fix round: SocketCAN always built on Linux (no `socketcan` feature), eddy poll timing in `eddy.status`, thermal warnings as `warn` events (simulator only) | 9 | `docs/binaries-proposal.md` section 24 |
 | eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
-| live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (simulator only; hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
-| `kiseki-cli console` with its own line editor (history, completion, output above the prompt) and the full-screen `kiseki-cli tui` (simulator and pty only) | 9 | `docs/binaries-proposal.md` section 25 |
+| live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
+| `kiseki-cli console` with its own line editor (history, completion, output above the prompt) and the full-screen `kiseki-cli tui` | 9 | `docs/binaries-proposal.md` section 25 |
 | printer diagnostics in the state document (clock figures, driver release, heater control and ADC resolution, forced fans, motor-frame position, mesh correction, microsteps, link counters, simulated toolhead and CAN bus; never a push by themselves) and the heater hold summary in batch statistics and job ends; `kiseki-cli status/temps --verbose` (hardware tests 038, 065, 145, 146, 180) | 9 | `docs/daemon-proposal.md` section 17 |
 
 ## Design only

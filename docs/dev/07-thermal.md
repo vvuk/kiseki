@@ -7,7 +7,8 @@ temperature; the host converts, controls and decides limits.
 
 Everything in this chapter runs on the simulator. On hardware, the SKR in
 the Ender 3 has held the hotend at 200 °C and the bed at 60 °C on
-bang-bang with the watchdog on (hardware tests 52 and 55, chapter 12); the
+bang-bang with the watchdog on (hardware tests 52 and 55, chapter 12) and
+has run its fans and LEDs through prints; the
 model-based controller, runaway detection and the thermal faults are
 still owed (hwtest 53, 54 partly done, 56 to 61).
 
@@ -115,7 +116,7 @@ Thermal control runs in every machine state, not only in `Ready`, so a
 heated print and a heat wait behave the same on the simulator as they would
 on hardware.
 
-**Bound fans and sensors** (host rules, simulator only; `docs/thermal.md`
+**Bound fans and sensors** (host rules; `docs/thermal.md`
 "Bound fans"). A fan is manual (`M106`), heater-linked (`heater` +
 `on-above`), or bound to one rule that sets its duty and refuses manual
 commands:

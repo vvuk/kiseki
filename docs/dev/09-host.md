@@ -8,9 +8,9 @@ through the same core. `kiseki-cli` is the daemon's client, and
 `kiseki-device` the device-level debug tool, which talks to one device
 without a printer config. The standalone `kiseki-cli --config` path that
 drove a whole printer in-process was removed in slice 6 of
-[`docs/binaries-proposal.md`](../binaries-proposal.md) (section 24). The daemon has run against the SKR and the Eddy
-USB for moves, eddy calibration and Z homing (chapter 12); most of its
-paths are tested on the simulator only. Tokens, extensions and the object model are
+[`docs/binaries-proposal.md`](../binaries-proposal.md) (section 24). The daemon, its client and
+the one-shot commands have run against the SKR and the Eddy USB on the
+Ender 3, up to print jobs (chapter 12 lists what has not). Tokens, extensions and the object model are
 design only ([`docs/extensions-and-api.md`](../extensions-and-api.md),
 [`docs/daemon-proposal.md`](../daemon-proposal.md) slices 4 and 5).
 
@@ -290,7 +290,7 @@ Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
 
 `kiseki-printer` wraps the layers above in a long-running process: it owns
 one `Machine` (on a simulated printer with `--sim`, else on the config's
-devices; the real path has run on hardware only for moves, eddy calibration and Z homing, chapter 12), the console's
+devices), the console's
 `Interpreter` and the running `Job`, and serves a JSON API to several
 clients. It adds no motion, thermal or protocol behaviour.
 

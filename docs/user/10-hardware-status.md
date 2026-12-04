@@ -55,7 +55,7 @@ BTT Eddy USB mounted on the toolhead
 | X, Y moved, homed on switches; endstops read | run |
 | Z moved, through the daemon | run |
 | extruder: direction and steps per mm, 100 mm of filament fed | run |
-| G-code motion | run: an XY square, moves through the daemon; no extrusion while moving |
+| G-code motion | run: an XY square, moves through the daemon, and printed files (a square, a cube) with extrusion |
 | Z homing by the Eddy USB probe through the host relay | run through the daemon (then `kiseki-daemon`), with the earlier stepped approach: 60 homings (40 at 3 mm/s, 20 at 5 mm/s) after two fixes; before them 3 of 25 faulted (a clock-model limit, a trigger between two disarms). The continuous approach of [page 6](06-running-a-print.md) has not run on hardware. No overshoot or stop-latency figures |
 | sensorless homing, Z tilt, bed mesh, input shaping, pressure advance | **never run** |
 | CoreXY | **never run** |
@@ -71,7 +71,7 @@ BTT Eddy USB mounted on the toolhead
 | hotend held at 200 °C, bed at 60 °C, bang-bang | run, watched by hand at the power switch |
 | model controller, `heater calibrate` | **never run** |
 | over-temperature, sensor and stall faults | **never triggered on a board** |
-| fans bound to motors or temperatures, LEDs | **never run** |
+| fans during a print (`M106`, bound fans), LEDs | run; no measurements recorded |
 
 ## Probe
 
@@ -80,7 +80,7 @@ BTT Eddy USB mounted on the toolhead
 | LDC1612 on the Eddy USB: chip id, readings | run |
 | eddy calibration through the daemon (`eddy start`/`accept`) | run |
 | Z homing by probe | run (Eddy USB). An LDC1612 wired to the SKR's own I2C has **never run** |
-| `force-move` | **not yet run**: it replaced the earlier jog after the hardware session |
+| `force-move` | run |
 | switch probe | **never run** |
 
 ## Host programs
@@ -89,8 +89,10 @@ BTT Eddy USB mounted on the toolhead
 |---|---|
 | `kiseki-printer` daemon on real devices (two devices, one config) | run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing (then still named `kiseki-daemon`) |
 | daemon emergency stop, lost USB link and `reconnect`, shutdown and kill, the systemd user unit | run on 2026-12-03: a stop during a move takes about 10 ms and leaves the motors enabled; a lost link faults within 0.3 s and the board releases its motors by itself; a killed daemon's board releases them after 5 s; a stop stays latched across a restart. The link was cut in software, not by pulling the cable, and no heater was configured |
-| `kiseki-printer` one-shot commands (`run`, `exec`, `check`) | simulator only |
-| live G-code offset (`SET_GCODE_OFFSET`, `kiseki-cli offset`, web Z buttons) | simulator only (hardware test 255) |
-| everything else of the daemon and `kiseki-cli` (client commands, `console`, uploads, job journal, console lines during a print, `heater calibrate`, `probe-at`, device ownership locks, the web pages) | simulator only |
+| print jobs through the daemon (uploads, files, job journal, pause and cancel, console lines during a print, the web pages) | run; the individual tests are not recorded yet |
+| `kiseki-cli` client commands, `console` and `tui` | run |
+| `kiseki-printer` one-shot commands (`run`, `exec`, `check`) | run |
+| live G-code offset (`SET_GCODE_OFFSET`, `kiseki-cli offset`, web Z buttons) | run |
+| `heater calibrate`, `probe-at`, device ownership locks | simulator only |
 | `kiseki-device` identify, clock, driver, motor, move, bench, bootloader | run on the SKR |
 | `kiseki-device` `stream`, `home`, `sync-toggle`, CAN | **never run** |

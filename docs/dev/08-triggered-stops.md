@@ -6,7 +6,9 @@ homing against the eddy-current probe are all this one mechanism.
 
 Everything here is implemented and tested on the simulator, over in-memory
 links, ptys and virtual CAN. The firmware reads its inputs and runs the same
-fw-core trigger code, but **no homing or probing has run on hardware**.
+fw-core trigger code. On hardware, the Ender 3 homes X and Y on switches
+and Z by the Eddy USB probe through the host relay (chapter 12); sensorless
+homing, a switch probe, Z tilt and bed mesh have not run there.
 
 References: [`docs/triggered-stops.md`](../triggered-stops.md) for the
 design, the wire messages and the relay's worst cases;
