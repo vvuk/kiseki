@@ -188,6 +188,11 @@ kiseki> quit
   `abort`, `skip-dwell`, `clear-queue`, `pause`, `resume` and `cancel` go
   at once; other lines wait their turn.
 * Leaving the console changes nothing on the printer.
+* Control characters in what the daemon sends back (a G-code line or a
+  job's output quoted in an event or an error) are shown escaped, as
+  `\x1b` or `\x9b` (`\u{...}` above U+00FF), never written to the
+  terminal as they are; this holds for the console, the TUI and the
+  one-shot commands.
 * From a pipe or file the console runs lines strictly in order, prints no
   prompt, and stops at the first failure (exit 1):
 

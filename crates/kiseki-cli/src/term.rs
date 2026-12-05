@@ -243,6 +243,13 @@ impl LineFront {
     }
 }
 
+/// Completion candidates as one line, escaped like all other text this
+/// front writes (they come from the printer config, not from a client, but
+/// nothing raw reaches the terminal).
+fn candidates_line(c: &[String]) -> String {
+    kiseki_api::text::escape_controls(&c.join("  "))
+}
+
 impl Drop for LineFront {
     fn drop(&mut self) {
         let _ = write!(std::io::stdout(), "\r\n");
@@ -285,7 +292,7 @@ impl Front for LineFront {
                     let _ = write!(std::io::stdout(), "\x1b[2J\x1b[H");
                     self.redraw();
                 }
-                Action::Candidates(c) => self.print(Kind::Info, &c.join("  ")),
+                Action::Candidates(c) => self.print(Kind::Info, &candidates_line(&c)),
             }
         }
         None
@@ -333,5 +340,12 @@ mod tests {
             Some(TermEvent::PageUp)
         );
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), None);
+    }
+
+    /// Review note 8: completion candidates are escaped before printing.
+    #[test]
+    fn candidates_are_escaped() {
+        let c = ["home".to_string(), "M\u{1b}[2J".to_string()];
+        assert_eq!(candidates_line(&c), "home  M\\x1b[2J");
     }
 }

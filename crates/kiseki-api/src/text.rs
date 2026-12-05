@@ -446,6 +446,30 @@ pub fn level_word(l: Level) -> &'static str {
     }
 }
 
+/// Escape terminal control characters in text that a client supplied (a
+/// G-code line, a console line, a job's output): nothing raw reaches a
+/// terminal, so `ESC` sequences and cursor writes cannot be injected. `\n`
+/// stays (some output is multi-line by design); every other control
+/// character becomes `\xNN` (or `\u{...}`). Already escaped text comes
+/// back unchanged. Front ends that write daemon text to a terminal by
+/// other paths (`kiseki-cli`) use it too.
+pub fn escape_controls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() && c != '\n' {
+            let cp = c as u32;
+            if cp <= 0xff {
+                out.push_str(&format!("\\x{cp:02x}"));
+            } else {
+                out.push_str(&format!("\\u{{{cp:x}}}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A `log` line: sequence number, daemon time, level, text.
 pub fn log_line(e: &Event) -> String {
     format!(
@@ -453,7 +477,7 @@ pub fn log_line(e: &Event) -> String {
         e.seq,
         e.t_s,
         level_word(e.level),
-        e.message
+        escape_controls(&e.message)
     )
 }
 
@@ -462,14 +486,19 @@ pub fn log_line(e: &Event) -> String {
 /// `[level] text`.
 pub fn event_line(e: &Event) -> String {
     match &e.progress {
-        Some(p) => format!("[{p}] {}", e.message),
-        None => format!("[{}] {}", level_word(e.level), e.message),
+        Some(p) => format!("[{p}] {}", escape_controls(&e.message)),
+        None => format!("[{}] {}", level_word(e.level), escape_controls(&e.message)),
     }
 }
 
 /// The line a batch stopped on: `line N `TEXT`: message`.
 pub fn batch_failure_line(f: &BatchFailure) -> String {
-    format!("line {} `{}`: {}", f.line, f.text, f.error.message)
+    format!(
+        "line {} `{}`: {}",
+        f.line,
+        escape_controls(&f.text),
+        escape_controls(&f.error.message)
+    )
 }
 
 #[cfg(test)]
@@ -595,5 +624,30 @@ mod tests {
             mesh_line(&m),
             "bed mesh at X10.000 Y20.000: logical Z0.2000, motor Z0.2500, motor - logical +0.0500 = mesh +0.1000 x fade 0.500"
         );
+    }
+
+    /// Audit finding 18: client text (G-code lines, console lines) reaches
+    /// terminals with control characters escaped; `\n` stays (multi-line).
+    #[test]
+    fn client_text_control_characters_are_escaped() {
+        let e = Event {
+            seq: 1,
+            t_s: 0.0,
+            level: Level::Info,
+            message: "ok \u{1b}[2J\nnext".into(),
+            progress: None,
+        };
+        let l = event_line(&e);
+        assert!(!l.contains('\u{1b}'), "{l:?}");
+        assert!(l.contains("\\x1b"), "{l:?}");
+        assert!(l.ends_with("\nnext"), "newline kept: {l:?}");
+        let f = BatchFailure {
+            line: 3,
+            text: "G1 X1 \u{07}".into(),
+            error: crate::ApiError::new(crate::ErrorCode::Fault, "boom \u{08}"),
+        };
+        let b = batch_failure_line(&f);
+        assert!(!b.contains('\u{07}') && !b.contains('\u{08}'), "{b:?}");
+        assert!(b.contains("\\x07") && b.contains("\\x08"), "{b:?}");
     }
 }

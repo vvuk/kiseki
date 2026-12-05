@@ -97,7 +97,11 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
     match client::main(&args, &mut std::io::stdout()) {
         Ok(code) => Ok(code),
         Err(e) => {
-            eprintln!("error: {e}");
+            // The daemon's error text may quote client text.
+            eprintln!(
+                "error: {}",
+                kiseki_api::text::escape_controls(&e.to_string())
+            );
             Ok(e.code)
         }
     }

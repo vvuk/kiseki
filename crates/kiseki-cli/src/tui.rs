@@ -70,10 +70,13 @@ impl Model {
     /// Add a log entry; a scrolled-back view stays where it is.
     pub fn push(&mut self, kind: Kind, t_s: Option<f64>, text: &str, width: usize) {
         let t_s = t_s.or(self.doc.as_ref().map(|d| d.t_s));
+        // Daemon text may carry control characters (a G-code line, a
+        // job's output): kept readable, escaped, never raw (`\n` stays and
+        // wraps; see `draw` for the rest of the screen).
         let e = Entry {
             kind,
             t_s,
-            text: text.into(),
+            text: text::escape_controls(text),
         };
         if self.scroll > 0 {
             self.scroll += entry_rows(&e, width).len();
@@ -543,7 +546,30 @@ fn panel_height(m: &Model, width: u16) -> u16 {
 }
 
 /// Draw the whole screen; the log view's height is returned (for paging).
+/// No control character reaches the terminal: daemon text (a fault
+/// reason, a job name, a G-code line) is drawn into cells as it is, and
+/// any cell left holding one is replaced by `�` afterwards (the log's own
+/// entries are escaped readably on the way in, [`Model::push`]).
 pub fn draw(f: &mut Frame, m: &Model, ed: &Editor) -> usize {
+    let h = draw_screen(f, m, ed);
+    scrub_controls(f.buffer_mut());
+    h
+}
+
+/// Replace every cell symbol holding a control character.
+fn scrub_controls(b: &mut ratatui::buffer::Buffer) {
+    let a = b.area;
+    for y in a.top()..a.bottom() {
+        for x in a.left()..a.right() {
+            let c = &mut b[(x, y)];
+            if c.symbol().chars().any(char::is_control) {
+                c.set_symbol("\u{fffd}");
+            }
+        }
+    }
+}
+
+fn draw_screen(f: &mut Frame, m: &Model, ed: &Editor) -> usize {
     let area = f.area();
     if area.height == 0 || area.width == 0 {
         return 0;
@@ -920,6 +946,37 @@ pub(crate) mod tests {
         let s = screen(&t).join("\n");
         assert!(s.contains("line 34"), "{s}");
         assert!(!s.contains("new"), "{s}");
+    }
+
+    /// Audit finding 18: no control character from daemon text reaches a
+    /// terminal cell, neither from the log (escaped readably) nor from the
+    /// status panel (scrubbed).
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let mut m = Model::new("p", false);
+        m.push(Kind::Out, None, "a\u{1b}[2Jb\u{7}c\u{9b}d\te", 80);
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let ed = Editor::new(vec![]);
+        t.draw(|f| {
+            draw(f, &m, &ed);
+        })
+        .unwrap();
+        let b = t.backend().buffer();
+        for y in 0..b.area.height {
+            for x in 0..b.area.width {
+                let s = b[(x, y)].symbol();
+                assert!(!s.chars().any(char::is_control), "{x},{y}: {s:?}");
+            }
+        }
+        let s = screen(&t).join("\n");
+        assert!(s.contains("a\\x1b[2Jb\\x07c"), "{s}");
+        // The status panel's strings are drawn raw; the scrub catches them.
+        let mut b = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 20, 1));
+        b[(3, 0)].set_symbol("\u{1b}");
+        b[(4, 0)].set_symbol("\u{9b}");
+        scrub_controls(&mut b);
+        assert_eq!(b[(3, 0)].symbol(), "\u{fffd}");
+        assert_eq!(b[(4, 0)].symbol(), "\u{fffd}");
     }
 
     #[test]

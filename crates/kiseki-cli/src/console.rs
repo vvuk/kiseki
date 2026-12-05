@@ -197,8 +197,11 @@ struct State {
 }
 
 impl State {
+    /// Every console line goes out here (events through [`Front::event`],
+    /// whose text is escaped by `text::event_line`): daemon text is escaped,
+    /// no control character reaches the terminal (audit finding 18).
     fn say(&mut self, k: Kind, l: &str) {
-        self.front.line(k, l);
+        self.front.line(k, &text::escape_controls(l));
         self.printed = true;
     }
 }

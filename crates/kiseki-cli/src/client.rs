@@ -562,8 +562,66 @@ pub fn parse_args(args: &[String]) -> Res<(PathBuf, Vec<String>)> {
     Ok((sock, rest))
 }
 
-/// The whole client from the arguments: the exit code.
+/// `inner` with every line's control characters escaped
+/// ([`text::escape_controls`]): the one-shot commands print daemon text (a
+/// G-code line, a job's output) and none of it may reach a terminal raw
+/// (audit finding 18). Lines go out as they end; the rest at a flush or
+/// the drop.
+pub struct Escaped<'a> {
+    inner: &'a mut dyn Write,
+    part: Vec<u8>,
+}
+
+impl<'a> Escaped<'a> {
+    /// Escape what is written to `inner`.
+    pub fn new(inner: &'a mut dyn Write) -> Self {
+        Escaped {
+            inner,
+            part: Vec::new(),
+        }
+    }
+
+    fn emit(&mut self, newline: bool) -> std::io::Result<()> {
+        let l = text::escape_controls(&String::from_utf8_lossy(&self.part));
+        self.part.clear();
+        self.inner.write_all(l.as_bytes())?;
+        if newline {
+            self.inner.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+}
+
+impl Write for Escaped<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        for &c in b {
+            if c == b'\n' {
+                self.emit(true)?;
+            } else {
+                self.part.push(c);
+            }
+        }
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.part.is_empty() {
+            self.emit(false)?;
+        }
+        self.inner.flush()
+    }
+}
+
+impl Drop for Escaped<'_> {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+/// The whole client from the arguments: the exit code. What it prints
+/// goes through [`Escaped`].
 pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
+    let mut out = Escaped::new(out);
+    let out: &mut dyn Write = &mut out;
     let (sock, rest) = parse_args(args)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words[0] {
@@ -1296,6 +1354,23 @@ fn parse_offset(rest: &[&str]) -> Result<Option<Call>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit finding 18: one-shot output is escaped line by line, newlines
+    /// kept, a partial last line written at the drop.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn one_shot_output_escapes_control_characters() {
+        let mut v = Vec::new();
+        {
+            let mut e = Escaped::new(&mut v);
+            write!(e, "ok \u{1b}[2J\nline \u{9b}31m").unwrap();
+            write!(e, " end").unwrap();
+        }
+        assert_eq!(
+            String::from_utf8(v).unwrap(),
+            "ok \\x1b[2J\nline \\x9b31m end"
+        );
+    }
 
     #[test]
     fn config_knows_the_one_word_commands() {
