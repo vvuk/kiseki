@@ -683,7 +683,7 @@ pub struct CapturedMove {
 #[derive(Default)]
 pub(crate) struct Engine {
     window: VecDeque<WinItem>,
-    plan: Vec<(Speeds, Trapezoid)>,
+    plan: VecDeque<(Speeds, Trapezoid)>,
     dirty: bool,
     run: Option<Run>,
     /// A dwell queued while idle: nothing runs before this.
@@ -1129,7 +1129,7 @@ impl Inner {
         let (flush, quiet) = {
             let mut s = q.lock();
             let mut pulled = false;
-            let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+            let mut planned: Option<f64> = None;
             let mut pulled_time = 0.0;
             loop {
                 if s.skip_dwell && eng.idle_until.is_some() {
@@ -1148,11 +1148,18 @@ impl Inner {
                 // them at their shortest possible duration until replanned.
                 // At least two moves are always taken: the front one is not
                 // committed as the last (planned to rest) while more waits.
-                if eng.window.len() >= self.opts.queue.window_moves
-                    || (eng.window.len() >= 2
-                        && planned + pulled_time >= self.opts.queue.window_time.as_secs_f64())
-                {
+                if eng.window.len() >= self.opts.queue.window_moves {
                     break;
+                }
+                if eng.window.len() >= 2 {
+                    // The sum is only needed when the window is neither full
+                    // nor empty; in the steady dense loop the window is full
+                    // and this O(n) scan is skipped entirely.
+                    let sum = *planned
+                        .get_or_insert_with(|| eng.plan.iter().map(|p| p.1.duration()).sum());
+                    if sum + pulled_time >= self.opts.queue.window_time.as_secs_f64() {
+                        break;
+                    }
                 }
                 let Some(it) = s.pending.pop_front() else {
                     break;
@@ -1370,14 +1377,15 @@ impl Inner {
         let now = self.clock().now();
         let npt = pt(r.epoch, now);
         let mut due = Vec::new();
-        let mut i = 0;
-        while i < r.actions.len() {
-            if npt >= r.actions[i].0 - r.actions[i].1.as_secs_f64() {
-                due.push(r.actions.remove(i));
+        let mut keep = Vec::with_capacity(r.actions.len());
+        for (t, lead, f) in r.actions.drain(..) {
+            if npt >= t - lead.as_secs_f64() {
+                due.push((t, lead, f));
             } else {
-                i += 1;
+                keep.push((t, lead, f));
             }
         }
+        r.actions = keep;
         let epoch = r.epoch;
         for (t, _, f) in due {
             self.fire(f, at_pt(epoch, t), &mut eng.stats)?;
@@ -1685,7 +1693,7 @@ impl Inner {
                         f.spec.kind = Kind::Dwell(d - part);
                         f.dwell_start = Some(start);
                     }
-                    if let Some(p) = eng.plan.first_mut() {
+                    if let Some(p) = eng.plan.front_mut() {
                         p.1.tc = d - part;
                     }
                     let tr = Trapezoid {
@@ -1698,7 +1706,7 @@ impl Inner {
                         t3: 0.0,
                         length: 0.0,
                     };
-                    let sp = eng.plan.first().map(|p| p.0).unwrap_or_default();
+                    let sp = eng.plan.front().map(|p| p.0).unwrap_or_default();
                     let w = WinItem {
                         exempt: false,
                         spec: head,
@@ -1723,10 +1731,17 @@ impl Inner {
             if eng.dirty {
                 self.replan(eng);
             }
+            // `plan` and `window` stay parallel (one entry per move): a
+            // break here would drop the popped move below silently.
+            debug_assert_eq!(eng.plan.len(), eng.window.len());
             let Some(w) = eng.window.pop_front() else {
                 break;
             };
-            let (sp, tr) = eng.plan.remove(0);
+            let (sp, tr) = match eng.plan.pop_front() {
+                Some(p) => p,
+                // `plan` and `window` stay parallel (one entry per move).
+                None => break,
+            };
             let last = eng.window.is_empty();
             self.commit_move(eng, w, sp, tr, last)?;
             committed_any = true;

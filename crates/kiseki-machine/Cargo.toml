@@ -156,3 +156,7 @@ required-features = ["sim"]
 [[test]]
 name = "liveness"
 required-features = ["sim"]
+
+[[test]]
+name = "planner_golden"
+required-features = ["sim"]
