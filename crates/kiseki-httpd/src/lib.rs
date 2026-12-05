@@ -14,7 +14,8 @@
 //!   WebSocket handshake reads the request itself).
 //! * [`accept_websocket`] upgrades, with a check of the `Origin` header
 //!   and a cap on inbound frames and messages.
-//! * [`Limit`] bounds the connections served at once ([`serve_limited`]).
+//! * [`Limit`] bounds connections served at once (the daemon's own
+//!   listeners use it; [`serve`] here has no bound).
 //! * [`static_file`] serves a file from a directory (`index.html` for
 //!   `/`; files under `/assets/` carry a content hash in their name and
 //!   are cached for a year, everything else is revalidated; symbolic
@@ -26,7 +27,7 @@
 #![allow(clippy::disallowed_methods)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -98,24 +99,12 @@ impl Drop for Permit {
 /// Serve on `addr` until the process ends; returns the bound address.
 /// Every connection runs `handler` on its own thread (named
 /// `<name>-conn`) with [`REQUEST_TIMEOUT`] and [`WRITE_TIMEOUT`] set; the
-/// handler's error only ends that connection. No bound on connections:
-/// see [`serve_limited`].
+/// handler's error only ends that connection. No bound on connections.
+///
+/// A transient `accept` error (EMFILE/ENFILE, ECONNABORTED, a pending
+/// network error handed back from accept) does not end the listener: it is
+/// logged once per error kind, backed off briefly, and accepting resumes.
 pub fn serve<F>(addr: &str, name: &str, handler: F) -> std::io::Result<SocketAddr>
-where
-    F: Fn(TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
-{
-    serve_limited(addr, name, None, handler)
-}
-
-/// [`serve`] with a bound: a connection beyond `limit` is answered
-/// `503 Service Unavailable` by the accept thread and closed, without a
-/// thread of its own.
-pub fn serve_limited<F>(
-    addr: &str,
-    name: &str,
-    limit: Option<std::sync::Arc<Limit>>,
-    handler: F,
-) -> std::io::Result<SocketAddr>
 where
     F: Fn(TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
 {
@@ -123,39 +112,31 @@ where
     let bound = l.local_addr()?;
     let handler = std::sync::Arc::new(handler);
     let conn = format!("{name}-conn");
+    let who = name.to_string();
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            for mut s in l.incoming().map_while(Result::ok) {
-                let permit = match &limit {
-                    None => None,
-                    Some(lim) => match lim.admit() {
-                        Some(p) => Some(p),
-                        None => {
-                            // Short and bounded: this is the accept thread.
-                            // The request is read first (a close with it
-                            // unread could reset the connection before the
-                            // answer is seen).
-                            let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
-                            let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
-                            consume_request(&mut s);
-                            let body = format!("too many connections ({})\n", lim.max());
-                            let _ = reply(
-                                &mut s,
-                                "GET",
-                                "503 Service Unavailable",
-                                "text/plain",
-                                body.as_bytes(),
-                            );
-                            continue;
+            // Kinds already logged (never reset: a kind that keeps coming
+            // back between successful accepts is logged once).
+            let mut said: Vec<ErrorKind> = Vec::new();
+            for s in l.incoming() {
+                let s = match s {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if !said.contains(&e.kind()) {
+                            said.push(e.kind());
+                            eprintln!("{who}: accept failed ({e}); continuing");
                         }
-                    },
+                        // EMFILE/ENFILE spin without a pause; a pause on
+                        // every rare error is harmless.
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
                 };
                 let h = handler.clone();
                 let _ = std::thread::Builder::new()
                     .name(conn.clone())
                     .spawn(move || {
-                        let _permit = permit;
                         let _ = s
                             .set_read_timeout(Some(REQUEST_TIMEOUT))
                             .and_then(|()| s.set_write_timeout(Some(WRITE_TIMEOUT)))
@@ -263,10 +244,45 @@ pub fn accept_websocket(
         .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
-/// Read and drop the request (headers only: a `GET` has no body here).
-pub fn consume_request(s: &mut TcpStream) {
-    let mut sink = [0u8; 4096];
-    let _ = s.read(&mut sink);
+/// Longest request head [`consume_request`] reads before giving up, bytes.
+/// A browser `GET`/`HEAD` head (method line + headers) fits in well under
+/// this; beyond it the rest is dropped anyway (no body is read here).
+pub const MAX_HEAD: usize = 16 * 1024;
+
+/// Read and drop the request head (headers only: a `GET` has no body
+/// here) up to the blank line, at most [`MAX_HEAD`] bytes, and stop reading
+/// once `budget` has passed (the connection's own read timeout bounds each
+/// read, so the whole call takes at most `budget` plus one read timeout: a
+/// client that trickles bytes cannot hold the caller longer). Reading to
+/// the blank line instead of one chunk means a head over 4 KiB, or one
+/// split across TCP segments, is fully consumed before the connection
+/// closes, so the later response is not undone by a reset the client sees
+/// before it.
+pub fn consume_request(s: &mut impl Read, budget: Duration) {
+    let end = std::time::Instant::now() + budget;
+    let mut head = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                // Only the new bytes and the two before them can complete
+                // the blank line: `\n\r\n` (which `\r\n\r\n` ends with)
+                // or a bare-LF `\n\n` (RFC 9112 lets a server accept a
+                // bare LF as a line end).
+                let from = head.len().saturating_sub(2);
+                head.extend_from_slice(&buf[..n]);
+                let tail = &head[from..];
+                if tail.windows(3).any(|w| w == b"\n\r\n")
+                    || tail.windows(2).any(|w| w == b"\n\n")
+                    || head.len() >= MAX_HEAD
+                    || std::time::Instant::now() >= end
+                {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Cache policy: never stored.
@@ -377,7 +393,7 @@ pub fn static_file(
     dir: Option<&Path>,
     placeholder: &str,
 ) -> std::io::Result<()> {
-    consume_request(&mut s);
+    consume_request(&mut s, REQUEST_TIMEOUT);
     if refuse_non_get(&mut s, method)? {
         return Ok(());
     }
@@ -412,6 +428,96 @@ pub fn static_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consume_request_reads_to_the_blank_line() {
+        // A head larger than one read chunk (split across reads on any
+        // real socket): one 4 KiB read would leave the rest unread.
+        let head = format!("GET / HTTP/1.1\r\nX-Test: {}\r\n\r\n", "y".repeat(8192));
+        let bytes = head.into_bytes();
+        let mut c = std::io::Cursor::new(bytes.clone());
+        consume_request(&mut c, REQUEST_TIMEOUT);
+        assert_eq!(
+            c.position() as usize,
+            bytes.len(),
+            "the whole head was consumed"
+        );
+    }
+
+    #[test]
+    fn consume_request_is_bounded_without_a_blank_line() {
+        let mut c = std::io::Cursor::new(vec![b'x'; MAX_HEAD + 100]);
+        consume_request(&mut c, REQUEST_TIMEOUT);
+        let read = c.position() as usize;
+        assert!(read <= MAX_HEAD + 4096, "bounded: read {read} bytes");
+    }
+
+    /// One byte per read, each read `pause` long: a head split everywhere,
+    /// or a client trickling it.
+    struct Drip {
+        data: Vec<u8>,
+        at: usize,
+        pause: Duration,
+    }
+
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.pause);
+            if self.at >= self.data.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data[self.at];
+            self.at += 1;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn consume_request_finds_a_blank_line_split_across_reads() {
+        let head = b"GET / HTTP/1.1\r\nHost: x\r\n\r\nNEXT".to_vec();
+        let end = head.len() - 4;
+        let mut d = Drip {
+            data: head,
+            at: 0,
+            pause: Duration::ZERO,
+        };
+        consume_request(&mut d, REQUEST_TIMEOUT);
+        assert_eq!(d.at, end, "stops right after the blank line");
+        // Review finding 2: a head ending in a bare-LF blank line (or a
+        // mix) ends there too, not at the read timeout or the budget.
+        for head in [
+            &b"GET / HTTP/1.0\n\nNEXT"[..],
+            b"GET / HTTP/1.1\nHost: x\n\nNEXT",
+            b"GET / HTTP/1.1\nHost: x\n\r\nNEXT",
+            b"GET / HTTP/1.1\r\nHost: x\r\n\nNEXT",
+        ] {
+            let mut d = Drip {
+                data: head.to_vec(),
+                at: 0,
+                pause: Duration::ZERO,
+            };
+            consume_request(&mut d, REQUEST_TIMEOUT);
+            assert_eq!(d.at, head.len() - 4, "{:?}", String::from_utf8_lossy(head));
+        }
+    }
+
+    #[test]
+    fn consume_request_stops_a_trickling_client_at_its_budget() {
+        // 16 KiB at 2 ms a byte would take half a minute.
+        let mut d = Drip {
+            data: vec![b'x'; MAX_HEAD + 100],
+            at: 0,
+            pause: Duration::from_millis(2),
+        };
+        let t = std::time::Instant::now();
+        consume_request(&mut d, Duration::from_millis(50));
+        let took = t.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "bounded by the budget: {took:?}"
+        );
+        assert!(d.at < MAX_HEAD, "stopped by time, not by the size cap");
+    }
 
     #[test]
     fn resolve_refuses_escapes() {

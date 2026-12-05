@@ -284,7 +284,7 @@ fn range(
     q: &Query,
     history: &Mutex<History>,
 ) -> std::io::Result<()> {
-    consume_request(&mut s);
+    consume_request(&mut s, kiseki_httpd::REQUEST_TIMEOUT);
     if refuse_non_get(&mut s, method)? {
         return Ok(());
     }

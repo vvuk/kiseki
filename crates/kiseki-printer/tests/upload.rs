@@ -171,6 +171,32 @@ fn upload_writes_replaces_and_refuses() {
     daemon.shutdown();
 }
 
+/// Audit finding 17: the upload's name comes from the request line as
+/// read in full, not from the routing peek, which gives up on a line that
+/// has not ended after about half a second. `PUT /api/files/a.gcode`
+/// followed late by `x.gcode HTTP/1.1` writes `a.gcodex.gcode` and leaves
+/// `a.gcode` alone.
+#[test]
+fn a_late_request_line_tail_names_the_upload() {
+    let (daemon, srv, dir, _) = rig("late-line");
+    let (code, body) = put(&srv, "a.gcode", "", b"old\n");
+    assert_eq!(code, 201, "{body}");
+    let mut s = TcpStream::connect(srv.tcp_addr().unwrap()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"PUT /api/files/a.gcode").unwrap();
+    // Past the peek's patience (50 x 10 ms).
+    std::thread::sleep(Duration::from_millis(800));
+    s.write_all(b"x.gcode HTTP/1.1\r\nContent-Length: 4\r\n\r\nnew\n")
+        .unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(out.starts_with("HTTP/1.1 201"), "{out}");
+    assert_eq!(std::fs::read(dir.join("a.gcode")).unwrap(), b"old\n");
+    assert_eq!(std::fs::read(dir.join("a.gcodex.gcode")).unwrap(), b"new\n");
+    srv.shutdown();
+    daemon.shutdown();
+}
+
 /// `Server::shutdown` closes open connections (an idle Unix client, an
 /// idle WebSocket, an upload that stalls mid-body) and joins every
 /// thread, promptly, and removes the socket.

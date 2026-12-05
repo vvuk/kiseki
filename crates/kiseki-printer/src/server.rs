@@ -464,10 +464,30 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             .name("api-unix".into())
             .spawn(move || {
                 let _guard = h.fatal_guard("api-unix");
-                for s in l.incoming().map_while(Result::ok) {
+                // A transient accept error (EMFILE/ENFILE, ECONNABORTED, a
+                // pending network error) must not end the listener: back
+                // off briefly, log once per kind, and keep accepting.
+                // Kinds already logged (never reset: a kind that keeps coming
+                // back between successful accepts is logged once).
+                let mut said: Vec<ErrorKind> = Vec::new();
+                for s in l.incoming() {
                     if ctl.stopping() {
                         break;
                     }
+                    let s = match s {
+                        Ok(s) => s,
+                        Err(e) => {
+                            if !said.contains(&e.kind()) {
+                                said.push(e.kind());
+                                h.note(
+                                    Level::Error,
+                                    format!("api-unix: accept failed ({e}); continuing"),
+                                );
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                    };
                     let Some(permit) = limit.admit() else {
                         // Served by the accept thread, short and bounded:
                         // an emergency stop is honoured, anything else
@@ -498,18 +518,38 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             .name("api-http".into())
             .spawn(move || {
                 let _guard = h.fatal_guard("api-http");
-                for mut s in l.incoming().map_while(Result::ok) {
+                // Kinds already logged (never reset: a kind that keeps coming
+                // back between successful accepts is logged once).
+                let mut said: Vec<ErrorKind> = Vec::new();
+                for s in l.incoming() {
                     if ctl.stopping() {
                         break;
                     }
+                    let s = match s {
+                        Ok(s) => s,
+                        Err(e) => {
+                            if !said.contains(&e.kind()) {
+                                said.push(e.kind());
+                                h.note(
+                                    Level::Error,
+                                    format!("api-http: accept failed ({e}); continuing"),
+                                );
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                    };
                     let Some(permit) = limit.admit() else {
                         // Short and bounded: this is the accept thread.
                         let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
                         let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
-                        kiseki_httpd::consume_request(&mut s);
+                        // A total budget, not only the per-read timeout: a
+                        // client trickling its head cannot hold this thread.
+                        let mut m = s;
+                        kiseki_httpd::consume_request(&mut m, Duration::from_millis(100));
                         let body = format!("too many connections ({})\n", limit.max());
                         let _ = kiseki_httpd::reply(
-                            &mut s,
+                            &mut m,
                             "GET",
                             "503 Service Unavailable",
                             "text/plain",
@@ -798,8 +838,8 @@ fn http_conn(
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
-    if let Some(name) = req.path.strip_prefix(FILES_PATH) {
-        return upload(h, s, &req.method, name, &allowed);
+    if req.path.strip_prefix(FILES_PATH).is_some() {
+        return upload(h, s, &allowed);
     }
     if req.path != WS_PATH {
         return kiseki_httpd::static_file(s, &req.method, &req.path, dir, PLACEHOLDER);
@@ -850,8 +890,10 @@ fn ws_loop(
 /// Longest request head of an upload, bytes.
 pub const MAX_UPLOAD_HEAD: usize = 16 * 1024;
 
-/// A request head: method, path and the headers (names lower case).
+/// A request head: the request line and the headers (names lower case).
 struct Head {
+    method: String,
+    path: String,
     headers: Vec<(String, String)>,
 }
 
@@ -865,10 +907,14 @@ impl Head {
 }
 
 /// Read the head (up to the blank line) of a request, at most
-/// [`MAX_UPLOAD_HEAD`] bytes; the body stays in `r`.
+/// [`MAX_UPLOAD_HEAD`] bytes; the body stays in `r`. The method and path
+/// come from the first line itself, never from a peek that may have seen
+/// a line cut short (audit finding 17: a `PUT /api/files/a` whose
+/// `.gcode` arrived late must not overwrite `a`).
 fn read_head(r: &mut impl BufRead) -> Result<Head, ApiError> {
     let bad = |m: &str| ApiError::new(ErrorCode::BadRequest, m.to_string());
     let mut total = 0;
+    let (mut method, mut path) = (String::new(), String::new());
     let mut headers = Vec::new();
     let mut first = true;
     loop {
@@ -886,10 +932,18 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, ApiError> {
         let line = line.trim_end_matches(['\r', '\n']);
         if first {
             first = false;
+            let mut parts = line.split_whitespace();
+            method = parts.next().unwrap_or("").to_string();
+            let p = parts.next().unwrap_or("/");
+            path = p.split_once('?').map_or(p, |(q, _)| q).to_string();
             continue;
         }
         if line.is_empty() {
-            return Ok(Head { headers });
+            return Ok(Head {
+                method,
+                path,
+                headers,
+            });
         }
         let Some((k, v)) = line.split_once(':') else {
             return Err(bad("malformed header"));
@@ -961,18 +1015,13 @@ impl<R: Read> Read for Deadline<'_, R> {
 /// job's file. Answers `201 Created` (`200 OK` for a replaced file) with
 /// an [`kiseki_api::UploadResult`], or an error status with an
 /// [`ApiError`] body.
-fn upload(
-    h: &DaemonHandle,
-    mut s: TcpStream,
-    method: &str,
-    raw_name: &str,
-    allowed: &[String],
-) -> std::io::Result<()> {
+fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let head = match read_head(&mut r) {
         Ok(hd) => hd,
         Err(e) => return reply_error(&mut s, "PUT", &e),
     };
+    let method = head.method.clone();
     let result = (|| {
         if !origin_allowed(head.get("origin"), allowed) {
             return Err(ApiError::new(ErrorCode::Refused, "origin not allowed"));
@@ -983,7 +1032,11 @@ fn upload(
                 format!("{method}: uploads are PUT {FILES_PATH}NAME"),
             ));
         }
-        let name = crate::files::percent_decode(raw_name).ok_or_else(|| {
+        let raw = head
+            .path
+            .strip_prefix(FILES_PATH)
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "not a file path".to_string()))?;
+        let name = crate::files::percent_decode(raw).ok_or_else(|| {
             ApiError::new(
                 ErrorCode::BadRequest,
                 "malformed percent-encoding in the name",
@@ -1036,7 +1089,7 @@ fn upload(
             kiseki_httpd::reply(&mut s, "PUT", code, "application/json", &body)
         }
         Err(e) => {
-            let r = reply_error(&mut s, "PUT", &e);
+            let r = reply_error(&mut s, &method, &e);
             // The unread body: end the sending side so the client sees the
             // answer rather than a reset.
             let _ = s.shutdown(std::net::Shutdown::Write);
@@ -1048,6 +1101,19 @@ fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit finding 17: the upload name comes from the request's own
+    /// first line (read fully by `read_head`), so a `PUT /api/files/a`
+    /// whose `.gcode` arrives late cannot overwrite `a`.
+    #[test]
+    fn read_head_takes_method_and_path_from_the_first_line() {
+        let head = b"PUT /api/files/a.gcode HTTP/1.1\r\nContent-Length: 3\r\n\r\n";
+        let mut r = BufReader::new(&head[..]);
+        let hd = read_head(&mut r).unwrap();
+        assert_eq!(hd.method, "PUT");
+        assert_eq!(hd.path, "/api/files/a.gcode");
+        assert_eq!(hd.get("content-length"), Some("3"));
+    }
 
     /// Review 3a finding 4: an upload body that drips in (each read in
     /// time) still ends at its deadline, and the upload leaves nothing.
