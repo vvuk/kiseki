@@ -680,7 +680,7 @@ pub(crate) struct Inner {
     /// When the last device confirmed.
     pub fault_released_at: Option<Instant>,
     /// Heaters and fans.
-    pub thermal: crate::thermal::Thermal,
+    pub peripherals: crate::peripherals::Peripherals,
     /// The print-time queue's motion-thread state.
     pub engine: Engine,
     /// The queue shared with the command thread.
@@ -1348,16 +1348,16 @@ impl Machine {
                 });
             }
             check_step_rates(&cfg, &kin, devs, &motors)?;
-            let thermal = crate::thermal::Thermal::connect(&cfg, devs)?;
+            let peripherals = crate::peripherals::Peripherals::connect(&cfg, devs)?;
             let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, devs, &mut warnings);
             if timeouts {
                 for (dev, d) in devs.iter_mut().zip(&cfg.devices) {
                     apply_host_timeout(dev, d)?;
                 }
             }
-            Ok((motors, thermal, eddy_probe))
+            Ok((motors, peripherals, eddy_probe))
         })();
-        let (motors, mut thermal, eddy_probe) = match rest {
+        let (motors, mut peripherals, eddy_probe) = match rest {
             Ok(r) => r,
             Err(e) => {
                 let errs = started.make_safe();
@@ -1377,8 +1377,8 @@ impl Machine {
         // leaves the heaters unpowered (fail-safe).
         health.service_started.store(true, Ordering::Relaxed);
         health.service_beat();
-        thermal.health = Some(health.clone());
-        thermal.clock = Some(clock.clone());
+        peripherals.health = Some(health.clone());
+        peripherals.clock = Some(clock.clone());
         let cornering = {
             let k = &cfg.kinematics;
             let mut c = Cornering::from_square_corner(
@@ -1418,7 +1418,7 @@ impl Machine {
                 release_started_at: None,
                 release: vec![DevRelease::Idle; n],
                 fault_released_at: None,
-                thermal,
+                peripherals,
                 engine: Engine::default(),
                 queue: queue.clone(),
                 periodic: Vec::new(),
@@ -1622,7 +1622,7 @@ impl Machine {
             // Read as released, or released and confirmed: the motor fan
             // may run down. (A state that could not be read stays as it was.)
             if p.is_ok() {
-                g.thermal.set_motor(&s.name, false);
+                g.peripherals.set_motor(&s.name, false);
             }
             let Some(d) = &s.driver else { continue };
             let c = &mut g.devs[s.motor.device].client;
@@ -1686,7 +1686,7 @@ impl Machine {
                 }));
             }
             let name = g.motors[i].stepper.clone();
-            g.thermal.set_motor(&name, true);
+            g.peripherals.set_motor(&name, true);
             if let Err(e) = g.devs[d].client.enable_motor(m, true) {
                 // Refused part way: release what was enabled, stay put.
                 let _ = g.release_all();
@@ -1780,7 +1780,7 @@ impl Machine {
     /// publisher that must not stall behind a long operation.
     pub fn try_status(&self) -> Option<(Status, Vec<crate::FanStatus>)> {
         let g = self.inner.try_lock()?;
-        Some((Self::status_of(&g), g.thermal.fan_status()))
+        Some((Self::status_of(&g), g.peripherals.fan_status()))
     }
 
     fn status_of(g: &Inner) -> Status {
@@ -1828,10 +1828,10 @@ impl Machine {
                 .filter(|&i| g.release_started_at.is_some() && g.release[i] != DevRelease::Done)
                 .map(|i| g.cfg.devices[i].name.clone())
                 .collect(),
-            heaters: g.thermal.status(),
-            sensors: g.thermal.sensor_status(),
-            leds: g.thermal.led_status(),
-            neopixels: g.thermal.pixels.iter().map(|p| p.status()).collect(),
+            heaters: g.peripherals.status(),
+            sensors: g.peripherals.sensor_status(),
+            leds: g.peripherals.led_status(),
+            neopixels: g.peripherals.pixels.iter().map(|p| p.status()).collect(),
             mesh: g.mesh.clone().map(|m| (m, g.comp().is_some())),
             motors: Self::motors_of(g, &raws),
             // One snapshot of the live motor positions for both: the mesh
@@ -3855,7 +3855,7 @@ impl Inner {
             } else if let Some(g) = &self.guard {
                 g.may_extrude()
             } else {
-                self.thermal.may_extrude(x)
+                self.peripherals.may_extrude(x)
             };
             guard.map_err(|r| MachineError::Refused(format!("extrusion refused: {r}")))?;
             if !only && de > 0.0 {
@@ -4194,7 +4194,7 @@ impl Inner {
                 let left: Vec<u8> = seqs.iter().copied().filter(|x| *x != s).collect();
                 self.release[i] = if left.is_empty() {
                     for m in self.motors.iter().filter(|m| m.device == i) {
-                        self.thermal.set_motor(&m.stepper, false);
+                        self.peripherals.set_motor(&m.stepper, false);
                     }
                     DevRelease::Done
                 } else {
@@ -4247,7 +4247,7 @@ impl Inner {
         ) {
             return Ok(());
         }
-        match self.thermal.process(&mut self.devs, true) {
+        match self.peripherals.process(&mut self.devs, true) {
             Some(reason) => Err(Lost {
                 device: None,
                 reason,
@@ -4259,9 +4259,12 @@ impl Inner {
     /// Every heater off now (any machine fault, shutdown).
     pub(crate) fn heaters_off(&mut self) {
         let Inner {
-            thermal, devs, hub, ..
+            peripherals,
+            devs,
+            hub,
+            ..
         } = self;
-        thermal.all_off(devs, &|i| hub.link_failed(i).is_some());
+        peripherals.all_off(devs, &|i| hub.link_failed(i).is_some());
     }
 
     /// [`Inner::heaters_off`] for the public all-off: the same pass, its
@@ -4269,9 +4272,12 @@ impl Inner {
     pub(crate) fn heaters_off_checked(&mut self) -> Vec<String> {
         let errs = {
             let Inner {
-                thermal, devs, hub, ..
+                peripherals,
+                devs,
+                hub,
+                ..
             } = &mut *self;
-            thermal.all_off_checked(devs, &|i| hub.link_failed(i).is_some())
+            peripherals.all_off_checked(devs, &|i| hub.link_failed(i).is_some())
         };
         errs.into_iter()
             .map(|(d, h, w)| format!("device `{}`: heater `{h}`: {w}", self.dname(d)))
@@ -4281,9 +4287,12 @@ impl Inner {
     /// `with-motors` fans to idle as the host leaves (after the release).
     pub(crate) fn motor_fans_idle(&mut self) {
         let Inner {
-            thermal, devs, hub, ..
+            peripherals,
+            devs,
+            hub,
+            ..
         } = self;
-        thermal.motor_fans_idle(devs, &|i| hub.link_failed(i).is_some());
+        peripherals.motor_fans_idle(devs, &|i| hub.link_failed(i).is_some());
     }
 
     /// The clock-sample interval as used: `clock_interval`, at most the
@@ -4472,7 +4481,7 @@ impl Inner {
             match self.devs[d].client.enable_motor(m, false) {
                 Ok(_) => {
                     let name = self.motors[i].stepper.clone();
-                    self.thermal.set_motor(&name, false);
+                    self.peripherals.set_motor(&name, false);
                 }
                 Err(e) => {
                     first.get_or_insert((self.dname(d), e));
@@ -4497,7 +4506,7 @@ impl Inner {
         for i in 0..self.motors.len() {
             let on = self.read_position(i).map_or(true, |p| p.enabled);
             let name = self.motors[i].stepper.clone();
-            self.thermal.set_motor(&name, on);
+            self.peripherals.set_motor(&name, on);
         }
     }
 
@@ -4570,7 +4579,7 @@ impl Inner {
             self.motors[i].raw = p.position;
             enabled += usize::from(p.enabled);
             let name = self.motors[i].stepper.clone();
-            self.thermal.set_motor(&name, p.enabled);
+            self.peripherals.set_motor(&name, p.enabled);
             let (d, m) = (self.motors[i].device, self.motors[i].index);
             if let Ok(Some(info)) = self.devs[d].client.driver_info(m) {
                 configured &= info.configured;
@@ -4604,11 +4613,13 @@ impl Inner {
         // a pending halt keeps the flag raised (and was refused above).
         self.clear_abort();
         self.homed = [false; 3];
-        self.thermal.alarm = None;
+        self.peripherals.alarm = None;
         // Deliberate re-arm of every heater (off, targets 0).
         let names: Vec<String> = self.cfg.devices.iter().map(|d| d.name.clone()).collect();
-        let Inner { thermal, devs, .. } = &mut *self;
-        thermal.rearm(devs, &names)?;
+        let Inner {
+            peripherals, devs, ..
+        } = &mut *self;
+        peripherals.rearm(devs, &names)?;
         self.state = if !configured {
             State::Connected
         } else if enabled == self.motors.len() {
@@ -5231,7 +5242,7 @@ pub const RANGE_WAIT_POLL: Duration = Duration::from_millis(100);
 
 /// A source reading older than this (host time since its device's last
 /// report) cannot satisfy a range wait: the `cool` fan's limit
-/// ([`crate::thermal::COOL_STALE_S`]).
+/// ([`crate::peripherals::COOL_STALE_S`]).
 const RANGE_WAIT_FRESH: Duration = Duration::from_secs(1);
 
 /// A reading a range wait may use: finite, from a report at most
@@ -5359,13 +5370,15 @@ impl Machine {
     pub fn set_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a heater")?;
-        let i = g.thermal.heater(heater)?;
-        g.thermal.set_target(i, target)?;
+        let i = g.peripherals.heater(heater)?;
+        g.peripherals.set_target(i, target)?;
         if target > 0.0 {
-            let dev = g.thermal.heaters[i].cfg.output.device;
+            let dev = g.peripherals.heaters[i].cfg.output.device;
             let name = g.dname(dev);
-            let Inner { thermal, devs, .. } = &mut *g;
-            thermal
+            let Inner {
+                peripherals, devs, ..
+            } = &mut *g;
+            peripherals
                 .rearm_one(i, devs)
                 .map_err(|e| MachineError::Device {
                     device: name,
@@ -5375,7 +5388,7 @@ impl Machine {
         if target == 0.0 {
             // Off now, not at the next report.
             let (dev, idx) = {
-                let h = &g.thermal.heaters[i].cfg.output;
+                let h = &g.peripherals.heaters[i].cfg.output;
                 (h.device, h.index)
             };
             if g.hub.link_failed(dev).is_none() {
@@ -5394,16 +5407,18 @@ impl Machine {
         let (i, off_gen) = {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "set a heater")?;
-            let i = g.thermal.heater(heater)?;
-            g.thermal.check_target(i, target)?;
+            let i = g.peripherals.heater(heater)?;
+            g.peripherals.check_target(i, target)?;
             if g.state != State::Ready {
                 drop(g);
                 return self.set_temperature(heater, target);
             }
             if target > 0.0 {
-                let name = g.dname(g.thermal.heaters[i].cfg.output.device);
-                let Inner { thermal, devs, .. } = &mut *g;
-                thermal
+                let name = g.dname(g.peripherals.heaters[i].cfg.output.device);
+                let Inner {
+                    peripherals, devs, ..
+                } = &mut *g;
+                peripherals
                     .rearm_one(i, devs)
                     .map_err(|e| MachineError::Device {
                         device: name,
@@ -5412,11 +5427,11 @@ impl Machine {
             }
             // The off generation under the same lock as the checks: an
             // all-off after this point drops the target (below).
-            (i, g.thermal.off_gen)
+            (i, g.peripherals.off_gen)
         };
         self.queue_action(
             Duration::ZERO,
-            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+            Box::new(move |ctx| match ctx.peripherals.as_deref_mut() {
                 // Queued before an all-off ([`Machine::turn_off_heaters`]):
                 // dropped, not an error (it must not reheat).
                 Some(th) if th.off_gen != off_gen => Ok(()),
@@ -5433,12 +5448,12 @@ impl Machine {
         let i = {
             let g = lock(&self.inner);
             Self::thermal_state(&g, "set a fan")?;
-            let i = g.thermal.fans.iter().position(|f| f.cfg.name == fan);
+            let i = g.peripherals.fans.iter().position(|f| f.cfg.name == fan);
             match i {
                 Some(i)
                     if g.state == State::Ready
                         && (0.0..=1.0).contains(&duty)
-                        && g.thermal.fans[i].cfg.bound().is_none() =>
+                        && g.peripherals.fans[i].cfg.bound().is_none() =>
                 {
                     i
                 }
@@ -5450,7 +5465,7 @@ impl Machine {
         };
         self.queue_action(
             Duration::ZERO,
-            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+            Box::new(move |ctx| match ctx.peripherals.as_deref_mut() {
                 Some(th) => th.apply_fan(i, duty, ctx.devices),
                 None => Err("no thermal state".into()),
             }),
@@ -5459,23 +5474,23 @@ impl Machine {
 
     /// Every heater's state.
     pub fn temperatures(&self) -> Vec<crate::HeaterStatus> {
-        lock(&self.inner).thermal.status()
+        lock(&self.inner).peripherals.status()
     }
 
     /// Start a run window for the heater hold summary (a batch or a job
     /// starts): readings from before it never count.
     pub fn start_heater_window(&self) {
-        lock(&self.inner).thermal.start_window();
+        lock(&self.inner).peripherals.start_window();
     }
 
     /// Every heater over the run window ([`Self::start_heater_window`]).
     pub fn heater_window(&self) -> Vec<crate::HeaterRun> {
-        lock(&self.inner).thermal.window()
+        lock(&self.inner).peripherals.window()
     }
 
     /// Every LED's state (`led` nodes).
     pub fn leds(&self) -> Vec<crate::LedStatus> {
-        lock(&self.inner).thermal.led_status()
+        lock(&self.inner).peripherals.led_status()
     }
 
     /// Set an LED's brightness, 0..1 (0 = off, 1 = on), now. Works in
@@ -5494,9 +5509,11 @@ impl Machine {
                 state: g.state.clone(),
             });
         }
-        let i = g.thermal.led(led)?;
-        let Inner { thermal, devs, .. } = &mut *g;
-        thermal
+        let i = g.peripherals.led(led)?;
+        let Inner {
+            peripherals, devs, ..
+        } = &mut *g;
+        peripherals
             .apply_led(i, brightness, devs)
             .map_err(MachineError::Refused)
     }
@@ -5507,7 +5524,7 @@ impl Machine {
     pub fn queue_led(&self, led: &str, brightness: f64) -> Result<(), MachineError> {
         let i = {
             let g = lock(&self.inner);
-            match g.thermal.led(led) {
+            match g.peripherals.led(led) {
                 Ok(i) if g.state == State::Ready && (0.0..=1.0).contains(&brightness) => i,
                 _ => {
                     drop(g);
@@ -5517,7 +5534,7 @@ impl Machine {
         };
         self.queue_action(
             Duration::ZERO,
-            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+            Box::new(move |ctx| match ctx.peripherals.as_deref_mut() {
                 Some(th) => th.apply_led(i, brightness, ctx.devices),
                 None => Err("no thermal state".into()),
             }),
@@ -5527,22 +5544,25 @@ impl Machine {
     /// Every addressable LED chain's state (`neopixel` nodes).
     pub fn neopixels(&self) -> Vec<crate::NeopixelStatus> {
         lock(&self.inner)
-            .thermal
+            .peripherals
             .pixels
             .iter()
             .map(|p| p.status())
             .collect()
     }
 
-    fn pixel_index(thermal: &crate::thermal::Thermal, name: &str) -> Result<usize, MachineError> {
-        thermal
+    fn pixel_index(
+        peripherals: &crate::peripherals::Peripherals,
+        name: &str,
+    ) -> Result<usize, MachineError> {
+        peripherals
             .pixels
             .iter()
             .position(|p| p.cfg.name == name)
             .ok_or_else(|| {
                 MachineError::Refused(format!(
                     "no neopixel `{name}` (neopixels: {})",
-                    thermal
+                    peripherals
                         .pixels
                         .iter()
                         .map(|p| p.cfg.name.as_str())
@@ -5569,10 +5589,12 @@ impl Machine {
                 state: g.state.clone(),
             });
         }
-        let i = Self::pixel_index(&g.thermal, name)?;
-        let Inner { thermal, devs, .. } = &mut *g;
-        thermal.pixels[i].check(range, rgbw)?;
-        thermal.pixels[i]
+        let i = Self::pixel_index(&g.peripherals, name)?;
+        let Inner {
+            peripherals, devs, ..
+        } = &mut *g;
+        peripherals.pixels[i].check(range, rgbw)?;
+        peripherals.pixels[i]
             .set(range, rgbw, devs)
             .map_err(MachineError::Refused)
     }
@@ -5588,8 +5610,8 @@ impl Machine {
     ) -> Result<(), MachineError> {
         let i = {
             let g = lock(&self.inner);
-            let i = Self::pixel_index(&g.thermal, name)?;
-            g.thermal.pixels[i].check(range, rgbw)?;
+            let i = Self::pixel_index(&g.peripherals, name)?;
+            g.peripherals.pixels[i].check(range, rgbw)?;
             if g.state != State::Ready {
                 drop(g);
                 return self.set_neopixel(name, range, rgbw);
@@ -5598,7 +5620,7 @@ impl Machine {
         };
         self.queue_action(
             Duration::ZERO,
-            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+            Box::new(move |ctx| match ctx.peripherals.as_deref_mut() {
                 Some(th) => match th.pixels.get_mut(i) {
                     Some(p) => p.set(range, rgbw, ctx.devices),
                     None => Err("no such neopixel".into()),
@@ -5610,25 +5632,25 @@ impl Machine {
 
     /// Every temperature sensor's state (`temperature-sensor` nodes).
     pub fn sensors(&self) -> Vec<crate::SensorStatus> {
-        lock(&self.inner).thermal.sensor_status()
+        lock(&self.inner).peripherals.sensor_status()
     }
 
     /// Thermal warnings raised since the last call (a temperature sensor
     /// failing or returning, a `cool` fan going to its fault duty): not
     /// faults; show them to the user.
     pub fn take_thermal_warnings(&self) -> Vec<String> {
-        lock(&self.inner).thermal.take_warnings()
+        lock(&self.inner).peripherals.take_warnings()
     }
 
     /// [`Machine::take_thermal_warnings`] without waiting for the machine
     /// lock: `None` when it is held (the warnings stay for the next call).
     pub fn try_take_thermal_warnings(&self) -> Option<Vec<String>> {
-        Some(self.inner.try_lock()?.thermal.take_warnings())
+        Some(self.inner.try_lock()?.peripherals.take_warnings())
     }
 
     /// Every fan's state.
     pub fn fans(&self) -> Vec<crate::FanStatus> {
-        lock(&self.inner).thermal.fan_status()
+        lock(&self.inner).peripherals.fan_status()
     }
 
     /// Set a fan, duty 0..1 (scaled by its `max-power`). A heater-linked
@@ -5641,9 +5663,14 @@ impl Machine {
         }
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a fan")?;
-        let names: Vec<String> = g.thermal.fans.iter().map(|f| f.cfg.name.clone()).collect();
+        let names: Vec<String> = g
+            .peripherals
+            .fans
+            .iter()
+            .map(|f| f.cfg.name.clone())
+            .collect();
         let f = g
-            .thermal
+            .peripherals
             .fans
             .iter_mut()
             .find(|f| f.cfg.name == fan)
@@ -5663,8 +5690,8 @@ impl Machine {
     /// heaters without one: always false). For the extruder work.
     pub fn can_extrude(&self, heater: &str) -> Result<bool, MachineError> {
         let g = lock(&self.inner);
-        let i = g.thermal.heater(heater)?;
-        let h = &g.thermal.heaters[i];
+        let i = g.peripherals.heater(heater)?;
+        let h = &g.peripherals.heaters[i];
         Ok(match (h.cfg.min_extrude_temp, h.temp) {
             (Some(min), Some(t)) => t >= min,
             _ => false,
@@ -5673,7 +5700,7 @@ impl Machine {
 
     /// Thermal warnings found at bring-up (print them).
     pub fn thermal_notices(&self) -> Vec<String> {
-        lock(&self.inner).thermal.notices.clone()
+        lock(&self.inner).peripherals.notices.clone()
     }
 
     /// The heater that G-code addresses as the tool (M104/M109): the one
@@ -5713,8 +5740,8 @@ impl Machine {
             {
                 let g = lock(&self.inner);
                 Self::thermal_state(&g, "wait for a heater")?;
-                let i = g.thermal.heater(heater)?;
-                let h = &g.thermal.heaters[i];
+                let i = g.peripherals.heater(heater)?;
+                let h = &g.peripherals.heaters[i];
                 if h.target <= 0.0 {
                     return Err(MachineError::Thermal(format!(
                         "heater `{heater}` has no target to wait for"
@@ -5853,8 +5880,8 @@ impl Machine {
             let g = lock(&self.inner);
             Self::thermal_state(&g, "wait for a temperature")?;
             match &source {
-                TemperatureSource::Sensor(n) => Resolved::Sensor(g.thermal.sensor(n)?),
-                TemperatureSource::Heater(n) => Resolved::Heater(g.thermal.heater(n)?),
+                TemperatureSource::Sensor(n) => Resolved::Sensor(g.peripherals.sensor(n)?),
+                TemperatureSource::Heater(n) => Resolved::Heater(g.peripherals.heater(n)?),
             }
         };
         let start = self.clock.now();
@@ -5931,16 +5958,16 @@ impl Machine {
         let reading = {
             let g = lock(&self.inner);
             Self::thermal_state(&g, "wait for a temperature")?;
-            if let Some(a) = &g.thermal.alarm {
+            if let Some(a) = &g.peripherals.alarm {
                 return Err(MachineError::Thermal(a.clone()));
             }
             let (dev, temp, seen) = match w.which {
                 Resolved::Heater(i) => {
-                    let h = &g.thermal.heaters[i];
+                    let h = &g.peripherals.heaters[i];
                     (h.cfg.sensor.device, h.temp, h.seen)
                 }
                 Resolved::Sensor(i) => {
-                    let t = &g.thermal.sensors[i];
+                    let t = &g.peripherals.sensors[i];
                     if let Some(f) = &t.fault {
                         return Err(MachineError::Thermal(format!(
                             "temperature-sensor `{name}`: {f}"
@@ -6027,21 +6054,21 @@ impl Machine {
             // A pending halt refuses the start; an abort asked before this
             // point belongs to an earlier operation (impl, as `begin_op`).
             g.begin_op()?;
-            let i = g.thermal.heater(heater)?;
-            let max = g.thermal.heaters[i].cfg.max_target;
+            let i = g.peripherals.heater(heater)?;
+            let max = g.peripherals.heaters[i].cfg.max_target;
             if !(target > 0.0 && target <= max) {
                 return Err(MachineError::Refused(format!(
                     "calibration target {target} °C: must be in 0..={max}"
                 )));
             }
             if let Some(f) = fan
-                && !g.thermal.fans.iter().any(|x| x.cfg.name == f)
+                && !g.peripherals.fans.iter().any(|x| x.cfg.name == f)
             {
                 return Err(MachineError::Refused(format!("no fan `{f}`")));
             }
             if let Some(f) = fan
                 && let Some(by) = g
-                    .thermal
+                    .peripherals
                     .fans
                     .iter()
                     .find(|x| x.cfg.name == f)
@@ -6054,7 +6081,7 @@ impl Machine {
             }
             if let Some(f) = fan
                 && let Some((h, _)) = g
-                    .thermal
+                    .peripherals
                     .fans
                     .iter()
                     .find(|x| x.cfg.name == f)
@@ -6066,10 +6093,10 @@ impl Machine {
                     "fan `{f}` is linked to heater `{h}` (full power while it is hot); calibrate with a manual fan"
                 )));
             }
-            g.thermal.set_target(i, 0.0)?;
+            g.peripherals.set_target(i, 0.0)?;
             // The fan's duty before, restored afterwards.
             let before = fan.and_then(|f| {
-                g.thermal
+                g.peripherals
                     .fans
                     .iter()
                     .find(|x| x.cfg.name == f)
@@ -6080,12 +6107,12 @@ impl Machine {
         let (i, fan_before) = i;
         let r = self.calibrate_run(i, target, fan, progress, stop);
         let mut g = lock(&self.inner);
-        let h = &mut g.thermal.heaters[i];
+        let h = &mut g.peripherals.heaters[i];
         h.manual = None;
         h.record_fan = None;
         let rec = h.record.take().unwrap_or_default();
         if let Some(f) = fan
-            && let Some(x) = g.thermal.fans.iter_mut().find(|x| x.cfg.name == f)
+            && let Some(x) = g.peripherals.fans.iter_mut().find(|x| x.cfg.name == f)
         {
             x.duty = fan_before.unwrap_or(0.0);
         }
@@ -6118,7 +6145,7 @@ impl Machine {
             let temp = {
                 let g = lock(&m.inner);
                 Self::thermal_state(&g, "calibrate a heater")?;
-                g.thermal.heaters[i].temp
+                g.peripherals.heaters[i].temp
             };
             if m.abort.load(Ordering::SeqCst) || stop() {
                 return Err(MachineError::Thermal(
@@ -6153,15 +6180,15 @@ impl Machine {
         ));
         {
             let mut g = lock(&self.inner);
-            let fi = fan.and_then(|f| g.thermal.fans.iter().position(|x| x.cfg.name == f));
-            let h = &mut g.thermal.heaters[i];
+            let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
+            let h = &mut g.peripherals.heaters[i];
             h.record = Some(Vec::new());
             h.record_fan = fi;
             h.manual = Some(1.0);
         }
         let set = |m: &Machine, d: f64| {
             let mut g = lock(&m.inner);
-            g.thermal.heaters[i].manual = Some(d);
+            g.peripherals.heaters[i].manual = Some(d);
         };
         let start = clk.now();
         let limit = Duration::from_secs(3600);
@@ -6199,7 +6226,7 @@ impl Machine {
         for &with_fan in phases {
             if let Some(f) = fan {
                 let mut g = lock(&self.inner);
-                if let Some(x) = g.thermal.fans.iter_mut().find(|x| x.cfg.name == f) {
+                if let Some(x) = g.peripherals.fans.iter_mut().find(|x| x.cfg.name == f) {
                     x.duty = if with_fan { 1.0 } else { 0.0 };
                 }
             }
@@ -6217,7 +6244,7 @@ impl Machine {
             while clk.elapsed(p0) < hold {
                 clk.sleep(Duration::from_millis(250));
                 let Some(t) = read(self)? else { continue };
-                let max = lock(&self.inner).thermal.heaters[i].cfg.max_power;
+                let max = lock(&self.inner).peripherals.heaters[i].cfg.max_power;
                 let d = kiseki_thermal::control::Controller::update(
                     &mut bb,
                     &kiseki_thermal::control::ControlInput {

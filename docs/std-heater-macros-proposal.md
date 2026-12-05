@@ -96,7 +96,7 @@ PROPOSED machine interface (`kiseki-machine/src/{machine,thermal,lib}.rs`):
   file/macro line executes on timeout, stop, cancellation or failed read.
 * `Machine::turn_off_heaters(&self) -> Result<(), MachineError>`: serialize
   with target application under the inner lock; use `Inner::heaters_off` →
-  `Thermal::all_off` (resets manual drive and controller/monitor state too).
+  `Peripherals::all_off` (resets manual drive and controller/monitor state too).
   Don't reuse `job::Runner::all_off`: that also changes fans. Try zero duty
   on **every reachable** output, even after an earlier send fails. For the
   public command collect send/failed-link errors after clearing targets;
@@ -197,7 +197,7 @@ crate root:
   from a report at most 1 s old and, when work was queued at the start,
   stamped at or after the host-clock moment the poll first saw the drain
   complete, the clock read again after that poll returns (with nothing queued, the current reading counts at once): `HeaterRt::seen`/`SensorRt::seen` are host
-  `Clock` stamps written as each report is processed (a new `Thermal`, so
+  `Clock` stamps written as each report is processed (a new `Peripherals`, so
   none, after reconnect). The expiry error is `<kind> `<name>` did not read
   <a to b °C | at least a °C> within <s> s (last <t> °C | no valid reading)`.
   `RangeWait::sleep_for(now)` gives the sleep to the next poll (100 ms, never
@@ -215,7 +215,7 @@ crate root:
   fault generation moved (a stop or fault dropped the queue) or the machine
   is Faulted or Shut down.
 * `Machine::turn_off_heaters() -> Result<(), MachineError>`: under the
-  machine lock, `Inner::heaters_off_checked` -> `Thermal::all_off_checked`
+  machine lock, `Inner::heaters_off_checked` -> `Peripherals::all_off_checked`
   (`all_off`, used by every fault and shutdown, is the same pass with its
   errors dropped): targets 0, manual drive, controller and monitor reset,
   a zero-duty send attempted on every heater whose link has not failed,
@@ -223,7 +223,7 @@ crate root:
   every state; outside Connected/Configured/Ready the state is then the
   error; otherwise the unsent heaters are (`every heater target set to 0;
   zero duty not sent to: device `d`: heater `h`: <why>; ...`). Fans untouched.
-* Queue cutoff: `Thermal::off_gen`; `queue_temperature` reads it under the
+* Queue cutoff: `Peripherals::off_gen`; `queue_temperature` reads it under the
   machine lock with its checks and the queued action drops the target
   (`Ok`) when the generation has moved by the time it runs (the motion
   thread holds the machine lock there). Other queued items are untouched.
@@ -252,7 +252,7 @@ crate root:
   has already marked failed (that path is the `link failed` branch), and
   a send error on a not-yet-failed port is a race the simulator cannot
   produce deterministically, so the `set_heater` error mapping in
-  `Thermal::all_off_checked` has no test. There is no test hook.
+  `Peripherals::all_off_checked` has no test. There is no test hook.
 * Fix round tests: `range_wait_abort_before_and_after_the_first_poll`
   (the poll consumes the flag), `range_wait_abort_during_the_drain_consumes_the_queue_stop`
   (the dwell is ended, not run on; the next `wait_idle` and wait succeed;

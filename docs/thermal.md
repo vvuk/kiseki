@@ -12,7 +12,9 @@ PROPOSED unless marked (`docs/decisions.md`, "Thermal"). Epic ksk-11g0.
 | device: sampling, PWM, safety rules | `crates/kiseki-fw-core/src/thermal.rs`, tests `src/tests_thermal.rs` |
 | sensor models, controllers, model fit, monitor, plant | `crates/kiseki-thermal` (tests `tests/control.rs`) |
 | config `heater` / `fan` | `crates/kiseki-config/src/thermal.rs` |
-| machine: control loop, waits, calibration | `crates/kiseki-machine/src/thermal.rs`, `machine.rs` (end) |
+| machine: heater control, runaway monitor | `crates/kiseki-machine/src/heater.rs` |
+| machine: report loop, fans, sensors, LEDs, all-off | `crates/kiseki-machine/src/peripherals.rs` |
+| machine: waits, calibration | `crates/kiseki-machine/src/machine.rs` (end) |
 | simulator plant + fault injection | `crates/kiseki-sim/src/thermal.rs`, `kiseki-machine/src/sim.rs::thermal_spec` |
 | STM32 ADC and outputs | `fw/kiseki-fw-stm32/src/adc.rs`, `hal.rs` (`impl Thermal`) |
 | end-to-end tests | `kiseki-host/tests/thermal.rs` (protocol), `kiseki-machine/tests/thermal.rs`, `kiseki-gcode/tests/gcode.rs` |
@@ -80,7 +82,7 @@ same code):
 **Host**: sensor models turn raw sums into °C and back; the machine
 configures each heater's raw limits from the model at bring-up, runs the
 controller once per report and sends the duty **with a deadline 2 s after
-the report's device tick** (`kiseki_machine::thermal::HOLD`), runs the
+the report's device tick** (`kiseki_machine::heater::HOLD`), runs the
 °C-level runaway monitor, and turns every heater off on any machine
 fault.
 
@@ -427,13 +429,13 @@ fan "controller" output="main:FAN2" {
 }
 ```
 
-* **Where**: host side (`kiseki-machine/src/thermal.rs`, the fan loop of
-  `Thermal::process`). The host enables and releases drivers in normal
+* **Where**: host side (`kiseki-machine/src/peripherals.rs`, the fan loop of
+  `Peripherals::process`). The host enables and releases drivers in normal
   operation (the device also releases them on host loss, a `Shutdown`
   severity fault and bootloader entry), and a fan has no deadline on the
   device, so the rule needs no device support and no wire change. The
   machine tracks per stepper whether **the driver is energised**
-  (`Thermal::motor_on`), not whether this session enabled it:
+  (`Peripherals::motor_on`), not whether this session enabled it:
   * seeded at connect from what each device reports (`GetPosition.enabled`),
     so a host that restarts inside the device's host-loss timeout and
     finds the drivers still holding starts the fan on (it used to switch
@@ -495,7 +497,7 @@ temperature-sensor "bay" sensor="main:T2" {
 A board `thermistor` input read for display and for `cool` fans (part of
 ksk-ttnj; chamber heaters are not built). Nothing new on the device: every
 ADC channel is in every thermal report already; the host converts with
-the sensor model (`Thermal::sensors`, `Machine::sensors()`). The device
+the sensor model (`Peripherals::sensors`, `Machine::sensors()`). The device
 checks nothing on such a channel (its range, jump and stale rules belong
 to heaters), so a failed sensor is a **host warning**, never a fault: a
 reading outside `min-temp..max-temp` or a missing conversion makes the
@@ -843,7 +845,7 @@ at 290 °C. Config validation warns when it exceeds 1 °C at `max-temp`
 separate `min-temp` from `max-temp`. Tolerance of the part itself
 (± 1..3 % R, ± 1..2 % B: several °C at 250 °C) comes on top.
 
-**Raw limits** the machine sends (`machine::thermal::device_config`):
+**Raw limits** the machine sends (`machine::heater::device_config`):
 `raw_hot` = raw(`max-temp`); valid range from raw(`min-temp`, default 0 °C)
 to raw(`max-temp` + 40 °C); jump = 20 °C × the steepest |d raw/dT| over
 the range; runaway rise = 2 °C × the flattest slope (so 2 °C anywhere is
@@ -926,7 +928,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   "cold state"); refused while Faulted.
 * `turn_off_heaters`: every heater target 0 and zero duty sent at once,
   on every heater whose link has not failed, even after an earlier send
-  failed (the same pass as a fault's heaters-off, `Thermal::all_off_checked`);
+  failed (the same pass as a fault's heaters-off, `Peripherals::all_off_checked`);
   the heaters whose zero duty was not sent are the error. Fans untouched.
   It advances the thermal off generation: a target queued before it
   (`queue_temperature`, M104/M140 in a stream) is dropped when its print
@@ -961,7 +963,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 
 ### Host thread health and queue safety
 
-* No heater duty without live supervising threads: `Thermal::process`
+* No heater duty without live supervising threads: `Peripherals::process`
   checks `health::Health` before controlling; the motion or service
   thread having ended (an exit guard), or the service thread's heartbeat
   (every 20 ms) older than 1 s, is an alarm: duty 0 to every heater and a

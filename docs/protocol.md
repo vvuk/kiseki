@@ -12,7 +12,7 @@ Source of truth is the code; this doc explains it and records why.
 | host client, streamer, clock | `crates/kiseki-host/src/{lib,motion,clock}.rs` |
 | triggered stops: device / host relay and move | `crates/kiseki-fw-core/src/{lib,groups}.rs` / `crates/kiseki-host/src/{relay,trigger}.rs` |
 | motor enable, driver register bus: device / TMC2209 codec / host | `crates/kiseki-fw-core/src/lib.rs` / `crates/kiseki-fw-core/src/tmc_uart.rs` / `crates/kiseki-host/src/tmc2209.rs` |
-| thermal: device / host | `crates/kiseki-fw-core/src/thermal.rs` / `crates/kiseki-machine/src/thermal.rs` (design: [thermal.md](thermal.md)) |
+| thermal: device / host | `crates/kiseki-fw-core/src/thermal.rs` / `crates/kiseki-machine/src/peripherals.rs`, `heater.rs` (design: [thermal.md](thermal.md)) |
 | dynamic (JSON) calls | `crates/kiseki-host/src/dynamic.rs` |
 | end-to-end tests | `crates/kiseki-host/tests/e2e.rs`, `tests/triggered.rs` |
 

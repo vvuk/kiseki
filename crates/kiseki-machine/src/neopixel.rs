@@ -5,7 +5,7 @@
 //! Addressable LED chains (`neopixel`): the colours of every LED, the
 //! frame bytes in the chain's colour order with the brightness cap, and
 //! sending them to the device (`kiseki_proto::LedWrite`, chunks latched
-//! with the last one). Owned by [`crate::thermal::Thermal`] so the
+//! with the last one). Owned by `crate::peripherals::Peripherals` so the
 //! machine's thermal pass repeats a send that failed.
 
 use crate::MachineError;

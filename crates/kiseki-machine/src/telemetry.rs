@@ -723,12 +723,17 @@ impl Machine {
                 })
                 .collect(),
             heaters: g
-                .thermal
+                .peripherals
                 .heaters
                 .iter()
                 .map(|h| h.cfg.name.clone())
                 .collect(),
-            fans: g.thermal.fans.iter().map(|f| f.cfg.name.clone()).collect(),
+            fans: g
+                .peripherals
+                .fans
+                .iter()
+                .map(|f| f.cfg.name.clone())
+                .collect(),
         }
     }
 
@@ -879,7 +884,7 @@ impl Machine {
                 alive_forwarded: g.hub.alive_forwarded(),
             },
             heaters: g
-                .thermal
+                .peripherals
                 .heaters
                 .iter()
                 .map(|h| HeaterSnap {
@@ -889,7 +894,7 @@ impl Machine {
                 })
                 .collect(),
             fans: g
-                .thermal
+                .peripherals
                 .fan_status()
                 .into_iter()
                 .map(|f| FanSnap {

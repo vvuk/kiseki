@@ -659,12 +659,12 @@ impl Inner {
         let Inner {
             devs,
             hub,
-            thermal,
+            peripherals,
             periodic,
             ..
         } = self;
         let rep = kiseki_host::trigger::run_with_idle(&mv, devs, Some(hub), &mut |d| {
-            crate::queue::host_tasks(thermal, periodic, d, clock.now(), true)
+            crate::queue::host_tasks(peripherals, periodic, d, clock.now(), true)
         });
         let rep = rep.map_err(TrigErr::Host)?;
         for i in 0..self.devs.len() {

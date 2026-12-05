@@ -37,9 +37,10 @@ sequenceDiagram
   each channel 16 times per report period (`OVERSAMPLE`) and sums them. Four
   times a second (`REPORT_HZ`) it checks every configured heater's limits on
   the sums and publishes a `ThermalReport`.
-* The host (`kiseki_machine::thermal`) converts the sums to temperatures
-  with the sensor model, runs one controller step per report, and sends the
-  duty as a `kiseki/heater/set` topic with a deadline 2 s after the report's
+* The host (`kiseki_machine::heater`, driven by
+  `kiseki_machine::peripherals`) converts the sums to temperatures with the
+  sensor model, runs one controller step per report, and sends the duty as
+  a `kiseki/heater/set` topic with a deadline 2 s after the report's
   device tick (`HOLD`).
 * The device applies the duty by software time-proportioning (heaters with a
   configurable period, 100 ms by default; fans at 100 Hz, `FAN_PWM_HZ`) and
@@ -100,7 +101,9 @@ the heat-sink fan rule.
 | host-side runaway monitor in degrees | `monitor.rs` `Monitor`, `Alarm` |
 | simulated plant | `plant.rs` `Plant` |
 | config nodes `heater`, `fan`, `temperature-sensor`, `led` | `crates/kiseki-config/src/thermal.rs` |
-| the control loop, waits, calibration | `crates/kiseki-machine/src/thermal.rs` |
+| heater control and runaway monitor | `crates/kiseki-machine/src/heater.rs` |
+| the report loop, fans, sensors, LEDs, all-off | `crates/kiseki-machine/src/peripherals.rs` |
+| waits, calibration | `crates/kiseki-machine/src/machine.rs` |
 
 Two controllers exist. **Bang-bang** switches full power around the target
 with a hysteresis band. The **model** controller uses a first-order thermal

@@ -94,9 +94,9 @@ pub struct ActionContext<'a> {
     /// The devices (requests are allowed; keep them short: the motion
     /// thread waits for the action).
     pub devices: &'a mut [Device<HubLink>],
-    /// The machine's thermal state (print-time heater targets and fan
+    /// The machine's peripherals (print-time heater targets and fan
     /// speeds); `None` for periodic tasks.
-    pub(crate) thermal: Option<&'a mut crate::thermal::Thermal>,
+    pub(crate) peripherals: Option<&'a mut crate::peripherals::Peripherals>,
 }
 
 /// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)).
@@ -142,7 +142,7 @@ pub(crate) fn run_tasks(
                 at: now,
                 now,
                 devices: devs,
-                thermal: None,
+                peripherals: None,
             };
             crate::health::catch(|| (t.f)(&mut ctx)).map_err(|p| format!("task {p}"))??;
         }
@@ -157,7 +157,7 @@ pub(crate) fn run_tasks(
 /// error (only when controlling). Never blocks: thermal sends are
 /// fire-and-forget topics.
 pub(crate) fn host_tasks(
-    thermal: &mut crate::thermal::Thermal,
+    peripherals: &mut crate::peripherals::Peripherals,
     tasks: &mut [Periodic],
     devs: &mut [Device<HubLink>],
     now: Instant,
@@ -166,7 +166,7 @@ pub(crate) fn host_tasks(
     for d in devs.iter_mut() {
         let _ = d.client.pump(Duration::ZERO);
     }
-    if let Some(a) = thermal.process(devs, control)
+    if let Some(a) = peripherals.process(devs, control)
         && control
     {
         return Err(a);
@@ -179,7 +179,7 @@ impl Inner {
     /// thermal readings and monitoring with every heater at duty 0, and
     /// the periodic tasks; errors are only logged.
     pub(crate) fn faulted_tasks(&mut self) {
-        self.thermal.process(&mut self.devs, false);
+        self.peripherals.process(&mut self.devs, false);
         if let Err(l) = self.run_periodic() {
             note!("machine: Faulted: {}", l.reason);
         }
@@ -932,7 +932,7 @@ impl Inner {
         } else if let Some(g) = &self.guard {
             g.may_extrude()
         } else {
-            self.thermal.may_keep_extruding(x)
+            self.peripherals.may_keep_extruding(x)
         }
     }
 
@@ -1355,7 +1355,7 @@ impl Inner {
             at,
             now,
             devices: &mut self.devs,
-            thermal: Some(&mut self.thermal),
+            peripherals: Some(&mut self.peripherals),
         };
         stats.actions += 1;
         let r = crate::health::catch(|| f(&mut ctx)).unwrap_or_else(Err);
