@@ -1040,7 +1040,7 @@ impl Inner {
                     .unwrap_or_default()
             );
         }
-        match self.hub.relay_log().last() {
+        match self.hub.last_relay() {
             Some(rec) => {
                 let us = |a: std::time::Instant, b: std::time::Instant| {
                     b.saturating_duration_since(a).as_micros()

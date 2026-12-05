@@ -139,7 +139,9 @@ impl CanFrameIo for SocketCanIo {
             .ok_or(TrySendError::Io(SocketCanError::BadId(f.id)))?;
         match self.sock.write_frame(&frame) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(TrySendError::Full),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                Err(TrySendError::Full)
+            }
             Err(e) if e.raw_os_error() == Some(ENOBUFS) => Err(TrySendError::Full),
             Err(e) => Err(TrySendError::Io(e.into())),
         }
@@ -147,7 +149,9 @@ impl CanFrameIo for SocketCanIo {
     fn try_recv_frame(&mut self) -> Result<Option<CanFrame>, SocketCanError> {
         match self.sock.read_frame() {
             Ok(fr) => Ok(convert(fr)),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -163,7 +167,14 @@ impl BlockingCanIo for SocketCanIo {
         }
         match self.sock.read_frame_timeout(timeout) {
             Ok(fr) => Ok(convert(fr)),
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }

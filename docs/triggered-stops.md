@@ -256,7 +256,9 @@ groups}`.
     alive is forwarded, so the motor devices' keepalive is the backstop.
   * `route_status` gives fired tick, confirmed targets, stops sent, alives
     forwarded; `relay_log` records every first relayed stop (read instant,
-    queued instant, per-target write instant); `link_stats` gives per-link
+    queued instant, per-target write instant), keeping the last
+    `MAX_LOG` (1024) records; `relay_count` counts every one,
+    `last_relay` gives the newest; `link_stats` gives per-link
     priority write counts and the longest priority wait.
   * `HubConfig::rt_priority` asks for `SCHED_FIFO` on the hub threads
     (requested by default for real machines since 2026-11-26, never for

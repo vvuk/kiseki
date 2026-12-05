@@ -143,6 +143,11 @@ impl RelayRecord {
 /// queue is full (counted).
 pub const PRIO_QUEUE: usize = 8;
 
+/// Most relay records kept ([`Hub::relay_log`]); older ones are dropped.
+/// The two readers want the recent tail (a move report) and the last one
+/// (an eddy-probe error), never the whole session.
+pub const MAX_LOG: usize = 1024;
+
 /// Most datagrams a reader keeps for its client before dropping the oldest
 /// (counted in [`HubLink::dropped`]), like the client's own event queue.
 pub const INBOX: usize = crate::MAX_EVENTS;
@@ -152,7 +157,9 @@ struct Prio {
     msg: Arc<[u8]>,
     stop: bool,
     posted: Instant,
-    /// (relay log index, target position) to stamp when written.
+    /// (relay record id, target position) to stamp when written; the id is
+    /// the record's index in the relay log (absolute, still valid when
+    /// older records are dropped).
     record: Option<(usize, usize)>,
 }
 
@@ -332,7 +339,7 @@ impl Port {
     }
 
     /// Write everything queued, with the send lock (`f`) held.
-    fn drain(&self, f: &mut TxFn, log: &Mutex<Vec<RelayRecord>>) {
+    fn drain(&self, f: &mut TxFn, log: &Mutex<RelayLog>) {
         loop {
             let Some(p) = self.prio.lock().pop_front() else {
                 return;
@@ -398,12 +405,59 @@ impl Drop for ThreadWatch {
     }
 }
 
+/// The relay log: the most recent [`MAX_LOG`] [`RelayRecord`]s, addressed
+/// by an absolute id so a queued stop can still stamp its record after
+/// older records were dropped. `len` counts every record pushed (the
+/// cumulative total), not only the retained ones.
+struct RelayLog {
+    records: VecDeque<RelayRecord>,
+    /// Absolute id of `records[0]`.
+    first: usize,
+}
+
+impl RelayLog {
+    fn new() -> Self {
+        Self {
+            records: VecDeque::new(),
+            first: 0,
+        }
+    }
+
+    /// Push a record; returns its absolute id.
+    fn push(&mut self, r: RelayRecord) -> usize {
+        let id = self.first + self.records.len();
+        self.records.push_back(r);
+        if self.records.len() > MAX_LOG {
+            self.records.pop_front();
+            self.first += 1;
+        }
+        id
+    }
+
+    fn get_mut(&mut self, id: usize) -> Option<&mut RelayRecord> {
+        self.records.get_mut(id.checked_sub(self.first)?)
+    }
+
+    /// Cumulative number of records pushed.
+    fn len(&self) -> usize {
+        self.first + self.records.len()
+    }
+
+    fn last(&self) -> Option<RelayRecord> {
+        self.records.back().cloned()
+    }
+
+    fn to_vec(&self) -> Vec<RelayRecord> {
+        self.records.iter().cloned().collect()
+    }
+}
+
 struct Shared {
     ports: Mutex<Vec<Arc<Port>>>,
     routes: Mutex<Vec<Arc<Route>>>,
     enabled: AtomicBool,
     stop: AtomicBool,
-    log: Mutex<Vec<RelayRecord>>,
+    log: Mutex<RelayLog>,
     alive_forwarded: AtomicU64,
     /// Time source, from the first attached link.
     clock: OnceLock<Clock>,
@@ -545,8 +599,7 @@ impl Shared {
                             received,
                             queued: received,
                             written: vec![None; route.targets.len()],
-                        });
-                        l.len() - 1
+                        })
                     })
                 } else {
                     None
@@ -668,7 +721,7 @@ impl Hub {
                 routes: Mutex::new(Vec::new()),
                 enabled: AtomicBool::new(true),
                 stop: AtomicBool::new(false),
-                log: Mutex::new(Vec::new()),
+                log: Mutex::new(RelayLog::new()),
                 alive_forwarded: AtomicU64::new(0),
                 clock: OnceLock::new(),
             }),
@@ -895,19 +948,24 @@ impl Hub {
         }
     }
 
-    /// Stops forwarded so far.
+    /// The most recent [`MAX_LOG`] stops forwarded.
     pub fn relay_log(&self) -> Vec<RelayRecord> {
         self.shared
             .log
             .lock()
-            .map(|l| l.clone())
+            .map(|l| l.to_vec())
             .unwrap_or_default()
     }
 
-    /// Number of stops forwarded so far (the length of
-    /// [`Hub::relay_log`], without copying it).
+    /// Stops forwarded so far (cumulative, not only the retained
+    /// [`MAX_LOG`]).
     pub fn relay_count(&self) -> usize {
         self.shared.log.lock().map(|l| l.len()).unwrap_or(0)
+    }
+
+    /// The last stop forwarded, if any.
+    pub fn last_relay(&self) -> Option<RelayRecord> {
+        self.shared.log.lock().ok().and_then(|l| l.last())
     }
 
     /// Keepalives forwarded so far.
@@ -1165,6 +1223,37 @@ mod tests {
         let _ok = hub.attach(l1).unwrap();
         assert!(matches!(hub.attach(l2), Err(HostError::ClockMismatch)));
         drop(hub);
+    }
+
+    /// Audit finding 9: the relay log keeps only the last [`MAX_LOG`]
+    /// records while `relay_count` stays cumulative, and `last_relay`
+    /// still finds the newest after older records are dropped.
+    #[test]
+    fn the_relay_log_is_bounded_and_counts_cumulatively() {
+        let mut l = RelayLog::new();
+        let rec = |tick: u32| RelayRecord {
+            group: GroupRef { group: 0, seq: 1 },
+            trigger_tick: tick,
+            received: Instant::now(),
+            queued: Instant::now(),
+            written: vec![],
+        };
+        for tick in 0..(MAX_LOG as u32 + 10) {
+            l.push(rec(tick));
+        }
+        assert_eq!(l.len(), MAX_LOG + 10, "cumulative count");
+        let kept = l.to_vec();
+        assert_eq!(kept.len(), MAX_LOG, "bounded");
+        assert_eq!(kept[0].trigger_tick, 10, "the first 10 were dropped");
+        assert_eq!(
+            l.last().unwrap().trigger_tick,
+            MAX_LOG as u32 + 9,
+            "newest retained"
+        );
+        // An absolute id resolves through `get_mut` even after drops.
+        let id = MAX_LOG + 9;
+        assert_eq!(l.get_mut(id).unwrap().trigger_tick, MAX_LOG as u32 + 9);
+        assert!(l.get_mut(5).is_none(), "id 5 was dropped");
     }
 
     #[test]
