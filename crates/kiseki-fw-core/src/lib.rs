@@ -6,20 +6,23 @@
 //!
 //! The firmware crate for a chip family (e.g. `fw/kiseki-fw-stm32`, Embassy)
 //! provides the small traits [`Clock`], [`Pins`], [`StepOutput`], [`Sensors`] and an [`Outbox`] for
-//! outgoing messages, feeds every received datagram to [`Device::handle`] and
-//! calls [`Device::poll`] often (on a real chip, motion sampling would move to
-//! a timer interrupt; `poll` catches up on all samples that are due).
+//! outgoing messages, splits one [`Shared`] into two contexts
+//! ([`ctx::split`]) and drives them: [`MotionCtx`] (the motion interrupt, M
+//! every tick plus H's intake and one chore) and [`LinkCtx`] (thread mode:
+//! [`LinkCtx::handle`] per datagram and [`LinkCtx::pump`] for the transmit
+//! path).
 //!
 //! No allocation, no panics on any input: every error is a typed protocol
 //! response or a [`Fault`] message.
 //!
 //! Motor drivers start released; only `kiseki/motor/enable` energises one
 //! ([`StepOutput::set_enabled`]). Driver register requests
-//! (`kiseki/driver/reg`) are not answered inside [`Device::handle`]: the bus
+//! (`kiseki/driver/reg`) are not answered inside [`LinkCtx::handle`]: the bus
 //! transaction is slow (milliseconds of UART), so board code takes the job
-//! with [`Device::take_driver_job`], runs it outside any lock (the codec is
-//! in [`tmc_uart`]) and hands the result to [`Device::finish_driver_job`],
-//! which sends the reply. One job at a time; others get `Busy`.
+//! with [`LinkCtx::take_driver_job`], runs it outside the motion interrupt
+//! (the codec is in [`tmc_uart`]) and hands the result to
+//! [`LinkCtx::finish_driver_job`], which sends the reply. One job at a
+//! time; others get `Busy`.
 //!
 //! Configuration gate: a motor whose driver has a register bus
 //! ([`StepOutput::driver`] is `Some`) starts unconfigured. Until
@@ -36,7 +39,7 @@
 //! jobs carry [`DriverJob::socket`]. The board code's software UART masks
 //! interrupts for up to the reply window, so a socket transaction never
 //! overlaps anything timed by the motion tick: a socket job is accepted
-//! and taken only while [`Device::socket_quiet`] (no stream running or
+//! and taken only while [`LinkCtx::socket_quiet`] (no stream running or
 //! queued, no stop group slot in use, no pin toggle scheduled), and while
 //! one is taken, stream starts, group joins, trigger arms and pin toggles
 //! are refused with `SocketBusy`. Attaching is refused on an enabled or moving motor,
@@ -50,14 +53,13 @@
 //! `Shutdown`) if anything was moving or enabled. The device boots with
 //! [`HOST_TIMEOUT_DEFAULT_MS`]; `Off` disables it. Board code reports a
 //! link disconnect (USB port closed, DTR dropped) with
-//! [`Device::host_link_lost`]: motion stops at once (a `StopMotion`
+//! [`LinkCtx::host_link_lost`]: motion stops at once (a `StopMotion`
 //! `HostLost` fault if any ran), drivers stay enabled until the timeout,
-//! so a quick reconnect does not drop an unbraked axis. The timer counts
-//! elapsed ticks in 64 bits inside [`Device::poll`], so any timeout up to
-//! [`HOST_TIMEOUT_MAX_MS`] works across tick wraps as long as `poll` runs
-//! at least once per 2^31 ticks (268 s at 8 MHz); it runs every motion
-//! tick. The driver-configured flags are not touched: they stay set until
-//! the device resets.
+//! so a quick reconnect does not drop an unbraked axis. The elapsed ticks
+//! accrue in 64 bits in H's host watch ([`HouseCore`]), so any timeout up
+//! to [`HOST_TIMEOUT_MAX_MS`] works across tick wraps. The
+//! driver-configured flags are not touched: they stay set until the device
+//! resets.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -101,7 +103,7 @@ pub use ring::Ring;
 pub use shared::{HousePort, LinkPort, MotionPort, Ports, Shared};
 
 mod preempt;
-#[cfg(any(test, feature = "schedule"))]
+#[cfg(test)]
 mod schedule;
 #[cfg(test)]
 mod test_api;
@@ -109,6 +111,8 @@ mod test_api;
 mod tests;
 #[cfg(test)]
 mod tests_ctx;
+#[cfg(test)]
+mod tests_ctx_host_loss;
 #[cfg(test)]
 mod tests_ctx_schedule;
 #[cfg(test)]
@@ -150,7 +154,8 @@ pub trait Clock {
         self.now()
     }
 
-    /// Profiling hook: [`Device::poll`] finished `phase`. Board code may
+    /// Profiling hook: a motion tick ([`MotionCtx::tick`]) finished
+    /// `phase`. Board code may
     /// read its own timer here (the firmware's `tick-profile` build); the
     /// default does nothing and compiles away. fw-core never reads a timer
     /// for this.
@@ -167,7 +172,7 @@ pub trait Clock {
     }
 }
 
-/// The phases of [`Device::tick`] and [`Device::poll`], in order, for
+/// The phases of a motion tick ([`MotionCtx::tick`]), in order, for
 /// [`Clock::mark`]. The first six are the fast path (every motion tick);
 /// [`TickPhase::Chore`] ends the housekeeping item that followed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +206,7 @@ impl TickPhase {
     }
 }
 
-/// Housekeeping run by [`Device::tick`]: exactly one per motion tick, in
+/// Housekeeping run by [`MotionCtx::tick`]: exactly one per motion tick, in
 /// the fixed [`CHORE_ROTATION`] (ksk-2v2n). Everything that is not needed
 /// for step timing, the pin schedule or the trigger latency is here; each
 /// item is time-based (it does what is due at `now`), so running it less
@@ -235,7 +240,7 @@ impl Chore {
     }
 }
 
-/// Rotation of [`Device::tick`]: slot `n % 8` at the `n`-th call. Thermal
+/// Rotation of [`MotionCtx::tick`]: slot `n % 8` at the `n`-th call. Thermal
 /// and credits every 4 ticks, the rest every 8 (at 20 kHz, the H723: 200 us
 /// and 400 us; at 10 kHz, a G0 burst image: 400 us and 800 us; at 5 kHz, a
 /// G0 timed image: 800 us and 1.6 ms). PROPOSED (docs/decisions.md).
@@ -369,7 +374,7 @@ pub trait StepOutput {
 }
 
 /// A driver register transaction for board code to run
-/// ([`Device::take_driver_job`]).
+/// ([`LinkCtx::take_driver_job`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DriverJob {
     /// Motor index.
@@ -610,6 +615,7 @@ pub struct Counters {
 /// published, in a fixed order, so behaviour equals the single-lock
 /// device. Boards that run the cores in separate contexts (steps 3 and 4)
 /// call the cores directly instead.
+#[cfg(test)]
 #[derive(Debug)]
 pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     hal: H,
@@ -621,6 +627,7 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     l: LinkCore<M, Q, P>,
 }
 
+#[cfg(test)]
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
     /// Create a device.
     pub fn new(hal: H, cfg: Config) -> Self {
@@ -692,18 +699,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.h.has_news(mw, lw) {
             let mut hp = self.sh.house();
             self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
-        }
-        self.settled();
-    }
-
-    /// Clear `Shared::unsettled` unless M has news it has not taken in (H
-    /// can raise a stop while it takes in L's commands, after M's intake
-    /// above): the busy fast path skips M's intake on a settled device,
-    /// and the idle shortcut skips M altogether.
-    fn settled(&mut self) {
-        let (_, hw, lw) = self.sh.words();
-        if !self.m.news_unseen(hw, lw) {
-            self.sh.mark_settled();
         }
     }
 
@@ -1053,14 +1048,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// [`Device::tick`], and whether the chore left the link something to
     /// send ([`Device::set_link_deferred`]: board code then runs
-    /// [`Device::link_work`] in thread mode). Only a chore hands the link
-    /// anything, and every handover announces news, so a chore that
-    /// announced nothing answers `false` without looking at the ring.
+    /// [`Device::link_work`] in thread mode).
     pub fn tick_link(&mut self, out: &mut impl Outbox) -> (Chore, bool) {
         let now = self.fast_path(out);
         let c = self.next_chore();
-        // The fast path just left everything settled (both of its
-        // branches), so the chore needs no intake first.
+        // The fast path settles, so the chore needs no intake first.
         let announced = self.chore(c, now, out);
         self.hal.mark(TickPhase::Chore);
         (c, announced && self.sh.house_msgs_pending())
@@ -1074,70 +1066,35 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// The fast path of [`Device::tick`]: M (pins, motion, triggers, its
     /// reports), then L publishes the fault records. Returns `now`.
     pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
-        let unsettled = self.sh.unsettled();
-        if !unsettled && self.m.idle() {
-            // Idle: what `MotionCore::fast_path` does with nothing to do,
-            // without building M's port. Two byte loads: nothing was
-            // announced since the last settle (`Shared::unsettled`: every
-            // news bump sets it, every settle took everything in), so M,
-            // H and L have nothing new, and M has no pin, stream, group or
-            // command backlog.
-            #[cfg(test)]
-            {
-                let (_, hw, lw) = self.sh.words();
-                assert!(self.m.quiet(hw, lw), "idle shortcut with news for M");
-                let (mw, _, lw) = self.sh.words();
-                assert!(!self.h.has_news(mw, lw), "idle shortcut with news for H");
-            }
-            self.hal.mark(TickPhase::MotionIntake);
-            let now = self.hal.now();
-            self.hal.mark(TickPhase::Pins);
-            self.hal.mark(TickPhase::Motion);
-            self.hal.mark(TickPhase::Groups);
-            self.hal.mark(TickPhase::HouseIntake);
-            self.l.flush_faults(self.sh.topic_seq(), out);
-            self.hal.mark(TickPhase::Reports);
-            return now;
-        }
-        self.fast_path_busy(out, unsettled)
+        self.fast_path_busy(out)
     }
 
-    /// [`Device::fast_path`] with something to do (out of line: the idle
-    /// path stays a few instructions).
+    /// [`Device::fast_path`], out of line. This test-only wrapper has no
+    /// "nothing new" shortcut (that shortcut was the step-2 wrapper's):
+    /// every entry point runs its core and then settles, which is correct
+    /// for the step-2 tests.
     #[inline(never)]
-    fn fast_path_busy(&mut self, out: &mut impl Outbox, unsettled: bool) -> Tick {
-        // M's news word, needed only when something was announced before
-        // this tick (otherwise any announcement now is M's own).
-        let before = if unsettled {
-            self.sh.words().0.news()
-        } else {
-            0
-        };
+    fn fast_path_busy(&mut self, out: &mut impl Outbox) -> Tick {
+        let before = self.sh.words().0.news();
         let now = {
             let mut mp = self.sh.motion();
-            self.m.fast_path(&mut self.hal, &mut mp, out, unsettled)
+            self.m.fast_path(&mut self.hal, &mut mp, out, true)
         };
-        // Nothing announced before or during this tick: nothing to settle
-        // (one byte load).
-        if self.sh.unsettled() {
-            self.fast_path_settle(out, unsettled, before);
-        }
+        self.fast_path_settle(out, before);
         self.hal.mark(TickPhase::HouseIntake);
         self.l.flush_faults(self.sh.topic_seq(), out);
         self.hal.mark(TickPhase::Reports);
         now
     }
 
-    /// The rest of [`Device::fast_path_busy`] when something was announced
-    /// (out of line). Without `unsettled`, the flag was set by M during
-    /// this tick: only M's news word changes on M's path.
+    /// H and L take in what M published this tick, then a full settle for
+    /// whatever another entry point left unsent.
     #[inline(never)]
-    fn fast_path_settle(&mut self, out: &mut impl Outbox, unsettled: bool, before: u32) {
+    fn fast_path_settle(&mut self, out: &mut impl Outbox, before: u32) {
         let (mw, _, lw) = self.sh.words();
-        // Without `unsettled` the flag was set by M during this tick, and
-        // M announces only on its own news word: `mw.news() != before`.
-        if !unsettled || mw.news() != before {
-            // H disarms heaters after an M fault (same tick, as before).
+        if mw.news() != before {
+            // M announced during this tick: H disarms heaters after an M
+            // fault (same tick, as before), L collects the fault record.
             if self.h.has_news(mw, lw) {
                 let mut hp = self.sh.house();
                 self.h.absorb(&mut self.hal, &mut hp, out, 0);
@@ -1145,31 +1102,21 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let mut lp = self.sh.link();
             self.l.collect_faults(&mut lp);
         }
-        if unsettled {
-            // Another entry point announced news without settling it
-            // (`halt`, the job calls): take it in now.
-            let send = if self.defer_link { 0 } else { usize::MAX };
-            self.settle_with(out, send);
-        }
-        // M took in everything (bounded backlog stays M's news), H and L
-        // took in what M published this tick.
-        self.settled();
+        // Whatever is left (`halt`, the job calls): take it in now.
+        let send = if self.defer_link { 0 } else { usize::MAX };
+        self.settle_with(out, send);
     }
 
     /// Run housekeeping item `c` for `now` ([`Chore::Board`]: nothing;
-    /// [`Chore::EddyProbeFlush`] is L's). Takes in whatever was announced
-    /// since the last settle first.
+    /// [`Chore::EddyProbeFlush`] is L's). Settles before the chore.
     pub fn housekeeping(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
-        if self.sh.unsettled() {
-            let send = if self.defer_link { 0 } else { usize::MAX };
-            self.settle_with(out, send);
-        }
+        let send = if self.defer_link { 0 } else { usize::MAX };
+        self.settle_with(out, send);
         self.chore(c, now, out);
     }
 
-    /// One chore, everything settled before (one dispatch; an idle H chore
-    /// costs what it did before the split plus one byte load).
-    /// Returns whether H announced something (and it was settled).
+    /// One chore, everything settled before it (asserted in tests).
+    /// Settles what the chore handed over afterwards.
     #[inline(always)]
     fn chore(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) -> bool {
         #[cfg(test)]
@@ -1195,14 +1142,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 .run_host_watch(&mut self.hal, &mut self.sh.house(), now),
             Chore::Sensors => self.h.run_sensors(&mut self.hal, &mut self.sh.house(), now),
         }
-        // Only H ran: the others have something new only if it announced
-        // something.
-        if self.sh.unsettled() {
-            let send = if self.defer_link { 0 } else { usize::MAX };
-            self.settle_with(out, send);
-            return true;
-        }
-        false
+        // Only H ran: settle what it handed over. (`true`: see
+        // [`Device::tick_link`]; the "announced" distinction is gone with
+        // the step-2 shortcut, and no caller of this test-only wrapper
+        // reads the flag.)
+        let send = if self.defer_link { 0 } else { usize::MAX };
+        self.settle_with(out, send);
+        true
     }
 
     /// Board code: the thread-mode supervisor stalled. Every heater off
@@ -1250,19 +1196,17 @@ impl Outbox for DynOutbox<'_> {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct NullOutbox {
-    /// Grants asked for (tests: must stay 0).
-    #[cfg(test)]
+    /// Grants asked for (must stay 0 in `Device::settle_quiet`).
     asked: u32,
 }
 
+#[cfg(test)]
 impl Outbox for NullOutbox {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
-        #[cfg(test)]
-        {
-            self.asked += 1;
-        }
+        self.asked += 1;
         Err(OutboxFull)
     }
     fn commit(&mut self, _len: usize) {}

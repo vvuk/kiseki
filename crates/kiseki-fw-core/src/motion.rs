@@ -15,9 +15,11 @@
 use crate::Queued;
 use crate::groups::{Group, Trigger, Watch};
 use crate::shared::{
-    ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, HouseWords, LinkWords, MotionPort, STOP_HALT,
-    STOP_HEAT, STOP_MOTION, STOP_RELEASE, StopSeen,
+    ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, MotionPort, STOP_HALT, STOP_HEAT,
+    STOP_MOTION, STOP_RELEASE, StopSeen,
 };
+#[cfg(test)]
+use crate::shared::{HouseWords, LinkWords};
 use crate::{
     Clock, EddyProbes, MAX_EDDY_PROBES, MAX_GROUPS, Outbox, Pins, StepOutput, Thermal, TickPhase,
     send_topic_with, send_with,
@@ -52,7 +54,7 @@ pub(crate) enum MotionCmd {
     List(Header),
     Disarm(Header, GroupRef),
     ClearFault,
-    /// [`Device::lock_out`] raised in another context.
+    /// `lock_out` raised in another context.
     LockOut(Fault),
 }
 
@@ -187,6 +189,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
 
     // ------------------------------------------------------------ getters
 
+    #[cfg(test)]
     pub(crate) fn fault(&self) -> Option<Fault> {
         self.fault
     }
@@ -359,36 +362,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.absorb_news(hal, p, &mut crate::DynOutbox(out), max, news)
     }
 
-    /// No pin toggle, stream, group or command backlog (one byte load).
-    /// With nothing announced since the last settle (`Shared::unsettled`)
-    /// this is [`MotionCore::quiet`].
-    #[inline(always)]
-    pub(crate) fn idle(&self) -> bool {
-        !self.busy
-    }
-
+    /// Whether [`MotionCore::absorb`] has anything to take in (the step-2
+    /// test wrapper's settle), the same two loads, without a port.
     #[cfg(test)]
-    /// Nothing to do this tick: no pin toggle, stream or group, and nothing
-    /// new to take in ([`MotionCore::fast_path`] would only read the
-    /// clock).
-    #[inline(always)]
-    pub(crate) fn quiet(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
-        // `busy` includes `backlog`: the news check skips it.
-        !self.busy && lw.news_m() == self.seen_news && self.seen_h.same(hw.stop.load_relaxed())
-    }
-
-    /// Whether [`MotionCore::absorb`] has anything to take in (the same
-    /// two loads, without a port).
     #[inline(always)]
     pub(crate) fn has_news(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
         lw.news_m() != self.seen_news || self.backlog || !self.seen_h.same(hw.stop.load_relaxed())
-    }
-
-    /// News for M not taken in yet (L's news word or H's stop word moved;
-    /// the backlog does not count).
-    #[inline(always)]
-    pub(crate) fn news_unseen(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
-        lw.news_m() != self.seen_news || !self.seen_h.same(hw.stop.load_relaxed())
     }
 
     #[inline(never)]
@@ -766,8 +745,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.publish_summary(p);
     }
 
-    /// Board code: the motion interrupt overran its budget (see
-    /// [`crate::Device::tick_overrun`]).
+    /// Board code: the motion interrupt overran its budget.
     pub(crate) fn tick_overrun<H: MotionHal>(
         &mut self,
         hal: &mut H,
@@ -785,8 +763,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
 
     /// Latch `f` with the tick-overrun lock-out: raised at once, replaces
-    /// any latched fault, never cleared until reset (main's
-    /// `Device::lock_out`, ksk-dhie step 1).
+    /// any latched fault, never cleared until reset ([`MotionCtx::lock_out`],
+    /// ksk-dhie step 1).
     pub(crate) fn lock_out<H: MotionHal>(
         &mut self,
         hal: &mut H,
@@ -1063,11 +1041,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// The fast path: absorb (bounded), then pins, motion, triggers and
     /// the group reports. Returns `now`. Faults go to L's ring.
     ///
-    /// `maybe_news`: something was announced since the last settle
-    /// (`Shared::unsettled`). Without it M's news words are unchanged
-    /// since M last took them in (every announcement sets the flag; a
-    /// settle clears it only with M's news taken in, `Device::settled`),
-    /// so only a command backlog can need the intake.
+    /// `maybe_news`: something was announced since M last took its news in.
+    /// Every caller (the split contexts and the test wrapper) passes
+    /// `true`, so the `false` branch is unreachable today; without it M's
+    /// news words would be unchanged since M last took them in, so only a
+    /// command backlog could need the intake.
     pub(crate) fn fast_path<H: MotionHal>(
         &mut self,
         hal: &mut H,

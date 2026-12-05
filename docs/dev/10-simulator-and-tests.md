@@ -38,8 +38,8 @@ the hardware test queue (below and chapter 12).
 
 Code: [`crates/kiseki-sim/src/lib.rs`](../../crates/kiseki-sim/src/lib.rs).
 
-A simulated device is fw-core's `Device` plus simulated hardware behind the
-HAL traits:
+A simulated device is fw-core's split contexts (`MotionCtx` and `LinkCtx`,
+as the firmware runs them) plus simulated hardware behind the HAL traits:
 
 | part | what it models | where |
 |---|---|---|
@@ -142,7 +142,7 @@ lock-free exchanges of chapter 5 hold under that:
 
 | layer | what it does | where |
 |---|---|---|
-| cores one at a time | drives the three cores in hand-written adversarial orders through `Device::run_m`, `run_h`, `run_l_*` (feature `schedule`): ring edges, stop epochs, lock-out re-send, bounded drain, starved link work | `tests_schedule.rs`, `schedule.rs` |
+| cores one at a time | drives the three cores in hand-written adversarial orders through `Device::run_m`, `run_h`, `run_l_*` (test builds only): ring edges, stop epochs, lock-out re-send, bounded drain, starved link work | `tests_schedule.rs`, `schedule.rs` |
 | preemption inside L | L calls `preempt::point` after each announcement it makes and between the steps of its transmit path; the tests run the interrupt's work exactly at a chosen point. Outside tests the hook is empty | `tests_ctx_schedule.rs`, `preempt.rs` |
 | whole stack, interleaved | end-to-end streaming with `SimSchedule::Interleaved` | `crates/kiseki-host/tests/e2e.rs` |
 

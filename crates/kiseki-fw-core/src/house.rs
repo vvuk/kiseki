@@ -13,9 +13,11 @@
 //! here.
 
 use crate::shared::{
-    ACTIVE, ENABLED, G_PINS, HouseMsg, HousePort, LinkWords, MotionWords, STOP_HALT, STOP_HEAT,
-    STOP_MOTION, STOP_RELEASE, StopSeen,
+    ACTIVE, ENABLED, G_PINS, HouseMsg, HousePort, STOP_HALT, STOP_HEAT, STOP_MOTION, STOP_RELEASE,
+    StopSeen,
 };
+#[cfg(test)]
+use crate::shared::{LinkWords, MotionWords};
 use crate::thermal::ThermalCore;
 use crate::{
     CHORE_ROTATION, Chore, Clock, MAX_SENSORS, Outbox, Sensors, Thermal, chore_spacing, send_with,
@@ -142,6 +144,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn host_timeout(&self) -> HostTimeout {
         self.host.timeout
     }
@@ -149,6 +152,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
     pub(crate) fn host_limit(&self) -> Option<u64> {
         self.host.limit_ticks
     }
+    #[cfg(test)]
     pub(crate) fn thermal_refused(&self) -> u32 {
         self.thermal.refused
     }
@@ -224,7 +228,8 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
     }
 
     /// Whether [`HouseCore::absorb`] has anything to take in (the same
-    /// two loads, without a port).
+    /// two loads, without a port; the step-2 test wrapper's settle).
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn has_news(&self, mw: &MotionWords<M>, lw: &LinkWords<M>) -> bool {
         lw.news_h() != self.seen_news_l || mw.news() != self.seen_news_m || self.backlog

@@ -38,11 +38,14 @@ The same cores run in two arrangements:
 
 * `ctx.rs` splits them into `MotionCtx` (M and H) and `LinkCtx` (L), each
   for its own execution context, with no lock between them. **The firmware
-  runs this.**
-* `Device` in `lib.rs` wraps all three under one lock and settles every
-  exchange within a call. **The simulator and most tests run this.** With
-  the `schedule` feature the cores can also be run one at a time in any
-  order, which the adversarial tests use (chapter 10).
+  and the simulator run this.**
+* `Device` in `lib.rs` (`#[cfg(test)]`, in no image and not in the
+  simulator) wraps all three under one lock and settles every exchange
+  within a call. Most of fw-core's functional tests run this; its
+  `schedule.rs` runs the cores one at a time in any order for the
+  core-level adversarial tests (chapter 10). The order-sensitive safety
+  tests (host loss, thermal fault, heater deadline, preemption schedules)
+  run on the split contexts (`tests_ctx*.rs`).
 
 ## Execution contexts
 

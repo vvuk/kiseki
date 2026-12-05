@@ -8,15 +8,15 @@
 //! about 118 µs at 400 kHz. So nothing here touches the bus. Board code
 //! runs a thread-mode sampling task that
 //!
-//! * takes a configuration job ([`crate::Device::take_eddy_probe_job`]), writes
+//! * takes a configuration job ([`crate::LinkCtx::take_eddy_probe_job`]), writes
 //!   the registers and hands the result back
-//!   ([`crate::Device::finish_eddy_probe_job`], which sends the reply), and
+//!   ([`crate::LinkCtx::finish_eddy_probe_job`], which sends the reply), and
 //! * polls the chip and pushes every new conversion, or the error it got
-//!   instead, with [`crate::Device::eddy_probe_sample`] (a few µs under the
+//!   instead, with [`crate::LinkCtx::eddy_probe_sample`] (a few µs under the
 //!   device lock).
 //!
 //! The trigger check (`TriggerCondition::EddyProbe`) and the stale check run in
-//! [`crate::Device::poll`] (the motion tick) on the latest pushed sample:
+//! [`crate::MotionCtx::tick`] (the motion tick) on the latest pushed sample:
 //! raw counts against a raw threshold, no float, constant work. The
 //! frequency to height map is host knowledge.
 
@@ -43,7 +43,7 @@ pub trait EddyProbes {
 }
 
 /// An eddy probe configuration for board code to apply
-/// ([`crate::Device::take_eddy_probe_job`]).
+/// ([`crate::LinkCtx::take_eddy_probe_job`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EddyProbeJob {
     /// EddyProbe index.

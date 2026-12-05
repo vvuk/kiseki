@@ -18,7 +18,7 @@ pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
 
 use kiseki_fw_core::{
-    Clock, Config, Device, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,
+    Clock, Config, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,
 };
 use kiseki_link::BlockingLink;
 use kiseki_proto::{DriverInfo, DriverKind, InputPull, LinkKind, Tick};
@@ -287,7 +287,7 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
     pub eddy_probe: Option<SimEddyProbeSpec>,
-    /// Latched with `Device::lock_out` right after start, in order, as
+    /// Latched with `MotionCtx::lock_out` right after start, in order, as
     /// the firmware does for a failed priority or boot check (the last
     /// one is the fault the device holds).
     pub boot_lock_out: Vec<kiseki_proto::Fault>,
@@ -1089,9 +1089,6 @@ impl Sensors for SimHal {
     }
 }
 
-/// The simulated device type with `M` motors.
-pub type SimDevice<const M: usize> = Device<SimHal, M, SIM_QUEUE, SIM_PIN_SLOTS>;
-
 /// Outgoing messages plus one grant buffer sized to the link's MTU, at
 /// most `cap` queued; topics leave the last `reserve` slots to replies.
 struct VecOut(Vec<Vec<u8>>, Vec<u8>, usize, usize);
@@ -1261,15 +1258,15 @@ impl SimHandle {
     }
 
     /// Test hook: the link reports a host disconnect (as a USB port close
-    /// or DTR drop would): `Device::host_link_lost`.
+    /// or DTR drop would): `LinkCtx::host_link_lost`.
     pub fn host_disconnect(&self) {
         self.disconnect.store(true, Ordering::Relaxed);
     }
 
     /// Test hook: the firmware's motion-interrupt overrun guard trips
-    /// (`Device::tick_overrun`, as `kiseki-fw-stm32/src/motion.rs` does):
+    /// (`MotionCtx::tick_overrun`, as `kiseki-fw-stm32/src/motion.rs` does):
     /// `TickOverrun` latched until the simulator ends, and from then on the
-    /// motion tick no longer runs `Device::poll`; requests are still
+    /// motion tick no longer runs `MotionCtx::tick`; requests are still
     /// answered.
     pub fn inject_tick_overrun(&self) {
         self.overrun.store(true, Ordering::Relaxed);
@@ -1365,11 +1362,11 @@ struct Hooks {
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
-    /// `Device::host_active`, updated after every handle/service (read by
+    /// `LinkCtx::host_active`, updated after every handle/service (read by
     /// the CAN side: a device with a live host refuses an unforced reset).
     host_alive: Arc<AtomicBool>,
     /// The identify reply datagram for CAN identity-by-key, from the
-    /// state-free `Device::identity` (set when the device is built).
+    /// state-free `LinkCtx::identity` (set when the device is built).
     identity: Arc<Mutex<Vec<u8>>>,
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
@@ -1398,8 +1395,9 @@ fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
 trait Core: Send {
     /// A received datagram (dropped while muted).
     fn handle(&mut self, msg: &[u8]);
-    /// Test hooks, `Device::poll`, step-limit fault, driver bus job; then
-    /// everything to send goes to `send` (nothing while muted).
+    /// Test hooks, the motion tick (`MotionCtx::tick`), step-limit fault,
+    /// driver bus job; then everything to send goes to `send` (nothing
+    /// while muted).
     fn service(&mut self, send: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String>;
     /// `kiseki/bootloader/enter` was accepted (and its reply sent by the
     /// last `service`): the device goes away.
@@ -2141,7 +2139,7 @@ where
 }
 
 /// Spawn the simulator in `link`'s virtual-time world: no thread. The
-/// device runs `Device::poll` at every motion tick of its own (drifting)
+/// device runs `MotionCtx::tick` at every motion tick of its own (drifting)
 /// clock, as the firmware's motion-tick interrupt does, and handles each
 /// datagram the moment it is delivered. Ends (and closes its link) when
 /// stopped or when the link fails.

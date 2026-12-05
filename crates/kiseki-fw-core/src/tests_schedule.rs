@@ -191,8 +191,8 @@ impl StreamMark {
 }
 
 /// An entry point that does not settle itself (`halt`) is still taken in
-/// by every core on the next tick (`Shared::unsettled`): the halted
-/// motor's stop Credit goes out.
+/// by every core on the next tick (the wrapper settles on every entry
+/// point): the halted motor's stop Credit goes out.
 #[test]
 fn an_unsettled_entry_point_is_taken_in_next_tick() {
     let mut d = dev();

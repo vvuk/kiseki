@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Stop-group and trigger state (see `docs/triggered-stops.md`). The logic
-//! lives in `Device`; this module holds the fixed-size per-slot state.
+//! lives in [`MotionCore`] (M); this module holds the fixed-size per-slot
+//! state.
 
 use kiseki_proto::{GroupRef, StopCause, Tick};
 

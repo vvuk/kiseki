@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The USB link: CDC-ACM serial carrying the `kiseki_link::cobs` stream
-//! framing, feeding `kiseki_fw_core::Device`.
+//! framing, feeding the link context (`kiseki_fw_core::LinkCtx`).
 //!
-//! * [`rx_loop`]: USB packets -> frame decoder -> `Device::handle` on the
+//! * [`rx_loop`]: USB packets -> frame decoder -> `LinkCtx::handle` on the
 //!   link side (`motion::with_link`). Replies go into the outgoing
-//!   channel; `Device::poll` runs in the motion interrupt, not here. A
+//!   channel; `MotionCtx::tick` runs in the motion interrupt, not here. A
 //!   request is handled only with a transmit slot free
 //!   (`outbox::wait_room`), so its reply is never dropped.
 //! * [`tx_loop`] encodes each datagram from the channel (replies and the

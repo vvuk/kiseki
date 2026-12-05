@@ -200,24 +200,24 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     }
 
     /// The motion interrupt overran its budget (see
-    /// [`Device::tick_overrun`]).
+    /// `tick_overrun`).
     pub fn tick_overrun<H: MotionHal>(&mut self, hal: &mut H, cost: u32) {
         self.m.tick_overrun(hal, &mut self.mp, cost);
     }
 
     /// The thread-mode supervisor stalled (H's, see
-    /// [`Device::supervisor_lost`]).
+    /// `supervisor_lost`).
     pub fn supervisor_lost<H: HouseHal>(&mut self, hal: &mut H) {
         self.h.supervisor_lost(hal, &mut self.hp);
     }
 
     /// Board code in the motion interrupt (or before it starts): latch
-    /// `f` with the tick-overrun lock-out (see [`Device::lock_out`]).
+    /// `f` with the tick-overrun lock-out (see `lock_out`).
     pub fn lock_out<H: MotionHal>(&mut self, hal: &mut H, f: Fault) {
         self.m.lock_out(hal, &mut self.mp, f);
     }
 
-    /// Immediate halt from the motion context (see [`Device::halt`]).
+    /// Immediate halt from the motion context (see `halt`).
     pub fn halt<H: MotionHal>(&mut self, hal: &mut H) {
         let now = hal.now();
         self.m.halt(&mut self.mp, now);
@@ -279,7 +279,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     }
 
     /// [`LinkCtx::handle`] with the segment arithmetic done before
-    /// (`prep.work(msg)`, see [`Device::handle_prepared`]).
+    /// (`prep.work(msg)`, see `handle_prepared`).
     pub fn handle_prepared<H: LinkHal>(
         &mut self,
         hal: &mut H,
@@ -393,11 +393,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.led_poll(hal, now)
     }
 
-    /// See [`Device::bootloader_pending`].
+    /// See `bootloader_pending`.
     pub fn bootloader_pending(&self) -> bool {
         self.l.bootloader_pending()
     }
-    /// See [`Device::host_active`].
+    /// See `host_active`.
     pub fn host_active(&self) -> bool {
         self.l.host_seen() && !self.p.hw().host_expired()
     }
@@ -406,15 +406,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn host_heard(&self) -> (u32, Tick) {
         self.p.lw().heard()
     }
-    /// See [`Device::host_link_lost`] (heater pins forced off by L at once).
+    /// See `host_link_lost` (heater pins forced off by L at once).
     pub fn host_link_lost<H: LinkHal>(&mut self, hal: &mut H) {
         self.l.host_link_lost(hal, &mut self.p);
     }
-    /// See [`Device::identity`].
+    /// See `identity`.
     pub fn identity<H: LinkHal>(&self, hal: &H) -> kiseki_proto::Identity {
         self.l.identity(hal)
     }
-    /// See [`Device::capabilities`].
+    /// See `capabilities`.
     pub fn capabilities<H: LinkHal>(&self, hal: &H) -> Capabilities {
         self.l.capabilities(hal)
     }
@@ -441,23 +441,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn motor_enabled(&self, motor: u8) -> bool {
         self.p.mw().status(usize::from(motor)) & shared::ENABLED != 0
     }
-    /// See [`Device::motion_idle`].
+    /// See `motion_idle`.
     pub fn motion_idle(&self) -> bool {
         self.l.motion_idle(&self.p)
     }
-    /// See [`Device::socket_quiet`].
+    /// See `socket_quiet`.
     pub fn socket_quiet(&self) -> bool {
         self.l.socket_quiet(&self.p)
     }
-    /// See [`Device::take_driver_job`].
+    /// See `take_driver_job`.
     pub fn take_driver_job(&mut self) -> Option<DriverJob> {
         self.l.take_driver_job(&self.p)
     }
-    /// See [`Device::take_socket_job`].
+    /// See `take_socket_job`.
     pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
         self.l.take_socket_job(&self.p, out)
     }
-    /// See [`Device::finish_driver_job`].
+    /// See `finish_driver_job`.
     pub fn finish_driver_job<H: LinkHal>(
         &mut self,
         hal: &H,
@@ -467,27 +467,27 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.finish_driver_job(&self.p, result, out);
         self.l.publish_gates(hal, &self.p);
     }
-    /// See [`Device::cancel_driver_job`].
+    /// See `cancel_driver_job`.
     pub fn cancel_driver_job(&mut self) {
         self.l.cancel_driver_job(&self.p);
     }
-    /// See [`Device::take_eddy_probe_job`].
+    /// See `take_eddy_probe_job`.
     pub fn take_eddy_probe_job(&mut self) -> Option<EddyProbeJob> {
         self.l.take_eddy_probe_job()
     }
-    /// See [`Device::finish_eddy_probe_job`].
+    /// See `finish_eddy_probe_job`.
     pub fn finish_eddy_probe_job(&mut self, result: EddyProbeConfigResult, out: &mut impl Outbox) {
         self.l.finish_eddy_probe_job(&self.p, result, out);
     }
-    /// See [`Device::cancel_eddy_probe_job`].
+    /// See `cancel_eddy_probe_job`.
     pub fn cancel_eddy_probe_job(&mut self) {
         self.l.cancel_eddy_probe_job();
     }
-    /// See [`Device::eddy_probe_config`].
+    /// See `eddy_probe_config`.
     pub fn eddy_probe_config(&self, eddy_probe: u8) -> Option<EddyProbeConfig> {
         self.l.eddy_probe_config(eddy_probe)
     }
-    /// See [`Device::eddy_probe_sample`].
+    /// See `eddy_probe_sample`.
     pub fn eddy_probe_sample(
         &mut self,
         eddy_probe: u8,
@@ -497,19 +497,19 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l
             .eddy_probe_sample(&self.p, eddy_probe, read_tick, reading);
     }
-    /// See [`Device::eddy_probe_poll_time`].
+    /// See `eddy_probe_poll_time`.
     pub fn eddy_probe_poll_time(&mut self, eddy_probe: u8, dur_us: u32, interval_us: u32) {
         self.l.eddy_probe_poll_time(eddy_probe, dur_us, interval_us);
     }
-    /// See [`Device::clear_fault`].
+    /// See `clear_fault`.
     pub fn clear_fault(&mut self) -> Option<Fault> {
         self.l.clear_fault(&mut self.p)
     }
-    /// See [`Device::motion_stalled`].
+    /// See `motion_stalled`.
     pub fn motion_stalled<H: LinkHal>(&mut self, hal: &mut H) {
         self.l.motion_stalled(hal, &mut self.p);
     }
-    /// See [`Device::lock_out`], raised from thread mode.
+    /// See `lock_out`, raised from thread mode.
     ///
     /// M owns the lock-out: it is forwarded ([`MotionCmd`]) and latched on
     /// M's next tick. `false`: the command queue is full, call again.

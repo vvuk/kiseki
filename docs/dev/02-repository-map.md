@@ -116,7 +116,7 @@ client (`client.rs`, `console.rs`).
 | [`kiseki-proto`](../../crates/kiseki-proto/src/lib.rs) | the wire types, which are the schema; the endpoint and topic tables (`ENDPOINTS`, `TOPICS_OUT`, `TOPICS_IN`); `SCHEMA_HASH`; `Header`, `encode`, `decode`; the stable identify in `identity.rs`; the `kiseki-schema-dump` binary | the `kiseki_endpoints!` table near the end of `lib.rs` |
 | [`kiseki-motion-eval`](../../crates/kiseki-motion-eval/src/lib.rs) | the one definition of how a segment becomes motor position: `Segment`, `validate`, `prepare`, `Evaluator` | the module documentation at the top of `lib.rs` |
 | [`kiseki-link`](../../crates/kiseki-link/src/lib.rs) | the `Link` trait; stream framing (`cobs.rs`); CAN framing (`can.rs`) and discovery (`can_discovery.rs`); host-side links: in-memory (`mem.rs`), virtual-time (`vlink.rs`), serial (`serial.rs`), SocketCAN | `lib.rs` for the traits, then `cobs.rs` |
-| [`kiseki-fw-core`](../../crates/kiseki-fw-core/src/lib.rs) | all device logic that does not touch hardware, as three cores (`motion.rs`, `house.rs`, `link.rs`) joined by `shared.rs`; `ctx.rs` runs them as the firmware does; `Device` in `lib.rs` runs them under one lock for the simulator and tests | the module documentation of `lib.rs`, then `ctx.rs` |
+| [`kiseki-fw-core`](../../crates/kiseki-fw-core/src/lib.rs) | all device logic that does not touch hardware, as three cores (`motion.rs`, `house.rs`, `link.rs`) joined by `shared.rs`; `ctx.rs` runs them as the firmware and the simulator do; `Device` in `lib.rs` (test builds only) runs them under one lock for fw-core's functional tests | the module documentation of `lib.rs`, then `ctx.rs` |
 | [`kiseki-fw-support`](../../fw/kiseki-fw-support/src/lib.rs) | host-testable firmware pieces: SPSC rings (`spsc.rs`), the interrupt-owned cell (`irq_cell.rs`), step pulse generation (`step.rs`), the overrun guard (`tick_guard.rs`), the logger's ring rules (`log_ring.rs`), CAN bit timing, boot checks, the LDC1612 register model and driver task shared by both firmware crates (`ldc1612_task.rs`), the timed step intervals (`step_interval.rs`), the board-to-resource tables used by `build.rs` (`tables.rs`) | `step.rs` and `spsc.rs` |
 
 `kiseki-fw-support` lives under `fw/` but is also a path dependency of
@@ -160,8 +160,8 @@ The firmware source files, one line each, are listed in chapter 5.
 
 ### Simulator
 
-[`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) wraps `kiseki-fw-core`'s
-`Device` with a simulated, deliberately drifting clock, simulated TMC2209
+[`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) runs `kiseki-fw-core`'s
+split contexts (`MotionCtx`/`LinkCtx`) with a simulated, deliberately drifting clock, simulated TMC2209
 register files (`tmc.rs`), a simulated LDC1612 (`probe.rs`), a thermal plant
 (`thermal.rs`) and a model of the firmware's transmit queue (`SimTx`). It runs
 on a thread in real time or as events of a virtual-time `World`. The
