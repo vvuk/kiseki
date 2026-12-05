@@ -131,7 +131,7 @@ faults.
 
 | slot | chore | every |
 |---|---|---|
-| 0, 4 | `Thermal`: heater deadlines, heater and fan PWM, ADC sampling; on every 16th sample the checks and the report | 4 ticks (200 us) |
+| 0, 4 | `Thermal`: heater deadlines, heater and PWM output switching, ADC sampling; on every 16th sample the checks and the report | 4 ticks (200 us) |
 | 1, 5 | `Credits`: `Credit` messages | 4 ticks |
 | 2 | `HostWatch`: host-loss watchdog | 8 ticks (400 us) |
 | 3 | `Sensors`: sensor sampling and batches | 8 ticks |
@@ -240,7 +240,7 @@ priorities").
 
 `main.rs` `main`, in order:
 
-1. `hal::safe_outputs_early`: heater, fan and driver-enable pins driven to
+1. `hal::safe_outputs_early`: heater, PWM output and driver-enable pins driven to
    their inactive levels by direct register writes, before anything that
    could hang.
 2. `ramtext::init`: copy and verify the tick code in SRAM (builds with
@@ -305,7 +305,7 @@ that was running.
 
 ## Panic path
 
-`panic.rs`: mask interrupts, force enables, STEP, heaters and fans inactive
+`panic.rs`: mask interrupts, force enables, STEP, heaters and PWM outputs inactive
 by direct GPIO writes, turn the status LED on, log the panic (taking the
 logger whatever its state), then execute an undefined instruction. The
 `HardFault` and `DefaultHandler` handlers force the same safe levels and

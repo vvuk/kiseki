@@ -26,10 +26,10 @@ fn setup() -> (Client<CanLink<VirtualCan>>, SimHandle) {
     let sim = spawn_virtual(
         CanLink::with_clock(d, DEV_TX, HOST_TX, clock.clone()),
         SimConfig {
-            // One fan output (no plant): `fan/set` after the trip must
+            // One PWM output (no plant): `pwm/set` after the trip must
             // leave it off.
             thermal: SimThermalSpec {
-                fans: vec![vec![]],
+                pwm_outputs: vec![vec![]],
                 ..SimThermalSpec::default()
             },
             ..SimConfig::default()
@@ -98,26 +98,29 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
     assert_eq!(c.clear_fault().unwrap(), None);
     assert_eq!(start(&mut c, 2), Err(EnqueueError::Faulted));
     // Configuration is refused at the source, not just overridden by the
-    // pin re-forcing: fans, driver attach/register/configured, probes,
+    // pin re-forcing: PWM outputs, driver attach/register/configured, probes,
     // sensors.
     assert_eq!(
-        c.request::<FanConfigEp>(&FanConfig { fan: 0, link: None })
-            .unwrap(),
+        c.request::<PwmConfigEp>(&PwmConfig {
+            output: 0,
+            link: None
+        })
+        .unwrap(),
         Err(ThermalError::Faulted)
     );
-    c.send_topic::<FanSetTopic>(&FanSet {
-        fan: 0,
+    c.send_topic::<PwmSetTopic>(&PwmSet {
+        output: 0,
         duty: u16::MAX,
     })
     .unwrap();
-    // The fan pin stays off (several PWM periods later). Like the firmware,
+    // The PWM output pin stays off (several PWM periods later). Like the firmware,
     // the sim stops ticking a tripped device, so this end-to-end check
     // cannot tell a refused command from an unticked one; the refusal
     // itself is tested in fw-core
     // (`tests_thermal::refused_requests_after_a_trip_have_no_effect`).
     clk.sleep(Duration::from_millis(50));
-    let fan = sim.thermal().lock().unwrap().fan_on.clone();
-    assert_eq!(fan, vec![false], "fan/set after the trip drove the fan");
+    let out = sim.thermal().lock().unwrap().pwm_on.clone();
+    assert_eq!(out, vec![false], "pwm/set after the trip drove the output");
     assert_eq!(
         c.request::<InputConfigEp>(&InputConfig {
             input: 0,

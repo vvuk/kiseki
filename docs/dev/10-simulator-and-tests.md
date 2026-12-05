@@ -172,7 +172,7 @@ interleaved cores). A new module with `unsafe` must be added to the filter.
 Feature `bench-stream` builds a firmware image for measuring the motion tick
 on a real board with motors streaming and **nothing able to move**: driver
 ENABLE pins are never driven active, there is no driver bus traffic, and
-heater and fan pins are never written. Everything else is the normal image:
+heater and PWM output pins are never written. Everything else is the normal image:
 evaluator, queues, credit, real STEP and DIR writes, the thermal chore, the
 overrun monitor and guard.
 

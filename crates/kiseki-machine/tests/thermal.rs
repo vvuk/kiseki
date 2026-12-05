@@ -149,7 +149,7 @@ fn heats_waits_and_links_the_heatsink_fan() {
     println!("hotend 200 °C reached in {s:.0} s (plant sensor {truth:.1} °C)");
     assert!((truth - 200.0).abs() < 4.0);
     assert!(hs(&m).forced);
-    assert!(sim.device(0).thermal().lock().unwrap().fan_on[1]);
+    assert!(sim.device(0).thermal().lock().unwrap().pwm_on[1]);
     assert!(!m.can_extrude("bed").unwrap());
     assert!(m.can_extrude("hotend").unwrap());
     let b = m

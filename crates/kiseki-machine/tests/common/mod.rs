@@ -141,7 +141,7 @@ pub fn ender_z_switch() -> String {
 /// `cfg` with every source of periodic COUNTING traffic removed, and the
 /// shortest host-loss timeout (1 s) on every device (ksk-ah7s): no heaters,
 /// temperature sensors, fans or LEDs (the thermal pass sends `heater/set`
-/// and `fan/set` every cycle, LED writes go out on change, and all of them
+/// and `pwm/set` every cycle, LED writes go out on change, and all of them
 /// count as host traffic at the device), so the only thing that restarts a
 /// device's host-loss timer in an idle or waiting session is the lifeline
 /// (`kiseki/host/alive`). A test that holds drivers on such a config for

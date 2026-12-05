@@ -21,7 +21,7 @@ kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 # (simulator schedules, adversarial tests). Not in firmware images.
 schedule = []
 # Bench measurement image support: `kiseki/system/timing` and, when
-# `Config::bench` is set, refusal of every heater and fan request. Off in
+# `Config::bench` is set, refusal of every heater and PWM output request. Off in
 # normal firmware images (nothing of it is built); the firmware's
 # `bench-stream` and the simulator turn it on.
 bench = []

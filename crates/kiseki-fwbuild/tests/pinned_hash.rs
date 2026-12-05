@@ -106,8 +106,8 @@ fn the_watchdog_on_default_hash_differs_from_the_old_default() {
     );
 }
 
-const PIN_SKR: u64 = 0x36ab_6265_6c6e_508a;
-const PIN_TOOL: u64 = 0xb394_42cf_ba5b_71a6;
+const PIN_SKR: u64 = 0x3dc9_4b92_9489_39e1;
+const PIN_TOOL: u64 = 0x9bf9_8839_368e_8f39;
 
 /// `--print` shows the hash the image will report; a cargo feature changes it.
 #[test]
@@ -131,7 +131,7 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
     };
     let plain = line(&[]);
     assert_eq!(plain.build_hash, PIN_SKR);
-    assert!(plain.describe().contains("0x36ab62656c6e508a"));
+    assert!(plain.describe().contains("0x3dc94b92948939e1"));
     let wd = line(&["--features", "watchdog-test"]);
     assert_ne!(wd.build_hash, PIN_SKR);
     let bench = line(&["--features", "bench-stream,panic-test"]);

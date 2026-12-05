@@ -35,7 +35,7 @@ fn setup() -> (Client<VirtualLink>, SimHandle) {
                 plant: Some(0),
             }],
             heaters: vec![Some(0)],
-            fans: vec![vec![0]],
+            pwm_outputs: vec![vec![0]],
             noise_codes: 1.0,
             seed: 5,
         },
@@ -112,7 +112,10 @@ fn heat(c: &mut Client<VirtualLink>, target: f64, secs: f64) -> (f64, Vec<Fault>
 fn heats_holds_and_trips_on_a_detached_sensor() {
     let (mut c, sim) = setup();
     let info = c.thermal_info().unwrap();
-    assert_eq!((info.adc_channels, info.heaters, info.fans), (1, 1, 1));
+    assert_eq!(
+        (info.adc_channels, info.heaters, info.pwm_outputs),
+        (1, 1, 1)
+    );
     // Refused before configuration.
     let (max, _) = heat(&mut c, 200.0, 5.0);
     assert!(max < 30.0, "{max}");

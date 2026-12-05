@@ -1132,7 +1132,7 @@ fan "x" output="main:HE0"
         )],
     );
     assert!(has(&e, "no device named `other`"));
-    assert!(has(&e, "is a heater, not a fan"));
+    assert!(has(&e, "is a heater, not a pwm-output"));
 }
 
 #[test]

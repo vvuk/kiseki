@@ -590,7 +590,7 @@ fn long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
 /// Review finding 1 (ksk-ah7s): the same 12 s dwell and 12 s pause on a
 /// BARE config: no heaters, temperature sensors, fans, LEDs or neopixels
 /// and no M104/M140/M106 in the program, so no periodic `heater/set` or
-/// `fan/set` (which COUNT as host traffic at the device) can hide a broken
+/// `pwm/set` (which COUNT as host traffic at the device) can hide a broken
 /// lifeline; only `kiseki/host/alive` (the idle service, and the print
 /// run's `sample_async` while moves are queued) restarts the 1 s timer.
 /// Asserted on the device: the longest time without a counting message

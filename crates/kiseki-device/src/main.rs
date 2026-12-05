@@ -49,9 +49,10 @@
 //!                            addressable LED chain 0: report it, or send a
 //!                            frame of raw bytes in wire order (repeats
 //!                            rotate it by 3 bytes, every MS ms)
-//!   fan <index> <duty> [--hold SECS]
-//!                            set device fan <index> (board `fan` order) to a
-//!                            duty: 0..1, `N%` or `A/B` (e.g. 1/255); raw, no
+//!   pwm <index> <duty> [--hold SECS]
+//!                            set PWM output <index> (board `pwm-output`
+//!                            order) to a duty: 0..1, `N%` or `A/B` (e.g.
+//!                            1/255); raw, no
 //!                            printer config; keeps the session open SECS
 //!                            seconds (default 0) before exiting. Touches no
 //!                            heater and no motor
@@ -332,25 +333,25 @@ where
             bench::main(c, &caps, &o)?;
         }
         Some("halt") => println!("{:?}", c.halt()?),
-        Some("fan") => {
-            let usage = "fan <index> <duty: 0..1 | N% | A/B> [--hold SECS]";
-            let fan: u8 = arg(cmd, 1, usage)?;
-            let duty = parse_fan_duty(cmd.get(2).ok_or(usage)?).ok_or(usage)?;
+        Some("pwm") => {
+            let usage = "pwm <index> <duty: 0..1 | N% | A/B> [--hold SECS]";
+            let output: u8 = arg(cmd, 1, usage)?;
+            let duty = parse_pwm_duty(cmd.get(2).ok_or(usage)?).ok_or(usage)?;
             let hold: f64 = match cmd.get(3).map(String::as_str) {
                 None => 0.0,
                 Some("--hold") => arg(cmd, 4, usage)?,
                 Some(_) => return Err(usage.into()),
             };
             let t = c.thermal_info()?;
-            if fan >= t.fans {
-                return Err(format!("the device has {} fans", t.fans).into());
+            if output >= t.pwm_outputs {
+                return Err(format!("the device has {} PWM outputs", t.pwm_outputs).into());
             }
-            c.set_fan(fan, duty)?;
+            c.set_pwm(output, duty)?;
             // A topic is fire and forget: one round trip makes sure it
             // arrived before the session ends.
             c.thermal_info()?;
             println!(
-                "fan {fan}: duty {duty}/65535 ({:.3} %)",
+                "PWM output {output}: duty {duty}/65535 ({:.3} %)",
                 f64::from(duty) * 100.0 / 65_535.0
             );
             if hold > 0.0 {
@@ -436,9 +437,9 @@ where
     Ok(())
 }
 
-/// A fan duty on the wire's scale from `0..1`, `N%` or `A/B` (rounded to
+/// A PWM duty on the wire's scale from `0..1`, `N%` or `A/B` (rounded to
 /// the nearest of 0..=65 535); `None` if malformed or outside 0..=1.
-fn parse_fan_duty(s: &str) -> Option<u16> {
+fn parse_pwm_duty(s: &str) -> Option<u16> {
     let f = if let Some(p) = s.strip_suffix('%') {
         p.trim().parse::<f64>().ok()? / 100.0
     } else if let Some((a, b)) = s.split_once('/') {
@@ -1382,22 +1383,22 @@ fn real_main() -> Res {
 }
 
 #[cfg(test)]
-mod fan_duty_tests {
-    use super::parse_fan_duty;
+mod pwm_duty_tests {
+    use super::parse_pwm_duty;
 
     #[test]
     fn forms() {
-        assert_eq!(parse_fan_duty("0"), Some(0));
-        assert_eq!(parse_fan_duty("1"), Some(65_535));
-        assert_eq!(parse_fan_duty("100%"), Some(65_535));
-        assert_eq!(parse_fan_duty("1/255"), Some(257));
-        assert_eq!(parse_fan_duty("10%"), Some(6_554));
-        assert_eq!(parse_fan_duty("0.5"), Some(32_768));
-        assert_eq!(parse_fan_duty("99%"), Some(64_880));
-        assert_eq!(parse_fan_duty("1.5"), None);
-        assert_eq!(parse_fan_duty("1/0"), None);
-        assert_eq!(parse_fan_duty("-1%"), None);
-        assert_eq!(parse_fan_duty("x"), None);
+        assert_eq!(parse_pwm_duty("0"), Some(0));
+        assert_eq!(parse_pwm_duty("1"), Some(65_535));
+        assert_eq!(parse_pwm_duty("100%"), Some(65_535));
+        assert_eq!(parse_pwm_duty("1/255"), Some(257));
+        assert_eq!(parse_pwm_duty("10%"), Some(6_554));
+        assert_eq!(parse_pwm_duty("0.5"), Some(32_768));
+        assert_eq!(parse_pwm_duty("99%"), Some(64_880));
+        assert_eq!(parse_pwm_duty("1.5"), None);
+        assert_eq!(parse_pwm_duty("1/0"), None);
+        assert_eq!(parse_pwm_duty("-1%"), None);
+        assert_eq!(parse_pwm_duty("x"), None);
     }
 }
 

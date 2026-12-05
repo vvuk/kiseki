@@ -220,8 +220,8 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 
 Thermal endpoints (keys 0x28..; section "Thermal" below):
 `kiseki/thermal/info` (0x28) `()` -> `ThermalInfo`; `kiseki/heater/cfg`
-(0x29) `HeaterConfig` -> `Result<(), ThermalError>`; `kiseki/fan/cfg`
-(0x2a) `FanConfig` -> `Result<(), ThermalError>`.
+(0x29) `HeaterConfig` -> `Result<(), ThermalError>`; `kiseki/pwm/cfg`
+(0x2a) `PwmConfig` -> `Result<(), ThermalError>`.
 
 Eddy-current probe endpoints (keys 0x30..; [eddy-probe.md](eddy-probe.md)):
 `kiseki/eddy-probe/cfg` (0x30) `EddyProbeConfig` (with `bus: EddyProbeBus`, the
@@ -260,7 +260,7 @@ Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 
 Topics, host -> device (no reply): `kiseki/group/stop` (`GroupRef`, the
 relayed stop) and `kiseki/group/alive` (`GroupRef`, the relayed keepalive),
-`kiseki/heater/set` (0x68, `HeaterSet`), `kiseki/fan/set` (0x69, `FanSet`);
+`kiseki/heater/set` (0x68, `HeaterSet`), `kiseki/pwm/set` (0x69, `PwmSet`);
 device -> host also `kiseki/thermal/report` (0x48, `ThermalReport`).
 Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
@@ -291,7 +291,7 @@ tag, the base hash (`Device::build_hash`: board file hash and link name)
 and the canonical text of the options that shape the firmware (every build
 option except the bench and test ones, `board`, `link` and `device-id`:
 `OptionKey::in_build_hash`), first eight bytes big-endian; the bench terms
-(`KISEKI_TEST_FANS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BURST_LIMIT`) are
+(`KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BURST_LIMIT`) are
 folded on top as before. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
@@ -326,10 +326,10 @@ cleared at boot; an internal reset also sets `pin`; all false on the
 simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
 the firmware hung or faulted and was reset (`kiseki-device identify` warns).
 `bench` = a bench measurement image (firmware feature `bench-stream`:
-driver enables never driven, no driver bus, heater and fan pins never
+driver enables never driven, no driver bus, heater and PWM output pins never
 written; `false` on every normal image). Such a device refuses
-`kiseki/heater/config` and `kiseki/fan/config` with `ThermalError::Bench`
-and drops `kiseki/heater/set` and `kiseki/fan/set`. It still accepts
+`kiseki/heater/cfg` and `kiseki/pwm/cfg` with `ThermalError::Bench`
+and drops `kiseki/heater/set` and `kiseki/pwm/set`. It still accepts
 `kiseki/motor/enable` (the stream gate) and then reports `enabled: true`
 in `EnableAck` and `PositionReport` although the pin is never driven: a
 UI showing a bench device would show "energised" motors that are not.
@@ -582,17 +582,17 @@ that commanded nothing does not count**: a body that does not decode
 active) never restart the timer; a well-formed command does, even when
 the device then refuses its content (a `motor/enable` refused as
 unconfigured, a `heater/cfg` the thermal core rejects): it shows a live
-host and cannot energise anything the refusal let through. Fan, LED and
+host and cannot energise anything the refusal let through. PWM output, LED and
 pin-toggle commands are not restarted *before* they take effect (only
 enable and heater are: they can energise a driver or heater, which
 `HostLost` releases); they count at the end of dispatch like everything
-else, so none is lost, and `HostLost` does not gate fans or pins the way
+else, so none is lost, and `HostLost` does not gate PWM outputs or pins the way
 it gates enable and heater commands. Tests:
 `tests_host::undecodable_and_refused_requests_do_not_count`.
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `fan/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`; topics `group/stop`, `group/alive`, `heater/set`, `fan/set`, `led/write` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
 | never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
 | on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
 
@@ -636,7 +636,7 @@ it gates enable and heater commands. Tests:
   a print at 1 s (`kiseki-gcode/tests/job.rs`); homing and dwell as
   before (`kiseki-machine/tests/host_loss.rs`).
 - **Tests that depend on the lifeline** (review of ksk-ah7s): heaters,
-  fans and LEDs send `heater/set`/`fan/set`/`led/write` periodically,
+  fans and LEDs send `heater/set`/`pwm/set`/`led/write` periodically,
   and those count, so a test on a config with them holds even with no
   lifeline at all. The tests that prove the lifeline run on **bare
   configs** (`common::bare`: no heaters, temperature sensors, fans, LEDs
@@ -756,12 +756,15 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
 0x28 (endpoints), 0x48 (device -> host) and 0x68 (host -> device) because
 0x15, 0x1e, 0x1f and 0x20 are taken by work in flight.
 
-- `ThermalInfo { adc_channels, adc_bits, oversample, heaters, fans,
+- `ThermalInfo { adc_channels, adc_bits, oversample, heaters, pwm_outputs,
   report_ticks, configured }`: channel i = i-th board `thermistor`, heater
-  i = i-th `heater`, fan i = i-th `fan` (at most 4 each).
+  i = i-th `heater`, PWM output i = i-th `pwm-output` (at most 4 each).
+  A board's switched PWM-capable outputs are generic on the wire; `fan`
+  and `led` are printer-config roles placed on one.
 - `ThermalReport` every `report_ticks` (250 ms): `tick`, `raw[4]` (sum of
   `oversample` = 16 conversions, `RAW_INVALID` = 0xFFFF without a
-  conversion), `duty[4]` (applied, 0..65535), `fans_forced` bit mask.
+  conversion), `duty[4]` (applied, 0..65535), `outputs_forced` bit mask
+  (PWM outputs forced on by their fan link).
   Raw units only. Published only while a host is active (a known message
   since boot, host-loss timer not expired) and only by devices with ADC
   channels, so idle nodes put no traffic on a shared CAN bus (discovery);
@@ -818,11 +821,11 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   cost in device ticks; ksk-2823): the firmware's motion-interrupt overrun
   guard tripped. Latched until reset (`ClearFault` answers `None`); it
   replaces a fault latched before (that one was sent when raised). After
-  it, motion, enables and heating are refused as for any fault, and fan
+  it, motion, enables and heating are refused as for any fault, and PWM output
   configuration, driver attach/register/configured, probe configuration
   and streams and sensor configuration answer `Faulted`
   (`ThermalError`, `DriverError`, `EddyProbeError`, `SensorError`;
-  `fan/set` is ignored). The device stops polling, so the fault goes out
+  `pwm/set` is ignored). The device stops polling, so the fault goes out
   with the next reply to any request (`kiseki-device identify` prints it),
   not spontaneously.
 - `ThermalReport::armed`: bit `i` = heater `i` armed (report now 34 B).
@@ -830,18 +833,19 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes
   to 0 and a `HeaterDeadline` `Warning` fault is published (not latched).
   Ignored and counted for an unconfigured heater or while faulted.
-- `FanSet { fan, duty }` (topic); `FanConfig { fan, link: Option<FanLink
-  { channel, rising, raw_on }> }`: the device runs the fan at full while
-  the channel reads at or hot-ward of `raw_on`.
+- `PwmSet { output, duty }` (topic); `PwmConfig { output, link:
+  Option<FanLink { channel, rising, raw_on }> }`: with a link (the
+  heater-linked fan backstop) the device runs the output at full while the
+  channel reads at or hot-ward of `raw_on`.
 - Faults: `FaultSource::Heater(i)`; codes `OverTemp`, `SensorRange`,
   `SensorJump`, `SensorStuck`, `HeatingStalled`, `SensorStale`
   (`StopMotion`, latched, all heaters off; repeats while latched are not
   republished) and `HeaterDeadline` (`Warning`). Any latched fault of
   `StopMotion` or worse, host-loss expiry and `host_link_lost` turn every
-  heater off; fans are left as they are.
+  heater off; PWM outputs are left as they are.
 - Sizes (unit test `thermal_messages_are_small`, incl. header):
-  report 34 B (5 CAN frames), heater set 12 B, fan set 7 B, heater config
-  38 B, info reply 14 B, error reply 5 B, fan config 10 B.
+  report 34 B (5 CAN frames), heater set 12 B, PWM set 7 B, heater config
+  38 B, info reply 14 B, error reply 5 B, PWM config 10 B.
 
 ## Time
 

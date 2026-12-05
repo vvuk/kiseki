@@ -205,6 +205,15 @@ history at revision `d90c92ab`.
   2026-11-27). One namespace per board file and per printer config (user,
   2026-12-02).
 - Every board is assumed to have Katapult installed (user, 2026-11-27).
+- A board's switched, PWM-capable outputs are a generic resource:
+  `pwm-output` in the board file (the old `fan` keyword is an error, no
+  alias), `kiseki/pwm/*` on the wire. `fan` and `led` are printer-config
+  roles placed on one; the fan's device-side heater link (`FanLink`) keeps
+  its name. The build options follow: `fan-pwm "board"|"software"` is
+  `hardware-pwm #true|#false` (`KISEKI_HARDWARE_PWM`, default on) and the
+  bench option `test-fans` is `test-pwm-outputs`
+  (`KISEKI_TEST_PWM_OUTPUTS`); the old names are refused with the new
+  one, no alias (user, 2026-12-04).
 - Firmware options come from KDL, not environment variables, through
   `cargo build-fw`; the primary source is one device of a printer config,
   and the image holds only what the printer uses. Board mode is an

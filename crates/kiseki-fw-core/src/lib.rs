@@ -209,7 +209,7 @@ impl TickPhase {
 /// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chore {
-    /// Heater deadlines, heater and fan PWM, ADC sampling; on every 16th
+    /// Heater deadlines, heater and PWM output switching, ADC sampling; on every 16th
     /// sample the thermal checks and the `ThermalReport`.
     Thermal,
     /// `Credit` messages.
@@ -505,9 +505,9 @@ pub struct Config {
     pub watchdog: bool,
     /// Bench measurement image (`kiseki/system/info`): board code holds
     /// the driver enables inactive, has no driver bus and skips the heater
-    /// and fan pin writes. With feature `bench` fw-core also refuses every
-    /// heater and fan configuration (`ThermalError::Bench`) and drops
-    /// heater and fan commands; the thermal chore runs as usual.
+    /// and PWM output pin writes. With feature `bench` fw-core also refuses every
+    /// heater and PWM output configuration (`ThermalError::Bench`) and drops
+    /// heater and PWM output commands; the thermal chore runs as usual.
     pub bench: bool,
 }
 
@@ -994,7 +994,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// ([`FaultCode::TickOverrun`], `detail` = the cost in device ticks).
     /// Everything stops at once as for any `Shutdown` fault, the fault
     /// replaces whatever was latched and can never be cleared (`ClearFault`
-    /// answers `None` until reset); motion, enables, heating, fan
+    /// answers `None` until reset); motion, enables, heating, PWM output
     /// configuration, driver attach/register/configured, eddy probe and sensor
     /// and input configuration stay refused.
     pub fn tick_overrun(&mut self, cost: u32) {

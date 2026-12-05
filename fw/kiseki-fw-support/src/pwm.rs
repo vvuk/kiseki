@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Hardware fan PWM arithmetic (host-testable): prescaler and period of a
+//! Hardware PWM arithmetic (host-testable): prescaler and period of a
 //! 16-bit timer for a frequency, and the compare value of a duty.
 //!
 //! The timer counts 0..=ARR in PWM mode 1 with ARR = `period - 1`; the
@@ -60,7 +60,7 @@ impl Timing {
         u16::try_from(self.period.saturating_sub(1)).unwrap_or(u16::MAX)
     }
 
-    /// The compare value for `duty` (0..=65 535, the wire's fan duty scale):
+    /// The compare value for `duty` (0..=65 535, the wire's PWM duty scale):
     /// 0 -> 0 (never active), 65 535 -> `period` (always active), else
     /// `duty * period / 65 535` rounded to the nearest count.
     pub fn compare(&self, duty: u16) -> u16 {

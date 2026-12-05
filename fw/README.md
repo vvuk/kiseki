@@ -109,18 +109,18 @@ in the hwtest beans (`beans list -S hwtest`).
   160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
   motion interrupt; ADCAL at start; ratiometric, no VREF correction);
   fw-core sums 16 per 250 ms report and runs the device-side safety
-  rules from the motion interrupt. Heater and fan pins are still driven
+  rules from the motion interrupt. Heater and PWM output pins are still driven
   inactive right after init; fw-core switches them (software PWM) only
   for a heater the host configured and commanded with a deadline (at most
   3 s). Panic and the Katapult reboot force them inactive as before.
-  Heater i / fan i / ADC channel i = board order (at most 4 each).
+  Heater i / PWM output i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3).
   **No watchdog, no heating**: without the IWDG (an image built with
   `KISEKI_WATCHDOG=off`) fw-core
   refuses every heater configuration; `KISEKI_HEAT_WITHOUT_WATCHDOG=1`
   overrides (build warning; the printer config must also say
   `heat-without-watchdog #true`). Independent of the IWDG the supervisor
-  forces heater/fan/driver pins safe after 100 ms without motion ticks,
+  forces heater/PWM output/driver pins safe after 100 ms without motion ticks,
   and the motion interrupt turns heaters off after 300 ms without
   supervisor beats. The safe levels are driven through the PAC as the
   first thing in `main`; `HardFault` and `DefaultHandler` (`unsafe` by
@@ -146,7 +146,7 @@ in the hwtest beans (`beans list -S hwtest`).
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
   **housekeeping** item of fw-core's `CHORE_ROTATION`: thermal (heater
-  deadlines, heater/fan PWM, ADC sampling, checks and report) and credits
+  deadlines, heater/PWM output PWM, ADC sampling, checks and report) and credits
   every 4th tick (G0 burst 400 us, H723 200 us), host-loss watch,
   sensors, probe batches and the board chore (supervisor-beat check)
   every 8th (800 us, 400 us). Idle scans are
@@ -194,7 +194,7 @@ in the hwtest beans (`beans list -S hwtest`).
   bodies cost >= 7/8 of the wall time they span (alternating long and
   short ticks); thread mode keeps about 1/8 of the core per 64 ticks (6.4
   ms on the G0 burst build, 3.2 ms on the H723) (less the uncounted exception entry and exit,
-  1-1.5 % of the period: about 11 %). On a trip: heater, fan, driver and STEP pins
+  1-1.5 % of the period: about 11 %). On a trip: heater, PWM output, driver and STEP pins
   forced safe by register writes, then `TickOverrun` (`System`,
   `Shutdown`, detail = cost) latched in fw-core for good (`ClearFault`
   clears nothing until reset: motion, enables, heating and configuration
@@ -209,7 +209,7 @@ in the hwtest beans (`beans list -S hwtest`).
   unmeasured (hardware test 148).
 * Idle tick cost: fw-core skips empty probe, group and sensor slots by
   reference (no struct copies), the probe batch interval is computed once,
-  the heater/fan PWM uses a subtraction (remainder only after a gap longer
+  the heater/PWM output PWM uses a subtraction (remainder only after a gap longer
   than a period), a latched `SupervisorLost` adds no per-tick work, the
   step output does nothing without buffered steps. The G0 turns flash
   prefetch on (FLASH_ACR.PRFTEN; embassy leaves it off) and logs
@@ -225,7 +225,7 @@ in the hwtest beans (`beans list -S hwtest`).
   thread-mode site held the link lock (it no longer delays SysTick).
 * `--features bench-stream`: a **bench measurement image** (see "Bench
   image" below): driver enables never driven, no driver bus, no heaters
-  or fans; streams run with real STEP/DIR writes so `kiseki-device bench
+  or PWM outputs; streams run with real STEP/DIR writes so `kiseki-device bench
   stream` can measure the motion tick with motors streaming. Not run on
   hardware (test 163).
 * `kiseki/system/timing` (bench image only; other images answer
@@ -277,10 +277,10 @@ in the hwtest beans (`beans list -S hwtest`).
   with `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used
   on-board; not covered by the board hash), in that order from index 0. **A
   default image has no pins** (`pins: 0`; every toggle is `NoSuchPin`). The
-  status LED (and any other `led`), heaters, fans and `output`s (PS-ON) are
+  status LED (and any other `led`), heaters, PWM outputs and `output`s (PS-ON) are
   never exposed. 8 schedule slots. A toggle fires at the first motion tick at or
   after its tick, so 0..one motion tick late (100 us G0 burst, 200 us G0 timed, 50 us H723; compare-channel timing: bean blt-ek1u).
-* Power outputs: every `heater` and `fan` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
+* Power outputs: every `heater` and `pwm-output` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
   FAN1 PC7, FAN2 PB15) is driven to its inactive level as the first thing
   after `embassy_stm32::init` and held there; never exposed. `output`s (SKR:
   PS-ON PC13, a generic output intended to drive an external PSU; its
@@ -296,7 +296,7 @@ in the hwtest beans (`beans list -S hwtest`).
   triggers in the fast path of `Device::tick` right after the motion
   samples, i.e. in the SysTick interrupt every motion tick.
 * Panic: `src/panic.rs` (replaces panic-probe) masks interrupts, forces
-  enables/STEP/heaters/fans inactive with direct GPIO writes, lights the
+  enables/STEP/heaters/PWM outputs inactive with direct GPIO writes, lights the
   status LED, logs the panic over defmt and executes `udf` (probe-rs
   reports it); the HardFault handler spins and the watchdog resets the chip
   about 0.5 s later. `--features panic-test` builds an image that panics
@@ -790,7 +790,7 @@ driver; `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
 EBB36 USB 80636 / 3952 / 8556 (was 80484 / 3952 / 8548), EBB36 CAN with
 `KISEKI_EDDY_PROBE=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
 11.6 KiB flash and 0.5 KiB RAM.
-Thermal (heaters, fans, ADC) with the motion queue depth 64
+Thermal (heaters, PWM outputs, ADC) with the motion queue depth 64
 (2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
 (about 87 KiB flash, 27.6 KiB static RAM of 144 KiB).
 Watchdog, LED patterns, bootloader endpoint (2026-11-27): text 64932,
@@ -815,34 +815,36 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
 
-## Fan PWM: hardware timer or software (ksk-l3nj)
+## PWM outputs: hardware timer or software (ksk-l3nj)
 
-A board `fan` with `pwm="TIMx_CHy"` (board file; `docs/board-definition.md`)
-is driven by that timer's PWM output; every other fan stays on fw-core's
+A board `pwm-output` with `pwm="TIMx_CHy"` (board file;
+`docs/board-definition.md`) is driven by that timer's PWM output; every other
+PWM output stays on fw-core's
 software PWM (100 Hz, edges on the thermal chore's grid). Heaters are always
 software. Design, safety paths and the per-board pin table: `docs/thermal.md`
-"Fan PWM: hardware timer or software".
+"PWM outputs: hardware timer or software".
 
-* Build options: `KISEKI_FAN_PWM=board` (default) or `software` (every fan
-  on software PWM). A `bench-stream` image never sets a timer up (no fan pin
-  is written there). The build fails with a message naming the fan when the
+* Build options: `KISEKI_HARDWARE_PWM=on` (default) or `off` (every PWM
+  output on software PWM; printer config `firmware { hardware-pwm #false }`). A `bench-stream` image
+  never sets a timer up (no PWM output pin is written there). The build fails
+  with a message naming the `pwm-output` when the
   board file asks for a timer this firmware uses (TIM2 device tick,
   Embassy's time driver: TIM4 on the G0B1, TIM3 on the H723, G0: TIM16 CAN nonce entropy), one it cannot drive
   (only 16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17), a channel the
   timer lacks, a channel twice or one timer at two frequencies.
-* Generated in `board.rs` (`kiseki_fw_support::tables::fan_pwm_render`):
-  `FAN_PWM`, `fan_pwm_init!` (each timer via `hal::fan_pwm_timer!`: clock
+* Generated in `board.rs` (`kiseki_fw_support::tables::hw_pwm_render`):
+  `HW_PWM`, `hw_pwm_init!` (each timer via `hal::pwm_timer!`: clock
   on, PSC/ARR from `kiseki_fw_support::pwm::Timing`, PWM mode 1 with compare
   preload at compare 0, polarity from `active-low=`, update event, MOE where
   the timer has one, counter on, then the pin moves from its inactive GPIO
-  output to the timer's alternate function), `fan_pwm_write` (one CCR store
+  output to the timer's alternate function), `hw_pwm_write` (one CCR store
   from the motion interrupt's thermal chore, divide-free compare) and
-  `fan_pwm_safe` (compare 0 and an update event; called by
+  `hw_pwm_safe` (compare 0 and an update event; called by
   `force_safe_levels` and `BoardHal::all_off`, so every forced-safe path
-  covers it) and `fan_pwm_park` (each hardware-PWM fan pin back to a
+  covers it) and `hw_pwm_park` (each hardware-PWM output pin back to a
   GPIO output at its inactive level; `hal::force_safe_terminal`: panic,
   HardFault, unhandled exception, bootloader entry). The boot log prints
-  each fan's timer, frequency and counts.
+  each PWM output's timer, frequency and counts.
 * Timer clock: read from Embassy at start-up. On the G0, TIM1 (no board
   uses it yet) can be clocked from PLLQ (RCC_CCIPR TIM1SEL); its timing is
   right only if Embassy's clock frequency honours that: check the boot log
@@ -854,32 +856,32 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
   compare = period, above ARR).
 * Not run on hardware: hwtest 174 and 175.
 
-### Bench test fans (`KISEKI_TEST_FANS`)
+### Bench test PWM outputs (`KISEKI_TEST_PWM_OUTPUTS`)
 
-For measuring without switching a real fan output:
-`KISEKI_TEST_FANS=<pin>[:TIMx_CHy[:hz]],...` (one to four, free MCU pins)
-makes those pins this image's fans 0, 1, ... (active high; hardware PWM on
-the named channel, software PWM without one) and keeps the board's own fans
-held inactive and unswitchable. Not with `bench-stream` (it drops fan
-commands). On the SKR's EXP1 (DS13560 Rev 6 Tables 15/16, p. 58-59): PB9 has
+For measuring without switching a real board output:
+`KISEKI_TEST_PWM_OUTPUTS=<pin>[:TIMx_CHy[:hz]],...` (one to four, free MCU pins)
+makes those pins this image's PWM outputs 0, 1, ... (active high; hardware
+PWM on the named channel, software PWM without one) and keeps the board's own
+PWM outputs held inactive and unswitchable. Not with `bench-stream` (it drops
+PWM output commands). On the SKR's EXP1 (DS13560 Rev 6 Tables 15/16, p. 58-59): PB9 has
 TIM17_CH1 (AF2) and TIM4_CH4 (AF9); PB8 has TIM16_CH1 (reserved: CAN nonce
 entropy) and TIM4_CH3 (AF9); PB5 only TIM3_CH2 (free since ksk-8syf, but the build's time driver is TIM4: TIM4 is refused). So:
 
 ```sh
-# hardware PWM on PB9 (TIM17_CH1, 100 Hz) as fan 0, software PWM on PB8 as fan 1
-KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 cargo build --release
+# hardware PWM on PB9 (TIM17_CH1, 100 Hz) as output 0, software PWM on PB8 as output 1
+KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1,PB8 cargo build --release
 # the same at 25 kHz
-KISEKI_TEST_FANS=PB9:TIM17_CH1:25000,PB8 cargo build --release
+KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1:25000,PB8 cargo build --release
 # a general-purpose timer instead (TIM3_CH2 on PB5; TIM4 is the time driver)
-KISEKI_TEST_FANS=PB5:TIM3_CH2,PB8 cargo build --release
+KISEKI_TEST_PWM_OUTPUTS=PB5:TIM3_CH2,PB8 cargo build --release
 ```
 
 Set a duty from the host without any printer config (no heater, no motor):
-`kiseki-device --serial /dev/ttyACM0 fan <index> <duty> [--hold SECS]`, duty as
+`kiseki-device --serial /dev/ttyACM0 pwm <index> <duty> [--hold SECS]`, duty as
 `0..1`, `N%` or `A/B` (`1/255`). The spec enters the device build hash
-reported by identify, so every test-fan image differs from the normal
+reported by identify, so every test-PWM-output image differs from the normal
 image (a printer config's bring-up refuses it) and from the others. The
-test-fan pins must be free: on-board use, motor pins, the driver bus
+test pins must be free: on-board use, motor pins, the driver bus
 (TMC UART) and the build's other pins are refused.
 
 ### Addressable LEDs (`KISEKI_NEOPIXEL`, `KISEKI_TEST_NEOPIXEL`)
@@ -891,8 +893,8 @@ only; `docs/thermal.md` "Addressable LEDs" for timing, the motion-tick
 argument and pin states). One chain per device, frame buffer 256 bytes.
 Build checks: the timer must be TIM1, TIM16 or TIM17 (main output enable
 and an update DMA request, RM0444 Rev 6 Table 55), not a timer the build
-uses itself (G0: TIM2, TIM4, TIM16) and not a hardware-PWM fan's timer;
-the pin/channel/AF is checked against the chip table like a fan's
+uses itself (G0: TIM2, TIM4, TIM16) and not a hardware-PWM output's timer;
+the pin/channel/AF is checked against the chip table like a `pwm-output`'s
 `pwm=`. Further `neopixel` pins of the board rest low.
 
 * `KISEKI_NEOPIXEL=board` (default on boards above 128 KiB flash: the
@@ -915,7 +917,7 @@ own neopixel pin rests low. On the SKR's EXP1: PB9 = TIM17_CH1 (AF2,
 DS13560 Rev 6 Tables 15/16, p. 58-59; `TIM17_UP` is DMAMUX request 49,
 RM0444 Rev 6 Table 55, p. 298); PB8's TIM16 is reserved and PB5 has
 only TIM3, which the driver cannot use. The spec enters the device build
-hash like test fans (a printer config's bring-up refuses the image).
+hash like test PWM outputs (a printer config's bring-up refuses the image).
 
 ```sh
 KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 cargo build --release
@@ -929,16 +931,16 @@ kiseki-device --serial /dev/ttyACM0 bench stream --profile all --leds 5
 
 ### Boot-stage marker (`KISEKI_BOOT_MARKER`)
 
-`KISEKI_BOOT_MARKER=<pin>` (a free pin, as for test fans; for test and
+`KISEKI_BOOT_MARKER=<pin>` (a free pin, as for test PWM outputs; for test and
 bench images) drives that pin at named boot stages so an analyser shows
 where in the boot another pin changes (`main.rs`): high at the first
 statement of `main`, low once `safe_outputs_early` has driven every power
 output inactive, high after `embassy_stm32::init`, low after the power
-outputs are held (`hold_power_outputs!`), high after the fan timers are set
+outputs are held (`hold_power_outputs!`), high after the PWM timers are set
 up, then left high. Hardware test #174b:
 
 ```sh
-KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5 cargo build --release
+KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5 cargo build --release
 ```
 
 ## Bench image (`bench-stream`)
@@ -972,8 +974,8 @@ literal-pool addresses):
 |---|---|
 | `hal.rs` `StepOutput::set_enabled` | a separate empty function: the ENABLE pin is never written. It keeps the inactive level `safe_outputs_early` and `MotorPins::new` gave it at boot; the only other writers (`all_off`, `force_safe_levels`) drive it inactive |
 | `hal.rs` `StepOutput::driver`, `comm_line` | `None` / `false`: no driver register bus, so fw-core's "driver configured" gate does not apply (it gates only motors with a bus) and every `kiseki/driver/*` request is refused (`NoBus`): no UART datagram is ever sent to a driver |
-| `hal.rs` `Thermal::set_heater`, `set_fan` | the pin write is skipped (behind `core::hint::black_box(false)`, so the optimiser keeps the work before it); the pins stay at their boot-time inactive level. Heater and fan counts are the board's, so the thermal chore (ADC sampling, PWM bookkeeping, reports) runs as in the normal image |
-| fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/config` and `kiseki/fan/config` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/fan/set` dropped |
+| `hal.rs` `Thermal::set_heater`, `set_pwm_output` | the pin write is skipped (behind `core::hint::black_box(false)`, so the optimiser keeps the work before it); the pins stay at their boot-time inactive level. Heater and PWM output counts are the board's, so the thermal chore (ADC sampling, PWM bookkeeping, reports) runs as in the normal image |
+| fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/cfg` and `kiseki/pwm/cfg` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/pwm/set` dropped |
 | `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
 | `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `kiseki-device identify`) |
 | `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
@@ -984,12 +986,12 @@ credits, the step-slot code and its timing writing STEP and DIR through
 BSRR, the thermal chore, the overrun monitor and guard (`Late`,
 `TickOverrun`), lock-outs, host-loss, faults and the IWDG.
 
-What the measured tick then excludes: the GPIO stores for heater and fan
+What the measured tick then excludes: the GPIO stores for heater and PWM output
 pins (a few cycles each) and, because no heater can be configured
 without arming it, the per-heater safety checks (`thermal::check`: range,
 jump, stuck, runaway) that a print runs on every report; the thermal
 chore's ADC sampling, report assembly and PWM bookkeeping (at duty 0) are
-included. Fan links (forced fans) are excluded likewise.
+included. Fan links (forced outputs) are excluded likewise.
 
 Tick equivalence (SKR, level 2, `llvm-objdump` of both builds,
 literal-pool words ignored): the normal image's `SysTick` (3244
@@ -998,7 +1000,7 @@ instructions), `emit_pending`, `pulse_run_one`, `all_off`, `TIM3_TIM4`,
 of `main` before the bench work. The bench image's `SysTick` calls
 exactly the same functions as the normal one (`thermal::check`,
 `Pwm::advance`, `Pwm::set_duty`, `__aeabi_uldivmod`, ...) and is 156
-instructions shorter (3088), the inlined heater and fan GPIO stores (6
+instructions shorter (3088), the inlined heater and PWM output GPIO stores (6
 fewer BSRR stores, with their pin-mask arithmetic); `emit_pending`
 (STEP/DIR), `pulse_run_one`, `all_off`, `TIM3_TIM4`, `HardFault` and
 `DefaultHandler` are identical (the bench statistics windows live in a
@@ -1453,7 +1455,7 @@ warning; refused without `--features bench-stream` and with
 table for the refit of the (unvalidated) cost model (hardware test #73).
 A plain bench image (`--features bench-stream`, no `KISEKI_BURST_LIMIT`)
 has the normal build hash and a printer config can bring it up; it holds
-drivers, heaters and fans off, so the host moves nothing and heat-ups time
+drivers, heaters and PWM outputs off, so the host moves nothing and heat-ups time
 out (low hazard). The sweep image:
 
 ```sh
@@ -1805,7 +1807,7 @@ this is for an STM32H723ZET6 only.
 
 What the image does: USB link (CDC-ACM, same framing and 1200-baud
 Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
-(heaters BED, HE0..HE2, fans FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
+(heaters BED, HE0..HE2, PWM outputs FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
 inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
 which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
 (on by default, as everywhere; the reset into Katapult stopping it is not measured on the H723, hardware test 110). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports

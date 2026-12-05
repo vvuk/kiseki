@@ -213,7 +213,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
         if motion.check(now, PERIOD_MS as u32) {
             crate::hal::force_safe_levels();
             if !forced {
-                defmt::error!("motion tick stalled: heaters, fans and drivers forced off");
+                defmt::error!("motion tick stalled: heaters, PWM outputs and drivers forced off");
                 forced = true;
             }
             // Latch `MotionStalled` (disarms every heater, raised once): if

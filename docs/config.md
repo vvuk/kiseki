@@ -51,7 +51,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
         status-pin "PB9"               // status LED pin (board without `led`, or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert
-        fan-pwm "board"                // "board" | "software"
+        hardware-pwm #true             // hardware PWM where a pwm-output names a timer channel (default); #false: all software
     }
 }
 kinematics "corexy" {
@@ -821,7 +821,7 @@ temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; min-tem
 fan "bay-fan" output="main:FAN1" {                                      // temperature-controlled
     cool "bay" { target 45; min-temp 35; min-duty 0.2; max-duty 1.0; hysteresis 2; kick 0; fault-duty 1.0; }
 }
-led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED strip on a switched output
+led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED strip on a PWM output
 ```
 
 **Heater.**
@@ -850,7 +850,7 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
 * A device node may say `heat-without-watchdog #true` (see
   [thermal.md](thermal.md)).
 
-**Fan.** `output` must be a board `fan`. A fan is manual (`M106`) or has at
+**Fan.** `output` must be a board `pwm-output`. A fan is manual (`M106`) or has at
 most one of `heater`, `with-motors` and `cool`; a bound fan cannot be set
 by M106 and does not count in `M106 P<n>`.
 
@@ -891,7 +891,7 @@ is a sensor-fault warning, never a machine fault. Its name may not be a
 heater's, and each thermistor is used once.
 
 **`led`** (decided by the user 2026-11-30; [thermal.md](thermal.md)
-"LEDs"): a single-colour LED or strip on a board `fan` output of its own.
+"LEDs"): a single-colour LED or strip on a board `pwm-output` of its own.
 The board's `led` resources are the firmware's status LEDs and are
 refused. `default` (0..1, default 0) is the brightness set when the host
 connects, `max-power` (default 1) the duty at brightness 1. Set with

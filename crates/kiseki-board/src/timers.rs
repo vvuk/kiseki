@@ -2,19 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Timer output channels per chip, for hardware fan PWM (`fan ... pwm=`)
+//! Timer output channels per chip, for hardware PWM (`pwm-output ... pwm=`)
 //! and the addressable LED data line (`neopixel ... timer=`).
 //!
 //! A partial chip database: for each chip family Kiseki builds, the
 //! timer channels (`TIMx_CHy`; a complementary `CHyN` output only where a
-//! `neopixel` pin has nothing else, never for a fan) of the pins listed, with their alternate-function number, transcribed
+//! `neopixel` pin has nothing else, never for a `pwm-output`) of the pins listed, with their alternate-function number, transcribed
 //! from the datasheets in the reference folder (see each table). A pin
 //! that is not listed cannot be given `pwm=`; the error names this file.
 //! Add pins from the same datasheet table when a board needs them.
 //!
 //! Whether the firmware can use a timer at all (TIM2 is the device tick,
 //! TIM4 Embassy's time driver on the G0B1, ...) is firmware knowledge and checked by
-//! the firmware build (`kiseki_fw_support::tables::fan_pwm`), not here.
+//! the firmware build (`kiseki_fw_support::tables::hw_pwm`), not here.
 
 /// One timer output channel of a pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,14 +136,14 @@ pub fn parse_channel(s: &str) -> Option<(u8, u8)> {
 pub fn resolve(chip: &str, pin: &str, timer: u8, channel: u8) -> Result<u8, String> {
     let Some((t, src)) = table(chip) else {
         return Err(format!(
-            "no timer-channel table for chip {chip} (crates/kiseki-board/src/timers.rs): hardware fan PWM is not available on it; leave `pwm=` out (software PWM)"
+            "no timer-channel table for chip {chip} (crates/kiseki-board/src/timers.rs): hardware PWM is not available on it; leave `pwm=` out (software PWM)"
         ));
     };
     let list = t
         .iter()
         .find(|(p, _)| *p == pin)
         .map_or(&[][..], |(_, c)| *c);
-    // A fan never takes a complementary output.
+    // A `pwm-output` never takes a complementary output.
     let list: Vec<TimerChannel> = list.iter().copied().filter(|c| !c.n).collect();
     if let Some(c) = list
         .iter()

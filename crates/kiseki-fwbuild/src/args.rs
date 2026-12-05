@@ -68,7 +68,7 @@ pub const REMOVED_FLAGS: &[(&str, &str)] = &[
     ),
     (
         "fan-pwm",
-        r#"--config-node 'firmware { fan-pwm "software" }'"#,
+        r#"--config-node 'firmware { hardware-pwm #false }'"#,
     ),
     (
         "neopixel",
@@ -191,7 +191,7 @@ board mode: a board with no printer config (an in-memory config with one device
 
 common:
   --features F,..     cargo features passed through (bench-stream, panic-test, ...)
-  --set KEY=VALUE     a bench/test option, repeatable: test-fans, test-neopixel,
+  --set KEY=VALUE     a bench/test option, repeatable: test-pwm-outputs, test-neopixel,
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
                       opt-level, size-budget-pct
   --board-dir DIR     printer-config mode: a directory searched for boards before the

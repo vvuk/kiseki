@@ -49,7 +49,7 @@ impl Family {
         }
     }
 
-    /// Timers this firmware uses itself, so no fan may take them for
+    /// Timers this firmware uses itself, so no PWM output may take them for
     /// hardware PWM: (timer number, what uses it).
     pub fn reserved_timers(self) -> &'static [(u8, &'static str)] {
         match self {

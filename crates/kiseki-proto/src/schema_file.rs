@@ -105,7 +105,7 @@ impl SchemaFile {
                 ep::<Describe>(),
                 ep::<ThermalInfoEp>(),
                 ep::<HeaterConfigEp>(),
-                ep::<FanConfigEp>(),
+                ep::<PwmConfigEp>(),
                 ep::<HeaterReleaseEp>(),
                 ep::<EddyProbeConfigEp>(),
                 ep::<EddyProbeStreamEp>(),
@@ -126,7 +126,7 @@ impl SchemaFile {
                 tp::<GroupStopTopic>(),
                 tp::<GroupAliveTopic>(),
                 tp::<HeaterSetTopic>(),
-                tp::<FanSetTopic>(),
+                tp::<PwmSetTopic>(),
                 tp::<LedWriteTopic>(),
             ],
         };

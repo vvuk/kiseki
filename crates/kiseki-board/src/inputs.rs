@@ -129,7 +129,7 @@ impl Device<'_> {
                 pin.as_str()
             )),
             None if self.reserved_pins.contains(&pin) => Err(format!(
-                "`{reference}` ({}) is used on-board (link, bus, SWD, stepper, heater, fan, ...) \
+                "`{reference}` ({}) is used on-board (link, bus, SWD, stepper, heater, pwm-output, ...) \
                  and cannot be an input",
                 pin.as_str()
             )),

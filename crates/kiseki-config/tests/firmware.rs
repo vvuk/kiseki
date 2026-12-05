@@ -58,7 +58,7 @@ fn firmware_node_keys() {
         status-pin "PB9"
         spare-pins "IO.1" "EXP1.3"
         unused-motors "MOTOR7"
-        fan-pwm "software"
+        hardware-pwm #false
     }"#,
     )
     .unwrap();
@@ -70,7 +70,7 @@ fn firmware_node_keys() {
     assert_eq!(f.status_pin.as_ref().unwrap().value, "PB9");
     assert_eq!(f.spare_pins.as_ref().unwrap().value, ["IO.1", "EXP1.3"]);
     assert_eq!(f.unused_motors.as_ref().unwrap().value, ["MOTOR7"]);
-    assert_eq!(f.fan_pwm.as_ref().unwrap().value, "software");
+    assert!(!f.hardware_pwm.as_ref().unwrap().value);
     assert_eq!(f.watchdog.as_ref().unwrap().origin.line, 5);
     assert_eq!(d.link.device_id.as_deref(), Some("abc-1"));
     assert_eq!(d.link.previous_id.as_deref(), Some("old-1"));
@@ -108,9 +108,19 @@ fn firmware_node_errors_have_hints() {
     assert!(e.contains("expected burst or timed"), "{e}");
     let e = view_err(
         "word2",
-        "    link \"usb\" id=\"a\"\n    firmware {\n        fan-pwm \"hardware\"\n    }",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        hardware-pwm \"board\"\n    }",
     );
-    assert!(e.contains("expected board or software"), "{e}");
+    assert!(e.contains("#true or #false"), "{e}");
+    // The old name (renamed by user decision 2026-12-04) is refused with
+    // the new one in the hint.
+    let e = view_err(
+        "old",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        fan-pwm \"software\"\n    }",
+    );
+    assert!(
+        e.contains("unknown node `fan-pwm`") && e.contains("renamed `hardware-pwm`"),
+        "{e}"
+    );
     let e = view_err(
         "bool",
         "    link \"usb\" id=\"a\"\n    firmware {\n        watchdog \"yes\"\n    }",

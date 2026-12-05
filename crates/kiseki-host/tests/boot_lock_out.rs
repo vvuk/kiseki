@@ -40,7 +40,7 @@ fn locked_out_at_boot_identifies_reports_refuses_and_enters_bootloader() {
                     plant: Some(0),
                 }],
                 heaters: vec![Some(0)],
-                fans: vec![vec![0]],
+                pwm_outputs: vec![vec![0]],
                 noise_codes: 1.0,
                 seed: 5,
             },

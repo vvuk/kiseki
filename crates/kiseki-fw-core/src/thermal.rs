@@ -12,10 +12,11 @@
 //!   configured heater's limits on the sums and publishes a
 //!   [`ThermalReport`] (raw values only: conversion to temperature is host
 //!   knowledge).
-//! * **Outputs**: heaters and fans are switched by software
+//! * **Outputs**: heaters and PWM outputs are switched by software
 //!   time-proportioning (PWM) at motion-tick resolution: heaters with the
-//!   configured period (`HeaterConfig::pwm_period_ms`), fans at
-//!   [`FAN_PWM_HZ`]. [`Thermal::set_heater`] / [`Thermal::set_fan`] are called
+//!   configured period (`HeaterConfig::pwm_period_ms`), PWM outputs at
+//!   [`PWM_OUTPUT_HZ`]. [`Thermal::set_heater`] / [`Thermal::set_pwm_output`] are
+//!   called
 //!   only on a level change.
 //! * **Safety** (does not depend on the host, the link or the control
 //!   algorithm): a heater drives only after [`HeaterConfig`] bound it to a
@@ -33,10 +34,10 @@ use kiseki_proto::*;
 pub const OVERSAMPLE: u8 = 16;
 /// Reports (and safety checks) per second.
 pub const REPORT_HZ: u32 = 4;
-/// Fan software-PWM frequency.
-pub const FAN_PWM_HZ: u32 = 100;
-/// Most fans fw-core drives.
-pub const MAX_FANS: usize = 4;
+/// Software-PWM frequency of the PWM outputs.
+pub const PWM_OUTPUT_HZ: u32 = 100;
+/// Most PWM outputs fw-core drives.
+pub const MAX_PWM_OUTPUTS: usize = 4;
 pub use kiseki_proto::{MAX_RUNAWAY_WINDOW_MS, MAX_STUCK_REPORTS};
 /// Consecutive reports without a conversion before `SensorStale`.
 const STALE_REPORTS: u8 = 2;
@@ -64,22 +65,23 @@ pub trait Thermal {
     }
     /// Drive heater `heater` on or off (active level is board knowledge).
     fn set_heater(&mut self, _heater: u8, _on: bool) {}
-    /// Fans (board `fan`s in order), at most [`MAX_FANS`].
-    fn fan_count(&self) -> u8 {
+    /// PWM outputs (board `pwm-output`s in order), at most
+    /// [`MAX_PWM_OUTPUTS`].
+    fn pwm_output_count(&self) -> u8 {
         0
     }
-    /// Drive fan `fan` on or off (software PWM).
-    fn set_fan(&mut self, _fan: u8, _on: bool) {}
-    /// Fan `fan` is driven by a hardware timer's PWM output: fw-core hands
-    /// it the duty ([`Thermal::set_fan_duty`]) instead of switching it by
+    /// Drive PWM output `output` on or off (software PWM).
+    fn set_pwm_output(&mut self, _output: u8, _on: bool) {}
+    /// PWM output `output` is driven by a hardware timer: fw-core hands
+    /// it the duty ([`Thermal::set_pwm_output_duty`]) instead of switching it by
     /// software PWM. Must not change while the device runs. Default: no.
-    fn fan_hw(&self, _fan: u8) -> bool {
+    fn pwm_output_hw(&self, _output: u8) -> bool {
         false
     }
-    /// Hardware-PWM fan `fan`: apply `duty` (0..=65 535, the wire's scale;
+    /// Hardware-PWM output `output`: apply `duty` (0..=65 535, the wire's scale;
     /// 0 = inactive level, 65 535 = always active). Called on every change
     /// and re-asserted at every ADC sample, like the software levels.
-    fn set_fan_duty(&mut self, _fan: u8, _duty: u16) {}
+    fn set_pwm_output_duty(&mut self, _output: u8, _duty: u16) {}
     /// The image was built to heat without a hardware watchdog
     /// (`KISEKI_HEAT_WITHOUT_WATCHDOG`, a user override; default `false`).
     fn heat_without_watchdog(&self) -> bool {
@@ -240,17 +242,17 @@ impl HeaterState {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct FanState {
+struct PwmOutputState {
     duty: u16,
     link: Option<FanLink>,
     forced: bool,
     pwm: Pwm,
-    /// Hardware PWM: the duty last handed to `set_fan_duty`.
+    /// Hardware PWM: the duty last handed to `set_pwm_output_duty`.
     hw_out: u16,
 }
 
-impl FanState {
-    /// The duty the fan should run at (forced on by its link: full).
+impl PwmOutputState {
+    /// The duty the output should run at (forced on by its fan link: full).
     fn effective(&self) -> u16 {
         if self.forced { u16::MAX } else { self.duty }
     }
@@ -274,7 +276,7 @@ fn moved_hot(rising: bool, a: u16, b: u16, d: u16) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct ThermalCore {
     heaters: [HeaterState; MAX_WIRE_HEATERS],
-    fans: [FanState; MAX_FANS],
+    outputs: [PwmOutputState; MAX_PWM_OUTPUTS],
     acc: [u32; MAX_WIRE_ADC],
     invalid: [bool; MAX_WIRE_ADC],
     samples: u8,
@@ -283,11 +285,11 @@ pub(crate) struct ThermalCore {
     last_pwm: Tick,
     last_raw: [u16; MAX_WIRE_ADC],
     tick_rate: u32,
-    /// Every heater and fan off and owing nothing (no command since the
+    /// Every heater and PWM output off and owing nothing (no command since the
     /// last full run found them so): between ADC samples `run` has
     /// nothing to do. Cleared by every command that can drive an output.
     quiet: bool,
-    /// Heater/fan commands refused (unconfigured, faulted, bad index).
+    /// Heater/PWM output commands refused (unconfigured, faulted, bad index).
     pub refused: u32,
 }
 
@@ -300,14 +302,14 @@ impl ThermalCore {
             .checked_div(REPORT_HZ * OVERSAMPLE as u32)
             .unwrap_or(1)
             .max(1);
-        let fan_period = tick_rate.checked_div(FAN_PWM_HZ).unwrap_or(1).max(1);
-        let mut fans = [FanState::default(); MAX_FANS];
-        for f in &mut fans {
-            f.pwm.period = fan_period;
+        let out_period = tick_rate.checked_div(PWM_OUTPUT_HZ).unwrap_or(1).max(1);
+        let mut outputs = [PwmOutputState::default(); MAX_PWM_OUTPUTS];
+        for f in &mut outputs {
+            f.pwm.period = out_period;
         }
         Self {
             heaters: [HeaterState::default(); MAX_WIRE_HEATERS],
-            fans,
+            outputs,
             acc: [0; MAX_WIRE_ADC],
             invalid: [false; MAX_WIRE_ADC],
             samples: 0,
@@ -343,7 +345,7 @@ impl ThermalCore {
             adc_bits: hal.adc_bits(),
             oversample: OVERSAMPLE,
             heaters: hal.heater_count().min(MAX_WIRE_HEATERS as u8),
-            fans: hal.fan_count().min(MAX_FANS as u8),
+            pwm_outputs: hal.pwm_output_count().min(MAX_PWM_OUTPUTS as u8),
             report_ticks: self.sample_ticks.saturating_mul(u32::from(OVERSAMPLE)),
             configured,
             watchdog,
@@ -465,8 +467,8 @@ impl ThermalCore {
         Ok(())
     }
 
-    pub(crate) fn fan_config<H: Thermal>(&mut self, hal: &H, c: FanConfig) -> ThermalResult {
-        if c.fan >= hal.fan_count().min(MAX_FANS as u8) {
+    pub(crate) fn pwm_config<H: Thermal>(&mut self, hal: &H, c: PwmConfig) -> ThermalResult {
+        if c.output >= hal.pwm_output_count().min(MAX_PWM_OUTPUTS as u8) {
             return Err(ThermalError::NoSuchOutput);
         }
         if let Some(l) = c.link
@@ -475,7 +477,7 @@ impl ThermalCore {
             return Err(ThermalError::NoSuchChannel);
         }
         self.quiet = false;
-        if let Some(f) = self.fans.get_mut(usize::from(c.fan)) {
+        if let Some(f) = self.outputs.get_mut(usize::from(c.output)) {
             f.link = c.link;
             if c.link.is_none() {
                 f.forced = false;
@@ -533,9 +535,13 @@ impl ThermalCore {
         self.quiet = false;
     }
 
-    pub(crate) fn fan_set<H: Thermal>(&mut self, hal: &H, s: FanSet) {
-        let n = hal.fan_count().min(MAX_FANS as u8);
-        match self.fans.get_mut(usize::from(s.fan)).filter(|_| s.fan < n) {
+    pub(crate) fn pwm_set<H: Thermal>(&mut self, hal: &H, s: PwmSet) {
+        let n = hal.pwm_output_count().min(MAX_PWM_OUTPUTS as u8);
+        match self
+            .outputs
+            .get_mut(usize::from(s.output))
+            .filter(|_| s.output < n)
+        {
             Some(f) => {
                 self.quiet = false;
                 f.duty = s.duty;
@@ -572,7 +578,7 @@ impl ThermalCore {
         faults: &mut [Option<ThermalFault>; MAX_WIRE_HEATERS + 1],
     ) -> Option<ThermalReport> {
         let nh = usize::from(hal.heater_count()).min(MAX_WIRE_HEATERS);
-        let nf = usize::from(hal.fan_count()).min(MAX_FANS);
+        let nf = usize::from(hal.pwm_output_count()).min(MAX_PWM_OUTPUTS);
         // Deadlines.
         for (i, h) in self.heaters.iter_mut().enumerate().take(nh) {
             if h.duty > 0 && tick_diff(now, h.until) >= 0 {
@@ -599,26 +605,26 @@ impl ThermalCore {
                 hal.set_heater(i as u8, lvl);
             }
         }
-        let mut fans_quiet = true;
-        for (i, f) in self.fans.iter_mut().enumerate().take(nf) {
-            if hal.fan_hw(i as u8) {
+        let mut outputs_quiet = true;
+        for (i, f) in self.outputs.iter_mut().enumerate().take(nf) {
+            if hal.pwm_output_hw(i as u8) {
                 // Hardware PWM: the timer keeps the duty; only a change
                 // (and the periodic re-assertion) is written.
                 let duty = f.effective();
                 if duty != f.hw_out || reassert {
                     f.hw_out = duty;
-                    hal.set_fan_duty(i as u8, duty);
+                    hal.set_pwm_output_duty(i as u8, duty);
                 }
                 continue;
             }
             let lvl = f.pwm.advance(d);
             if lvl != f.pwm.level || reassert {
                 f.pwm.level = lvl;
-                hal.set_fan(i as u8, lvl);
+                hal.set_pwm_output(i as u8, lvl);
             }
-            fans_quiet &= f.pwm.quiet();
+            outputs_quiet &= f.pwm.quiet();
         }
-        self.quiet = fans_quiet
+        self.quiet = outputs_quiet
             && self
                 .heaters
                 .iter()
@@ -684,9 +690,9 @@ impl ThermalCore {
                 *slot = Some((i as u8, code, detail));
             }
         }
-        // Fan links.
+        // Fan links (device-side force to full duty).
         let mut forced_mask = 0u8;
-        for (i, f) in self.fans.iter_mut().enumerate().take(nf) {
+        for (i, f) in self.outputs.iter_mut().enumerate().take(nf) {
             let forced = f.link.is_some_and(|l| {
                 let r = raw
                     .get(usize::from(l.channel))
@@ -721,7 +727,7 @@ impl ThermalCore {
             tick: now,
             raw,
             duty,
-            fans_forced: forced_mask,
+            outputs_forced: forced_mask,
             armed,
         })
     }
@@ -882,7 +888,7 @@ mod pwm_tests {
         // SKR-like: 8 MHz device ticks, thermal every 4 x 400 ticks.
         let d = 1600;
         let periods = [
-            80_000,    // fan 100 Hz: exactly 50 intervals
+            80_000,    // PWM output 100 Hz: exactly 50 intervals
             80_123,    // not a multiple
             81_599,    // just below a multiple
             800_000,   // heater 100 ms: 500 intervals

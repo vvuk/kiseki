@@ -42,22 +42,23 @@ same code):
   2026-11-30): heaters with the configured period (default 100 ms: 250
   steps in a G0 burst image, 500 on the H723; fine for MOSFET-switched DC
   loads; for a zero-cross SSR on mains use 1000 ms so one period holds
-  100 half-waves at 50 Hz), fans at 100 Hz (25 steps in a G0 burst image,
-  50 on the H723; fans on a timer channel use hardware PWM instead). The remainder is carried across periods (`thermal::Pwm`): each
+  100 half-waves at 50 Hz), PWM outputs at 100 Hz (25 steps in a G0 burst
+  image, 50 on the H723; outputs on a timer channel use hardware PWM
+  instead). The remainder is carried across periods (`thermal::Pwm`): each
   sample turns the output on while at least half the next interval of
   on-time is still owed, so the delivered duty equals the requested one
   on average, with an error bounded by about two sample intervals that
   does not grow with time and has no fixed sign (only the rounding of the
   per-period on-time down to a whole device tick remains, under 1 tick per
   period). Without the carry, a period that is a whole number of sample
-  intervals (the fan: exactly 50) repeated the same rounding every period,
+  intervals (a PWM output: exactly 50) repeated the same rounding every period,
   a bias of up to one step (2 %) of one sign. A duty change mid-period
   owes its share of the rest of that period, so it acts at once. Fw-core
   test `thermal::pwm_tests::average_duty_is_exact_over_many_periods`
   (periods that are and are not multiples of the interval). Edges still
   fall on the thermal slot's grid (400 µs in a G0 burst image, 200 µs on
   the H723).
-* **Idle cost**: with every heater and fan off and no command since
+* **Idle cost**: with every heater and PWM output off and no command since
   (always the case with nothing configured), a thermal slot between two
   ADC samples does nothing but keep the PWM clock (`ThermalCore::idle`);
   the ADC samples, the level re-assertion and the report checks run as
@@ -75,8 +76,8 @@ same code):
   their numbers, which are hundreds of milliseconds or more. A fault a
   housekeeping item raises turns the heaters off in that tick and is
   reported on the next one.
-* **Hardware fan PWM** (ksk-l3nj; user decision 2026-11-30): see "Fan
-  PWM: hardware timer or software" below.
+* **Hardware PWM** (ksk-l3nj; user decision 2026-11-30): see "PWM
+  outputs: hardware timer or software" below.
 * **Safety** in raw units (below).
 
 **Host**: sensor models turn raw sums into °C and back; the machine
@@ -86,7 +87,7 @@ the report's device tick** (`kiseki_machine::heater::HOLD`), runs the
 °C-level runaway monitor, and turns every heater off on any machine
 fault.
 
-Deviation from the proposal: heater and fan commands are **topics**
+Deviation from the proposal: heater and PWM output commands are **topics**
 (fire and forget), not requests. The device's answer is in the next
 report (applied duty), which the host sees anyway; a request would add a
 reply per command and block the control loop on link round trips inside
@@ -128,20 +129,20 @@ plant).
 | heater switch shorted (stuck on) | host "stuck on": rise of 10 °C with duty 0 after a 20 s grace → machine fault; device `OverTemp` at `max-temp` calls `power_cutoff` | host + device (+ relay hook) | host 16 s at 200 °C, 24 s from cold; device at `max-temp` |
 | any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off and **disarms** it; commands refused while latched and, after `ClearFault`, until the heater is configured again (the host's `recover` re-arms deliberately), so a stale `heater/set` arriving after the clear does nothing (test) | device | at once |
 | any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
-| firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
+| firmware panic | panic handler forces heater and PWM output pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
 | HardFault (not a panic), unhandled exception/interrupt | `HardFault` and `DefaultHandler` (`unsafe` by signature, required by cortex-m-rt, user decision; the crate's other `unsafe` uses are listed in `decisions.md`) force the same safe levels, then halt; IWDG resets if running | firmware | at once |
-| motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms, forces the safe levels by register writes on every period and latches `MotionStalled` (heaters disarmed); if the tick resumes nothing heats until the host clears and re-arms, and fw-core re-asserts every heater and fan level at every ADC sample (15.6 ms), so a forced-off heat-sink fan comes back on (fw-core test of the stall → resume sequence) | firmware + device | 100-150 ms (layer 2); ~0.5 s (IWDG) |
+| motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms, forces the safe levels by register writes on every period and latches `MotionStalled` (heaters disarmed); if the tick resumes nothing heats until the host clears and re-arms, and fw-core re-asserts every heater and PWM output level at every ADC sample (15.6 ms), so a forced-off heat-sink fan comes back on (fw-core test of the stall → resume sequence) | firmware + device | 100-150 ms (layer 2); ~0.5 s (IWDG) |
 | executor/supervisor stuck while the motion interrupt runs | layer 1: IWDG not fed → reset; layer 2: the motion interrupt sees the supervisor beat frozen for 300 ms → `SupervisorLost`, every heater off and disarmed | firmware + device | ≤ 350 ms; ~0.5 s (IWDG) |
-| motion interrupt too slow (body near or over its period) starving the executor | the interrupt wrapper's overrun guard (ksk-2823): 8 ticks in a row at >= 7/8 of the period, or a 64-tick window at >= 7/8 of its wall time → heater, fan, driver and STEP pins forced safe by register writes, `TickOverrun` (Shutdown) latched until reset (heating and configuration refused), then the interrupt only counts ticks and re-forces the safe levels every tick; the executor and USB run again. After a trip the device runs safe forever (the IWDG stays fed, host loss has nothing left to do); only a reset or bootloader entry ends it. A single tick that never returns: layer 1 only (IWDG) | firmware + device | ≤ 8 ticks x the tick cost (0.4 ms at the period), or one 64-tick window (3.2 ms) |
+| motion interrupt too slow (body near or over its period) starving the executor | the interrupt wrapper's overrun guard (ksk-2823): 8 ticks in a row at >= 7/8 of the period, or a 64-tick window at >= 7/8 of its wall time → heater, PWM output, driver and STEP pins forced safe by register writes, `TickOverrun` (Shutdown) latched until reset (heating and configuration refused), then the interrupt only counts ticks and re-forces the safe levels every tick; the executor and USB run again. After a trip the device runs safe forever (the IWDG stays fed, host loss has nothing left to do); only a reset or bootloader entry ends it. A single tick that never returns: layer 1 only (IWDG) | firmware + device | ≤ 8 ticks x the tick cost (0.4 ms at the period), or one 64-tick window (3.2 ms) |
 | no hardware watchdog in the image (built with `firmware { watchdog #false }` / `KISEKI_WATCHDOG=off`; every image has it by default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
 | reset (IWDG, button, power) with a heater connected | pins are hi-Z from reset to the first instruction of `main`, which now drives every `SAFE_LEVELS` pin inactive through the PAC before `embassy_stm32::init` (which can hang on a dead HSE); every heater starts unconfigured | firmware | reset to `main`: cortex-m-rt first copies `.data` (11.8 KiB) and zeroes `.bss` (16.5 KiB), estimated ~2.6 ms at the 16 MHz reset clock (not µs); the gate is held only by the board's pull-down meanwhile (hardware test #61 measures it) |
 | reboot into the bootloader (1200-baud touch, `kiseki/bootloader/enter`) | fw-core turns every heater off when it accepts the request; `all_off` forces the pins inactive before the reset | device + firmware | at once |
 | host shutdown, Drop, SIGINT/SIGTERM | `Machine::shutdown` / `Drop` send duty 0 to every heater before the halts (the CLI signal handler calls `shutdown`); SIGKILL: the deadline and the USB session end | host (+ device) | at once; ≤ 2.25 s |
 | machine Faulted for a long time | while Faulted the host sends only duty 0 (no control); the liveness service keeps devices alive but never re-enables a heater; the 10 min faulted release (drivers) does not touch heaters, which are already off (test: 11 min Faulted, never on) | host | – |
-| boot | heater and fan pins inactive from the first instructions; never on before a configured, armed, commanded heater; `active-low=` is required on every board `heater`/`fan` (no silent default polarity) | firmware + board loader | – |
+| boot | heater and PWM output pins inactive from the first instructions; never on before a configured, armed, commanded heater; `active-low=` is required on every board `heater`/`pwm-output` (no silent default polarity) | firmware + board loader | – |
 | weakening limits (host bug) | while a heater is configured, a new configuration may not loosen any limit (`WouldWeaken`), whatever the duty; loosening needs `kiseki/heater/release`, accepted only while the heater is off, which unconfigures and disarms it; device caps: runaway window ≤ 120 s, stuck rule on, jump ≤ ¼ of full scale, command hold ≤ 3 s, ADC ≤ 12 bit | device | – |
 | hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
-| hardware-PWM fan in any of the forced-safe rows above (panic, HardFault, stall layer 2, tick overrun, bootloader entry, reset) | the same `force_safe_levels` / `all_off` call also sets every hardware-PWM fan's compare to 0 and issues an update event: the timer output is inactive at once (the pin follows the timer, so the BSRR write alone would not reach it); after a reset the timer is reset with the chip and the pin is a GPIO output again (`safe_outputs_early`) | firmware | at once |
+| hardware-PWM output in any of the forced-safe rows above (panic, HardFault, stall layer 2, tick overrun, bootloader entry, reset) | the same `force_safe_levels` / `all_off` call also sets every hardware-PWM output's compare to 0 and issues an update event: the timer output is inactive at once (the pin follows the timer, so the BSRR write alone would not reach it); after a reset the timer is reset with the chip and the pin is a GPIO output again (`safe_outputs_early`) | firmware | at once |
 
 **Not covered** (stated, with beans):
 
@@ -290,32 +291,32 @@ the machine faults (halts every device). Printing without heat is
 pointless and extruding cold grinds filament, so motion stopping on a
 heater fault is the machine's policy, not a device necessity (PROPOSED).
 
-## Fan PWM: hardware timer or software
+## PWM outputs: hardware timer or software
 
-User decisions (2026-11-30): a fan whose pin is on a usable timer channel
+User decisions (2026-11-30): a PWM output whose pin is on a usable timer channel
 is driven by that timer's PWM output instead of software PWM; software PWM
 stays for pins without one and as an explicit choice; heaters stay on
 software PWM (their resolution does not matter, and the safety argument
 relies on the re-asserted software path). Motivation: software PWM edges
 fall on the thermal chore's grid, 400 µs in a G0 burst image at 10 kHz (a
-100 Hz fan gets 25 duty steps; 200 µs and 50 steps on the H723 at 20 kHz)
+100 Hz output gets 25 duty steps; 200 µs and 50 steps on the H723 at 20 kHz)
 and 800 µs in a 5 kHz timed G0 image (12.5 steps).
 
-* **Board file** (`docs/board-definition.md`): `fan "FAN2" pin="PB15"
+* **Board file** (`docs/board-definition.md`): `pwm-output "FAN2" pin="PB15"
   active-low=#false pwm="TIM15_CH2" pwm-hz=100`. The board loader checks
   the channel against a per-chip table transcribed from the datasheet
   (`crates/kiseki-board/src/timers.rs`; DS13560 Rev 6 Tables 13-17 for the
-  G0B1, DS13313 Rev 5 Table 8 for the H723), one fan per channel, one
+  G0B1, DS13313 Rev 5 Table 8 for the H723), one PWM output per channel, one
   frequency per timer. The firmware build (`kiseki_fw_support::tables::
-  fan_pwm`) refuses a timer it uses itself (TIM2 device tick on both
+  hw_pwm`) refuses a timer it uses itself (TIM2 device tick on both
   families, Embassy's time driver (TIM4 on the G0B1, TIM3 on the H723), TIM16 the G0's CAN nonce
   entropy), a timer it cannot drive (32-bit, basic or other timers: only
   16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17 channels, never the
   complementary `CHyN` outputs) and a channel the timer lacks.
-  `KISEKI_FAN_PWM=software` builds every fan on software PWM.
+  `hardware-pwm #false` in the printer config's `firmware` node (`KISEKI_HARDWARE_PWM=off`) builds every PWM output on software PWM.
 * **Pins per board**:
 
-  | board | fan | pin | PWM |
+  | board | output | pin | PWM |
   |---|---|---|---|
   | SKR Mini E3 V3.0 | FAN0 | PC6 | TIM3_CH1, AF1 (TIM2_CH3 is the device tick's timer) |
   | | FAN1 | PC7 | TIM3_CH2, AF1 (one frequency with FAN0: same timer) |
@@ -326,16 +327,16 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   | | FAN1 | PE5 | TIM15_CH1, AF4 |
   | | FAN2 | PD12 | TIM4_CH1, AF2 |
   | | FAN3 | PD13 | TIM4_CH2, AF2 |
-  | | FAN4, FAN5 | PD14, PD15 | software, beyond the wire's four fans (never switched; TIM4_CH3/CH4 exist) |
+  | | FAN4, FAN5 | PD14, PD15 | software, beyond the wire's four PWM outputs (never switched; TIM4_CH3/CH4 exist) |
 
   Embassy's time driver is on TIM4 on the G0B1 (chip feature
   `time-driver-tim4`, bean ksk-8syf), which frees TIM3 for the SKR's
-  FAN0/FAN1; TIM3 and TIM4 share the `TIM3_TIM4` vector, so the fan timer
+  FAN0/FAN1; TIM3 and TIM4 share the `TIM3_TIM4` vector, so the PWM timer
   set-up writes DIER 0 and never enables a TIM3 interrupt. TIM4's pins
-  (PB6-PB9, PD12-PD15) are used by no SKR or EBB36 fan. Complementary
+  (PB6-PB9, PD12-PD15) are used by no SKR or EBB36 PWM output. Complementary
   outputs (the EBB36's PA1 TIM15_CH1N): bean ksk-5h5x.
 * **Frequency and resolution**: `pwm-hz`, 10 to 50 000 Hz, default 100 Hz
-  (the software path's frequency, so moving a fan to a timer changes its
+  (the software path's frequency, so moving an output to a timer changes its
   resolution only; PROPOSED). `kiseki_fw_support::pwm::Timing` takes the
   smallest prescaler that fits the period in 65 535 counts: on the G0
   (64 MHz timer clock) 100 Hz is divider 10 (PSC 9), 64 000 counts (duty steps
@@ -343,25 +344,25 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   read from Embassy at start-up (H723: its APB timer clock); a frequency
   that leaves fewer than 256 counts falls back to software PWM with an
   error in the log.
-* **Duty**: the wire's fan duty (0..=65 535) unchanged; compare =
+* **Duty**: the wire's PWM duty (0..=65 535) unchanged; compare =
   duty x period / 65 535 rounded (divide-free, `pwm::compare`, exact for
   every duty: test); 0 -> compare 0 (never active), 65 535 -> compare =
   period (above ARR: always active), so 0 % and 100 % are exact. PWM mode
   1, compare preload on: a new duty takes effect at the next period start,
   so a change never cuts or doubles a pulse. Polarity from `active-low=`
-  (CCxP). The heater link (forced full) works as for software fans.
-* **fw-core**: `Thermal::fan_hw(fan)` says the HAL drives the fan by a
+  (CCxP). The heater link (forced full) works as for software-PWM outputs.
+* **fw-core**: `Thermal::pwm_output_hw(output)` says the HAL drives the output by a
   timer; `ThermalCore::run` then hands it the effective duty through
-  `Thermal::set_fan_duty` on every change and re-asserts it at every ADC
-  sample (15.6 ms), exactly where a software fan's level is re-asserted.
-  A hardware fan never keeps the thermal chore busy (it is quiet once its
+  `Thermal::set_pwm_output_duty` on every change and re-asserts it at every ADC
+  sample (15.6 ms), exactly where a software-PWM output's level is re-asserted.
+  A hardware-PWM output never keeps the thermal chore busy (it is quiet once its
   duty is written). Same wire, same duty scale, same reports, same link
   behaviour; no kick or minimum duty exists on the device (host rules
   apply as before). Tests `hardware_pwm_fan_gets_the_duty_not_levels`,
   `hardware_pwm_fan_link_and_host_loss_as_software`.
 * **Safety paths**: every path that forces outputs safe goes through
   `hal::force_safe_levels` or `BoardHal::all_off`, and both now call
-  `board::fan_pwm_safe()` (compare 0 on every hardware-PWM channel, then
+  `board::hw_pwm_safe()` (compare 0 on every hardware-PWM channel, then
   an update event: inactive at once; register writes only, any context;
   before init the timer clock is off and the writes are ignored, the pin
   then still being a GPIO output): panic and HardFault handlers, the
@@ -370,40 +371,40 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   bootloader entry (`all_off_masked` then `force_safe_levels`, then the
   reset). The terminal paths (panic, HardFault, unhandled exception,
   bootloader entry) go through `hal::force_safe_terminal`, which after
-  that also switches every hardware-PWM fan pin back to a plain GPIO
-  output (`board::fan_pwm_park`; its output data already holds the
+  that also switches every hardware-PWM output pin back to a plain GPIO
+  output (`board::hw_pwm_park`; its output data already holds the
   inactive level), so the level there does not depend on the timer's
   configuration surviving a stray write; the recoverable paths keep the
   pin on the timer so the duty can be re-asserted (impl). Boot: the pin is driven inactive as a GPIO output first
   (`safe_outputs_early`, `hold_power_outputs!`), the timer is started at
   compare 0, and only then the pin moves to the timer, so it never
-  glitches active. A fan forced off by stall layer 2 comes back with the
-  next re-assertion if the tick resumes, as a software fan does.
+  glitches active. An output forced off by stall layer 2 comes back with the
+  next re-assertion if the tick resumes, as a software-PWM output does.
   Unchanged on both paths: faults, host loss and session end turn heaters
-  off, not fans (a heat-sink fan keeps cooling; tested for the hardware
+  off, not PWM outputs (a heat-sink fan keeps cooling; tested for the hardware
   path).
 * **Hang and watchdog**: a timer keeps running on its own. If the chip
   hangs with the motion interrupt dead and no IWDG (an image built with
-  `watchdog #false`), a hardware-PWM fan keeps its last duty; a software fan stays at
-  whatever level the pin had. For a fan that is acceptable (it is not a
-  heater; a running fan is the safe side for a hotend). With the IWDG, a
+  `watchdog #false`), a hardware-PWM output keeps its last duty; a software-PWM output stays at
+  whatever level the pin had. For a fan or a light that is acceptable
+  (neither is a heater; a running fan is the safe side for a hotend). With the IWDG, a
   reset stops the timer (peripheral reset) and the pin is hi-Z until the
   first instructions drive it inactive, as for every output. Behind
   Katapult with double-reset entry that hi-Z time includes Katapult's
   ~0.5 s wait (`docs/katapult-interface.md`); see the boot-pulse finding
-  in hwtest 174/174b (OPEN). The fan timers are
+  in hwtest 174/174b (OPEN). The PWM timers are
   not frozen under a halted debugger (no DBGMCU freeze bits): a
-  hardware-PWM fan keeps its duty while the core is halted.
-* **Bench**: `KISEKI_TEST_FANS` replaces the board's fans by free pins for
+  hardware-PWM output keeps its duty while the core is halted.
+* **Bench**: `KISEKI_TEST_PWM_OUTPUTS` replaces the board's PWM outputs by free pins for
   measurement (`fw/README.md`, hwtest beans); `kiseki-device
-  fan <index> <duty>` sets one raw. A test-fan image reports its own
-  build hash (`KISEKI_TEST_FANS` mixed in), so a printer config's
+  pwm <index> <duty>` sets one raw. A test-PWM-output image reports its own
+  build hash (`KISEKI_TEST_PWM_OUTPUTS` mixed in), so a printer config's
   bring-up refuses it. Measured on the SKR 2026-11-30 (hardware test
-  #174, test fans on spare pins): hardware PWM 100 Hz at 99.997 Hz,
+  #174, test PWM outputs on spare pins): hardware PWM 100 Hz at 99.997 Hz,
   period jitter 0.04 us, duties exact to the analyser's resolution
   (1/255 = 39.21 us, 50 % = 5000.17 us), duty changes glitch-free;
   25 kHz at 25000.000 Hz; the overrun-guard trip took both test pins low
-  within 2.4 ms. Not measured: the board's real fan outputs, the H723 and
+  within 2.4 ms. Not measured: the board's real PWM outputs, the H723 and
   the EBB36.
 
 ## Bound fans
@@ -451,7 +452,7 @@ fan "controller" output="main:FAN2" {
   The fan is evaluated at every thermal report of its device (250 ms), so
   it starts within one report of the enable. It follows the drivers, not
   prints: homing, jogging and holding count. Its duty is sent again every
-  `FAN_REFRESH_S` (5 s) and after a failed send (every fan: `FanSet`
+  `FAN_REFRESH_S` (5 s) and after a failed send (every fan: `PwmSet`
   has no acknowledgement, so a lost message or a device that lost its fan
   state is repaired within 5 s; a failed send is repeated at the next
   report).
@@ -609,7 +610,7 @@ fan "bay-fan" output="main:FAN1" {
   `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/periph.rs`. Not
   run on hardware (hwtest 180).
 
-## LEDs on switched outputs (`led`)
+## LEDs on PWM outputs (`led`)
 
 User decision 2026-11-30 (the feature; names, defaults and the output
 choice accepted as built, user 2026-11-30), bean ksk-qlgv (part 1; neopixels are part 2: "Addressable LEDs" below).
@@ -621,20 +622,21 @@ led "case" output="main:FAN0" {
 }
 ```
 
-* **What it drives**: a board `fan` output, i.e. one of the board's
+* **What it drives**: a board `pwm-output`, one of the board's
   MOSFET-switched, PWM-capable outputs, which is where a 12/24 V LED or
-  LED strip is wired; the LED reuses the whole fan path (software PWM, or
-  the timer where the board file gives the output `pwm=`: no flicker
-  question at 25 kHz, 100 Hz otherwise). No wire, fw-core or firmware
-  change: `kiseki/fan/cfg` without a link, then `kiseki/fan/set`. An
-  output is a fan or an LED, never both (pin claim). The board files'
+  LED strip is wired. An led is a light on a PWM output: a printer-config
+  role, like `fan`, on the generic output (software PWM, or the timer
+  where the board file gives the output `pwm=`: no flicker question at
+  25 kHz, 100 Hz otherwise). On the wire: `kiseki/pwm/cfg` without a
+  link, then `kiseki/pwm/set`. An output is a fan or an LED, never both
+  (pin claim). The board files'
   own `led` resources (`STATUS`) are the firmware's status LEDs and stay
   with the firmware (refused with that message). A plain GPIO `output`
-  or a heater output as an LED, and more than four switched outputs per
-  device (`MAX_FANS`), are not built (bean ksk-jf0j); a fan or LED on a
+  or a heater output as an LED, and more than four PWM outputs per
+  device (`MAX_PWM_OUTPUTS`), are not built (bean ksk-jf0j); a fan or LED on a
   board output with index 4 or above (the Octopus's FAN4, FAN5) is a
   config error at load that lists the usable ones
-  (`kiseki_config::thermal::MAX_FAN_OUTPUTS`). `max-power 0` is a config
+  (`kiseki_config::thermal::MAX_PWM_OUTPUTS`). `max-power 0` is a config
   error on an `led`, a `fan` and a `heater` alike (it used to drop the
   node silently); remove the node to disable it. Accepted as built, user 2026-11-30.
 * **Machine**: `Machine::set_led(name, 0..1)` (every state but Shutdown,
@@ -645,11 +647,11 @@ led "case" output="main:FAN0" {
   <0..1>`. No rule ever changes an LED: job end, cancel and faults leave
   it alone.
 * **States**: device reset or power-on: off (the pin is driven inactive
-  like every fan output, and the same boot-pulse caveat applies,
+  like every PWM output, and the same boot-pulse caveat applies,
   hwtest 174b); host connect: `default`; machine
   fault, device fault, host loss, session end: unchanged (the fan rule:
   only heaters go off); panic, HardFault, tick-overrun and bootloader
-  entry: forced inactive with the fan pins.
+  entry: forced inactive with the other PWM output pins.
 * Tests: `kiseki-gcode/tests/periph.rs`. Not run on hardware (#181).
 
 ## Addressable LEDs (`neopixel`)
@@ -855,9 +857,9 @@ at least that many units), at least one ADC code; runaway duty 90 % of
 ## Device protocol
 
 See `docs/protocol.md`, "Thermal": `kiseki/thermal/info` (0x28),
-`kiseki/heater/cfg` (0x29), `kiseki/fan/cfg` (0x2a), topics
+`kiseki/heater/cfg` (0x29), `kiseki/pwm/cfg` (0x2a), topics
 `kiseki/thermal/report` (0x48), `kiseki/heater/set` (0x68),
-`kiseki/fan/set` (0x69). Configuration gate: heater commands refused
+`kiseki/pwm/set` (0x69). Configuration gate: heater commands refused
 until configured; reconfiguration while active only if no limit is
 weaker; configuration is RAM only (every reset starts unconfigured, the
 machine configures at connect).

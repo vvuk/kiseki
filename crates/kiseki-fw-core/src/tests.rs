@@ -1003,7 +1003,7 @@ fn size_report() {
     // former padding); the ring has one spare slot.
     assert_eq!(q, 48);
     assert_eq!(sh16 - sh8, 8 * q);
-    // Thermal state (4 heaters, 4 fans, 4 channels) added about 0.6 KiB.
+    // Thermal state (4 heaters, 4 PWM outputs, 4 channels) added about 0.6 KiB.
     // The split added the command, fault and message rings (about 1.6 KiB).
     // Step 3 added the interrupt side's transmit ring (9 x 66 B).
     assert!(dev < 6144, "Device grew past 6 KiB: {dev}");

@@ -119,9 +119,9 @@ list.
 | `KISEKI_EDDY_PROBE` | the eddy probe's I2C bus (pins only: its clock and pull-ups are set at run time from the config's `i2c-bus`, ksk-i5di; `KISEKI_EDDY_PROBE_KHZ`/`_PULLUPS` were removed and are refused) |
 | `KISEKI_STEP_OUTPUT` | `burst` (default) or `timed` (G0, EXPERIMENTAL; chapter 6) |
 | `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
-| `KISEKI_FAN_PWM` | `board` (hardware PWM where the pin has a timer channel) or `software` |
+| `KISEKI_HARDWARE_PWM` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (every PWM output on software PWM); `KISEKI_FAN_PWM` is refused with the new name |
 | `KISEKI_NEOPIXEL` | the board's addressable-LED chain on or off |
-| `KISEKI_TEST_FANS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BOOT_MARKER` | bench pins: test fans, a test LED chain, a boot-stage marker |
+| `KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BOOT_MARKER` | bench pins: test PWM outputs (`KISEKI_TEST_FANS` is refused with the new name), a test LED chain, a boot-stage marker |
 | `KISEKI_BURST_LIMIT` | the advertised steps per tick, bench images only |
 | `KISEKI_ALLOW_PLACEHOLDER` | build from a board file with placeholders (test images only) |
 | `KISEKI_WATCHDOG` | independent watchdog on or off |
@@ -210,7 +210,7 @@ For a board with a supported chip no code changes:
 4. Add entries to the hardware test queue for the board's first power-up.
 
 Constraints the build enforces today: a G0 board must have all STEP pins on
-one GPIO port (the H723 allows several); at most four heaters, four fans and four ADC channels are
+one GPIO port (the H723 allows several); at most four heaters, four PWM outputs and four ADC channels are
 exposed on the wire (`THERMAL_WIRE_MAX`); a `uart` link fails the build.
 
 ## Adding a chip family

@@ -23,7 +23,7 @@ a line number.
 | 4 | [Motion](04-motion.md) | segments and the fixed-point evaluator, bit-exactness, the host planner, the device queue |
 | 5 | [Firmware architecture](05-firmware-architecture.md) | the STM32 and RP2040 crates, execution contexts, shared state, priorities, the tick, guards and lock-outs, boot, logging, every `unsafe` |
 | 6 | [Step output and drivers](06-step-output-and-drivers.md) | burst and timed step output, pulse rules, TMC2209 over UART, enable handling |
-| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, the hazard argument in brief, bound fans, fan PWM, LEDs |
+| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, the hazard argument in brief, bound fans, PWM outputs (hardware or software PWM), LEDs |
 | 8 | [Triggered stops, homing and probing](08-triggered-stops.md) | stop groups, the trigger tick, the relay, homing, Z tilt, bed mesh, the eddy probe path |
 | 9 | [Host](09-host.md) | host layers, machine state machine, device ownership and liveness, print-time queue, clock model, jobs, telemetry, the daemon with its one-shot modes and client, virtual time |
 | 10 | [Simulator and tests](10-simulator-and-tests.md) | `kiseki-sim`, virtual-time tests, schedule tests, Miri, the bench image, the tick-code guard, everyday checks and the landing gate |

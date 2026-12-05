@@ -13,7 +13,7 @@
 //! and the slow up-links the simulator has.
 //!
 //! Two variants of each: the example config as it is (heaters, fans, LEDs:
-//! their periodic `heater/set` and `fan/set` COUNT as host traffic at the
+//! their periodic `heater/set` and `pwm/set` COUNT as host traffic at the
 //! device and would keep it alive on their own, so these prove nothing
 //! about the lifeline), and a bare config (`common::bare`: no heaters,
 //! temperature sensors, fans, LEDs or neopixels, so nothing but

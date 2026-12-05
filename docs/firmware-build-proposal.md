@@ -49,9 +49,9 @@ only, **(e)** derived by the tool.
 | `KISEKI_STATUS_PIN` | stm32 | status LED pin | board's first `led` | (b) new `firmware { status-pin }`; (c) `--status-pin` |
 | `KISEKI_SPARE_PINS` | stm32 | header pins as host toggle pins | none | (b) new `firmware { spare-pins }`; (c) `--spare-pins` |
 | `KISEKI_UNUSED_MOTORS` | stm32 | steppers kept inert | none | (b) new `firmware { unused-motors }`; (c) `--unused-motors` |
-| `KISEKI_FAN_PWM` | stm32 | `board`/`software` fan PWM | board | (b) new `firmware { fan-pwm }`; (c) `--fan-pwm` |
+| `KISEKI_FAN_PWM` (now `KISEKI_HARDWARE_PWM` `on`/`off`, 2026-12-04) | stm32 | `board`/`software` fan PWM | board | (b) new `firmware { fan-pwm }` (now `hardware-pwm #true\|#false`); (c) `--fan-pwm` |
 | `KISEKI_NEOPIXEL` | stm32 | `board`/`off` LED chain driver | board; off at <= 128 KiB | (b) derived: on iff the config has a `neopixel` on this device (Decision 5); (c) `--neopixel` |
-| `KISEKI_TEST_FANS` | stm32 | bench: free pins as fans | none | (d) |
+| `KISEKI_TEST_PWM_OUTPUTS` | stm32 | bench: free pins as fans | none | (d) |
 | `KISEKI_TEST_NEOPIXEL` | stm32 | bench: LED data on a free pin | none | (d) |
 | `KISEKI_BOOT_MARKER` | stm32 | bench: pin toggled at boot stages | none | (d) |
 | `KISEKI_STEP_MIRROR` | stm32 | bench: analyser mirror pins | none | (d) |
@@ -95,7 +95,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
         status-pin "PB9"                  // MCU pin or header pin
         spare-pins "IO.1" "EXP1.3"        // host toggle pins 0, 1, ...
         unused-motors "MOTOR7"
-        fan-pwm "board"                   // "board" | "software"
+        hardware-pwm #true                // #true (default) | #false (all PWM outputs software); was fan-pwm "board"|"software"
     }
 }
 
@@ -164,7 +164,7 @@ generic:  --link <name>  --bootloader none|<kind>@<off>  --flash-kib N
           --status-pin P  --spare-pins P,..  --unused-motors M,..
           --fan-pwm board|software  --neopixel board|off
 common:   --features F,..           (test/bench cargo features, passed through)
-          --set key=value           (bench/test options, repeatable: test-fans,
+          --set key=value           (bench/test options, repeatable: test-pwm-outputs,
                                      test-neopixel, boot-marker, step-mirror,
                                      burst-limit, allow-placeholder, opt-level,
                                      size-budget-pct)
@@ -277,7 +277,7 @@ if the user set it.
 **Recommend (2).** The file is KDL, written by `kiseki-board`'s new
 `BuildOptions` (typed: link, bootloader, flash-kib, device-id, can-bitrate,
 eddy-probe pins/khz/pull-ups, watchdog, heat-without-watchdog, tick-in-ram,
-step-output, status-pin, spare-pins, unused-motors, fan-pwm, neopixel, and
+step-output, status-pin, spare-pins, unused-motors, hardware-pwm, neopixel, and
 the bench keys). `build.rs` resolution order: options file if
 `KISEKI_BUILD_OPTIONS` is set, else the individual `KISEKI_*` variables
 (mapped into the same struct by one function in `kiseki-board`); setting
@@ -288,7 +288,7 @@ struct, whichever way the build started.
 
 Today (`crates/kiseki-machine/src/machine.rs`, bring-up): the host compares
 `device_id` (if `id=` given), `board_hash` (board file hash + link name,
-+ test fans/test chain/burst limit in bench images; `kiseki-board`
++ test PWM outputs/test chain/burst limit in bench images; `kiseki-board`
 `build_hash`), the link kind, and for an eddy probe the `bus_mode`
 (khz, pull-ups) reported on the wire. `heat-without-watchdog` is checked
 against the image's flag.
@@ -439,7 +439,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   without `--board` says to add it. `--device` may be left out when the config has exactly
   one device (user decision 2026-12-01).
 * `kiseki-config`: `device { firmware { watchdog tick-in-ram step-output status-pin
-  spare-pins unused-motors fan-pwm } }` (`FirmwareConfig`, each value with the origin of its
+  spare-pins unused-motors hardware-pwm } }` (`FirmwareConfig`, each value with the origin of its
   node; strict, each once, did-you-mean; words, booleans and non-empty name lists checked on
   load); `link previous-id=`; `LinkConfig::{previous_id, origin}`; `PrinterConfig::load_firmware`
   returning a `FirmwareView` (devices, the eddy probe's bus with its `i2c-khz` and pull-ups,
@@ -468,7 +468,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   | eddy-probe-khz, -pullups | the probe's `i2c-khz` and `i2c-internal-pull-ups`, explicit whenever a probe is on the device |
   | neopixel (STM32) | `board` when a `neopixel` is on this device, else `off` |
   | heat-without-watchdog (STM32) | `1` when the device says `#true` |
-  | watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, fan-pwm | the `firmware` node (RP2040: `watchdog` only) |
+  | watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm | the `firmware` node (RP2040: `watchdog` only) |
 
   `previous-id` is not an option. Refusals: a device on a `simulated` board, a `sim` link, an
   unknown device (did-you-mean), no `--device` with several devices, a config that does not load
@@ -534,12 +534,12 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   non-bench options except `board`, `link` and `device-id`: `bootloader`,
   `flash-kib`, `can-bitrate`, `eddy-probe`, `eddy-probe-khz`,
   `eddy-probe-pullups`, `watchdog`, `heat-without-watchdog`, `tick-in-ram`,
-  `step-output`, `status-pin`, `spare-pins`, `unused-motors`, `fan-pwm`,
+  `step-output`, `status-pin`, `spare-pins`, `unused-motors`, `hardware-pwm`,
   `neopixel`, as the canonical text of the set ones (empty = unset). `board`
   and `link` are in the base hash already; `device-id` is checked on its own
   (`IdMismatch`, `PreviousId`; PROPOSED: keeping it out lets a config without
   `id=` accept any id, as today). The bench and test options keep their own
-  terms folded on top (`test-fans`, `test-neopixel`, `burst-limit`) or none
+  terms folded on top (`test-pwm-outputs`, `test-neopixel`, `burst-limit`) or none
   (`boot-marker`, `step-mirror`, `opt-level`, `size-budget-pct`,
   `allow-placeholder`: not in the hash, as before).
 * Behaviour for other images (PROPOSED): the check lives in the machine bring-up
@@ -550,7 +550,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   build** is accepted exactly when its set options give the config's text (an
   unset option is not the same as the config's explicit `eddy-probe off`
   or `neopixel off`: a default SKR build without the config's variables is refused);
-  a **bench image** with a test-fans, test-neopixel or burst-limit term has another
+  a **bench image** with a test-pwm-outputs, test-neopixel or burst-limit term has another
   hash and is refused (as it was: its hash differed already); a bench image built
   with only `boot-marker`, `step-mirror`, `opt-level` or `size-budget-pct` changes
   no hash term and is accepted if its other options match. Any other difference
@@ -586,7 +586,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   numbers (`01000000`), the bootloader offset (`katapult@8192` is
   `katapult@0x2000`), and an option stated at its context-free default equals
   leaving it out: `eddy-probe-khz 400`, `eddy-probe-pullups external`,
-  `step-output burst`, `fan-pwm board`, `can-bitrate 1000000`,
+  `step-output burst`, `hardware-pwm on`, `can-bitrate 1000000`,
   `heat-without-watchdog 0`, `watchdog on` (on in every image since
   2026-12-03, ksk-6yzp). Not folded: `eddy-probe off` and `neopixel off`
   (equal to unset on some boards only). Case is not folded: the build scripts match values

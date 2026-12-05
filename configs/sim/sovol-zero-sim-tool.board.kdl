@@ -36,8 +36,8 @@ stepper "E" connector="E-Motor" {
 }
 
 heater "HE0" pin="PB13" active-low=#false connector="Hotend"
-fan "FAN1" pin="PA0" active-low=#false
-fan "FAN2" pin="PA1" active-low=#false
+pwm-output "FAN1" pin="PA0" active-low=#false
+pwm-output "FAN2" pin="PA1" active-low=#false
 thermistor "TH0" pin="PA3" pullup-ohm=4700
 
 led "STATUS" pin="PD3"

@@ -69,7 +69,7 @@ The endpoints by area (the full table with types is `ENDPOINTS` in the code):
 | motors and drivers | `kiseki/motor/enable`, `kiseki/driver/info`, `kiseki/driver/reg`, `kiseki/driver/configured`, `kiseki/driver/attach` |
 | stop groups and inputs | `kiseki/group/join`, `kiseki/trigger/arm`, `kiseki/group/disarm`, `kiseki/group/list`, `kiseki/input/levels`, `kiseki/input/cfg` |
 | pins and sensors | `kiseki/pin/toggle`, `kiseki/sensor/cfg` |
-| thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/fan/cfg`, `kiseki/heater/release` |
+| thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/pwm/cfg`, `kiseki/heater/release` |
 | eddy probe | `kiseki/eddy-probe/cfg`, `kiseki/eddy-probe/stream`, `kiseki/eddy-probe/stats` |
 | LEDs | `kiseki/led/info` |
 
@@ -78,7 +78,7 @@ Topics:
 | direction | topics |
 |---|---|
 | device to host | `kiseki/fault`, `kiseki/motion/credit`, `kiseki/sensor/batch`, `kiseki/trigger/fired`, `kiseki/trigger/alive`, `kiseki/group/stopped`, `kiseki/thermal/report`, `kiseki/eddy-probe/batch` |
-| host to device | `kiseki/group/stop`, `kiseki/group/alive`, `kiseki/heater/set`, `kiseki/fan/set`, `kiseki/led/write` |
+| host to device | `kiseki/group/stop`, `kiseki/group/alive`, `kiseki/heater/set`, `kiseki/pwm/set`, `kiseki/led/write` |
 
 Heater and fan commands are topics on purpose: the device's answer is the
 applied duty in its next thermal report, and a request would block the

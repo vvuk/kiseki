@@ -107,7 +107,7 @@ pub const DEVICE_CHILD_NAMES: &[&str] = &[
     "firmware",
 ];
 const FIRMWARE_CHILDREN: &str =
-    "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, fan-pwm";
+    "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
@@ -776,7 +776,20 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
                 child_bool(ctx, c).map(|b| f.tick_in_ram = Some(Setting { value: b, origin }))
             }
             "step-output" => one_of(ctx, c, &["burst", "timed"]).map(|s| f.step_output = Some(s)),
-            "fan-pwm" => one_of(ctx, c, &["board", "software"]).map(|s| f.fan_pwm = Some(s)),
+            "hardware-pwm" => {
+                child_bool(ctx, c).map(|b| f.hardware_pwm = Some(Setting { value: b, origin }))
+            }
+            "fan-pwm" => {
+                ctx.err_help(
+                    c.name().span().offset(),
+                    "unknown node `fan-pwm` in `firmware`",
+                    Some(
+                        "renamed `hardware-pwm` (user decision 2026-12-04): `hardware-pwm #true` \
+                         (the default) is the old \"board\", `hardware-pwm #false` the old \"software\"",
+                    ),
+                );
+                None
+            }
             "status-pin" => child_str(ctx, c).map(|p| {
                 f.status_pin = Some(Setting { value: p, origin });
             }),

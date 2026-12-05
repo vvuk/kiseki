@@ -120,7 +120,7 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
 fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        fan-pwm \"software\"\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
         "",
     );
     let e = plan_file(&f, "").unwrap_err();
@@ -128,7 +128,7 @@ fn the_firmware_node_keys_become_options() {
     assert!(e.contains("`status-pin`") && e.contains("p.kdl:9"), "{e}");
     let f = skr(
         "keys2",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        fan-pwm \"software\"\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
         "",
     );
     let p = plan_file(&f, "").unwrap();
@@ -139,7 +139,7 @@ fn the_firmware_node_keys_become_options() {
         "tick-in-ram \"off\"",
         "step-output \"timed\"",
         "spare-pins \"IO.1,EXP1.3\"",
-        "fan-pwm \"software\"",
+        "hardware-pwm \"off\"",
     ] {
         assert!(t.contains(line), "{line} in\n{t}");
     }
@@ -452,13 +452,17 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
 }
 
 /// Bench options (`--set`) do not enter the hash the options give; the
-/// build script folds its bench terms on top (`test_fans_hash` ...), so a
+/// build script folds its bench terms on top (`test_pwm_outputs_hash` ...), so a
 /// bench image never matches a config's expectation.
 #[test]
 fn bench_options_stay_out_of_the_option_hash() {
     let f = skr("benchhash", "    link \"usb\" id=\"my-skr\"", "");
     let plain = plan_file(&f, "--device main").unwrap();
-    let bench = plan_file(&f, "--device main --set test-fans=PB1 --set burst-limit=12").unwrap();
+    let bench = plan_file(
+        &f,
+        "--device main --set test-pwm-outputs=PB1 --set burst-limit=12",
+    )
+    .unwrap();
     assert_eq!(plain.options.shaping_text(), bench.options.shaping_text());
     assert_eq!(plain.options.build_hash(1), bench.options.build_hash(1));
     assert!(!plain.options.shaping_text().contains("board"));

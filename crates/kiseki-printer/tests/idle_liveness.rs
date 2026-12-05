@@ -7,7 +7,7 @@
 //! `docs/binaries-proposal.md`): a daemon whose client has enabled the
 //! motors and then sends nothing keeps them enabled past many host-loss
 //! timeouts. On a bare config (no heater, sensor, fan, LED or neopixel,
-//! whose periodic `heater/set`/`fan/set` would count as host traffic on
+//! whose periodic `heater/set`/`pwm/set` would count as host traffic on
 //! their own) with the shortest timeout (1 s), only the machine's
 //! `kiseki/host/alive` lifeline can keep the device's timer from expiring.
 //! The device-side gap measurements are in

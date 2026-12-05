@@ -10,7 +10,7 @@
 //!   slots, deadline-timed on TIM2, one BSRR write per GPIO port and edge
 //!   (timing and slot words in `kiseki_fw_support::step`).
 //! * Pins: the exposed output pins ([`OutPin`]: build-chosen spare pins
-//!   only; never `led`s, heaters, fans or `output`s), toggled by fw-core's
+//!   only; never `led`s, heaters, PWM outputs or `output`s), toggled by fw-core's
 //!   pin schedule from the motion interrupt. The status LED is the
 //!   firmware's (`status.rs` patterns).
 //! * Driver enables: fw-core's `StepOutput::set_enabled` (protocol
@@ -19,18 +19,18 @@
 //!   TMC2209 addresses; the bus itself runs in `driver_bus.rs`.
 //! * Sensors: none yet (`SensorError::NoSuchSensor`).
 //! * Thermal (`Thermal`): ADC channel i = i-th board `thermistor` (values
-//!   from `adc.rs`), heater i = i-th board `heater`, fan j = j-th board
-//!   `fan`; heater and fan pins are the ones held inactive since boot,
+//!   from `adc.rs`), heater i = i-th board `heater`, PWM output j = j-th board
+//!   `pwm-output`; heater and PWM output pins are the ones held inactive since boot,
 //!   now switched by fw-core's thermal logic (still never on until a
 //!   heater is configured and commanded). `power_cutoff` does nothing yet
-//!   (no PS-ON / safety relay binding; bean). A fan with a timer channel
-//!   in the board file (`board::FAN_PWM`) is driven by that timer's PWM
-//!   output instead (`fan_hw`, `set_fan_duty`; `fan_pwm_timer!`).
+//!   (no PS-ON / safety relay binding; bean). A PWM output with a timer channel
+//!   in the board file (`board::HW_PWM`) is driven by that timer's PWM
+//!   output instead (`pwm_output_hw`, `set_pwm_output_duty`; `pwm_timer!`).
 //!   Heaters are always software PWM.
 //!
 //! Two halves (ksk-dhie step 3, `motion.rs`): [`BoardHal`], the motion
 //! interrupt's (steps, DIR/enable, toggled pins, input reads, heaters and
-//! fans for H, the tick statistics), owned by the motion interrupt alone;
+//! PWM outputs for H, the tick statistics), owned by the motion interrupt alone;
 //! and [`BoardLink`], thread mode's (identity, driver and input
 //! configuration, the status LED, heater pins forced off on link loss by
 //! BSRR writes, the statistics pages read from [`STATS`] without stopping
@@ -252,7 +252,7 @@ impl InputSlot {
 }
 
 /// Force the board's safe levels (`board::SAFE_LEVELS`: driver enables and
-/// STEP inactive, heaters and fans inactive) with direct BSRR writes, for
+/// STEP inactive, heaters and PWM outputs inactive) with direct BSRR writes, for
 /// the panic handler: it cannot take the device lock (the panic may have
 /// happened inside it). Writes only the output data; every listed pin is
 /// already a push-pull output by the time anything can panic after init.
@@ -264,22 +264,22 @@ pub fn force_safe_levels() {
     for &(port, n, high) in board::SAFE_LEVELS.iter() {
         write_level(port, n, high);
     }
-    // Hardware-PWM fans: their pins follow the timer, not the output
+    // Hardware-PWM outputs: their pins follow the timer, not the output
     // data written above; compare 0 and an update event make the timer
     // output inactive at once.
-    board::fan_pwm_safe();
+    board::hw_pwm_safe();
 }
 
-/// [`force_safe_levels`], then every hardware-PWM fan pin back to a plain
-/// GPIO output (`board::fan_pwm_park`): its output data already holds the
+/// [`force_safe_levels`], then every hardware-PWM output pin back to a plain
+/// GPIO output (`board::hw_pwm_park`): its output data already holds the
 /// inactive level, so the pin is inactive whatever state a stray write
 /// left its timer in (polarity, mode, main output enable, clock). For the
 /// terminal paths only (panic, HardFault, unhandled exception, bootloader
 /// entry): the recoverable ones (stall layer 2, overrun guard, lock-outs)
-/// keep the pins on the timer so fan duty can be re-asserted.
+/// keep the pins on the timer so PWM output duty can be re-asserted.
 pub fn force_safe_terminal() {
     force_safe_levels();
-    board::fan_pwm_park();
+    board::hw_pwm_park();
     // The LED data line: no further compare write, then the pin back to
     // its GPIO output, whose data the safe levels just wrote low. A frame
     // on the wire is cut short (the LEDs keep what they had latched, the
@@ -289,24 +289,24 @@ pub fn force_safe_terminal() {
     board::neopixel_park();
 }
 
-/// Set up one timer for hardware fan PWM (`board::fan_pwm_init!`, init,
+/// Set up one timer for hardware PWM (`board::hw_pwm_init!`, init,
 /// thread mode, before the motion interrupt): takes the timer (clock on,
 /// reset), and if [`kiseki_fw_support::pwm::Timing`] finds a prescaler
 /// and period for `$hz`, programs PWM mode 1 with compare preload on each
-/// channel at compare 0 (inactive), the polarity from the fan's active
+/// channel at compare 0 (inactive), the polarity from the PWM output's active
 /// level, the update event, main output enable where the timer has one,
-/// starts it, and only then moves each fan pin from its inactive GPIO
-/// output to the timer (`pin_to_timer`). Each fan's period goes to
-/// `$period[fan]`; without a timing the fans stay on software PWM.
+/// starts it, and only then moves each PWM output pin from its inactive GPIO
+/// output to the timer (`pin_to_timer`). Each PWM output's period goes to
+/// `$period[output]`; without a timing the PWM outputs stay on software PWM.
 ///
-/// Channels are given 0-based: (fan, channel, active_low, port, pin, af);
+/// Channels are given 0-based: (output, channel, active_low, port, pin, af);
 /// `$ccmr` is `pair` or `single` (the CCMR layout, from
-/// `kiseki_fw_support::tables::fan_pwm_render`).
+/// `kiseki_fw_support::tables::hw_pwm_render`).
 /// The timer is never dropped (Embassy's `Timer` drop would stop its
 /// clock): it runs until reset.
-#[allow(unused_macros)] // boards without a hardware-PWM fan (EBB36)
-macro_rules! fan_pwm_timer {
-    ($tim:literal, $regs:expr, $peri:expr, $ocm:expr, $moe:tt, $ccmr:tt, $hz:expr, [$(($fan:expr, $ch:expr, $low:expr, $port:expr, $pin:expr, $af:expr)),* $(,)?], $period:ident) => {{
+#[allow(unused_macros)] // boards without a hardware-PWM output (EBB36)
+macro_rules! pwm_timer {
+    ($tim:literal, $regs:expr, $peri:expr, $ocm:expr, $moe:tt, $ccmr:tt, $hz:expr, [$(($out:expr, $ch:expr, $low:expr, $port:expr, $pin:expr, $af:expr)),* $(,)?], $period:ident) => {{
         let t = embassy_stm32::timer::low_level::Timer::new($peri);
         let clk = t.get_clock_frequency().0;
         core::mem::forget(t);
@@ -320,29 +320,29 @@ macro_rules! fan_pwm_timer {
                 // No timer interrupt, ever: DIER back to its reset value 0.
                 // On the G0B1 TIM3 shares the `TIM3_TIM4` vector with
                 // Embassy's time driver (TIM4), whose handler must never see
-                // a fan timer's flags (ksk-8syf).
+                // a PWM timer's flags (ksk-8syf).
                 r.dier().write(|_| {});
                 r.psc().write_value(tm.psc);
                 r.arr().write(|w| w.set_arr(tm.arr()));
                 $(
                     r.ccr($ch).write(|w| w.set_ccr(0));
-                    $crate::hal::fan_pwm_timer!(@ccmr $ccmr, r, $ch, $ocm);
+                    $crate::hal::pwm_timer!(@ccmr $ccmr, r, $ch, $ocm);
                     r.ccer().modify(|w| {
                         w.set_ccp($ch, $low);
                         w.set_cce($ch, true);
                     });
                 )*
                 r.egr().write(|w| w.set_ug(true));
-                $crate::hal::fan_pwm_timer!(@moe $moe, r);
+                $crate::hal::pwm_timer!(@moe $moe, r);
                 r.cr1().modify(|w| w.set_cen(true));
                 $(
                     $crate::hal::pin_to_timer($port, $pin, $af);
-                    if let Some(p) = $period.get_mut($fan) {
+                    if let Some(p) = $period.get_mut($out) {
                         *p = tm.period;
                     }
                 )*
                 defmt::info!(
-                    "fan PWM on TIM{=u8}: {=u32} mHz from a {=u32} Hz timer clock (prescaler {=u16}, {=u32} counts per period)",
+                    "hardware PWM on TIM{=u8}: {=u32} mHz from a {=u32} Hz timer clock (prescaler {=u16}, {=u32} counts per period)",
                     $tim,
                     tm.actual_mhz(clk) as u32,
                     clk,
@@ -350,11 +350,11 @@ macro_rules! fan_pwm_timer {
                     tm.period
                 );
             }
-            // No timing: the timer's clock stays on and `fan_pwm_safe`
+            // No timing: the timer's clock stays on and `hw_pwm_safe`
             // keeps writing its unconfigured compare/update registers;
             // harmless, its pins stay GPIO (software PWM).
             None => defmt::error!(
-                "fan PWM on TIM{=u8}: no timing for {=u32} Hz from a {=u32} Hz timer clock: its fans stay on software PWM",
+                "hardware PWM on TIM{=u8}: no timing for {=u32} Hz from a {=u32} Hz timer clock: its outputs stay on software PWM",
                 $tim,
                 $hz,
                 clk
@@ -380,15 +380,15 @@ macro_rules! fan_pwm_timer {
         });
     };
 }
-#[allow(unused_imports)] // boards without a hardware-PWM fan (EBB36)
-pub(crate) use fan_pwm_timer;
+#[allow(unused_imports)] // boards without a hardware-PWM output (EBB36)
+pub(crate) use pwm_timer;
 
-/// A hardware-PWM fan pin from its inactive GPIO output to the timer:
+/// A hardware-PWM output pin from its inactive GPIO output to the timer:
 /// alternate function first, then the mode (init, thread mode, before any
 /// interrupt that writes the port's mode registers can run). The output
 /// data register keeps the inactive level, so a later switch back to GPIO
 /// output would drive it inactive.
-#[allow(dead_code)] // boards without a hardware-PWM fan (EBB36)
+#[allow(dead_code)] // boards without a hardware-PWM output (EBB36)
 pub fn pin_to_timer(port: u8, n: u8, af: u8) {
     use embassy_stm32::pac::gpio::vals::Moder;
     let Some(g) = crate::chip::gpio_block(port) else {
@@ -401,10 +401,10 @@ pub fn pin_to_timer(port: u8, n: u8, af: u8) {
     }
 }
 
-/// A hardware-PWM fan pin from the timer back to a GPIO output (terminal
-/// paths, `board::fan_pwm_park`): one mode write; the output data register
+/// A hardware-PWM output pin from the timer back to a GPIO output (terminal
+/// paths, `board::hw_pwm_park`): one mode write; the output data register
 /// holds the inactive level (written by `force_safe_levels` before).
-#[allow(dead_code)] // boards without a hardware-PWM fan (EBB36)
+#[allow(dead_code)] // boards without a hardware-PWM output (EBB36)
 #[inline(always)]
 pub fn pin_to_output(port: u8, n: u8) {
     use embassy_stm32::pac::gpio::vals::Moder;
@@ -458,7 +458,7 @@ fn write_level(port: u8, n: u8, high: bool) {
 }
 
 /// Before `embassy_stm32::init` (which may wait forever on a dead HSE):
-/// drive every `SAFE_LEVELS` pin (driver enables, STEP, heaters, fans) to
+/// drive every `SAFE_LEVELS` pin (driver enables, STEP, heaters, PWM outputs) to
 /// its inactive level as a push-pull output, by register writes. Until
 /// here the pins are in their reset state (analog, hi-Z: a heater gate is
 /// then held only by the board's pull-down, if any). Embassy's init only
@@ -467,8 +467,8 @@ fn write_level(port: u8, n: u8, high: bool) {
 pub fn safe_outputs_early() {
     use embassy_stm32::pac::gpio::vals::Moder;
     crate::chip::enable_gpio_clocks();
-    // Includes `fan_pwm_safe`: the fan timers' clocks are still off here
-    // (enabled by `fan_pwm_init!` after `embassy_stm32::init`), so those
+    // Includes `hw_pwm_safe`: the PWM timers' clocks are still off here
+    // (enabled by `hw_pwm_init!` after `embassy_stm32::init`), so those
     // writes are ignored by the hardware; harmless, and the pins are GPIO
     // outputs at this point anyway.
     force_safe_levels();
@@ -630,12 +630,12 @@ pub struct BoardHal {
     /// Input levels (`Pins::read_input`): IDR reads of the link half's
     /// input slots.
     inputs: [Option<RawPin>; board::INPUT_COUNT],
-    /// Heaters and fans, held inactive; owned here so nothing else can
+    /// Heaters and PWM outputs, held inactive; owned here so nothing else can
     /// claim them.
     held: [OutPin; board::HELD_NAMES.len()],
-    /// Per fan: counts per period of its hardware PWM timer, 0 for a
-    /// software-PWM fan (`board::fan_pwm_init!`).
-    fan_period: [u32; board::FAN_COUNT],
+    /// Per PWM output: counts per period of its hardware PWM timer, 0 for a
+    /// software-PWM output (`board::hw_pwm_init!`).
+    pwm_period: [u32; board::PWM_OUTPUT_COUNT],
     /// Motion tick (interrupt body) cost in device ticks: maximum since the
     /// last snapshot and running mean.
     tick_cost: kiseki_fw_support::tick_guard::CostStats,
@@ -966,7 +966,7 @@ impl BoardHal {
         pins: [OutPin; board::PIN_COUNT],
         inputs: &[InputSlot; board::INPUT_COUNT],
         held: [OutPin; board::HELD_NAMES.len()],
-        fan_period: [u32; board::FAN_COUNT],
+        pwm_period: [u32; board::PWM_OUTPUT_COUNT],
     ) -> Self {
         #[cfg(step_mirror)]
         mirror_init();
@@ -1003,7 +1003,7 @@ impl BoardHal {
             overrun_mon: step::OverrunMonitor::new(),
             inputs: inputs.each_ref().map(InputSlot::raw),
             held,
-            fan_period,
+            pwm_period,
             adc_seen: [0; board::ADC_COUNT],
             #[cfg(step_timed)]
             timed: crate::step_events::TimedOut::new(),
@@ -1130,7 +1130,7 @@ impl BoardHal {
     }
 
     /// Safe state before a reset: every driver released, STEP idle, every
-    /// exposed output pin inactive, heaters and fans inactive (the status
+    /// exposed output pin inactive, heaters and PWM outputs inactive (the status
     /// LED is the link half's: [`force_status_led_off`]).
     pub fn all_off(&mut self) {
         #[cfg(step_timed)]
@@ -1148,7 +1148,7 @@ impl BoardHal {
         for h in &mut self.held {
             h.set(false);
         }
-        board::fan_pwm_safe();
+        board::hw_pwm_safe();
     }
 
     /// Record one motion tick's cost.
@@ -1735,41 +1735,41 @@ impl Thermal for BoardHal {
             p.set(on);
         }
     }
-    fn fan_count(&self) -> u8 {
-        board::FAN_COUNT as u8
+    fn pwm_output_count(&self) -> u8 {
+        board::PWM_OUTPUT_COUNT as u8
     }
     /// `bench-stream`: no pin write (as `set_heater`).
     #[cfg(feature = "bench-stream")]
-    fn set_fan(&mut self, fan: u8, on: bool) {
-        if usize::from(fan) < board::FAN_COUNT
-            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(fan))
+    fn set_pwm_output(&mut self, output: u8, on: bool) {
+        if usize::from(output) < board::PWM_OUTPUT_COUNT
+            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(output))
             && core::hint::black_box(false)
         {
             p.set(on);
         }
     }
     #[cfg(not(feature = "bench-stream"))]
-    fn set_fan(&mut self, fan: u8, on: bool) {
-        if usize::from(fan) < board::FAN_COUNT
-            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(fan))
+    fn set_pwm_output(&mut self, output: u8, on: bool) {
+        if usize::from(output) < board::PWM_OUTPUT_COUNT
+            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(output))
         {
             p.set(on);
         }
     }
-    /// Set up at init only (`fan_period` never changes afterwards); never
+    /// Set up at init only (`pwm_period` never changes afterwards); never
     /// in a `bench-stream` image (all 0).
-    fn fan_hw(&self, fan: u8) -> bool {
-        self.fan_period
-            .get(usize::from(fan))
+    fn pwm_output_hw(&self, output: u8) -> bool {
+        self.pwm_period
+            .get(usize::from(output))
             .is_some_and(|p| *p > 0)
     }
     /// One compare store (preloaded: takes effect at the next period
     /// start, so a change never cuts or doubles a pulse).
-    fn set_fan_duty(&mut self, fan: u8, duty: u16) {
-        if let Some(&period) = self.fan_period.get(usize::from(fan))
+    fn set_pwm_output_duty(&mut self, output: u8, duty: u16) {
+        if let Some(&period) = self.pwm_period.get(usize::from(output))
             && period > 0
         {
-            board::fan_pwm_write(fan, kiseki_fw_support::pwm::compare(duty, period));
+            board::hw_pwm_write(output, kiseki_fw_support::pwm::compare(duty, period));
         }
     }
 }
@@ -2049,7 +2049,7 @@ impl Thermal for BoardLink {
             p.set(false);
         }
     }
-    fn fan_count(&self) -> u8 {
-        board::FAN_COUNT as u8
+    fn pwm_output_count(&self) -> u8 {
+        board::PWM_OUTPUT_COUNT as u8
     }
 }

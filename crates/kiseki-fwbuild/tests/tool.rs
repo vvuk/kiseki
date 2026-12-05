@@ -55,7 +55,7 @@ fn grammar_of_the_proposal() {
         "--set",
         "step-mirror=PB5,PB8",
         "--set",
-        "test-fans=PB1",
+        "test-pwm-outputs=PB1",
         "--out",
         "/tmp/x",
         "--clippy",
@@ -76,7 +76,7 @@ fn grammar_of_the_proposal() {
         a.options,
         [
             (OptionKey::StepMirror, "PB5,PB8".to_string()),
-            (OptionKey::TestFans, "PB1".to_string())
+            (OptionKey::TestPwmOutputs, "PB1".to_string())
         ],
         "only bench options are flags"
     );
@@ -92,7 +92,7 @@ fn argument_errors_say_what_is_wrong() {
     assert!(e("a --board --config-node").contains("needs a value"));
     assert!(e("a --board --set link=usb").contains("--config-node"));
     assert!(e("a --board --set bogus=1").contains("not an option"));
-    assert!(e("a --board --set test-fans").contains("KEY=VALUE"));
+    assert!(e("a --board --set test-pwm-outputs").contains("KEY=VALUE"));
     assert!(e("a --board --features a,b/c").contains("not a feature name"));
     // printer-config mode: a board id or board file needs --board
     assert!(e("btt-skr-mini-e3-v3.0").contains("add `--board`"));
@@ -171,7 +171,7 @@ fn removed_flags_name_their_config_node() {
     ok("btt-skr-mini-e3-v3.0", "heat-without-watchdog #true");
     ok(
         "btt-skr-mini-e3-v3.0",
-        r#"firmware { watchdog #false; tick-in-ram #true; step-output "timed"; fan-pwm "software" }"#,
+        r#"firmware { watchdog #false; tick-in-ram #true; step-output "timed"; hardware-pwm #false }"#,
     );
 }
 

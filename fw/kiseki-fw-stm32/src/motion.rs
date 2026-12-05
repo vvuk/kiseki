@@ -590,7 +590,7 @@ impl MotionSide {
     }
 
     /// The guard tripped: everything safe first, by register writes that
-    /// need nothing from fw-core (heaters, fans, driver enables, STEP),
+    /// need nothing from fw-core (heaters, PWM outputs, driver enables, STEP),
     /// then through M (every exposed pin inactive, `TickOverrun` latched,
     /// which stops motion, releases the drivers and disarms the heaters,
     /// and refuses motion, enables and heating until reset), then the tick

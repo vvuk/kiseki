@@ -234,7 +234,7 @@ fn a_timeout_set_counts_a_query_does_not() {
 
 /// ksk-ah7s review 6: a request that commanded nothing does not restart the
 /// timer: undecodable bodies of every counting endpoint (enable, heater,
-/// fan, driver register, timeout) and a refused driver-register write
+/// PWM output, driver register, timeout) and a refused driver-register write
 /// (no such motor), repeated every 4 s, leave the drivers to release at
 /// the timeout counted from the last accepted command.
 #[test]
@@ -248,7 +248,7 @@ fn undecodable_and_refused_requests_do_not_count() {
         // tag for the timeout.
         send(&mut d, &mut o, MotorEnableEp::REQ_ID, &());
         send(&mut d, &mut o, HeaterSetTopic::TOPIC_ID, &());
-        send(&mut d, &mut o, FanSetTopic::TOPIC_ID, &());
+        send(&mut d, &mut o, PwmSetTopic::TOPIC_ID, &());
         send(&mut d, &mut o, DriverRegEp::REQ_ID, &());
         send(&mut d, &mut o, HostTimeoutEp::REQ_ID, &9u8);
         // A well-formed write the device refuses (no motor 7).

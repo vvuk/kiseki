@@ -4,7 +4,7 @@
 
 //! fw-core's board traits for an eddy-probe-only RP2040 device.
 //!
-//! No motors, toggle pins, inputs, heaters or fans: every such trait takes
+//! No motors, toggle pins, inputs, heaters or PWM outputs: every such trait takes
 //! its "nothing here" default; the eddy probe count comes from the board file
 //! (`cfg(eddy_probe_bus)`), the ADC channels are the board's `thermistor`s
 //! (values from the ADC task, `adc.rs`, shared with the STM32 image). The same type serves the motion

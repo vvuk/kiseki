@@ -56,13 +56,13 @@ link "can" {
     connector "CAN"
 }
 
-// Hardware fan PWM (`pwm=`, docs/board-definition.md): these nodes replace the base's
-// fans whole (same pins and polarity; see the base file for the circuit) and add the
+// Hardware PWM (`pwm=`, docs/board-definition.md): these nodes replace the base's
+// pwm-outputs whole (same pins and polarity; see the base file for the circuit) and add the
 // timer channel. DS13313 Rev 5 Table 8 "STM32H723 pin alternate functions": PA8 AF1
 // TIM1_CH1 (p. 73), PE5 AF4 TIM15_CH1 (p. 80), PD12/PD13 AF2 TIM4_CH1/CH2 (p. 79).
-// FAN4 (PD14, TIM4_CH3) and FAN5 (PD15, TIM4_CH4) are beyond the wire's four fans
+// FAN4 (PD14, TIM4_CH3) and FAN5 (PD15, TIM4_CH4) are beyond the wire's four PWM outputs
 // (never switched; bean ksk-fqp8) and stay as the base has them.
-fan "FAN0" pin="PA8" active-low=#false pwm="TIM1_CH1"     // net FAN_0, Q5
-fan "FAN1" pin="PE5" active-low=#false pwm="TIM15_CH1"    // net FAN_1, Q7
-fan "FAN2" pin="PD12" active-low=#false pwm="TIM4_CH1"    // net FAN_2, Q9
-fan "FAN3" pin="PD13" active-low=#false pwm="TIM4_CH2"    // net FAN_3, Q10
+pwm-output "FAN0" pin="PA8" active-low=#false pwm="TIM1_CH1"     // net FAN_0, Q5
+pwm-output "FAN1" pin="PE5" active-low=#false pwm="TIM15_CH1"    // net FAN_1, Q7
+pwm-output "FAN2" pin="PD12" active-low=#false pwm="TIM4_CH1"    // net FAN_2, Q9
+pwm-output "FAN3" pin="PD13" active-low=#false pwm="TIM4_CH2"    // net FAN_3, Q10

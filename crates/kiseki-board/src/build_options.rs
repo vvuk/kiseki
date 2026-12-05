@@ -74,9 +74,9 @@ option_keys! {
     StatusPin, "KISEKI_STATUS_PIN", "status-pin", false;
     SparePins, "KISEKI_SPARE_PINS", "spare-pins", false;
     UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
-    FanPwm, "KISEKI_FAN_PWM", "fan-pwm", false;
+    HardwarePwm, "KISEKI_HARDWARE_PWM", "hardware-pwm", false;
     Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
-    TestFans, "KISEKI_TEST_FANS", "test-fans", true;
+    TestPwmOutputs, "KISEKI_TEST_PWM_OUTPUTS", "test-pwm-outputs", true;
     TestNeopixel, "KISEKI_TEST_NEOPIXEL", "test-neopixel", true;
     BootMarker, "KISEKI_BOOT_MARKER", "boot-marker", true;
     StepMirror, "KISEKI_STEP_MIRROR", "step-mirror", true;
@@ -101,6 +101,16 @@ pub const REMOVED: &[(&str, &str, &str)] = &[
         "eddy-probe-pullups",
         "KISEKI_EDDY_PROBE_PULLUPS",
         "the MCU's pull-ups on the eddy probe bus are no longer built into the image: the device sets them at run time from the bus's `internal-pull-ups` (board file or printer config `i2c-bus`)",
+    ),
+    (
+        "fan-pwm",
+        "KISEKI_FAN_PWM",
+        "renamed `hardware-pwm` (KISEKI_HARDWARE_PWM) since user decision 2026-12-04: `on` (the default) is the old `board`, `off` the old `software`",
+    ),
+    (
+        "test-fans",
+        "KISEKI_TEST_FANS",
+        "renamed `test-pwm-outputs` (KISEKI_TEST_PWM_OUTPUTS) since user decision 2026-12-04, same value",
     ),
 ];
 
@@ -464,8 +474,8 @@ pub fn extra_features(
 /// it is the same as leaving the option out. The one function for the
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
-/// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `fan-pwm
-/// board`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`). The values
+/// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `hardware-pwm
+/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`). The values
 /// the build scripts match are case-sensitive, so case is not folded. NOT
 /// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
 /// some boards), which are kept as written.
@@ -483,7 +493,7 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
         OptionKey::Watchdog => dflt(v.trim(), "on"),
         OptionKey::EddyProbe | OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
-        OptionKey::FanPwm => dflt(v.trim(), "board"),
+        OptionKey::HardwarePwm => dflt(v.trim(), "on"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),
         OptionKey::CanBitrate => match v.trim().parse::<u32>() {
             Ok(1_000_000) => None,

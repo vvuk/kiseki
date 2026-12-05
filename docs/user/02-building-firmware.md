@@ -31,7 +31,7 @@ the CAN bit rate, the eddy probe bus (only when the `eddy-probe` is on this
 device), the addressable-LED driver (only when a `neopixel` is on it),
 `heat-without-watchdog`, and the device's `firmware { }` node (`watchdog`,
 `tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
-`fan-pwm`). `--print` lists each option with the config line it came from.
+`hardware-pwm`). `--print` lists each option with the config line it came from.
 `--device` may be left out when the config has one device.
 
 The image reports a build hash over the board, the link, these options and
@@ -76,7 +76,7 @@ name; any other node is top level (same type and name replaces;
 | bootloader, flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` (or `from="main:I2C1"`) and `'eddy-probe "p" bus="b" {}'` |
 | heating without watchdog | `'heat-without-watchdog #true'` |
-| firmware options | `'firmware { watchdog #false; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; fan-pwm "software" }'` |
+| firmware options | `'firmware { watchdog #false; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; hardware-pwm #false }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
 
 The pin, motor and connector names are the ones in your board file; a
@@ -86,7 +86,7 @@ Things like the I2C bus clock and the MCU pull-ups are not firmware options:
 the device applies the printer config's `i2c-bus { speed-khz; internal-pull-ups }`
 at run time.
 
-Bench and test options are `--set KEY=VALUE` (`test-fans`,
+Bench and test options are `--set KEY=VALUE` (`test-pwm-outputs`,
 `test-neopixel`, `step-mirror`, `burst-limit`, ...) and cargo features
 `--features bench-stream`. A `KISEKI_*` variable in the environment is
 refused. `--out DIR` copies the result.

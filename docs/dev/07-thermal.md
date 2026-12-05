@@ -43,11 +43,11 @@ sequenceDiagram
   a `kiseki/heater/set` topic with a deadline 2 s after the report's
   device tick (`HOLD`).
 * The device applies the duty by software time-proportioning (heaters with a
-  configurable period, 100 ms by default; fans at 100 Hz, `FAN_PWM_HZ`) and
+  configurable period, 100 ms by default; PWM outputs at 100 Hz, `PWM_OUTPUT_HZ`) and
   sets the output to 0 when the deadline passes without a fresh command.
-  A fan whose board-file entry names a timer channel (`pwm="TIM15_CH2"`)
-  is instead driven by that timer's hardware PWM (see "Hardware fan PWM"
-  below); heaters are always software.
+  A `pwm-output` whose board-file entry names a timer channel
+  (`pwm="TIM15_CH2"`) is instead driven by that timer's hardware PWM (see
+  "Hardware PWM" below); heaters are always software.
 
 Thermal control runs in every machine state, including during homing and
 long moves: reports are kept in their own queue in the host `Client`
@@ -87,9 +87,12 @@ Loosening needs `kiseki/heater/release`, accepted only while the heater is
 off. The device caps what a host may configure: command hold at most 3 s
 (`HEATER_MAX_HOLD_MS`), runaway window at most 120 s, and so on.
 
-A fan can be linked to a heater (`FanLink`): the device forces it on while
-that heater's sensor reads above a threshold, whatever the host does. This is
-the heat-sink fan rule.
+A board's switched PWM-capable outputs are generic (`pwm-output` in the
+board file, `kiseki/pwm/*` on the wire); `fan` and `led` are printer-config
+roles placed on one. A fan can be linked to a heater (`FanLink` in
+`PwmConfig`): the device forces its output on while that heater's sensor
+reads above a threshold, whatever the host does. This is the heat-sink fan
+rule.
 
 ## Host side
 
@@ -131,7 +134,7 @@ commands:
   never a fault.
 
 **Single-colour LEDs** (`led "name" output="main:FAN0"`, G-code `SET_LED`)
-drive a board fan output as a dimmable light (`docs/thermal.md` "LEDs").
+drive a board `pwm-output` as a dimmable light (`docs/thermal.md` "LEDs").
 
 ## The hazard argument in brief
 
@@ -169,30 +172,30 @@ set to override: the build variable `KISEKI_HEAT_WITHOUT_WATCHDOG=1` and
 `heat-without-watchdog #true` on the device in the printer config. The
 simulator reports a watchdog, so simulated printers heat.
 
-## Hardware fan PWM
+## Hardware PWM
 
-Where a fan pin is on a timer channel the firmware can use, the board file
-says so (`fan "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"`, optional
+Where a `pwm-output` pin is on a timer channel the firmware can use, the board file
+says so (`pwm-output "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"`, optional
 `pwm-hz=`, default 100). `kiseki-board` checks the channel against its chip
 table (`src/timers.rs`, from the datasheet); the firmware build
-(`kiseki_fw_support::tables::fan_pwm`) refuses timers the firmware uses
+(`kiseki_fw_support::tables::hw_pwm`) refuses timers the firmware uses
 itself and generates the set-up, the compare store and the safe-state writes
 into `board.rs`.
 
 ```text
-host FanSet duty ──> fw-core ThermalCore::run (thermal chore)
-                        │ software fan: Pwm::advance -> set_fan(on/off) per sample
-                        └ hardware fan: set_fan_duty(duty) on change + every ADC sample
+host PwmSet duty ──> fw-core ThermalCore::run (thermal chore)
+                        │ software PWM: Pwm::advance -> set_pwm_output(on/off) per sample
+                        └ hardware PWM: set_pwm_output_duty(duty) on change + every ADC sample
                                          │
                        BoardHal: compare = duty x period / 65 535 -> TIMx.CCRy (preloaded)
-force_safe_levels / all_off ──> fan_pwm_safe(): CCR 0 + update event (inactive at once)
+force_safe_levels / all_off ──> hw_pwm_safe(): CCR 0 + update event (inactive at once)
 ```
 
 The host sees no difference: same wire, duty scale and reports; a
 heater-linked fan is forced to full the same way; faults, host loss and
-session end leave fans alone on both paths. A timer keeps running through a
-hang (a fan keeps its duty); a reset stops it. Board pins and the
-measurement plan: `docs/thermal.md` "Fan PWM", hardware test #174.
+session end leave PWM outputs alone on both paths. A timer keeps running
+through a hang (an output keeps its duty); a reset stops it. Board pins and the
+measurement plan: `docs/thermal.md` "PWM outputs: hardware timer or software", hardware test #174.
 
 ## Addressable LEDs
 
@@ -212,7 +215,7 @@ against the WS2812B and SK6812 windows. Details: `docs/thermal.md`
 ## Bench images
 
 The bench measurement image (`bench-stream`, chapter 10) never writes a
-heater or fan pin and refuses every heater and fan configuration
+heater or PWM output pin and refuses every heater and PWM output configuration
 (`ThermalError::Bench`). The thermal chore still runs so that its cost is
 measured.
 
@@ -225,4 +228,4 @@ measured.
 | any latched fault disarms every heater | a motion fault must not leave heating unattended |
 | limits can only tighten while configured | a host bug cannot loosen safety at run time |
 | ADC sampling is never in the motion interrupt | conversion time must not cost step timing |
-| heater and fan pins are inactive from the first instructions of `main` | a hang during start-up must not heat |
+| heater and PWM output pins are inactive from the first instructions of `main` | a hang during start-up must not heat |

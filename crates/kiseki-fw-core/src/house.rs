@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! H, the housekeeping core: thermal control (heater and fan PWM,
+//! H, the housekeeping core: thermal control (heater and PWM output switching,
 //! deadlines, checks, reports), sensor batches, the host-loss watch,
 //! credit reporting, the housekeeping rotation and H's fault latch
 //! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
@@ -33,9 +33,9 @@ pub(crate) enum HouseCmd {
     Info(Header),
     HeaterConfig(Header, HeaterConfig),
     HeaterRelease(Header, u8),
-    FanConfig(Header, FanConfig),
+    PwmConfig(Header, PwmConfig),
     HeaterSet(HeaterSet),
-    FanSet(FanSet),
+    PwmSet(PwmSet),
     HostTimeout(Header, HostTimeoutReq),
     Sensor(Header, SensorConfig),
     ClearFault,
@@ -340,23 +340,23 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
                 let res = self.thermal.release(hal, h);
                 self.reply(p, out, &hdr, HeaterReleaseEp::RESP_ID, &res);
             }
-            HouseCmd::FanConfig(hdr, r) => {
+            HouseCmd::PwmConfig(hdr, r) => {
                 // After a tick-overrun trip nothing is configured.
                 let res = if p.mw().locked_out() {
                     Err(ThermalError::Faulted)
                 } else {
-                    self.thermal.fan_config(hal, r)
+                    self.thermal.pwm_config(hal, r)
                 };
-                self.reply(p, out, &hdr, FanConfigEp::RESP_ID, &res);
+                self.reply(p, out, &hdr, PwmConfigEp::RESP_ID, &res);
             }
             HouseCmd::HeaterSet(r) => {
                 let now = hal.now();
                 let faulted = self.faulted(p);
                 self.thermal.heater_set(hal, r, now, faulted);
             }
-            HouseCmd::FanSet(r) => {
+            HouseCmd::PwmSet(r) => {
                 if !p.mw().locked_out() {
-                    self.thermal.fan_set(hal, r);
+                    self.thermal.pwm_set(hal, r);
                 }
             }
             HouseCmd::HostTimeout(hdr, r) => {
@@ -716,17 +716,17 @@ impl<H: Thermal, const M: usize, const Q: usize> Thermal for Guarded<'_, '_, H, 
             self.hal.set_heater(heater, false);
         }
     }
-    fn fan_count(&self) -> u8 {
-        self.hal.fan_count()
+    fn pwm_output_count(&self) -> u8 {
+        self.hal.pwm_output_count()
     }
-    fn set_fan(&mut self, fan: u8, on: bool) {
-        self.hal.set_fan(fan, on);
+    fn set_pwm_output(&mut self, output: u8, on: bool) {
+        self.hal.set_pwm_output(output, on);
     }
-    fn fan_hw(&self, fan: u8) -> bool {
-        self.hal.fan_hw(fan)
+    fn pwm_output_hw(&self, output: u8) -> bool {
+        self.hal.pwm_output_hw(output)
     }
-    fn set_fan_duty(&mut self, fan: u8, duty: u16) {
-        self.hal.set_fan_duty(fan, duty);
+    fn set_pwm_output_duty(&mut self, output: u8, duty: u16) {
+        self.hal.set_pwm_output_duty(output, duty);
     }
     fn heat_without_watchdog(&self) -> bool {
         self.hal.heat_without_watchdog()

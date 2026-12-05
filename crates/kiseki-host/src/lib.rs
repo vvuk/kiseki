@@ -823,10 +823,14 @@ where
             .map_err(|e| HostError::Invalid(format!("heater {heater} release refused: {e:?}")))
     }
 
-    /// Set a fan's device-side heater link.
-    pub fn configure_fan(&mut self, c: &FanConfig) -> Result<(), HostError> {
-        self.request::<FanConfigEp>(c)?
-            .map_err(|e| HostError::Invalid(format!("fan {} configuration refused: {e:?}", c.fan)))
+    /// Set a PWM output's device-side heater link (the fan backstop).
+    pub fn configure_pwm(&mut self, c: &PwmConfig) -> Result<(), HostError> {
+        self.request::<PwmConfigEp>(c)?.map_err(|e| {
+            HostError::Invalid(format!(
+                "PWM output {} configuration refused: {e:?}",
+                c.output
+            ))
+        })
     }
 
     /// Heater command (fire and forget): `duty` until device tick `until`.
@@ -838,9 +842,9 @@ where
         })
     }
 
-    /// Fan command (fire and forget).
-    pub fn set_fan(&mut self, fan: u8, duty: u16) -> Result<(), HostError> {
-        self.send_topic::<FanSetTopic>(&FanSet { fan, duty })
+    /// PWM output command (fire and forget).
+    pub fn set_pwm(&mut self, output: u8, duty: u16) -> Result<(), HostError> {
+        self.send_topic::<PwmSetTopic>(&PwmSet { output, duty })
     }
 
     /// The device's addressable LED chains. A device whose image was

@@ -472,8 +472,9 @@ pub struct FirmwareConfig {
     pub spare_pins: Option<Setting<Vec<String>>>,
     /// `unused-motors "<stepper>" ...`: steppers kept inert.
     pub unused_motors: Option<Setting<Vec<String>>>,
-    /// `fan-pwm "board"|"software"`.
-    pub fan_pwm: Option<Setting<String>>,
+    /// `hardware-pwm #true|#false`: hardware PWM where a PWM output's pin
+    /// has a timer channel (`#false`: every PWM output on software PWM).
+    pub hardware_pwm: Option<Setting<bool>>,
     /// Where the `firmware` node is (`None`: the device has none).
     pub origin: Option<Origin>,
 }
@@ -487,7 +488,7 @@ impl FirmwareConfig {
             && self.status_pin.is_none()
             && self.spare_pins.is_none()
             && self.unused_motors.is_none()
-            && self.fan_pwm.is_none()
+            && self.hardware_pwm.is_none()
     }
 }
 
@@ -972,7 +973,7 @@ pub struct PrinterConfig {
     pub sensors: Vec<SensorConfig>,
     /// Fans.
     pub fans: Vec<FanConfig>,
-    /// LEDs on switched outputs.
+    /// LEDs on PWM outputs.
     pub leds: Vec<LedConfig>,
     /// Addressable LED chains (`neopixel`).
     pub neopixels: Vec<neopixel::NeopixelConfig>,

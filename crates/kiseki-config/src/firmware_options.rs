@@ -211,7 +211,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         fw.unused_motors.as_ref().map(|s| &s.origin),
         "unused-motors",
     )?;
-    stm32_only(fw.fan_pwm.as_ref().map(|s| &s.origin), "fan-pwm")?;
+    stm32_only(fw.hardware_pwm.as_ref().map(|s| &s.origin), "hardware-pwm")?;
     if let Some(s) = &fw.tick_in_ram {
         set_fw(
             &mut out,
@@ -237,8 +237,13 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             &s.origin,
         );
     }
-    if let Some(s) = &fw.fan_pwm {
-        set_fw(&mut out, OptionKey::FanPwm, s.value.clone(), &s.origin);
+    if let Some(s) = &fw.hardware_pwm {
+        set_fw(
+            &mut out,
+            OptionKey::HardwarePwm,
+            on_off(s.value).into(),
+            &s.origin,
+        );
     }
     Ok(out)
 }

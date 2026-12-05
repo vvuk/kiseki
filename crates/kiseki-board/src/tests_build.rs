@@ -94,7 +94,7 @@ fn keys_are_the_24_variables() {
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
-        "test-fans, test-neopixel, boot-marker, step-mirror, burst-limit, allow-placeholder, opt-level, size-budget-pct"
+        "test-pwm-outputs, test-neopixel, boot-marker, step-mirror, burst-limit, allow-placeholder, opt-level, size-budget-pct"
     );
     for k in OptionKey::ALL {
         assert!(k.env_name().starts_with("KISEKI_"));
@@ -211,7 +211,8 @@ fn env_empty_value_is_unset_but_board_keeps_its_raw_value() {
 
 #[test]
 fn bench_options_do_not_count_as_firmware_options() {
-    let o = BuildOptions::from_env_with(&env_of(&[("KISEKI_TEST_FANS", "PA1")]), &no_file).unwrap();
+    let o = BuildOptions::from_env_with(&env_of(&[("KISEKI_TEST_PWM_OUTPUTS", "PA1")]), &no_file)
+        .unwrap();
     assert!(!o.has_firmware_options());
     let o = BuildOptions::from_env_with(&env_of(&[("KISEKI_LINK", "usb")]), &no_file).unwrap();
     assert!(o.has_firmware_options());
@@ -285,8 +286,8 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        27,
-        "24 options + 2 removed + KISEKI_BUILD_OPTIONS"
+        29,
+        "24 options + 4 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
@@ -530,7 +531,7 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
         (OptionKey::Board, "x"),
         (OptionKey::Link, "usb"),
         (OptionKey::DeviceId, "id1"),
-        (OptionKey::TestFans, "PB1"),
+        (OptionKey::TestPwmOutputs, "PB1"),
         (OptionKey::BurstLimit, "12"),
         (OptionKey::StepMirror, "PB5"),
         (OptionKey::OptLevel, "3"),
@@ -591,7 +592,7 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     use OptionKey::*;
     for (k, v) in [
         (StepOutput, "burst"),
-        (FanPwm, "board"),
+        (HardwarePwm, "on"),
         (CanBitrate, "1000000"),
         (CanBitrate, "01000000"),
         (HeatWithoutWatchdog, "0"),
@@ -610,7 +611,7 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     // Non-defaults stay.
     for (k, v) in [
         (StepOutput, "timed"),
-        (FanPwm, "software"),
+        (HardwarePwm, "off"),
         (CanBitrate, "500000"),
         (HeatWithoutWatchdog, "1"),
     ] {
@@ -695,4 +696,36 @@ fn removed_eddy_probe_bus_options_are_refused() {
     assert!(
         BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file).is_ok()
     );
+}
+
+/// `fan-pwm` and `test-fans` were renamed `hardware-pwm` and
+/// `test-pwm-outputs` (user decision 2026-12-04, no alias): the old names
+/// are refused with the new one, in a file and as a variable.
+#[test]
+fn renamed_pwm_options_are_refused_with_the_new_name() {
+    for (name, new) in [
+        ("fan-pwm \"software\"", "`hardware-pwm`"),
+        ("test-fans \"PB9\"", "`test-pwm-outputs`"),
+    ] {
+        let e = parse(&format!("board \"x\"\n{name}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("was removed") && e.contains(new), "{e}");
+    }
+    for (var, new) in [
+        ("KISEKI_FAN_PWM", "KISEKI_HARDWARE_PWM"),
+        ("KISEKI_TEST_FANS", "KISEKI_TEST_PWM_OUTPUTS"),
+    ] {
+        let e = BuildOptions::from_env_with(&env_of(&[(var, "x")]), &no_file)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(var) && e.contains(new), "{e}");
+    }
+    assert_eq!(OptionKey::HardwarePwm.env_name(), "KISEKI_HARDWARE_PWM");
+    assert_eq!(OptionKey::HardwarePwm.file_name(), "hardware-pwm");
+    assert_eq!(
+        OptionKey::TestPwmOutputs.env_name(),
+        "KISEKI_TEST_PWM_OUTPUTS"
+    );
+    assert_eq!(OptionKey::TestPwmOutputs.file_name(), "test-pwm-outputs");
 }

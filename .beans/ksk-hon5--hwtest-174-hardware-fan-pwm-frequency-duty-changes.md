@@ -15,8 +15,9 @@ Implementation: ksk-l3nj
 
 Equipment: SKR Mini E3 V3.0 on USB, logic analyser on EXP1 PB9 (D1) and
 PB8 (D0) (and GND), no fan, heater or motor switched. Images in
-`fw/target/hwpwm/` (build commands in `fw/README.md` "Bench test fans"):
-`skr-testfans-100hz.elf` (`--set test-fans=PB9:TIM17_CH1,PB8`: fan 0 =
+`fw/target/hwpwm/` (build commands in `fw/README.md` "Bench test PWM outputs"; the option
+`test-fans` was renamed `test-pwm-outputs` on 2026-12-04, same values):
+`skr-testfans-100hz.elf` (`--set test-pwm-outputs=PB9:TIM17_CH1,PB8`: fan 0 =
 PB9 on TIM17_CH1 at 100 Hz, fan 1 = PB8 on software PWM),
 `skr-testfans-25khz.elf` (`...PB9:TIM17_CH1:25000,PB8`),
 `skr-testfans-tim4.elf` (`PB9:TIM4_CH4,PB8:TIM4_CH3`, both hardware on the
@@ -103,7 +104,7 @@ results below. OPEN until fixed and re-measured: the boot pulse.
 Equipment as #174, plus a fourth analyser channel on EXP1 pin 7 (NRST) if
 possible, and a 10 kOhm resistor. Image
 `fw/target/hwpwm/skr-testfans-marker.elf`
-(`--set test-fans=PB9:TIM17_CH1,PB8 --set boot-marker=PB5`): PB5 rises
+(`--set test-pwm-outputs=PB9:TIM17_CH1,PB8 --set boot-marker=PB5`): PB5 rises
 at the firmware's first statement, falls once `safe_outputs_early` has
 driven every power output and test fan inactive, rises after
 `embassy_stm32::init`, falls after the power outputs are held, rises after
@@ -122,4 +123,4 @@ the fan timers are set up and stays high.
 - [ ] The same capture with `skr.elf` and the marker image's PB5 as the
   only reference, to repeat the "no high phase" observation.
 - [ ] Identify on the test-fan images now reports a build hash different
-  from `skr.elf`'s and from each other's (`--set test-fans` enters it).
+  from `skr.elf`'s and from each other's (`--set test-pwm-outputs` enters it).

@@ -49,7 +49,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "i2c-bus",
     "stepper",
     "heater",
-    "fan",
+    "pwm-output",
     "thermistor",
     "input",
     "output",
@@ -66,7 +66,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
 ];
 
 const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uart-bus, spi-bus, \
-     i2c-bus, stepper, heater, fan, thermistor, input, output, led, neopixel, eeprom, sd-card, \
+     i2c-bus, stepper, heater, pwm-output, thermistor, input, output, led, neopixel, eeprom, sd-card, \
      accelerometer, rtd, header, jumper, shared, eddy-probe";
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
@@ -131,7 +131,20 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                 }
             }
             "remove" => {
-                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
+                let first = node
+                    .entries()
+                    .iter()
+                    .find(|e| e.name().is_none())
+                    .and_then(|e| e.value().as_string());
+                if first == Some("fan") {
+                    ctx.err_help(
+                        off,
+                        "cannot remove nodes of type `fan`",
+                        Some(format!(
+                            "{OLD_FAN_HINT}: `remove \"pwm-output\" \"<name>\"`"
+                        )),
+                    );
+                } else if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
                     out.removes.push(r);
                 }
             }
@@ -165,6 +178,11 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
     out
 }
 
+/// The hint for the board resource keyword `fan`, renamed `pwm-output`
+/// (ksk-m0d6, no alias), as a node and in `remove`.
+const OLD_FAN_HINT: &str =
+    "a board's PWM outputs are `pwm-output`s (`fan` is a printer-config role placed on one)";
+
 fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
     let off = node.span().offset();
     let raw_ty = node.name().value();
@@ -190,10 +208,14 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                 ctx.err_help(
                     node.name().span().offset(),
                     format!("unknown node `{raw_ty}`"),
-                    Some(format!(
-                        "{}top-level nodes are: {TOP_TYPES}",
-                        did_you_mean(raw_ty, TOP_TYPES.split(", "))
-                    )),
+                    Some(if raw_ty == "fan" {
+                        format!("{OLD_FAN_HINT}: write `pwm-output \"FAN0\" ...`")
+                    } else {
+                        format!(
+                            "{}top-level nodes are: {TOP_TYPES}",
+                            did_you_mean(raw_ty, TOP_TYPES.split(", "))
+                        )
+                    }),
                 );
                 return None;
             };
@@ -844,17 +866,17 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
     })
 }
 
-/// `pwm="TIMx_CHy"` and `pwm-hz=` of a `fan` (a heater with either is
+/// `pwm="TIMx_CHy"` and `pwm-hz=` of a `pwm-output` (a heater with either is
 /// an error: heaters stay on software PWM, user decision 2026-11-30).
 fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> {
     let spec = opt_str(ctx, node, "pwm")?;
     let hz_e = prop(node, "pwm-hz");
-    if ty != "fan" {
+    if ty != "pwm-output" {
         if spec.is_some() || hz_e.is_some() {
             ctx.err_help(
                 node.span().offset(),
                 format!("`{ty}` takes no `pwm=` or `pwm-hz=`"),
-                Some("hardware PWM is for fans only; heaters stay on the device's software PWM (its safety argument relies on it)"),
+                Some("hardware PWM is for `pwm-output`s only; heaters stay on the device's software PWM (its safety argument relies on it)"),
             );
             return None;
         }
@@ -865,7 +887,7 @@ fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> 
             ctx.err_help(
                 node.span().offset(),
                 "`pwm-hz=` without `pwm=`".to_string(),
-                Some("the software fan PWM runs at a fixed 100 Hz; `pwm-hz=` sets the timer frequency of a hardware PWM fan"),
+                Some("the software PWM of a `pwm-output` runs at a fixed 100 Hz; `pwm-hz=` sets the timer frequency of a hardware-PWM output"),
             );
             return None;
         }
@@ -904,7 +926,7 @@ fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> 
 fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind> {
     Some(match ty {
         "stepper" => ResourceKind::Stepper(stepper(ctx, node)?),
-        "heater" | "fan" => {
+        "heater" | "pwm-output" => {
             shape(
                 ctx,
                 node,
@@ -916,7 +938,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             let pwm = hw_pwm(ctx, node, ty);
             let connector = opt_str(ctx, node, "connector");
             // Required: a wrong default would make "inactive" ON on a board
-            // with inverted heater/fan outputs.
+            // with inverted heater/PWM outputs.
             let al = match prop(node, "active-low") {
                 Some(e) => v_bool(ctx, e),
                 None => {
@@ -937,7 +959,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             if ty == "heater" {
                 ResourceKind::Heater(p)
             } else {
-                ResourceKind::Fan(p)
+                ResourceKind::PwmOutput(p)
             }
         }
         "thermistor" => {

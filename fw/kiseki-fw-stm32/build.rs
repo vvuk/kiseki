@@ -288,7 +288,7 @@ fn main() {
     let (led_pin, led_active_low, led_note) = match (board.status_led(), status_env) {
         (_, Some(p)) => {
             // Same on-board check as the spare pins: never a heater,
-            // fan, output, stepper, bus, link or SWD pin.
+            // PWM output, output, stepper, bus, link or SWD pin.
             let s = kiseki_fw_support::tables::status_pin(&device, &p)
                 .unwrap_or_else(|e| fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id)));
             (s.pin, false, "KISEKI_STATUS_PIN".to_string())
@@ -364,7 +364,7 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's, + `KISEKI_TEST_PWM_OUTPUTS` in a test-PWM-output image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
             // The base (board and link) with the firmware-shaping options
             // folded in (`BuildOptions::build_hash`), then the bench terms.
@@ -373,8 +373,8 @@ fn main() {
             // the config's.
             let features = extra_features(std::env::vars(), &chip_feats);
             let base = opts.build_hash_with_features(device.build_hash(), &features);
-            let h = opt(OptionKey::TestFans).map_or(base, |spec| {
-                kiseki_fw_support::tables::test_fans_hash(base, &spec)
+            let h = opt(OptionKey::TestPwmOutputs).map_or(base, |spec| {
+                kiseki_fw_support::tables::test_pwm_outputs_hash(base, &spec)
             });
             let h = opt(OptionKey::TestNeopixel).map_or(h, |spec| {
                 kiseki_fw_support::tables::test_neopixel_hash(h, &spec)
@@ -651,13 +651,13 @@ fn main() {
         rs,
         "/// Most whole steps per motor per motion tick of this build ({why}).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
     );
-    // More heaters, fans or thermistors than the wire carries (4 each):
+    // More heaters, PWM outputs or thermistors than the wire carries (4 each):
     // the extra ones are held inactive and can never be switched.
     {
         let (h, f, t) = kiseki_fw_support::tables::thermal_beyond_wire(&res);
         if !(h.is_empty() && f.is_empty() && t.is_empty()) {
             println!(
-                "cargo::warning=board {}: only 4 heaters, fans and thermistors each are controllable (wire limit); held off and unused: heaters {h:?}, fans {f:?}, thermistors {t:?} (bean ksk-fqp8)",
+                "cargo::warning=board {}: only 4 heaters, PWM outputs and thermistors each are controllable (wire limit); held off and unused: heaters {h:?}, PWM outputs {f:?}, thermistors {t:?} (bean ksk-fqp8)",
                 board.id
             );
         }
@@ -749,12 +749,12 @@ fn main() {
         rs.push_str(&m);
         println!("cargo::rustc-cfg=step_mirror");
     }
-    // Bench test fans (KISEKI_TEST_FANS, docs/hardware-test-queue.md):
-    // free pins become this build's fans, the board's fans stay held off.
-    if let Some(spec) = opt(OptionKey::TestFans) {
+    // Bench test PWM outputs (KISEKI_TEST_PWM_OUTPUTS, docs/hardware-test-queue.md):
+    // free pins become this build's PWM outputs, the board's outputs stay held off.
+    if let Some(spec) = opt(OptionKey::TestPwmOutputs) {
         if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
             fail(
-                "KISEKI_TEST_FANS: a bench-stream image drops every fan command; build without --features bench-stream",
+                "KISEKI_TEST_PWM_OUTPUTS: a bench-stream image drops every PWM output command; build without --features bench-stream",
             );
         }
         let mut taken = vec![led_pin.clone()];
@@ -762,15 +762,20 @@ fn main() {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        kiseki_fw_support::tables::test_fans(&device, &mut res, &spec, &taken)
-            .unwrap_or_else(|e| fail(format!("KISEKI_TEST_FANS={spec}: board {}: {e}", board.id)));
+        kiseki_fw_support::tables::test_pwm_outputs(&device, &mut res, &spec, &taken)
+            .unwrap_or_else(|e| {
+                fail(format!(
+                    "KISEKI_TEST_PWM_OUTPUTS={spec}: board {}: {e}",
+                    board.id
+                ))
+            });
         println!(
-            "cargo::warning=TEST FAN IMAGE (KISEKI_TEST_FANS={spec}): the board's fans are held off; fan indices are the test pins"
+            "cargo::warning=TEST PWM OUTPUT IMAGE (KISEKI_TEST_PWM_OUTPUTS={spec}): the board's PWM outputs are held off; PWM output indices are the test pins"
         );
     }
     // Bench test chain (KISEKI_TEST_NEOPIXEL, docs/hardware-test-queue.md):
     // a free pin carries the LED data line instead of the board's
-    // `neopixel` pin. After the test fans, so their pins count as used.
+    // `neopixel` pin. After the test PWM outputs, so their pins count as used.
     if let Some(spec) = opt(OptionKey::TestNeopixel) {
         let mut taken = vec![led_pin.clone()];
         if let Some(pb) = &eddy_probe {
@@ -790,7 +795,7 @@ fn main() {
         );
     }
     // Boot-stage marker (KISEKI_BOOT_MARKER, bench/test images only):
-    // after the test fans, so their pins count as used.
+    // after the test PWM outputs, so their pins count as used.
     println!("cargo::rustc-check-cfg=cfg(boot_marker)");
     if let Some(spec) = opt(OptionKey::BootMarker) {
         let mut taken = vec![led_pin.clone()];
@@ -811,24 +816,22 @@ fn main() {
             "cargo::warning=BOOT MARKER IMAGE (KISEKI_BOOT_MARKER={spec}): the pin is driven at boot stages (fw/README.md)"
         );
     }
-    // Fan PWM: hardware where the board file names a timer channel, unless
-    // KISEKI_FAN_PWM=software; never in a bench-stream image (no fan pin
+    // PWM outputs: hardware PWM where the board file names a timer channel, unless
+    // KISEKI_HARDWARE_PWM=off; never in a bench-stream image (no PWM output pin
     // is written there).
-    let fan_sw = match opt(OptionKey::FanPwm).as_deref() {
-        None | Some("board") => std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some(),
-        Some("software") => true,
-        Some(v) => fail(format!(
-            "KISEKI_FAN_PWM={v}: expected `board` or `software`"
-        )),
+    let pwm_sw = match opt(OptionKey::HardwarePwm).as_deref() {
+        None | Some("on") => std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some(),
+        Some("off") => true,
+        Some(v) => fail(format!("KISEKI_HARDWARE_PWM={v}: expected `on` or `off`")),
     };
-    for w in kiseki_fw_support::tables::fan_pwm(&mut res, family.reserved_timers(), fan_sw)
+    for w in kiseki_fw_support::tables::hw_pwm(&mut res, family.reserved_timers(), pwm_sw)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
     {
         println!("cargo::warning=board {}: {w}", board.id);
     }
-    rs.push_str(&kiseki_fw_support::tables::fan_pwm_render(&res));
+    rs.push_str(&kiseki_fw_support::tables::hw_pwm_render(&res));
     // Addressable LEDs: the board's `neopixel ... timer=` (or the test
-    // chain), unless KISEKI_NEOPIXEL=off. After the fans: a fan's PWM
+    // chain), unless KISEKI_NEOPIXEL=off. After the PWM outputs: an output's PWM
     // timer cannot also make the LED waveform.
     println!("cargo::rustc-check-cfg=cfg(neopixel)");
     // Default: on, except on a board of 128 KiB flash or less (the EBB36

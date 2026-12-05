@@ -51,7 +51,7 @@ Consequences:
 
 | situation | reaction |
 |---|---|
-| power-on, reset | heater and fan outputs driven inactive by the first instructions |
+| power-on, reset | heater and PWM outputs driven inactive by the first instructions |
 | heater never configured | cannot be switched |
 | the host stops sending | every heater command carries a deadline (2 s, at most 3 s); the output goes to 0 |
 | reading at or above `max-temp` | `OverTemp`: all heaters off |
@@ -59,7 +59,7 @@ Consequences:
 | heater on, temperature not rising | `HeatingStalled`: all heaters off |
 | any latched fault | every heater off and disarmed until configured again |
 | hotend warm, host gone | the fan bound to the hotend is forced on by the device |
-| panic or processor fault | heater, fan, enable and STEP pins forced inactive |
+| panic or processor fault | heater, PWM output, enable and STEP pins forced inactive |
 | the motion interrupt dies / the supervisor hangs | outputs safe after 100 ms / heaters off after 300 ms |
 | extruding with a cold hotend | refused below `min-extrude-temp` |
 
@@ -117,7 +117,7 @@ machine unattended.**
 | step rate per motor | SKR Mini 120 000 steps/s (12 per tick), EBB36 250 000, H723 estimated 320 000 |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
-| heaters, fans, thermistors per device | 4 each |
+| heaters, PWM outputs (fans and LEDs), thermistors per device | 4 each |
 | tools | one |
 | kinematics | cartesian, CoreXY |
 | links | USB, classic CAN up to 1 Mbit/s; one link per image |

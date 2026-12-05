@@ -218,12 +218,12 @@ heater "HE3" pin="PB11" active-low=#false connector="HE3"      // net HE_3, Q4
 // pull-downs on the inputs, into ES3400 low-side N-MOSFETs [SCH sheet 3]. High = on.
 // Each fan's supply V_FANn is 5V, 12V or the main input, chosen by a 2x3 jumper block
 // (J58..J63) [SCH sheet 3][MAN 4.1]. FAN6 and FAN7 are always on (no MCU pin).
-fan "FAN0" pin="PA8" active-low=#false     // net FAN_0, Q5
-fan "FAN1" pin="PE5" active-low=#false     // net FAN_1, Q7
-fan "FAN2" pin="PD12" active-low=#false    // net FAN_2, Q9
-fan "FAN3" pin="PD13" active-low=#false    // net FAN_3, Q10
-fan "FAN4" pin="PD14" active-low=#false    // net FAN_4, Q11
-fan "FAN5" pin="PD15" active-low=#false    // net FAN_5, Q8
+pwm-output "FAN0" pin="PA8" active-low=#false     // net FAN_0, Q5
+pwm-output "FAN1" pin="PE5" active-low=#false     // net FAN_1, Q7
+pwm-output "FAN2" pin="PD12" active-low=#false    // net FAN_2, Q9
+pwm-output "FAN3" pin="PD13" active-low=#false    // net FAN_3, Q10
+pwm-output "FAN4" pin="PD14" active-low=#false    // net FAN_4, Q11
+pwm-output "FAN5" pin="PD15" active-low=#false    // net FAN_5, Q8
 
 // ---------------------------------------------------------------- Analog inputs
 

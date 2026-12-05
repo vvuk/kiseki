@@ -597,7 +597,7 @@ pub struct SystemInfo {
     pub watchdog: bool,
     /// Bench measurement image (firmware feature `bench-stream`): driver
     /// enable pins are held inactive whatever the host asks, no driver
-    /// register bus is used, heaters and fans do not exist. Streams run
+    /// register bus is used, heaters and PWM outputs do not exist. Streams run
     /// with real STEP/DIR writes; nothing can move. `false` on every
     /// normal image.
     pub bench: bool,
@@ -1830,8 +1830,8 @@ pub struct ThermalInfo {
     pub oversample: u8,
     /// Heaters (board `heater`s in order).
     pub heaters: u8,
-    /// Fans (board `fan`s in order).
-    pub fans: u8,
+    /// PWM outputs (board `pwm-output`s in order).
+    pub pwm_outputs: u8,
     /// Device ticks between two [`ThermalReport`]s.
     pub report_ticks: u32,
     /// Bit `i`: heater `i` is configured ([`HeaterConfigEp`]).
@@ -1894,10 +1894,10 @@ pub struct HeaterConfig {
     pub runaway: RunawayRule,
 }
 
-/// Why a heater or fan request was refused.
+/// Why a heater or PWM output request was refused.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThermalError {
-    /// No such heater or fan.
+    /// No such heater or PWM output.
     NoSuchOutput,
     /// No such ADC channel.
     NoSuchChannel,
@@ -1909,16 +1909,16 @@ pub enum ThermalError {
     /// limit: `kiseki/heater/release` it (while off) first.
     WouldWeaken,
     /// The device runs no hardware watchdog: it refuses to heat (a dead
-    /// motion interrupt could leave a heater pin on). Fans work.
+    /// motion interrupt could leave a heater pin on). PWM outputs work.
     NoWatchdog,
     /// A fault is latched: clear it, then configure (this re-arms).
     Faulted,
-    /// Bench measurement image (`SystemInfo::bench`): no heater or fan is
-    /// configured or commanded.
+    /// Bench measurement image (`SystemInfo::bench`): no heater or PWM output
+    /// is configured or commanded.
     Bench,
 }
 
-/// Response of [`HeaterConfigEp`] and [`FanConfigEp`].
+/// Response of [`HeaterConfigEp`] and [`PwmConfigEp`].
 pub type ThermalResult = Result<(), ThermalError>;
 
 /// Heater command (host -> device topic [`HeaterSetTopic`], no reply):
@@ -1935,17 +1935,17 @@ pub struct HeaterSet {
     pub until: Tick,
 }
 
-/// Fan command (host -> device topic [`FanSetTopic`]). Fans are not
-/// safety-gated and have no deadline.
+/// PWM output command (host -> device topic [`PwmSetTopic`]). PWM
+/// outputs are not safety-gated and have no deadline.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FanSet {
-    /// Fan index.
-    pub fan: u8,
+pub struct PwmSet {
+    /// PWM output index (board `pwm-output` order).
+    pub output: u8,
     /// Duty 0..=65535.
     pub duty: u16,
 }
 
-/// Device-side heater-linked fan ([`FanConfigEp`]): the fan runs at full
+/// Device-side heater-linked fan ([`PwmConfig::link`]): the fan runs at full
 /// duty, whatever the host commands, while ADC channel `channel` reads at
 /// or hot-ward of `raw_on`.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1958,11 +1958,12 @@ pub struct FanLink {
     pub raw_on: u16,
 }
 
-/// Configure a fan's device-side link (`None`: no link).
+/// Configure a PWM output's device-side heater link, the fan backstop
+/// (`None`: no link).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FanConfig {
-    /// Fan index.
-    pub fan: u8,
+pub struct PwmConfig {
+    /// PWM output index (board `pwm-output` order).
+    pub output: u8,
     /// Link.
     pub link: Option<FanLink>,
 }
@@ -2027,8 +2028,8 @@ pub struct ThermalReport {
     /// Per heater: the duty applied now (after limits; 0 when off,
     /// expired, faulted or unconfigured).
     pub duty: [u16; MAX_WIRE_HEATERS],
-    /// Bit `i`: fan `i` is forced on by its link.
-    pub fans_forced: u8,
+    /// Bit `i`: PWM output `i` is forced on by its fan link.
+    pub outputs_forced: u8,
     /// Bit `i`: heater `i` is armed (configured, no disarming event since).
     pub armed: u8,
 }
@@ -2107,7 +2108,7 @@ pub enum FaultCode {
     /// every heater off, `StopMotion`.
     SupervisorLost,
     /// The supervisor saw the motion interrupt stall (it forced every
-    /// heater, fan and driver pin safe): every heater off and disarmed,
+    /// heater, PWM output and driver pin safe): every heater off and disarmed,
     /// `StopMotion`.
     MotionStalled,
     /// The eddy probe of an armed [`TriggerCondition::EddyProbe`] reported an error:
@@ -2223,8 +2224,8 @@ pub type DriverInfoResult = Result<DriverInfo, DriverError>;
 pub type DriverRegResult = Result<u32, DriverError>;
 /// Response of [`DriverConfiguredEp`].
 pub type ConfiguredResult = Result<(), DriverError>;
-/// Request of [`FanConfigEp`].
-pub type FanConfigReq = FanConfig;
+/// Request of [`PwmConfigEp`].
+pub type PwmConfigReq = PwmConfig;
 
 /// A 1-byte message key as sent in the header. Keys are assigned by hand,
 /// next to each endpoint/topic declaration below, so they never depend on
@@ -2415,7 +2416,7 @@ kiseki_endpoints! {
     // Thermal (0x28..; other ranges are taken by work in flight).
     0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info", Never;
     0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg", Counts;
-    0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg", Counts;
+    0x2a PwmConfigEp: PwmConfigReq => ThermalResult, "kiseki/pwm/cfg", Counts;
     0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release", Counts;
     // Eddy-current probe (0x30..).
     0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg", Counts;
@@ -2442,7 +2443,7 @@ kiseki_topics! {
     0x60 GroupStopTopic: GroupRef, "kiseki/group/stop", Counts;
     0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive", Counts;
     0x68 HeaterSetTopic: HeaterSet, "kiseki/heater/set", Counts;
-    0x69 FanSetTopic: FanSet, "kiseki/fan/set", Counts;
+    0x69 PwmSetTopic: PwmSet, "kiseki/pwm/set", Counts;
     0x6c LedWriteTopic: LedWrite, "kiseki/led/write", Counts;
 }
 
@@ -2718,7 +2719,7 @@ mod tests {
             ("kiseki/describe", Never),
             ("kiseki/thermal/info", Never),
             ("kiseki/heater/cfg", Counts),
-            ("kiseki/fan/cfg", Counts),
+            ("kiseki/pwm/cfg", Counts),
             ("kiseki/heater/release", Counts),
             ("kiseki/eddy-probe/cfg", Counts),
             ("kiseki/eddy-probe/stream", Counts),
@@ -2727,7 +2728,7 @@ mod tests {
             ("kiseki/group/stop", Counts),
             ("kiseki/group/alive", Counts),
             ("kiseki/heater/set", Counts),
-            ("kiseki/fan/set", Counts),
+            ("kiseki/pwm/set", Counts),
             ("kiseki/led/write", Counts),
         ];
         let mut got: Vec<(&str, Liveness)> = ENDPOINTS
@@ -3245,7 +3246,7 @@ mod tests {
             tick: u32::MAX,
             raw: [u16::MAX; MAX_WIRE_ADC],
             duty: [u16::MAX; MAX_WIRE_HEATERS],
-            fans_forced: 255,
+            outputs_forced: 255,
             armed: 255,
         };
         assert_eq!(encode(&mut buf, ThermalTopic::TOPIC_ID, 0, &r).unwrap(), 34);
@@ -3258,11 +3259,11 @@ mod tests {
             encode(&mut buf, HeaterSetTopic::TOPIC_ID, 0, &h).unwrap(),
             12
         );
-        let f = FanSet {
-            fan: 255,
+        let f = PwmSet {
+            output: 255,
             duty: u16::MAX,
         };
-        assert_eq!(encode(&mut buf, FanSetTopic::TOPIC_ID, 0, &f).unwrap(), 7);
+        assert_eq!(encode(&mut buf, PwmSetTopic::TOPIC_ID, 0, &f).unwrap(), 7);
         let c = HeaterConfig {
             heater: 255,
             channel: 255,
@@ -3286,7 +3287,7 @@ mod tests {
             adc_bits: 255,
             oversample: 255,
             heaters: 255,
-            fans: 255,
+            pwm_outputs: 255,
             report_ticks: u32::MAX,
             configured: 255,
             watchdog: true,
@@ -3295,15 +3296,15 @@ mod tests {
         assert_eq!(encode(&mut buf, ThermalInfoEp::RESP_ID, 0, &i).unwrap(), 16);
         let e: ThermalResult = Err(ThermalError::Active);
         assert_eq!(encode(&mut buf, HeaterConfigEp::RESP_ID, 0, &e).unwrap(), 5);
-        let fc = FanConfig {
-            fan: 255,
+        let fc = PwmConfig {
+            output: 255,
             link: Some(FanLink {
                 channel: 255,
                 rising: true,
                 raw_on: u16::MAX,
             }),
         };
-        assert_eq!(encode(&mut buf, FanConfigEp::REQ_ID, 0, &fc).unwrap(), 10);
+        assert_eq!(encode(&mut buf, PwmConfigEp::REQ_ID, 0, &fc).unwrap(), 10);
     }
 
     #[test]

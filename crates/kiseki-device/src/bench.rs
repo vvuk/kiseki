@@ -4,7 +4,7 @@
 
 //! `kiseki-device bench stream`: measure the device's motion tick with motors
 //! streaming, on a bench image (firmware feature `bench-stream`: driver
-//! enables held inactive, no driver bus, no heaters or fans), over the
+//! enables held inactive, no driver bus, no heaters or PWM outputs), over the
 //! real link.
 //!
 //! ```text
@@ -1741,9 +1741,9 @@ mod tests {
                 },
                 // An addressable LED chain (`--leds`, `led`).
                 neopixel: true,
-                // A fan the bench image must hide.
+                // A PWM output the bench image must hide.
                 thermal: SimThermalSpec {
-                    fans: vec![vec![]],
+                    pwm_outputs: vec![vec![]],
                     ..SimThermalSpec::default()
                 },
                 ..SimConfig::default()
@@ -1809,7 +1809,7 @@ mod tests {
     }
 
     #[test]
-    fn bench_image_enables_nothing_and_configures_no_heater_or_fan() {
+    fn bench_image_enables_nothing_and_configures_no_heater_or_pwm_output() {
         let (mut c, sim) = setup(true);
         let caps = c.identify().unwrap().caps;
         assert!(c.request::<SystemInfoEp>(&()).unwrap().bench);
@@ -1818,14 +1818,17 @@ mod tests {
             c.enable_motor(m, true).unwrap();
         }
         assert!(sim.outputs().ever_enabled.iter().all(|e| !*e));
-        // No driver bus. Heaters and fans exist (the thermal chore runs as
+        // No driver bus. Heaters and PWM outputs exist (the thermal chore runs as
         // in the normal image) but nothing configures or commands them.
         assert_eq!(c.driver_info(0).ok().flatten(), None);
         let ti = c.request::<ThermalInfoEp>(&()).unwrap();
-        assert_eq!(ti.fans, 1);
+        assert_eq!(ti.pwm_outputs, 1);
         assert_eq!(
-            c.request::<FanConfigEp>(&FanConfig { fan: 0, link: None })
-                .unwrap(),
+            c.request::<PwmConfigEp>(&PwmConfig {
+                output: 0,
+                link: None
+            })
+            .unwrap(),
             Err(ThermalError::Bench)
         );
         drop(c);

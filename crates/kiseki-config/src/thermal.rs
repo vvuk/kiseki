@@ -179,7 +179,7 @@ impl HeaterConfig {
 pub struct FanConfig {
     /// Name.
     pub name: String,
-    /// Output (board `fan`).
+    /// Output (board `pwm-output`).
     pub output: ThermalRef,
     /// Largest duty, 0..1.
     pub max_power: f64,
@@ -272,7 +272,7 @@ impl SensorConfig {
     }
 }
 
-/// A single-colour LED or LED strip on a switched output (`led`): on,
+/// A single-colour LED or LED strip on a PWM output (`led`): on,
 /// off and brightness by the output's PWM.
 #[derive(Clone, Debug)]
 pub struct LedConfig {
@@ -354,11 +354,11 @@ pub(crate) fn resolve_leds(
                     "led `{}`: `{}:{}` is the board's status LED, which the firmware drives itself",
                     l.name, o.device, o.resource
                 ),
-                Some("an `led` uses a switched output: name one of the board's `fan` outputs (an LED strip is wired to one like a fan)".into()),
+                Some("an `led` uses a PWM output: name one of the board's `pwm-output`s".into()),
             );
             continue;
         }
-        let Some(out) = lookup(devices, find_dev, e, o, "fan") else {
+        let Some(out) = lookup(devices, find_dev, e, o, "pwm-output") else {
             continue;
         };
         if let Some(p) = devices[out.device]
@@ -461,11 +461,11 @@ fn max_power(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
     Some(v)
 }
 
-/// Switched (fan) outputs the wire can address per device, as
-/// `kiseki_fw_core::thermal::MAX_FANS`: a board's further `fan` outputs
+/// PWM outputs the wire can address per device, as
+/// `kiseki_fw_core::thermal::MAX_PWM_OUTPUTS`: a board's further `pwm-output`s
 /// cannot be used. Checked at load so it is a config error, not a
 /// connect-time one.
-pub const MAX_FAN_OUTPUTS: u8 = 4;
+pub const MAX_PWM_OUTPUTS: u8 = 4;
 
 fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
     let v = child_f64(ctx, c)?;
@@ -1322,7 +1322,7 @@ pub(crate) fn resolve(
     let mut fans = Vec::new();
     for f in raw_fans {
         let Some(o) = &f.output else { continue };
-        let Some(out) = lookup(devices, find_dev, e, o, "fan") else {
+        let Some(out) = lookup(devices, find_dev, e, o, "pwm-output") else {
             continue;
         };
         if let Some(p) = devices[out.device]
@@ -1533,25 +1533,25 @@ fn lookup(
         return None;
     }
     let index = board.thermal_index(&res.name)?;
-    if ty == "fan" && index >= MAX_FAN_OUTPUTS {
+    if ty == "pwm-output" && index >= MAX_PWM_OUTPUTS {
         let usable: Vec<&str> = board
             .resources
             .iter()
             .filter(|x| {
-                x.kind.node_type() == "fan"
+                x.kind.node_type() == "pwm-output"
                     && board
                         .thermal_index(&x.name)
-                        .is_some_and(|i| i < MAX_FAN_OUTPUTS)
+                        .is_some_and(|i| i < MAX_PWM_OUTPUTS)
             })
             .map(|x| x.name.as_str())
             .collect();
         e.at(
             &r.origin,
             format!(
-                "`{}:{}` is switched output {index}; the protocol addresses {MAX_FAN_OUTPUTS} per device (0..{})",
+                "`{}:{}` is PWM output {index}; the protocol addresses {MAX_PWM_OUTPUTS} per device (0..{})",
                 r.device,
                 r.resource,
-                MAX_FAN_OUTPUTS - 1
+                MAX_PWM_OUTPUTS - 1
             ),
             Some(format!(
                 "fans and LEDs share these outputs: {} (more outputs: bean ksk-jf0j)",
@@ -1618,7 +1618,7 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
     for l in &c.leds {
         let _ = writeln!(
             s,
-            "  led {}: {}:{} (fan output {}), {:.0} % at connect",
+            "  led {}: {}:{} (PWM output {}), {:.0} % at connect",
             l.name,
             c.devices[l.output.device].name,
             l.output.name,

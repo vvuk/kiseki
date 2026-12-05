@@ -41,7 +41,7 @@ flowchart LR
   device with no motors, on the RP2040 (`kiseki-fw-rp`). A printer can
   have several devices; the host talks to each directly. The firmware
   evaluates segments at a fixed rate, emits step pulses, switches heater and
-  fan outputs, samples sensors, watches trigger inputs, and applies the
+  PWM outputs, samples sensors, watches trigger inputs, and applies the
   device-side safety rules.
 * **Shared code.** The device logic that does not touch hardware lives in
   `kiseki-fw-core`. The firmware and the simulator both run it, so most

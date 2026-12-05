@@ -10,7 +10,7 @@
 //! increments:
 //!
 //! * the **supervisor** watches the motion-tick counter: no advance for
-//!   [`MOTION_STALL_MS`] -> it forces every heater, fan and driver pin to
+//!   [`MOTION_STALL_MS`] -> it forces every heater, PWM output and driver pin to
 //!   its safe level by register writes, on every period from then on
 //!   (the motion code may be wedged with a heater phase on);
 //! * the **motion interrupt** watches the supervisor's beat counter: no

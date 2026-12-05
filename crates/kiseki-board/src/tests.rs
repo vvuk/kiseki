@@ -51,7 +51,7 @@ stepper "X" connector="XM" {
 }
 input "X-STOP" pin="PC0" external-pull="up" filter="rc"
 heater "HE0" pin="PC8" connector="E0" active-low=#false
-fan "FAN0" pin="PC6" active-low=#false
+pwm-output "FAN0" pin="PC6" active-low=#false
 header "EXP1" {
     pin 1 power="5V"
     pin 2 gnd=#true
@@ -141,7 +141,7 @@ board {
 }
 heater "HE0" pin="PC9" active-low=#false
 neopixel "RGB" pin="PA8"
-remove "fan" "FAN0"
+remove "pwm-output" "FAN0"
 "#;
 
 #[test]
@@ -182,10 +182,13 @@ fn based_on_replace_add_remove() {
 
 #[test]
 fn based_on_bad_remove() {
-    let text = DERIVED.replace(r#"remove "fan" "FAN0""#, r#"remove "fan" "FAN9""#);
+    let text = DERIVED.replace(
+        r#"remove "pwm-output" "FAN0""#,
+        r#"remove "pwm-output" "FAN9""#,
+    );
     let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", &text)]);
     let e = Board::load(d.join("derived.board.kdl")).unwrap_err().0;
-    assert!(has(&e, "cannot remove fan \"FAN9\""), "{e:?}");
+    assert!(has(&e, "cannot remove pwm-output \"FAN9\""), "{e:?}");
     assert!(e[0].file.ends_with("derived.board.kdl"));
     assert_eq!(e[0].location.unwrap().0, 11);
 }
@@ -205,15 +208,42 @@ fn based_on_cycle_and_missing_base() {
 
 #[test]
 fn based_on_rules() {
-    let late = MINI.replace("fan \"FAN0\"", "based-on \"x\"\nfan \"FAN0\"");
+    let late = MINI.replace("pwm-output \"FAN0\"", "based-on \"x\"\npwm-output \"FAN0\"");
     assert!(has(&errors(&late), "must come before"));
-    let no_base = format!("{MINI}\nremove \"fan\" \"FAN0\"\n");
+    let no_base = format!("{MINI}\nremove \"pwm-output\" \"FAN0\"\n");
     assert!(has(&errors(&no_base), "`remove` needs a base"));
     let bad_type = format!("{MINI}\nremove \"mcu\" \"x\"\n");
     assert!(has(&errors(&bad_type), "cannot remove nodes of type `mcu`"));
 }
 
 // ------------------------------------------------------------------ validation
+
+/// The board resource kind was `fan` before it became the generic
+/// `pwm-output` (ksk-m0d6): the old keyword is an error, with a hint, and
+/// no alias.
+#[test]
+fn old_fan_keyword_is_an_error() {
+    let text = MINI.replace(r#"pwm-output "FAN0""#, r#"fan "FAN0""#);
+    let e = errors(&text);
+    assert!(has(&e, "unknown node `fan`"), "{e:?}");
+    assert!(
+        e[0].help
+            .as_deref()
+            .is_some_and(|h| h.contains("`pwm-output`")),
+        "{e:?}"
+    );
+    let text = DERIVED.replace(r#"remove "pwm-output""#, r#"remove "fan""#);
+    let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", &text)]);
+    let e = Board::load(d.join("derived.board.kdl"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("cannot remove nodes of type `fan`")
+            && e.contains("`pwm-output`s")
+            && e.contains("remove \"pwm-output\""),
+        "{e}"
+    );
+}
 
 #[test]
 fn unknown_node_and_property_have_locations() {
@@ -222,11 +252,11 @@ fn unknown_node_and_property_have_locations() {
     let line = MINI.lines().count() + 1;
     assert_eq!(e[0].location, Some((line, 1)));
     let text = MINI.replace(
-        r#"fan "FAN0" pin="PC6" active-low=#false"#,
-        r#"fan "FAN0" pin="PC6" active-low=#false colour="red""#,
+        r#"pwm-output "FAN0" pin="PC6" active-low=#false"#,
+        r#"pwm-output "FAN0" pin="PC6" active-low=#false colour="red""#,
     );
     let e = errors(&text);
-    assert!(has(&e, "unknown property `colour` on `fan`"));
+    assert!(has(&e, "unknown property `colour` on `pwm-output`"));
     assert!(
         e[0].help
             .as_ref()
@@ -398,18 +428,18 @@ fn bad_values() {
         "out of range"
     ));
     assert!(has(
-        &errors(&MINI.replace("fan \"FAN0\"", "fan \"FAN.0\"")),
+        &errors(&MINI.replace("pwm-output \"FAN0\"", "pwm-output \"FAN.0\"")),
         "invalid name `FAN.0`"
     ));
     assert!(has(
-        &errors(&MINI.replace("fan \"FAN0\"", "fan \"HE0\"")),
+        &errors(&MINI.replace("pwm-output \"FAN0\"", "pwm-output \"HE0\"")),
         "name `HE0` is used twice: heater \"HE0\" at"
     ));
     assert!(has(
         &errors(&format!(
-            "{MINI}fan \"FAN0\" pin=\"PC7\" active-low=#false\n"
+            "{MINI}pwm-output \"FAN0\" pin=\"PC7\" active-low=#false\n"
         )),
-        "duplicate fan \"FAN0\""
+        "duplicate pwm-output \"FAN0\""
     ));
     assert!(has(
         &errors(&MINI.replace("pin 2 gnd=#true", "pin 1 gnd=#true")),
@@ -662,8 +692,8 @@ fn joins_and_jumper_names() {
 #[test]
 fn duplicate_properties() {
     let e = errors(&MINI.replace(
-        "fan \"FAN0\" pin=\"PC6\"",
-        "fan \"FAN0\" pin=\"PC6\" pin=\"PC7\"",
+        "pwm-output \"FAN0\" pin=\"PC6\"",
+        "pwm-output \"FAN0\" pin=\"PC6\" pin=\"PC7\"",
     ));
     assert!(has(&e, "duplicate property `pin`"), "{e:?}");
     assert!(
@@ -863,7 +893,7 @@ fn build_hash_covers_the_chosen_link() {
 
 #[test]
 fn thermal_pins_are_never_input_slots() {
-    // Heater, fan and thermistor (ADC) pins are used on-board: no input
+    // Heater, PWM output and thermistor (ADC) pins are used on-board: no input
     // slot may name them (an input configuration would fight the output
     // driver or the analog divider).
     let b = Board::load(concat!(
@@ -981,15 +1011,17 @@ fn socket_comm_pin_rules() {
 /// (no `timer=`) keep theirs. Bumped on purpose (2026-12-02, ksk-xnrj, user
 /// decision "one namespace per board"): the SKR's `spi-bus "SPI1"` is
 /// `"SPI1-BUS"` and the EBB36's inputs `PB5`/`PB6`/`PB7` are `ENDSTOP-PB5`..
+/// Bumped on purpose (2026-12-04, ksk-m0d6, user decision "generic PWM
+/// outputs"): every board's `fan` resources are `pwm-output`s.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0x583d_05fa_6f9f_6104_u64),
-        ("btt-ebb36-v1.2", 0x6ab6_6634_a7f1_c94d),
-        ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
-        ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),
-        ("btt-octopus-v1.1-f429", 0xd9f1_ef3c_4052_9abd),
-        ("btt-octopus-v1.1-h723", 0x45d7_ccd9_e082_e036),
+        ("btt-skr-mini-e3-v3.0", 0xfbf2_727d_8f33_1277_u64),
+        ("btt-ebb36-v1.2", 0x95d5_6063_b7af_b060),
+        ("btt-octopus-v1.1-f446", 0x403e_af05_d149_5693),
+        ("btt-octopus-v1.1-f407", 0x7cf6_e084_9ac8_84a2),
+        ("btt-octopus-v1.1-f429", 0x33ee_f50c_d804_e30c),
+        ("btt-octopus-v1.1-h723", 0x7280_0ade_83fa_6f98),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
@@ -1015,18 +1047,18 @@ fn tick_in_ram_is_a_build_option_outside_the_hash() {
 }
 
 #[test]
-fn fan_hardware_pwm() {
+fn pwm_output_hardware_pwm() {
     // PC6 has TIM3_CH1 (AF1) and TIM2_CH3 (AF2) on the G0B1.
     let ok = MINI.replace(
-        "fan \"FAN0\" pin=\"PC6\" active-low=#false",
-        "fan \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\" pwm-hz=25000",
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false",
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\" pwm-hz=25000",
     );
     let b = load_text(&ok).unwrap();
     let pwm = b
         .resources
         .iter()
         .find_map(|r| match &r.kind {
-            ResourceKind::Fan(f) => f.pwm.clone(),
+            ResourceKind::PwmOutput(f) => f.pwm.clone(),
             _ => None,
         })
         .unwrap();
@@ -1040,7 +1072,7 @@ fn fan_hardware_pwm() {
     );
     let b = load_text(&default_hz).unwrap();
     assert!(b.resources.iter().any(|r| matches!(&r.kind,
-        ResourceKind::Fan(f) if f.pwm == Some(HwPwm { timer: 2, channel: 3, hz: HwPwm::DEFAULT_HZ }))));
+        ResourceKind::PwmOutput(f) if f.pwm == Some(HwPwm { timer: 2, channel: 3, hz: HwPwm::DEFAULT_HZ }))));
     // A channel the pin does not have.
     assert!(has(
         &errors(&MINI.replace(
@@ -1052,8 +1084,8 @@ fn fan_hardware_pwm() {
     // A pin not in the table.
     assert!(has(
         &errors(&MINI.replace(
-            "fan \"FAN0\" pin=\"PC6\" active-low=#false",
-            "fan \"FAN0\" pin=\"PC1\" active-low=#false pwm=\"TIM1_CH1\""
+            "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false",
+            "pwm-output \"FAN0\" pin=\"PC1\" active-low=#false pwm=\"TIM1_CH1\""
         )),
         "pin PC1 has no timer channel in the STM32G0B1RE table"
     ));
@@ -1089,13 +1121,13 @@ fn fan_hardware_pwm() {
 }
 
 #[test]
-fn fan_hardware_pwm_conflicts() {
+fn pwm_output_hardware_pwm_conflicts() {
     // PC7 has TIM3_CH2; PC6 TIM3_CH1: one timer, two channels.
     let two = |a: &str, b: &str| {
         MINI.replace(
-            "fan \"FAN0\" pin=\"PC6\" active-low=#false",
+            "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false",
             &format!(
-                "fan \"FAN0\" pin=\"PC6\" active-low=#false {a}\nfan \"FAN1\" pin=\"PC7\" active-low=#false {b}"
+                "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false {a}\npwm-output \"FAN1\" pin=\"PC7\" active-low=#false {b}"
             ),
         )
     };
@@ -1109,14 +1141,14 @@ fn fan_hardware_pwm_conflicts() {
     ));
     // Same channel twice (PC6 TIM2_CH3 and PC6 again would be a pin
     // conflict; use the table entry of another pin on the same channel
-    // by declaring the duplicate on a second fan node).
+    // by declaring the duplicate on a second pwm-output node).
     let dup = MINI.replace(
-        "fan \"FAN0\" pin=\"PC6\" active-low=#false",
-        "fan \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"\nfan \"FAN1\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"",
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false",
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"\npwm-output \"FAN1\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"",
     );
     assert!(has(
         &errors(&dup),
-        "TIM3_CH1 is already the PWM output of fan `FAN0`"
+        "TIM3_CH1 is already the PWM channel of pwm-output `FAN0`"
     ));
     // A chip without a table.
     let f4 = MINI.replace("STM32G0B1RE", "STM32F446ZE").replace(
@@ -1143,7 +1175,7 @@ fn timer_tables() {
     assert_eq!(resolve("STM32H723ZE", "PD14", 4, 3), Ok(2));
     assert_eq!(resolve("STM32H723ZE", "PA8", 1, 1), Ok(1));
     // Neopixel data lines: complementary outputs are named with `N`;
-    // a fan never gets one.
+    // a pwm-output never gets one.
     assert_eq!(parse_output("TIM1_CH1"), Some((1, 1, false)));
     assert_eq!(parse_output("TIM1_CH2N"), Some((1, 2, true)));
     assert_eq!(parse_output("TIM1_CH2NN"), None);
@@ -1444,8 +1476,8 @@ fn namespace_clash_across_types_names_both_lines() {
 
 #[test]
 fn namespace_refuses_mcu_pin_names() {
-    let e = errors(&MINI.replace("fan \"FAN0\"", "fan \"PA9\""));
-    assert!(has(&e, "fan name `PA9` is an MCU pin name"));
+    let e = errors(&MINI.replace("pwm-output \"FAN0\"", "pwm-output \"PA9\""));
+    assert!(has(&e, "pwm-output name `PA9` is an MCU pin name"));
     let e = errors(&format!(
         "{PROBE_BOARD}i2c-bus \"GPIO5\" {{ i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }}\n"
     ));

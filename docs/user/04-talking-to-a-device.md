@@ -43,7 +43,7 @@ kiseki-device --serial /dev/pts/17 identify
 | `driver info\|status\|read\|write\|setup\|attach\|unconfigure ...` | TMC2209 drivers (below) |
 | `motor enable\|disable M` | energise or release a motor |
 | `move M USTEPS SECONDS [--poll-driver M]`, `stream` | move a motor; `stream` a demo move on motor 0 |
-| `fan INDEX DUTY [--hold SECS]` | set a board fan (`0..1`, `N%` or `A/B`); no printer config |
+| `pwm INDEX DUTY [--hold SECS]` | set a board PWM output (`pwm-output` order; `0..1`, `N%` or `A/B`); no printer config |
 | `led info`, `led HEX... [--repeat N] [--every MS]` | addressable LED chain 0, raw bytes in wire order |
 | `bootloader` | reboot into Katapult (STM32) or the RP2040 ROM's BOOTSEL, and print the next step ([Flashing](03-flashing.md)) |
 | `call PATH [JSON]` | call an endpoint by name |
@@ -78,7 +78,7 @@ the `clock` residual a few hundred device ticks or less.
 
 When a device hears no command for its timeout (5 s by default) it stops
 motion and releases every driver. Only commands count (enable, a move,
-halt, heater, fan and LED commands, a register write); reads (`identify`,
+halt, heater, PWM output and LED commands, a register write); reads (`identify`,
 `clock`, `driver status`, ...) never restart the timer. Because
 `kiseki-device` exits after each command, a motor enabled with
 `motor enable` is released about 5 s later unless another command follows.

@@ -2,7 +2,7 @@
 // Format: Kiseki board definition (docs/board-definition.md). KDL v2.
 //
 // A probe-only device with its own USB connection to the host: an RP2040
-// talks to an LDC1612 over I2C. No motors, heaters or fans.
+// talks to an LDC1612 over I2C. No motors, heaters or PWM outputs.
 //
 // No vendor schematic has been read for this file and no other firmware's
 // sources or configs were consulted: the facts below are user-stated

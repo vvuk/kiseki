@@ -278,7 +278,7 @@ pub struct SimConfig {
     /// CAN twin-check nonce; `None`: random per boot (seeded in a virtual
     /// world).
     pub nonce: Option<u32>,
-    /// Thermal hardware (ADC channels, heaters, fans, plants).
+    /// Thermal hardware (ADC channels, heaters, PWM outputs, plants).
     pub thermal: SimThermalSpec,
     /// The simulated device reports a running hardware watchdog (default
     /// `true`); `false` simulates a build without one: it refuses heating.
@@ -300,8 +300,8 @@ pub struct SimConfig {
     /// A bench measurement image (firmware feature `bench-stream`): the
     /// device reports it (`SystemInfo::bench`), driver enables are never
     /// applied (`SimOutputs::enabled` stays `false`), there is no driver
-    /// bus; heater and fan pins are never written (fw-core refuses every
-    /// heater and fan request); streams step as usual.
+    /// bus; heater and PWM output pins are never written (fw-core refuses
+    /// every heater and PWM output request); streams step as usual.
     pub bench: bool,
     /// Record every segment the device is sent ([`SimOutputs::segment_log`]).
     pub record_segments: bool,
@@ -721,18 +721,18 @@ impl Thermal for SimHal {
             *x = on;
         }
     }
-    fn fan_count(&self) -> u8 {
+    fn pwm_output_count(&self) -> u8 {
         self.thermal
             .lock()
-            .map(|t| t.spec.fans.len() as u8)
+            .map(|t| t.spec.pwm_outputs.len() as u8)
             .unwrap_or(0)
     }
-    fn set_fan(&mut self, f: u8, on: bool) {
+    fn set_pwm_output(&mut self, f: u8, on: bool) {
         if self.bench {
             return;
         }
         if let Some(mut t) = self.thermal_now()
-            && let Some(x) = t.fan_on.get_mut(usize::from(f))
+            && let Some(x) = t.pwm_on.get_mut(usize::from(f))
         {
             *x = on;
         }

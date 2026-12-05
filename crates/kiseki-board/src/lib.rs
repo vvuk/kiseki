@@ -235,13 +235,13 @@ impl Board {
         })
     }
 
-    /// Firmware index of a `heater` / `fan` / `thermistor` resource: its
+    /// Firmware index of a `heater` / `pwm-output` / `thermistor` resource: its
     /// position among the resources of that node type in resolved board
-    /// order (heater i, fan i, ADC channel i).
+    /// order (heater i, PWM output i, ADC channel i).
     pub fn thermal_index(&self, name: &str) -> Option<u8> {
         let r = self.resource(name)?;
         let ty = r.kind.node_type();
-        if !matches!(ty, "heater" | "fan" | "thermistor") {
+        if !matches!(ty, "heater" | "pwm-output" | "thermistor") {
             return None;
         }
         self.resources
@@ -729,22 +729,26 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
         }
     }
 
-    // Hardware fan PWM: the channel exists on the pin (chip table), one
-    // fan per channel, one frequency per timer.
+    // Hardware PWM: the channel exists on the pin (chip table), one
+    // `pwm-output` per channel, one frequency per timer.
     let mut chans: HashMap<(u8, u8), &str> = HashMap::new();
     let mut freqs: HashMap<u8, (u32, &str)> = HashMap::new();
     for r in &b.resources {
-        if let ResourceKind::Fan(f) = &r.kind
+        if let ResourceKind::PwmOutput(f) = &r.kind
             && let Some(p) = &f.pwm
         {
             if let Err(e) = timers::resolve(&b.mcu.chip, f.pin.as_str(), p.timer, p.channel) {
-                err(o("fan", &r.name), format!("fan `{}`: {e}", r.name), None);
+                err(
+                    o("pwm-output", &r.name),
+                    format!("pwm-output `{}`: {e}", r.name),
+                    None,
+                );
             }
             if let Some(prev) = chans.insert((p.timer, p.channel), &r.name) {
                 err(
-                    o("fan", &r.name),
+                    o("pwm-output", &r.name),
                     format!(
-                        "fan `{}`: TIM{}_CH{} is already the PWM output of fan `{prev}`",
+                        "pwm-output `{}`: TIM{}_CH{} is already the PWM channel of pwm-output `{prev}`",
                         r.name, p.timer, p.channel
                     ),
                     None,
@@ -752,9 +756,9 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
             }
             match freqs.get(&p.timer) {
                 Some((hz, prev)) if *hz != p.hz => err(
-                    o("fan", &r.name),
+                    o("pwm-output", &r.name),
                     format!(
-                        "fan `{}`: `pwm-hz={}` on TIM{}, which fan `{prev}` runs at {hz} Hz (one frequency per timer)",
+                        "pwm-output `{}`: `pwm-hz={}` on TIM{}, which pwm-output `{prev}` runs at {hz} Hz (one frequency per timer)",
                         r.name, p.hz, p.timer
                     ),
                     None,

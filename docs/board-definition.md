@@ -53,7 +53,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O | only buses that the board wiring dedicates to something; "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); more kinds are added as boards need them |
-| `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `fan` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; "Fan PWM" below |
+| `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
@@ -97,36 +97,38 @@ printer config overrides them child by child (`i2c-bus "<n>"
 from="<device>:<bus>" { speed-khz 100 }`, [config.md](config.md) "I2C
 buses"). They are not in the board hash: no image holds them.
 
-**Fan PWM.** `pwm=` names the timer channel (the datasheet's
-alternate-function name; no complementary `CHyN`) that drives the fan by
-hardware PWM; without it the fan is on the device's software PWM. `pwm-hz`
+**Hardware PWM.** `pwm=` names the timer channel (the datasheet's
+alternate-function name; no complementary `CHyN`) that drives a
+`pwm-output` by hardware PWM; without it the output is on the device's
+software PWM. `pwm-hz`
 is 10..=50 000, default 100, and only allowed with `pwm=`.
 
 * The pin is checked against the chip's timer table
   (`crates/kiseki-board/src/timers.rs`, from the datasheet; a pin not
-  listed is an error naming the file). One fan per channel, one frequency
+  listed is an error naming the file). One `pwm-output` per channel, one frequency
   per timer.
 * A heater takes neither property: heaters stay on software PWM (user
   decision 2026-11-30).
 * The firmware build also refuses timers it uses itself (TIM2, TIM3, on
-  the G0 TIM16): [thermal.md](thermal.md) "Fan PWM".
+  the G0 TIM16): [thermal.md](thermal.md) "PWM outputs: hardware timer or software".
 * An absent `pwm=` is left out of the hash.
 
 **Thermistors.** `series-ohm=` is a resistance in the sensor leg inside
 the divider; a resistor between the divider node and the ADC pin carries
 no DC current and is not one. Firmware ADC channel i is the i-th
-`thermistor`, heater i the i-th `heater` and fan i the i-th `fan`
+`thermistor`, heater i the i-th `heater` and PWM output i the i-th
+`pwm-output`
 (`Board::thermal_index`).
 
 **Neopixel timer.** `timer=` names the timer output (the datasheet's
 alternate-function name; the complementary `CHyN` is allowed here) that
-makes the waveform, checked against the chip's timer table like a fan's
+makes the waveform, checked against the chip's timer table like a `pwm-output`'s
 `pwm=`. Without it the firmware only holds the pin low and a printer
 config cannot use it.
 
 * The firmware build refuses timers it cannot use or uses itself (G0: only
   TIM1, TIM16 and TIM17 have the update DMA request the driver needs, and
-  TIM16 is reserved) and a hardware-PWM fan's timer: `fw/README.md`
+  TIM16 is reserved) and a hardware-PWM output's timer: `fw/README.md`
   "Addressable LEDs".
 * SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1; EBB36 `RGB` PD3 =
   TIM1_CH2N.
@@ -172,7 +174,7 @@ What is in the namespace (the inventory, from `crates/kiseki-board/src/parse.rs`
 |---|---|
 | links | `link` |
 | buses | `uart-bus`, `spi-bus`, `i2c-bus` |
-| resources | `stepper`, `heater`, `fan`, `thermistor`, `rtd`, `input`, `output`, `led`, `neopixel`, `eeprom`, `sd-card`, `accelerometer`, `header` |
+| resources | `stepper`, `heater`, `pwm-output`, `thermistor`, `rtd`, `input`, `output`, `led`, `neopixel`, `eeprom`, `sd-card`, `accelerometer`, `header` |
 | wiring | `jumper`, `shared` |
 | devices | `eddy-probe` |
 | MCU pins | every well-formed MCU pin name (`PA9`, `GPIO21`, `USB_DP`): no node may be named like a pin, whether or not the chip has it |
@@ -242,7 +244,7 @@ node is an error. The printer config format is described in
 
 The host checks the following:
 * that each resource exists and has the right kind (`motor=` requires a `stepper`,
-  `output=` a `heater`/`fan`/`output`, and so on);
+  `output=` a `heater`/`pwm-output`/`output`, and so on);
 * that no MCU pin is claimed twice (see conflicts below);
 * that properties fit the board facts. For example, `run-current` needs a driver
   with UART and a sense resistor, and a fan declared as 5V on a VIN-only output
@@ -309,8 +311,8 @@ firmware) reads the file in `build.rs` and generates the following:
    * **Inputs** (trigger conditions): the device's input table (below).
    * `led`s belong to the firmware: the first one is the status LED, used
      for state patterns (user decision 2026-11-26).
-   * Heaters, fans and `output`s are not toggle pins. Heaters and fans are
-     held inactive from boot; `output`s (e.g. the SKR's PS-ON, a generic
+   * Heaters, `pwm-output`s and `output`s are not toggle pins. Heaters and
+     `pwm-output`s are held inactive from boot; `output`s (e.g. the SKR's PS-ON, a generic
      output for an external PSU whose polarity the printer config gives)
      are left hi-Z.
 
@@ -533,7 +535,7 @@ thermistor "TH0" pin="PA3" pullup-ohm=2200
 accelerometer "ADXL345" spi-bus="SPI2" cs="PB12"
 
 // Deletes a node of the base.
-remove "fan" "FAN2"
+remove "pwm-output" "FAN2"
 ```
 
 * A node is identified by its type and name (`thermistor "TH0"`). `mcu` and `board`

@@ -18,7 +18,7 @@ struct Mock {
     /// Per channel: the conversion returned (None: stalled).
     adc: [Option<u16>; 2],
     heater: [bool; 2],
-    fan: [bool; 2],
+    pwm: [bool; 2],
     /// (tick, heater, on) on every change.
     log: Vec<(Tick, u8, bool)>,
     cutoffs: u32,
@@ -26,12 +26,12 @@ struct Mock {
     bits: Option<u8>,
     /// Built with the heat-without-watchdog override.
     override_wdg: bool,
-    /// Fans driven by hardware PWM.
-    hw_fan: [bool; 2],
-    /// Last duty handed to a hardware-PWM fan, and how many writes.
-    fan_duty: [Option<u16>; 2],
+    /// PWM outputs driven by hardware PWM.
+    hw_pwm: [bool; 2],
+    /// Last duty handed to a hardware-PWM output, and how many writes.
+    pwm_duty: [Option<u16>; 2],
     duty_writes: u32,
-    /// `set_fan` calls for a hardware-PWM fan (must stay 0).
+    /// `set_pwm_output` calls for a hardware-PWM output (must stay 0).
     soft_on_hw: u32,
 }
 
@@ -83,20 +83,20 @@ impl Thermal for Mock {
         }
         self.heater[usize::from(h)] = on;
     }
-    fn fan_count(&self) -> u8 {
+    fn pwm_output_count(&self) -> u8 {
         2
     }
-    fn set_fan(&mut self, f: u8, on: bool) {
-        if self.hw_fan[usize::from(f)] {
+    fn set_pwm_output(&mut self, f: u8, on: bool) {
+        if self.hw_pwm[usize::from(f)] {
             self.soft_on_hw += 1;
         }
-        self.fan[usize::from(f)] = on;
+        self.pwm[usize::from(f)] = on;
     }
-    fn fan_hw(&self, f: u8) -> bool {
-        self.hw_fan[usize::from(f)]
+    fn pwm_output_hw(&self, f: u8) -> bool {
+        self.hw_pwm[usize::from(f)]
     }
-    fn set_fan_duty(&mut self, f: u8, duty: u16) {
-        self.fan_duty[usize::from(f)] = Some(duty);
+    fn set_pwm_output_duty(&mut self, f: u8, duty: u16) {
+        self.pwm_duty[usize::from(f)] = Some(duty);
         self.duty_writes += 1;
     }
     fn power_cutoff(&mut self) {
@@ -249,7 +249,13 @@ fn info_and_reports_raw_sums() {
     send(&mut d, &mut o, ThermalInfoEp::REQ_ID, &());
     let i = o.all::<ThermalInfo>(ThermalInfoEp::RESP_ID)[0];
     assert_eq!(
-        (i.adc_channels, i.adc_bits, i.oversample, i.heaters, i.fans),
+        (
+            i.adc_channels,
+            i.adc_bits,
+            i.oversample,
+            i.heaters,
+            i.pwm_outputs
+        ),
         (2, 12, 16, 2, 2)
     );
     assert_eq!(i.report_ticks, REPORT);
@@ -607,14 +613,14 @@ fn no_watchdog_no_heating_fans_still_work() {
     send(
         &mut d,
         &mut o,
-        FanSetTopic::TOPIC_ID,
-        &FanSet {
-            fan: 0,
+        PwmSetTopic::TOPIC_ID,
+        &PwmSet {
+            output: 0,
             duty: u16::MAX,
         },
     );
     run(&mut d, 20);
-    assert!(d.hal().fan[0]);
+    assert!(d.hal().pwm[0]);
 }
 
 #[test]
@@ -675,9 +681,9 @@ fn linked_fan_is_forced_on_while_hot() {
     send(
         &mut d,
         &mut o,
-        FanConfigEp::REQ_ID,
-        &FanConfig {
-            fan: 1,
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 1,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
@@ -685,36 +691,36 @@ fn linked_fan_is_forced_on_while_hot() {
             }),
         },
     );
-    assert_eq!(o.all::<ThermalResult>(FanConfigEp::RESP_ID)[0], Ok(()));
+    assert_eq!(o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[0], Ok(()));
     // 501 ms: the second report is taken up to one thermal slot late.
     let (_, r) = run(&mut d, 501);
-    assert_eq!(r[1].fans_forced, 0);
-    assert!(!d.hal().fan[1]);
+    assert_eq!(r[1].outputs_forced, 0);
+    assert!(!d.hal().pwm[1]);
     d.hal_mut().adc[0] = Some(2000); // 32 000 raw: hotter than 40 000
     let (_, r) = run(&mut d, 501);
-    assert_eq!(r[1].fans_forced, 2);
-    assert!(d.hal().fan[1]);
+    assert_eq!(r[1].outputs_forced, 2);
+    assert!(d.hal().pwm[1]);
     // A host command for half duty does not stop the forced fan.
     send(
         &mut d,
         &mut o,
-        FanSetTopic::TOPIC_ID,
-        &FanSet { fan: 1, duty: 0 },
+        PwmSetTopic::TOPIC_ID,
+        &PwmSet { output: 1, duty: 0 },
     );
     run(&mut d, 100);
-    assert!(d.hal().fan[1]);
+    assert!(d.hal().pwm[1]);
     // Unforced fan follows the command.
     send(
         &mut d,
         &mut o,
-        FanSetTopic::TOPIC_ID,
-        &FanSet {
-            fan: 0,
+        PwmSetTopic::TOPIC_ID,
+        &PwmSet {
+            output: 0,
             duty: u16::MAX,
         },
     );
     run(&mut d, 20);
-    assert!(d.hal().fan[0]);
+    assert!(d.hal().pwm[0]);
 }
 
 #[test]
@@ -754,9 +760,9 @@ fn motion_stall_then_resume_keeps_heaters_off_and_fans_right() {
     send(
         &mut d,
         &mut o,
-        FanConfigEp::REQ_ID,
-        &FanConfig {
-            fan: 1,
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 1,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
@@ -766,11 +772,11 @@ fn motion_stall_then_resume_keeps_heaters_off_and_fans_right() {
     );
     set(&mut d, 0, u16::MAX, 2000);
     run(&mut d, 500);
-    assert!(d.hal().heater[0] && d.hal().fan[1]);
+    assert!(d.hal().heater[0] && d.hal().pwm[1]);
     // The supervisor forces every pin safe (register writes behind
     // fw-core's back) and reports the stall.
     d.hal_mut().heater[0] = false;
-    d.hal_mut().fan[1] = false;
+    d.hal_mut().pwm[1] = false;
     d.motion_stalled();
     d.motion_stalled(); // repeated by a per-period caller: raised once
     // The motion tick resumes: the heater stays off (disarmed), the
@@ -784,14 +790,14 @@ fn motion_stall_then_resume_keeps_heaters_off_and_fans_right() {
         "{f:?}"
     );
     assert!(!d.hal().heater[0]);
-    assert!(d.hal().fan[1], "fan level re-asserted");
+    assert!(d.hal().pwm[1], "fan level re-asserted");
     set(&mut d, 0, u16::MAX, 2000);
     run(&mut d, 100);
     assert!(!d.hal().heater[0], "stale command after the stall");
     // A pin flipped behind fw-core's back is corrected within a sample.
-    d.hal_mut().fan[1] = false;
+    d.hal_mut().pwm[1] = false;
     run(&mut d, 20);
-    assert!(d.hal().fan[1]);
+    assert!(d.hal().pwm[1]);
 }
 
 #[test]
@@ -1074,16 +1080,16 @@ fn refused_requests_after_a_trip_have_no_effect() {
     let mut d = dev();
     configure(&mut d, cfg(0)).unwrap();
     run(&mut d, 10);
-    assert!(!d.hal().fan[0] && !d.hal().fan[1]);
+    assert!(!d.hal().pwm[0] && !d.hal().pwm[1]);
     d.tick_overrun(1);
     let mut o = out();
-    for fan in 0..2 {
+    for output in 0..2 {
         send(
             &mut d,
             &mut o,
-            FanSetTopic::TOPIC_ID,
-            &FanSet {
-                fan,
+            PwmSetTopic::TOPIC_ID,
+            &PwmSet {
+                output,
                 duty: u16::MAX,
             },
         );
@@ -1091,11 +1097,14 @@ fn refused_requests_after_a_trip_have_no_effect() {
     send(
         &mut d,
         &mut o,
-        FanConfigEp::REQ_ID,
-        &FanConfig { fan: 0, link: None },
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 0,
+            link: None,
+        },
     );
     assert_eq!(
-        o.all::<ThermalResult>(FanConfigEp::RESP_ID)[..],
+        o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[..],
         [Err(ThermalError::Faulted)]
     );
     set(&mut d, 0, u16::MAX, 2000);
@@ -1113,7 +1122,7 @@ fn refused_requests_after_a_trip_have_no_effect() {
             1 => d.housekeeping(Chore::Thermal, now, &mut o),
             _ => d.poll(&mut o),
         }
-        assert!(!d.hal().fan[0] && !d.hal().fan[1], "fan on at step {i}");
+        assert!(!d.hal().pwm[0] && !d.hal().pwm[1], "fan on at step {i}");
         assert!(!d.hal().heater[0] && !d.hal().heater[1], "heater on at {i}");
     }
 }
@@ -1319,20 +1328,23 @@ fn bench_image_refuses_heater_and_fan_requests_but_still_reports() {
     send(
         &mut d,
         &mut o,
-        FanConfigEp::REQ_ID,
-        &FanConfig { fan: 0, link: None },
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 0,
+            link: None,
+        },
     );
     assert_eq!(
-        o.all::<ThermalResult>(FanConfigEp::RESP_ID)[..],
+        o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[..],
         [Err(ThermalError::Bench)]
     );
     set(&mut d, 0, u16::MAX, 2000);
     send(
         &mut d,
         &mut o,
-        FanSetTopic::TOPIC_ID,
-        &FanSet {
-            fan: 0,
+        PwmSetTopic::TOPIC_ID,
+        &PwmSet {
+            output: 0,
             duty: u16::MAX,
         },
     );
@@ -1345,39 +1357,39 @@ fn bench_image_refuses_heater_and_fan_requests_but_still_reports() {
         r.iter()
             .all(|r| r.duty == [0; MAX_WIRE_HEATERS] && r.armed == 0)
     );
-    assert!(!d.hal().heater.iter().any(|&h| h) && !d.hal().fan.iter().any(|&f| f));
+    assert!(!d.hal().heater.iter().any(|&h| h) && !d.hal().pwm.iter().any(|&f| f));
     // Dropped at the link: H never saw the heater command.
     assert_eq!(d.thermal_refused(), 0);
 }
 
-fn fan_set(d: &mut Dev, fan: u8, duty: u16) {
+fn pwm_set(d: &mut Dev, output: u8, duty: u16) {
     let mut o = out();
-    send(d, &mut o, FanSetTopic::TOPIC_ID, &FanSet { fan, duty });
+    send(d, &mut o, PwmSetTopic::TOPIC_ID, &PwmSet { output, duty });
 }
 
 #[test]
 fn hardware_pwm_fan_gets_the_duty_not_levels() {
     let mut d = dev();
-    d.hal_mut().hw_fan = [false, true];
+    d.hal_mut().hw_pwm = [false, true];
     // Nothing commanded: the re-assertion at each ADC sample writes 0.
     run(&mut d, 20);
-    assert_eq!(d.hal().fan_duty[1], Some(0));
+    assert_eq!(d.hal().pwm_duty[1], Some(0));
     for duty in [1u16, 257, 6_554, 32_768, 64_880, u16::MAX, 0] {
-        fan_set(&mut d, 1, duty);
-        fan_set(&mut d, 0, duty);
+        pwm_set(&mut d, 1, duty);
+        pwm_set(&mut d, 0, duty);
         run(&mut d, 5);
-        assert_eq!(d.hal().fan_duty[1], Some(duty), "{duty}");
+        assert_eq!(d.hal().pwm_duty[1], Some(duty), "{duty}");
     }
     // The hardware fan is never switched by software PWM; the software
     // fan next to it still is.
     assert_eq!(d.hal().soft_on_hw, 0);
-    assert_eq!(d.hal().fan_duty[0], None);
-    fan_set(&mut d, 0, u16::MAX);
+    assert_eq!(d.hal().pwm_duty[0], None);
+    pwm_set(&mut d, 0, u16::MAX);
     run(&mut d, 20);
-    assert!(d.hal().fan[0]);
+    assert!(d.hal().pwm[0]);
     // Off and nothing owed: between ADC samples nothing is written (the
     // timer keeps the duty); one write per sample (15.6 ms) re-asserts it.
-    fan_set(&mut d, 0, 0);
+    pwm_set(&mut d, 0, 0);
     run(&mut d, 20);
     let w = d.hal().duty_writes;
     run(&mut d, 1_000);
@@ -1388,14 +1400,14 @@ fn hardware_pwm_fan_gets_the_duty_not_levels() {
 #[test]
 fn hardware_pwm_fan_link_and_host_loss_as_software() {
     let mut d = dev();
-    d.hal_mut().hw_fan = [false, true];
+    d.hal_mut().hw_pwm = [false, true];
     let mut o = out();
     send(
         &mut d,
         &mut o,
-        FanConfigEp::REQ_ID,
-        &FanConfig {
-            fan: 1,
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 1,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
@@ -1403,27 +1415,27 @@ fn hardware_pwm_fan_link_and_host_loss_as_software() {
             }),
         },
     );
-    fan_set(&mut d, 1, 1_000);
+    pwm_set(&mut d, 1, 1_000);
     run(&mut d, 501);
-    assert_eq!(d.hal().fan_duty[1], Some(1_000));
+    assert_eq!(d.hal().pwm_duty[1], Some(1_000));
     // Hot: forced to full whatever the command, as the software fan.
     d.hal_mut().adc[0] = Some(2000);
     let (_, r) = run(&mut d, 501);
-    assert_eq!(r[1].fans_forced, 2);
-    assert_eq!(d.hal().fan_duty[1], Some(u16::MAX));
-    fan_set(&mut d, 1, 0);
+    assert_eq!(r[1].outputs_forced, 2);
+    assert_eq!(d.hal().pwm_duty[1], Some(u16::MAX));
+    pwm_set(&mut d, 1, 0);
     run(&mut d, 100);
-    assert_eq!(d.hal().fan_duty[1], Some(u16::MAX));
+    assert_eq!(d.hal().pwm_duty[1], Some(u16::MAX));
     // Cool again: back to the commanded duty.
     d.hal_mut().adc[0] = Some(3000);
     run(&mut d, 501);
-    assert_eq!(d.hal().fan_duty[1], Some(0));
+    assert_eq!(d.hal().pwm_duty[1], Some(0));
     // Host loss and a StopMotion fault leave fans as commanded (both
     // paths; the heat-sink fan keeps cooling): only heaters go off.
-    fan_set(&mut d, 1, 20_000);
+    pwm_set(&mut d, 1, 20_000);
     run(&mut d, 20);
     d.host_link_lost();
     run(&mut d, 50);
-    assert_eq!(d.hal().fan_duty[1], Some(20_000));
+    assert_eq!(d.hal().pwm_duty[1], Some(20_000));
     assert_eq!(d.hal().soft_on_hw, 0);
 }

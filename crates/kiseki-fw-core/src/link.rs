@@ -928,23 +928,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             self.forward_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
         } else if cfg!(feature = "bench")
             && self.cfg.bench
-            && (key_matches(k, HeaterConfigEp::REQ_ID) || key_matches(k, FanConfigEp::REQ_ID))
+            && (key_matches(k, HeaterConfigEp::REQ_ID) || key_matches(k, PwmConfigEp::REQ_ID))
         {
             // Bench image: nothing heats or blows. Configuring a heater
-            // arms it and a fan link can force a fan on, so both are
+            // arms it and a fan link can force a PWM output on, so both are
             // refused; the thermal chore still samples and reports.
             let res: ThermalResult = Err(ThermalError::Bench);
             let id = if key_matches(k, HeaterConfigEp::REQ_ID) {
                 HeaterConfigEp::RESP_ID
             } else {
-                FanConfigEp::RESP_ID
+                PwmConfigEp::RESP_ID
             };
             self.reply(out, &hdr, id, &res);
         } else if cfg!(feature = "bench")
             && self.cfg.bench
-            && (key_matches(k, HeaterSetTopic::TOPIC_ID) || key_matches(k, FanSetTopic::TOPIC_ID))
+            && (key_matches(k, HeaterSetTopic::TOPIC_ID) || key_matches(k, PwmSetTopic::TOPIC_ID))
         {
-            // Bench image: heater and fan commands are dropped.
+            // Bench image: heater and PWM output commands are dropped.
         } else if key_matches(k, HeaterConfigEp::REQ_ID) {
             req!(HeaterConfig, |r| self.forward_h(
                 p,
@@ -959,12 +959,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 Some(&hdr),
                 HouseCmd::HeaterRelease(hdr, h)
             ));
-        } else if key_matches(k, FanConfigEp::REQ_ID) {
-            req!(FanConfig, |r| self.forward_h(
+        } else if key_matches(k, PwmConfigEp::REQ_ID) {
+            req!(PwmConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
-                HouseCmd::FanConfig(hdr, r)
+                HouseCmd::PwmConfig(hdr, r)
             ));
         } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
             topic!(HeaterSet, |r| {
@@ -973,12 +973,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 }
                 self.forward_h(p, out, None, HouseCmd::HeaterSet(r))
             });
-        } else if key_matches(k, FanSetTopic::TOPIC_ID) {
-            topic!(FanSet, |r| self.forward_h(
+        } else if key_matches(k, PwmSetTopic::TOPIC_ID) {
+            topic!(PwmSet, |r| self.forward_h(
                 p,
                 out,
                 None,
-                HouseCmd::FanSet(r)
+                HouseCmd::PwmSet(r)
             ));
         } else if key_matches(k, HostTimeoutEp::REQ_ID) {
             req!(HostTimeoutReq, |r| {

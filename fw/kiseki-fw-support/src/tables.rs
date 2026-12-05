@@ -13,7 +13,7 @@
 //!   pins (`KISEKI_SPARE_PINS`) in the order given, and nothing else (zero
 //!   pins by default). `led`s belong to the firmware (status patterns; user
 //!   decision 2026-11-26, the first `led` is the status LED, others stay
-//!   untouched); `heater` and `fan` are safety-relevant power outputs and an
+//!   untouched); `heater` and `pwm-output` are safety-relevant power outputs and an
 //!   `output` (e.g. `PS-ON`, meant to switch an external PSU) is left to a
 //!   later config-named-output mechanism, so none of them is a toggle pin.
 //!   Spare pins are a device-instance choice and are NOT covered by the
@@ -40,7 +40,7 @@
 //!
 //! Never exposed, but driven by the firmware from boot:
 //!
-//! * every `heater` and `fan` is **held at its inactive level** (driven
+//! * every `heater` and `pwm-output` is **held at its inactive level** (driven
 //!   push-pull right after HAL init, kept so for the life of the image);
 //! * every `output` (e.g. `PS-ON`: a generic output intended to drive an
 //!   external PSU; its polarity is the printer config's business, not the
@@ -128,19 +128,19 @@ pub struct Resources {
     pub motors: Vec<Motor>,
     /// Exposed output pins by index (spare pins only).
     pub pins: Vec<OutPin>,
-    /// Heaters, then fans: held at their inactive level from boot, driven
-    /// only by fw-core's thermal logic (heater `i` = `held[i]`, fan `j` =
+    /// Heaters, then PWM outputs: held at their inactive level from boot, driven
+    /// only by fw-core's thermal logic (heater `i` = `held[i]`, PWM output `j` =
     /// `held[heaters + j]`), never exposed as toggle pins.
     pub held: Vec<OutPin>,
     /// Number of heaters at the front of `held`.
     pub heaters: usize,
     /// Number of pins at the end of `held` that are held inactive but are
-    /// no fan of this build (the board's fans in a `KISEKI_TEST_FANS`
-    /// image): fans are `held[heaters..held.len() - parked]`.
+    /// no PWM output of this build (the board's PWM outputs in a `KISEKI_TEST_PWM_OUTPUTS`
+    /// image): PWM outputs are `held[heaters..held.len() - parked]`.
     pub parked: usize,
-    /// Per fan (same order): hardware PWM channel, `None` for software
-    /// PWM (the board file's `pwm=`; [`fan_pwm`] checks it for this build).
-    pub fan_pwm: Vec<Option<FanPwm>>,
+    /// Per PWM output (same order): hardware PWM channel, `None` for software
+    /// PWM (the board file's `pwm=`; [`hw_pwm`] checks it for this build).
+    pub hw_pwm: Vec<Option<PwmChannel>>,
     /// Addressable LED data lines with a timer function (board
     /// `neopixel ... timer=`, in order; [`neopixel`] checks them for this
     /// build and keeps the one it drives).
@@ -155,10 +155,10 @@ pub struct Resources {
     pub driver_bus: Option<DriverBus>,
 }
 
-/// A fan's hardware PWM output: timer, channel and the pin's alternate
+/// A PWM output's hardware PWM channel: timer, channel and the pin's alternate
 /// function (from `kiseki_board::timers`), frequency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FanPwm {
+pub struct PwmChannel {
     /// Timer number (`TIM15` -> 15).
     pub timer: u8,
     /// Channel 1..=4.
@@ -213,7 +213,7 @@ pub fn port_pin(pin: &str) -> Option<(u8, u8)> {
 }
 
 /// Pins the panic handler forces to their safe level: (port, pin, high).
-/// Driver enables and STEP inactive, heaters and fans inactive.
+/// Driver enables and STEP inactive, heaters and PWM outputs inactive.
 pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
     let mut v = Vec::new();
     let mut add = |s: &Sig| {
@@ -241,7 +241,7 @@ pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
 }
 
 /// Check a blink pin given by `KISEKI_STATUS_PIN` (boards without `led`):
-/// a valid MCU pin not used on-board (heater, fan, output, stepper, bus,
+/// a valid MCU pin not used on-board (heater, pwm-output, output, stepper, bus,
 /// link, SWD, any resource).
 pub fn status_pin(device: &kiseki_board::Device<'_>, name: &str) -> Result<Sig, String> {
     let pin = Pin::parse(name).ok_or_else(|| format!("status pin `{name}` is not an MCU pin"))?;
@@ -275,8 +275,8 @@ pub fn resources(
     let mut motors = Vec::new();
     let mut pins: Vec<OutPin> = Vec::new();
     let mut heaters = Vec::new();
-    let mut fans = Vec::new();
-    let mut fan_pwm = Vec::new();
+    let mut outs = Vec::new();
+    let mut hw_pwm = Vec::new();
     let mut neopixels = Vec::new();
     let mut adc = Vec::new();
     let mut hiz = Vec::new();
@@ -326,7 +326,7 @@ pub fn resources(
             }
             // `led`s are the firmware's (status LED, build.rs); never
             // exposed.
-            ResourceKind::Heater(o) | ResourceKind::Fan(o) => {
+            ResourceKind::Heater(o) | ResourceKind::PwmOutput(o) => {
                 let p = OutPin {
                     name: r.name.clone(),
                     sig: Sig {
@@ -339,7 +339,7 @@ pub fn resources(
                 } else {
                     let pwm = match &o.pwm {
                         None => None,
-                        Some(h) => Some(FanPwm {
+                        Some(h) => Some(PwmChannel {
                             timer: h.timer,
                             channel: h.channel,
                             af: kiseki_board::timers::resolve(
@@ -348,12 +348,12 @@ pub fn resources(
                                 h.timer,
                                 h.channel,
                             )
-                            .map_err(|e| format!("fan `{}`: {e}", r.name))?,
+                            .map_err(|e| format!("pwm-output `{}`: {e}", r.name))?,
                             hz: h.hz,
                         }),
                     };
-                    fans.push(p);
-                    fan_pwm.push(pwm);
+                    outs.push(p);
+                    hw_pwm.push(pwm);
                 }
             }
             ResourceKind::Neopixel {
@@ -438,14 +438,14 @@ pub fn resources(
     }
     let n_heaters = heaters.len();
     let mut held = heaters;
-    held.extend(fans);
+    held.extend(outs);
     Ok(Resources {
         motors,
         pins,
         held,
         heaters: n_heaters,
         parked: 0,
-        fan_pwm,
+        hw_pwm,
         neopixels,
         adc,
         hiz,
@@ -455,16 +455,16 @@ pub fn resources(
 }
 
 /// Thermal outputs and inputs fw-core can control: kiseki-proto
-/// `MAX_WIRE_HEATERS` / `MAX_WIRE_ADC` and fw-core `MAX_FANS` (4 each).
+/// `MAX_WIRE_HEATERS` / `MAX_WIRE_ADC` and fw-core `MAX_PWM_OUTPUTS` (4 each).
 pub const THERMAL_WIRE_MAX: usize = 4;
 
 /// Thermal resources beyond what the wire carries ([`THERMAL_WIRE_MAX`]):
-/// (heaters, fans, thermistors) past the first four of each, by name.
+/// (heaters, PWM outputs, thermistors) past the first four of each, by name.
 /// They are still held inactive from boot and forced in every safe-state
 /// path; fw-core ignores indices from 4 on (`heater_count().min(4)`), so
 /// they can never be switched. The build warns about them.
 pub fn thermal_beyond_wire(r: &Resources) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
-    let fans = fans(r);
+    let outs = pwm_outputs(r);
     let heaters = r.held.get(..r.heaters).unwrap_or(&[]);
     fn skip(v: &[OutPin]) -> Vec<&str> {
         v.iter()
@@ -474,7 +474,7 @@ pub fn thermal_beyond_wire(r: &Resources) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
     }
     (
         skip(heaters),
-        skip(fans),
+        skip(outs),
         r.adc
             .iter()
             .skip(THERMAL_WIRE_MAX)
@@ -483,13 +483,13 @@ pub fn thermal_beyond_wire(r: &Resources) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
     )
 }
 
-/// The fans of this build (`held` without heaters and parked pins).
-pub fn fans(r: &Resources) -> &[OutPin] {
+/// The PWM outputs of this build (`held` without heaters and parked pins).
+pub fn pwm_outputs(r: &Resources) -> &[OutPin] {
     let end = r.held.len().saturating_sub(r.parked);
     r.held.get(r.heaters..end).unwrap_or(&[])
 }
 
-/// How a timer's registers are driven (`kiseki-fw-stm32` `hal::fan_pwm_timer!`).
+/// How a timer's registers are driven (`kiseki-fw-stm32` `hal::pwm_timer!`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimerKind {
     /// 16-bit general purpose, 4 channels (TIM3, TIM4): no main output enable.
@@ -515,22 +515,22 @@ impl TimerKind {
     }
 }
 
-/// Check the fans' hardware PWM for this firmware and drop what it does
-/// not build: `software` (`KISEKI_FAN_PWM=software`) turns every fan to
-/// software PWM; a fan beyond the wire's four is never switched, so its
+/// Check the PWM outputs' hardware PWM for this firmware and drop what it does
+/// not build: `software` (`KISEKI_HARDWARE_PWM=off`) turns every PWM output to
+/// software PWM; a PWM output beyond the wire's four is never switched, so its
 /// `pwm=` is dropped (returned as a warning). Errors: a timer in
 /// `reserved` (timer, what uses it), a timer this firmware cannot drive,
 /// a channel the timer does not have, a channel used twice, one timer at
 /// two frequencies.
-pub fn fan_pwm(
+pub fn hw_pwm(
     r: &mut Resources,
     reserved: &[(u8, &str)],
     software: bool,
 ) -> Result<Vec<String>, String> {
     let mut warn = Vec::new();
-    let names: Vec<String> = fans(r).iter().map(|p| p.name.clone()).collect();
+    let names: Vec<String> = pwm_outputs(r).iter().map(|p| p.name.clone()).collect();
     let mut seen: Vec<(u8, u8, u32, &str)> = Vec::new();
-    for (i, slot) in r.fan_pwm.iter_mut().enumerate() {
+    for (i, slot) in r.hw_pwm.iter_mut().enumerate() {
         let name = names.get(i).map_or("?", String::as_str);
         let Some(p) = *slot else { continue };
         if software {
@@ -539,39 +539,39 @@ pub fn fan_pwm(
         }
         if i >= THERMAL_WIRE_MAX {
             warn.push(format!(
-                "fan `{name}`: beyond the wire's {THERMAL_WIRE_MAX} fans (never switched): its `pwm=` is ignored"
+                "pwm-output `{name}`: beyond the wire's {THERMAL_WIRE_MAX} PWM outputs (never switched): its `pwm=` is ignored"
             ));
             *slot = None;
             continue;
         }
         if let Some((_, what)) = reserved.iter().find(|(t, _)| *t == p.timer) {
             return Err(format!(
-                "fan `{name}`: TIM{}_CH{}: TIM{} is this firmware's {what}; choose another channel of the pin or leave `pwm=` out (software PWM)",
+                "pwm-output `{name}`: TIM{}_CH{}: TIM{} is this firmware's {what}; choose another channel of the pin or leave `pwm=` out (software PWM)",
                 p.timer, p.channel, p.timer
             ));
         }
         let Some((_, chans)) = TimerKind::of(p.timer) else {
             return Err(format!(
-                "fan `{name}`: TIM{}: not a timer this firmware drives for PWM (16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17); leave `pwm=` out (software PWM)",
+                "pwm-output `{name}`: TIM{}: not a timer this firmware drives for PWM (16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17); leave `pwm=` out (software PWM)",
                 p.timer
             ));
         };
         if p.channel == 0 || p.channel > chans {
             return Err(format!(
-                "fan `{name}`: TIM{} has no channel {}",
+                "pwm-output `{name}`: TIM{} has no channel {}",
                 p.timer, p.channel
             ));
         }
         for (t, c, hz, other) in &seen {
             if *t == p.timer && *c == p.channel {
                 return Err(format!(
-                    "fan `{name}`: TIM{}_CH{} is already the PWM output of fan `{other}`",
+                    "pwm-output `{name}`: TIM{}_CH{} is already the PWM channel of pwm-output `{other}`",
                     p.timer, p.channel
                 ));
             }
             if *t == p.timer && *hz != p.hz {
                 return Err(format!(
-                    "fan `{name}`: {} Hz on TIM{}, which fan `{other}` runs at {hz} Hz (one frequency per timer)",
+                    "pwm-output `{name}`: {} Hz on TIM{}, which pwm-output `{other}` runs at {hz} Hz (one frequency per timer)",
                     p.hz, p.timer
                 ));
             }
@@ -608,7 +608,7 @@ fn used_pins(r: &Resources, taken: &[&str]) -> Vec<String> {
 }
 
 /// Boot-stage marker for the bench (`KISEKI_BOOT_MARKER=<pin>`, test
-/// images only): one free pin (as for test fans), its input slot made
+/// images only): one free pin (as for test PWM outputs), its input slot made
 /// unavailable; returns `board.rs` code with `BOOT_MARKER: (port, pin)`.
 /// The firmware raises and lowers it at named boot stages
 /// (`hal::boot_marker`, `main.rs`), so an analyser shows where in the
@@ -637,14 +637,14 @@ pub fn boot_marker(
     ))
 }
 
-/// Test fans for the bench (`KISEKI_TEST_FANS=<pin>[:TIMx_CHy[:hz]],...`,
-/// at most four): the listed free pins become this build's fans, in
+/// Test PWM outputs for the bench (`KISEKI_TEST_PWM_OUTPUTS=<pin>[:TIMx_CHy[:hz]],...`,
+/// at most four): the listed free pins become this build's PWM outputs, in
 /// order, each with hardware PWM on the named channel or software PWM
-/// without one; the board's own fans stay held inactive (parked) and can
+/// without one; the board's own PWM outputs stay held inactive (parked) and can
 /// never be switched. Every pin must be free (not used on-board or by
 /// this build, not in `taken`), listed once; its input slot becomes
 /// unavailable. Active high.
-pub fn test_fans(
+pub fn test_pwm_outputs(
     device: &kiseki_board::Device<'_>,
     r: &mut Resources,
     spec: &str,
@@ -696,7 +696,7 @@ pub fn test_fans(
                         v
                     }
                 };
-                Some(FanPwm {
+                Some(PwmChannel {
                     timer,
                     channel,
                     af,
@@ -721,21 +721,23 @@ pub fn test_fans(
             i.available = false;
         }
     }
-    // held = heaters, test fans, then the board's fans (parked).
-    let board_fans: Vec<OutPin> = r.held.split_off(r.heaters);
-    r.parked = board_fans.len();
+    // held = heaters, test PWM outputs, then the board's PWM outputs (parked).
+    let board_outs: Vec<OutPin> = r.held.split_off(r.heaters);
+    r.parked = board_outs.len();
     r.held.extend(out);
-    r.held.extend(board_fans);
-    r.fan_pwm = pwm;
+    r.held.extend(board_outs);
+    r.hw_pwm = pwm;
     Ok(())
 }
 
-/// The device build hash of a test-fan image: `base` (board + link) mixed
-/// with the `KISEKI_TEST_FANS` spec (FNV-1a 64), so a host never takes a
-/// test-fan image, whose fan indices are the test pins, for the normal
+/// The device build hash of a test-PWM-output image: `base` (board + link) mixed
+/// with the `KISEKI_TEST_PWM_OUTPUTS` spec (FNV-1a 64), so a host never takes a
+/// test-PWM-output image, whose PWM output indices are the test pins, for the normal
 /// image of the board (the machine layer checks the hash at bring-up).
-pub fn test_fans_hash(base: u64, spec: &str) -> u64 {
+pub fn test_pwm_outputs_hash(base: u64, spec: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    // The salt keeps the option's old name (`test-fans`, renamed 2026-12-04):
+    // changing it would change every test image's hash for no reason.
     for b in base
         .to_be_bytes()
         .iter()
@@ -748,34 +750,34 @@ pub fn test_fans_hash(base: u64, spec: &str) -> u64 {
     h
 }
 
-/// `board.rs` code for the fans' hardware PWM: `FAN_PWM` (per fan:
-/// (timer, channel, AF, Hz) or `None`), `fan_pwm_init!` (sets every
-/// hardware-PWM timer up at 0 % and moves its pins to the timer; the fans'
-/// periods in counts, 0 = software), `fan_pwm_write` (one CCR store) and
-/// `fan_pwm_safe` (every hardware-PWM compare to 0 and an update event:
+/// `board.rs` code for the PWM outputs' hardware PWM: `HW_PWM` (per PWM output:
+/// (timer, channel, AF, Hz) or `None`), `hw_pwm_init!` (sets every
+/// hardware-PWM timer up at 0 % and moves its pins to the timer; the PWM outputs'
+/// periods in counts, 0 = software), `hw_pwm_write` (one CCR store) and
+/// `hw_pwm_safe` (every hardware-PWM compare to 0 and an update event:
 /// the output inactive at once; register writes, any context) and
-/// `fan_pwm_park` (every hardware-PWM fan pin back to a GPIO output at
+/// `hw_pwm_park` (every hardware-PWM output pin back to a GPIO output at
 /// the inactive level written by the safe levels; terminal paths).
-pub fn fan_pwm_render(r: &Resources) -> String {
+pub fn hw_pwm_render(r: &Resources) -> String {
     let mut s = String::new();
-    let fans = fans(r);
-    let n = fans.len();
+    let outs = pwm_outputs(r);
+    let n = outs.len();
     let rows: Vec<String> = (0..n)
-        .map(|i| match r.fan_pwm.get(i).copied().flatten() {
+        .map(|i| match r.hw_pwm.get(i).copied().flatten() {
             Some(p) => format!("Some(({}, {}, {}, {}))", p.timer, p.channel, p.af, p.hz),
             None => "None".into(),
         })
         .collect();
     let _ = writeln!(
         s,
-        "/// Per fan: hardware PWM (timer, channel 1..=4, alternate function, Hz), `None`: software PWM.
+        "/// Per PWM output: hardware PWM (timer, channel 1..=4, alternate function, Hz), `None`: software PWM.
          #[allow(dead_code)]
-pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
+pub const HW_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
         rows.join(", ")
     );
     // Group by timer, in first-use order.
     let mut timers: Vec<u8> = Vec::new();
-    for p in r.fan_pwm.iter().take(n).flatten() {
+    for p in r.hw_pwm.iter().take(n).flatten() {
         if !timers.contains(&p.timer) {
             timers.push(p.timer);
         }
@@ -799,7 +801,7 @@ pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
         };
         let mut chans = Vec::new();
         let mut hz = 0;
-        for (i, (f, p)) in fans.iter().zip(&r.fan_pwm).enumerate() {
+        for (i, (f, p)) in outs.iter().zip(&r.hw_pwm).enumerate() {
             let Some(p) = p.filter(|p| p.timer == *t) else {
                 continue;
             };
@@ -828,26 +830,26 @@ pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
         );
         let _ = write!(
             init,
-            "crate::hal::fan_pwm_timer!({t}, embassy_stm32::pac::TIM{t}, $p.TIM{t}, embassy_stm32::pac::timer::vals::{ocm}::PWM_MODE1, {moe}, {ccmr}, {hz}, [{}], period); ",
+            "crate::hal::pwm_timer!({t}, embassy_stm32::pac::TIM{t}, $p.TIM{t}, embassy_stm32::pac::timer::vals::{ocm}::PWM_MODE1, {moe}, {ccmr}, {hz}, [{}], period); ",
             chans.join(", ")
         );
     }
     let _ = writeln!(
         s,
-        "/// Sets up every hardware-PWM fan timer (compare 0: inactive) and moves its pins to the timer; per fan the period in counts (0: software PWM).
-         macro_rules! fan_pwm_init {{ ($p:ident) => {{{{ #[allow(unused_mut)] let mut period = [0u32; {n}]; {init}period }}}}; }}
+        "/// Sets up every hardware-PWM timer (compare 0: inactive) and moves its pins to the timer; per PWM output the period in counts (0: software PWM).
+         macro_rules! hw_pwm_init {{ ($p:ident) => {{{{ #[allow(unused_mut)] let mut period = [0u32; {n}]; {init}period }}}}; }}
 #[allow(unused_imports)]
-pub(crate) use fan_pwm_init;
-         /// One compare store for hardware-PWM fan `fan` (nothing for a software fan).
+pub(crate) use hw_pwm_init;
+         /// One compare store for hardware-PWM output `output` (nothing for a software-PWM output).
          #[allow(dead_code, clippy::match_single_binding, clippy::single_match)]
 #[inline(always)]
-pub fn fan_pwm_write(fan: u8, ccr: u16) {{ let _ = ccr; match fan {{ {write}_ => {{}} }} }}
-         /// Every hardware-PWM fan inactive at once (compare 0 and an update event); register writes only, any context.
+pub fn hw_pwm_write(output: u8, ccr: u16) {{ let _ = ccr; match output {{ {write}_ => {{}} }} }}
+         /// Every hardware-PWM output inactive at once (compare 0 and an update event); register writes only, any context.
          #[inline(always)]
-pub fn fan_pwm_safe() {{ {safe}}}
-         /// Every hardware-PWM fan pin back to a plain GPIO output (its output data already holds the inactive level): terminal paths only (panic, HardFault, bootloader entry), so the level no longer depends on the timer's configuration.
+pub fn hw_pwm_safe() {{ {safe}}}
+         /// Every hardware-PWM output pin back to a plain GPIO output (its output data already holds the inactive level): terminal paths only (panic, HardFault, bootloader entry), so the level no longer depends on the timer's configuration.
          #[inline(always)]
-pub fn fan_pwm_park() {{ {park}}}"
+pub fn hw_pwm_park() {{ {park}}}"
     );
     s
 }
@@ -871,7 +873,7 @@ pub fn stm32g0_tim_up_request(timer: u8) -> Option<u8> {
 /// timer in `reserved`, a timer the driver cannot use (it needs TIM1,
 /// TIM16 or TIM17: a main-output-enable timer with an update DMA
 /// request), a channel the timer does not have, a timer a hardware-PWM
-/// fan runs on (the LED waveform needs the whole timer: its period is
+/// PWM output runs on (the LED waveform needs the whole timer: its period is
 /// one bit).
 pub fn neopixel(
     r: &mut Resources,
@@ -932,18 +934,18 @@ pub fn neopixel(
             n.name, n.timer, n.channel
         ));
     }
-    let fan_names: Vec<String> = fans(r).iter().map(|p| p.name.clone()).collect();
+    let out_names: Vec<String> = pwm_outputs(r).iter().map(|p| p.name.clone()).collect();
     if let Some((i, _)) = r
-        .fan_pwm
+        .hw_pwm
         .iter()
         .enumerate()
         .find(|(_, p)| p.is_some_and(|p| p.timer == n.timer))
     {
         return Err(format!(
-            "neopixel `{}`: {out}: TIM{} is the hardware PWM timer of fan `{}` (the LED waveform needs the whole timer); build that fan on software PWM (KISEKI_FAN_PWM=software) or without the chain (KISEKI_NEOPIXEL=off)",
+            "neopixel `{}`: {out}: TIM{} is the hardware PWM timer of pwm-output `{}` (the LED waveform needs the whole timer); build that output on software PWM (KISEKI_HARDWARE_PWM=off) or without the chain (KISEKI_NEOPIXEL=off)",
             n.name,
             n.timer,
-            fan_names.get(i).map_or("?", String::as_str)
+            out_names.get(i).map_or("?", String::as_str)
         ));
     }
     Ok(warn)
@@ -1000,7 +1002,7 @@ pub fn test_neopixel(
 }
 
 /// The device build hash of a test-chain image: `base` mixed with the
-/// `KISEKI_TEST_NEOPIXEL` spec (FNV-1a 64), as [`test_fans_hash`]: a host
+/// `KISEKI_TEST_NEOPIXEL` spec (FNV-1a 64), as [`test_pwm_outputs_hash`]: a host
 /// never takes it for the board's normal image.
 pub fn test_neopixel_hash(base: u64, spec: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1073,7 +1075,7 @@ pub fn neopixel_park() {{ {park}}}"
 }
 
 /// Every pin the firmware forces before init and in the fault handlers
-/// (heaters, fans, STEP and ENABLE of every motor, parked ones included)
+/// (heaters, PWM outputs, STEP and ENABLE of every motor, parked ones included)
 /// must be on a GPIO port the chip's safe-level code handles (`ports`:
 /// port indices, A = 0): a build error, never a silently skipped pin.
 pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
@@ -1440,9 +1442,9 @@ pub fn render(r: &Resources) -> String {
     let list = |v: Vec<String>| v.join(", ");
     let _ = writeln!(
         s,
-        "/// Heaters, then fans: inactive from boot, driven only by fw-core thermal logic (never toggle pins).\n\
+        "/// Heaters, then PWM outputs: inactive from boot, driven only by fw-core thermal logic (never toggle pins).\n\
          pub const HELD_NAMES: [&str; {}] = [{}];\n\
-         /// Takes the heater and fan pins and drives them inactive.\n\
+         /// Takes the heater and PWM output pins and drives them inactive.\n\
          macro_rules! hold_power_outputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use hold_power_outputs;",
         r.held.len(),
         names(r.held.iter().map(|p| p.name.as_str()).collect()),
@@ -1458,10 +1460,10 @@ pub fn render(r: &Resources) -> String {
     );
     let _ = writeln!(
         s,
-        "/// Heaters at the front of `HELD_NAMES`, fans after them (then parked pins: held, never switched).\n\
+        "/// Heaters at the front of `HELD_NAMES`, PWM outputs after them (then parked pins: held, never switched).\n\
          pub const HEATER_COUNT: usize = {};\n\
-         /// Fans.\n\
-         pub const FAN_COUNT: usize = {};\n\
+         /// PWM outputs.\n\
+         pub const PWM_OUTPUT_COUNT: usize = {};\n\
          /// ADC channels (board `thermistor`s in order).\n\
          pub const ADC_COUNT: usize = {};\n\
          /// ADC channel names and pins (for logs).\n\
@@ -1469,7 +1471,7 @@ pub fn render(r: &Resources) -> String {
          /// Unused motors (`KISEKI_UNUSED_MOTORS`: inert slots keeping their index; `tables::park_motors`).\n\
          pub const MOTORS_PARKED: [&str; {}] = [{}];",
         r.heaters,
-        fans(r).len(),
+        pwm_outputs(r).len(),
         r.adc.len(),
         names(r.adc.iter().map(|a| a.0.as_str()).collect()),
         r.motors.iter().filter(|m| m.unused).count(),
@@ -1521,7 +1523,7 @@ pub fn render(r: &Resources) -> String {
     let safe = safe_levels(r);
     let _ = writeln!(
         s,
-        "/// (port, pin, high) the panic handler forces: enables, STEP, heaters, fans inactive.\n\
+        "/// (port, pin, high) the panic handler forces: enables, STEP, heaters, PWM outputs inactive.\n\
          pub const SAFE_LEVELS: [(u8, u8, bool); {}] = [{}];",
         safe.len(),
         list(
@@ -1942,7 +1944,7 @@ mod tests {
         assert!(r.pins.is_empty());
         assert!(render(&r).contains("pub const PIN_COUNT: usize = 0;"));
         let r = resources(&d, &["IO.1"], None).unwrap();
-        // No LED, heater, fan or PS-ON pin is exposed.
+        // No LED, heater, PWM output or PS-ON pin is exposed.
         for forbidden in ["PD8", "PC8", "PC9", "PC6", "PC7", "PB15", "PC13"] {
             assert!(r.pins.iter().all(|p| p.sig.pin != forbidden));
         }
@@ -1979,31 +1981,31 @@ mod tests {
     const G0_RESERVED: &[(u8, &str)] = &[(2, "device tick"), (4, "time driver"), (16, "entropy")];
 
     #[test]
-    fn fan_pwm_per_board() {
+    fn hw_pwm_per_board() {
         // SKR: FAN0/FAN1 on TIM3_CH1/CH2 (AF1), FAN2 (PB15) on TIM15_CH2, AF5.
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
         assert_eq!(
-            fan_pwm(&mut r, G0_RESERVED, false).unwrap(),
+            hw_pwm(&mut r, G0_RESERVED, false).unwrap(),
             Vec::<String>::new()
         );
         assert_eq!(
-            r.fan_pwm,
+            r.hw_pwm,
             [
-                Some(FanPwm {
+                Some(PwmChannel {
                     timer: 3,
                     channel: 1,
                     af: 1,
                     hz: 100
                 }),
-                Some(FanPwm {
+                Some(PwmChannel {
                     timer: 3,
                     channel: 2,
                     af: 1,
                     hz: 100
                 }),
-                Some(FanPwm {
+                Some(PwmChannel {
                     timer: 15,
                     channel: 2,
                     af: 5,
@@ -2011,34 +2013,34 @@ mod tests {
                 })
             ]
         );
-        let s = fan_pwm_render(&r);
-        assert!(s.contains("pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; 3] = [Some((3, 1, 1, 100)), Some((3, 2, 1, 100)), Some((15, 2, 5, 100))];"), "{s}");
+        let s = hw_pwm_render(&r);
+        assert!(s.contains("pub const HW_PWM: [Option<(u8, u8, u8, u32)>; 3] = [Some((3, 1, 1, 100)), Some((3, 2, 1, 100)), Some((15, 2, 5, 100))];"), "{s}");
         assert!(
-            s.contains("fan_pwm_timer!(3, embassy_stm32::pac::TIM3, $p.TIM3,"),
+            s.contains("pwm_timer!(3, embassy_stm32::pac::TIM3, $p.TIM3,"),
             "{s}"
         );
-        assert!(s.contains("fan_pwm_timer!(15, embassy_stm32::pac::TIM15, $p.TIM15, embassy_stm32::pac::timer::vals::Ocm::PWM_MODE1, true, single, 100, [(2, 1, false, 1, 15, 5)], period)"), "{s}");
+        assert!(s.contains("pwm_timer!(15, embassy_stm32::pac::TIM15, $p.TIM15, embassy_stm32::pac::timer::vals::Ocm::PWM_MODE1, true, single, 100, [(2, 1, false, 1, 15, 5)], period)"), "{s}");
         assert!(s.contains("2 => embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(ccr))"));
         assert!(s.contains("embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(0)); embassy_stm32::pac::TIM15.egr().write(|w| w.set_ug(true));"));
-        // KISEKI_FAN_PWM=software: every fan software, nothing set up.
+        // KISEKI_HARDWARE_PWM=off: every PWM output software, nothing set up.
         let mut sw = resources(&d, &[], None).unwrap();
-        fan_pwm(&mut sw, G0_RESERVED, true).unwrap();
-        assert!(sw.fan_pwm.iter().all(Option::is_none));
-        assert!(fan_pwm_render(&sw).contains("pub fn fan_pwm_safe() { }"));
-        assert!(fan_pwm_render(&sw).contains("pub fn fan_pwm_park() { }"));
-        // EBB36: both fans software (PA0/PA1 have only TIM2 channels).
+        hw_pwm(&mut sw, G0_RESERVED, true).unwrap();
+        assert!(sw.hw_pwm.iter().all(Option::is_none));
+        assert!(hw_pwm_render(&sw).contains("pub fn hw_pwm_safe() { }"));
+        assert!(hw_pwm_render(&sw).contains("pub fn hw_pwm_park() { }"));
+        // EBB36: both PWM outputs software (PA0/PA1 have only TIM2 channels).
         let b = ebb36();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        fan_pwm(&mut r, G0_RESERVED, false).unwrap();
-        assert_eq!(r.fan_pwm, [None, None]);
+        hw_pwm(&mut r, G0_RESERVED, false).unwrap();
+        assert_eq!(r.hw_pwm, [None, None]);
         // Octopus H723: FAN0..FAN3 on TIM1/TIM15/TIM4; FAN4/FAN5 software.
         let b = octopus_h723();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        fan_pwm(&mut r, &[(2, "tick"), (3, "time driver")], false).unwrap();
+        hw_pwm(&mut r, &[(2, "tick"), (3, "time driver")], false).unwrap();
         let t: Vec<Option<(u8, u8, u8)>> = r
-            .fan_pwm
+            .hw_pwm
             .iter()
             .map(|p| p.map(|p| (p.timer, p.channel, p.af)))
             .collect();
@@ -2053,7 +2055,7 @@ mod tests {
                 None
             ]
         );
-        let s = fan_pwm_render(&r);
+        let s = hw_pwm_render(&r);
         assert!(
             s.contains("vals::OcmGp::PWM_MODE1, true, pair, 100, [(0, 0, false, 0, 8, 1)]"),
             "{s}"
@@ -2062,26 +2064,26 @@ mod tests {
     }
 
     #[test]
-    fn fan_pwm_refuses_reserved_and_conflicts() {
+    fn hw_pwm_refuses_reserved_and_conflicts() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let base = resources(&d, &[], None).unwrap();
         let p = |timer, channel, hz| {
-            Some(FanPwm {
+            Some(PwmChannel {
                 timer,
                 channel,
                 af: 1,
                 hz,
             })
         };
-        let run = |pwm: Vec<Option<FanPwm>>| {
+        let run = |pwm: Vec<Option<PwmChannel>>| {
             let mut r = base.clone();
-            r.fan_pwm = pwm;
-            fan_pwm(&mut r, G0_RESERVED, false)
+            r.hw_pwm = pwm;
+            hw_pwm(&mut r, G0_RESERVED, false)
         };
         let e = run(vec![p(4, 1, 100), None, None]).unwrap_err();
         assert!(
-            e.contains("fan `FAN0`: TIM4_CH1: TIM4 is this firmware's time driver"),
+            e.contains("pwm-output `FAN0`: TIM4_CH1: TIM4 is this firmware's time driver"),
             "{e}"
         );
         let e = run(vec![p(2, 3, 100), None, None]).unwrap_err();
@@ -2094,7 +2096,7 @@ mod tests {
         assert!(e.contains("TIM17 has no channel 2"), "{e}");
         let e = run(vec![p(3, 1, 100), p(3, 1, 100), None]).unwrap_err();
         assert!(
-            e.contains("TIM3_CH1 is already the PWM output of fan `FAN0`"),
+            e.contains("TIM3_CH1 is already the PWM channel of pwm-output `FAN0`"),
             "{e}"
         );
         let e = run(vec![p(3, 1, 100), p(3, 2, 200), None]).unwrap_err();
@@ -2108,7 +2110,7 @@ mod tests {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        fan_pwm(&mut r, G0_RESERVED, false).unwrap();
+        hw_pwm(&mut r, G0_RESERVED, false).unwrap();
         assert_eq!(
             neopixel(&mut r, G0_RESERVED, true, false).unwrap(),
             Vec::<String>::new()
@@ -2180,7 +2182,7 @@ mod tests {
         let fresh = || resources(&d, &[], None).unwrap();
         let with = |timer: u8, channel: u8, n: bool| {
             let mut r = fresh();
-            fan_pwm(&mut r, G0_RESERVED, false).unwrap();
+            hw_pwm(&mut r, G0_RESERVED, false).unwrap();
             r.neopixels = vec![Neopixel {
                 name: "N".into(),
                 pin: "PB9".into(),
@@ -2203,9 +2205,9 @@ mod tests {
         assert!(e.contains("needs TIM1, TIM16 or TIM17"), "{e}");
         let e = with(17, 2, false).unwrap_err();
         assert!(e.contains("TIM17 has no channel 2"), "{e}");
-        // A fan on the LED timer.
+        // A PWM output on the LED timer.
         let mut r = fresh();
-        r.fan_pwm[0] = Some(FanPwm {
+        r.hw_pwm[0] = Some(PwmChannel {
             timer: 1,
             channel: 2,
             af: 2,
@@ -2213,7 +2215,7 @@ mod tests {
         });
         let e = neopixel(&mut r, G0_RESERVED, true, false).unwrap_err();
         assert!(
-            e.contains("TIM1 is the hardware PWM timer of fan `FAN0`"),
+            e.contains("TIM1 is the hardware PWM timer of pwm-output `FAN0`"),
             "{e}"
         );
         // Requests: RM0444 Table 55.
@@ -2260,14 +2262,14 @@ mod tests {
         assert!(e.contains("is used by the board"), "{e}");
         // A test fan on the pin first: refused.
         let mut r = fresh();
-        test_fans(&d, &mut r, "PB9:TIM17_CH1", &[]).unwrap();
+        test_pwm_outputs(&d, &mut r, "PB9:TIM17_CH1", &[]).unwrap();
         assert!(test_neopixel(&d, &mut r, "PB9:TIM17_CH1", &[]).is_err());
         // Hash.
         let base = 0x1234_5678_9abc_def0;
         let a = test_neopixel_hash(base, "PB9:TIM17_CH1");
         assert_ne!(a, base);
         assert_ne!(a, test_neopixel_hash(base, "PB8:TIM17_CH1"));
-        assert_ne!(a, test_fans_hash(base, "PB9:TIM17_CH1"));
+        assert_ne!(a, test_pwm_outputs_hash(base, "PB9:TIM17_CH1"));
         assert_eq!(a, test_neopixel_hash(base, " PB9:TIM17_CH1 "));
     }
 
@@ -2276,7 +2278,7 @@ mod tests {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        test_fans(&d, &mut r, "PB9:TIM17_CH1,PB8", &[]).unwrap();
+        test_pwm_outputs(&d, &mut r, "PB9:TIM17_CH1,PB8", &[]).unwrap();
         let s = boot_marker(&d, &mut r, "PB5", &[]).unwrap();
         assert!(s.contains("BOOT_MARKER: (u8, u8) = (1, 5)"), "{s}");
         assert!(
@@ -2292,31 +2294,31 @@ mod tests {
     }
 
     #[test]
-    fn test_fans_change_the_build_hash() {
+    fn test_pwm_outputs_change_the_build_hash() {
         let base = 0x1234_5678_9abc_def0;
-        let a = test_fans_hash(base, "PB9:TIM17_CH1,PB8");
-        let b = test_fans_hash(base, "PB9:TIM17_CH1:25000,PB8");
+        let a = test_pwm_outputs_hash(base, "PB9:TIM17_CH1,PB8");
+        let b = test_pwm_outputs_hash(base, "PB9:TIM17_CH1:25000,PB8");
         assert_ne!(a, base);
         assert_ne!(a, b);
-        assert_ne!(a, test_fans_hash(base ^ 1, "PB9:TIM17_CH1,PB8"));
-        assert_eq!(a, test_fans_hash(base, " PB9:TIM17_CH1,PB8 "));
+        assert_ne!(a, test_pwm_outputs_hash(base ^ 1, "PB9:TIM17_CH1,PB8"));
+        assert_eq!(a, test_pwm_outputs_hash(base, " PB9:TIM17_CH1,PB8 "));
     }
 
     #[test]
-    fn test_fans_replace_board_fans() {
+    fn test_pwm_outputs_replace_board_outputs() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        test_fans(&d, &mut r, "PB9:TIM17_CH1:25000, PB8", &["PA13"]).unwrap();
-        fan_pwm(&mut r, G0_RESERVED, false).unwrap();
+        test_pwm_outputs(&d, &mut r, "PB9:TIM17_CH1:25000, PB8", &["PA13"]).unwrap();
+        hw_pwm(&mut r, G0_RESERVED, false).unwrap();
         let held: Vec<&str> = r.held.iter().map(|p| p.sig.pin.as_str()).collect();
         // Heaters, the test fans, then the board's fans (parked, held).
         assert_eq!(held, ["PC9", "PC8", "PB9", "PB8", "PC6", "PC7", "PB15"]);
-        assert_eq!((r.heaters, r.parked, fans(&r).len()), (2, 3, 2));
+        assert_eq!((r.heaters, r.parked, pwm_outputs(&r).len()), (2, 3, 2));
         assert_eq!(
-            r.fan_pwm,
+            r.hw_pwm,
             [
-                Some(FanPwm {
+                Some(PwmChannel {
                     timer: 17,
                     channel: 1,
                     af: 2,
@@ -2325,30 +2327,30 @@ mod tests {
                 None
             ]
         );
-        // Board fans keep their safe level; the test pins are in it too.
+        // Board PWM outputs keep their safe level; the test pins are in it too.
         let safe = safe_levels(&r);
         for (p, n) in [(2, 6), (2, 7), (1, 15), (1, 9), (1, 8)] {
             assert!(safe.contains(&(p, n, false)), "{p} {n}");
         }
-        assert!(render(&r).contains("pub const FAN_COUNT: usize = 2;"));
+        assert!(render(&r).contains("pub const PWM_OUTPUT_COUNT: usize = 2;"));
         // The test pins' input slots are unavailable.
         for i in &r.inputs {
             if i.pin == "PB9" || i.pin == "PB8" {
                 assert!(!i.available);
             }
         }
-        let s = fan_pwm_render(&r);
+        let s = hw_pwm_render(&r);
         assert!(s.contains("(17, embassy_stm32::pac::TIM17, $p.TIM17, embassy_stm32::pac::timer::vals::OcmLimited::PWM_MODE1, true, pair, 25000, [(0, 0, false, 1, 9, 2)]"), "{s}");
         // Terminal paths: only the hardware pin goes back to GPIO.
         assert!(
-            s.contains("pub fn fan_pwm_park() { crate::hal::pin_to_output(1, 9); }"),
+            s.contains("pub fn hw_pwm_park() { crate::hal::pin_to_output(1, 9); }"),
             "{s}"
         );
         // Errors: used pins, unknown channels, entropy timer, too many.
         let fresh = || resources(&d, &[], None).unwrap();
-        let e = test_fans(&d, &mut fresh(), "PC6", &[]).unwrap_err();
+        let e = test_pwm_outputs(&d, &mut fresh(), "PC6", &[]).unwrap_err();
         assert!(e.contains("used by the board"), "{e}");
-        let e = test_fans(&d, &mut fresh(), "PB9:TIM3_CH1", &[]).unwrap_err();
+        let e = test_pwm_outputs(&d, &mut fresh(), "PB9:TIM3_CH1", &[]).unwrap_err();
         assert!(e.contains("has no TIM3_CH1"), "{e}");
         // The driver bus pins (SKR: USART4 on PC10/PC11), even when the
         // board file does not reserve them.
@@ -2362,37 +2364,37 @@ mod tests {
             },
         });
         for pin in ["PB9", "PB5"] {
-            let e = test_fans(&d, &mut nb.clone(), pin, &[]).unwrap_err();
+            let e = test_pwm_outputs(&d, &mut nb.clone(), pin, &[]).unwrap_err();
             assert!(e.contains("used by the board"), "{pin}: {e}");
         }
         for pin in ["PC10", "PC11"] {
-            let e = test_fans(&d, &mut fresh(), pin, &[]).unwrap_err();
+            let e = test_pwm_outputs(&d, &mut fresh(), pin, &[]).unwrap_err();
             assert!(e.contains("used by the board"), "{pin}: {e}");
         }
-        let e = test_fans(&d, &mut fresh(), "PB9,PB9", &[]).unwrap_err();
+        let e = test_pwm_outputs(&d, &mut fresh(), "PB9,PB9", &[]).unwrap_err();
         assert!(e.contains("listed twice"), "{e}");
-        let e = test_fans(&d, &mut fresh(), "PB9:TIM17_CH1:5", &[]).unwrap_err();
+        let e = test_pwm_outputs(&d, &mut fresh(), "PB9:TIM17_CH1:5", &[]).unwrap_err();
         assert!(e.contains("outside"), "{e}");
         let mut r = fresh();
-        test_fans(&d, &mut r, "PB8:TIM16_CH1", &[]).unwrap();
+        test_pwm_outputs(&d, &mut r, "PB8:TIM16_CH1", &[]).unwrap();
         assert!(
-            fan_pwm(&mut r, G0_RESERVED, false)
+            hw_pwm(&mut r, G0_RESERVED, false)
                 .unwrap_err()
                 .contains("entropy")
         );
-        let e = test_fans(&d, &mut fresh(), "PB9,PB8,PB5,PA9,PA10", &[]).unwrap_err();
+        let e = test_pwm_outputs(&d, &mut fresh(), "PB9,PB8,PB5,PA9,PA10", &[]).unwrap_err();
         assert!(e.contains("expected 1 to 4"), "{e}");
     }
 
     #[test]
-    fn skr_heaters_and_fans_held_inactive() {
+    fn skr_heaters_and_pwm_outputs_held_inactive() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let r = resources(&d, &[], None).unwrap();
         let held: Vec<&str> = r.held.iter().map(|p| p.sig.pin.as_str()).collect();
-        // Every heater and fan in the board file is held.
+        // Every heater and PWM output in the board file is held.
         for res in &b.resources {
-            if let ResourceKind::Heater(o) | ResourceKind::Fan(o) = &res.kind {
+            if let ResourceKind::Heater(o) | ResourceKind::PwmOutput(o) = &res.kind {
                 assert!(held.contains(&o.pin.as_str()), "{}", res.name);
             }
         }
@@ -2482,7 +2484,7 @@ mod tests {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         assert_eq!(status_pin(&d, "PD5").unwrap().pin, "PD5");
-        // heater, fan, output, stepper, TMC UART, USB, SWD, input, junk
+        // heater, pwm-output, output, stepper, TMC UART, USB, SWD, input, junk
         for bad in [
             "PC8", "PC6", "PC13", "PB13", "PC10", "PA12", "PA13", "PC0", "XX", "PZ99",
         ] {

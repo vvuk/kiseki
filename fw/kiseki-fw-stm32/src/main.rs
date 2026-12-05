@@ -84,7 +84,7 @@ async fn main(_spawner: Spawner) {
     // Bench boot-stage marker (KISEKI_BOOT_MARKER; nothing otherwise):
     // high at the first statement, low once the outputs are safe, high
     // after embassy init, low after the power outputs are held, high
-    // after the fan timers are set up (fw/README.md "Boot-stage marker").
+    // after the PWM timers are set up (fw/README.md "Boot-stage marker").
     hal::boot_marker(true);
     hal::safe_outputs_early();
     hal::boot_marker(false);
@@ -139,7 +139,7 @@ async fn main(_spawner: Spawner) {
     if watchdog {
         status::feed();
     }
-    // Safety first: heaters and fans driven inactive, `output`s (PS-ON)
+    // Safety first: heaters and PWM outputs driven inactive, `output`s (PS-ON)
     // explicitly hi-Z, before anything else runs. Until this line every pin
     // is in its reset state (analog, hi-Z).
     let held = board::hold_power_outputs!(p);
@@ -237,7 +237,7 @@ async fn main(_spawner: Spawner) {
     );
     #[cfg(feature = "bench-stream")]
     defmt::warn!(
-        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, heater and fan pins never written; streams step STEP/DIR for measurement only"
+        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, heater and PWM output pins never written; streams step STEP/DIR for measurement only"
     );
     info!(
         "device tick {} Hz on TIM2 (timer clock {} Hz)",
@@ -248,14 +248,14 @@ async fn main(_spawner: Spawner) {
     // thread mode's; the input slots are configured by the link half and
     // read by the motion half.
     let inputs = board::inputs!(p);
-    // Hardware-PWM fans (`board::FAN_PWM`): timers set up at 0 % before
+    // Hardware-PWM outputs (`board::HW_PWM`): timers set up at 0 % before
     // the pins move to them; a bench-stream image has none.
-    let fan_period = board::fan_pwm_init!(p);
+    let pwm_period = board::hw_pwm_init!(p);
     hal::boot_marker(true);
     info!(
-        "fan PWM per fan (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
-        board::FAN_PWM,
-        fan_period
+        "hardware PWM per PWM output (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
+        board::HW_PWM,
+        pwm_period
     );
     let hal = hal::BoardHal::new(
         clock,
@@ -263,7 +263,7 @@ async fn main(_spawner: Spawner) {
         board::out_pins!(p),
         &inputs,
         held,
-        fan_period,
+        pwm_period,
     );
     #[cfg_attr(not(neopixel), allow(unused_mut))]
     let mut link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
@@ -289,7 +289,7 @@ async fn main(_spawner: Spawner) {
         }
     );
     info!(
-        "heaters then fans (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
+        "heaters then PWM outputs (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
         board::HELD_NAMES,
         board::HIZ_NAMES,
         board::INPUT_NAMES,

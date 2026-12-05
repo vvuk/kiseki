@@ -13,7 +13,7 @@ kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
 
 ```text
 printer configs/printers/ender3-skr-mini-test-fixture.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
-  device main: board btt-skr-mini-e3-v3.0 (hash 583d05fa6f9f6104), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 36ab62656c6e508a
+  device main: board btt-skr-mini-e3-v3.0 (hash fbf2727d8f331277), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 3dc94b92948939e1
     board file: configs/printers/../boards/btt-skr-mini-e3-v3.0.board.kdl
   stepper stepper-x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
   axis X: 0..235 mm, max 200 mm/s, 2000 mm/s^2, endstop main:X-STOP (input 0) trigger high pull none (board default), homes Min at 0 (50 mm/s then 5 mm/s, retract 5 mm)
@@ -223,11 +223,12 @@ Other outputs and sensors:
 | `fan "f" output=... { with-motors { duty 1.0; idle-duty 0; off-delay 30 } }` | on while the stepper drivers hold (optional `steppers "..."`); not settable by M106 |
 | `temperature-sensor "bay" sensor="main:T2" { sensor-type "..." }` | a thermistor with no heater |
 | `fan "f" output=... { cool "bay" { target 45; min-temp 35; min-duty 0.3 } }` | keeps a sensor below a target (off below `min-temp`, full at `target`); never faults for not cooling unless `max-temp` is given |
-| `led "case" output="main:FAN3" { default 0 }` | a single-colour LED on a fan output; `SET_LED BRIGHTNESS=` |
+| `led "case" output="main:FAN3" { default 0 }` | a single-colour LED on a PWM output; `SET_LED BRIGHTNESS=` |
 | `neopixel "strip" output="main:Neopixel1" { count 10; color-order "GRB"; max-brightness 0.5; default 0 0 0.2 }` | WS2812B/SK6812 chain (`GRB`, `RGB`, `GRBW`, `RGBW`; up to 85 RGB or 64 RGBW); `SET_LED RED= GREEN= BLUE=`. SKR Mini by default, EBB36 when the config puts one on it, not on the H723 |
 
-Fans and LEDs together use at most four switched outputs per device. A fan
-output whose board-file entry names a timer channel runs on hardware PWM
+Fans and LEDs are roles placed on a board's PWM outputs (`pwm-output` in the
+board file) and together use at most four per device. A PWM output whose
+board-file entry names a timer channel runs on hardware PWM
 (SKR Mini FAN0 to FAN2, Octopus H723 FAN0 to FAN3); others on 100 Hz
 software PWM. Heaters are always software PWM.
 

@@ -465,7 +465,7 @@ impl BurstCost {
 
 /// The device build hash of a bench image with a hand-set burst step limit
 /// (`KISEKI_BURST_LIMIT=n`): `base` mixed with `n` (FNV-1a 64), as
-/// `tables::test_fans_hash`, so a printer config's bring-up refuses the image
+/// `tables::test_pwm_outputs_hash`, so a printer config's bring-up refuses the image
 /// (`MachineError::BoardMismatch`) instead of planning to a limit the board may not
 /// sustain.
 pub fn burst_limit_hash(base: u64, n: u32) -> u64 {

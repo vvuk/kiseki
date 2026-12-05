@@ -58,7 +58,7 @@ fn fan(m: &Machine, name: &str) -> f64 {
 const FAN2: usize = 2;
 
 fn fan_pin(sim: &SimPrinter) -> bool {
-    sim.device(0).thermal().lock().unwrap().fan_on[FAN2]
+    sim.device(0).thermal().lock().unwrap().pwm_on[FAN2]
 }
 
 /// A `with-motors` fan runs while the steppers are enabled (outside any
@@ -244,7 +244,7 @@ fn fan_duty_is_refreshed() {
     clk.sleep(Duration::from_secs(1));
     assert!(fan_pin(&sim));
     // Behind the host's back the device is told the fan is off.
-    m.with_devices(|devs, _| devs[0].client.set_fan(FAN2 as u8, 0).unwrap());
+    m.with_devices(|devs, _| devs[0].client.set_pwm(FAN2 as u8, 0).unwrap());
     clk.sleep(Duration::from_millis(500));
     assert!(!fan_pin(&sim), "the test did switch it off");
     clk.sleep(Duration::from_secs(6));
@@ -343,7 +343,7 @@ fn motor_fan_config_errors() {
 }
 
 /// `max-power 0` is an error on a fan, a heater and an LED alike (it used
-/// to drop the node silently); a switched output beyond the wire's four is
+/// to drop the node silently); a PWM output beyond the wire's four is
 /// a config error naming the usable ones.
 #[test]
 fn zero_max_power_and_too_many_outputs_are_config_errors() {
@@ -397,14 +397,14 @@ fn zero_max_power_and_too_many_outputs_are_config_errors() {
         "led \"case\" output=\"main:FAN4\"",
     )
     .unwrap_err();
-    assert!(e.contains("switched output 4") && e.contains("FAN0"), "{e}");
+    assert!(e.contains("is PWM output 4") && e.contains("FAN0"), "{e}");
     let e = load(
         "fan5",
         "fan \"exhaust\" output=\"main:FAN3\"",
         "fan \"exhaust\" output=\"main:FAN5\"",
     )
     .unwrap_err();
-    assert!(e.contains("switched output 5"), "{e}");
+    assert!(e.contains("is PWM output 5"), "{e}");
 }
 
 // ------------------------------------------------- temperature-controlled
@@ -527,7 +527,7 @@ fn cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot() {
     assert_eq!(duty, 1.0);
     let f = m.fans().into_iter().find(|f| f.name == "bay-fan").unwrap();
     assert!(f.forced, "device backstop above target + 5 °C");
-    assert!(sim.device(0).thermal().lock().unwrap().fan_on[BAY_FAN]);
+    assert!(sim.device(0).thermal().lock().unwrap().pwm_on[BAY_FAN]);
     assert!(!matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
     assert!(m.take_thermal_warnings().is_empty());
 
@@ -535,7 +535,7 @@ fn cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot() {
     heat_bay(&sim, 0.0);
     clk.sleep(Duration::from_secs(150));
     assert_eq!(fan(&m, "bay-fan"), 0.0);
-    assert!(!sim.device(0).thermal().lock().unwrap().fan_on[BAY_FAN]);
+    assert!(!sim.device(0).thermal().lock().unwrap().pwm_on[BAY_FAN]);
     m.shutdown().unwrap();
 }
 
@@ -559,7 +559,7 @@ fn cooling_fan_sensor_fault_is_full_fan_and_a_warning() {
         let s = sensor(&m, "bay");
         assert!(s.temp.is_none() && s.fault.is_some(), "{fault:?}: {s:?}");
         assert_eq!(fan(&m, "bay-fan"), 1.0, "{fault:?}");
-        assert!(sim.device(0).thermal().lock().unwrap().fan_on[BAY_FAN]);
+        assert!(sim.device(0).thermal().lock().unwrap().pwm_on[BAY_FAN]);
         let w = m.take_thermal_warnings();
         assert!(
             w.iter().any(|w| w.contains("temperature-sensor `bay`"))
@@ -716,7 +716,7 @@ fn cooling_fan_with_a_sensor_on_another_device() {
     let mut seen_on = false;
     for _ in 0..300 {
         clk.sleep(Duration::from_millis(10));
-        seen_on |= sim.device(0).thermal().lock().unwrap().fan_on[BAY_FAN];
+        seen_on |= sim.device(0).thermal().lock().unwrap().pwm_on[BAY_FAN];
     }
     assert!(!seen_on, "no full-speed burst at start");
     assert!(m.take_thermal_warnings().is_empty());

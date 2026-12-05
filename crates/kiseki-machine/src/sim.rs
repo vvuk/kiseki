@@ -1041,7 +1041,7 @@ pub fn thermal_spec(
             ResourceKind::Heater(_) => {
                 outs.push(heaters.iter().position(|h| h.output.name == r.name));
             }
-            ResourceKind::Fan(_) => {
+            ResourceKind::PwmOutput(_) => {
                 let name = cfg
                     .fans
                     .iter()
@@ -1078,7 +1078,7 @@ pub fn thermal_spec(
         plants,
         channels,
         heaters: outs,
-        fans,
+        pwm_outputs: fans,
         noise_codes: opts.adc_noise,
         seed: opts.seed ^ 0x7e57 ^ dev as u64,
     }

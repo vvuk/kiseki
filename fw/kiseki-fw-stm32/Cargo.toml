@@ -58,8 +58,8 @@ boot-usb-supply-test = []
 log-flood-test = []
 # Bench measurement image (docs/hardware-test-queue.md, `kiseki-device bench
 # stream`): driver ENABLE pins are never driven active (outputs stay off,
-# nothing can move), no driver register bus traffic, heater and fan pins
-# never written (the thermal chore runs; heater/fan requests refused);
+# nothing can move), no driver register bus traffic, heater and PWM output pins
+# never written (the thermal chore runs; heater/PWM output requests refused);
 # streams run through the real evaluator, queues and STEP/DIR writes.
 # Reported in identify (firmware version `-bench`) and system info.
 bench-stream = ["kiseki-fw-core/bench"]

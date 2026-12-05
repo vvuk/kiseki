@@ -96,7 +96,7 @@ pub const COOL_START_WAIT_S: f64 = 2.0;
 pub const COOL_STALE_S: f64 = 1.0;
 
 /// A fan's duty is sent again this often (device time), whatever was
-/// sent before: `FanSet` has no acknowledgement or read-back, so a lost
+/// sent before: `PwmSet` has no acknowledgement or read-back, so a lost
 /// message or a device that lost its state is repaired within this time.
 /// PROPOSED.
 pub const FAN_REFRESH_S: f64 = 5.0;
@@ -135,7 +135,7 @@ pub(crate) struct Peripherals {
     pub fans: Vec<FanRt>,
     /// Temperature sensors without a heater.
     pub sensors: Vec<SensorRt>,
-    /// LEDs on switched outputs.
+    /// LEDs on PWM outputs.
     pub leds: Vec<LedRt>,
     /// Addressable LED chains (`neopixel`).
     pub pixels: Vec<crate::neopixel::PixelRt>,
@@ -268,12 +268,12 @@ impl Peripherals {
         for f in &cfg.fans {
             let dev = f.output.device;
             let Some(info) = infos[dev] else { continue };
-            if f.output.index >= info.fans {
+            if f.output.index >= info.pwm_outputs {
                 return Err(missing(
                     dev,
                     format!(
-                        "fan `{}` is fan {}; the device has {} fans",
-                        f.name, f.output.index, info.fans
+                        "fan `{}` is PWM output {}; the device has {} PWM outputs",
+                        f.name, f.output.index, info.pwm_outputs
                     ),
                 ));
             }
@@ -327,8 +327,8 @@ impl Peripherals {
             });
             devs[dev]
                 .client
-                .configure_fan(&kiseki_proto::FanConfig {
-                    fan: f.output.index,
+                .configure_pwm(&kiseki_proto::PwmConfig {
+                    output: f.output.index,
                     link,
                 })
                 .map_err(|e| MachineError::Device {
@@ -359,26 +359,26 @@ impl Peripherals {
                 refresh_left: FAN_REFRESH_S,
             });
         }
-        // LEDs: plain fan outputs without a link, at their default
+        // LEDs: PWM outputs without a link, at their default
         // brightness from the connect on.
         let mut leds = Vec::new();
         for l in &cfg.leds {
             let dev = l.output.device;
             let Some(info) = infos[dev] else { continue };
-            if l.output.index >= info.fans {
+            if l.output.index >= info.pwm_outputs {
                 return Err(missing(
                     dev,
                     format!(
-                        "led `{}` is fan output {}; the device has {} fan outputs",
-                        l.name, l.output.index, info.fans
+                        "led `{}` is PWM output {}; the device has {} PWM outputs",
+                        l.name, l.output.index, info.pwm_outputs
                     ),
                 ));
             }
             let dname = || cfg.devices[dev].name.clone();
             devs[dev]
                 .client
-                .configure_fan(&kiseki_proto::FanConfig {
-                    fan: l.output.index,
+                .configure_pwm(&kiseki_proto::PwmConfig {
+                    output: l.output.index,
                     link: None,
                 })
                 .map_err(|e| MachineError::Device {
@@ -388,7 +388,7 @@ impl Peripherals {
             let want = duty16(l.default * l.max_power);
             devs[dev]
                 .client
-                .set_fan(l.output.index, want)
+                .set_pwm(l.output.index, want)
                 .map_err(|e| MachineError::Device {
                     device: dname(),
                     source: e,
@@ -508,7 +508,7 @@ impl Peripherals {
                 for l in self.leds.iter_mut() {
                     if l.cfg.output.device == dev && l.sent.is_none() {
                         let want = duty16(l.brightness * l.cfg.max_power);
-                        if d.client.set_fan(l.cfg.output.index, want).is_ok() {
+                        if d.client.set_pwm(l.cfg.output.index, want).is_ok() {
                             l.sent = Some(want);
                         }
                     }
@@ -561,7 +561,7 @@ impl Peripherals {
                         continue;
                     }
                     f.device_forced =
-                        f.cfg.output.index < 8 && r.fans_forced & (1 << f.cfg.output.index) != 0;
+                        f.cfg.output.index < 8 && r.outputs_forced & (1 << f.cfg.output.index) != 0;
                     f.forced = f.cfg.heater.as_ref().is_some_and(|(hn, t)| {
                         self.heaters
                             .iter()
@@ -669,7 +669,7 @@ impl Peripherals {
                     if f.sent != Some(want) {
                         // Marked sent only when the send went out; a
                         // failed one is repeated at the next report.
-                        if d.client.set_fan(f.cfg.output.index, want).is_ok() {
+                        if d.client.set_pwm(f.cfg.output.index, want).is_ok() {
                             f.sent = Some(want);
                             f.refresh_left = FAN_REFRESH_S;
                         } else {
@@ -772,7 +772,7 @@ impl Peripherals {
             let dev = f.cfg.output.device;
             if !failed(dev)
                 && let Some(d) = devs.get_mut(dev)
-                && d.client.set_fan(f.cfg.output.index, want).is_ok()
+                && d.client.set_pwm(f.cfg.output.index, want).is_ok()
             {
                 f.sent = Some(want);
             }
@@ -857,7 +857,7 @@ impl Peripherals {
         if !f.forced {
             let want = duty16(f.duty * f.cfg.max_power);
             if let Some(d) = devs.get_mut(f.cfg.output.device)
-                && d.client.set_fan(f.cfg.output.index, want).is_ok()
+                && d.client.set_pwm(f.cfg.output.index, want).is_ok()
             {
                 f.sent = Some(want);
             }
@@ -1001,7 +1001,7 @@ impl Peripherals {
         let want = duty16(l.brightness * l.cfg.max_power);
         l.sent = None;
         if let Some(d) = devs.get_mut(l.cfg.output.device)
-            && d.client.set_fan(l.cfg.output.index, want).is_ok()
+            && d.client.set_pwm(l.cfg.output.index, want).is_ok()
         {
             l.sent = Some(want);
         }

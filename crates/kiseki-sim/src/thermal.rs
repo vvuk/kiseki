@@ -4,7 +4,7 @@
 
 //! Simulated thermal hardware: heater plants (`kiseki_thermal::plant`),
 //! thermistor dividers producing ADC codes through the same divider maths
-//! the host inverts, seeded ADC noise, fans, and fault injection.
+//! the host inverts, seeded ADC noise, fans on PWM outputs, and fault injection.
 
 use kiseki_thermal::plant::{Plant, PlantParams};
 use kiseki_thermal::sensor::Divider;
@@ -28,8 +28,8 @@ pub struct SimThermalSpec {
     pub channels: Vec<SimChannelSpec>,
     /// Heater outputs in board order: the plant each one heats.
     pub heaters: Vec<Option<usize>>,
-    /// Fan outputs in board order: the plants each one cools.
-    pub fans: Vec<Vec<usize>>,
+    /// PWM outputs in board order: the plants the fan on each one cools.
+    pub pwm_outputs: Vec<Vec<usize>>,
     /// ADC noise, uniform ± this many codes.
     pub noise_codes: f64,
     /// Noise seed.
@@ -57,8 +57,8 @@ pub struct SimThermal {
     pub plants: Vec<Plant>,
     /// Heater output levels as driven by the device.
     pub heater_on: Vec<bool>,
-    /// Fan output levels as driven by the device.
-    pub fan_on: Vec<bool>,
+    /// PWM output levels as driven by the device.
+    pub pwm_on: Vec<bool>,
     /// Injected: heater switch shorted (heats whatever the device drives).
     pub stuck_on: Vec<bool>,
     /// Injected: heater wire open (never heats).
@@ -67,7 +67,7 @@ pub struct SimThermal {
     /// the plant's `power` (0..1), e.g. stepper drivers warming an
     /// electronics bay. Set by tests.
     pub ext_heat: Vec<f64>,
-    /// Injected: fan dead (never cools).
+    /// Injected: the fan on a PWM output is dead (never cools).
     pub fan_failed: Vec<bool>,
     /// Injected channel faults.
     pub channel_fault: Vec<Option<ChannelFault>>,
@@ -88,13 +88,13 @@ impl SimThermal {
     /// At ambient.
     pub fn new(spec: SimThermalSpec) -> Self {
         let n = spec.heaters.len();
-        let f = spec.fans.len();
+        let f = spec.pwm_outputs.len();
         let c = spec.channels.len();
         Self {
             plants: spec.plants.iter().map(|p| Plant::new(*p)).collect(),
             ext_heat: vec![0.0; spec.plants.len()],
             heater_on: vec![false; n],
-            fan_on: vec![false; f],
+            pwm_on: vec![false; f],
             stuck_on: vec![false; n],
             disconnected: vec![false; n],
             fan_failed: vec![false; f],
@@ -127,8 +127,8 @@ impl SimThermal {
                 }
             }
             let mut f = 0.0f64;
-            for (fi, cools) in self.spec.fans.iter().enumerate() {
-                if cools.contains(&pi) && self.fan_on[fi] && !self.fan_failed[fi] {
+            for (fi, cools) in self.spec.pwm_outputs.iter().enumerate() {
+                if cools.contains(&pi) && self.pwm_on[fi] && !self.fan_failed[fi] {
                     f = 1.0;
                 }
             }

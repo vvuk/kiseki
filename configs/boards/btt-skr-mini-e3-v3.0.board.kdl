@@ -153,9 +153,9 @@ heater "HE0" pin="PC8" active-low=#false connector="E0"     // net HE0_PWM, Q1 W
 // (PC7) have only TIM3_CH1/CH2 and TIM2_CH3/CH4 (Table 17 p. 60): TIM2 is the device
 // tick, so they take TIM3 (AF1); Embassy's time driver is on TIM4 on the G0B1 (ksk-8syf).
 // One frequency for both (one timer).
-fan "FAN0" pin="PC6" active-low=#false pwm="TIM3_CH1"       // net FAN0_PWM, Q4
-fan "FAN1" pin="PC7" active-low=#false pwm="TIM3_CH2"       // net FAN_PWM, Q2
-fan "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"     // net FAN1_PWM, via U7, Q5
+pwm-output "FAN0" pin="PC6" active-low=#false pwm="TIM3_CH1"       // net FAN0_PWM, Q4
+pwm-output "FAN1" pin="PC7" active-low=#false pwm="TIM3_CH2"       // net FAN_PWM, Q2
+pwm-output "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"     // net FAN1_PWM, via U7, Q5
 
 // ---------------------------------------------------------------- Analog inputs
 

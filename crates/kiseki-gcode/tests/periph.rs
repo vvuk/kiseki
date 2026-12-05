@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Printer peripherals through G-code on the simulator, in virtual time:
-//! LEDs on switched outputs (`led`, `SET_LED`), and fans bound to a rule
+//! LEDs on PWM outputs (`led`, `SET_LED`), and fans bound to a rule
 //! (`with-motors`, `cool`) among `M106` / `M107`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -45,7 +45,7 @@ fn load(test: &str, extra: &str) -> Result<PrinterConfig, String> {
 const FAN2: usize = 2;
 
 fn pin(sim: &SimPrinter) -> bool {
-    sim.device(0).thermal().lock().unwrap().fan_on[FAN2]
+    sim.device(0).thermal().lock().unwrap().pwm_on[FAN2]
 }
 
 /// Fraction of 2000 samples, 0.7 ms apart, with the output active.
