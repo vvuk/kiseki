@@ -384,6 +384,13 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             Some(t) => {
                 self.host.timeout = t;
                 self.host.limit_ticks = host_limit_ticks(t, self.tick_rate_hz);
+                // A lower timeout must not inherit the silence already
+                // accumulated under the old one: the interrupt may preempt
+                // L right after the set was forwarded, before the end-of-
+                // dispatch timer restart reaches H, whose host watch would
+                // then trip at once at Shutdown (`HostLost`). The `expired`
+                // state stays: an already-expired watch is not cleared.
+                self.host.silent = 0;
             }
             None => {}
         }

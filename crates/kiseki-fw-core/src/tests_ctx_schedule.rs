@@ -1362,3 +1362,49 @@ fn enable_right_at_the_limit_restarts_the_timer_first() {
         );
     });
 }
+
+/// Audit finding 6: lowering the host-loss timeout must not trip it at
+/// once. A silence just over the new, lower limit but under the old
+/// default is accumulated, then the host sets a lower timeout; the
+/// interrupt is forced in right after L queued the set for H
+/// (`Point::SendH`), before the end-of-dispatch timer restart reaches H,
+/// and H's host watch runs: with the silence carried over this raises
+/// `HostLost` at Shutdown severity. The set must zero the silence first.
+#[test]
+#[cfg_attr(miri, ignore = "100 000 ticks over the interrupt hand-off")]
+fn lowering_the_timeout_does_not_trip_an_already_long_silence() {
+    with_ctx(0, 0, |h| {
+        // Energise a motor so the trip would be a `HostLost` fault.
+        h.enable(0);
+        h.settle();
+        assert!(h.l.motor_enabled(0));
+        // 1.2 s of silence: above the 1 s minimum, below the 5 s default.
+        let r = CHORE_ROTATION.len() as u32;
+        let silent = 1_200_000 / PERIOD; // 1 MHz device clock
+        for _ in 0..silent {
+            h.tick();
+        }
+        h.pump();
+        assert!(h.seen.faults.is_empty(), "{:?}", h.seen.faults);
+        assert!(h.l.motor_enabled(0));
+        h.sched.borrow_mut().forced = Some((Point::SendH, std::vec![Op::Tick; 8 * r as usize]));
+        h.req(
+            HostTimeoutEp::REQ_ID,
+            &Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)),
+        );
+        assert!(
+            h.sched.borrow().forced.is_none(),
+            "the forced preemption ran"
+        );
+        h.settle();
+        assert!(
+            !h.seen.faults.iter().any(|f| f.code == FaultCode::HostLost),
+            "{:?}",
+            h.seen.faults
+        );
+        assert!(
+            h.l.motor_enabled(0),
+            "released by a timer the set should have restarted"
+        );
+    });
+}
