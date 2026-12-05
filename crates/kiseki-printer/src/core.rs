@@ -584,9 +584,8 @@ impl Shared {
     }
 
     /// Keep the latch across a restart (best effort: a write error is an
-    /// event, the in-memory latch holds regardless).
-    /// A write error is an event and is added to the latch reason in the
-    /// state (the in-memory latch holds regardless). Returns the error.
+    /// event and is added to the latch reason in the state; the in-memory
+    /// latch holds regardless). Returns the error.
     fn persist_latch(&self, why: &str) -> Option<String> {
         let p = self.latch_file.as_ref()?;
         let Err(e) = std::fs::write(p, format!("{why}\n")) else {

@@ -54,10 +54,11 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     cortex_m::asm::udf()
 }
 
-// The only `unsafe` in this crate (user decision 2026-11-27): cortex-m-rt
-// requires HardFault and the default handler to be declared `unsafe fn`.
-// They do nothing unsafe themselves: interrupts off, the same register
-// writes as the panic handler (heater, PWM output, driver enable and STEP pins to
+// One of this crate's `unsafe` items, listed in the `unsafe` register in
+// docs/decisions.md (user decision 2026-11-27): cortex-m-rt requires
+// HardFault and the default handler to be declared `unsafe fn`. They do
+// nothing unsafe themselves: interrupts off, the same register writes as
+// the panic handler (heater, PWM output, driver enable and STEP pins to
 // their safe levels), then spin. With the IWDG running it resets the chip
 // about 0.5 s later; without it the pins stay safe. Before this a
 // non-panic HardFault spun in cortex-m-rt's default handler with every pin

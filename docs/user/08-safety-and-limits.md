@@ -62,7 +62,7 @@ Consequences:
 | panic or processor fault | heater, PWM output, enable and STEP pins forced inactive |
 | the motion interrupt dies / the supervisor hangs | outputs safe after 100 ms / heaters off after 300 ms |
 | extruding with a cold hotend | refused below `min-extrude-temp` |
-| extruding after the hotend target was dropped below `min-extrude-temp` (`M104 S0`, `TURN_OFF_HEATERS`, a fault then `recover`) while the nozzle is still hot | a machine fault (cold extrusion, `recover` needed); set a target again (`M104`/`M109`) first |
+| extruding after the hotend target was dropped below `min-extrude-temp` (`M104 S0`, `TURN_OFF_HEATERS`, a fault then `recover`) while the nozzle is still hot | a machine fault (cold extrusion, `recover` needed); set a target at or above `min-extrude-temp` again (`M104`/`M109`) first; a standby target below it still faults |
 
 ### The watchdog and heating
 

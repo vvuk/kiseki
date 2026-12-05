@@ -15,10 +15,11 @@
 //! on the status LED; defmt logs go over RTT.
 #![no_std]
 #![no_main]
-// `deny`, not `forbid`: the exceptions, each allowed on its item and listed
-// in docs/decisions.md, are the HardFault/default exception handlers in
-// panic.rs (the runtime requires `unsafe fn`) and the defmt global logger
-// in logger.rs (RTT control block symbol, `Sync` impls, the frame state).
+// `deny`, not `forbid`: each `unsafe` use is allowed on its own item and
+// listed in the `unsafe` register in docs/decisions.md (the exception
+// handlers in panic.rs, the defmt logger and ring in logger.rs, the
+// step-event player in step_events.rs, the chip priority switches in
+// chip/g0.rs and chip/h7.rs, and the RAM copy in ramtext.rs).
 #![deny(unsafe_code)]
 
 mod adc;

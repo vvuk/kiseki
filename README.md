@@ -29,11 +29,12 @@ without issues; not yet ready for general printing.
   in deterministic virtual time, much faster than real time; `--realtime`
   forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
   shows a simulated print.
-- The host daemon's first slice runs on the simulator only
-  (`kiseki-printer --sim`, `kiseki-cli`, a web control page;
-  `docs/user/09-daemon.md`).
-- Not started: the daemon on real devices, pressure advance, input
-  shaping.
+- The host daemon (`kiseki-printer`, `kiseki-cli`, a web control page)
+  runs against real devices too: bring-up from the config, moves, heating,
+  uploads, the client, console, TUI and web pages; `docs/user/09-daemon.md`.
+- Pressure advance and input shaping are implemented (simulator-tested;
+  their hardware tests are still open). `docs/dev/12-status.md` is the
+  current account.
 
 ## Build and test
 
