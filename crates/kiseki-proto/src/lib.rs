@@ -80,6 +80,12 @@ pub const fn tick_diff(a: Tick, b: Tick) -> i32 {
     a.wrapping_sub(b) as i32
 }
 
+/// Wrapping tick `t` extended to the 64-bit count nearest `near` (both
+/// within 2^31 ticks of each other).
+pub const fn extend_tick(t: Tick, near: u64) -> u64 {
+    near.wrapping_add_signed(t.wrapping_sub(near as u32) as i32 as i64)
+}
+
 // ---------------------------------------------------------------- identify
 
 /// Physical layer of the link an Identify reply came over (the link the
@@ -2673,16 +2679,23 @@ pub fn decode<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, CodecError> {
     }
 }
 
-/// Is header key `k` the key `key`?
-pub fn key_matches(k: &WireKey, key: WireKey) -> bool {
-    *k == key
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// The one wrap rule every tick extender uses (host clock model, the
+    /// machine's stream completions).
+    #[test]
+    fn extend_tick_takes_the_nearest_wrap() {
+        const WRAP: u64 = 1 << 32;
+        assert_eq!(extend_tick(5, 3), 5);
+        assert_eq!(extend_tick(3, WRAP + 10), WRAP + 3);
+        assert_eq!(extend_tick(7, WRAP - 2), WRAP + 7);
+        assert_eq!(extend_tick(u32::MAX - 1, WRAP + 4), WRAP - 2);
+        assert_eq!(extend_tick(100, 3 * WRAP + 90), 3 * WRAP + 100);
+    }
 
     /// The host-liveness table, pinned (ksk-ah7s): a new endpoint or
     /// host -> device topic fails here until its class is written down.
@@ -2823,7 +2836,7 @@ mod tests {
         let mut buf = [0u8; MIN_LINK_MESSAGE];
         let n = encode(&mut buf, Enqueue::REQ_ID, 9, &msg).unwrap();
         let (hdr, body) = split(&buf[..n]).unwrap();
-        assert!(key_matches(&hdr.key, Enqueue::REQ_ID));
+        assert!(hdr.key == Enqueue::REQ_ID);
         assert_eq!(hdr.seq_no, VarSeq::Seq1(9));
         assert_eq!(decode::<EnqueueSegment>(body).unwrap(), msg);
     }

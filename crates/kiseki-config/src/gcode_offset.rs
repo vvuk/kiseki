@@ -6,7 +6,6 @@
 //! (`SET_GCODE_OFFSET`, `docs/gcode-offset-proposal.md` section 5).
 
 use crate::Origin;
-use crate::ztilt::ranged;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
@@ -49,7 +48,7 @@ pub(crate) fn gcode_offset(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<GcodeOff
         }
         let r: Option<()> = (|| {
             match c.name().value() {
-                "max-change" => g.max_change = ranged(ctx, c, 0.0, 1000.0)?,
+                "max-change" => g.max_change = ranged_nonzero(ctx, c, 0.0, 1000.0)?,
                 _ => {
                     unknown_child(ctx, "gcode-offset", c, CHILDREN);
                     return None;

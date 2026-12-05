@@ -80,7 +80,7 @@ impl Out {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
-            if key_matches(&h.key, key) {
+            if h.key == key {
                 r.push(decode::<T>(b).unwrap());
                 false
             } else {
@@ -801,8 +801,8 @@ fn topic_sequence_is_one_counter_across_cores() {
     let (mut seqs, mut from_m, mut from_l) = (Vec::new(), 0, 0);
     for m in &o.0 {
         let (h, _) = split(m).unwrap();
-        let is_m = m_keys.iter().any(|k| key_matches(&h.key, *k));
-        let is_l = l_keys.iter().any(|k| key_matches(&h.key, *k));
+        let is_m = m_keys.contains(&h.key);
+        let is_l = l_keys.contains(&h.key);
         if is_m || is_l {
             from_m += usize::from(is_m);
             from_l += usize::from(is_l);

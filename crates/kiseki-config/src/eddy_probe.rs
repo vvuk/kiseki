@@ -762,19 +762,6 @@ pub(crate) struct RawEddyProbe {
     pub(crate) origin: Origin,
 }
 
-fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
-    shape(ctx, c, 1, &[], false);
-    let v = child_f64(ctx, c)?;
-    if !v.is_finite() || !(lo..=hi).contains(&v) {
-        ctx.err(
-            c.span().offset(),
-            format!("`{}` {v} is outside {lo}..={hi}", c.name().value()),
-        );
-        return None;
-    }
-    Some(v)
-}
-
 fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128> {
     shape(ctx, c, 1, &[], false);
     let v = arg(ctx, c, 0, "an integer").and_then(|e| v_int::<i128>(ctx, e))?;

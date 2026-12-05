@@ -2105,8 +2105,7 @@ impl Inner {
                         }
                     }
                     Event::Response { key, seq, body, at }
-                        if key_matches(&key, GetClock::RESP_ID)
-                            || key_matches(&key, HostAliveEp::RESP_ID) =>
+                        if key == GetClock::RESP_ID || key == HostAliveEp::RESP_ID =>
                     {
                         if let (VarSeq::Seq1(s), Some((want, t0))) = (seq, rd.sample)
                             && s == want
@@ -2120,9 +2119,9 @@ impl Inner {
                         }
                     }
                     Event::Response { key, seq, body, .. }
-                        if key_matches(&key, StartStream::RESP_ID)
-                            || key_matches(&key, Enqueue::RESP_ID)
-                            || key_matches(&key, EnqueueEnd::RESP_ID) =>
+                        if key == StartStream::RESP_ID
+                            || key == Enqueue::RESP_ID
+                            || key == EnqueueEnd::RESP_ID =>
                     {
                         let VarSeq::Seq1(s) = seq else { continue };
                         // In order: a lost reply never hands a later one to
@@ -2335,8 +2334,7 @@ impl Inner {
 /// count nearest `near` (both within 2^31 ticks of each other: probes run
 /// within a queue's time of the reference).
 pub(crate) fn extend_ticks(got: u32, near: u64) -> u64 {
-    let d = got.wrapping_sub(near as u32) as i32;
-    near.wrapping_add_signed(i64::from(d))
+    kiseki_proto::extend_tick(got, near)
 }
 
 /// Encoded size (header included) of a stream start.

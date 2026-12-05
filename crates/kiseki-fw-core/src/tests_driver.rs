@@ -125,7 +125,7 @@ impl Out {
         let mut found: Vec<Vec<u8>> = self
             .0
             .drain(..)
-            .filter(|m| key_matches(&split(m).unwrap().0.key, key))
+            .filter(|m| split(m).unwrap().0.key == key)
             .collect();
         assert_eq!(found.len(), 1, "expected one message");
         let m = found.remove(0);

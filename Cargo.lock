@@ -808,7 +808,6 @@ dependencies = [
  "kiseki-flash",
  "kiseki-fw-support",
  "kiseki-kdl",
- "kiseki-proto",
  "kiseki-time",
  "kiseki-uf2",
 ]

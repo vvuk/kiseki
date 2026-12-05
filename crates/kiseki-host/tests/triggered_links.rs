@@ -101,7 +101,7 @@ impl SendStall {
         let mut since = self.since.lock().unwrap();
         if since.is_none()
             && self.armed.load(Ordering::Relaxed)
-            && split(msg).is_ok_and(|(h, _)| key_matches(&h.key, StartStream::REQ_ID))
+            && split(msg).is_ok_and(|(h, _)| h.key == StartStream::REQ_ID)
         {
             *since = Some(Instant::now());
             drop(since);
@@ -140,7 +140,7 @@ impl<T: LinkTx> LinkTx for DropStopsTx<T> {
             return Ok(());
         }
         if let Ok((h, _)) = split(msg)
-            && key_matches(&h.key, GroupStopTopic::TOPIC_ID)
+            && h.key == GroupStopTopic::TOPIC_ID
         {
             let n = self.n.load(Ordering::Relaxed);
             if n > 0 {

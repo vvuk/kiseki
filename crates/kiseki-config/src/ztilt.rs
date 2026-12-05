@@ -75,23 +75,6 @@ pub struct ZTiltConfig {
     pub origin: Origin,
 }
 
-pub(crate) fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
-    shape(ctx, c, 1, &[], false);
-    let v = child_f64(ctx, c)?;
-    if !v.is_finite() || !(lo..=hi).contains(&v) || v == 0.0 && lo == 0.0 {
-        ctx.err(
-            c.span().offset(),
-            format!(
-                "`{}` {v} is outside {lo}..={hi}{}",
-                c.name().value(),
-                if lo == 0.0 { " (and not 0)" } else { "" }
-            ),
-        );
-        return None;
-    }
-    Some(v)
-}
-
 pub(crate) fn int(ctx: &mut Ctx<'_>, c: &KdlNode, lo: u32, hi: u32) -> Option<u32> {
     shape(ctx, c, 1, &[], false);
     let v = arg(ctx, c, 0, "an integer").and_then(|e| v_int::<i128>(ctx, e))?;
@@ -141,11 +124,13 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
                     let y = arg(ctx, c, 1, "the nozzle Y").and_then(|e| v_finite(ctx, e))?;
                     z.points.push((x, y));
                 }
-                "tolerance" => z.tolerance = ranged(ctx, c, 0.0, 1.0)?,
+                "tolerance" => z.tolerance = ranged_nonzero(ctx, c, 0.0, 1.0)?,
                 "max-iterations" => z.max_iterations = int(ctx, c, 1, 20)?,
-                "max-correction" => z.max_correction = ranged(ctx, c, 0.0, 20.0)?,
-                "max-total-correction" => z.max_total_correction = ranged(ctx, c, 0.0, 50.0)?,
-                "max-skew" => z.max_skew = Some(ranged(ctx, c, 0.0, 50.0)?),
+                "max-correction" => z.max_correction = ranged_nonzero(ctx, c, 0.0, 20.0)?,
+                "max-total-correction" => {
+                    z.max_total_correction = ranged_nonzero(ctx, c, 0.0, 50.0)?
+                }
+                "max-skew" => z.max_skew = Some(ranged_nonzero(ctx, c, 0.0, 50.0)?),
                 _ => {
                     unknown_child(ctx, "z-tilt", c, ZTILT_CHILDREN);
                     return None;

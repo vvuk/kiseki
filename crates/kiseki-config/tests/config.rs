@@ -1913,6 +1913,11 @@ fn trident_text() -> String {
     std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
 }
 
+fn ender_text() -> String {
+    std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+        .unwrap()
+}
+
 fn trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
     let t = edit(trident_text());
     errors(test, &[("printer.kdl", &t)])
@@ -2017,6 +2022,118 @@ fn z_tilt_diagnostics() {
     let t = format!("{MIN}z-tilt {{ pivot \"z\" 0 0; point 0 0; point 100 0; point 0 100; }}\n");
     let e = errors("zt-one-motor", &[("printer.kdl", &t)]);
     assert!(has(&e, "at least three Z motors"));
+}
+
+/// One `ranged` rule for every node: 0 is accepted only where it means
+/// something. The eddy probe already accepts `calibrate { settle-ms 0 }`
+/// (no wait after a step). Every other key, `probing { settle-ms }`
+/// included, keeps refusing 0 with the one message, the "(and not 0)"
+/// suffix.
+#[test]
+fn ranged_zero_is_accepted_only_where_it_means_something() {
+    let ender = ender_text();
+    let cal = ender.replace(
+        "        speed 2\n",
+        "        speed 2\n        settle-ms 0\n",
+    );
+    assert_ne!(cal, ender);
+    load("zero-calibrate", &[("printer.kdl", &cal)]).unwrap();
+
+    // A fade that starts at bed level means something too.
+    let t = trident_text().replace("fade-start 1 ", "fade-start 0 ");
+    load("zero-fade-start", &[("printer.kdl", &t)]).unwrap();
+
+    for (t, from, to, key) in [
+        ("zero-settle", "settle-ms 50", "settle-ms 0", "settle-ms"),
+        ("zero-dwell", "dwell-ms 100", "dwell-ms 0", "dwell-ms"),
+        (
+            "zero-spread",
+            "sample-tolerance 0.01",
+            "sample-tolerance 0",
+            "sample-tolerance",
+        ),
+    ] {
+        let e = ender.replace(from, to);
+        assert_ne!(e, ender, "{t}");
+        let e = errors(t, &[("printer.kdl", &e)]);
+        assert!(
+            has(&e, &format!("`{key}` 0 is outside")) && has(&e, "and not 0"),
+            "{t}: {e:?}"
+        );
+    }
+    for (t, from, to, key) in [
+        ("zero-speed", "speed 150", "speed 0", "speed"),
+        ("zero-lift", "    lift 10 ", "    lift 0 ", "lift"),
+        (
+            "zero-probe-speed",
+            "probe-speed 5",
+            "probe-speed 0",
+            "probe-speed",
+        ),
+        (
+            "zero-retract",
+            "sample-retract 2",
+            "sample-retract 0",
+            "sample-retract",
+        ),
+        (
+            "zero-ztilt-tol",
+            "    tolerance 0.01",
+            "    tolerance 0",
+            "tolerance",
+        ),
+        (
+            "zero-max-correction",
+            "max-correction 2 ",
+            "max-correction 0 ",
+            "max-correction",
+        ),
+        (
+            "zero-max-total",
+            "max-total-correction 4 ",
+            "max-total-correction 0 ",
+            "max-total-correction",
+        ),
+        ("zero-max-skew", "max-skew 4 ", "max-skew 0 ", "max-skew"),
+        (
+            "zero-max-range",
+            "max-range 1 ",
+            "max-range 0 ",
+            "max-range",
+        ),
+        ("zero-fade-end", "fade-end 10 ", "fade-end 0 ", "fade-end"),
+        (
+            "zero-mesh-tol",
+            "    tolerance 0.005 ",
+            "    tolerance 0 ",
+            "tolerance",
+        ),
+    ] {
+        let e = trident_errors(t, |s| s.replace(from, to));
+        assert!(
+            has(&e, &format!("`{key}` 0 is outside")) && has(&e, "and not 0"),
+            "{t}: {e:?}"
+        );
+    }
+
+    // Out of range says that 0 is refused as well.
+    for (t, from, to, msg) in [
+        (
+            "neg-ztilt-tol",
+            "    tolerance 0.01",
+            "    tolerance -1",
+            "`tolerance` -1 is outside 0..=1 (and not 0)",
+        ),
+        (
+            "big-max-range",
+            "max-range 1 ",
+            "max-range 20 ",
+            "`max-range` 20 is outside 0..=10 (and not 0)",
+        ),
+    ] {
+        let e = trident_errors(t, |s| s.replace(from, to));
+        assert!(has(&e, msg), "{t}: {e:?}");
+    }
 }
 
 #[test]

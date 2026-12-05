@@ -460,11 +460,16 @@ fn words(s: &str) -> Result<Vec<(char, String)>, String> {
     Ok(out)
 }
 
-fn num(letter: char, v: &str) -> Result<f64, String> {
+/// `v` as a finite f64, or the message `what` builds.
+fn finite(v: &str, what: impl FnOnce() -> String) -> Result<f64, String> {
     v.parse::<f64>()
         .ok()
         .filter(|f| f.is_finite())
-        .ok_or_else(|| format!("{letter} needs a number, found `{v}`"))
+        .ok_or_else(what)
+}
+
+fn num(letter: char, v: &str) -> Result<f64, String> {
+    finite(v, || format!("{letter} needs a number, found `{v}`"))
 }
 
 /// The command word of a classic line (one `line::classify` found
@@ -552,10 +557,7 @@ fn extended(name: &str, args: &[Arg]) -> Result<Command, String> {
         let (k, v) = (k.as_str(), v.as_str());
         let key = k.to_ascii_uppercase();
         let number = || -> Result<f64, String> {
-            v.parse::<f64>()
-                .ok()
-                .filter(|f| f.is_finite())
-                .ok_or_else(|| format!("{name}: {key} needs a number, found `{v}`"))
+            finite(v, || format!("{name}: {key} needs a number, found `{v}`"))
         };
         match (pa, key.as_str()) {
             (true, "ADVANCE") => advance = Some(number()?),
@@ -615,11 +617,7 @@ fn parse_velocity_limit(args: &[Arg]) -> Result<Command, String> {
     let mut ignored: Vec<String> = Vec::new();
     for (k, v) in &kv(NAME, args, &[], "")? {
         let key = k.to_ascii_uppercase();
-        let n = v
-            .parse::<f64>()
-            .ok()
-            .filter(|f| f.is_finite())
-            .ok_or_else(|| format!("{NAME}: {key} needs a number, found `{v}`"))?;
+        let n = finite(v, || format!("{NAME}: {key} needs a number, found `{v}`"))?;
         let positive = |zero: bool| -> Result<f64, String> {
             if n > 0.0 || (zero && n == 0.0) {
                 Ok(n)
@@ -972,13 +970,11 @@ fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
                 if speed.is_some() {
                     return Err(format!("FORCE_MOVE: `{k}` given twice"));
                 }
-                let s = v
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|s| s.is_finite() && *s > 0.0)
-                    .ok_or_else(|| {
-                        format!("FORCE_MOVE: SPEED must be a speed above 0 mm/s, got `{v}`")
-                    })?;
+                let bad = || format!("FORCE_MOVE: SPEED must be a speed above 0 mm/s, got `{v}`");
+                let s = finite(v, bad)?;
+                if s <= 0.0 {
+                    return Err(bad());
+                }
                 speed = Some(s);
                 continue;
             }
@@ -987,11 +983,9 @@ fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
         if d[i].is_some() {
             return Err(format!("FORCE_MOVE: `{k}` given twice"));
         }
-        let x = v
-            .parse::<f64>()
-            .ok()
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| format!("FORCE_MOVE: {k} must be a distance in mm, got `{v}`"))?;
+        let x = finite(v, || {
+            format!("FORCE_MOVE: {k} must be a distance in mm, got `{v}`")
+        })?;
         d[i] = Some(x);
     }
     if d.iter().all(Option::is_none) {

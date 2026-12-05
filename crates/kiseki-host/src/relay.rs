@@ -491,7 +491,7 @@ impl Shared {
         let Ok((hdr, body)) = split(msg) else {
             return true;
         };
-        if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_ID) {
+        if hdr.key == GroupStoppedTopic::TOPIC_ID {
             if let Ok(s) = decode::<GroupStopped>(body)
                 && let Some(r) = self.find_one(|r| r.group == s.group)
             {
@@ -506,8 +506,8 @@ impl Shared {
             }
             return true;
         }
-        let is_trig = key_matches(&hdr.key, TriggeredTopic::TOPIC_ID);
-        let is_alive = key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID);
+        let is_trig = hdr.key == TriggeredTopic::TOPIC_ID;
+        let is_alive = hdr.key == TriggerAliveTopic::TOPIC_ID;
         if !is_trig && !is_alive {
             return true;
         }
@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     fn is_stop(m: &[u8]) -> bool {
-        split(m).is_ok_and(|(h, _)| key_matches(&h.key, GroupStopTopic::TOPIC_ID))
+        split(m).is_ok_and(|(h, _)| h.key == GroupStopTopic::TOPIC_ID)
     }
 
     fn trigger(dev: &mut MemLink, group: GroupRef) -> Instant {

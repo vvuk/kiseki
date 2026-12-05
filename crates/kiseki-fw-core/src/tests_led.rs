@@ -398,7 +398,7 @@ fn an_image_without_the_led_code_answers_unknown_key_and_ignores_writes() {
     let n = encode(&mut buf, LedInfoEp::REQ_ID, 7, &()).unwrap();
     d.handle(&buf[..n], &mut out);
     let (h, b) = split(&out.0[0]).unwrap();
-    assert!(key_matches(&h.key, ERROR_KEY));
+    assert!(h.key == ERROR_KEY);
     assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
     let w = LedWrite {
         chain: 0,

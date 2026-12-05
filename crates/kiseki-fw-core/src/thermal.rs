@@ -753,7 +753,7 @@ fn check(h: &mut HeaterState, c: &HeaterConfig, r: u16) -> Option<(FaultCode, u3
     {
         return Some((FaultCode::SensorJump, (u32::from(p) << 16) | u32::from(r)));
     }
-    if h.duty > 0 && c.stuck_reports > 0 && prev == Some(r) {
+    if h.duty > 0 && prev == Some(r) {
         h.stuck = h.stuck.saturating_add(1);
         if h.stuck >= c.stuck_reports {
             return Some((FaultCode::SensorStuck, u32::from(r)));
@@ -796,8 +796,7 @@ fn no_weaker(old: &HeaterConfig, new: &HeaterConfig) -> bool {
         && new.raw_max <= old.raw_max
         && new.max_duty <= old.max_duty
         && new.max_jump <= old.max_jump
-        && (old.stuck_reports == 0
-            || (new.stuck_reports != 0 && new.stuck_reports <= old.stuck_reports))
+        && new.stuck_reports <= old.stuck_reports
         && new.runaway.min_duty <= old.runaway.min_duty
         && new.runaway.window_ms <= old.runaway.window_ms
         && new.runaway.min_rise >= old.runaway.min_rise

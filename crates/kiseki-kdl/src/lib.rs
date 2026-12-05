@@ -628,6 +628,38 @@ pub fn child_f64(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
     v_finite(ctx, e)
 }
 
+/// A single-number child value in `lo..=hi` (`max-velocity 300`).
+pub fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
+    let v = child_f64(ctx, c)?;
+    if !(lo..=hi).contains(&v) {
+        ctx.err(
+            c.span().offset(),
+            format!("`{}` {v} is outside {lo}..={hi}", c.name().value()),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+/// As [`ranged`], and not 0: for a value where 0 has no meaning (a speed,
+/// a tolerance that must be reachable). 0 elsewhere is the caller's call.
+pub fn ranged_nonzero(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
+    let v = child_f64(ctx, c)?;
+    // One message for both refusals, so an out-of-range value also says
+    // that 0 is refused.
+    if !(lo..=hi).contains(&v) || v == 0.0 {
+        ctx.err(
+            c.span().offset(),
+            format!(
+                "`{}` {v} is outside {lo}..={hi} (and not 0)",
+                c.name().value()
+            ),
+        );
+        return None;
+    }
+    Some(v)
+}
+
 /// Names may not contain `.`, `:` or `@`, which the reference syntax uses.
 pub fn name_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<String> {
     let e = arg(ctx, node, 0, "a name")?;

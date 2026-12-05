@@ -467,18 +467,6 @@ fn max_power(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
 /// connect-time one.
 pub const MAX_PWM_OUTPUTS: u8 = 4;
 
-fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
-    let v = child_f64(ctx, c)?;
-    if !(lo..=hi).contains(&v) {
-        ctx.err(
-            c.span().offset(),
-            format!("`{}` {v} is outside {lo}..={hi}", c.name().value()),
-        );
-        return None;
-    }
-    Some(v)
-}
-
 fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(String, Curve)> {
     let kind = str_arg(ctx, c, 0, "the sensor type")?;
     let off = c.span().offset();

@@ -45,7 +45,7 @@ impl<L: Link> Cutter<L> {
     fn note_rx(&self, buf: &[u8], r: &Option<usize>) {
         if let Some(n) = *r
             && let Ok((h, _)) = split(&buf[..n])
-            && key_matches(&h.key, ERROR_KEY)
+            && h.key == ERROR_KEY
         {
             self.log.lock().unwrap().push(Seen::ErrorReply);
         }
@@ -59,7 +59,7 @@ impl<L: Link> Link for Cutter<L> {
     }
     fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
         if let Ok((h, body)) = split(msg)
-            && (key_matches(&h.key, Enqueue::REQ_ID) || key_matches(&h.key, EnqueueEnd::REQ_ID))
+            && (h.key == Enqueue::REQ_ID || h.key == EnqueueEnd::REQ_ID)
             && let Ok(e) = decode::<EnqueueSegment>(body)
         {
             self.n += 1;
@@ -194,7 +194,7 @@ fn error_reply_to_an_enqueue_ends_the_stream() {
         .iter()
         .filter(|e| match e {
             Event::Response { key, body, .. }
-                if key_matches(key, Enqueue::RESP_ID) || key_matches(key, EnqueueEnd::RESP_ID) =>
+                if *key == Enqueue::RESP_ID || *key == EnqueueEnd::RESP_ID =>
             {
                 matches!(
                     decode::<EnqueueResult>(body),

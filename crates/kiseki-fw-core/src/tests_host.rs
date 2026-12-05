@@ -73,7 +73,7 @@ impl Out {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
-            if key_matches(&h.key, key) {
+            if h.key == key {
                 r.push(decode::<T>(b).unwrap());
                 false
             } else {
@@ -551,7 +551,7 @@ fn an_image_without_the_eddy_probe_answers_stats_as_an_unknown_key() {
     send(&mut d, &mut o, kiseki_proto::EddyProbeStatsEp::REQ_ID, &0u8);
     assert_eq!(o.0.len(), 1);
     let (h, b) = split(&o.0[0]).unwrap();
-    assert!(key_matches(&h.key, ERROR_KEY));
+    assert!(h.key == ERROR_KEY);
     assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
 }
 

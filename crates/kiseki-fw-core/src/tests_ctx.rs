@@ -192,13 +192,10 @@ fn ctx_topics_are_numbered_by_l_without_gaps() {
         .iter()
         .filter_map(|m| {
             let (h, _) = split(m).unwrap();
-            topics
-                .iter()
-                .any(|k| key_matches(&h.key, *k))
-                .then(|| match h.seq_no {
-                    VarSeq::Seq1(s) => s,
-                    _ => panic!("topic with a wide seq"),
-                })
+            topics.contains(&h.key).then(|| match h.seq_no {
+                VarSeq::Seq1(s) => s,
+                _ => panic!("topic with a wide seq"),
+            })
         })
         .collect();
     let keys: Vec<WireKey> = r.out.0.iter().map(|m| split(m).unwrap().0.key).collect();

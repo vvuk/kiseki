@@ -174,12 +174,6 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         }
     }
 
-    /// Hand a message to L (which numbers, serialises and sends it).
-    /// `false` (and counted) when the ring is full.
-    fn hand(&mut self, p: &mut HousePort<'_, M, Q>, m: HouseMsg) -> bool {
-        p.hand(m)
-    }
-
     /// The next item of [`CHORE_ROTATION`] (advances the rotation).
     pub(crate) fn next_chore(&mut self) -> Chore {
         const _: () = assert!(CHORE_ROTATION.len() == 8);
@@ -567,7 +561,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             };
             // Reported once L sent it (an acknowledgement comes back);
             // L returns a Credit it could not send.
-            if self.hand(p, HouseMsg::Credit(c))
+            if p.hand(HouseMsg::Credit(c))
                 && let (Some(d), Some(h)) = (self.credit_due.get_mut(i), self.handed.get_mut(i))
             {
                 *d = false;
@@ -625,7 +619,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             );
         }
         if let Some(r) = report {
-            let _ = self.hand(p, HouseMsg::Thermal(r));
+            let _ = p.hand(HouseMsg::Thermal(r));
         }
         p.hw()
             .set_heaters_active(p.tok(), self.thermal.any_active());
@@ -672,7 +666,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
                     samples: s.buf,
                 };
                 s.fill = 0;
-                let _ = self.hand(p, HouseMsg::Sensor(b));
+                let _ = p.hand(HouseMsg::Sensor(b));
             }
             if let Some(slot) = self.sensors.get_mut(i) {
                 *slot = s;

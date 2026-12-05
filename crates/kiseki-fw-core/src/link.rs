@@ -151,10 +151,10 @@ impl<const M: usize> EnqueuePrep<M> {
 pub(crate) fn segment_request(msg: &[u8]) -> Option<(u8, Segment)> {
     let (hdr, body) = split(msg).ok()?;
     let k = &hdr.key;
-    let (motor, w) = if key_matches(k, StartStream::REQ_ID) {
+    let (motor, w) = if *k == StartStream::REQ_ID {
         let r = decode::<StreamStart>(body).ok()?;
         (r.motor, r.segment)
-    } else if key_matches(k, Enqueue::REQ_ID) || key_matches(k, EnqueueEnd::REQ_ID) {
+    } else if *k == Enqueue::REQ_ID || *k == EnqueueEnd::REQ_ID {
         let r = decode::<EnqueueSegment>(body).ok()?;
         (r.motor, r.segment)
     } else {
@@ -664,7 +664,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     /// The per-motor configuration gate as M reads it.
-    fn publish_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
+    pub(crate) fn publish_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
         let mut g = 0u8;
         for i in 0..M.min(8) {
             if self.gated(hal, i as u8) {
@@ -733,10 +733,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         let restart_first = !self.not_host;
         #[cfg(not(test))]
         let restart_first = true;
-        if key_matches(k, Identify::REQ_ID) {
+        if *k == Identify::REQ_ID {
             let id = self.identity(hal);
             self.reply(out, &hdr, Identify::RESP_ID, &id);
-        } else if key_matches(k, Describe::REQ_ID) {
+        } else if *k == Describe::REQ_ID {
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
@@ -746,28 +746,28 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 uid_hash: kiseki_proto::identity::uid_hash(hal.unique_id()),
             };
             self.reply(out, &hdr, Describe::RESP_ID, &info);
-        } else if key_matches(k, GetClock::REQ_ID) {
+        } else if *k == GetClock::REQ_ID {
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, GetClock::RESP_ID, &s);
-        } else if key_matches(k, HostAliveEp::REQ_ID) {
+        } else if *k == HostAliveEp::REQ_ID {
             // The session's lifeline: the same sample, and it counts.
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, HostAliveEp::RESP_ID, &s);
-        } else if key_matches(k, ScheduleToggleEp::REQ_ID) {
+        } else if *k == ScheduleToggleEp::REQ_ID {
             req!(ScheduleToggle, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Toggle(hdr, r)
             ));
-        } else if key_matches(k, ConfigureSensor::REQ_ID) {
+        } else if *k == ConfigureSensor::REQ_ID {
             req!(SensorConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::Sensor(hdr, r)
             ));
-        } else if key_matches(k, StartStream::REQ_ID) {
+        } else if *k == StartStream::REQ_ID {
             req!(StreamStart, |r| {
                 let q = SegReq {
                     motor: r.motor,
@@ -779,8 +779,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 let res = self.enqueue(hal, p, q);
                 self.reply(out, &hdr, StartStream::RESP_ID, &res);
             });
-        } else if key_matches(k, Enqueue::REQ_ID) || key_matches(k, EnqueueEnd::REQ_ID) {
-            let end = key_matches(k, EnqueueEnd::REQ_ID);
+        } else if *k == Enqueue::REQ_ID || *k == EnqueueEnd::REQ_ID {
+            let end = *k == EnqueueEnd::REQ_ID;
             let resp = if end {
                 EnqueueEnd::RESP_ID
             } else {
@@ -797,16 +797,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 let res = self.enqueue(hal, p, q);
                 self.reply(out, &hdr, resp, &res);
             });
-        } else if key_matches(k, Position::REQ_ID) {
+        } else if *k == Position::REQ_ID {
             req!(GetPosition, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Position(hdr, r.motor)
             ));
-        } else if key_matches(k, HaltEp::REQ_ID) {
+        } else if *k == HaltEp::REQ_ID {
             self.forward_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
-        } else if key_matches(k, ClearFaultEp::REQ_ID) {
+        } else if *k == ClearFaultEp::REQ_ID {
             let cleared = self.clear_fault(p);
             // A locked-out device's fault goes out ahead of the ack (L is
             // the only fault publisher, so the order is decided here).
@@ -816,14 +816,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 cleared,
             };
             self.reply(out, &hdr, ClearFaultEp::RESP_ID, &ack);
-        } else if key_matches(k, GroupStopTopic::TOPIC_ID) {
+        } else if *k == GroupStopTopic::TOPIC_ID {
             topic!(GroupRef, |r| self.forward_m(
                 p,
                 out,
                 None,
                 MotionCmd::GroupStop(r)
             ));
-        } else if key_matches(k, GroupAliveTopic::TOPIC_ID) {
+        } else if *k == GroupAliveTopic::TOPIC_ID {
             topic!(GroupRef, |r| self.forward_m(
                 p,
                 out,
@@ -832,23 +832,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 // takes the command in (a late M must not extend it).
                 MotionCmd::GroupAlive(r, now)
             ));
-        } else if key_matches(k, GroupJoinEp::REQ_ID) {
+        } else if *k == GroupJoinEp::REQ_ID {
             req!(GroupJoin, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Join(hdr, r)
             ));
-        } else if key_matches(k, TriggerArmEp::REQ_ID) {
+        } else if *k == TriggerArmEp::REQ_ID {
             req!(TriggerArm, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Arm(hdr, r)
             ));
-        } else if key_matches(k, GroupListEp::REQ_ID) {
+        } else if *k == GroupListEp::REQ_ID {
             self.forward_m(p, out, Some(&hdr), MotionCmd::List(hdr));
-        } else if key_matches(k, InputReadEp::REQ_ID) {
+        } else if *k == InputReadEp::REQ_ID {
             let count = hal.input_count();
             let configured = self.inputs_configured;
             let mut levels = 0u32;
@@ -867,12 +867,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     configured,
                 },
             );
-        } else if key_matches(k, InputConfigEp::REQ_ID) {
+        } else if *k == InputConfigEp::REQ_ID {
             req!(InputConfig, |r| {
                 let res = self.configure_input(hal, p, r);
                 self.reply(out, &hdr, InputConfigEp::RESP_ID, &res);
             });
-        } else if key_matches(k, MotorEnableEp::REQ_ID) {
+        } else if *k == MotorEnableEp::REQ_ID {
             req!(MotorEnable, |r| {
                 if restart_first {
                     p.lw().heard_now(p.tok(), hal.now());
@@ -891,12 +891,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     },
                 );
             });
-        } else if key_matches(k, DriverInfoEp::REQ_ID) {
+        } else if *k == DriverInfoEp::REQ_ID {
             req!(u8, |motor| {
                 let res = self.driver_info(hal, motor);
                 self.reply(out, &hdr, DriverInfoEp::RESP_ID, &res);
             });
-        } else if key_matches(k, DriverRegEp::REQ_ID) {
+        } else if *k == DriverRegEp::REQ_ID {
             req!(DriverReg, |r| {
                 let write = r.write.is_some();
                 if let Err(e) = self.driver_request(hal, p, hdr, r) {
@@ -907,34 +907,34 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     writes = write;
                 }
             });
-        } else if key_matches(k, DriverAttachEp::REQ_ID) {
+        } else if *k == DriverAttachEp::REQ_ID {
             req!(DriverAttach, |r| {
                 let res = self.driver_attach(hal, p, r);
                 self.reply(out, &hdr, DriverAttachEp::RESP_ID, &res);
             });
-        } else if key_matches(k, DriverConfiguredEp::REQ_ID) {
+        } else if *k == DriverConfiguredEp::REQ_ID {
             req!(DriverConfigured, |r| {
                 let res = self.driver_configured(hal, p, out, r);
                 self.reply(out, &hdr, DriverConfiguredEp::RESP_ID, &res);
             });
-        } else if key_matches(k, GroupDisarmEp::REQ_ID) {
+        } else if *k == GroupDisarmEp::REQ_ID {
             req!(GroupRef, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Disarm(hdr, r)
             ));
-        } else if key_matches(k, ThermalInfoEp::REQ_ID) {
+        } else if *k == ThermalInfoEp::REQ_ID {
             self.forward_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
         } else if cfg!(feature = "bench")
             && self.cfg.bench
-            && (key_matches(k, HeaterConfigEp::REQ_ID) || key_matches(k, PwmConfigEp::REQ_ID))
+            && (*k == HeaterConfigEp::REQ_ID || *k == PwmConfigEp::REQ_ID)
         {
             // Bench image: nothing heats or blows. Configuring a heater
             // arms it and a fan link can force a PWM output on, so both are
             // refused; the thermal chore still samples and reports.
             let res: ThermalResult = Err(ThermalError::Bench);
-            let id = if key_matches(k, HeaterConfigEp::REQ_ID) {
+            let id = if *k == HeaterConfigEp::REQ_ID {
                 HeaterConfigEp::RESP_ID
             } else {
                 PwmConfigEp::RESP_ID
@@ -942,80 +942,80 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             self.reply(out, &hdr, id, &res);
         } else if cfg!(feature = "bench")
             && self.cfg.bench
-            && (key_matches(k, HeaterSetTopic::TOPIC_ID) || key_matches(k, PwmSetTopic::TOPIC_ID))
+            && (*k == HeaterSetTopic::TOPIC_ID || *k == PwmSetTopic::TOPIC_ID)
         {
             // Bench image: heater and PWM output commands are dropped.
-        } else if key_matches(k, HeaterConfigEp::REQ_ID) {
+        } else if *k == HeaterConfigEp::REQ_ID {
             req!(HeaterConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::HeaterConfig(hdr, r)
             ));
-        } else if key_matches(k, HeaterReleaseEp::REQ_ID) {
+        } else if *k == HeaterReleaseEp::REQ_ID {
             req!(u8, |h| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::HeaterRelease(hdr, h)
             ));
-        } else if key_matches(k, PwmConfigEp::REQ_ID) {
+        } else if *k == PwmConfigEp::REQ_ID {
             req!(PwmConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::PwmConfig(hdr, r)
             ));
-        } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
+        } else if *k == HeaterSetTopic::TOPIC_ID {
             topic!(HeaterSet, |r| {
                 if restart_first {
                     p.lw().heard_now(p.tok(), hal.now());
                 }
                 self.forward_h(p, out, None, HouseCmd::HeaterSet(r))
             });
-        } else if key_matches(k, PwmSetTopic::TOPIC_ID) {
+        } else if *k == PwmSetTopic::TOPIC_ID {
             topic!(PwmSet, |r| self.forward_h(
                 p,
                 out,
                 None,
                 HouseCmd::PwmSet(r)
             ));
-        } else if key_matches(k, HostTimeoutEp::REQ_ID) {
+        } else if *k == HostTimeoutEp::REQ_ID {
             req!(HostTimeoutReq, |r| {
                 writes = r.is_some();
                 self.forward_h(p, out, Some(&hdr), HouseCmd::HostTimeout(hdr, r))
             });
-        } else if key_matches(k, BootloaderEnterEp::REQ_ID) {
+        } else if *k == BootloaderEnterEp::REQ_ID {
             req!(BootloaderEnter, |r| {
                 let res = self.enter_bootloader(hal, p, r);
                 self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
             });
-        } else if key_matches(k, EddyProbeConfigEp::REQ_ID) {
+        } else if *k == EddyProbeConfigEp::REQ_ID {
             req!(EddyProbeConfig, |r| {
                 if let Err(e) = self.eddy_probe_request(hal, p, hdr, r) {
                     let res: EddyProbeConfigResult = Err(e);
                     self.reply(out, &hdr, EddyProbeConfigEp::RESP_ID, &res);
                 }
             });
-        } else if H::EDDY_PROBE && key_matches(k, EddyProbeStatsEp::REQ_ID) {
+        } else if H::EDDY_PROBE && *k == EddyProbeStatsEp::REQ_ID {
             req!(u8, |eddy_probe| {
                 let res = self.eddy_probe_stats(hal, eddy_probe);
                 self.reply(out, &hdr, EddyProbeStatsEp::RESP_ID, &res);
             });
-        } else if key_matches(k, EddyProbeStreamEp::REQ_ID) {
+        } else if *k == EddyProbeStreamEp::REQ_ID {
             req!(EddyProbeStream, |r| {
                 let res = self.eddy_probe_stream(hal, p, r);
                 self.reply(out, &hdr, EddyProbeStreamEp::RESP_ID, &res);
             });
-        } else if H::LEDS && key_matches(k, LedInfoEp::REQ_ID) {
+        } else if H::LEDS && *k == LedInfoEp::REQ_ID {
             let info = hal.led_info();
             self.reply(out, &hdr, LedInfoEp::RESP_ID, &info);
-        } else if H::LEDS && key_matches(k, LedWriteTopic::TOPIC_ID) {
+        } else if H::LEDS && *k == LedWriteTopic::TOPIC_ID {
             // Not safety-gated: LEDs work in every state (faulted, bench).
             topic!(LedWrite, |r| {
                 hal.led_write(&r, now);
             });
-        } else if key_matches(k, SystemInfoEp::REQ_ID) {
+        } else if *k == SystemInfoEp::REQ_ID {
             let info = SystemInfo {
                 bootloader: self.cfg.bootloader,
                 reset_cause: self.cfg.reset_cause,
@@ -1023,7 +1023,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 bench: cfg!(feature = "bench") && self.cfg.bench,
             };
             self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
-        } else if cfg!(feature = "bench") && key_matches(k, TimingEp::REQ_ID) {
+        } else if cfg!(feature = "bench") && *k == TimingEp::REQ_ID {
             req!(TimingReq, |r| {
                 // The reset applies after the last page.
                 let last = TIMING_PAGES.saturating_sub(1);
@@ -1290,10 +1290,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     pub(crate) fn cancel_driver_job(&mut self, p: &LinkPort<'_, M, Q>) {
         self.driver_job = None;
         p.lw().set_socket_taken(p.tok(), false);
-    }
-
-    pub(crate) fn refresh_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
-        self.publish_gates(hal, p);
     }
 
     fn driver_configured<H: LinkHal>(

@@ -10,7 +10,7 @@
 //!
 //! All PROPOSED vocabulary (bean ksk-lddy).
 
-use crate::ztilt::{int, ranged};
+use crate::ztilt::int;
 use crate::{AxisConfig, Errs, Origin};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
@@ -76,14 +76,14 @@ pub(crate) fn probing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<ProbingConfig
         }
         let r: Option<()> = (|| {
             match c.name().value() {
-                "speed" => p.speed = ranged(ctx, c, 0.0, 10_000.0)?,
-                "lift" => p.lift = ranged(ctx, c, 0.0, 100.0)?,
-                "probe-speed" => p.probe_speed = ranged(ctx, c, 0.0, 50.0)?,
+                "speed" => p.speed = ranged_nonzero(ctx, c, 0.0, 10_000.0)?,
+                "lift" => p.lift = ranged_nonzero(ctx, c, 0.0, 100.0)?,
+                "probe-speed" => p.probe_speed = ranged_nonzero(ctx, c, 0.0, 50.0)?,
                 "samples" => p.samples = int(ctx, c, 1, 20)?,
-                "sample-retract" => p.sample_retract = ranged(ctx, c, 0.0, 20.0)?,
-                "sample-tolerance" => p.sample_tolerance = ranged(ctx, c, 0.0, 1.0)?,
-                "settle-ms" => p.settle_ms = ranged(ctx, c, 0.0, 5000.0)?,
-                "dwell-ms" => p.dwell_ms = ranged(ctx, c, 0.0, 5000.0)?,
+                "sample-retract" => p.sample_retract = ranged_nonzero(ctx, c, 0.0, 20.0)?,
+                "sample-tolerance" => p.sample_tolerance = ranged_nonzero(ctx, c, 0.0, 1.0)?,
+                "settle-ms" => p.settle_ms = ranged_nonzero(ctx, c, 0.0, 5000.0)?,
+                "dwell-ms" => p.dwell_ms = ranged_nonzero(ctx, c, 0.0, 5000.0)?,
                 _ => {
                     unknown_child(ctx, "probing", c, PROBING_CHILDREN);
                     return None;

@@ -9,7 +9,7 @@ import fixture from '../telemetry/fixture.json';
 import { parseLines, parseRecord, formatProblem } from '../telemetry/parse';
 import type { Hello, Record, Snapshot } from '../telemetry/types';
 import { bucketMin, decimate, lowerBound } from './decimate';
-import { backoff } from './feed';
+import { backoff } from '../socket';
 import { MAX_POINTS, Store, col } from './store';
 
 const sample = gunzipSync(

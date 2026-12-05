@@ -119,4 +119,14 @@ describe('api client', () => {
     client.stop();
     expect(sockets[1].closed).toBe(true);
   });
+  it('fails a pending call as closed by the page when it stops', async () => {
+    const { client, sockets } = rig();
+    client.start();
+    sockets[0].open();
+    const pending = client.call('machine.home', { axes: [] });
+    // FakeSocket.close() fires onclose at once; the page's reason wins.
+    client.stop();
+    expect(sockets[0].closed).toBe(true);
+    await expect(pending).rejects.toMatchObject({ code: 'io', message: 'the page closed the connection' });
+  });
 });

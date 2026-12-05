@@ -49,7 +49,7 @@ pub fn split<'a, H: Hal, const M: usize, const Q: usize, const P: usize>(
     let boot = hal.now();
     let ports = sh.split(false);
     let l = LinkCore::new(cfg);
-    l.refresh_gates(hal, &ports.link);
+    l.publish_gates(hal, &ports.link);
     (
         MotionCtx {
             m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
@@ -465,7 +465,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         out: &mut impl Outbox,
     ) {
         self.l.finish_driver_job(&self.p, result, out);
-        self.l.refresh_gates(hal, &self.p);
+        self.l.publish_gates(hal, &self.p);
     }
     /// See [`Device::cancel_driver_job`].
     pub fn cancel_driver_job(&mut self) {

@@ -122,20 +122,18 @@ impl Seen {
                 ThermalTopic::TOPIC_ID,
                 SensorTopic::TOPIC_ID,
             ];
-            if topic.iter().any(|k| key_matches(&h.key, *k))
+            if topic.contains(&h.key)
                 && let VarSeq::Seq1(s) = h.seq_no
             {
                 self.topic_seqs.push(s);
             }
-            if key_matches(&h.key, CreditTopic::TOPIC_ID) {
+            if h.key == CreditTopic::TOPIC_ID {
                 let c: Credit = decode(b).unwrap();
                 self.completed = self.completed.max(c.completed);
                 self.credits.push(c);
-            } else if key_matches(&h.key, FaultTopic::TOPIC_ID) {
+            } else if h.key == FaultTopic::TOPIC_ID {
                 self.faults.push(decode(b).unwrap());
-            } else if [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID]
-                .iter()
-                .any(|k| key_matches(&h.key, *k))
+            } else if [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID].contains(&h.key)
             {
                 match decode::<EnqueueResult>(b).unwrap() {
                     Ok(a) => self.completed = self.completed.max(a.completed),
@@ -333,17 +331,15 @@ fn clear_fault_wire(msgs: &mut Vec<Vec<u8>>, f: &Fault) -> Vec<bool> {
     let mut order = Vec::new();
     for m in msgs.drain(..) {
         let (h, b) = split(&m).unwrap();
-        if key_matches(&h.key, FaultTopic::TOPIC_ID) {
+        if h.key == FaultTopic::TOPIC_ID {
             let g: Fault = decode(b).unwrap();
             assert_eq!((g.code, g.detail), (f.code, f.detail));
             order.push(true);
-        } else if key_matches(&h.key, ClearFaultEp::RESP_ID) {
+        } else if h.key == ClearFaultEp::RESP_ID {
             let a: ClearFaultAck = decode(b).unwrap();
             assert_eq!(a.cleared, None, "a lock-out is never cleared");
             order.push(false);
-        } else if !key_matches(&h.key, ThermalTopic::TOPIC_ID)
-            && !key_matches(&h.key, CreditTopic::TOPIC_ID)
-        {
+        } else if h.key != ThermalTopic::TOPIC_ID && h.key != CreditTopic::TOPIC_ID {
             panic!("unexpected message {:?}", h.key);
         }
     }

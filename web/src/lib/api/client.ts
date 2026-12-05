@@ -5,7 +5,7 @@
 // The connection to `kiseki-printer`: WebSocket `/api/ws` (one JSON message
 // per text frame), requests matched to their answers by id, subscriptions
 // kept across a reconnect.
-import { backoff } from '../monitor/feed';
+import { ReconnectingSocket, type Link, type SocketLike } from '../socket';
 import {
   API_VERSION,
   WS_PATH,
@@ -21,7 +21,7 @@ import {
   type Topic,
 } from './types';
 
-export type Link = 'connecting' | 'open' | 'reconnecting';
+export type { Link, SocketLike };
 
 /** The daemon's WebSocket for a page it serves. */
 export function apiUrl(loc: { protocol: string; host: string } = location): string {
@@ -71,16 +71,6 @@ export function apiProblem(h: Hello): string | null {
   );
 }
 
-/** What the client needs of a WebSocket (tests pass a fake). */
-export interface SocketLike {
-  onopen: (() => void) | null;
-  onmessage: ((m: { data: unknown }) => void) | null;
-  onclose: (() => void) | null;
-  onerror: (() => void) | null;
-  send(data: string): void;
-  close(): void;
-}
-
 export interface Handlers {
   /** A (new) connection said hello: everything held from before is stale. */
   hello(h: Hello): void;
@@ -95,42 +85,58 @@ interface Pending {
 }
 
 export class ApiClient {
-  link: Link = 'connecting';
-  attempt = 0;
-  /** ms epoch of the next reconnect attempt (for a countdown). */
-  retryAt = 0;
   hello: Hello | null = null;
-  private ws: SocketLike | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private stopped = false;
+  private sock: ReconnectingSocket;
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private topics = new Set<Topic>();
 
   constructor(
     private handlers: Handlers,
-    private url: string = apiUrl(),
-    private make: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
-  ) {}
+    url: string = apiUrl(),
+    make: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
+  ) {
+    this.sock = new ReconnectingSocket(
+      {
+        open: () => {},
+        message: (data) => {
+          const msg = parseMessage(data);
+          if (msg) this.receive(msg);
+        },
+        close: () => this.failPending('the connection to the daemon was lost'),
+        change: () => this.handlers.change(),
+      },
+      url,
+      make,
+    );
+  }
+
+  get link(): Link {
+    return this.sock.link;
+  }
+
+  get attempt(): number {
+    return this.sock.attempt;
+  }
+
+  /** ms epoch of the next reconnect attempt (for a countdown). */
+  get retryAt(): number {
+    return this.sock.retryAt;
+  }
 
   start(): void {
-    this.stopped = false;
-    this.open();
+    this.sock.start();
   }
 
   stop(): void {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    this.sock.stop();
     this.failPending('the page closed the connection');
   }
 
   /** Send a request; the promise settles with its answer (an
    *  [`ApiFailure`] for an error answer or a lost connection). */
   call<M extends Method>(method: M, params: Methods[M]['params']): Promise<Methods[M]['result']> {
-    const ws = this.ws;
+    const ws = this.sock.ws;
     if (!ws || this.link !== 'open') {
       return Promise.reject(new ApiFailure({ code: 'io', message: 'not connected to the daemon', summary: null }));
     }
@@ -151,34 +157,6 @@ export class ApiClient {
   subscribe(topics: Topic[]): void {
     for (const t of topics) this.topics.add(t);
     if (this.link === 'open') void this.call('subscribe', { topics }).catch(() => {});
-  }
-
-  private open(): void {
-    let ws: SocketLike;
-    try {
-      ws = this.make(this.url);
-    } catch {
-      this.retry();
-      return;
-    }
-    this.ws = ws;
-    ws.onopen = () => {
-      this.link = 'open';
-      this.attempt = 0;
-      this.handlers.change();
-    };
-    ws.onmessage = (m) => {
-      if (typeof m.data !== 'string') return;
-      const msg = parseMessage(m.data);
-      if (msg) this.receive(msg);
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.failPending('the connection to the daemon was lost');
-      this.retry();
-    };
-    ws.onerror = () => ws.close();
   }
 
   private receive(msg: ServerMessage): void {
@@ -206,12 +184,4 @@ export class ApiClient {
     for (const p of all) p.reject(new ApiFailure({ code: 'io', message, summary: null }));
   }
 
-  private retry(): void {
-    if (this.stopped) return;
-    const d = backoff(this.attempt++);
-    this.link = 'reconnecting';
-    this.retryAt = Date.now() + d;
-    this.handlers.change();
-    this.timer = setTimeout(() => this.open(), d);
-  }
 }

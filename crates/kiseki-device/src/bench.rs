@@ -738,8 +738,7 @@ where
                     }
                 }
                 Event::Response { key, seq, body, .. }
-                    if key_matches(&key, Enqueue::RESP_ID)
-                        || key_matches(&key, EnqueueEnd::RESP_ID) =>
+                    if key == Enqueue::RESP_ID || key == EnqueueEnd::RESP_ID =>
                 {
                     let VarSeq::Seq1(s) = seq else { continue };
                     let Some(i) = inflight.answer(s) else {
@@ -763,7 +762,7 @@ where
                 // An error reply to an enqueue (`DeserFailed`, ...): the
                 // segment was not queued, and the next one would be refused
                 // as a SequenceGap. Stop (the caller halts the device).
-                Event::Response { key, seq, body, .. } if key_matches(&key, ERROR_KEY) => {
+                Event::Response { key, seq, body, .. } if key == ERROR_KEY => {
                     let VarSeq::Seq1(s) = seq else { continue };
                     let Some(i) = inflight.answer(s) else {
                         continue;
@@ -815,7 +814,7 @@ where
                 key,
                 seq: VarSeq::Seq1(s),
                 ..
-            } if key_matches(&key, Enqueue::RESP_ID) || key_matches(&key, EnqueueEnd::RESP_ID) => {
+            } if key == Enqueue::RESP_ID || key == EnqueueEnd::RESP_ID => {
                 let _ = inflight.answer(s);
             }
             _ => {}
@@ -1946,7 +1945,7 @@ mod tests {
         }
         fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
             if let Ok((h, body)) = split(msg)
-                && (key_matches(&h.key, Enqueue::REQ_ID) || key_matches(&h.key, EnqueueEnd::REQ_ID))
+                && (h.key == Enqueue::REQ_ID || h.key == EnqueueEnd::REQ_ID)
                 && let Ok(e) = decode::<EnqueueSegment>(body)
             {
                 self.n += 1;
@@ -1972,7 +1971,7 @@ mod tests {
             if let Some(n) = r
                 && self.cut.is_some()
                 && let Ok((h, _)) = split(&buf[..n])
-                && key_matches(&h.key, ERROR_KEY)
+                && h.key == ERROR_KEY
             {
                 self.replied = true;
             }
@@ -2040,7 +2039,7 @@ mod tests {
         }
         fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
             if let Ok((h, body)) = split(msg)
-                && (key_matches(&h.key, Enqueue::REQ_ID) || key_matches(&h.key, EnqueueEnd::REQ_ID))
+                && (h.key == Enqueue::REQ_ID || h.key == EnqueueEnd::REQ_ID)
             {
                 if self.refused {
                     self.after.set(self.after.get() + 1);
@@ -2067,8 +2066,7 @@ mod tests {
         fn note(&mut self, buf: &[u8], r: Option<usize>) {
             if let Some(n) = r
                 && let Ok((h, body)) = split(&buf[..n])
-                && (key_matches(&h.key, Enqueue::RESP_ID)
-                    || key_matches(&h.key, EnqueueEnd::RESP_ID))
+                && (h.key == Enqueue::RESP_ID || h.key == EnqueueEnd::RESP_ID)
                 && let Ok(Err(_)) = decode::<EnqueueResult>(body)
             {
                 self.refused = true;

@@ -68,7 +68,7 @@ impl Out {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let Ok((h, b)) = split(m) else { return false };
-            if key_matches(&h.key, key) {
+            if h.key == key {
                 r.push(decode::<T>(b).unwrap());
                 false
             } else {

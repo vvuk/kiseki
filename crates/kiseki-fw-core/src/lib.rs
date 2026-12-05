@@ -646,7 +646,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             l: LinkCore::new(cfg),
         };
         let lp = d.sh.link();
-        d.l.refresh_gates(&d.hal, &lp);
+        d.l.publish_gates(&d.hal, &lp);
         d
     }
 
@@ -919,7 +919,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub fn finish_driver_job(&mut self, result: Result<u32, DriverError>, out: &mut impl Outbox) {
         let lp = self.sh.link();
         self.l.finish_driver_job(&lp, result, out);
-        self.l.refresh_gates(&self.hal, &lp);
+        self.l.publish_gates(&self.hal, &lp);
     }
 
     /// Drop the pending or running driver job without a reply.

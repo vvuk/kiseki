@@ -395,32 +395,30 @@ impl Seen {
                 VarSeq::Seq1(s) => s,
                 _ => panic!("a datagram with a wide seq"),
             };
-            if TOPICS.iter().any(|k| key_matches(&h.key, *k)) {
+            if TOPICS.contains(&h.key) {
                 self.topic_seqs.push(seq);
             } else {
                 self.replies.push((h.key, seq));
             }
-            if key_matches(&h.key, CreditTopic::TOPIC_ID) {
+            if h.key == CreditTopic::TOPIC_ID {
                 self.credits.push(decode(b).unwrap());
-            } else if key_matches(&h.key, FaultTopic::TOPIC_ID) {
+            } else if h.key == FaultTopic::TOPIC_ID {
                 self.faults.push(decode(b).unwrap());
-            } else if key_matches(&h.key, TriggeredTopic::TOPIC_ID) {
+            } else if h.key == TriggeredTopic::TOPIC_ID {
                 self.triggered.push(decode(b).unwrap());
-            } else if key_matches(&h.key, GroupStoppedTopic::TOPIC_ID) {
+            } else if h.key == GroupStoppedTopic::TOPIC_ID {
                 self.stopped.push(decode(b).unwrap());
-            } else if [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID]
-                .iter()
-                .any(|k| key_matches(&h.key, *k))
+            } else if [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID].contains(&h.key)
             {
                 self.acks.push(decode(b).unwrap());
             }
         }
     }
     fn first(&self, key: WireKey) -> Option<usize> {
-        self.wire.iter().position(|k| key_matches(k, key))
+        self.wire.iter().position(|k| *k == key)
     }
     fn last(&self, key: WireKey) -> Option<usize> {
-        self.wire.iter().rposition(|k| key_matches(k, key))
+        self.wire.iter().rposition(|k| *k == key)
     }
 }
 
@@ -1204,7 +1202,7 @@ fn ctx_m_and_h_publish_their_words_before_the_pop() {
             .seen
             .replies
             .iter()
-            .filter(|r| key_matches(&r.0, HeaterConfigEp::RESP_ID))
+            .filter(|r| r.0 == HeaterConfigEp::RESP_ID)
             .collect();
         assert_eq!(cfg.len(), 1);
         let until = h.now().wrapping_add(100_000);
@@ -1294,7 +1292,7 @@ fn ctx_refused_tick_lock_out_stops_motion_until_reset() {
                 .seen
                 .replies
                 .iter()
-                .filter(|r| key_matches(&r.0, MotorEnableEp::RESP_ID))
+                .filter(|r| r.0 == MotorEnableEp::RESP_ID)
                 .collect();
             assert_eq!(e.len(), 2);
             assert!(

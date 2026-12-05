@@ -10,7 +10,7 @@
 //! least squares over a sliding window (preferring low-RTT samples).
 //! PROVISIONAL: no outlier rejection beyond RTT filtering.
 
-use kiseki_proto::Tick;
+use kiseki_proto::{Tick, extend_tick};
 use std::time::{Duration, Instant};
 
 /// Extends wrapping 32-bit ticks to monotonic 64-bit ticks. Correct as long
@@ -25,10 +25,7 @@ impl TickExtender {
     pub fn extend(&mut self, t: Tick) -> u64 {
         let v = match self.last {
             None => u64::from(t),
-            Some(last) => {
-                let d = t.wrapping_sub(last as u32) as i32;
-                last.wrapping_add_signed(i64::from(d))
-            }
+            Some(last) => extend_tick(t, last),
         };
         self.last = Some(v);
         v
@@ -271,8 +268,7 @@ impl ClockModel {
     /// Extended (non-wrapping) device tick for wire tick `t`, taking the
     /// wrap nearest to the model's estimate at host instant `near`.
     pub fn extend_near(&self, t: Tick, near: Instant) -> u64 {
-        let base = self.tick_at(near);
-        base.wrapping_add_signed(i64::from(t.wrapping_sub(base as u32) as i32))
+        extend_tick(t, self.tick_at(near))
     }
 
     /// Estimated extended device tick at host instant `t`, unrounded.

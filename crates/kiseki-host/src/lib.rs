@@ -404,35 +404,35 @@ where
             return Ok(Recv::Timeout);
         };
         let (hdr, body) = split(&buf[..n]).map_err(HostError::Encode)?;
-        if key_matches(&hdr.key, FaultTopic::TOPIC_ID) {
+        if hdr.key == FaultTopic::TOPIC_ID {
             let f = decode(body).map_err(|_| HostError::Decode("Fault"))?;
             self.push_event(Event::Fault(f));
-        } else if key_matches(&hdr.key, CreditTopic::TOPIC_ID) {
+        } else if hdr.key == CreditTopic::TOPIC_ID {
             let c = decode(body).map_err(|_| HostError::Decode("Credit"))?;
             self.push_event(Event::Credit(c));
-        } else if key_matches(&hdr.key, SensorTopic::TOPIC_ID) {
+        } else if hdr.key == SensorTopic::TOPIC_ID {
             let s = decode(body).map_err(|_| HostError::Decode("SensorBatch"))?;
             self.push_event(Event::Sensor(s));
-        } else if key_matches(&hdr.key, TriggeredTopic::TOPIC_ID) {
+        } else if hdr.key == TriggeredTopic::TOPIC_ID {
             let t = decode(body).map_err(|_| HostError::Decode("Triggered"))?;
             self.push_event(Event::Triggered(t));
-        } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_ID) {
+        } else if hdr.key == GroupStoppedTopic::TOPIC_ID {
             let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
             self.push_event(Event::GroupStopped(t));
-        } else if key_matches(&hdr.key, ThermalTopic::TOPIC_ID) {
+        } else if hdr.key == ThermalTopic::TOPIC_ID {
             let r = decode(body).map_err(|_| HostError::Decode("ThermalReport"))?;
             if self.thermal.len() >= MAX_THERMAL_REPORTS {
                 self.thermal.pop_front();
             }
             self.thermal.push_back(r);
-        } else if key_matches(&hdr.key, EddyProbeTopic::TOPIC_ID) {
+        } else if hdr.key == EddyProbeTopic::TOPIC_ID {
             let b = decode(body).map_err(|_| HostError::Decode("EddyProbeBatch"))?;
             if self.eddy_probe.len() >= MAX_EDDY_PROBE_BATCHES {
                 self.eddy_probe.pop_front();
                 self.eddy_probe_dropped += 1;
             }
             self.eddy_probe.push_back(b);
-        } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID) {
+        } else if hdr.key == TriggerAliveTopic::TOPIC_ID {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
         } else {
@@ -469,10 +469,10 @@ where
                 continue;
             };
             if hdr.seq_no == VarSeq::Seq1(seq) {
-                if key_matches(&hdr.key, key) {
+                if hdr.key == key {
                     return Ok((body, at));
                 }
-                if key_matches(&hdr.key, ERROR_KEY) {
+                if hdr.key == ERROR_KEY {
                     let e = decode(&body).map_err(|_| HostError::Decode("WireError"))?;
                     return Err(HostError::Wire(e));
                 }

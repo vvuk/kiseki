@@ -4318,7 +4318,7 @@ impl Inner {
             let _ = c.pump(Duration::ZERO);
             for ev in c.drain_events() {
                 if let Event::Response { key, seq, body, .. } = ev
-                    && key_matches(&key, MotorEnableEp::RESP_ID)
+                    && key == MotorEnableEp::RESP_ID
                     && let Ok(r) = decode::<EnableResult>(&body)
                 {
                     replies.push((i, seq, r));

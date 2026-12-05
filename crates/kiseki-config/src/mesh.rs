@@ -10,7 +10,7 @@
 //! All PROPOSED vocabulary (bean ksk-lddy).
 
 use crate::probing::ProbingConfig;
-use crate::ztilt::{LIFT_MARGIN, ranged};
+use crate::ztilt::LIFT_MARGIN;
 use crate::{AxisConfig, Errs, Origin};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
@@ -111,33 +111,11 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
                     let y = get(ctx, 1)?;
                     m.count = (x, y);
                 }
-                "max-range" => m.max_range = ranged(ctx, c, 0.0, 10.0)?,
-                "fade-start" => {
-                    shape(ctx, c, 1, &[], false);
-                    let v = child_f64(ctx, c)?;
-                    if !(0.0..=100.0).contains(&v) {
-                        ctx.err(
-                            c.span().offset(),
-                            format!("`fade-start` {v} is outside 0..=100"),
-                        );
-                        return None;
-                    }
-                    m.fade_start = v;
-                }
-                "fade-end" => m.fade_end = ranged(ctx, c, 0.0, 200.0)?,
-                "tolerance" => m.tolerance = ranged(ctx, c, 0.0, 0.1)?,
-                "below-min" => {
-                    shape(ctx, c, 1, &[], false);
-                    let v = child_f64(ctx, c)?;
-                    if !(0.0..=10.0).contains(&v) {
-                        ctx.err(
-                            c.span().offset(),
-                            format!("`below-min` {v} is outside 0..=10"),
-                        );
-                        return None;
-                    }
-                    m.below_min = Some(v);
-                }
+                "max-range" => m.max_range = ranged_nonzero(ctx, c, 0.0, 10.0)?,
+                "fade-start" => m.fade_start = ranged(ctx, c, 0.0, 100.0)?,
+                "fade-end" => m.fade_end = ranged_nonzero(ctx, c, 0.0, 200.0)?,
+                "tolerance" => m.tolerance = ranged_nonzero(ctx, c, 0.0, 0.1)?,
+                "below-min" => m.below_min = Some(ranged(ctx, c, 0.0, 10.0)?),
                 _ => {
                     unknown_child(ctx, "bed-mesh", c, MESH_CHILDREN);
                     return None;

@@ -681,7 +681,7 @@ impl LinkTx for LossyTx {
     type Error = MemError;
     fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
         if let Ok((h, _)) = split(msg)
-            && key_matches(&h.key, GroupStopTopic::TOPIC_ID)
+            && h.key == GroupStopTopic::TOPIC_ID
         {
             let n = self.drop_stops.load(Ordering::Relaxed);
             if n > 0 {
@@ -977,7 +977,7 @@ impl kiseki_link::LinkRx for DropTrigRx {
         let r = self.inner.recv_timeout(b, t)?;
         if let Some(len) = r
             && let Ok((h, _)) = split(&b[..len])
-            && key_matches(&h.key, TriggeredTopic::TOPIC_ID)
+            && h.key == TriggeredTopic::TOPIC_ID
         {
             let n = self.n.load(Ordering::Relaxed);
             if n > 0 {

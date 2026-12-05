@@ -84,7 +84,7 @@ impl Out {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
-            if keys.iter().any(|k| key_matches(&h.key, *k)) {
+            if keys.contains(&h.key) {
                 r.push(decode::<EnqueueResult>(b).unwrap());
                 false
             } else {
@@ -98,7 +98,7 @@ impl Out {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
-            if key_matches(&h.key, key) {
+            if h.key == key {
                 r.push(decode::<T>(b).unwrap());
                 false
             } else {
