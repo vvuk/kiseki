@@ -60,7 +60,7 @@ Implementation: ksk-dphk
     1192/1224 model ticks are untested. Typical tick is about 40 higher than #186 (not
     explained). Idle (tick-profile): steady max 265 (was 255), boot window 408, second
     window 265 (spike gone). Not done: analyser. Details:
-    `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
+    `~/proj/kiseki-docs/bench-results/RESULTS-bench188-2026-12-01.md`.
 
 ## Summary of Changes
 

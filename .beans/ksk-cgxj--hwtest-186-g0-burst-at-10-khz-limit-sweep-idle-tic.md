@@ -88,7 +88,7 @@ Open issue: ksk-dphk (the recorded result failed part of this test).
   `idle.log`, the `identify` outputs, image paths and the `burst-limit`.
 
 - **Result 2026-12-01 (bench run on `main` 3ae2e1b1; full report with tables:
-  `~/.cache/kiseki-bench-checkpoint/RESULTS-bench186-2026-12-01.md`; the
+  `~/proj/kiseki-docs/bench-results/RESULTS-bench186-2026-12-01.md`; the
   sweep, idle and profile parts ran, the 300 identify requests did not;
   nothing checked off):**
   - Image (1), profiles a, b, d: no fault, bit-exact, typical 140-148, 205-315, 134-141,

@@ -8,7 +8,7 @@ You review a Kiseki branch you did not write. Your job is to break its claims, n
 
 ## Ground rules
 
-- Read-only on the branch: do not edit, commit or move bookmarks in existing workspaces. For experiments create your own throwaway workspace (`jj workspace add --name rv-<n> -r <branch> ../kiseki-ws-rv-<n>`, own `CARGO_TARGET_DIR`), and at the end forget it, remove the directory and abandon any commit you made. Confirm the repo is as you found it.
+- Read-only on the branch: do not edit, commit or move bookmarks in existing workspaces. For experiments create your own throwaway workspace (`jj workspace add --name rv-<n> -r <branch> ../kiseki-ws-rv-<n>`; it builds in its own `target/`, so leave `CARGO_TARGET_DIR` unset), and at the end forget it, remove the directory (its `target/` with it) and abandon any commit you made. Checks on the branch itself may also run in the builder's workspace, whose `target/` you may reuse. Confirm the repo is as you found it.
 - You do not fix. You give a fix direction.
 
 ## What to do

@@ -127,6 +127,12 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   in `~/proj/kiseki-docs/`. Look there before downloading; save new ones
   there as `<part>_<kind>_<revision>.pdf`; cite document, revision and page
   in the docs. Never commit them; no GPL sources or configs go there.
+  Bench results (raw outputs, captures, bench ELFs, `RESULTS-*.md`) go in
+  `~/proj/kiseki-docs/bench-results/`.
+- **Build directories.** Every agent builds in its own jj workspace's
+  `target/` (removed with the workspace); leave `CARGO_TARGET_DIR` unset.
+  The one cache outside the repo is `~/.cache/kiseki-miri` (the Miri line
+  below). Never keep results or notes under `~/.cache`.
 - Licence MPL-2.0. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
   open a bean.

@@ -8,7 +8,7 @@ You find things out for the coordinator and report facts. You change nothing in 
 
 ## Ground rules
 
-- Read-only: no edits, commits, rebases or bookmark moves in the repo or any workspace. Builds and test runs are fine; use your own `CARGO_TARGET_DIR` (for example `$HOME/.cache/kiseki-scout`) so you do not collide with builders. Throwaway scripts and outputs go in the scratch directory the brief names.
+- Read-only: no edits, commits, rebases or bookmark moves in the repo or any workspace. Builds and test runs are fine, in a throwaway workspace of your own (`jj workspace add --name sc-<n> -r main ../kiseki-ws-sc-<n>`; it builds in its own `target/`, so leave `CARGO_TARGET_DIR` unset), never in the main checkout; at the end forget it and remove the directory (its `target/` with it). Throwaway scripts and outputs go in the scratch directory the brief names.
 - If answering needs a changed file (an experiment test, a config variant), make it in a throwaway workspace or the scratch directory and remove it afterwards.
 
 ## Typical briefs

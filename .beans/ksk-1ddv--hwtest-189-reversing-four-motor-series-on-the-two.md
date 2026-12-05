@@ -49,7 +49,7 @@ Implementation: ksk-dphk
     reversal-tick term of the model was not measured and the limit 12 cannot be refit from
     this data. Steady 4 (regression): typical 491 at 12, 507 at 14 (#186 464), 594 at 25
     (#186 552), longest 684/716/789, all clean. Details:
-    `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
+    `~/proj/kiseki-docs/bench-results/RESULTS-bench188-2026-12-01.md`.
 
 ## Summary of Changes
 
