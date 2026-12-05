@@ -1029,7 +1029,10 @@ impl Runner<'_> {
     /// Paused until resume (Go) or cancel.
     fn paused_loop(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
         let clk = self.m.clock().clone();
-        self.flags().resume.store(false, Ordering::SeqCst);
+        // No `resume` clear here: a resume set between the pause draining
+        // going idle and this point (during `wait_idle`, say) must not be
+        // dropped on entering the paused state; the loop's first
+        // `resume.swap(false)` picks it up.
         self.set_state(JobState::Paused);
         self.refresh(cb, true);
         loop {

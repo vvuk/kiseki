@@ -447,6 +447,17 @@ impl HeaterRt {
     /// Target 0, calibration duty dropped, controller and monitor reset
     /// (the all-off; the caller sends the zero duty).
     pub(crate) fn clear_target(&mut self) {
+        // Record the drop like [`Self::set_target`] does, so the commit-time
+        // cold-extrusion guard stops queued extruding moves after an
+        // all-off (`TURN_OFF_HEATERS`), exactly as it does after `M104 S0`
+        // (audit finding 4). Fault/shutdown all-offs clear the queue
+        // anyway, so the extra state cannot make them stricter.
+        if self.target > 0.0 {
+            self.lowered_from = Some(
+                self.lowered_from
+                    .map_or(self.target, |f| f.max(self.target)),
+            );
+        }
         self.target = 0.0;
         self.manual = None;
         self.controller.reset();

@@ -102,7 +102,11 @@ job prints or is paused.
 
 `TURN_OFF_HEATERS` is **not an emergency stop**: it does not stop motion,
 latch anything or refuse later commands; the next line may heat again.
-Its success means zero duty was sent, not that the device confirmed it
+Until it does, the nozzle counts as turned off even while it is still hot:
+an extruding move then faults the machine (cold extrusion, `recover`
+needed), exactly as after `M104 S0`; set a hotend target at or above
+`min-extrude-temp` (`M104`/`M109`) before extruding again. The same holds
+after a fault and `recover` (a fault turns every heater off). Its success means zero duty was sent, not that the device confirmed it
 (each heater command still expires on the device within 2 s if the host
 goes quiet). Use `estop` to stop everything.
 

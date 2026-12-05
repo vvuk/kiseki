@@ -991,11 +991,19 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 * Cold extrusion at commit time: a move that feeds filament (E increases)
   is checked again when committed (≤ 250 ms before it runs): reading below
   `min-extrude-temp`, or a target lowered from at least it to below it
-  (M104 S0 reaching its print time), is a **machine fault** (`cold
-  extrusion while printing: …`): heaters off, devices halted, queue
+  (M104 S0 reaching its print time, or an all-off — `TURN_OFF_HEATERS`,
+  a fault, a shutdown — clearing a hot target), is a **machine fault**
+  (`cold extrusion while printing: …`): heaters off, devices halted, queue
   dropped, homing lost, `recover` needed; a running job ends Failed.
   DECIDED (user, 2026-11-27). The queue-time refusal before any motion
-  stays a plain error. Long extruding moves are queued in pieces of at
+  stays a plain error. So after `TURN_OFF_HEATERS`, or a fault then
+  `recover`, with the nozzle still hot, an extruding move faults exactly
+  as after `M104 S0` (even at rest, from the console): the dropped target
+  counts, not the reading. A new hotend target at or above the minimum
+  (`M104`/`M109`, at once or queued before the move) clears it; that is
+  how to extrude again. The queue-time check (`may_extrude`) looks at the
+  reading only, so such a move passes it and is stopped at commit. Long
+  extruding moves are queued in pieces of at
   most 1 s, so the check repeats at least every second (PROPOSED). Tests:
   `crates/kiseki-gcode/tests/safety.rs`.
 * Console heater changes during a daemon job (`docs/daemon-proposal.md`

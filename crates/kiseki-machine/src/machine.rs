@@ -5371,8 +5371,14 @@ impl Machine {
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a heater")?;
         let i = g.peripherals.heater(heater)?;
-        g.peripherals.set_target(i, target)?;
+        // A target over the limits is refused before anything is re-armed.
+        g.peripherals.check_target(i, target)?;
         if target > 0.0 {
+            // Re-arm before setting the target: a re-arm that times out
+            // then leaves the heater disarmed and the target untouched,
+            // instead of a target on a disarmed heater that the next
+            // report faults as "disarmed while heating" (hiding the link
+            // error). Audit finding 16.
             let dev = g.peripherals.heaters[i].cfg.output.device;
             let name = g.dname(dev);
             let Inner {
@@ -5385,6 +5391,7 @@ impl Machine {
                     source: e,
                 })?;
         }
+        g.peripherals.set_target(i, target)?;
         if target == 0.0 {
             // Off now, not at the next report.
             let (dev, idx) = {

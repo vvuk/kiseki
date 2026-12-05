@@ -658,6 +658,38 @@ fn no_watchdog_refuses_bring_up_with_heaters_and_recover_rearms() {
     assert!(m.temperatures()[0].duty > 0.0, "re-armed after recover");
 }
 
+/// Audit finding 16: a target set whose re-arm (`configure_heater`) fails
+/// leaves the target as it was: the caller gets the device error, the
+/// heater is not left wanting heat it was never re-armed for, and no
+/// later "disarmed by the device while heating" fault hides the link
+/// error.
+#[test]
+fn failed_rearm_keeps_the_previous_target() {
+    let cfg = config("failed-rearm", |t| t);
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    let hotend = |m: &Machine| m.temperatures()[0].target;
+    clk.sleep(Duration::from_secs(1));
+    // The device drops its heaters (a host disconnect) while none heats:
+    // no fault, the next positive target must re-arm.
+    sim.device(0).host_disconnect();
+    clk.sleep(Duration::from_secs(2));
+    println!("after the disconnect: {}", m.state());
+    // The device stops answering: the re-arm times out.
+    sim.device(0).mute(true);
+    let e = m.set_temperature("hotend", 200.0).unwrap_err();
+    sim.device(0).mute(false);
+    println!("re-arm failed: {e}");
+    assert!(matches!(e, MachineError::Device { .. }), "{e:?}");
+    assert_eq!(hotend(&m), 0.0, "the target before the failed set stays");
+    clk.sleep(Duration::from_secs(3));
+    println!("later: {}", m.state());
+    if let State::Faulted(r) = m.state() {
+        assert!(!r.contains("disarmed by the device while heating"), "{r}");
+    }
+    m.shutdown().unwrap();
+}
+
 /// `max-target` is the cap (hotend 260, bed 110 in the example config),
 /// with no relation to `max-temp` (275 / 120): equal is accepted.
 #[test]

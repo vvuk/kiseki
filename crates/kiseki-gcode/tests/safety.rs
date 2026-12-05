@@ -219,6 +219,95 @@ fn hotend_target_off_stops_queued_extrusion_cleanly() {
     end(m, sim);
 }
 
+/// Audit finding 4: the all-off (`TURN_OFF_HEATERS` -> `turn_off_heaters`
+/// -> every heater's `clear_target`) stops queued extruding moves at
+/// commit time exactly like an `M104 S0`, instead of letting the queue
+/// extrude while the nozzle cools below `min-extrude-temp`.
+#[test]
+fn turn_off_heaters_stops_queued_extrusion_cleanly() {
+    let (m, sim) = up(17);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    let clk = m.clock().clone();
+    let off_at = Arc::new(std::sync::Mutex::new(None));
+    let h = {
+        let (m, off_at, clk2) = (m.clone(), off_at.clone(), clk.clone());
+        clk.spawn("cooler", move || {
+            clk2.sleep(Duration::from_secs(5));
+            *off_at.lock().unwrap() = Some(clk2.now());
+            m.turn_off_heaters().unwrap();
+        })
+        .unwrap()
+    };
+    let t0 = clk.now();
+    let r = it
+        .run_line(&m, "G1 E120 F60", 1)
+        .map_err(|e| e.to_string())
+        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
+    h.join().unwrap();
+    let off = off_at.lock().unwrap().unwrap();
+    let msg = r.unwrap_err().to_string();
+    assert!(msg.contains("cold extrusion"), "{msg}");
+    assert!(msg.contains("min-extrude-temp"), "{msg}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
+    let ran = off.saturating_duration_since(t0).as_secs_f64();
+    assert!(e < ran + 1.6, "extruded {e} mm, {ran} s before the stop");
+    assert!(e > ran - 1.0, "extruded {e} mm, {ran} s before the stop");
+    // The heaters the all-off cleared are re-armed by a normal set again.
+    m.recover().unwrap();
+    m.enable().unwrap();
+    m.set_temperature("hotend", 50.0).unwrap();
+    lines(&m, &mut it, &["G28", "G1 X20 Y20 F6000"]);
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    end(m, sim);
+}
+
+/// Review finding 5 (documented in `docs/thermal.md`, "Cold extrusion at
+/// commit time"): after an idle `TURN_OFF_HEATERS` with the nozzle still
+/// hot, an extruding move faults as after `M104 S0`; once a hot target is
+/// set again (equal, or lower but above the minimum), extrusion runs.
+#[test]
+fn turn_off_heaters_at_rest_then_extrude_needs_a_new_target() {
+    let (m, sim) = up(32);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    m.turn_off_heaters().unwrap();
+    let r = it
+        .run_line(&m, "G1 E5 F300", 1)
+        .map_err(|e| e.to_string())
+        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
+    let msg = r.unwrap_err();
+    assert!(msg.contains("cold extrusion"), "{msg}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    end(m, sim);
+
+    for (first, second) in [(200.0, 200.0), (200.0, 175.0)] {
+        let (m, sim) = up(31);
+        let mut it = Interpreter::default();
+        lines(
+            &m,
+            &mut it,
+            &["G28", "G1 Z5 F600", &format!("M109 S{first}"), "M83"],
+        );
+        m.turn_off_heaters().unwrap();
+        lines(&m, &mut it, &[&format!("M109 S{second}"), "G1 E5 F300"]);
+        m.wait_idle().unwrap();
+        assert_eq!(m.state(), State::Ready, "{first}->{second}");
+        // A target queued as M104 (at print time) before the move.
+        m.turn_off_heaters().unwrap();
+        let a = format!("M104 S{second}");
+        let b = format!("M109 S{second}");
+        lines(&m, &mut it, &[&a, "G1 X30 F6000", &b, "G1 E5 F300"]);
+        m.wait_idle().unwrap();
+        assert_eq!(m.state(), State::Ready, "queued {first}->{second}");
+        end(m, sim);
+    }
+}
+
 struct Flag(Arc<AtomicBool>);
 
 impl ExtrusionGuard for Flag {
