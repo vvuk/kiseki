@@ -278,7 +278,7 @@ impl SensorConfig {
 pub struct LedConfig {
     /// Name.
     pub name: String,
-    /// Output (a board `fan`: any switched, PWM-capable output).
+    /// Output (a switched, PWM-capable board output).
     pub output: ThermalRef,
     /// Brightness applied when the host connects, 0..1.
     pub default: f64,
@@ -330,7 +330,7 @@ pub(crate) fn led(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
     ok.then_some(l)
 }
 
-/// Resolve `led` nodes: each drives a board `fan` output of its own.
+/// Resolve `led` nodes: each drives a PWM output of its own.
 pub(crate) fn resolve_leds(
     devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,

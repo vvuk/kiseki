@@ -47,7 +47,7 @@ pub struct LedStatus {
     pub brightness: f64,
 }
 
-/// An `led`: a board fan output set by hand; no rule ever touches it.
+/// An `led`: a single-channel light on a PWM output.
 pub(crate) struct LedRt {
     pub cfg: kiseki_config::LedConfig,
     pub brightness: f64,
