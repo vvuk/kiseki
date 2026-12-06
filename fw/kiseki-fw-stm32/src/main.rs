@@ -484,9 +484,12 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
-    // Socket lines (one software UART for every module socket's line).
+    // Socket lines (timer-paced DMA on every module socket's line).
     #[cfg(socket_bus)]
-    let bus = socket_bus::run(board::socket_lines!(p));
+    let bus = socket_bus::run(
+        board::socket_lines!(p),
+        socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+    );
     #[cfg(not(any(driver_bus, socket_bus)))]
     let bus = async {};
 

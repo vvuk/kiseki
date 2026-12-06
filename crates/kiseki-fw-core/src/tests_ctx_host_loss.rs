@@ -353,7 +353,6 @@ fn ctx_host_expiry_with_motion_running_halts_and_clears_groups() {
     r.start_long(0);
     assert!(r.advance(4_000).is_empty());
     assert!(r.m.motor_busy(0), "stream still running before the timeout");
-    assert!(!r.l.socket_quiet(), "group in use before the timeout");
     let f = r.advance(1_100);
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(
@@ -362,7 +361,6 @@ fn ctx_host_expiry_with_motion_running_halts_and_clears_groups() {
     );
     assert!(!r.m.motor_busy(0), "motion stopped at the timeout");
     assert!(r.l.motion_idle());
-    assert!(r.l.socket_quiet(), "stop group cleared by the halt");
     assert_eq!(r.hm.enabled, [false, false], "driver pins off");
 }
 

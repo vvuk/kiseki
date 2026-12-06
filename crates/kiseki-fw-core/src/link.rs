@@ -20,8 +20,8 @@ use crate::house::HouseCmd;
 use crate::motion::{MotionCmd, heaters_safe};
 use crate::ring::Ring;
 use crate::shared::{
-    ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, HouseMsg, LinkPort, STOP_HALT, STOP_HEAT,
-    STOP_MOTION, STOP_RELEASE, TopicSeq,
+    ACTIVE, ENABLED, EddyProbeSnap, G_PINS, HouseMsg, LinkPort, STOP_HALT, STOP_HEAT, STOP_MOTION,
+    STOP_RELEASE, TopicSeq,
 };
 use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, EddyProbeJob, EddyProbes,
@@ -326,14 +326,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     pub(crate) fn motion_idle(&self, p: &LinkPort<'_, M, Q>) -> bool {
         (0..M).all(|i| !Self::busy(p, i))
-    }
-
-    pub(crate) fn socket_quiet(&self, p: &LinkPort<'_, M, Q>) -> bool {
-        self.motion_idle(p) && p.mw().groups() & (G_IN_USE | G_PINS) == 0
-    }
-
-    fn socket_job_taken(&self) -> bool {
-        self.driver_job.is_some_and(|p| p.taken && p.job.socket)
     }
 
     pub(crate) fn identity<H: LinkHal>(&self, hal: &H) -> Identity {
@@ -672,7 +664,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             }
         }
         p.lw().set_gated(p.tok(), g);
-        p.lw().set_socket_taken(p.tok(), self.socket_job_taken());
     }
 
     fn handle_inner<H: LinkHal>(
@@ -1213,12 +1204,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if r.write.is_some() && Self::motor_active(p, r.motor) {
             return Err(DriverError::MotorActive);
         }
-        if socket && !self.motion_idle(p) {
-            return Err(DriverError::MotorActive);
-        }
-        if socket && !self.socket_quiet(p) {
-            return Err(DriverError::Busy);
-        }
         if self.driver_job.is_some() {
             return Err(DriverError::Busy);
         }
@@ -1236,38 +1221,17 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         Ok(())
     }
 
-    pub(crate) fn take_driver_job(&mut self, p: &LinkPort<'_, M, Q>) -> Option<DriverJob> {
+    pub(crate) fn take_driver_job(&mut self) -> Option<DriverJob> {
         let j = self.driver_job.as_mut()?;
         if j.taken {
             return None;
         }
         j.taken = true;
-        let job = j.job;
-        p.lw().set_socket_taken(p.tok(), self.socket_job_taken());
-        Some(job)
-    }
-
-    pub(crate) fn take_socket_job(
-        &mut self,
-        p: &LinkPort<'_, M, Q>,
-        out: &mut impl Outbox,
-    ) -> Option<DriverJob> {
-        let job = self.take_driver_job(p)?;
-        if job.socket && !self.socket_quiet(p) {
-            let e = if self.motion_idle(p) {
-                DriverError::Busy
-            } else {
-                DriverError::MotorActive
-            };
-            self.finish_driver_job(p, Err(e), out);
-            return None;
-        }
-        Some(job)
+        Some(j.job)
     }
 
     pub(crate) fn finish_driver_job(
         &mut self,
-        p: &LinkPort<'_, M, Q>,
         result: Result<u32, DriverError>,
         out: &mut impl Outbox,
     ) {
@@ -1275,7 +1239,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return;
         };
         self.driver_job = None;
-        p.lw().set_socket_taken(p.tok(), false);
         if result.is_ok()
             && j.job.write.is_some()
             && let Some(m) = self.motors.get_mut(usize::from(j.job.motor))
@@ -1287,9 +1250,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.reply(out, &j.hdr, DriverRegEp::RESP_ID, &res);
     }
 
-    pub(crate) fn cancel_driver_job(&mut self, p: &LinkPort<'_, M, Q>) {
+    pub(crate) fn cancel_driver_job(&mut self) {
         self.driver_job = None;
-        p.lw().set_socket_taken(p.tok(), false);
     }
 
     fn driver_configured<H: LinkHal>(
@@ -1414,9 +1376,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if Self::unavailable(hal, r.motor) {
             return Err(EnqueueError::Unavailable);
-        }
-        if r.start.is_some() && self.socket_job_taken() {
-            return Err(EnqueueError::SocketBusy);
         }
         if r.motor < 8 {
             let g = p.mw().groups();

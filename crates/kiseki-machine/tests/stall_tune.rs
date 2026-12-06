@@ -488,7 +488,7 @@ fn a_slow_bus_skips_the_sg_result_reads() {
 }
 
 /// The Trident's A/B drivers are modules on socket lines: refused before
-/// anything moves, naming ksk-exc3.
+/// anything moves, naming ksk-jl3z.
 #[test]
 fn a_socket_line_driver_is_refused() {
     let cfg = config("trident-manta-ebb36.kdl");
@@ -498,7 +498,7 @@ fn a_socket_line_driver_is_refused() {
     let e = m.stall_tune(Axis::X, None).unwrap_err();
     assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
     let t = e.to_string();
-    assert!(t.contains("socket") && t.contains("ksk-exc3"), "{t}");
+    assert!(t.contains("socket") && t.contains("ksk-jl3z"), "{t}");
     assert_eq!(sim.motor_steps(), steps);
     assert_eq!(
         sim.device(0).tmc().lock().unwrap().chips[0].writes.len(),

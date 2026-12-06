@@ -1518,12 +1518,22 @@ pub fn render(r: &Resources) -> String {
          pub const SOCKET_LINE: [bool; MOTOR_COUNT] = [{}];\n\
          /// Socket line pins for the boot log.\n\
          #[allow(dead_code)]\n\
-         pub const SOCKET_LINE_PINS: [&str; MOTOR_COUNT] = [{}];",
+         pub const SOCKET_LINE_PINS: [&str; MOTOR_COUNT] = [{}];\n\
+         /// Socket line pins as (port, pin), port A = 0 (the line's DMA\n\
+         /// addresses its port's BSRR and IDR).\n\
+         #[allow(dead_code)]\n\
+         pub const SOCKET_LINE_PORT_PIN: [Option<(u8, u8)>; MOTOR_COUNT] = [{}];",
         list(lines.iter().map(|l| l.is_some().to_string()).collect()),
         list(
             lines
                 .iter()
                 .map(|l| format!("{:?}", l.unwrap_or("-")))
+                .collect()
+        ),
+        list(
+            lines
+                .iter()
+                .map(|l| format!("{:?}", l.and_then(port_pin)))
                 .collect()
         )
     );
@@ -1835,6 +1845,10 @@ mod tests {
             "SOCKET_LINE: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, false];"
         ));
         assert!(s.contains("Some(crate::socket_bus::idle_line($p.PC4))"));
+        // PC4, PD11, PC6, PC7, PF2, PE4, PE1; MOTOR7 (PD3) unused.
+        assert!(s.contains(
+            "SOCKET_LINE_PORT_PIN: [Option<(u8, u8)>; MOTOR_COUNT] = [Some((2, 4)), Some((3, 11)), Some((2, 6)), Some((2, 7)), Some((5, 2)), Some((4, 4)), Some((4, 1)), None];"
+        ), "{s}");
         assert!(!s.contains("$p.PD3"), "unused socket's PD3 left alone");
         // A middle motor keeps the others' indices: MOTOR2 unused, MOTOR3
         // is still index 3.

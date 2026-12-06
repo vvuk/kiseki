@@ -6,8 +6,8 @@
 //! (`endstop stall="<stepper>" threshold=N`; docs/tmc2209.md "Sensorless
 //! homing", docs/triggered-stops.md).
 //!
-//! Sequence (all register traffic while nothing is armed or moving: socket
-//! lines need a quiet device, and the device refuses register writes on an
+//! Sequence (all register traffic while nothing is armed or moving: the
+//! host's choice for reads, and the device refuses register writes on an
 //! enabled motor):
 //!
 //! 1. DIAG must read inactive at standstill (StallGuard is gated off below
@@ -261,8 +261,8 @@ impl Inner {
                     // DIAG also shows driver errors (overtemperature,
                     // shorts, charge-pump undervoltage, a reset; Rev. 1.09
                     // fig. 15.1, p. 69): a stall only if the driver is clean.
-                    // The device is quiet now (stop group done), so its
-                    // register line is free.
+                    // The move has stopped (stop group done): the
+                    // status is read now.
                     if let Err(why) = self.stall_driver_clean(st.stepper) {
                         let msg = format!(
                             "the DIAG of stepper `{}` fired, but {why}: a driver error, not a stall; the axis is not homed",
@@ -683,7 +683,7 @@ impl Inner {
         let s = cfg.steppers[st.stepper].clone();
         if let Some(sock) = s.driver.as_ref().and_then(|d| d.socket.clone()) {
             return Err(refuse(format!(
-                "stepper `{}` is a module in socket `{sock}`: its register line is a software UART that runs only while the device is quiet (docs/tmc2209.md \"Socket lines\"), so SG_RESULT cannot be read during the move; a read after the stop only returns the value of the last full step of the deceleration, at a speed where StallGuard is unstable (TMC2209 datasheet Rev. 1.09 pp. 59-60). Reading during motion needs bean ksk-exc3",
+                "stepper `{}` is a module in socket `{sock}`: STALLGUARD_TUNE does not support socket-line drivers yet: the firmware can read a socket line during the move (docs/tmc2209.md \"Socket lines\"), but the tuning path has not been extended to it, bean ksk-jl3z",
                 s.name
             )));
         }

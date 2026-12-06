@@ -296,11 +296,13 @@ fn attached_socket_is_gated_until_configured_and_unused_attach_is_refused() {
     sim.stop();
 }
 
-/// A socket register read while a stop group is joined on the device (as
-/// during homing) is refused with a clear error; after disarm it works.
+/// Socket register reads run while the device moves and while a stop
+/// group is joined (as during homing): the lines are timed by DMA, not by
+/// the CPU with interrupts masked (ksk-exc3). The read in the middle of a
+/// blended pair of moves finds motor 0 streaming.
 #[test]
-fn socket_reads_are_refused_while_a_group_is_joined() {
-    let cfg = config_text("octopus-quiet", TRIDENT_LIKE);
+fn socket_reads_run_during_motion_and_while_a_group_is_joined() {
+    let cfg = config_text("octopus-reads-moving", TRIDENT_LIKE);
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
     m.with_devices(|devs, _| {
         let c = &mut devs[0].client;
@@ -313,11 +315,48 @@ fn socket_reads_are_refused_while_a_group_is_joined() {
         })
         .unwrap()
         .unwrap();
-        let e = c.read_driver_reg(0, 0x06).unwrap_err().to_string();
-        assert!(e.contains("Busy") && e.contains("stop group"), "{e}");
+        assert!(
+            c.read_driver_reg(0, 0x06).is_ok(),
+            "read with a group joined"
+        );
         c.request::<kiseki_proto::GroupDisarmEp>(&g).unwrap();
-        assert!(c.read_driver_reg(0, 0x06).is_ok());
     });
+    m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+    // A periodic task on the motion thread reads DRV_STATUS of belt-a's
+    // socket module every 10 ms, recording whether motor 0 was streaming.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    m.add_periodic(
+        std::time::Duration::from_millis(10),
+        Box::new(move |ctx| {
+            let c = &mut ctx.devices[0].client;
+            let moving = c
+                .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor: 0 })
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?
+                .moving;
+            let r = c.read_driver_reg(0, 0x6F).map_err(|e| e.to_string());
+            s2.lock().unwrap().push((moving, r));
+            Ok(())
+        }),
+    );
+    m.move_to([Some(150.0), Some(150.0), None], 100.0).unwrap();
+    let seen = seen.lock().unwrap();
+    let during = seen.iter().filter(|(moving, _)| *moving).count();
+    assert!(
+        during >= 5,
+        "reads while motor 0 streamed: {during} of {}",
+        seen.len()
+    );
+    for (moving, r) in seen.iter() {
+        assert!(r.is_ok(), "moving {moving}: {r:?}");
+    }
+    let th = sim.toolhead();
+    assert!(
+        (th[0] - 150.0).abs() < 1e-3 && (th[1] - 150.0).abs() < 1e-3,
+        "{th:?}"
+    );
+    assert_eq!(m.state(), State::Ready);
     drop(m);
     sim.stop();
 }

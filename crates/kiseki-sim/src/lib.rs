@@ -1783,8 +1783,8 @@ impl<const M: usize> Core for CoreN<M> {
             }
         }
         // The driver bus runs outside `handle`, as on hardware; socket
-        // jobs are taken as the firmware's socket task takes them.
-        if let Some(job) = l.take_socket_job(out) {
+        // jobs are taken the same way.
+        if let Some(job) = l.take_driver_job() {
             let bus = if job.socket {
                 socket_bus(job.motor)
             } else {

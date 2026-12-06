@@ -899,6 +899,16 @@ fn main() {
                 board.id
             ));
         }
+        // The line is moved by timer-paced DMA to and from the GPIO port
+        // (socket_bus.rs): the H723's DMA1/DMA2 reach the GPIO ports
+        // (RM0468 Rev 3 Table 2, p. 106); the G0's DMA does not (RM0444
+        // Rev 6 section 2.1, p. 58).
+        if family != Family::H7 {
+            fail(format!(
+                "board {}: socket lines (`comm-pin`) are built for the STM32H723 only",
+                board.id
+            ));
+        }
         println!("cargo::rustc-cfg=socket_bus");
     }
     println!(

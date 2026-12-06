@@ -643,8 +643,6 @@ pub(crate) struct LinkWords<const M: usize> {
     /// Segments pushed (wrapping): M scans for stream starts when it moves.
     pushes: AtomicU32,
     inputs_configured: AtomicU32,
-    /// A socket-line driver job is taken (tick-timed work is refused).
-    socket_taken: AtomicBool,
     /// Per motor bit (< 8): a register bus and not configured.
     gated: AtomicU8,
     eddy_probes: [SeqCell<6>; MAX_EDDY_PROBES],
@@ -671,7 +669,6 @@ impl<const M: usize> LinkWords<M> {
             covered_kick: [const { AtomicU32::new(0) }; M],
             pushes: AtomicU32::new(0),
             inputs_configured: AtomicU32::new(0),
-            socket_taken: AtomicBool::new(false),
             gated: AtomicU8::new(0),
             eddy_probes: [const { SeqCell::new() }; MAX_EDDY_PROBES],
             news_m: AtomicU32::new(0),
@@ -748,9 +745,6 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn inputs_configured(&self) -> u32 {
         self.inputs_configured.load(Ordering::Acquire)
     }
-    pub(crate) fn socket_taken(&self) -> bool {
-        self.socket_taken.load(Ordering::Acquire)
-    }
     pub(crate) fn gated(&self) -> u8 {
         self.gated.load(Ordering::Acquire)
     }
@@ -782,9 +776,6 @@ impl<const M: usize> LinkWords<M> {
     }
     pub(crate) fn set_inputs_configured(&self, _: LW<'_>, v: u32) {
         self.inputs_configured.store(v, Ordering::Release);
-    }
-    pub(crate) fn set_socket_taken(&self, _: LW<'_>, v: bool) {
-        self.socket_taken.store(v, Ordering::Release);
     }
     pub(crate) fn set_gated(&self, _: LW<'_>, v: u8) {
         self.gated.store(v, Ordering::Release);

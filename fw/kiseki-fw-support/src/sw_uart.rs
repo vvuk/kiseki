@@ -2,95 +2,105 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Software single-wire UART for a driver module socket's dedicated line
-//! (BTT Octopus: `comm-pin` per socket, the module's PDN_UART).
+//! Single-wire UART for a driver module socket's dedicated line (BTT
+//! Octopus H723, Manta M8P V2.0: `comm-pin` per socket, the module's
+//! PDN_UART), timed by hardware: the host-testable half.
 //!
-//! Why software, and why masked: five of the Octopus's eight comm pins have
-//! no U(S)ART alternate function on the STM32H723 (`docs/tmc2209.md`
-//! "Socket lines"), and a bit-banged UART preempted by the motion tick
-//! (SysTick, up to ~40 us = 4.6 bit times at 115200) would put wrong bits on
-//! the wire. No baud rate inside the TMC2209's range (>= 9000 baud) keeps a
-//! 40 us hole below a quarter bit (that needs <= 6250 baud). So each
-//! transmitted byte runs with interrupts masked (one byte = 87 us), and the
-//! last byte, the turnaround and the whole reply run in one masked section
-//! (bounded by [`REPLY_START_BITS`] and [`BYTE_GAP_BITS`]). Between
-//! transmitted bytes the motion tick may run; the gap that leaves (one tick)
-//! is far below the 63 bit times that reset the TMC2209's receiver
-//! (datasheet Rev. 1.08 p. 18). fw-core runs a socket job only on a quiet
-//! device (`Device::socket_quiet`: no stream, stop group or pin toggle) and
-//! refuses those while the job runs, so the masked window never delays
-//! anything the motion tick times.
+//! Most comm pins have no U(S)ART and no timer channel, and EXTI edges
+//! cannot be timestamped without an interrupt (`docs/tmc2209.md` "Socket
+//! lines"), so the firmware moves the line with two timer-paced DMA
+//! streams and no CPU timing at all (`fw/kiseki-fw-stm32/src/socket_bus.rs`):
 //!
-//! Timing is absolute from each byte's start edge, from a free-running
-//! counter ([`Line::now`], TIM2 at 8 MHz on the firmware): edge `i` of a
-//! byte is at `round(i * tick_hz / baud)` ticks, so errors never accumulate
-//! within a byte; every byte (sent or received) restarts from its own start
-//! edge. Received bits are sampled at their nominal centres measured from
-//! the detected start edge.
+//! * **transmit**: one GPIO BSRR word per bit time ([`tx_levels`]): the
+//!   recovery idle, the frames and one trailing high level whose transfer
+//!   marks the end of the last stop bit;
+//! * **receive**: the port's input register sampled [`OVERSAMPLE`] times
+//!   per bit for the whole transaction, our own transmission included
+//!   (the echo check), into a buffer; afterwards [`sample_edges`] turns
+//!   the samples into edge times and [`decode`] turns those into bytes or
+//!   an error.
 //!
-//! Line states: [`Line::drive`] = push-pull at a level (only for an attached
-//! socket, only while transmitting), [`Line::release`] = input with
-//! pull-up (idle, and while the module replies). The echo of every
-//! transmitted bit is read back at its centre; a line that does not follow
-//! (a module driving against us, a short) is `BadEcho`.
+//! Both timers run from one kernel clock and start together, so the
+//! decoder works in that clock's ticks ([`Timing`]). It re-synchronises on
+//! every start edge and samples each bit at its nominal centre from it,
+//! exactly as the masked bit-banged receiver it replaces did; the same
+//! checks apply (start bit still low at its centre, stop bit high, reply
+//! inside its window, every transmitted byte read back unchanged), and the
+//! codec's CRC and field checks come on top in the firmware. A corrupted
+//! read is an error, never data.
 //!
 //! The device does not retry; the host may (as on the board driver bus).
 
 use kiseki_proto::DriverError;
 
-/// One socket line plus the time base.
-pub trait Line {
-    /// Free-running counter (wraps), [`Timing::tick_hz`].
-    fn now(&self) -> u32;
-    /// Drive the line push-pull at `high`.
-    fn drive(&mut self, high: bool);
-    /// Stop driving: input with pull-up.
-    fn release(&mut self);
-    /// The line's level.
-    fn is_high(&self) -> bool;
-    /// Run `f` with interrupts masked.
-    fn masked<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
-}
-
-/// Bit timing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Timing {
-    /// [`Line::now`] rate.
-    pub tick_hz: u32,
-    /// Baud rate.
-    pub baud: u32,
-}
-
 /// Idle (driven high) before a datagram: the datasheet's recovery time
-/// after an error, so a failed transaction never spoils the next (p. 18).
+/// after an error, so a failed transaction never spoils the next (TMC2209
+/// datasheet Rev. 1.09 section 4.2, p. 18).
 pub const RECOVERY_BITS: u32 = 12;
 
 /// How long after our last stop bit the reply's start bit may come. The
 /// TMC2209 replies SENDDELAY after the request (SLAVECONF: 0..1 = 8, 2..3 =
 /// 3 x 8 bit times, p. 24); the host sets 2 (24 bit times). 40 covers
-/// SENDDELAY <= 3 with 16 bit times of margin and bounds the masked window
-/// when nothing answers.
+/// SENDDELAY <= 3 with 16 bit times of margin.
 pub const REPLY_START_BITS: u32 = 40;
 
-/// Longest pause between reply bytes (from the stop-bit sample to the next
-/// start edge). The chip sends the reply's bytes back to back (the next
-/// start edge is half a bit after the sample); this bounds a broken reply.
+/// Longest pause between bytes (from the stop-bit sample to the next start
+/// edge). The chip sends the reply's bytes back to back (the next start
+/// edge is half a bit after the sample), and so does our transmit DMA;
+/// this bounds a broken reply.
 pub const BYTE_GAP_BITS: u32 = 4;
 
+/// Receive samples per bit time (nominal; the sample period is rounded to
+/// whole timer ticks, [`Timing::for_clock`]).
+pub const OVERSAMPLE: u32 = 16;
+
+/// Slack for the first transmitted start edge, in bit times: it comes
+/// after the recovery idle plus one timer period (the first DMA request
+/// is the first update event after the timer starts); the two timers start
+/// a few CPU cycles apart.
+pub const LEAD_BITS: u32 = 2;
+
+/// Line timing in ticks of the timers' kernel clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Transmit bit period (the transmit timer's period).
+    pub bit: u32,
+    /// Receive sample period (the sampling timer's period).
+    pub sample: u32,
+}
+
 impl Timing {
-    /// Ticks from a byte's start edge to `half` half-bit times later,
-    /// rounded to the nearest tick.
+    /// Periods for `baud` from a timer kernel clock of `clk_hz`, each
+    /// rounded to the nearest tick. `None` when they would not fit a 16-bit
+    /// basic timer, or the sample period would be under 2 ticks or far
+    /// from [`OVERSAMPLE`] samples per bit (more than one sample off).
+    pub const fn for_clock(clk_hz: u32, baud: u32) -> Option<Self> {
+        if baud == 0 {
+            return None;
+        }
+        let clk = clk_hz as u64;
+        let b = baud as u64;
+        let bit = (clk + b / 2) / b;
+        let per = b * OVERSAMPLE as u64;
+        let sample = (clk + per / 2) / per;
+        if bit > 65_536 || sample < 2 || sample > 65_536 {
+            return None;
+        }
+        // bit / sample within OVERSAMPLE +- 1.
+        let lo = sample * (OVERSAMPLE as u64 - 1);
+        let hi = sample * (OVERSAMPLE as u64 + 1);
+        if bit < lo || bit > hi {
+            return None;
+        }
+        Some(Self {
+            bit: bit as u32,
+            sample: sample as u32,
+        })
+    }
+
+    /// Ticks for `half` half-bit times, rounded to the nearest tick.
     pub const fn half_bits(&self, half: u32) -> u32 {
-        let baud = if self.baud == 0 { 1 } else { self.baud as u64 };
-        // `baud >= 1`, so the divisor is never 0.
-        let t = match (half as u64)
-            .saturating_mul(self.tick_hz as u64)
-            .saturating_add(baud)
-            .checked_div(baud.saturating_mul(2))
-        {
-            Some(t) => t,
-            None => u64::MAX,
-        };
+        let t = ((half as u64) * (self.bit as u64) + 1) / 2;
         if t > u32::MAX as u64 {
             u32::MAX
         } else {
@@ -98,111 +108,271 @@ impl Timing {
         }
     }
 
-    /// Worst-case masked time of one read transaction's final section, in
-    /// ticks: last request byte, the reply window, and an 8-byte reply with
-    /// every byte at its longest gap.
-    pub const fn masked_read_ticks(&self, reply_len: u32) -> u32 {
-        let bits = reply_len
-            .saturating_mul(10 + BYTE_GAP_BITS)
-            .saturating_add(10 + REPLY_START_BITS);
+    /// Ticks for `bits` bit times.
+    pub const fn bits(&self, bits: u32) -> u32 {
         self.half_bits(bits.saturating_mul(2))
     }
 }
 
-/// Busy-wait until `dt` ticks after `t0`.
-fn wait_until<L: Line>(line: &L, t0: u32, dt: u32) {
-    while line.now().wrapping_sub(t0) < dt {}
+/// Transmit levels (one per bit time) for a datagram of `n` bytes:
+/// [`RECOVERY_BITS`] of idle, `10 n` frame bits and one trailing high.
+pub const fn tx_len(n: usize) -> usize {
+    (RECOVERY_BITS as usize)
+        .saturating_add(n.saturating_mul(10))
+        .saturating_add(1)
 }
 
-/// Transmit one 8N1 byte from now; returns the echo (`None`: start or stop
-/// bit read back wrong).
-fn send_byte<L: Line>(line: &mut L, t: &Timing, b: u8) -> Option<u8> {
-    let t0 = line.now();
-    // Start bit (0), data LSB first, stop bit (1).
-    let frame: u16 = 0x200 | (u16::from(b) << 1);
-    let mut back: u16 = 0;
-    for i in 0u32..10 {
-        let level = frame.wrapping_shr(i) & 1 != 0;
-        wait_until(line, t0, t.half_bits(i.saturating_mul(2)));
-        line.drive(level);
-        wait_until(line, t0, t.half_bits(i.saturating_mul(2).saturating_add(1)));
-        if line.is_high() {
-            back |= 1u16.wrapping_shl(i);
+/// Calls `put` with each transmit level in order (`true` = high), as
+/// [`tx_len`] counts them: the recovery idle, each byte as 8N1 (start bit
+/// 0, data LSB first, stop bit 1), then the trailing high. The DMA writes
+/// level `k` at the `k + 1`-th timer update, so the trailing one lands
+/// exactly at the end of the last stop bit and the stream's count reaching
+/// 0 means the datagram is out. Returns the count.
+pub fn tx_levels(tx: &[u8], mut put: impl FnMut(bool)) -> usize {
+    let mut n = 0usize;
+    for _ in 0..RECOVERY_BITS {
+        put(true);
+        n = n.saturating_add(1);
+    }
+    for &b in tx {
+        let frame: u16 = 0x200 | (u16::from(b) << 1);
+        for i in 0u32..10 {
+            put(frame.wrapping_shr(i) & 1 != 0);
+            n = n.saturating_add(1);
         }
     }
-    let framing = back & 0x201 == 0x200;
-    let echo = (back.wrapping_shr(1) & 0xFF) as u8;
-    // End of the stop bit.
-    wait_until(line, t0, t.half_bits(20));
-    framing.then_some(echo)
+    put(true);
+    n.saturating_add(1)
 }
 
-/// Receive one 8N1 byte whose start edge comes within `window` ticks.
-fn recv_byte<L: Line>(line: &mut L, t: &Timing, window: u32) -> Result<u8, DriverError> {
-    let w0 = line.now();
-    while line.is_high() {
-        if line.now().wrapping_sub(w0) > window {
-            return Err(DriverError::NoReply);
+/// Ticks from the timers' start until the transmit stream has written its
+/// last level (`tx_len(n)` updates).
+pub const fn tx_ticks(t: &Timing, n: usize) -> u32 {
+    let len = tx_len(n);
+    let len = if len > u32::MAX as usize {
+        u32::MAX
+    } else {
+        len as u32
+    };
+    t.bit.saturating_mul(len)
+}
+
+/// Bit times the capture must cover for `tx_n` bytes sent and `rx_n`
+/// bytes expected: the transmission, then the reply window and every reply
+/// byte at its longest gap (a write: one bit after the trailing level).
+pub const fn capture_bits(tx_n: usize, rx_n: usize) -> u32 {
+    let tx = tx_len(tx_n);
+    let tx = if tx > u32::MAX as usize {
+        u32::MAX
+    } else {
+        tx as u32
+    };
+    let rx = if rx_n > (u32::MAX / 32) as usize {
+        u32::MAX / 32
+    } else {
+        rx_n as u32
+    };
+    let after = if rx == 0 {
+        1
+    } else {
+        REPLY_START_BITS.saturating_add(rx.saturating_mul(10 + BYTE_GAP_BITS))
+    };
+    // One timer period before the first level, LEAD_BITS of slack.
+    tx.saturating_add(1)
+        .saturating_add(LEAD_BITS)
+        .saturating_add(after)
+}
+
+/// Samples to capture for `tx_n` bytes sent and `rx_n` expected at `t`.
+pub const fn rx_samples(t: &Timing, tx_n: usize, rx_n: usize) -> usize {
+    let ticks = t.bits(capture_bits(tx_n, rx_n)) as u64;
+    let s = if t.sample == 0 { 1 } else { t.sample as u64 };
+    let n = ticks.div_ceil(s) + 1;
+    if n > usize::MAX as u64 {
+        usize::MAX
+    } else {
+        n as usize
+    }
+}
+
+/// An upper bound of [`rx_samples`] for any [`Timing`] that
+/// [`Timing::for_clock`] accepts (at most `OVERSAMPLE + 1` samples per
+/// bit, plus rounding): the size of a static capture buffer.
+pub const fn rx_samples_bound(tx_n: usize, rx_n: usize) -> usize {
+    (capture_bits(tx_n, rx_n) as usize)
+        .saturating_add(1)
+        .saturating_mul(OVERSAMPLE as usize + 1)
+        .saturating_add(2)
+}
+
+/// A level change on the line at `t` (ticks, wrapping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edge {
+    /// Time of the change.
+    pub t: u32,
+    /// Level after the change.
+    pub high: bool,
+}
+
+/// The edges in a capture of `samples` (`true` = high) taken every
+/// `period` ticks from time 0, sample `k` at `(k + 1) period` (the first
+/// DMA request is one period after the timer starts). A change between
+/// samples `k - 1` and `k` is placed half way between them, `(k + 1/2)
+/// period`: the unbiased estimate, at most half a period off. Returns the
+/// level of the first sample and the edges.
+pub fn sample_edges<I: IntoIterator<Item = bool>>(
+    samples: I,
+    period: u32,
+) -> (bool, impl Iterator<Item = Edge>) {
+    let mut it = samples.into_iter().enumerate().peekable();
+    let first = it.peek().is_some_and(|&(_, l)| l);
+    let mut level = first;
+    let edges = it.filter_map(move |(k, l)| {
+        if l == level {
+            return None;
+        }
+        level = l;
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        let t = k
+            .wrapping_mul(period)
+            .wrapping_add(period.wrapping_add(1) / 2);
+        Some(Edge { t, high: l })
+    });
+    (first, edges)
+}
+
+/// The line's level over time from its edges, queried at non-decreasing
+/// times relative to `start` (wrapping).
+struct Cursor<I: Iterator<Item = Edge>> {
+    edges: core::iter::Peekable<I>,
+    start: u32,
+    level: bool,
+}
+
+impl<I: Iterator<Item = Edge>> Cursor<I> {
+    /// Apply every edge at or before `rel`.
+    fn advance(&mut self, rel: u32) {
+        while let Some(e) = self.edges.peek() {
+            if e.t.wrapping_sub(self.start) > rel {
+                break;
+            }
+            self.level = e.high;
+            self.edges.next();
         }
     }
-    let t0 = line.now();
-    wait_until(line, t0, t.half_bits(1));
-    if line.is_high() {
+
+    fn level_at(&mut self, rel: u32) -> bool {
+        self.advance(rel);
+        self.level
+    }
+
+    /// The first time in `from ..= to` at which the line is low: `from`
+    /// itself if it is low then, else the first falling edge.
+    fn first_low(&mut self, from: u32, to: u32) -> Option<u32> {
+        if !self.level_at(from) {
+            return Some(from);
+        }
+        while let Some(e) = self.edges.peek().copied() {
+            let rel = e.t.wrapping_sub(self.start);
+            if rel > to {
+                return None;
+            }
+            self.level = e.high;
+            self.edges.next();
+            if !e.high {
+                return Some(rel);
+            }
+        }
+        None
+    }
+}
+
+/// One 8N1 byte whose start edge comes in `from ..= from + window`, all
+/// sample points before `end`. Returns the byte and its stop-bit sample.
+fn byte<I: Iterator<Item = Edge>>(
+    c: &mut Cursor<I>,
+    t: &Timing,
+    from: u32,
+    window: u32,
+    end: u32,
+) -> Result<(u8, u32), DriverError> {
+    let to = from.saturating_add(window);
+    let Some(t0) = c.first_low(from, to.min(end)) else {
+        // Nothing in the window (or the capture ended first).
+        return Err(DriverError::NoReply);
+    };
+    let at = |half: u32| t0.checked_add(t.half_bits(half)).filter(|&x| x < end);
+    let mid_start = at(1).ok_or(DriverError::NoReply)?;
+    if c.level_at(mid_start) {
         // A glitch, not a start bit.
         return Err(DriverError::Bus);
     }
     let mut b = 0u8;
     for k in 0u32..8 {
-        wait_until(line, t0, t.half_bits(k.saturating_mul(2).saturating_add(3)));
-        if line.is_high() {
+        let s = at(k.saturating_mul(2).saturating_add(3)).ok_or(DriverError::NoReply)?;
+        if c.level_at(s) {
             b |= 1u8.wrapping_shl(k);
         }
     }
-    wait_until(line, t0, t.half_bits(19));
-    if !line.is_high() {
+    let stop = at(19).ok_or(DriverError::NoReply)?;
+    if !c.level_at(stop) {
         // Framing error: stop bit low.
         return Err(DriverError::Bus);
     }
-    Ok(b)
+    Ok((b, stop))
 }
 
-/// One transaction: drive the line idle high for [`RECOVERY_BITS`],
-/// transmit `tx` (echo checked), release the line, then receive exactly
-/// `rx.len()` bytes (none for a write). The line is released on every
-/// return path after transmitting started.
+/// Decode one captured transaction: the line was at `initial_high` at
+/// `start` (the timers' start, ticks wrapping), changed at `edges` (time
+/// order) and was captured until `start + end`.
 ///
-/// Errors: `BadEcho` (a transmitted bit read back wrong), `NoReply` (no
-/// start bit within the window, or the reply stopped early), `Bus` (a
-/// framing error or a glitch start bit), `Bus` for an empty `tx`.
-pub fn transact<L: Line>(
-    line: &mut L,
+/// First every byte of `tx` must read back unchanged (our own
+/// transmission, its first start edge within [`RECOVERY_BITS`] + 1 +
+/// [`LEAD_BITS`] bit times, the others back to back): any difference or
+/// framing fault is `BadEcho`. Then exactly `rx.len()` bytes (none for a
+/// write): the first start edge within [`REPLY_START_BITS`] of the end of
+/// our last stop bit, each next within [`BYTE_GAP_BITS`] of the previous
+/// stop bit.
+///
+/// Errors: `BadEcho`; `NoReply` (no start bit in the window, or the reply
+/// or the capture stopped early); `Bus` (a framing error or a glitch start
+/// bit); `Bus` for an empty `tx`.
+pub fn decode(
     t: &Timing,
+    start: u32,
+    end: u32,
+    initial_high: bool,
+    edges: impl Iterator<Item = Edge>,
     tx: &[u8],
     rx: &mut [u8],
 ) -> Result<(), DriverError> {
-    let Some((last, head)) = tx.split_last() else {
+    if tx.is_empty() {
         return Err(DriverError::Bus);
-    };
-    line.drive(true);
-    let idle = line.now();
-    wait_until(line, idle, t.half_bits(RECOVERY_BITS.saturating_mul(2)));
-    let mut echo_ok = true;
-    for &b in head {
-        echo_ok &= line.masked(|l| send_byte(l, t, b)) == Some(b);
     }
-    line.masked(|l| {
-        echo_ok &= send_byte(l, t, *last) == Some(*last);
-        l.release();
-        if !echo_ok {
-            return Err(DriverError::BadEcho);
+    let mut c = Cursor {
+        edges: edges.peekable(),
+        start,
+        level: initial_high,
+    };
+    let mut from = 0u32;
+    let mut window = t.bits(RECOVERY_BITS.saturating_add(1).saturating_add(LEAD_BITS));
+    for &want in tx {
+        match byte(&mut c, t, from, window, end) {
+            Ok((got, stop)) if got == want => from = stop,
+            _ => return Err(DriverError::BadEcho),
         }
-        let mut window = t.half_bits(REPLY_START_BITS.saturating_mul(2));
-        for slot in rx.iter_mut() {
-            *slot = recv_byte(l, t, window)?;
-            window = t.half_bits(BYTE_GAP_BITS.saturating_mul(2));
-        }
-        Ok(())
-    })
+        window = t.bits(BYTE_GAP_BITS);
+    }
+    // From the end of our last stop bit.
+    from = from.saturating_add(t.half_bits(1));
+    window = t.bits(REPLY_START_BITS);
+    for slot in rx.iter_mut() {
+        let (b, stop) = byte(&mut c, t, from, window, end)?;
+        *slot = b;
+        from = stop;
+        window = t.bits(BYTE_GAP_BITS);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

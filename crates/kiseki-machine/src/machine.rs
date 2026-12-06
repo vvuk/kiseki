@@ -2893,8 +2893,8 @@ impl Machine {
     /// speed, with the drivers set up exactly as for its homing (chopper,
     /// homing current; restored on every exit) and DIAG armed as the stop,
     /// reading the DIAG stepper's SG_RESULT during the move. The axis is
-    /// unhomed afterwards. Refused for a driver on a socket line (no reads
-    /// during motion, bean ksk-exc3). Waits for queued motion first;
+    /// unhomed afterwards. Refused for a driver on a socket line (not yet
+    /// supported there, bean ksk-jl3z). Waits for queued motion first;
     /// [`Machine::abort`] stops it (the fault path, as for homing).
     pub fn stall_tune(
         &self,
@@ -6483,7 +6483,7 @@ fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
             "garbled replies from the module in socket {socket}: wiring or noise on the line"
         ),
         HostError::Driver(D::Busy) => format!(
-            "socket {socket}'s line was refused as busy: a stop group, trigger, keepalive or pin toggle is active on its device (the line's software UART masks interrupts)"
+            "socket {socket}'s line was refused as busy: another driver transaction is running on its device; retry (firmware built before socket lines were timed by DMA also refuses while a stop group, trigger, keepalive or pin toggle is active)"
         ),
         HostError::DriverCheck(m) if m.contains("VERSION") => {
             format!("the module in socket {socket} is not a TMC2209 ({m})")

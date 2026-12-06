@@ -945,12 +945,13 @@ where
     }
 }
 
-/// A refused register job. `Busy` gets its full meaning: on a socket line
-/// it also means the device is not quiet (fw-core `Device::socket_quiet`).
+/// A refused register job. `Busy` gets its full meaning: another job is
+/// running; firmware from before the DMA-timed socket lines (ksk-exc3)
+/// also answered it on a socket line while the device was not quiet.
 fn driver_reg_error(e: DriverError) -> HostError {
     match e {
         DriverError::Busy => HostError::DriverCheck(
-            "driver register access refused (Busy): another driver transaction is running, or, on a socket line, a stop group, trigger, keepalive or pin toggle is active on the device (the line's software UART masks interrupts); retry when the device is quiet, e.g. after homing or probing".into(),
+            "driver register access refused (Busy): another driver transaction is running on the device; retry (firmware built before socket lines were timed by DMA also refuses socket-line jobs while a stop group, trigger, keepalive or pin toggle is active)".into(),
         ),
         e => HostError::Driver(e),
     }

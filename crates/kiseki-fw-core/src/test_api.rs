@@ -58,9 +58,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub(crate) fn schedule_toggle(&mut self, r: ScheduleToggle) -> ToggleResult {
         self.call(ScheduleToggleEp::REQ_ID, ScheduleToggleEp::RESP_ID, &r)
     }
-    pub(crate) fn group_disarm(&mut self, r: GroupRef) -> DisarmAck {
-        self.call(GroupDisarmEp::REQ_ID, GroupDisarmEp::RESP_ID, &r)
-    }
     pub(crate) fn position(&self, motor: u8) -> PositionResult {
         self.m.position(&self.hal, motor)
     }

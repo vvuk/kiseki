@@ -560,9 +560,6 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.faulted(p) {
             return Err(PinError::Faulted);
         }
-        if p.lw().socket_taken() {
-            return Err(PinError::SocketBusy);
-        }
         if r.pin >= hal.pin_count() {
             return Err(PinError::NoSuchPin);
         }
@@ -816,9 +813,6 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.faulted(p) {
             return Err(GroupError::Faulted);
         }
-        if p.lw().socket_taken() {
-            return Err(GroupError::SocketBusy);
-        }
         let all: u8 = if M >= 8 {
             u8::MAX
         } else {
@@ -883,9 +877,6 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) -> ArmResult {
         if self.faulted(p) {
             return Err(GroupError::Faulted);
-        }
-        if p.lw().socket_taken() {
-            return Err(GroupError::SocketBusy);
         }
         let min_alive = (self.tick_rate_hz / 1000).max(1);
         if r.alive_ticks > MAX_PARAM_TICKS || (r.alive_ticks > 0 && r.alive_ticks < min_alive) {

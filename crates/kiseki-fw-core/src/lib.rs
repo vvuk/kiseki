@@ -36,13 +36,11 @@
 //! line ([`StepOutput::comm_line`]) has no bus until the host attaches a
 //! module (`kiseki/driver/attach`, the module kind is a printer-config
 //! fact); from then on it is gated exactly like a board driver, and its
-//! jobs carry [`DriverJob::socket`]. The board code's software UART masks
-//! interrupts for up to the reply window, so a socket transaction never
-//! overlaps anything timed by the motion tick: a socket job is accepted
-//! and taken only while [`LinkCtx::socket_quiet`] (no stream running or
-//! queued, no stop group slot in use, no pin toggle scheduled), and while
-//! one is taken, stream starts, group joins, trigger arms and pin toggles
-//! are refused with `SocketBusy`. Attaching is refused on an enabled or moving motor,
+//! jobs carry [`DriverJob::socket`]. The board code times the line with
+//! timer-paced DMA and masks no interrupts for it, so a socket job follows
+//! the board-bus rules alone (reads at any time, writes refused while the
+//! motor is enabled or moving); `SocketBusy` is no longer produced (kept
+//! on the wire). Attaching is refused on an enabled or moving motor,
 //! so there is no window in which an attached, unconfigured motor is
 //! enabled.
 //!
@@ -897,37 +895,21 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.l.motion_idle(&lp)
     }
 
-    /// Nothing on this device is timed by the motion tick (see
-    /// [`LinkCore`]): the precondition for a socket-line job.
-    pub fn socket_quiet(&mut self) -> bool {
-        let lp = self.sh.link();
-        self.l.socket_quiet(&lp)
-    }
-
     /// Take the pending driver register job, if one is waiting.
     pub fn take_driver_job(&mut self) -> Option<DriverJob> {
-        let lp = self.sh.link();
-        self.l.take_driver_job(&lp)
-    }
-
-    /// Take the pending driver job for a socket line (refused unless
-    /// [`Device::socket_quiet`] holds now).
-    pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
-        let lp = self.sh.link();
-        self.l.take_socket_job(&lp, out)
+        self.l.take_driver_job()
     }
 
     /// Finish the taken driver job and send its reply.
     pub fn finish_driver_job(&mut self, result: Result<u32, DriverError>, out: &mut impl Outbox) {
         let lp = self.sh.link();
-        self.l.finish_driver_job(&lp, result, out);
+        self.l.finish_driver_job(result, out);
         self.l.publish_gates(&self.hal, &lp);
     }
 
     /// Drop the pending or running driver job without a reply.
     pub fn cancel_driver_job(&mut self) {
-        let lp = self.sh.link();
-        self.l.cancel_driver_job(&lp);
+        self.l.cancel_driver_job();
     }
 
     /// Take the pending eddy probe configuration job, if one is waiting.

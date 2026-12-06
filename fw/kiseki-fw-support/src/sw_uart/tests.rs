@@ -2,419 +2,707 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The software UART against a simulated line and TMC2209 (time in ns).
+//! The DMA-timed single-wire UART against a simulated line and TMC2209,
+//! in ticks of the timers' kernel clock (200 MHz, as on the H723).
 //!
-//! The simulated chip measures its bit time from the sync byte's falling
-//! edges (auto-baud, datasheet p. 18), decodes what we sent by sampling at
-//! its own bit centres, and answers a read SENDDELAY bit times after the
-//! request's last stop bit, at its bit time. Preemption: while not masked,
-//! a scheduled interruption jumps time forward (the motion tick).
+//! The model: our transmit levels change at `(k + 1) bit` after the
+//! transmit timer starts (`tx_offset` ticks after the sampling timer); the
+//! MCU releases the line `release_delay` ticks after the trailing level.
+//! The chip measures its bit time from our sync byte (auto-baud,
+//! datasheet Rev. 1.09 p. 18) times `1 + clk_err`, decodes the request at
+//! its own bit centres and answers a read SENDDELAY of its bit times after
+//! the request's last stop bit. The capture samples the line at `(k + 1)
+//! sample` (plus jitter, minus dropped samples, as a late DMA would).
 extern crate std;
 use super::*;
 use kiseki_fw_core::tmc_uart;
-use std::cell::{Cell, RefCell};
 use std::vec;
 use std::vec::Vec;
 
-const TICK_HZ: u32 = 8_000_000;
+const CLK: u32 = 200_000_000;
 const BAUD: u32 = 115_200;
-const T: Timing = Timing {
-    tick_hz: TICK_HZ,
-    baud: BAUD,
-};
-/// Nominal bit time, ns.
-const BIT_NS: f64 = 1e9 / BAUD as f64;
+
+fn timing() -> Timing {
+    Timing::for_clock(CLK, BAUD).unwrap()
+}
+
+/// Deterministic pseudo-random numbers (xorshift).
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    /// Uniform in `-a ..= a`.
+    fn pm(&mut self, a: i64) -> i64 {
+        if a == 0 {
+            return 0;
+        }
+        (self.next() % (2 * a as u64 + 1)) as i64 - a
+    }
+}
 
 #[derive(Clone)]
-struct Reply {
-    start_ns: f64,
-    bit_ns: f64,
-    bytes: Vec<u8>,
-}
-
-struct Sim {
-    t: Cell<u64>,
-    /// Cost of every line/clock call, ns (an H723 loop iteration is
-    /// about 0.1 us; 150 is pessimistic).
-    cost: u64,
-    /// (at, duration) interruptions, ns, taken when not masked.
-    preempt: RefCell<Vec<(u64, u64)>>,
-    /// Masking works (false: the counterfactual without masking).
-    honour_mask: bool,
-    masked: Cell<bool>,
-    /// (time, Some(level) driven / None released).
-    log: RefCell<Vec<(u64, Option<bool>)>>,
-    /// Chip: bit time error factor on top of what it measures, SENDDELAY
-    /// bit times, and whether it answers at all.
+struct Model {
+    t: Timing,
+    tx: Vec<u8>,
+    /// Transmit timer start after the sampling timer's, ticks.
+    tx_offset: f64,
+    /// Release after the trailing level, ticks.
+    release_delay: f64,
+    /// Chip bit time error on top of what it measures.
     clk_err: f64,
-    senddelay: u32,
+    /// Chip SENDDELAY, bit times.
+    senddelay: f64,
     present: bool,
-    /// Tamper with the reply: (byte, stop bit low) / truncate to n bytes.
-    break_stop: Option<usize>,
+    /// Value the chip returns for a read.
+    value: u32,
+    /// Reply tampering: truncate to n bytes, stop bit of byte i low,
+    /// replace the reply bytes.
     truncate: Option<usize>,
+    break_stop: Option<usize>,
+    reply_override: Option<Vec<u8>>,
+    /// The line forced low from the start (a module or short holding it).
     stuck_low: bool,
-    reply: RefCell<Option<Reply>>,
-    /// Request bytes as the chip decoded them.
-    decoded: RefCell<Vec<u8>>,
-    /// Times of reads while released and a reply was on (sampling points).
-    samples: RefCell<Vec<u64>>,
-    /// The chip started replying while we still drove the line.
-    collision: Cell<bool>,
-    /// Longest masked stretch, ns.
-    masked_since: Cell<u64>,
-    masked_max: Cell<u64>,
+    /// Forced levels: (from, to, level), ticks.
+    force: Vec<(f64, f64, bool)>,
+    /// Sampling jitter, +- ticks, seed; samples dropped (late DMA).
+    jitter: i64,
+    seed: u64,
+    drop: Vec<usize>,
+    /// Edge times are offset by this (counter wrap).
+    base: u32,
+    /// Capture length override (samples).
+    samples: Option<usize>,
+    /// The MCU still drives the line when the reply starts (a late release
+    /// at SENDDELAY 0..1): what the line reads while both drive it. `None`:
+    /// the model refuses such a run.
+    overlap: Option<Overlap>,
 }
 
-impl Sim {
-    fn new() -> Self {
+/// The line level while the MCU's push-pull high and the module's reply
+/// both drive it (not specified: either side may win, or neither).
+#[derive(Clone, Copy)]
+enum Overlap {
+    /// The MCU wins: reads high.
+    Ours,
+    /// The module wins: reads the reply.
+    Theirs,
+    /// Undefined: pseudo-random per tick from this seed.
+    Random(u64),
+}
+
+impl Model {
+    fn read(reg: u8) -> Self {
+        let tx = tmc_uart::build(0, tmc_uart::Op::Read { reg })
+            .unwrap()
+            .bytes()
+            .to_vec();
         Self {
-            t: Cell::new(1_000),
-            cost: 150,
-            preempt: RefCell::new(Vec::new()),
-            honour_mask: true,
-            masked: Cell::new(false),
-            log: RefCell::new(vec![(0, None)]),
+            t: timing(),
+            tx,
+            tx_offset: 12.0,
+            release_delay: 400.0,
             clk_err: 0.0,
-            senddelay: 24,
+            senddelay: 24.0,
             present: true,
-            break_stop: None,
+            value: 0x1234_5678,
             truncate: None,
+            break_stop: None,
+            reply_override: None,
             stuck_low: false,
-            reply: RefCell::new(None),
-            decoded: RefCell::new(Vec::new()),
-            samples: RefCell::new(Vec::new()),
-            collision: Cell::new(false),
-            masked_since: Cell::new(0),
-            masked_max: Cell::new(0),
+            force: Vec::new(),
+            jitter: 0,
+            seed: 0x9E37_79B9_7F4A_7C15,
+            drop: Vec::new(),
+            base: 1_000,
+            samples: None,
+            overlap: None,
         }
     }
 
-    fn tick(&self) {
-        let mut t = self.t.get() + self.cost;
-        if !(self.masked.get() && self.honour_mask) {
-            let mut p = self.preempt.borrow_mut();
-            while let Some(&(at, d)) = p.first() {
-                if at > t {
-                    break;
-                }
-                t = t.max(at) + d;
-                p.remove(0);
+    fn write() -> Self {
+        let mut m = Self::read(0);
+        m.tx = tmc_uart::build(
+            0,
+            tmc_uart::Op::Write {
+                reg: 0x00,
+                value: 0x1C0,
+            },
+        )
+        .unwrap()
+        .bytes()
+        .to_vec();
+        m
+    }
+
+    fn levels(&self) -> Vec<bool> {
+        let mut v = Vec::new();
+        let n = tx_levels(&self.tx, |l| v.push(l));
+        assert_eq!(n, v.len());
+        v
+    }
+
+    /// Our driven level at `x` (before the release).
+    fn ours(&self, x: f64) -> bool {
+        let lv = self.levels();
+        let bit = self.t.bit as f64;
+        let k = ((x - self.tx_offset) / bit).floor() as i64 - 1;
+        if k < 0 {
+            true
+        } else {
+            lv.get(k as usize).copied().unwrap_or(true)
+        }
+    }
+
+    fn tx_end(&self) -> f64 {
+        self.tx_offset + (self.levels().len() as f64) * self.t.bit as f64
+    }
+
+    fn release(&self) -> f64 {
+        self.tx_end() + self.release_delay
+    }
+
+    /// What the chip decodes from our transmission (its own sampling).
+    fn chip_decoded(&self) -> (Vec<u8>, f64, f64) {
+        let bit = self.t.bit as f64;
+        // Our first start edge.
+        let first = self.tx_offset + (RECOVERY_BITS as f64 + 1.0) * bit;
+        // Auto-baud: the sync nibble's edges, then the chip's own error.
+        let cb = bit * (1.0 + self.clk_err);
+        let mut out = Vec::new();
+        let mut t0 = first;
+        let mut last_stop_end = first;
+        for _ in 0..self.tx.len() {
+            // Find the start edge (scan at fine steps from t0).
+            let mut s = t0;
+            while self.ours(s) && s < t0 + 3.0 * bit {
+                s += 1.0;
             }
-        }
-        self.t.set(t);
-    }
-
-    /// Our drive state at `t`.
-    fn ours(&self, t: f64) -> Option<bool> {
-        let log = self.log.borrow();
-        log.iter()
-            .rev()
-            .find(|(at, _)| (*at as f64) <= t)
-            .and_then(|(_, l)| *l)
-    }
-
-    fn level(&self, t: u64) -> bool {
-        if self.stuck_low {
-            return false;
-        }
-        if let Some(l) = self.ours(t as f64) {
-            return l;
-        }
-        if let Some(r) = &*self.reply.borrow() {
-            let x = (t as f64 - r.start_ns) / r.bit_ns;
-            if x >= 0.0 {
-                let byte = (x / 10.0) as usize;
-                let bit = (x as usize) % 10;
-                if let Some(&b) = r.bytes.get(byte) {
-                    self.samples.borrow_mut().push(t);
-                    return match bit {
-                        0 => false,
-                        9 => self.break_stop != Some(byte),
-                        k => (b >> (k - 1)) & 1 != 0,
-                    };
-                }
-            }
-        }
-        true
-    }
-
-    /// The chip's view of what we transmitted, then its reply.
-    fn on_release(&self) {
-        let log = self.log.borrow().clone();
-        let lvl = |t: f64| {
-            log.iter()
-                .rev()
-                .find(|(at, _)| (*at as f64) <= t)
-                .and_then(|(_, l)| *l)
-                .unwrap_or(true)
-        };
-        // Falling edges of our waveform.
-        let mut falls = Vec::new();
-        let mut prev = true;
-        for &(at, l) in &log {
-            let l = l.unwrap_or(true);
-            if prev && !l {
-                falls.push(at as f64);
-            }
-            prev = l;
-        }
-        if falls.len() < 3 {
-            return;
-        }
-        // Auto-baud: sync 0x05 has falling edges at 0, 2 and 4 bit times.
-        let bit = (falls[2] - falls[0]) / 4.0 * (1.0 + self.clk_err);
-        let mut bytes = Vec::new();
-        let mut i = 0;
-        let mut last_start = 0.0;
-        while let Some(&f) = falls.get(i) {
             let mut b = 0u8;
-            let ok_start = !lvl(f + 0.5 * bit);
             for k in 0..8 {
-                if lvl(f + (k as f64 + 1.5) * bit) {
+                if self.ours(s + (1.5 + k as f64) * cb) {
                     b |= 1 << k;
                 }
             }
-            let ok_stop = lvl(f + 9.5 * bit);
-            if !(ok_start && ok_stop) {
-                bytes.push(0xEE); // framing error marker
-            } else {
-                bytes.push(b);
-            }
-            last_start = f;
-            // Next start edge: the first fall after this stop sample.
-            let stop = f + 9.5 * bit;
-            i = falls.iter().position(|&x| x > stop).unwrap_or(falls.len());
+            out.push(b);
+            last_stop_end = s + 10.0 * cb;
+            t0 = s + 9.5 * cb;
         }
-        *self.decoded.borrow_mut() = bytes.clone();
-        if !self.present {
-            return;
+        (out, last_stop_end, cb)
+    }
+
+    fn reply_bytes(&self) -> Vec<u8> {
+        if let Some(r) = &self.reply_override {
+            return r.clone();
         }
-        if let Some(tmc_uart::Request::Read { reg, .. }) = tmc_uart::parse_request(&bytes) {
-            let mut r = tmc_uart::build_reply(reg, 0x2100_0040).to_vec();
-            if let Some(n) = self.truncate {
-                r.truncate(n);
+        let (dec, _, _) = self.chip_decoded();
+        match tmc_uart::parse_request(&dec) {
+            Some(tmc_uart::Request::Read { reg, .. }) if self.present => {
+                let mut r = tmc_uart::build_reply(reg, self.value).to_vec();
+                if let Some(n) = self.truncate {
+                    r.truncate(n);
+                }
+                r
             }
-            let start = last_start + 10.0 * bit + f64::from(self.senddelay) * bit;
-            if self.ours(start).is_some() {
-                self.collision.set(true);
-            }
-            *self.reply.borrow_mut() = Some(Reply {
-                start_ns: start,
-                bit_ns: bit,
-                bytes: r,
-            });
+            _ => Vec::new(),
         }
     }
-}
 
-impl Line for Sim {
-    fn now(&self) -> u32 {
-        self.tick();
-        (self.t.get() * u64::from(TICK_HZ) / 1_000_000_000) as u32
+    /// The line at `x`, ticks from the sampling timer's start.
+    fn line(&self, x: f64, reply: &[u8], reply_start: f64, cb: f64) -> bool {
+        for &(a, b, l) in &self.force {
+            if x >= a && x < b {
+                return l;
+            }
+        }
+        if self.stuck_low {
+            return false;
+        }
+        if x < self.release() {
+            return match self.overlap {
+                Some(Overlap::Theirs) if x >= reply_start => {
+                    self.reply_level(x, reply, reply_start, cb)
+                }
+                Some(Overlap::Random(seed)) if x >= reply_start => {
+                    Rng(seed ^ (x as u64).wrapping_mul(0x9E37_79B9) | 1).next() & 1 != 0
+                }
+                _ => self.ours(x),
+            };
+        }
+        self.reply_level(x, reply, reply_start, cb)
     }
-    fn drive(&mut self, high: bool) {
-        self.tick();
-        self.log.borrow_mut().push((self.t.get(), Some(high)));
-    }
-    fn release(&mut self) {
-        self.tick();
-        self.log.borrow_mut().push((self.t.get(), None));
-        self.on_release();
-    }
-    fn is_high(&self) -> bool {
-        self.tick();
-        self.level(self.t.get())
-    }
-    fn masked<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.masked.set(true);
-        self.masked_since.set(self.t.get());
-        let r = f(self);
-        self.masked.set(false);
-        let d = self.t.get() - self.masked_since.get();
-        self.masked_max.set(self.masked_max.get().max(d));
-        r
-    }
-}
 
-fn read_req(reg: u8) -> Vec<u8> {
-    tmc_uart::build(0, tmc_uart::Op::Read { reg })
-        .unwrap()
-        .bytes()
-        .to_vec()
-}
+    /// The module's level at `x` (idle high outside its reply).
+    fn reply_level(&self, x: f64, reply: &[u8], reply_start: f64, cb: f64) -> bool {
+        let rel = x - reply_start;
+        if rel < 0.0 {
+            return true;
+        }
+        let i = (rel / (10.0 * cb)).floor() as usize;
+        let Some(&b) = reply.get(i) else {
+            return true;
+        };
+        let k = ((rel - i as f64 * 10.0 * cb) / cb).floor() as usize;
+        match k {
+            0 => false,
+            1..=8 => (b >> (k - 1)) & 1 != 0,
+            _ => self.break_stop != Some(i),
+        }
+    }
 
-fn write_req() -> Vec<u8> {
-    tmc_uart::build(
-        0,
-        tmc_uart::Op::Write {
-            reg: 0x00,
-            value: 0x1C0,
-        },
-    )
-    .unwrap()
-    .bytes()
-    .to_vec()
-}
+    fn run(&self) -> (Result<(), DriverError>, Vec<u8>) {
+        let t = self.t;
+        let reply = self.reply_bytes();
+        let (_, stop_end, cb) = self.chip_decoded();
+        let reply_start = if self.reply_override.is_some() {
+            // The chip's own decoding is not what is tested: answer after
+            // our transmission.
+            self.tx_end() + self.senddelay * cb
+        } else {
+            stop_end + self.senddelay * cb
+        };
+        if !reply.is_empty() && self.overlap.is_none() {
+            assert!(
+                reply_start > self.release(),
+                "the chip replied while the MCU still drove the line"
+            );
+        }
+        let rx_n = if self.tx.len() == tmc_uart::READ_REQUEST_LEN {
+            tmc_uart::REPLY_LEN
+        } else {
+            0
+        };
+        let n = self
+            .samples
+            .unwrap_or_else(|| rx_samples(&t, self.tx.len(), rx_n));
+        assert!(n <= rx_samples_bound(self.tx.len(), rx_n));
+        let mut rng = Rng(self.seed);
+        let mut samples = Vec::with_capacity(n);
+        let mut k = 0usize;
+        while samples.len() < n {
+            let x = ((k + 1) as f64) * t.sample as f64 + rng.pm(self.jitter) as f64;
+            if !self.drop.contains(&k) {
+                samples.push(self.line(x, &reply, reply_start, cb));
+            }
+            k += 1;
+        }
+        let end = (n as u32) * t.sample;
+        let (first, edges) = sample_edges(samples, t.sample);
+        let base = self.base;
+        let edges = edges.map(move |e| Edge {
+            t: e.t.wrapping_add(base),
+            high: e.high,
+        });
+        let mut rx = vec![0u8; rx_n];
+        let r = decode(&t, base, end, first, edges, &self.tx, &mut rx);
+        (r, rx)
+    }
 
-fn read(sim: &mut Sim) -> Result<u32, DriverError> {
-    let mut rx = [0u8; tmc_uart::REPLY_LEN];
-    transact(sim, &T, &read_req(0x06), &mut rx)?;
-    tmc_uart::parse_reply(0x06, &rx)
+    fn read_value(&self) -> Result<u32, DriverError> {
+        let (r, rx) = self.run();
+        r?;
+        let rx: [u8; tmc_uart::REPLY_LEN] = rx.try_into().unwrap();
+        tmc_uart::parse_reply(0x06, &rx)
+    }
 }
 
 #[test]
-fn bit_edges_are_at_their_nominal_times() {
-    let mut s = Sim::new();
-    transact(&mut s, &T, &[0x05], &mut []).unwrap();
-    let log = s.log.borrow();
-    // Driven edges after the idle-high: start, 8 data, stop.
-    let edges: Vec<(u64, bool)> = log
-        .iter()
-        .filter_map(|&(t, l)| l.map(|l| (t, l)))
-        .skip(1)
-        .collect();
-    assert_eq!(edges.len(), 10);
-    let t0 = edges[0].0 as f64;
-    let want = [
-        false, true, false, true, false, false, false, false, false, true,
-    ];
-    for (i, &(t, l)) in edges.iter().enumerate() {
-        assert_eq!(l, want[i], "bit {i}");
-        let err = (t as f64 - t0) - i as f64 * BIT_NS;
-        // Tick rounding (62.5 ns) + one call (150 ns) + one tick read.
-        assert!(err.abs() < 0.05 * BIT_NS, "edge {i} off by {err} ns");
-    }
-    // Idle high for the recovery time before the start bit.
-    let idle = log.iter().find(|(_, l)| *l == Some(true)).unwrap().0 as f64;
-    assert!(t0 - idle >= f64::from(RECOVERY_BITS) * BIT_NS - 200.0);
-    // Released at the end.
-    assert_eq!(log.last().unwrap().1, None);
-}
-
-#[test]
-fn write_is_decoded_by_the_chip() {
-    let mut s = Sim::new();
-    let w = write_req();
-    assert_eq!(transact(&mut s, &T, &w, &mut []), Ok(()));
-    assert_eq!(*s.decoded.borrow(), w);
-    assert!(s.reply.borrow().is_none());
-}
-
-#[test]
-fn read_round_trip_samples_at_bit_centres_and_turns_around_in_time() {
-    for err in [-0.03, 0.0, 0.03] {
-        for senddelay in [8, 24, 32] {
-            let mut s = Sim::new();
-            s.clk_err = err;
-            s.senddelay = senddelay;
-            assert_eq!(read(&mut s), Ok(0x2100_0040), "err {err} delay {senddelay}");
-            assert!(!s.collision.get());
-            // The decoding samples (not the start-edge polls) land within
-            // 0.1 .. 0.9 of their bit: count samples near each byte's ten
-            // bit positions of the chip's own timing.
-            let r = s.reply.borrow().clone().unwrap();
-            let samples = s.samples.borrow();
-            for byte in 0..8 {
-                for bit in 0..10 {
-                    let lo = r.start_ns + (byte * 10 + bit) as f64 * r.bit_ns;
-                    let hit = samples.iter().any(|&t| {
-                        let t = t as f64;
-                        t >= lo + 0.1 * r.bit_ns && t <= lo + 0.9 * r.bit_ns
-                    });
-                    assert!(hit, "err {err}: byte {byte} bit {bit} not sampled inside");
+fn timing_for_the_h723_timer_clock() {
+    let t = timing();
+    // 200 MHz / 115200 = 1736.1; / (16 x 115200) = 108.5 -> 109.
+    assert_eq!(
+        t,
+        Timing {
+            bit: 1736,
+            sample: 109
+        }
+    );
+    assert_eq!(t.half_bits(1), 868);
+    assert_eq!(Timing::for_clock(CLK, 0), None);
+    // A clock too slow for 2-tick samples, or too fast for a 16-bit period.
+    assert_eq!(Timing::for_clock(3_000_000, BAUD), None);
+    assert_eq!(Timing::for_clock(u32::MAX, 9_000), None);
+    // Every accepted timing stays inside the static buffer bound.
+    for clk in [
+        32_000_000u32,
+        64_000_000,
+        100_000_000,
+        200_000_000,
+        275_000_000,
+    ] {
+        for baud in [9_000u32, 57_600, 115_200, 250_000, 500_000] {
+            if let Some(t) = Timing::for_clock(clk, baud) {
+                for (tx, rx) in [(4, 8), (8, 0)] {
+                    assert!(
+                        rx_samples(&t, tx, rx) <= rx_samples_bound(tx, rx),
+                        "{clk} {baud} {tx} {rx}"
+                    );
                 }
             }
         }
     }
+}
+
+#[test]
+fn transmit_levels_are_recovery_frames_and_a_trailing_high() {
+    let mut v = Vec::new();
+    let n = tx_levels(&[0x05, 0xA0], |l| v.push(l));
+    assert_eq!(n, tx_len(2));
+    assert_eq!(n, 12 + 20 + 1);
+    assert!(v[..12].iter().all(|&l| l), "recovery idle high");
+    // 0x05: start 0, bits 1 0 1 0 0 0 0 0 (LSB first), stop 1.
+    let f0: Vec<bool> = [0, 1, 0, 1, 0, 0, 0, 0, 0, 1]
+        .iter()
+        .map(|&b| b == 1)
+        .collect();
+    assert_eq!(&v[12..22], &f0[..]);
+    // 0xA0: 0 0 0 0 0 1 0 1.
+    let f1: Vec<bool> = [0, 0, 0, 0, 0, 0, 1, 0, 1, 1]
+        .iter()
+        .map(|&b| b == 1)
+        .collect();
+    assert_eq!(&v[22..32], &f1[..]);
+    assert!(v[32], "trailing high");
+    let t = timing();
+    assert_eq!(tx_ticks(&t, 2), 33 * 1736);
+}
+
+#[test]
+fn read_round_trip() {
+    let m = Model::read(0x06);
+    let (dec, _, _) = m.chip_decoded();
+    assert_eq!(dec, m.tx, "the chip decodes our request");
+    assert_eq!(m.read_value(), Ok(0x1234_5678));
+}
+
+#[test]
+fn write_is_decoded_by_the_chip_and_its_echo_checked() {
+    let m = Model::write();
+    let (dec, _, _) = m.chip_decoded();
+    assert_eq!(dec, m.tx);
+    assert_eq!(m.run().0, Ok(()));
+}
+
+#[test]
+fn every_byte_value_decodes_with_sampling_jitter_and_counter_wrap() {
+    // DMA request latency: +-0.5 us = 100 ticks of jitter on every sample;
+    // the counter wraps in the middle of the transaction.
+    for v in 0..=255u32 {
+        let mut m = Model::read(0x06);
+        m.value = v | (v << 8) | ((255 - v) << 16) | (v.rotate_left(3) << 24);
+        m.jitter = 100;
+        m.seed ^= u64::from(v) * 0x1_0001;
+        m.base = u32::MAX - 150_000;
+        assert_eq!(m.read_value(), Ok(m.value), "{v}");
+    }
+}
+
+#[test]
+fn dropped_samples_shift_the_timing_but_a_few_are_tolerated() {
+    // Late DMA requests (each drops one sample: the rest come one period
+    // early, cumulatively). Each byte re-synchronises on its start edge,
+    // so only the drops inside one byte add up: one every 40 samples (4 a
+    // byte, a quarter bit at the stop bit) is still read correctly.
+    let mut m = Model::read(0x06);
+    m.drop = (900..3400).step_by(40).collect();
+    assert_eq!(m.read_value(), Ok(0x1234_5678));
+    // One every 6 samples (2.7 a bit): the bits slide off and the read
+    // fails, never with data.
+    let mut m = Model::read(0x06);
+    m.drop = (900..4000).step_by(6).collect();
+    let r = m.read_value();
+    assert!(r.is_err(), "{r:?}");
 }
 
 #[test]
 fn receiver_tolerates_four_percent_and_fails_beyond_its_limit() {
-    // Stop-bit sample at 9.5 bit times: 9.5 x e + detection latency must
-    // stay under half a bit, so about +-4.9 %; the chip's real error is
-    // its auto-baud measurement (~0.3 %). Bounds the margin from both
-    // sides so the test would notice a sampling-point change.
-    for e in [-0.04, 0.04] {
-        let mut s = Sim::new();
-        s.clk_err = e;
-        assert_eq!(read(&mut s), Ok(0x2100_0040), "{e}");
+    for e in [-0.04, -0.02, 0.0, 0.02, 0.04] {
+        let mut m = Model::read(0x06);
+        m.clk_err = e;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{e}");
     }
-    for e in [-0.07, 0.07] {
-        let mut s = Sim::new();
-        s.clk_err = e;
-        assert!(read(&mut s).is_err(), "{e}");
+    for e in [-0.08, 0.08] {
+        let mut m = Model::read(0x06);
+        m.clk_err = e;
+        // The chip's own decoding of our request fails too at this error;
+        // force the reply so the receiver alone is tested.
+        m.reply_override = Some(tmc_uart::build_reply(0x06, 0x0F0F_0F0F).to_vec());
+        assert!(m.read_value().is_err(), "{e}");
+    }
+}
+
+#[test]
+fn a_reply_at_the_wrong_baud_is_an_error_not_data() {
+    for e in [-0.5, 1.0] {
+        let mut m = Model::read(0x06);
+        m.clk_err = e;
+        m.reply_override = Some(tmc_uart::build_reply(0x06, 0x55AA_33CC).to_vec());
+        let r = m.read_value();
+        assert!(r.is_err(), "{e}: {r:?}");
     }
 }
 
 #[test]
 fn errors() {
-    let mut s = Sim::new();
-    s.present = false;
-    assert_eq!(read(&mut s), Err(DriverError::NoReply));
-    // Nothing answers: masked at most the last byte + the window.
-    let bound = T.masked_read_ticks(0) as f64 * 125.0 + 2_000.0;
-    assert!((s.masked_max.get() as f64) < bound);
-    let mut s = Sim::new();
-    s.truncate = Some(5);
-    assert_eq!(read(&mut s), Err(DriverError::NoReply));
-    let mut s = Sim::new();
-    s.break_stop = Some(3);
-    assert_eq!(read(&mut s), Err(DriverError::Bus));
-    let mut s = Sim::new();
-    s.stuck_low = true;
-    assert_eq!(read(&mut s), Err(DriverError::BadEcho));
-    assert_eq!(s.log.borrow().last().unwrap().1, None, "released");
-    let mut s = Sim::new();
-    assert_eq!(transact(&mut s, &T, &[], &mut []), Err(DriverError::Bus));
-    // A CRC error is the codec's: flip a data bit in flight.
-    let mut s = Sim::new();
-    let mut rx = [0u8; 8];
-    transact(&mut s, &T, &read_req(0x06), &mut rx).unwrap();
-    rx[4] ^= 1;
-    assert_eq!(tmc_uart::parse_reply(0x06, &rx), Err(DriverError::BadCrc));
-}
-
-/// Interruptions of `dur` ns every `period` ns, phase `phase`.
-fn schedule(period: u64, dur: u64, phase: u64) -> Vec<(u64, u64)> {
-    (0..400).map(|i| (phase + i * period, dur)).collect()
-}
-
-#[test]
-fn preemption_between_bytes_is_harmless_when_masked() {
-    // The motion tick: 50 us period, up to 40 us long, every phase.
-    for phase in (0..50_000).step_by(1_700) {
-        let mut s = Sim::new();
-        *s.preempt.borrow_mut() = schedule(50_000, 40_000, phase);
-        assert_eq!(read(&mut s), Ok(0x2100_0040), "phase {phase}");
-        let w = write_req();
-        let mut s = Sim::new();
-        *s.preempt.borrow_mut() = schedule(50_000, 40_000, phase);
-        assert_eq!(transact(&mut s, &T, &w, &mut []), Ok(()));
-        assert_eq!(*s.decoded.borrow(), w, "phase {phase}");
-    }
+    // No module: no start bit in the window.
+    let mut m = Model::read(0x06);
+    m.present = false;
+    assert_eq!(m.read_value(), Err(DriverError::NoReply));
+    // Truncated reply.
+    let mut m = Model::read(0x06);
+    m.truncate = Some(5);
+    assert_eq!(m.read_value(), Err(DriverError::NoReply));
+    // Capture shorter than the reply.
+    let mut m = Model::read(0x06);
+    m.samples = Some(rx_samples(&m.t, 4, 8) - 900);
+    assert_eq!(m.read_value(), Err(DriverError::NoReply));
+    // A stop bit low.
+    let mut m = Model::read(0x06);
+    m.break_stop = Some(3);
+    assert_eq!(m.read_value(), Err(DriverError::Bus));
+    // Line held low: our transmission does not read back.
+    let mut m = Model::read(0x06);
+    m.stuck_low = true;
+    assert_eq!(m.read_value(), Err(DriverError::BadEcho));
+    let mut m = Model::write();
+    m.stuck_low = true;
+    assert_eq!(m.run().0, Err(DriverError::BadEcho));
+    // Something pulls one of our bits the wrong way.
+    let mut m = Model::write();
+    let bit = m.t.bit as f64;
+    let at = m.tx_offset + (12.0 + 1.0 + 25.5) * bit;
+    m.force = vec![(at - 300.0, at + 300.0, !m.ours(at))];
+    assert_eq!(m.run().0, Err(DriverError::BadEcho));
+    // A wrong register in the reply: the codec refuses it.
+    let mut m = Model::read(0x06);
+    m.reply_override = Some(tmc_uart::build_reply(0x07, 1).to_vec());
+    assert_eq!(m.read_value(), Err(DriverError::BadReply));
+    // Empty transmission.
+    let t = timing();
+    assert_eq!(
+        decode(&t, 0, 100_000, true, core::iter::empty(), &[], &mut []),
+        Err(DriverError::Bus)
+    );
 }
 
 #[test]
-fn without_masking_the_same_preemption_corrupts_transactions() {
-    // The counterfactual: why the masked sections exist.
-    let mut failures = 0;
-    for phase in (0..50_000).step_by(1_700) {
-        let mut s = Sim::new();
-        s.honour_mask = false;
-        *s.preempt.borrow_mut() = schedule(50_000, 40_000, phase);
-        if read(&mut s) != Ok(0x2100_0040) {
-            failures += 1;
+fn a_glitch_before_the_reply_is_a_bus_error() {
+    let mut m = Model::read(0x06);
+    let (_, stop_end, _) = m.chip_decoded();
+    // A 1 us low pulse 5 bit times after our stop bit, before the reply.
+    let at = stop_end + 5.0 * m.t.bit as f64;
+    m.force = vec![(at, at + 200.0, false)];
+    assert_eq!(m.read_value(), Err(DriverError::Bus));
+}
+
+#[test]
+fn a_corrupted_reply_is_never_returned_as_data() {
+    // One or two short glitches (1/4 bit) anywhere in the reply: the read
+    // either still decodes the true value (a glitch between sample
+    // points) or fails; it never returns another value.
+    let base = Model::read(0x06);
+    let (_, stop_end, cb) = base.chip_decoded();
+    let reply_start = stop_end + base.senddelay * cb;
+    let span = 80.0 * cb;
+    let mut rng = Rng(12345);
+    let (mut ok, mut err) = (0, 0);
+    for i in 0..600 {
+        let mut m = base.clone();
+        let glitches = 1 + (i % 2);
+        for _ in 0..glitches {
+            let at = reply_start + (rng.next() % span as u64) as f64;
+            let level = rng.next() & 1 == 0;
+            m.force.push((at, at + cb / 4.0, level));
+        }
+        match m.read_value() {
+            Ok(v) => {
+                assert_eq!(v, 0x1234_5678, "glitches {:?}", m.force);
+                ok += 1;
+            }
+            Err(_) => err += 1,
         }
     }
-    assert!(failures > 20, "{failures}");
+    assert!(ok > 0 && err > 0, "ok {ok} err {err}");
 }
 
 #[test]
-fn masked_window_bounds() {
-    // 115200 baud: a full read's final section, longest gaps: 1.41 ms.
-    let ticks = T.masked_read_ticks(8);
-    assert_eq!(ticks, 11_250);
-    // One transmitted byte: 87 us.
-    assert_eq!(T.half_bits(20), 694);
-    assert_eq!(T.half_bits(1), 35);
+fn a_late_release_still_receives_and_the_capture_covers_the_slowest_reply() {
+    // Released 50 us after the trailing level (a motion tick in between):
+    // the reply (SENDDELAY 24 bit times = 208 us) still finds the line free.
+    let mut m = Model::read(0x06);
+    m.release_delay = 10_000.0;
+    assert_eq!(m.read_value(), Ok(0x1234_5678));
+    // The slowest reply the window allows (SENDDELAY 3 x 8 + 16 bit times
+    // of margin) fits the capture.
+    let mut m = Model::read(0x06);
+    m.senddelay = REPLY_START_BITS as f64 - 1.0;
+    assert_eq!(m.read_value(), Ok(0x1234_5678));
+    let mut m = Model::read(0x06);
+    m.senddelay = REPLY_START_BITS as f64 + 2.0;
+    assert_eq!(m.read_value(), Err(DriverError::NoReply));
+}
+
+#[test]
+fn sample_edges_places_changes_between_samples() {
+    let s = [true, true, false, false, true];
+    let (first, e) = sample_edges(s, 10);
+    let e: Vec<Edge> = e.collect();
+    assert!(first);
+    assert_eq!(
+        e,
+        vec![Edge { t: 25, high: false }, Edge { t: 45, high: true }]
+    );
+    let (first, e) = sample_edges(core::iter::empty(), 10);
+    assert!(!first);
+    assert_eq!(e.count(), 0);
+}
+
+#[test]
+fn dropped_samples_at_any_spacing_never_give_wrong_data() {
+    // Every 3rd to every 60th sample dropped (late DMA requests merged by
+    // the timer), from five start offsets: some reads succeed, the others
+    // fail; none returns another value.
+    let (mut ok, mut err) = (0, 0);
+    for step in 3..=60usize {
+        for start in [0usize, 7, 300, 900, 1500] {
+            let mut m = Model::read(0x06);
+            m.drop = (start..4000).step_by(step).collect();
+            match m.read_value() {
+                Ok(v) => {
+                    assert_eq!(v, 0x1234_5678, "step {step} start {start}");
+                    ok += 1;
+                }
+                Err(_) => err += 1,
+            }
+        }
+    }
+    assert!(ok > 0 && err > 0, "ok {ok} err {err}");
+}
+
+#[test]
+fn long_glitches_in_and_around_the_reply_never_give_wrong_data() {
+    // 1 to 3 forced levels of 0.3 to 2.3 bit times anywhere from 5 bit
+    // times before the reply to its end, random values.
+    let base = Model::read(0x06);
+    let (_, stop_end, cb) = base.chip_decoded();
+    let reply_start = stop_end + base.senddelay * cb;
+    let span = 90.0 * cb;
+    let mut rng = Rng(777);
+    let (mut ok, mut err) = (0, 0);
+    for i in 0..3000 {
+        let mut m = base.clone();
+        m.value = (rng.next() as u32) ^ 0xA5A5_0F0F;
+        for _ in 0..1 + (i % 3) {
+            let at = reply_start - 5.0 * cb + (rng.next() % span as u64) as f64;
+            let len = cb * (0.3 + (rng.next() % 2000) as f64 / 1000.0);
+            m.force.push((at, at + len, rng.next() & 1 == 0));
+        }
+        match m.read_value() {
+            Ok(v) => {
+                assert_eq!(v, m.value, "case {i}: {:?}", m.force);
+                ok += 1;
+            }
+            Err(_) => err += 1,
+        }
+    }
+    assert!(ok > 0 && err > 0, "ok {ok} err {err}");
+}
+
+#[test]
+fn at_reset_senddelay_a_release_up_to_68_us_late_still_receives() {
+    // A module at its reset SENDDELAY (8 bit times = 69 us after our last
+    // stop bit) and a release delayed by preemptions: the line is free in
+    // time up to 68 us.
+    for us in [10.0, 40.0, 60.0, 68.0] {
+        let mut m = Model::read(0x06);
+        m.senddelay = 8.0;
+        m.release_delay = us * 200.0;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{us} us");
+    }
+}
+
+#[test]
+fn a_release_after_the_reply_started_is_an_error_never_data() {
+    // The same module, the release later than 69 us: the MCU's high and the
+    // reply's start bit overlap. Whichever side the line follows meanwhile
+    // (the MCU, the module, or neither), the read either succeeds with the
+    // right value (the module won) or fails; it never returns another value.
+    let mut rng = Rng(31);
+    let (mut ok, mut err) = (0, 0);
+    for us in [70.0, 75.0, 80.0, 90.0, 100.0, 120.0, 150.0, 200.0] {
+        for overlap in [
+            Overlap::Ours,
+            Overlap::Theirs,
+            Overlap::Random(rng.next()),
+            Overlap::Random(rng.next()),
+        ] {
+            for _ in 0..8 {
+                let mut m = Model::read(0x06);
+                m.senddelay = 8.0;
+                m.release_delay = us * 200.0;
+                m.value = rng.next() as u32;
+                m.overlap = Some(overlap);
+                match m.read_value() {
+                    Ok(v) => {
+                        assert_eq!(v, m.value, "{us} us");
+                        ok += 1;
+                    }
+                    Err(_) => err += 1,
+                }
+            }
+        }
+    }
+    // With the MCU winning, the start bit is lost: never a success then.
+    let mut m = Model::read(0x06);
+    m.senddelay = 8.0;
+    m.release_delay = 80.0 * 200.0;
+    m.overlap = Some(Overlap::Ours);
+    assert!(m.read_value().is_err());
+    assert!(err > 0, "ok {ok} err {err}");
+}
+
+#[test]
+fn decode_never_panics_on_garbage() {
+    // Random edge streams, timings, lengths and bounds (overflow checks on
+    // in the test build).
+    let t = timing();
+    let mut rng = Rng(4242);
+    for _ in 0..20_000 {
+        let n = (rng.next() % 64) as usize;
+        let mut tt = rng.next() as u32;
+        let mut edges = Vec::new();
+        let mut h = rng.next() & 1 == 0;
+        for _ in 0..n {
+            tt = tt.wrapping_add((rng.next() % 5000) as u32);
+            h = if rng.next() % 4 == 0 { h } else { !h };
+            edges.push(Edge { t: tt, high: h });
+        }
+        let tx: Vec<u8> = (0..rng.next() % 9).map(|_| rng.next() as u8).collect();
+        let mut rx = vec![0u8; (rng.next() % 10) as usize];
+        let start = rng.next() as u32;
+        let end = rng.next() as u32;
+        let first = rng.next() & 1 == 0;
+        let _ = decode(&t, start, end, first, edges.into_iter(), &tx, &mut rx);
+        let tw = Timing {
+            bit: (rng.next() as u32) | 1,
+            sample: rng.next() as u32,
+        };
+        let _ = decode(
+            &tw,
+            start,
+            u32::MAX,
+            true,
+            core::iter::empty(),
+            &[1, 2],
+            &mut rx,
+        );
+        let _ = rx_samples(&tw, usize::MAX, usize::MAX);
+        let _ = capture_bits(usize::MAX, usize::MAX);
+        let _ = rx_samples_bound(usize::MAX, usize::MAX);
+    }
 }

@@ -751,11 +751,13 @@ fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
     sim.stop();
 }
 
-/// M3: the device refuses (`Busy`) a driver register write while a stop
-/// group is armed, and the host setup surfaces it as an error; once the
-/// group is disarmed the same setup goes through.
+/// M3, revised by ksk-exc3 (socket lines timed by DMA, no quiet-device
+/// rule): a driver register write while a stop group is armed goes
+/// through as on a board bus; a write to an enabled motor's driver is
+/// still refused (`MotorActive`, which the host words as "motor N is
+/// enabled").
 #[test]
-fn a_register_write_while_a_stop_group_is_armed_is_refused() {
+fn a_register_write_while_a_stop_group_is_armed_follows_the_board_bus_rule() {
     let cfg = trident();
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
     let writes = || gconf_writes(&sim, 0).len();
@@ -772,14 +774,15 @@ fn a_register_write_while_a_stop_group_is_armed_is_refused() {
         .unwrap()
         .unwrap();
         let s = kiseki_host::tmc2209::Settings::new(0.11, 0.8);
-        let e = kiseki_host::tmc2209::setup(c, 0, &s)
+        kiseki_host::tmc2209::setup(c, 0, &s).unwrap();
+        c.enable_motor(1, true).unwrap();
+        let e = kiseki_host::tmc2209::setup(c, 1, &s)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("Busy"), "{e}");
+        assert!(e.contains("motor 1 is enabled"), "{e}");
         c.request::<kiseki_proto::GroupDisarmEp>(&g).unwrap();
-        kiseki_host::tmc2209::setup(c, 0, &s).unwrap();
     });
-    assert_eq!(writes(), n0 + 1, "only the setup after the disarm wrote");
+    assert_eq!(writes(), n0 + 1, "the setup with the group armed wrote");
     drop(m);
     sim.stop();
 }

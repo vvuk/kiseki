@@ -211,8 +211,9 @@ pub enum PinError {
     InPast,
     /// Device is faulted.
     Faulted,
-    /// A driver job on a socket line is running (its software UART masks
-    /// interrupts); retry after its reply.
+    /// A driver job on a socket line was running (the old masked software
+    /// UART). No longer produced since socket lines are timed by DMA
+    /// (ksk-exc3); kept on the wire.
     SocketBusy,
 }
 
@@ -367,8 +368,9 @@ pub enum EnqueueError {
     /// The motor has a driver register bus and its driver has not been
     /// configured since boot ([`DriverConfiguredEp`]).
     DriverUnconfigured,
-    /// [`StartStream`] while a driver job on a socket line is running (its
-    /// software UART masks interrupts); retry after its reply.
+    /// [`StartStream`] while a driver job on a socket line was running (the
+    /// old masked software UART). No longer produced since socket lines are
+    /// timed by DMA (ksk-exc3); kept on the wire.
     SocketBusy,
 }
 
@@ -1213,10 +1215,10 @@ pub enum DriverError {
     NoBus,
     /// Register address out of range for the chip.
     BadRegister,
-    /// Another driver transaction is in progress; retry. On a socket line
-    /// also: the device is not quiet (a stop group joined, a trigger armed,
-    /// a keepalive running or a pin toggle scheduled), since the line's
-    /// software UART masks interrupts; retry once those are disarmed.
+    /// Another driver transaction is in progress; retry. (Firmware from
+    /// before socket lines were timed by DMA, ksk-exc3, also answered it on
+    /// a socket line while a stop group, trigger, keepalive or pin toggle
+    /// was active.)
     Busy,
     /// No (complete) reply within the timeout. On a TMC2209 this is also
     /// what an unpowered driver looks like: its logic runs from the motor
@@ -1374,8 +1376,9 @@ pub enum GroupError {
     /// latest sample is older than its `stale_ticks` or carries an error:
     /// nothing was armed.
     EddyProbeNotReady,
-    /// Join or trigger arm while a driver job on a socket line is running
-    /// (its software UART masks interrupts); retry after its reply.
+    /// Join or trigger arm while a driver job on a socket line was running
+    /// (the old masked software UART). No longer produced since socket lines
+    /// are timed by DMA (ksk-exc3); kept on the wire.
     SocketBusy,
 }
 

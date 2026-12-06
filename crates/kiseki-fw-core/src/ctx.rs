@@ -445,17 +445,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn motion_idle(&self) -> bool {
         self.l.motion_idle(&self.p)
     }
-    /// See `socket_quiet`.
-    pub fn socket_quiet(&self) -> bool {
-        self.l.socket_quiet(&self.p)
-    }
     /// See `take_driver_job`.
     pub fn take_driver_job(&mut self) -> Option<DriverJob> {
-        self.l.take_driver_job(&self.p)
-    }
-    /// See `take_socket_job`.
-    pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
-        self.l.take_socket_job(&self.p, out)
+        self.l.take_driver_job()
     }
     /// See `finish_driver_job`.
     pub fn finish_driver_job<H: LinkHal>(
@@ -464,12 +456,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         result: Result<u32, DriverError>,
         out: &mut impl Outbox,
     ) {
-        self.l.finish_driver_job(&self.p, result, out);
+        self.l.finish_driver_job(result, out);
         self.l.publish_gates(hal, &self.p);
     }
     /// See `cancel_driver_job`.
     pub fn cancel_driver_job(&mut self) {
-        self.l.cancel_driver_job(&self.p);
+        self.l.cancel_driver_job();
     }
     /// See `take_eddy_probe_job`.
     pub fn take_eddy_probe_job(&mut self) -> Option<EddyProbeJob> {
