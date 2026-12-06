@@ -302,7 +302,9 @@ async fn main(_spawner: Spawner) {
     info!(
         "device id {} ({})",
         device_id.as_str(),
-        if board::DEVICE_ID_OVERRIDE.is_some() {
+        if board::DEVICE_ID_CHIP_SUFFIX {
+            "KISEKI_DEVICE_ID + chip suffix"
+        } else if board::DEVICE_ID_OVERRIDE.is_some() {
             "KISEKI_DEVICE_ID"
         } else {
             "from the UID"

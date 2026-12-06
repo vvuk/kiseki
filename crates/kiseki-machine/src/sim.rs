@@ -70,6 +70,11 @@ pub struct SimOptions {
     /// (per device; missing or `None`: the config's), as a board that still
     /// has old firmware after a rename in the config.
     pub device_id: Vec<Option<String>>,
+    /// Per device (missing or `None`: the config's): the chip suffix a
+    /// chip-suffixed device's simulated chip gives (four lowercase hex
+    /// digits, or `none` for a chip without a unique id), as another board
+    /// of the kind running the same image.
+    pub chip_suffix: Vec<Option<String>>,
     /// Step limit per motor per motion tick (default the simulator's 8).
     pub max_steps_per_tick: Option<u8>,
     /// Per device (missing entries: none): latched at boot as the firmware
@@ -287,6 +292,7 @@ impl Default for SimOptions {
             step_output: kiseki_sim::SimStepOutput::Burst,
             boot_lock_out: Vec::new(),
             device_id: Vec::new(),
+            chip_suffix: Vec::new(),
             boot_fault: Vec::new(),
         }
     }
@@ -473,6 +479,40 @@ impl SimPrinter {
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK)
             });
             let unavailable = res.unavailable_motors;
+            // The device id: a test's override, else the config's; a
+            // chip-suffixed one (`id-suffix="chip"`) is simulated as the
+            // image is built: the prefix, the suffix flag, and a chip UID
+            // whose suffix is the config's.
+            let forced = opts
+                .device_id
+                .get(i)
+                .and_then(|o| o.as_deref())
+                .and_then(|s| kiseki_proto::identity::parse_device_id(s).ok());
+            let base_uid = format!("sim-uid-{i}");
+            let suffixed = d
+                .link
+                .device_id
+                .as_deref()
+                .filter(|_| d.link.chip_suffix && forced.is_none())
+                .and_then(kiseki_proto::identity::split_chip_suffixed_id)
+                .and_then(|(prefix, suffix)| {
+                    let suffix = opts
+                        .chip_suffix
+                        .get(i)
+                        .and_then(|o| o.as_deref())
+                        .unwrap_or(suffix);
+                    let uid = if suffix == "none" {
+                        Vec::new()
+                    } else {
+                        kiseki_sim::sim_uid_for_chip_suffix(&base_uid, suffix)?
+                    };
+                    Some((kiseki_proto::identity::parse_device_id(prefix).ok()?, uid))
+                });
+            let (device_id, chip_suffix, unique_id) = match (forced, suffixed) {
+                (Some(id), _) => (id, false, base_uid.into_bytes()),
+                (None, Some((prefix, uid))) => (prefix, true, uid),
+                (None, None) => (sim_device_id(d), false, base_uid.into_bytes()),
+            };
             let sc = SimConfig {
                 drift_ppm: pick(&opts.drift_ppm, 75.0),
                 time_scale: opts.time_scale,
@@ -487,14 +527,10 @@ impl SimPrinter {
                 record_steps: opts.record_steps,
                 record_host_heard: opts.record_host_heard,
                 record_segments: opts.record_segments,
-                device_id: opts
-                    .device_id
-                    .get(i)
-                    .and_then(|o| o.as_deref())
-                    .and_then(|s| kiseki_proto::identity::parse_device_id(s).ok())
-                    .unwrap_or_else(|| sim_device_id(d)),
+                device_id,
+                chip_suffix,
                 // Deterministic per device position: distinct discovery keys.
-                unique_id: format!("sim-uid-{i}").into_bytes(),
+                unique_id,
                 thermal: thermal_spec(cfg, i, opts),
                 watchdog: if opts.watchdog.is_empty() {
                     true

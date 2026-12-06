@@ -15,6 +15,7 @@ pub fn target(p: &Plan) -> Target {
         device: f.device.clone(),
         id: f.id.clone(),
         previous_id: f.previous_id.clone(),
+        chip_suffix: f.chip_suffix,
         config_path: f.config_path.clone(),
         link: match f.link_kind {
             "can" => LinkClass::Can,

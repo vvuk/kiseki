@@ -267,8 +267,13 @@ pub struct SimConfig {
     /// Record the device tick of every message that restarted the
     /// host-loss timer ([`SimOutputs::host_heard_log`]; liveness tests).
     pub record_host_heard: bool,
-    /// Device id reported at identify (default [`DEFAULT_SIM_ID`]).
+    /// Device id reported at identify (default [`DEFAULT_SIM_ID`]); with
+    /// [`SimConfig::chip_suffix`] the prefix.
     pub device_id: kiseki_proto::DeviceId,
+    /// Behave as an image built with `KISEKI_DEVICE_ID_SUFFIX=chip`: report
+    /// `device_id` plus `-xxxx` from the [`kiseki_proto::identity::uid_hash`]
+    /// of `unique_id` ([`SimConfig::reported_device_id`]).
+    pub chip_suffix: bool,
     /// Simulated chip unique id (feeds the CAN discovery key; give two
     /// simulated devices different ones, even with the same id).
     pub unique_id: Vec<u8>,
@@ -377,6 +382,42 @@ pub enum SimSchedule {
 /// Device id of a simulated device unless configured.
 pub const DEFAULT_SIM_ID: &str = "sim";
 
+impl SimConfig {
+    /// The id the device reports: `device_id`, or with
+    /// [`SimConfig::chip_suffix`] the chip-suffixed id the firmware forms
+    /// (`kiseki_proto::identity::chip_suffixed_id`, the same function).
+    pub fn reported_device_id(&self) -> kiseki_proto::DeviceId {
+        if self.chip_suffix {
+            kiseki_proto::identity::chip_suffixed_id(
+                self.device_id.as_str(),
+                kiseki_proto::identity::uid_hash(&self.unique_id),
+            )
+        } else {
+            self.device_id
+        }
+    }
+}
+
+/// A simulated chip unique id whose chip suffix is `suffix` (4 lowercase
+/// hex digits): the first of `<base>-0`, `<base>-1`, ... that gives it
+/// (about 65536 hashes on average; deterministic). `None` if `suffix` is
+/// not 4 lowercase hex digits. For simulated chip-suffixed devices whose
+/// config names the full id.
+pub fn sim_uid_for_chip_suffix(base: &str, suffix: &str) -> Option<Vec<u8>> {
+    let want: [u8; 4] = suffix.as_bytes().try_into().ok()?;
+    if !want
+        .iter()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+    {
+        return None;
+    }
+    (0u32..=u32::MAX).find_map(|n| {
+        let uid = format!("{base}-{n}").into_bytes();
+        (kiseki_proto::identity::chip_suffix(kiseki_proto::identity::uid_hash(&uid)) == Some(want))
+            .then_some(uid)
+    })
+}
+
 impl Default for SimConfig {
     fn default() -> Self {
         Self {
@@ -391,6 +432,7 @@ impl Default for SimConfig {
             record_steps: false,
             record_host_heard: false,
             device_id: kiseki_proto::DeviceId::new(DEFAULT_SIM_ID).unwrap_or_default(),
+            chip_suffix: false,
             unique_id: Vec::new(),
             discovery_key: None,
             nonce: None,
@@ -1522,7 +1564,7 @@ impl<const M: usize> CoreN<M> {
             max_steps: cfg.max_steps_per_tick,
             overrun: None,
             record_steps: cfg.record_steps,
-            device_id: cfg.device_id,
+            device_id: cfg.reported_device_id(),
             unique_id: cfg.unique_id.clone(),
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
@@ -2008,9 +2050,9 @@ where
     IO: kiseki_link::mem::BlockingCanIo,
     IO::Error: std::fmt::Debug,
 {
-    let key = cfg
-        .discovery_key
-        .unwrap_or_else(|| kiseki_proto::identity::discovery_key(&cfg.unique_id, &cfg.device_id));
+    let key = cfg.discovery_key.unwrap_or_else(|| {
+        kiseki_proto::identity::discovery_key(&cfg.unique_id, &cfg.reported_device_id())
+    });
     // Per boot random, as firmware takes it from entropy (seeded in a
     // virtual world).
     let nonce = cfg.nonce.unwrap_or_else(|| time.random_u64() as u32);

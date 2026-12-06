@@ -819,7 +819,7 @@ fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
             "configs/printers/trident-manta-ebb36.kdl",
             1,
             "btt-ebb36-v1.2",
-            &[r#"link "can" interface="can0" id="trident-ebb36""#],
+            &[r#"link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip""#],
         ),
         (
             "configs/printers/trident-manta-ebb36.kdl",

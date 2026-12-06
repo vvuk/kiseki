@@ -148,10 +148,15 @@ where
                 // The chip's Katapult CAN UUID (user decision 2026-12-02):
                 // what `cargo build-fw ... --flash --katapult-uuid` takes.
                 let u = kiseki_proto::identity::katapult_can_uuid(info.uid_hash);
-                println!(
-                    "Katapult CAN UUID {}",
-                    u.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                );
+                let hex = u.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                // Its first 4 hex digits: the chip suffix of an image built
+                // with `id-suffix="chip"` (ksk-mxnz).
+                // A chip id of all 0x00 or 0xFF bytes gives none: `-none`.
+                let suffix = kiseki_proto::identity::chip_suffix(info.uid_hash)
+                    .map_or("none (the chip id is all 0x00 or 0xFF)".into(), |s| {
+                        String::from_utf8_lossy(&s).into_owned()
+                    });
+                println!("Katapult CAN UUID {hex} (chip suffix {suffix})");
             }
             match c.request::<SystemInfoEp>(&()) {
                 Ok(s) => {

@@ -1987,7 +1987,14 @@ impl DeviceIdentity for BoardLink {
         // directly (no fallback after a failed parse) lets a baked id
         // drop both the derivation and the validation from the image
         // (ksk-i0s8 review finding 1).
+        // A chip-suffixed image appends `-xxxx` from the UID hash (the
+        // first 4 hex digits of the Katapult CAN UUID; `-none` without a
+        // UID, never a real-looking suffix).
         match board::DEVICE_ID_OVERRIDE {
+            Some(s) if board::DEVICE_ID_CHIP_SUFFIX => kiseki_proto::identity::chip_suffixed_id(
+                s,
+                kiseki_proto::identity::uid_hash(&self.uid),
+            ),
             Some(s) => DeviceId::new(s).unwrap_or_default(),
             None => kiseki_proto::identity::derive_device_id(&self.uid),
         }

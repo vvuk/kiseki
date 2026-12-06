@@ -71,6 +71,7 @@ pub(crate) struct RawLink {
     pub path: Option<String>,
     pub interface: Option<String>,
     pub id: Option<String>,
+    pub id_suffix: Option<String>,
     pub bitrate: Option<u32>,
     pub sim: bool,
     pub previous_id: Option<String>,
@@ -434,6 +435,11 @@ pub struct LinkConfig {
     /// Device id the device must report (`id=`): always set for CAN and
     /// USB-by-id, optional with `path=` and for simulated devices.
     pub device_id: Option<String>,
+    /// `id-suffix="chip"`: `device_id` is `<prefix>-xxxx` and the image is
+    /// built with the prefix and the chip suffix (`xxxx`: the first 4 hex
+    /// digits of the board's Katapult CAN UUID), so identical boards share
+    /// one image (user decision 2026-12-05).
+    pub chip_suffix: bool,
     /// `previous-id=`: the id the board had before it was renamed. Never part
     /// of an image and never connected to: the host only warns when a device
     /// is found under it and not under `device_id` (user decision
@@ -1594,6 +1600,60 @@ fn build_firmware(
 
 // ------------------------------------------------------------------ build + validate
 
+/// `link ... id-suffix="chip"`: the only kind, and `id=` must be the full
+/// chip-suffixed id, `<prefix>-xxxx` (`xxxx` 4 lowercase hex digits, the
+/// prefix at most 15 characters so the id fits 20).
+fn check_id_suffix(e: &mut Errs, lo: &Origin, id: Option<&str>, suffix: &str) {
+    use kiseki_proto::identity::{CHIP_SUFFIX_PREFIX_MAX, split_chip_suffixed_id};
+    let how = "the full id: the image's prefix, `-`, and the first 4 hex digits of the board's Katapult CAN UUID \
+               (e.g. UUID 1c5d71fffcd7 -> `id=\"trident-ebb36-1c5d\"`); `kiseki-device ... identify` prints a running board's UUID and chip suffix";
+    if suffix != "chip" {
+        e.at(
+            lo,
+            format!("`id-suffix=\"{suffix}\"`: the only suffix is \"chip\""),
+            Some("`id-suffix=\"chip\"` builds the image with the id's prefix and lets each board append the first 4 hex digits of its Katapult CAN UUID".into()),
+        );
+        return;
+    }
+    match id {
+        None => e.at(
+            lo,
+            "`id-suffix=\"chip\"` without `id=`",
+            Some(format!("write {how}")),
+        ),
+        Some(id) if kiseki_proto::identity::is_valid_device_id(id) => {
+            if split_chip_suffixed_id(id).is_none() {
+                e.at(
+                    lo,
+                    format!(
+                        "`id=\"{id}\"` with `id-suffix=\"chip\"`: it does not end in `-` and 4 lowercase hex digits"
+                    ),
+                    Some(format!("write {how}")),
+                );
+            }
+        }
+        // An invalid id has its own error; one too long for the suffix is
+        // said here as well (a valid id always leaves the prefix room).
+        Some(id) if id.len() > kiseki_proto::DEVICE_ID_MAX => e.at(
+            lo,
+            format!(
+                "`id=\"{id}\"` with `id-suffix=\"chip\"`: the prefix may be at most {CHIP_SUFFIX_PREFIX_MAX} characters, \
+                 so that `<prefix>-xxxx` fits {}",
+                kiseki_proto::DEVICE_ID_MAX
+            ),
+            None,
+        ),
+        // An uppercase UUID copied from a tool: the generic charset error
+        // is not enough of a hint.
+        Some(id) if split_chip_suffixed_id(&id.to_ascii_lowercase()).is_some() => e.at(
+            lo,
+            format!("`id=\"{id}\"` with `id-suffix=\"chip\"`: write the chip suffix in lowercase"),
+            Some(format!("`id=\"{}\"`", id.to_ascii_lowercase())),
+        ),
+        Some(_) => {}
+    }
+}
+
 /// The diagnostics so far, and the config's names with their node types
 /// (one namespace per config: a reference that finds the name on another
 /// kind says what it found, [`Errs::found`]).
@@ -1804,6 +1864,11 @@ fn build_devices(
             );
         }
         if let Some(l) = &d.link
+            && let Some(suffix) = &l.id_suffix
+        {
+            check_id_suffix(e, &lo, l.id.as_deref(), suffix);
+        }
+        if let Some(l) = &d.link
             && let Some(prev) = &l.previous_id
         {
             if let Err(err) = kiseki_proto::identity::parse_device_id(prev) {
@@ -1925,6 +1990,7 @@ fn build_devices(
             kind: class,
             transport,
             device_id: d.link.as_ref().and_then(|l| l.id.clone()),
+            chip_suffix: d.link.as_ref().is_some_and(|l| l.id_suffix.is_some()),
             previous_id: d.link.as_ref().and_then(|l| l.previous_id.clone()),
             origin: lo.clone(),
         };

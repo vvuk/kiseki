@@ -34,6 +34,7 @@ fn target(id: &str) -> Target {
         device: Some("mcu".into()),
         id: Some(id.into()),
         previous_id: None,
+        chip_suffix: false,
         config_path: None,
         link: LinkClass::Usb,
         board: "btt-skr-mini-e3-v3.0".into(),
@@ -863,6 +864,114 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
         "{log:?}"
     );
     assert!(!log.iter().any(|l| l.contains("probe-rs read")), "{log:?}");
+}
+
+/// A chip-suffixed image on a dead board (state unknown, nothing reported
+/// over the link): the UID is still read through the probe, and a chip
+/// that gives another suffix is refused before anything is written; the
+/// right chip is flashed. If the UID cannot be read, the run says the
+/// suffix is not checked, and a board of the kind coming back under
+/// another suffix is named as possibly the wrong board flashed (ksk-mxnz
+/// review finding 3).
+#[test]
+fn chip_suffix_is_checked_through_the_probe_when_the_state_is_unknown() {
+    let suffix = |uid: &[u8; 12]| {
+        String::from_utf8(
+            kiseki_proto::identity::chip_suffix(kiseki_proto::identity::uid_hash(uid))
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    };
+    let mut other = UID;
+    other[0] = 0x99;
+    let (mine, theirs) = (suffix(&UID), suffix(&other));
+    assert_ne!(mine, theirs);
+    let id = format!("tool-{mine}");
+    let t = || Target {
+        chip_suffix: true,
+        ..target(&id)
+    };
+    let req = || Request {
+        dead_board: true,
+        accept_unknown_state: true,
+        yes: true,
+        probe: Some("1366:0101:000801".into()),
+        ..probe_req()
+    };
+    let dead = |back: &str| {
+        let mut f = Fake::new("x");
+        f.now.clear();
+        f.after
+            .insert("/dev/ttyACM1".into(), (back.into(), dev(back, HASH)));
+        f
+    };
+    // The probe is wired to another board of the kind: refused unwritten.
+    let mut f = dead(&id);
+    f.probe_uid = Some(other);
+    let e = run(t(), req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message.contains("wrong board for device `mcu`")
+            && e.message
+                .contains("read through the debug probe 1366:0101:000801")
+            && e.message.contains(&format!("chip suffix `{theirs}`"))
+            && e.message.contains(&format!("not `{id}`")),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    // The right chip: checked and flashed.
+    let mut f = dead(&id);
+    run(t(), req(), &mut f).unwrap();
+    let log = f.log();
+    assert!(
+        log.iter().any(|l| l.contains(&format!(
+            "chip suffix: the chip behind the probe gives `{id}`"
+        ))),
+        "{log:?}"
+    );
+    // The UID cannot be read: said, and the come-back names the board.
+    let back = format!("tool-{theirs}");
+    let mut f = dead(&back);
+    f.probe_uid = None;
+    let e = run(t(), req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message.contains(&format!("`{back}` is on USB"))
+            && e.message.contains("the WRONG BOARD was flashed"),
+        "{e}"
+    );
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("CHIP SUFFIX NOT CHECKED")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// A board whose chip id is all zeros (an RP2040 whose flash unique id
+/// could not be read, or an erased id) reports a nonzero `uid_hash` but no
+/// chip suffix: it comes back as `<prefix>-none`, so a chip-suffixed target
+/// refuses it before anything is touched (ksk-mxnz review finding 2).
+#[test]
+fn a_chip_id_of_zeros_gives_none_and_is_refused() {
+    let mut f = Fake::new("tool-1c5d");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&[0; 12])),
+        ..Default::default()
+    });
+    let t = Target {
+        chip_suffix: true,
+        ..target("tool-1c5d")
+    };
+    let e = run(t, probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message.contains("chip suffix `none`")
+            && e.message.contains("would come back as `tool-none`"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
 }
 
 /// Review fix (ksk-z91r H): an unknown state with an unchecked identity and

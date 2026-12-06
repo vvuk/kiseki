@@ -1053,6 +1053,105 @@ fn link_ids() {
     assert_eq!(c.devices[0].link.device_id.as_deref(), Some("s1"));
 }
 
+/// `id-suffix="chip"`: the config names the full id `<prefix>-xxxx`; the
+/// host looks for that id, the image gets the prefix and the flag.
+#[test]
+fn chip_suffixed_link_ids() {
+    let ebb = |link: &str| {
+        format!("{MIN}\ndevice \"tool\" board=\"btt-ebb36-v1.2\" {{\n    {link}\n}}\n")
+    };
+    let c = load(
+        "chip-suffix",
+        &[(
+            "p.kdl",
+            &ebb("link \"can\" interface=\"can0\" id=\"trident-ebb36-1c5d\" id-suffix=\"chip\""),
+        )],
+    )
+    .unwrap();
+    let l = &c.devices[1].link;
+    assert!(l.chip_suffix);
+    assert_eq!(l.device_id.as_deref(), Some("trident-ebb36-1c5d"));
+    assert_eq!(
+        l.transport,
+        Transport::Can {
+            interface: "can0".into(),
+            id: "trident-ebb36-1c5d".into(),
+            bitrate: 1_000_000
+        }
+    );
+    let d = kiseki_config::firmware_options::derive(&c.firmware_view(), 1).unwrap();
+    let get = |k| {
+        d.options
+            .iter()
+            .find(|(o, _, _)| *o == k)
+            .map(|(_, v, _)| v.as_str())
+    };
+    use kiseki_board::build_options::OptionKey;
+    assert_eq!(get(OptionKey::DeviceId), Some("trident-ebb36"));
+    assert_eq!(get(OptionKey::DeviceIdSuffix), Some("chip"));
+    // A plain id has no suffix flag.
+    assert!(
+        !load(
+            "plain",
+            &[("p.kdl", &ebb("link \"can\" interface=\"can0\" id=\"t\""))]
+        )
+        .unwrap()
+        .devices[1]
+            .link
+            .chip_suffix
+    );
+    // Refusals, each with a clear message.
+    for (link, msg) in [
+        (
+            "id=\"trident-ebb36\" id-suffix=\"chip\"",
+            "does not end in `-` and 4 lowercase hex digits",
+        ),
+        (
+            "id=\"trident-ebb36-1c5\" id-suffix=\"chip\"",
+            "does not end in `-` and 4 lowercase hex digits",
+        ),
+        (
+            "id=\"trident-ebb36-wxyz\" id-suffix=\"chip\"",
+            "does not end in `-` and 4 lowercase hex digits",
+        ),
+        ("id-suffix=\"chip\"", "needs `interface=` and `id=`"),
+        (
+            "id=\"t-1c5d\" id-suffix=\"uid\"",
+            "the only suffix is \"chip\"",
+        ),
+        (
+            "id=\"abcdefghijklmnop-1c5d\" id-suffix=\"chip\"",
+            "the prefix may be at most 15 characters",
+        ),
+        (
+            "id=\"trident-ebb36-1C5D\" id-suffix=\"chip\"",
+            "may only contain a-z, 0-9 and -",
+        ),
+        (
+            "id=\"trident-ebb36-1C5D\" id-suffix=\"chip\"",
+            "write the chip suffix in lowercase",
+        ),
+    ] {
+        let e = errors(
+            "chip-suffix-bad",
+            &[(
+                "p.kdl",
+                &ebb(&format!("link \"can\" interface=\"can0\" {link}")),
+            )],
+        );
+        assert!(has(&e, msg), "{link}: {e:?}");
+    }
+    // Without `id=` the suffix check says so too.
+    let e = errors(
+        "chip-suffix-noid",
+        &[(
+            "p.kdl",
+            &ebb("link \"can\" interface=\"can0\" id-suffix=\"chip\""),
+        )],
+    );
+    assert!(has(&e, "`id-suffix=\"chip\"` without `id=`"), "{e:?}");
+}
+
 // ------------------------------------------------------------------ heaters and fans
 
 fn with(extra: &str) -> String {

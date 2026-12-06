@@ -75,6 +75,9 @@ pub struct FlashFacts {
     pub id: Option<String>,
     /// The config's `link previous-id=`.
     pub previous_id: Option<String>,
+    /// The config's `link id-suffix="chip"`: `id` is `<prefix>-xxxx`, from
+    /// the board's chip.
+    pub chip_suffix: bool,
     /// A serial path the config names for the device.
     pub config_path: Option<String>,
     /// The config's CAN interface (`link "can" interface=`).

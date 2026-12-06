@@ -367,6 +367,7 @@ fn target() -> Target {
         device: Some("probe".into()),
         id: Some("eddy".into()),
         previous_id: None,
+        chip_suffix: false,
         config_path: None,
         link: LinkClass::Usb,
         board: "btt-eddy-usb".into(),

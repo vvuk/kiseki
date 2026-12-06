@@ -195,7 +195,15 @@ characters from `0123456789abcdefghjkmnpqrstvwxyz` (no `i l o u`), e.g.
 about `n^2 / 2^61` (1e-15 for 50). Hashing rather than truncating because
 STM32 UIDs are structured (lot, wafer, x/y) and differ in few bits.
 Override at firmware build time: `KISEKI_DEVICE_ID=<id>` (validated by the
-build script). The firmware uses the same string as the USB serial number,
+build script). With `KISEKI_DEVICE_ID_SUFFIX=chip` the override is a prefix
+(at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the chip
+suffix: bytes 0 and 1 of `uid_hash` (below) as four lowercase hex digits,
+low byte first, i.e. the first four hex digits of the board's Katapult CAN
+UUID as Katapult prints it (`1c5d71fffcd7` -> `1c5d`;
+`identity::chip_suffixed_id`); a chip without a usable unique id (`uid_hash` 0,
+or an id of all 0x00 or all 0xFF bytes, `identity::uid_hash_is_informative`;
+`uid_hash` itself is unchanged) gets `<prefix>-none` (bean ksk-mxnz, user decision 2026-12-05). Nothing on
+the wire changes: the device reports the full id. The firmware uses the same string as the USB serial number,
 so the port shows as `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`.
 Simulated devices take the config's `id=`, else the device name, or
 `kiseki-sim --id`.
@@ -307,7 +315,8 @@ folded into `SCHEMA_HASH` by `SEMANTIC_REVISION` (below).
 The hash is `BuildOptions::build_hash(base)` (`kiseki-board`): SHA-256 of a
 tag, the base hash (`Device::build_hash`: board file hash and link name)
 and the canonical text of the options that shape the firmware (every build
-option except the bench and test ones, `board`, `link` and `device-id`:
+option except the bench and test ones, `board`, `link`, `device-id` and
+`device-id-suffix`:
 `OptionKey::in_build_hash`), first eight bytes big-endian; the bench terms
 (`KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BURST_LIMIT`) are
 folded on top as before. The firmware build script computes it from its

@@ -80,12 +80,36 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // The config's `link id=` is the id the image reports (DECIDED
     // 2026-12-01); no id: the image derives its own from the chip UID. Its
     // form was checked by the config loader (with the file and line).
-    if let Some(id) = &d.link.device_id {
-        out.set(
+    // With `id-suffix="chip"` the image carries the prefix and the suffix
+    // flag only, never the suffix: every device of one prefix (and the same
+    // other options) gets the same image (user decision 2026-12-05).
+    match (&d.link.device_id, d.link.chip_suffix) {
+        (Some(id), true) => {
+            let (prefix, _) =
+                kiseki_proto::identity::split_chip_suffixed_id(id).ok_or_else(|| {
+                    format!(
+                        "device `{}`: `id=\"{id}\"` with `id-suffix=\"chip\"` is not `<prefix>-xxxx` ({})",
+                        d.name,
+                        at(&d.link.origin)
+                    )
+                })?;
+            out.set(
+                OptionKey::DeviceId,
+                prefix,
+                format!("prefix of id= of {link_node}"),
+            );
+            out.set(
+                OptionKey::DeviceIdSuffix,
+                "chip",
+                format!("id-suffix= of {link_node}"),
+            );
+        }
+        (Some(id), false) => out.set(
             OptionKey::DeviceId,
             id.clone(),
             format!("id= of {link_node}"),
-        );
+        ),
+        (None, _) => {}
     }
     if let Some(bitrate) = d.can_bitrate {
         out.set(

@@ -272,6 +272,7 @@ pub fn plan_view(
     plan.flash.device = Some(d.name.clone());
     plan.flash.id = d.link.device_id.clone();
     plan.flash.previous_id = d.link.previous_id.clone();
+    plan.flash.chip_suffix = d.link.chip_suffix;
     plan.flash.config_path = match &d.link.transport {
         Transport::Serial { path } => Some(path.clone()),
         _ => None,

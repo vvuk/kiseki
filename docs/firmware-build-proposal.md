@@ -220,6 +220,32 @@ differs from its current id renames it (USB serial and CAN identity
 change); an `id=` that equals the board's current id changes nothing. The
 earlier idea of a `device-id-from-config` switch is dropped.
 
+* **Chip suffix** (user decision 2026-12-05, bean ksk-mxnz; as built):
+  `link ... id="<prefix>-xxxx" id-suffix="chip"`. The tool derives
+  `device-id "<prefix>"` and `device-id-suffix "chip"` (variable
+  `KISEKI_DEVICE_ID_SUFFIX`, the only value `chip`), never the suffix itself;
+  neither option is in the build hash (`OptionKey::in_build_hash`), so every
+  chip-suffixed device with one prefix, board and other options resolves to
+  the same options file, image and build hash. Both build scripts check the
+  pair with `kiseki_board::build_options::device_id_spec` (suffix needs the
+  id, prefix at most 15 characters) and emit `DEVICE_ID_CHIP_SUFFIX`; the
+  image forms its id with `kiseki_proto::identity::chip_suffixed_id`:
+  prefix, `-`, the first four hex digits of the Katapult CAN UUID
+  (`uid_hash` bytes 0 and 1, low first), or `-none` without a usable chip
+  unique ID (`uid_hash` 0, or the id all 0x00 or all 0xFF bytes:
+  `uid_hash_is_informative`; refused by any config, visible in the device
+  list, never a fake `-0000`). The flash step (`Target::chip_suffix`) refuses
+  a board whose chip gives another suffix before anything is touched (its
+  `uid_hash` after the state read, the UID read through the debug probe when
+  the state is unknown, or the first four hex digits of `--katapult-uuid` at
+  the plan); a board already in Katapult over USB (`--port`) is checked only
+  at the come-back, which names a board of the kind that appears on its USB
+  path under another suffix as the wrong board flashed. `--print` adds a
+  `device id` line saying so. The
+  simulator does the same (`SimConfig::chip_suffix`; the simulated printer
+  picks a simulated chip UID with the configured suffix). Docs:
+  `docs/config.md` "Chip-suffixed ids", user guide page 3.
+
 ### 4.4 `mcu` table
 
 One table maps chip to everything cargo needs. It moves from

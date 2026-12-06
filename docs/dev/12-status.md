@@ -98,6 +98,7 @@ Everything else. In particular:
 | heater control loops other than bang-bang, runaway detection, thermal faults on purpose | not run (54 partly: see the host-loss row above) | 53, 54, 56 to 61 |
 | builtin heater commands: named set, range wait, all-off, aborted wait | not run | 259 to 261 |
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
+| chip-suffixed device ids (one image for identical boards, ksk-mxnz): both Trident EBB36 toolheads flashed with one image, each back as `trident-ebb36-<suffix>`; simulator only so far | not run | 274 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272 |

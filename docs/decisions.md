@@ -197,6 +197,12 @@ history at revision `d90c92ab`.
   `link id=` baked into the image; it is the USB serial number. A device
   found only under `previous-id=` is never used: the host says to rebuild
   and flash (user, 2026-12-01).
+- Chip-suffixed device ids, for identical boards (a toolchanger's tools):
+  the config names the full id with the suffix flag (`link id="<prefix>-xxxx"
+  id-suffix="chip"`); one image (one build hash) per prefix; each board
+  appends `xxxx`, the first 4 hex digits of its Katapult CAN UUID. Two
+  boards answering one full id are refused at bring-up, with no fallback
+  (user, 2026-12-05).
 - CAN: a passive scan never assigns or resets; bring-up resets then
   assigns; a device whose host is alive refuses an unforced reset.
 - Triggered stops (homing, probing): the reference is the position at the

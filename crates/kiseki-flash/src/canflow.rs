@@ -77,6 +77,13 @@ pub(crate) fn plan(
             )));
         }
     };
+    if let Some(u) = &request.katapult_uuid {
+        crate::chip_suffix_mismatch(
+            &target,
+            Some(kiseki_proto::identity::chip_suffix_of_katapult_uuid(u)),
+            &format!("--katapult-uuid {}", crate::flow::hex(u)),
+        )?;
+    }
     let finding = match (&request.katapult_uuid, &target.id) {
         (Some(u), _) => Finding::KatapultUuid {
             interface,

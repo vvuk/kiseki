@@ -65,6 +65,7 @@ option_keys! {
     Bootloader, "KISEKI_BOOTLOADER", "bootloader", false;
     FlashKib, "KISEKI_FLASH_KIB", "flash-kib", false;
     DeviceId, "KISEKI_DEVICE_ID", "device-id", false;
+    DeviceIdSuffix, "KISEKI_DEVICE_ID_SUFFIX", "device-id-suffix", false;
     CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
     EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
@@ -157,13 +158,17 @@ impl OptionKey {
     /// ([`BuildOptions::shaping_text`]): the options that shape the
     /// firmware and that a printer config determines. Not the bench and
     /// test options (they have their own hash terms, or none), not `board`
-    /// and `link` (the base hash holds them), not `device-id` (the host
-    /// checks the id on its own).
+    /// and `link` (the base hash holds them), not `device-id` and
+    /// `device-id-suffix` (the host checks the id on its own; so every
+    /// chip-suffixed device of one prefix shares one image and one hash).
     pub fn in_build_hash(self) -> bool {
         !self.is_bench()
             && !matches!(
                 self,
-                OptionKey::Board | OptionKey::Link | OptionKey::DeviceId
+                OptionKey::Board
+                    | OptionKey::Link
+                    | OptionKey::DeviceId
+                    | OptionKey::DeviceIdSuffix
             )
     }
 }
@@ -567,6 +572,46 @@ impl BuildOptions {
         }
         v
     }
+}
+
+/// The device id an image is built with, from `device-id` and
+/// `device-id-suffix` (both firmware build scripts): `None` (derived from
+/// the chip UID at run time), or the id or prefix and whether the chip
+/// suffix is appended (`-xxxx`, `kiseki_proto::identity::chip_suffixed_id`).
+/// `device-id-suffix` takes `chip` only, needs `device-id` (the prefix),
+/// and the prefix leaves room for the suffix.
+pub fn device_id_spec(o: &BuildOptions) -> Result<Option<(String, bool)>, String> {
+    let max = kiseki_proto::DEVICE_ID_MAX;
+    let id = o.get(OptionKey::DeviceId).map(str::to_string);
+    let suffix = match o.get(OptionKey::DeviceIdSuffix).map(str::trim) {
+        None => false,
+        Some("chip") => true,
+        Some(v) => {
+            return Err(format!(
+                "KISEKI_DEVICE_ID_SUFFIX={v}: the only suffix is `chip` (the first 4 hex digits of the chip's Katapult CAN UUID)"
+            ));
+        }
+    };
+    let Some(id) = id else {
+        return if suffix {
+            Err("KISEKI_DEVICE_ID_SUFFIX=chip needs KISEKI_DEVICE_ID: the prefix the chip suffix is appended to".into())
+        } else {
+            Ok(None)
+        };
+    };
+    if let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes()) {
+        return Err(format!(
+            "KISEKI_DEVICE_ID={id:?}: {e} (1 to {max} characters of a-z, 0-9 and -)"
+        ));
+    }
+    let pmax = kiseki_proto::identity::CHIP_SUFFIX_PREFIX_MAX;
+    if suffix && id.len() > pmax {
+        return Err(format!(
+            "KISEKI_DEVICE_ID={id:?} with KISEKI_DEVICE_ID_SUFFIX=chip: the prefix is {} characters, at most {pmax} leave room for the `-xxxx` suffix ({max} in all)",
+            id.len()
+        ));
+    }
+    Ok(Some((id, suffix)))
 }
 
 /// The bench options that change the image and so add a term to

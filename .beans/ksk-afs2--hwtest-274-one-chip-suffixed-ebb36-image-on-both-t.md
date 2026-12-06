@@ -1,0 +1,32 @@
+---
+# ksk-afs2
+title: 'hwtest 274: One chip-suffixed EBB36 image on both Trident toolheads, each back under its own id (ksk-mxnz) (needs the user)'
+status: todo
+type: task
+created_at: 2026-12-06T05:46:30Z
+updated_at: 2026-12-06T05:46:30Z
+parent: ksk-r7oy
+blocked_by:
+    - ksk-dlhg
+    - ksk-lkhx
+    - ksk-oho7
+---
+
+Closes: the chip-suffixed device id on real boards (ksk-mxnz): one EBB36 image flashed to both Trident toolheads, each comes back under `trident-ebb36-<its chip suffix>`, bring-up finds toolhead 0.
+
+Equipment: the Trident's two EBB36 V1.2 toolheads with Katapult (toolhead 0: Katapult CAN UUID `1c5d71fffcd7`; toolhead 1: `7572a3173ee8`), the CAN adapter as `can0` at 1 Mbit/s, the Manta running Kiseki (or not needed: the toolheads alone), host with `cargo build-fw` or the CM5 with `kiseki-fwbuild` and a prebuilt ELF.
+
+Setup: `sudo ip link set can0 up type can bitrate 1000000`. Both toolheads on the bus, heaters off, drivers off. Read the current state of each board (`kiseki-device devices --can can0`, or Katapult's query if a board waits in Katapult).
+
+Do:
+1. `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print`: note the build hash; `--print` lists `device-id "trident-ebb36"` and `device-id-suffix "chip"`.
+2. `cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"' --print`: the same build hash as step 1 (one image).
+3. Toolhead 0: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print` (the `device id` line), then the same with `--flash` (a board running Kiseki under another id: add `previous-id=` to the config for the run, or flash it from Katapult with `--katapult-uuid 1c5d71fffcd7 --yes`). Expected: comes back as `trident-ebb36-1c5d` with the step 1 hash.
+4. Wrong board refused: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --katapult-uuid 7572a3173ee8 --print` must fail with "wrong board for device `tool`" (nothing touched).
+5. Toolhead 1 with the same image: the board-mode command of step 2 with `--flash` (from Katapult: `--katapult-uuid 7572a3173ee8 --yes`). Expected: comes back as `trident-ebb36-7572`, same build hash.
+6. `kiseki-device devices --can can0`: both `trident-ebb36-1c5d` and `trident-ebb36-7572` listed; `kiseki-device --can can0 --id trident-ebb36-1c5d identify` prints `Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d)`.
+7. `kiseki-printer check` / bring-up with the Trident config: toolhead 0 found by `trident-ebb36-1c5d`; toolhead 1 noted as "not in the config; ignored".
+
+Expected: as in each step; both boards run byte-identical images (same build hash in identify); the suffix equals the first 4 hex digits of each board's Katapult UUID.
+
+Implementation: ksk-mxnz

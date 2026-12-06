@@ -172,6 +172,8 @@ async fn main(_spawner: Spawner) {
             { board::FLASH_KIB as usize * 1024 },
         >::new_blocking(p.FLASH);
         if flash.blocking_unique_id(&mut uid).is_err() {
+            // All zeros: a chip-suffixed id then ends in `-none`
+            // (kiseki_proto::identity::uid_hash_is_informative).
             defmt::warn!("flash unique id not readable: device id from zeros");
         }
     }
@@ -179,13 +181,20 @@ async fn main(_spawner: Spawner) {
     let link_hal = hal::Hal::new(uid);
     let device_id = kiseki_fw_core::DeviceIdentity::device_id(&link_hal);
     info!(
-        "kiseki-fw-rp {} on {} ({}, opt-level {}), board hash {=u64:016x}, device id {}{}",
+        "kiseki-fw-rp {} on {} ({}, opt-level {}), board hash {=u64:016x}, device id {} ({}){}",
         env!("CARGO_PKG_VERSION"),
         board::BOARD_ID,
         board::CHIP,
         board::OPT_LEVEL,
         board::BOARD_HASH,
         device_id.as_str(),
+        if board::DEVICE_ID_CHIP_SUFFIX {
+            "KISEKI_DEVICE_ID + chip suffix"
+        } else if board::DEVICE_ID_OVERRIDE.is_some() {
+            "KISEKI_DEVICE_ID"
+        } else {
+            "from the flash unique id"
+        },
         if board::PLACEHOLDER {
             " (PLACEHOLDER BOARD FILE: test image)"
         } else {

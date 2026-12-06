@@ -330,8 +330,9 @@ pub fn resolve_can(
                     device: name.into(),
                     link: format!("CAN {interface}"),
                     msg: format!(
-                        "{} devices on the bus have id `{id}`: give each a unique `id=` in the printer config and rebuild and flash it (`cargo build-fw <printer config> --device <name>`)",
-                        many.len()
+                        "{} devices on the bus have id `{id}`: give each a unique `id=` in the printer config and rebuild and flash it (`cargo build-fw <printer config> --device <name>`){}",
+                        many.len(),
+                        kiseki_host::can_discovery::chip_suffix_twin_hint(id)
                     ),
                 });
             }

@@ -416,6 +416,7 @@ read by `build.rs`:
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
 | `KISEKI_CAN_BITRATE` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` and the printer config's `link "can" bitrate=` |
 | `KISEKI_DEVICE_ID` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
+| `KISEKI_DEVICE_ID_SUFFIX` | none | `chip`: `KISEKI_DEVICE_ID` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (printer config `id-suffix="chip"`, `docs/config.md`) |
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
 | `KISEKI_WATCHDOG` | `on` (every bootloader) | `on`/`off`: independent watchdog (see Status); `off` is for bench work and does not heat |

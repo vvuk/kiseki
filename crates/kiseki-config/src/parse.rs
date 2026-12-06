@@ -534,6 +534,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                         "path",
                         "interface",
                         "id",
+                        "id-suffix",
                         "previous-id",
                         "bitrate",
                         "node-id",
@@ -546,6 +547,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                 let iface = opt_str(ctx, c, "interface");
                 let id = opt_str(ctx, c, "id");
                 let previous_id = opt_str(ctx, c, "previous-id");
+                let id_suffix = opt_str(ctx, c, "id-suffix");
                 let bitrate = match prop(c, "bitrate") {
                     None => Some(None),
                     Some(e) => v_int::<u32>(ctx, e).map(Some),
@@ -557,7 +559,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     );
                 }
                 let sim = opt_bool(ctx, c, "sim");
-                match (lname, path, iface, id, bitrate, sim, previous_id) {
+                match (lname, path, iface, id, bitrate, sim, previous_id, id_suffix) {
                     (
                         Some(lname),
                         Some(path),
@@ -566,12 +568,14 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                         Some(bitrate),
                         Some(sim),
                         Some(previous_id),
+                        Some(id_suffix),
                     ) => {
                         d.link = Some(RawLink {
                             name: lname,
                             path,
                             interface,
                             id,
+                            id_suffix,
                             bitrate,
                             sim,
                             previous_id,

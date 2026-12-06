@@ -335,16 +335,13 @@ fn main() {
         "/// Optimisation level of the firmware crate (Cargo profile).\npub const OPT_LEVEL: &str = {:?};",
         std::env::var("OPT_LEVEL").unwrap_or_default()
     );
-    // Device id override (otherwise derived from the MCU UID at run time).
-    let device_id = opt(OptionKey::DeviceId);
-    if let Some(id) = &device_id
-        && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
-    {
-        fail(format!(
-            "KISEKI_DEVICE_ID={id:?}: {e} (1 to {} characters of a-z, 0-9 and -)",
-            kiseki_proto::DEVICE_ID_MAX
-        ));
-    }
+    // Device id override (otherwise derived from the MCU UID at run time),
+    // or its prefix with the chip suffix appended at run time.
+    let (device_id, chip_suffix) = match kiseki_board::build_options::device_id_spec(&opts) {
+        Ok(Some((id, s))) => (Some(id), s),
+        Ok(None) => (None, false),
+        Err(e) => fail(e),
+    };
     // CAN bit rate (CAN links; reported in every image). Default 1 Mbit/s
     // (DECIDED 2026-11-27); the bit timing is derived below and a rate the
     // FDCAN clock cannot hit exactly fails the build.
@@ -367,6 +364,10 @@ fn main() {
     let _ = writeln!(
         rs,
         "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived\n/// from the MCU UID.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+    );
+    let _ = writeln!(
+        rs,
+        "/// `KISEKI_DEVICE_ID_SUFFIX=chip`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the chip's UID hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
     );
     let _ = writeln!(
         rs,

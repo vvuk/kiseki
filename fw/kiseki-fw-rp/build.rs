@@ -217,18 +217,19 @@ fn main() {
         "/// Optimisation level of the firmware crate (Cargo profile).\npub const OPT_LEVEL: &str = {:?};",
         std::env::var("OPT_LEVEL").unwrap_or_default()
     );
-    let device_id = opt(OptionKey::DeviceId);
-    if let Some(id) = &device_id
-        && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
-    {
-        fail(format!(
-            "KISEKI_DEVICE_ID={id:?}: {e} (1 to {} characters of a-z, 0-9 and -)",
-            kiseki_proto::DEVICE_ID_MAX
-        ));
-    }
+    // The id, or its prefix with the chip suffix appended at run time.
+    let (device_id, chip_suffix) = match kiseki_board::build_options::device_id_spec(&opts) {
+        Ok(Some((id, s))) => (Some(id), s),
+        Ok(None) => (None, false),
+        Err(e) => fail(e),
+    };
     let _ = writeln!(
         rs,
         "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived from the flash unique id.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+    );
+    let _ = writeln!(
+        rs,
+        "/// `KISEKI_DEVICE_ID_SUFFIX=chip`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the flash unique id's hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
     );
     // Watchdog: on unless KISEKI_WATCHDOG=off (no bootloader that could
     // be reset by it: the ROM's BOOTSEL mode does not run the watchdog).

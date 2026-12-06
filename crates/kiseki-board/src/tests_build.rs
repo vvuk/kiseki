@@ -89,8 +89,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_25_variables() {
-    assert_eq!(OptionKey::ALL.len(), 25);
+fn keys_are_the_26_variables() {
+    assert_eq!(OptionKey::ALL.len(), 26);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -286,8 +286,8 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        30,
-        "25 options + 4 removed + KISEKI_BUILD_OPTIONS"
+        31,
+        "26 options + 4 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
@@ -531,6 +531,7 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
         (OptionKey::Board, "x"),
         (OptionKey::Link, "usb"),
         (OptionKey::DeviceId, "id1"),
+        (OptionKey::DeviceIdSuffix, "chip"),
         (OptionKey::TestPwmOutputs, "PB1"),
         (OptionKey::BurstLimit, "12"),
         (OptionKey::StepMirror, "PB5"),
@@ -541,6 +542,51 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
     }
     assert_eq!(a.build_hash(1), b.build_hash(1));
     assert_eq!(a.shaping_text(), "watchdog \"off\"\n");
+}
+
+/// `device-id` with `device-id-suffix "chip"`: the prefix, checked so the
+/// suffix fits; the suffix alone, another value or a long prefix fail.
+#[test]
+fn device_id_spec_checks_the_prefix_and_the_suffix() {
+    let spec = |pairs: &[(OptionKey, &str)]| {
+        let mut o = BuildOptions::empty();
+        for (k, v) in pairs {
+            o.set(*k, *v);
+        }
+        device_id_spec(&o)
+    };
+    use OptionKey::{DeviceId, DeviceIdSuffix};
+    assert_eq!(spec(&[]), Ok(None));
+    assert_eq!(
+        spec(&[(DeviceId, "tool")]),
+        Ok(Some(("tool".into(), false)))
+    );
+    assert_eq!(
+        spec(&[(DeviceId, "trident-ebb36"), (DeviceIdSuffix, "chip")]),
+        Ok(Some(("trident-ebb36".into(), true)))
+    );
+    assert_eq!(
+        spec(&[(DeviceId, "abcdefghijklmno"), (DeviceIdSuffix, "chip")]),
+        Ok(Some(("abcdefghijklmno".into(), true)))
+    );
+    // A 20-character id is fine without the suffix, too long with it.
+    let long = "a".repeat(20);
+    assert!(spec(&[(DeviceId, &long)]).is_ok());
+    let e = spec(&[(DeviceId, "abcdefghijklmnop"), (DeviceIdSuffix, "chip")]).unwrap_err();
+    assert!(e.contains("at most 15"), "{e}");
+    let e = spec(&[(DeviceIdSuffix, "chip")]).unwrap_err();
+    assert!(e.contains("needs KISEKI_DEVICE_ID"), "{e}");
+    let e = spec(&[(DeviceId, "t"), (DeviceIdSuffix, "uid")]).unwrap_err();
+    assert!(e.contains("only suffix is `chip`"), "{e}");
+    let e = spec(&[(DeviceId, "T")]).unwrap_err();
+    assert!(e.contains("KISEKI_DEVICE_ID=\"T\""), "{e}");
+    // The options file takes it like any string option.
+    let o = parse("device-id \"trident-ebb36\"\ndevice-id-suffix \"chip\"\n").unwrap();
+    assert_eq!(o.get(DeviceIdSuffix), Some("chip"));
+    assert_eq!(
+        o.render(),
+        "device-id \"trident-ebb36\"\ndevice-id-suffix \"chip\"\n"
+    );
 }
 
 fn text_of(pairs: &[(OptionKey, &str)]) -> String {

@@ -80,6 +80,8 @@ struct KFake {
     answer: bool,
     /// The new image appears on USB after COMPLETE.
     comes_back: bool,
+    /// The id it appears under.
+    back_id: String,
     /// The 1200-baud touch: `Ok(None)` clean; `Ok(Some(e))` a DTR request
     /// failed after the port was open; `Err` it could not be opened.
     touch: Result<Option<String>, String>,
@@ -112,6 +114,7 @@ impl KFake {
             interactive: false,
             answer: true,
             comes_back: true,
+            back_id: "a".into(),
             touch: Ok(None),
             touch_resets: true,
         }
@@ -196,7 +199,7 @@ impl Env for KFake {
         match self.s.borrow().phase {
             Phase::App => vec![("a".into(), "/dev/ttyACM0".into())],
             Phase::Boot => vec![],
-            Phase::New if self.comes_back => vec![("a".into(), "/dev/ttyACM2".into())],
+            Phase::New if self.comes_back => vec![(self.back_id.clone(), "/dev/ttyACM2".into())],
             Phase::New => vec![],
         }
     }
@@ -211,7 +214,10 @@ impl Env for KFake {
         self.s.borrow_mut().log.push(format!("open {path}"));
         let ident = match (path, self.s.borrow().phase) {
             ("/dev/ttyACM0", Phase::App) => ident(OLD, self.schema),
-            ("/dev/ttyACM2", Phase::New) => ident(self.back_hash, SCHEMA_HASH),
+            ("/dev/ttyACM2", Phase::New) => Identity {
+                device_id: DeviceId::new(&self.back_id).unwrap(),
+                ..ident(self.back_hash, SCHEMA_HASH)
+            },
             _ => return Err(format!("{path}: no such file")),
         };
         Ok(Box::new(FSession {
@@ -294,6 +300,7 @@ fn target() -> Target {
         device: Some("mcu".into()),
         id: Some("a".into()),
         previous_id: None,
+        chip_suffix: false,
         config_path: None,
         link: LinkClass::Usb,
         board: "btt-skr-mini-e3-v3.0".into(),
@@ -311,8 +318,12 @@ fn target() -> Target {
 }
 
 fn run_with(f: &mut KFake, r: Request) -> Result<String, Failure> {
+    run_target(f, target(), r)
+}
+
+fn run_target(f: &mut KFake, t: Target, r: Request) -> Result<String, Failure> {
     kiseki_link::owner::private_lock_dir_for_tests();
-    let mut p = plan(target(), r)?;
+    let mut p = plan(t, r)?;
     assert_eq!(p.method, Method::Katapult);
     p.timeouts.come_back = Duration::from_secs(2);
     p.timeouts.bootloader = Duration::from_secs(3);
@@ -733,6 +744,69 @@ fn already_in_katapult_identity_rule() {
             }
         }
     }
+}
+
+/// A chip-suffixed image written to a board already in Katapult (no chip
+/// id before the write): the notice says the suffix is checked only at the
+/// come-back, and a board of the kind that comes back on this USB path
+/// under another suffix fails naming it as the wrong board flashed
+/// (ksk-mxnz review finding 3). The right board passes.
+#[test]
+fn already_in_katapult_chip_suffix_is_checked_at_the_come_back() {
+    let suffixed = || Target {
+        id: Some("tool-1c5d".into()),
+        chip_suffix: true,
+        ..target()
+    };
+    let req = || Request {
+        port: Some("/dev/ttyACM1".into()),
+        yes: true,
+        ..Default::default()
+    };
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.back_id = "tool-7572".into();
+    let e = run_target(&mut f, suffixed(), req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(
+        e.message.starts_with("WRONG BOARD FLASHED")
+            && e.message
+                .contains("came back as `tool-7572` (chip suffix 7572)")
+            && e.message.contains("not mcu `tool-1c5d` (chip suffix 1c5d)")
+            && e.message.contains("mcu itself was not flashed"),
+        "{e}"
+    );
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("CHIP SUFFIX NOT CHECKED") && l.contains("`tool-1c5d`")),
+        "{:?}",
+        f.log()
+    );
+    // A chip without a usable id comes back as `-none`: also named.
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.back_id = "tool-none".into();
+    let e = run_target(&mut f, suffixed(), req()).unwrap_err();
+    assert!(
+        e.message
+            .contains("came back as `tool-none` (chip suffix none)"),
+        "{e}"
+    );
+    // The right board.
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.back_id = "tool-1c5d".into();
+    let ok = run_target(&mut f, suffixed(), req()).unwrap();
+    assert!(ok.contains("came back as tool-1c5d"), "{ok}");
+    // The plan says where the suffix is and is not checked first.
+    let p = plan(suffixed(), req()).unwrap();
+    let text = p.describe();
+    assert!(
+        text.contains("A board already waiting in Katapult over USB (--port) shows no chip id")
+            && text.contains("the UID read through the debug probe"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -607,7 +607,9 @@ Decided 2026-11-25.
   one listed in the board file is used.
 * **The firmware build is per device instance.** It reads the board file plus that
   instance's choices (link, and any `bootloader` or `flash-kib` override) and builds
-  only the chosen link.
+  only the chosen link. Instances of one board with chip-suffixed ids
+  (`id="<prefix>-xxxx" id-suffix="chip"`, config.md "Chip-suffixed ids") and the
+  same choices resolve to one image: the board file holds no device id.
 * **The device reports its link** in identify, along with the board hash, so the
   host can tell when an image was built for a different link than the config says.
 * **Pin conflicts are checked against the chosen link.** Pins of links that were

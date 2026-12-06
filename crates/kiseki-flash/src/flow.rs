@@ -318,6 +318,13 @@ pub(crate) fn check_known(
     let mut unknown_state = false;
     match known {
         Known::State(st) => {
+            // A chip-suffixed image comes back under the id this chip gives:
+            // the wrong board is refused first.
+            crate::chip_suffix_mismatch(
+                &p.target,
+                st.uid_hash.and_then(kiseki_proto::identity::chip_suffix),
+                "its chip id's hash, kiseki/describe uid_hash",
+            )?;
             if !st.moving.is_empty() {
                 return Err(Failure::refused(format!(
                     "{name} is moving (motor {} has a stream running or queued): a moving board is never reset, whatever the flags. \
@@ -534,6 +541,32 @@ fn probe_rest(
         Known::State(st) => st.uid_hash,
         Known::Unknown(_) => None,
     };
+    // A chip-suffixed image comes back under the id the chip behind the
+    // probe gives. With nothing reported over the link (the state is
+    // unknown) that chip is still read, and the wrong one refused before
+    // anything is written (ksk-mxnz review finding 3).
+    if reported.is_none()
+        && t.chip_suffix
+        && let Some(addr) = p.uid_address()
+    {
+        match read_probe_uid(p, env, &sel, addr) {
+            Ok(uid) => {
+                let h = kiseki_proto::identity::uid_hash(&uid);
+                crate::chip_suffix_mismatch(
+                    t,
+                    kiseki_proto::identity::chip_suffix(h),
+                    &format!("UID {} read through the debug probe {sel}", hex(&uid)),
+                )?;
+                env.say(&format!(
+                    "chip suffix: the chip behind the probe gives `{new_id}` (UID read through the probe)"
+                ));
+            }
+            Err(e) => env.say(&format!(
+                "CHIP SUFFIX NOT CHECKED ({e}): if the probe is wired to another board of this kind, it comes back under \
+                 another id and the run fails after the write"
+            )),
+        }
+    }
     let identity: Result<u64, String> = match (reported, p.uid_address()) {
         (_, None) => Err(format!(
             "{} has no memory-mapped unique ID the probe could read",
@@ -544,33 +577,22 @@ fn probe_rest(
             Known::Unknown(_) => "the board's state (with its UID) could not be read".into(),
             Known::State(_) => "the board reported no unique ID".into(),
         }),
-        (Some(want), Some(addr)) => {
-            let rd = probe::read_uid_command(&t.chip, &sel, addr);
-            env.say(&format!("running: {}", rd.render()));
-            match env.capture(&rd, p.timeouts.short_tool) {
-                Ok((Some(0), out)) => match probe::parse_uid_words(&out) {
-                    Some(uid) => {
-                        let got = kiseki_proto::identity::uid_hash(&uid);
-                        if got != want {
-                            return Err(Failure::refused(format!(
-                                "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (hash {got:#018x}, \
-                                 default id `{}`), {name} reported UID hash {want:#018x} over its link. Wire the probe to {name}'s SWD \
-                                 header or name the right probe with --probe. Nothing was written",
-                                hex(&uid),
-                                kiseki_proto::identity::derive_device_id(&uid)
-                            )));
-                        }
-                        Ok(got)
-                    }
-                    None => Err(format!("`probe-rs read` gave no UID words: {}", out.trim())),
-                },
-                Ok((code, _)) => Err(format!(
-                    "`probe-rs read` of the UID failed ({})",
-                    code.map_or("killed".into(), |c| format!("exit {c}"))
-                )),
-                Err(e) => Err(e),
+        (Some(want), Some(addr)) => match read_probe_uid(p, env, &sel, addr) {
+            Ok(uid) => {
+                let got = kiseki_proto::identity::uid_hash(&uid);
+                if got != want {
+                    return Err(Failure::refused(format!(
+                        "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (hash {got:#018x}, \
+                         default id `{}`), {name} reported UID hash {want:#018x} over its link. Wire the probe to {name}'s SWD \
+                         header or name the right probe with --probe. Nothing was written",
+                        hex(&uid),
+                        kiseki_proto::identity::derive_device_id(&uid)
+                    )));
+                }
+                Ok(got)
             }
-        }
+            Err(e) => Err(e),
+        },
     };
 
     env.say(&format!(
@@ -729,6 +751,20 @@ pub(crate) fn come_back(
     loop {
         let devs = env.usb_devices();
         seen = devs.iter().map(|(i, _)| i.clone()).collect();
+        // A chip-suffixed image on another board of the kind: it appears on
+        // this board's USB path under its own suffix (a board waiting in
+        // Katapult shows no chip id before the write; ksk-mxnz finding 3).
+        if let Some(b) = usb_before {
+            for (i, path) in &devs {
+                if let Some(other) = other_chip_suffix(&p.target, new_id, i)
+                    && env.usb_path(path).as_deref() == Some(b)
+                {
+                    return Err(Failure::failed(wrong_board_flashed(
+                        name, new_id, i, &other, true,
+                    )));
+                }
+            }
+        }
         if let Some((_, path)) = devs.iter().find(|(i, _)| i == new_id) {
             let here = env.usb_path(path);
             if let (Some(b), Some(h)) = (usb_before, here.as_deref())
@@ -781,10 +817,20 @@ pub(crate) fn come_back(
         }
         clock.sleep(p.timeouts.poll);
     }
-    let old = old_id
+    let mut old = old_id
         .filter(|o| *o != new_id && seen.iter().any(|s| s == o))
         .map(|o| format!(" It is still on USB under its old id `{o}`: the new image did not start, or the probe is wired to another board."))
         .unwrap_or_default();
+    // Without this board's USB path the come-back cannot tell a board of
+    // the same kind that was there before from the one just written.
+    for i in &seen {
+        if Some(i.as_str()) != old_id
+            && let Some(other) = other_chip_suffix(&p.target, new_id, i)
+        {
+            old.push(' ');
+            old.push_str(&wrong_board_flashed(name, new_id, i, &other, false));
+        }
+    }
     if p.method == Method::Rp2040Rom {
         return Err(Failure::failed(format!(
             "{name} did not come back under id `{new_id}` within {} s ({last}; Kiseki USB devices seen: {}).{old} \
@@ -823,6 +869,58 @@ pub(crate) fn come_back(
             seen.join(", ")
         }
     )))
+}
+
+/// For a chip-suffixed target coming back as `new_id`: the chip suffix of
+/// `got` when it is the same prefix with another suffix (another board of
+/// the kind running this image, or `-none`).
+fn other_chip_suffix(t: &crate::Target, new_id: &str, got: &str) -> Option<String> {
+    if !t.chip_suffix || got == new_id {
+        return None;
+    }
+    let (prefix, _) = kiseki_proto::identity::split_chip_suffixed_id(new_id)?;
+    let s = got.strip_prefix(prefix)?.strip_prefix('-')?;
+    (s.len() == 4 && !s.contains('-')).then(|| s.to_string())
+}
+
+/// The come-back failure of a chip-suffixed image written to another
+/// board of the kind. `sure`: it appeared on this board's USB path.
+fn wrong_board_flashed(name: &str, new_id: &str, got: &str, suffix: &str, sure: bool) -> String {
+    let want = new_id.rsplit_once('-').map_or("", |(_, s)| s);
+    if sure {
+        format!(
+            "WRONG BOARD FLASHED: the board just written came back as `{got}` (chip suffix {suffix}), not {name} `{new_id}` \
+             (chip suffix {want}). Its chip suffix could not be checked before the write (it showed no chip id). That board now \
+             runs {name}'s image; {name} itself was not flashed. Flash the board whose Katapult CAN UUID starts with {want}, \
+             or, if `{got}` is the board you mean, name it `id=\"{got}\"` in the config"
+        )
+    } else {
+        format!(
+            "`{got}` is on USB: if it was not there before this run, the WRONG BOARD was flashed (chip suffix {suffix}, \
+             not {want}) and {name} itself was not."
+        )
+    }
+}
+
+/// The chip's unique ID read through probe `sel` at `addr`; `Err` says why
+/// it could not be read.
+fn read_probe_uid(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    sel: &str,
+    addr: u32,
+) -> Result<[u8; 12], String> {
+    let rd = probe::read_uid_command(&p.target.chip, sel, addr);
+    env.say(&format!("running: {}", rd.render()));
+    match env.capture(&rd, p.timeouts.short_tool) {
+        Ok((Some(0), out)) => probe::parse_uid_words(&out)
+            .ok_or_else(|| format!("`probe-rs read` gave no UID words: {}", out.trim())),
+        Ok((code, _)) => Err(format!(
+            "`probe-rs read` of the UID failed ({})",
+            code.map_or("killed".into(), |c| format!("exit {c}"))
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 fn try_identify(

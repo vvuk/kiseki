@@ -31,6 +31,12 @@
 //! `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` shows it, and it
 //! names CAN devices in the printer config.
 //!
+//! A build can also give a prefix and ask for a chip suffix
+//! (`KISEKI_DEVICE_ID_SUFFIX=chip`): the id is then `<prefix>-xxxx`, `xxxx`
+//! the first four hex digits of the chip's Katapult CAN UUID
+//! ([`chip_suffixed_id`]), so identical boards (a toolchanger's tools) run
+//! one image and still report distinct ids.
+//!
 //! Collisions of derived ids: 60 random-looking bits; for `n` devices the
 //! chance that any two share an id is about `n² / 2^61` (1e-15 for 50
 //! devices). STM32 UIDs are distinct per chip but highly structured (lot,
@@ -304,6 +310,126 @@ pub mod uid_vector {
     pub const HASH: u64 = super::uid_hash(&BYTES);
 }
 
+/// What a chip suffix adds to a device id: `-` and four characters.
+pub const CHIP_SUFFIX_LEN: usize = 5;
+/// Longest prefix of a chip-suffixed device id: the full id fits
+/// [`DEVICE_ID_MAX`].
+pub const CHIP_SUFFIX_PREFIX_MAX: usize = DEVICE_ID_MAX - CHIP_SUFFIX_LEN;
+/// The four characters a chip without a usable unique id puts where the
+/// hex digits go ([`chip_suffix`] is `None`): not hex, so such a board
+/// never answers to a chip-suffixed id a printer config can name, and it is
+/// listed under `<prefix>-none` (no `-0000` that could pass for a real
+/// chip).
+pub const NO_CHIP_SUFFIX: [u8; 4] = *b"none";
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Longest unique id whose all-zero and all-0xFF forms
+/// [`UNINFORMATIVE_UID_HASHES`] covers (STM32: 12 bytes, RP2040: 8).
+const UNINFORMATIVE_UID_MAX: usize = 16;
+
+/// [`uid_hash`] of every unique id of 1..=[`UNINFORMATIVE_UID_MAX`] bytes
+/// that are all 0x00 or all 0xFF: values a real chip id never has (an
+/// erased or unreadable id, or the zeros the RP2040 firmware keeps when
+/// its flash unique id cannot be read).
+const UNINFORMATIVE_UID_HASHES: [u64; 2 * UNINFORMATIVE_UID_MAX] = {
+    let mut out = [0u64; 2 * UNINFORMATIVE_UID_MAX];
+    let zeros = [0u8; UNINFORMATIVE_UID_MAX];
+    let ones = [0xffu8; UNINFORMATIVE_UID_MAX];
+    let mut n = 1;
+    while n <= UNINFORMATIVE_UID_MAX {
+        out[2 * (n - 1)] = uid_hash(zeros.split_at(n).0);
+        out[2 * (n - 1) + 1] = uid_hash(ones.split_at(n).0);
+        n += 1;
+    }
+    out
+};
+
+/// Whether a chip whose [`uid_hash`] is `h` has a unique id that tells it
+/// from other chips: not when `h` is 0 (no unique id at all, the
+/// simulator by default) nor when its id was all 0x00 or all 0xFF bytes
+/// (erased or unreadable; on the RP2040 a failed flash unique-id read
+/// leaves zeros). Such chips get no chip suffix ([`chip_suffix`]), so two
+/// of them never pose as distinct boards.
+pub const fn uid_hash_is_informative(h: u64) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let mut i = 0;
+    while i < UNINFORMATIVE_UID_HASHES.len() {
+        if UNINFORMATIVE_UID_HASHES[i] == h {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The chip suffix of a chip whose [`uid_hash`] is `h` (user decision
+/// 2026-12-05): the first four hex digits of its Katapult CAN UUID as
+/// Katapult prints it, wire order ([`katapult_can_uuid`] bytes 0 and 1,
+/// lowercase), so UUID `1c5d71fffcd7` gives `1c5d`. `None` when the chip
+/// has no usable unique id ([`uid_hash_is_informative`]: none at all, or
+/// all 0x00 / all 0xFF bytes); the board then reports `<prefix>-none`.
+pub const fn chip_suffix(h: u64) -> Option<[u8; 4]> {
+    if !uid_hash_is_informative(h) {
+        return None;
+    }
+    let u = katapult_can_uuid(h);
+    Some(chip_suffix_of_katapult_uuid(&u))
+}
+
+/// The chip suffix of the board whose Katapult CAN UUID is `u` (wire
+/// order): its first four hex digits, lowercase.
+pub const fn chip_suffix_of_katapult_uuid(u: &[u8; 6]) -> [u8; 4] {
+    [
+        HEX[(u[0] >> 4) as usize],
+        HEX[(u[0] & 15) as usize],
+        HEX[(u[1] >> 4) as usize],
+        HEX[(u[1] & 15) as usize],
+    ]
+}
+
+/// The device id of an image built with a chip suffix: `prefix`, `-`, and
+/// [`chip_suffix`] of `uid_hash` ([`NO_CHIP_SUFFIX`] when it has none). The
+/// firmware (USB serial and identify alike) and the simulator form it
+/// here. `prefix` is checked by the build ([`CHIP_SUFFIX_PREFIX_MAX`]); a
+/// longer one is cut, never a panic.
+pub fn chip_suffixed_id(prefix: &str, uid_hash: u64) -> DeviceId {
+    let mut buf = [0u8; DEVICE_ID_MAX];
+    let p = prefix.as_bytes();
+    let n = p.len().min(CHIP_SUFFIX_PREFIX_MAX);
+    let suffix = match chip_suffix(uid_hash) {
+        Some(s) => s,
+        None => NO_CHIP_SUFFIX,
+    };
+    for (d, s) in buf.iter_mut().zip(p.iter().take(n)) {
+        *d = *s;
+    }
+    if let Some(d) = buf.get_mut(n) {
+        *d = b'-';
+    }
+    for (d, s) in buf.iter_mut().skip(n + 1).zip(suffix) {
+        *d = s;
+    }
+    DeviceId::from_bytes(buf.get(..n + CHIP_SUFFIX_LEN).unwrap_or(&[])).unwrap_or_default()
+}
+
+/// A chip-suffixed device id split into its prefix and its four hex
+/// digits, or `None` if `id` is not one: a valid device id of the form
+/// `<prefix>-xxxx`, `xxxx` lowercase hex, the prefix itself a valid id of
+/// at most [`CHIP_SUFFIX_PREFIX_MAX`] characters.
+pub fn split_chip_suffixed_id(id: &str) -> Option<(&str, &str)> {
+    check_device_id(id.as_bytes()).ok()?;
+    let (prefix, suffix) = id.rsplit_once('-')?;
+    let hex = suffix.len() == 4
+        && suffix
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    (hex && prefix.len() <= CHIP_SUFFIX_PREFIX_MAX && check_device_id(prefix.as_bytes()).is_ok())
+        .then_some((prefix, suffix))
+}
+
 /// The default device id of a chip with unique id `uid`: the top 60 bits of
 /// [`hash64`] as [`DERIVED_ID_LEN`] base-32 characters.
 pub fn derive_device_id(uid: &[u8]) -> DeviceId {
@@ -489,6 +615,97 @@ mod tests {
         assert_eq!(check_device_id(b"-a"), Err(DeviceIdError::Dash));
         assert_eq!(check_device_id(b"a-"), Err(DeviceIdError::Dash));
         assert!(parse_device_id("x1").is_ok());
+    }
+
+    /// The chip suffix is the first four hex digits of the Katapult UUID
+    /// as printed (wire order), not the low 16 bits as a number: toolhead
+    /// 0's `1c5d71fffcd7` is `1c5d`, toolhead 1's `7572a3173ee8` `7572`.
+    #[test]
+    fn chip_suffix_is_the_katapult_uuid_prefix() {
+        let h0 = 0x0000_d7fc_ff71_5d1c_u64;
+        assert_eq!(katapult_can_uuid(h0), [0x1c, 0x5d, 0x71, 0xff, 0xfc, 0xd7]);
+        assert_eq!(chip_suffix(h0), Some(*b"1c5d"));
+        assert_eq!(
+            chip_suffix_of_katapult_uuid(&[0x75, 0x72, 0xa3, 0x17, 0x3e, 0xe8]),
+            *b"7572"
+        );
+        // The user's fasthash64 vector: UUID 90a4ae022dfc.
+        assert_eq!(chip_suffix(0x3682_FC2D_02AE_A490), Some(*b"90a4"));
+        assert_eq!(chip_suffix(0), None);
+        assert_eq!(
+            chip_suffixed_id("trident-ebb36", h0).as_str(),
+            "trident-ebb36-1c5d"
+        );
+        assert_eq!(
+            chip_suffixed_id("trident-ebb36", 0).as_str(),
+            "trident-ebb36-none"
+        );
+        // The longest prefix fills DEVICE_ID_MAX exactly; a longer one is cut.
+        let p = "a".repeat(CHIP_SUFFIX_PREFIX_MAX);
+        let id = chip_suffixed_id(&p, h0);
+        assert_eq!(id.as_str().len(), DEVICE_ID_MAX);
+        assert!(is_valid_device_id(id.as_str()));
+        assert_eq!(chip_suffixed_id(&"a".repeat(30), h0), id);
+        // Every hash gives a valid id with a hex suffix that splits back.
+        for i in 1..2000u64 {
+            let h = hash64(&i.to_le_bytes());
+            let id = chip_suffixed_id("tool", h);
+            let (p, s) = split_chip_suffixed_id(id.as_str()).unwrap();
+            assert_eq!((p, s.as_bytes()), ("tool", &chip_suffix(h).unwrap()[..]));
+        }
+    }
+
+    /// A unique id that tells nothing (none, all 0x00, all 0xFF, as an
+    /// erased or unreadable id, or the zeros an RP2040 keeps when its
+    /// flash unique id cannot be read) gives `-none` on every chip family,
+    /// never a hex suffix shared by every such board.
+    #[test]
+    fn uninformative_uid_gives_no_chip_suffix() {
+        for n in [8usize, 12, 1, 16] {
+            for fill in [0x00u8, 0xff] {
+                let uid = std::vec![fill; n];
+                let h = uid_hash(&uid);
+                assert_ne!(h, 0);
+                assert!(!uid_hash_is_informative(h), "{n} x {fill:#x}");
+                assert_eq!(chip_suffix(h), None, "{n} x {fill:#x}");
+                assert_eq!(chip_suffixed_id("tool", h).as_str(), "tool-none");
+            }
+        }
+        assert_eq!(
+            chip_suffixed_id("tool", uid_hash(&[])).as_str(),
+            "tool-none"
+        );
+        // A real id, even mostly zeros or 0xFF, keeps its hex suffix.
+        let mut uid = [0u8; 12];
+        uid[11] = 1;
+        assert!(chip_suffix(uid_hash(&uid)).is_some());
+        let mut uid = [0xffu8; 8];
+        uid[0] = 0xfe;
+        assert!(chip_suffix(uid_hash(&uid)).is_some());
+        assert!(chip_suffix(uid_vector::HASH).is_some());
+    }
+
+    #[test]
+    fn split_chip_suffixed_ids() {
+        assert_eq!(
+            split_chip_suffixed_id("trident-ebb36-1c5d"),
+            Some(("trident-ebb36", "1c5d"))
+        );
+        assert_eq!(split_chip_suffixed_id("t-0000"), Some(("t", "0000")));
+        for bad in [
+            "trident-ebb36",
+            "trident-ebb36-1C5D",
+            "trident-ebb36-1c5",
+            "trident-ebb36-1c5d0",
+            "trident-ebb36-none",
+            "-1c5d",
+            "1c5d",
+            "a--1c5d",
+            "abcdefghijklmnop-1c5d",
+        ] {
+            assert_eq!(split_chip_suffixed_id(bad), None, "{bad}");
+        }
+        assert!(split_chip_suffixed_id("abcdefghijklmno-1c5d").is_some());
     }
 
     #[test]

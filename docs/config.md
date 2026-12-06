@@ -506,6 +506,45 @@ firmware and must be rebuilt and flashed for this device (text in
 known from the Identify reply, so the host opens the port and sends Identify, and nothing
 more, before refusing it. Two devices may not share a `previous-id`.
 
+**Chip-suffixed ids** (bean ksk-mxnz, user decision 2026-12-05). Identical
+boards (a toolchanger's toolheads) can run one image:
+
+```kdl
+device "tool0" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"
+}
+```
+
+`id-suffix="chip"` (the only value) says that `id=` is `<prefix>-xxxx`, where
+`xxxx` is the board's chip suffix: the first four hex digits of its Katapult
+CAN UUID as Katapult prints it (UUID `1c5d71fffcd7` gives `1c5d`; in Kiseki's
+terms bytes 0 and 1 of `uid_hash`, low byte first, `docs/protocol.md`
+"uid_hash"). The image is built with the prefix and the suffix flag only
+(`device-id "trident-ebb36"`, `device-id-suffix "chip"`), so every device with
+the same prefix, board and other options gets the same image and the same
+build hash; each board appends its own suffix at start (USB serial number and
+identify alike). The host finds and checks the full id, as for any `id=`.
+Rules, each an error on load with the line: `id=` is required, it must end in
+`-` and four lowercase hex digits, the prefix is a valid id of at most 15
+characters (so the full id fits 20). `previous-id=` works as usual (a board
+moving from a plain id to a chip-suffixed one). Board mode takes the same
+link node (`--config-node 'link "can" interface="can0" id="trident-ebb36-7572"
+id-suffix="chip"'`).
+
+The suffix is known before the first flash: Katapult's UUID of the board
+(what Katapult's query lists, the value `--katapult-uuid` takes), or, for a
+board already running Kiseki, `kiseki-device --can can0 --id <id> identify`
+(`Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d)`). A board reports
+`<prefix>-none` with a chip-suffixed image when its chip id tells it from no
+other chip: no id at all (`uid_hash` 0; only the simulator), or an id of all
+0x00 or all 0xFF bytes (an erased or unreadable id; an RP2040 whose flash
+unique id cannot be read keeps zeros). Factory STM32 UIDs are never like that.
+`-none` is not hex, so it never matches a config, and the board shows up under
+that name (`kiseki_proto::identity::uid_hash_is_informative`).
+Two boards whose chips give the same suffix (about 1 in 65536 per pair) answer
+with one full id: bring-up refuses both with a message that names the
+collision; build one with another prefix or a plain id.
+
 `firmware { ... }` holds the properties of the device's image that nothing else in
 the config says (every key optional, each once; strict like the rest: an unknown key
 is an error with a suggestion; the host ignores the node at run time). Syntax

@@ -258,6 +258,68 @@ fn can_flash_plan() {
     assert!(fp("--can-interface can0").is_ok());
 }
 
+/// Chip-suffixed ids (ksk-mxnz): two toolheads with one prefix resolve to
+/// the same options file and the same build hash (one image); the flash
+/// plan carries the full id and the suffix flag and `--print` says how the
+/// id is formed; board mode takes the same link node.
+#[test]
+fn chip_suffixed_devices_share_one_image() {
+    let f = write(
+        "chip-suffix",
+        "format-version 1\n\
+         device \"t0\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"trident-ebb36-1c5d\" id-suffix=\"chip\"\n}\n\
+         device \"t1\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"trident-ebb36-7572\" id-suffix=\"chip\"\n}\n",
+    );
+    let p0 = plan_file(&f, "--device t0").unwrap();
+    let p1 = plan_file(&f, "--device t1").unwrap();
+    assert_eq!(opt(&p0, OptionKey::DeviceId), Some("trident-ebb36"));
+    assert_eq!(opt(&p0, OptionKey::DeviceIdSuffix), Some("chip"));
+    assert!(!text(&p0).contains("1c5d"), "{}", text(&p0));
+    assert_eq!(text(&p0), text(&p1));
+    assert_eq!(p0.build_hash, p1.build_hash);
+    assert!(
+        p0.sources
+            .iter()
+            .any(|s| s.starts_with("device-id-suffix") && s.contains("id-suffix=")),
+        "{:?}",
+        p0.sources
+    );
+
+    let plan = plan_file(&f, "--device t0 --flash").unwrap();
+    let a = args::parse(&[
+        f.display().to_string(),
+        "--device".into(),
+        "t0".into(),
+        "--flash".into(),
+    ])
+    .unwrap();
+    let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
+    assert_eq!(fp.target.id.as_deref(), Some("trident-ebb36-1c5d"));
+    assert!(fp.target.chip_suffix);
+    let d = fp.describe();
+    assert!(
+        d.contains("device id     `trident-ebb36-1c5d`: the image carries prefix `trident-ebb36`"),
+        "{d}"
+    );
+    assert!(d.contains("finds `trident-ebb36-1c5d`"), "{d}");
+
+    // Board mode: the same link node.
+    let v: Vec<String> = [
+        "btt-ebb36-v1.2",
+        "--board",
+        "--config-node",
+        "link \"can\" interface=\"can0\" id=\"trident-ebb36-7572\" id-suffix=\"chip\"",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let b = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    assert_eq!(opt(&b, OptionKey::DeviceId), Some("trident-ebb36"));
+    assert_eq!(opt(&b, OptionKey::DeviceIdSuffix), Some("chip"));
+    assert_eq!(b.flash.id.as_deref(), Some("trident-ebb36-7572"));
+    assert!(b.flash.chip_suffix);
+}
+
 #[test]
 fn refusals() {
     // an unknown device, with a suggestion

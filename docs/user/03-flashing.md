@@ -177,6 +177,54 @@ A board already waiting in Katapult: `--katapult-uuid <uuid>` (with `--yes`
 to skip the question). Without a printer config give the interface and id:
 `--config-node 'link "can" interface="can0" id="<id>"'`.
 
+### Identical boards with one image (toolchangers)
+
+Boards of one kind (the Trident's two EBB36 toolheads, a toolchanger's
+tools) can share one image: give each link a **chip-suffixed id**,
+`id="<prefix>-xxxx" id-suffix="chip"`
+([page 5](05-printer-configuration.md#devices-and-links)). The image
+carries only the prefix; each board appends `-xxxx`, the first four hex
+digits of its own Katapult CAN UUID, at start. So the toolhead whose
+Katapult UUID is `1c5d71fffcd7` answers as `trident-ebb36-1c5d`, the one
+with `7572a3173ee8` as `trident-ebb36-7572`, from the same file.
+
+Learning a board's suffix before its first Kiseki flash: Katapult lists the
+UUIDs of the boards waiting on the bus; the first four hex digits are the
+suffix. On a board running Kiseki,
+`kiseki-device --can can0 --id <id> identify` prints
+`Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d)`.
+
+Every chip-suffixed device with the same prefix, board and options builds
+the same image with the same build hash, so build it once and flash it to
+each board. A board declared in the config is flashed as usual; one that is
+not (yet) declared through board mode with the same link node:
+
+```sh
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash   # toolhead 0, trident-ebb36-1c5d
+cargo build-fw btt-ebb36-v1.2 --board \
+    --config-node 'link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"' \
+    --flash --katapult-uuid 7572a3173ee8 --yes                                   # toolhead 1, waiting in Katapult
+```
+
+Board mode gives the same image only when the config's device has nothing
+else in it that shapes the image (a `neopixel`, a `firmware { }` node, a
+probe bus on that device): `--print` of both shows the build hash.
+
+The flash refuses the wrong board before anything is touched whenever the
+chip ID can be read first: a running board whose chip ID gives another
+suffix than the config's id, a board flashed by debug probe (its UID is read
+through the probe, also with `--dead-board`), or a `--katapult-uuid` whose
+first four hex digits are not it ("wrong board for device `tool`: ... would
+come back as `trident-ebb36-7572`, not `trident-ebb36-1c5d`"). A board
+already waiting in Katapult over USB (`--port`) shows no chip ID: its suffix
+is checked only when it comes back, and if it was another board of the kind
+the run fails with "WRONG BOARD FLASHED: the board just written came back as
+`trident-ebb36-7572` (chip suffix 7572) ..."; that board then runs the
+image, the one you meant was not flashed. `--print` says this, shows how the
+id is formed and, with `--katapult-uuid`, the id that board comes back as.
+A board whose chip ID is all zeros or all 0xFF (an erased or unreadable ID)
+answers as `<prefix>-none` and is refused the same way.
+
 ## Debug probe (probe-rs)
 
 ```sh

@@ -111,7 +111,15 @@ impl DeviceIdentity for Hal {
     fn device_id(&self) -> kiseki_proto::DeviceId {
         // The build script validated the override; matching the const
         // directly drops the derivation from an image with a baked id.
+        // A chip-suffixed image appends `-xxxx` from the UID hash (the
+        // first 4 hex digits of the Katapult CAN UUID; `-none` without one).
         match crate::board::DEVICE_ID_OVERRIDE {
+            Some(s) if crate::board::DEVICE_ID_CHIP_SUFFIX => {
+                kiseki_proto::identity::chip_suffixed_id(
+                    s,
+                    kiseki_proto::identity::uid_hash(&self.uid),
+                )
+            }
             Some(s) => kiseki_proto::DeviceId::new(s).unwrap_or_default(),
             None => kiseki_proto::identity::derive_device_id(&self.uid),
         }

@@ -280,6 +280,12 @@ pub(crate) fn already_in(
         usb.as_deref().map(|u| format!(" on USB {u}")).unwrap_or_default(),
         p.target.chip
     ));
+    if p.target.chip_suffix {
+        env.say(&format!(
+            "CHIP SUFFIX NOT CHECKED: a board in Katapult shows no chip id over USB, so whether it gives `{new_id}` is checked only \
+             when it comes back; if it is another board of this kind, the run then fails naming the board that was flashed"
+        ));
+    }
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(

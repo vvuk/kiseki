@@ -58,9 +58,11 @@ fn ebb_katapult(old: &[u8]) -> SimKatapult {
     )
 }
 
-fn sim_cfg(uid: &[u8], hash: u64) -> SimConfig {
+/// `chip_suffix`: the image is chip-suffixed (prefix `tool`).
+fn sim_cfg_suffix(uid: &[u8], hash: u64, chip_suffix: bool) -> SimConfig {
     let mut c = SimConfig {
         device_id: DeviceId::new("tool").unwrap(),
+        chip_suffix,
         unique_id: uid.to_vec(),
         link: kiseki_proto::LinkKind::Can,
         ..SimConfig::default()
@@ -85,15 +87,28 @@ struct Bench {
 /// The board runs Kiseki (`kiseki`) or waits in Katapult already; after
 /// COMPLETE a device with `back` (build hash) appears, unless `None`.
 fn bench(uid: &[u8], kiseki: bool, back: Option<u64>) -> Bench {
+    bench_suffix(uid, kiseki, back, false, false)
+}
+
+/// [`bench`] with the running image (`old_suffix`) and the new one
+/// (`new_suffix`) chip-suffixed or not.
+fn bench_suffix(
+    uid: &[u8],
+    kiseki: bool,
+    back: Option<u64>,
+    old_suffix: bool,
+    new_suffix: bool,
+) -> Bench {
     let clock = World::new(11);
     let bus = MemCanBus::new(&clock, 11);
     bus.set_latency(Duration::from_micros(150), Duration::from_micros(50));
     let devices: Arc<Mutex<Vec<SimHandle>>> = Arc::new(Mutex::new(Vec::new()));
     if kiseki {
-        devices
-            .lock()
-            .unwrap()
-            .push(spawn_can_virtual(bus.endpoint(), &clock, sim_cfg(uid, OLD)));
+        devices.lock().unwrap().push(spawn_can_virtual(
+            bus.endpoint(),
+            &clock,
+            sim_cfg_suffix(uid, OLD, old_suffix),
+        ));
     }
     let mut k = CanKatapult::new(
         katapult_can_uuid(uid_hash(uid)),
@@ -122,7 +137,7 @@ fn bench(uid: &[u8], kiseki: bool, back: Option<u64>) -> Bench {
             && !came.swap(true, Ordering::SeqCst)
             && let Some(h) = back
         {
-            let dev = spawn_can_virtual(b2.endpoint(), &c2, sim_cfg(&uid2, h));
+            let dev = spawn_can_virtual(b2.endpoint(), &c2, sim_cfg_suffix(&uid2, h, new_suffix));
             d2.lock().unwrap().push(dev);
         }
     });
@@ -305,6 +320,7 @@ fn target(iface: &str) -> Target {
         device: Some("tool".into()),
         id: Some("tool".into()),
         previous_id: None,
+        chip_suffix: false,
         config_path: None,
         link: LinkClass::Can,
         board: "btt-ebb36-v1.2".into(),
@@ -322,8 +338,12 @@ fn target(iface: &str) -> Target {
 }
 
 fn run_req(e: &mut CanEnv, iface: &str, r: Request) -> Result<String, Failure> {
+    run_target(e, target(iface), r)
+}
+
+fn run_target(e: &mut CanEnv, t: Target, r: Request) -> Result<String, Failure> {
     kiseki_link::owner::private_lock_dir_for_tests();
-    let mut p = plan(target(iface), r)?;
+    let mut p = plan(t, r)?;
     assert_eq!(p.method, Method::Katapult);
     p.timeouts.come_back = Duration::from_secs(3);
     p.timeouts.bootloader = Duration::from_secs(3);
@@ -757,4 +777,114 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
     want[16..24].copy_from_slice(&NEW.to_le_bytes());
     let n = e.b.node.lock().unwrap();
     assert_eq!(n.dev.image(want.len()), want.as_slice());
+}
+
+/// The chip suffix of [`UID`]'s board, as text.
+fn uid_suffix() -> String {
+    String::from_utf8(
+        kiseki_proto::identity::chip_suffix(uid_hash(&UID))
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn suffixed_target(iface: &str, id: &str, previous: Option<&str>) -> Target {
+    Target {
+        id: Some(id.into()),
+        previous_id: previous.map(str::to_string),
+        chip_suffix: true,
+        ..target(iface)
+    }
+}
+
+/// A chip-suffixed image (ksk-mxnz): the board running it under its full id
+/// is flashed and comes back under the same full id.
+#[test]
+fn chip_suffixed_image_comes_back_under_the_full_id() {
+    let id = format!("tool-{}", uid_suffix());
+    let mut e = CanEnv::new(bench_suffix(&UID, true, Some(NEW), true, true));
+    let r = run_target(
+        &mut e,
+        suffixed_target("vcan-test20", &id, None),
+        Request::default(),
+    );
+    assert!(
+        r.as_ref()
+            .is_ok_and(|m| m.contains(&format!("came back as {id}"))),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(written(&e));
+}
+
+/// The board found (here under its previous, plain id) has a chip whose
+/// suffix is not the config's: the wrong board, refused before the reset.
+#[test]
+fn chip_suffix_of_another_board_is_refused_before_anything_is_touched() {
+    let mut e = CanEnv::new(bench_suffix(&UID, true, Some(NEW), false, true));
+    let wrong = if uid_suffix() == "0000" {
+        "ffff"
+    } else {
+        "0000"
+    };
+    let r = run_target(
+        &mut e,
+        suffixed_target("vcan-test21", &format!("tool-{wrong}"), Some("tool")),
+        Request::default(),
+    )
+    .unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(
+        r.message.contains("wrong board for device `tool`"),
+        "{}",
+        r.message
+    );
+    assert!(
+        r.message
+            .contains(&format!("would come back as `tool-{}`", uid_suffix())),
+        "{}",
+        r.message
+    );
+    assert!(r.message.contains("Nothing was touched"), "{}", r.message);
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    // The Kiseki device was not reset.
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished());
+}
+
+/// `--katapult-uuid` gives the chip suffix before anything is touched: a
+/// UUID whose first 4 hex digits are not the config's suffix is refused at
+/// the plan; the matching one is planned and `--print` shows the id.
+#[test]
+fn katapult_uuid_must_give_the_configured_chip_suffix() {
+    let uuid = [0x1c, 0x5d, 0x71, 0xff, 0xfc, 0xd7];
+    let req = Request {
+        katapult_uuid: Some(uuid),
+        yes: true,
+        ..Request::default()
+    };
+    let p = plan(
+        suffixed_target("vcan-test22", "trident-ebb36-1c5d", None),
+        req.clone(),
+    )
+    .unwrap();
+    let text = p.describe();
+    assert!(
+        text.contains("--katapult-uuid 1c5d71fffcd7: comes back as `trident-ebb36-1c5d`"),
+        "{text}"
+    );
+    assert!(text.contains("prefix `trident-ebb36`"), "{text}");
+    let r = plan(
+        suffixed_target("vcan-test22", "trident-ebb36-7572", None),
+        req,
+    )
+    .unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(
+        r.message.contains("--katapult-uuid 1c5d71fffcd7")
+            && r.message
+                .contains("would come back as `trident-ebb36-1c5d`, not `trident-ebb36-7572`"),
+        "{}",
+        r.message
+    );
 }

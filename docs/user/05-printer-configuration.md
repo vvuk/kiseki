@@ -76,6 +76,15 @@ The `id=` is also baked into the firmware built for this device
 `previous-id="<old id>"`: the host then reports that a board answering to
 the old id needs the new firmware, instead of "not found".
 
+Identical boards can share one image with a chip-suffixed id:
+`link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"`. The
+image carries the prefix (`trident-ebb36`, at most 15 characters) and each
+board appends `-` and the first four hex digits of its Katapult CAN UUID
+(here `1c5d71fffcd7`); the config names the full id, which must end in `-`
+and four lowercase hex digits. Details and how to learn a board's suffix:
+[page 3](03-flashing.md#identical-boards-with-one-image-toolchangers),
+`docs/config.md` "Chip-suffixed ids".
+
 `jumper` states a jumper the board file declares (here: the endstop inputs
 share pins with the drivers' stall outputs).
 

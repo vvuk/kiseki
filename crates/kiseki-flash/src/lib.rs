@@ -138,6 +138,12 @@ pub struct Target {
     pub id: Option<String>,
     /// The config's `link previous-id=`.
     pub previous_id: Option<String>,
+    /// The config's `link id-suffix="chip"`: the image carries the prefix
+    /// of `id` and each board appends its chip suffix, so `id`
+    /// (`<prefix>-xxxx`) is only this board's if its chip gives `xxxx`
+    /// (checked before anything is touched wherever the chip is known:
+    /// [`chip_suffix_mismatch`]).
+    pub chip_suffix: bool,
     /// A fixed serial path from the config (`link "usb" path=`), if any.
     pub config_path: Option<String>,
     /// The link's kind.
@@ -273,6 +279,58 @@ pub enum Finding {
     },
 }
 
+/// A chip-suffixed target ([`Target::chip_suffix`]) against the chip
+/// suffix of the board about to be written (`got`: from its `uid_hash`, or
+/// from `--katapult-uuid`; `None`: the board has no chip id, so it would
+/// come back as `<prefix>-none`): the wrong board is refused before
+/// anything is touched. `source` says where `got` came from. `Ok` for a
+/// target without the suffix.
+pub fn chip_suffix_mismatch(t: &Target, got: Option<[u8; 4]>, source: &str) -> Result<(), Failure> {
+    let Some(id) = t.id.as_deref().filter(|_| t.chip_suffix) else {
+        return Ok(());
+    };
+    let Some((prefix, want)) = kiseki_proto::identity::split_chip_suffixed_id(id) else {
+        return Ok(());
+    };
+    let got = got.unwrap_or(kiseki_proto::identity::NO_CHIP_SUFFIX);
+    let got = String::from_utf8_lossy(&got).into_owned();
+    if got == want {
+        return Ok(());
+    }
+    let who = match &t.device {
+        Some(d) => format!("device `{d}`"),
+        None => format!("board {}", t.board),
+    };
+    Err(Failure::refused(format!(
+        "wrong board for {who}: its chip ({source}) gives the chip suffix `{got}`, so the image (prefix `{prefix}`, \
+         id-suffix=\"chip\") would come back as `{prefix}-{got}`, not `{id}`. Nothing was touched. Flash the board whose \
+         Katapult CAN UUID starts with {want}, or, if this is the board you mean, name it `id=\"{prefix}-{got}\"` in the config"
+    )))
+}
+
+/// The `--print` line of a chip-suffixed target: how the id it comes back
+/// under is formed, and (with `--katapult-uuid`) the id that UUID gives.
+fn chip_suffix_line(t: &Target, katapult_uuid: Option<&[u8; 6]>) -> Option<String> {
+    let id = t.id.as_deref().filter(|_| t.chip_suffix)?;
+    let (prefix, want) = kiseki_proto::identity::split_chip_suffixed_id(id)?;
+    let mut l = format!(
+        "  device id     `{id}`: the image carries prefix `{prefix}` and each board appends its chip suffix (the first 4 hex \
+         digits of its Katapult CAN UUID); a board whose chip id gives another suffix than {want} is refused before anything is touched \
+         when its chip id is known first (the running image's state, the UID read through the debug probe, --katapult-uuid). \
+         A board already waiting in Katapult over USB (--port) shows no chip id: its suffix is checked only when it comes back, \
+         and a wrong board is then reported as flashed"
+    );
+    if let Some(u) = katapult_uuid {
+        let s = kiseki_proto::identity::chip_suffix_of_katapult_uuid(u);
+        l.push_str(&format!(
+            "\n                --katapult-uuid {}: comes back as `{prefix}-{}`",
+            flow::hex(u),
+            String::from_utf8_lossy(&s)
+        ));
+    }
+    Some(l)
+}
+
 /// The checks of a prebuilt image before anything is touched: the build
 /// identity in its bytes (its [`image::BUILD_HASH_SYMBOL`] static, read from
 /// the flat image from its lowest load address at the static's load address,
@@ -369,6 +427,16 @@ impl FlashPlan {
 
     /// The plan as text (`--print`): method, finding, checks, commands.
     pub fn describe(&self) -> String {
+        let mut s = self.describe_method();
+        if let Some(l) = chip_suffix_line(&self.target, self.request.katapult_uuid.as_ref()) {
+            // Before the closing "nothing is touched" line, where there is one.
+            let at = s.rfind("  nothing is touched").unwrap_or(s.len());
+            s.insert_str(at, &format!("{l}\n"));
+        }
+        s
+    }
+
+    fn describe_method(&self) -> String {
         if self.method == Method::Katapult && self.target.link == LinkClass::Can {
             return canflow::describe(self);
         }

@@ -155,6 +155,7 @@ fn target(id: &str) -> Target {
         device: Some("mcu".into()),
         id: Some(id.into()),
         previous_id: None,
+        chip_suffix: false,
         config_path: None,
         link: LinkClass::Usb,
         board: "btt-skr-mini-e3-v3.0".into(),

@@ -184,11 +184,28 @@ impl BusScan {
                 .map(|d| format!("{:012x}", d.key))
                 .collect();
             self.warnings.push(format!(
-                "device id `{id}` is used by {} devices (keys {}): give each a unique `id=` in the printer config (`cargo build-fw <printer config> --device <name>`)",
+                "device id `{id}` is used by {} devices (keys {}): give each a unique `id=` in the printer config (`cargo build-fw <printer config> --device <name>`){}",
                 keys.len(),
-                keys.join(", ")
+                keys.join(", "),
+                chip_suffix_twin_hint(&id)
             ));
         }
+    }
+}
+
+/// The extra words of a duplicate-id message when the id may be a
+/// chip-suffixed one (`<prefix>-xxxx`): two boards running one
+/// chip-suffixed image whose chips give the same 4 hex digits (about 1 in
+/// 65536 per pair), or one image built with that full id as a plain id.
+/// Empty for other ids.
+pub fn chip_suffix_twin_hint(id: &str) -> String {
+    match kiseki_proto::identity::split_chip_suffixed_id(id) {
+        Some((prefix, suffix)) => format!(
+            ". If these boards run one chip-suffixed image (`id-suffix=\"chip\"`, prefix `{prefix}`), their chips give the same \
+             suffix `{suffix}` (two Katapult CAN UUIDs starting with {suffix}): build one of them with another prefix (or a plain `id=`)"
+        ),
+        None if id.ends_with("-none") => ". A chip-suffixed image on chips without a unique id reports `<prefix>-none` on each: give those boards plain ids".into(),
+        None => String::new(),
     }
 }
 
