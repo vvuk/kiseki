@@ -1124,6 +1124,7 @@
       }
     },
     "probe.at": {
+      "kind": "switch",
       "machine": "ready (motors enabled)",
       "nozzle": [
         100.0,

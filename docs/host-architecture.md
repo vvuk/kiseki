@@ -869,18 +869,63 @@ ksk-exc3 the firmware also allows socket-line reads during a move). Details: [tm
 ### Z tilt (implemented, PROPOSED, 2026-11-28, ksk-o3tw)
 
 `crates/kiseki-machine/src/ztilt.rs`; config [config.md](config.md) "Z
-tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`)
-and `Machine::probe_point(x, y)` (`kiseki-cli probe-at X Y`, API `probe.at`).
+tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`).
+Measuring the bed at a point is shared with the bed mesh and `probe.at`:
+`crates/kiseki-machine/src/probe.rs`, "Probe at a point" below.
 
-> Proposed change (not built): [bed-probing-proposal.md](bed-probing-proposal.md)
-> moves probing at a point behind one interface for both probe kinds
-> (the mesh's two branches go), changes `probe.at`'s `z` to the bed surface
-> Z, and lets Z tilt run with the eddy probe.
+> [bed-probing-proposal.md](bed-probing-proposal.md): slice a (one
+> measurement for both probe kinds, `probe.at` with the eddy probe) is
+> built; Z tilt with the eddy probe (slice b) is not: the config still
+> refuses it.
 
-**Probe at a point** (the primitive the bed mesh reuses; settings from the
-shared `probing` node, config.md "Probing"): X, Y, Z
-homed; Z up to `lift`, then X/Y to the nozzle point at `speed`; the probe
-must read open (else "reads triggered at Z<lift> before the descent");
+**Probe at a point** (`probe.rs`, bean ksk-owpg, PROPOSED; the one
+measurement Z tilt, the bed mesh and `Machine::probe_point` (`kiseki-cli
+probe-at X Y`, API `probe.at`) call; settings from the shared `probing`
+node, config.md "Probing"). `Inner::bed_probe` resolves the probe once
+per procedure, before anything moves, and makes every refusal that needs
+no motion: no Z homing; Z homing not toward min or without `xy-position`;
+no probe as the Z endstop (sensorless or none); eddy probe not working,
+not calibrated, a calibration session open, or the `lift` outside the
+reading window (below). A switch probe is any
+switch endstop on Z, offset by `probe-offset` (0, 0 when absent).
+`Inner::measure_bed(probe, op, nozzle, depth)` measures one point and
+returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
+
+* **`z`, both kinds:** the bed surface Z at `probe` (nozzle + the
+  probe's offset; the coil centre for the eddy probe) in the frame the
+  last Z homing set, compensation off: 0 = the bed where Z homing
+  measured it (switch: under the probe with the nozzle at `xy-position`;
+  eddy: under the coil at `xy-position`), + = the bed higher there
+  (closer to the nozzle). Switch: logical Z at the trigger - Z homing
+  `position`; eddy: toolhead Z during the readings - mean calibrated
+  height. `samples` are per descent or reading in the same unit.
+* **Common steps:** X, Y, Z homed (`NotHomed` otherwise); Z up to `lift`
+  first, then X/Y at `speed` (the probe never travels low); abort points
+  between stages (`Machine::abort`: the fault path, `"<op>: aborted"`);
+  samples' spread over `sample-tolerance` refused. A non-fault failure
+  comes back as `MachineError::Probe("probing at X.. Y.. (<kind> probe at
+  X.. Y..): <why>")` after a best-effort lift back to `lift` (said in the
+  message: "(bed moved back to Z<lift>)"); a device fault, an unconfirmed
+  stop or a lost link faults the machine (as homing). On the eddy path a
+  device or link error while reading (stream start, `pump`) is a
+  refusal, the machine stays Ready: nothing moves during a reading (a
+  lost link is still caught by the service thread and faults). Z tilt
+  and the mesh wrap the text in their own errors.
+* **Eddy:** at `lift`, `settle-ms`, then `samples` stationary readings of
+  `dwell-ms` (eddy-probe.md, "Bed mesh by static readings"); nothing
+  moves while reading. Refused: a reading with errors, far, below or above
+  the calibrated range, no samples (stale stream). `depth` is ignored
+  during the readings. **Reading window**, the one rule for every eddy
+  measurement (`kiseki_config::probing::eddy_window_problem`; checked at
+  config load, for the mesh with `max-range`, for `probe-at` without a
+  mesh with the probe-at depth when Z homes at an `xy-position`, and
+  again by `bed_probe` before any motion): `lift - D >= 0.5` mm and
+  `lift + D <= calibrate { height }`, `D` = the mesh's `max-range`, else
+  Z tilt's `max-correction`, else 1 mm. A bed up to `D` higher or lower
+  than at the homing point then reads inside the calibration, and X/Y
+  travel at `lift` keeps at least 0.5 mm over it.
+* **Switch** (the rest of this paragraph): the probe
+  must read open (else "reads triggered at Z<lift> before the descent");
 then `samples` descents at `probe-speed`, each a homing-style triggered
 move (`Inner::triggered`: stop group over every Z motor, the stop relayed
 by the host when the probe is on another device, clock-quality retries);
@@ -899,8 +944,10 @@ a device fault, an unconfirmed stop or a host link error faults the
 machine (as homing).
 
 **Geometry.** Motor `i` at pivot `P_i`; + motor travel = + Z = gap
-between nozzle and bed grows at `P_i`. A trigger at logical Z `h` means
-the bed there is `h` closer than at a trigger at 0. Fit `h(x, y) = a + b x
+between nozzle and bed grows at `P_i`. A point measured at `h`
+(`PointProbe::z`, the bed surface Z: trigger Z minus the homing
+`position`) means the bed there is `h` closer to the nozzle than at the
+homing point. Fit `h(x, y) = a + b x
 + c y` by least squares over the probe X/Y (nozzle + `probe-offset`);
 motor `i` moves by `d_i = h(P_i) - mean_j h(P_j)` (corrections sum to
 zero: the least motion; with more than three motors each still moves by
@@ -993,15 +1040,11 @@ unique because the fade span is at least twice `max-range` (`dz_motor/dz
 
 **Measuring.** X, Y, Z homed; refused while motion is queued (G-code
 flushes first); grid points in bed coordinates, rows along X, serpentine.
-Switch probe: the probe-at-point primitive with the nozzle at `point -
-probe-offset`, depth `max-range`; value = trigger Z - homing `position`.
-Eddy probe: Z to `lift` (the reading height), across, `settle-ms`, then
-`samples` stationary readings of `dwell-ms` each through the calibration
-(`Inner::eddy_probe_measure`, the path homing and `eddy-probe` use); value = motor Z
-- mean height; refused when a reading has errors, is far, below or above
-the calibrated range, or the readings spread more than
-`sample-tolerance` (eddy-probe.md, "Bed mesh by static readings"). Either
-probe: a value farther than `max-range` from the reference stops the run
+Each point (and the zero reading) is one "Probe at a point"
+measurement (`Inner::measure_bed`, Z tilt section) with the nozzle at
+`point - offset`, depth `max-range`: its `z` (the bed surface Z, trigger Z
+- homing `position` for the switch probe, motor Z - mean calibrated
+height for the eddy probe) is the value. Either probe: a value farther than `max-range` from the reference stops the run
 at once; after the last point the range (max - min) must be at most
 `max-range`. Any failure applies nothing (the mesh in force before, if
 any, stays); `Machine::abort` takes the fault path. The progress callback

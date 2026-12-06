@@ -1663,7 +1663,9 @@ fn eddy_probe_cfg(probe: &str, homing: &str) -> String {
         &format!("    endstop eddy-probe=\"p\"\n    homing {{ {homing} }}"),
     );
     assert!(z.contains("endstop eddy-probe"), "MIN changed");
-    format!("{z}{probe}\n")
+    // The probe-at reading window (lift 1.5..4 with the default
+    // calibration height 5) applies when Z homes at an `xy-position`.
+    format!("{z}{probe}\nprobing {{ lift 2.5; }}\n")
 }
 
 const CHIP: &str = "chip \"ldc1612\"; reference-clock \"external\" hz=12_000_000;";
@@ -2542,6 +2544,42 @@ fn bed_mesh_loads_and_diagnostics() {
         &[("printer.kdl", &ender.replace("lift 2.5 ", "lift 4.5 "))],
     );
     assert!(has(&e, "must stay within 0.5..5 mm"), "{e:?}");
+    // Without a bed mesh the same rule holds for `probe.at` (depth 1 mm,
+    // window 1.5..4): at the top of the calibration and too low are
+    // refused, inside it loads; homing Z in place (no probe.at) is not
+    // checked.
+    let start = ender.find("bed-mesh {").unwrap();
+    let end = start + ender[start..].find("\n}\n").unwrap() + 3;
+    let no_mesh = format!("{}{}", &ender[..start], &ender[end..]);
+    let c = load("pa-ender", &[("printer.kdl", &no_mesh)]).unwrap();
+    assert!(c.bed_mesh.is_none());
+    for (lift, ok) in [
+        ("5", false),
+        ("4.5", false),
+        ("4", true),
+        ("1.5", true),
+        ("1.4", false),
+        ("0.3", false),
+    ] {
+        let t = no_mesh.replace("lift 2.5 ", &format!("lift {lift} "));
+        let name = format!("pa-ender-lift-{lift}");
+        if ok {
+            load(&name, &[("printer.kdl", &t)]).unwrap();
+        } else {
+            let e = errors(&name, &[("printer.kdl", &t)]);
+            assert!(
+                has(&e, "probe-at with the eddy probe: probing lift")
+                    && has(&e, "must stay within 0.5..5 mm"),
+                "{lift}: {e:?}"
+            );
+        }
+        let in_place = t.replace("        xy-position 117.5 117.5\n", "").replace(
+            "    home-trigger-height 2 ",
+            "    calibration-xy 117.5 117.5\n    home-trigger-height 2 ",
+        );
+        assert!(in_place.contains("calibration-xy"));
+        load(&format!("{name}-in-place"), &[("printer.kdl", &in_place)]).unwrap();
+    }
     // Homing Z in place (no `xy-position`) with a bed mesh: refused, the
     // mesh is zero at the homing point (ksk-k3gr).
     let no_xy = ender.replace("        xy-position 117.5 117.5\n", "");

@@ -336,9 +336,10 @@ pub(crate) fn probe_at(
     machine: String,
 ) -> kiseki_api::ProbeAtResult {
     let text = format!(
-        "probe at X{:.3} Y{:.3} (nozzle X{x} Y{y}): z={:.4} mm, samples {}, spread {:.4} mm",
+        "probe at X{:.3} Y{:.3} (nozzle X{x} Y{y}, {} probe): bed z={:+.4} mm, samples {}, spread {:.4} mm",
         p.probe.0,
         p.probe.1,
+        p.kind,
         p.z,
         p.samples
             .iter()
@@ -353,6 +354,7 @@ pub(crate) fn probe_at(
         z: p.z,
         samples: p.samples.clone(),
         spread: p.spread,
+        kind: p.kind.as_str().into(),
         output: vec![text],
         machine,
     }

@@ -96,6 +96,72 @@ pub(crate) fn probing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<ProbingConfig
     ok.then_some(p)
 }
 
+/// Smallest clearance kept between an eddy reading height and the bed
+/// over the whole probing depth, mm.
+pub const EDDY_MIN_CLEARANCE: f64 = 0.5;
+
+/// How far the bed may lie above or below its height at the Z homing
+/// point for one `probe.at` measurement, mm: the bed mesh's `max-range`,
+/// else Z tilt's `max-correction`, else 1. Switch probe: the descent
+/// floor below the trigger position (before
+/// [`crate::ztilt::PROBE_DEPTH_MARGIN`]); eddy probe: the half-width of
+/// the reading window ([`eddy_window_problem`]).
+pub fn probe_at_depth(mesh_max_range: Option<f64>, ztilt_max_correction: Option<f64>) -> f64 {
+    mesh_max_range.or(ztilt_max_correction).unwrap_or(1.0)
+}
+
+/// The eddy reading window, the one rule for every eddy point
+/// measurement (`probe.at`, the bed mesh): the readings are taken at
+/// `lift` (the coil's Z in the homing frame), so a bed up to `depth` mm
+/// higher or lower than at the homing point must read inside the
+/// calibrated heights 0..`height` (`calibrate { height }`), kept
+/// [`EDDY_MIN_CLEARANCE`] off the bed: `lift - depth >= 0.5` and
+/// `lift + depth <= height`. The lower bound is also the clearance of
+/// every X/Y travel, which happens at `lift`. `depth_name` names where
+/// `depth` comes from in the message (e.g. `max-range 1`). `None` when it
+/// holds.
+pub fn eddy_window_problem(lift: f64, depth: f64, depth_name: &str, height: f64) -> Option<String> {
+    (lift - depth < EDDY_MIN_CLEARANCE || lift + depth > height).then(|| {
+        format!(
+            "probing lift {lift} (the eddy reading height) +- {depth_name} must stay within {EDDY_MIN_CLEARANCE}..{height} mm (the calibrated heights, `calibrate {{ height }}`, kept {EDDY_MIN_CLEARANCE} mm off the bed)"
+        )
+    })
+}
+
+/// [`eddy_window_problem`] and `lift` within `position-max`, as config
+/// errors prefixed by `who`.
+pub(crate) fn check_eddy_window(
+    p: &ProbingConfig,
+    z: &AxisConfig,
+    height: f64,
+    (depth, depth_name): (f64, &str),
+    who: &str,
+    o: &Origin,
+    e: &mut Errs,
+) {
+    if let Some(m) = eddy_window_problem(p.lift, depth, depth_name, height) {
+        e.at(
+            p.origin.as_ref().unwrap_or(o),
+            format!("{who}: {m}"),
+            Some(format!(
+                "set `probing {{ lift }}` between {} and {} mm, or raise `calibrate {{ height }}` and recalibrate",
+                EDDY_MIN_CLEARANCE + depth,
+                height - depth
+            )),
+        );
+    }
+    if p.lift > z.max {
+        e.at(
+            p.origin.as_ref().unwrap_or(o),
+            format!(
+                "{who}: probing lift {} is above position-max {}",
+                p.lift, z.max
+            ),
+            None,
+        );
+    }
+}
+
 /// Checks for a switch-type Z probe used at points (`who`: "z-tilt",
 /// "bed-mesh"): Z homes toward `min` on it with an `xy-position` and a
 /// `probe-offset`; `probe-speed` within the homing speed and the Z limit;

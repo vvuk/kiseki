@@ -584,6 +584,7 @@ fn fixture() -> Value {
                 z: 0.012,
                 samples: vec![0.011, 0.013],
                 spread: 0.002,
+                kind: "switch".into(),
                 output: vec!["probe at X75.000 Y102.500".into()],
                 machine: "ready (motors enabled)".into(),
             }),

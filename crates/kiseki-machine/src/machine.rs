@@ -2999,11 +2999,14 @@ impl Machine {
         g.z_tilt_run(progress)
     }
 
-    /// Probe the bed with the nozzle at X/Y (the switch probe at that plus
-    /// `probe-offset`), with the `probing` settings (lift, speeds, samples,
-    /// spread check): the measured height, logical Z at the trigger. X, Y,
-    /// Z homed; refused while motion is queued. The toolhead ends at the
-    /// lift height.
+    /// Measure the bed with the nozzle at X/Y (the Z endstop's probe at
+    /// that plus its offset: switch-probe descents or eddy-probe readings
+    /// at the lift height), with the `probing` settings: the bed surface Z
+    /// there in the frame the last Z homing set ([`crate::PointProbe::z`]:
+    /// 0 = the bed at the homing point, + = higher). X, Y, Z homed; refused
+    /// while motion is queued, and before any motion when the probe cannot
+    /// measure (no probe, eddy probe not working, not calibrated, a
+    /// calibration session open). The toolhead ends at the lift height.
     pub fn probe_point(&self, x: f64, y: f64) -> Result<crate::PointProbe, MachineError> {
         self.refuse_if_moving("probe")?;
         let mut g = lock(&self.inner);
@@ -3024,8 +3027,9 @@ impl Machine {
                 });
             }
         }
+        let bp = g.bed_probe()?;
         let depth = g.default_probe_depth();
-        g.probe_point(x, y, depth)
+        g.measure_bed(&bp, "probe", (x, y), depth)
     }
 
     /// Measure the bed mesh (`bed-mesh` in the config, G-code

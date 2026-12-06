@@ -46,6 +46,8 @@ default-filter = """
           & test(=reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height))
     | (package(kiseki-machine) & binary(ztilt)
           & test(=noise_near_the_tolerance_never_reads_as_divergence))
+    | (package(kiseki-machine) & binary(probe)
+          & test(=switch_probe_at_a_nonzero_homing_position))
     | (package(kiseki-machine) & binary(periph)
           & test(=cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot))
     | (package(kiseki-gcode) & binary(safety) & (

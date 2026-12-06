@@ -145,6 +145,7 @@ bound and has a recorded failure under parallel load.
 | `kiseki-machine` `periph`: `cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot` | fans bound to a sensor or to the motors, temperature sensors without a heater |
 | `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
+| `kiseki-machine` `probe`: `switch_probe_at_a_nonzero_homing_position` | probing at a point, Z tilt, bed mesh (the switch probe's reference) |
 | **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
 | **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
 | **serial step:** `kiseki-host` unit test `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` (a few ms latency bound) | the same |

@@ -41,9 +41,11 @@ pub mod eddy_probe;
 pub mod heater;
 pub mod peripherals;
 pub mod planner;
+pub mod probe;
 pub use heater::{HeaterRun, HeaterStatus, HoldStats};
 pub use neopixel::{NeopixelStatus, PixelRange};
 pub use peripherals::{FanStatus, LedStatus, SensorStatus};
+pub use probe::{PointProbe, ProbeKind};
 mod queue;
 pub mod resonance;
 pub mod shaping;
@@ -54,7 +56,7 @@ mod stall;
 pub mod telemetry;
 pub mod trajectory;
 pub mod ztilt;
-pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
+pub use ztilt::{ZTiltEvent, ZTiltReport};
 
 pub use eddy_probe::{
     EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeSessionInfo, EddyProbeStatus,

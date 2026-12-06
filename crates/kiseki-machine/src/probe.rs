@@ -1,0 +1,574 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The bed's height at a point, for both probe kinds (bean ksk-owpg,
+//! `docs/bed-probing-proposal.md`, `docs/host-architecture.md` "Probe at a
+//! point"): the one measurement `probe.at`, the bed mesh and Z tilt call.
+//!
+//! [`Inner::bed_probe`] resolves which probe measures (the Z endstop's
+//! probe) and makes every refusal that needs no motion; it runs once per
+//! procedure, before the first move. [`Inner::measure_bed`] measures one
+//! point: Z up to the probing lift, across, then either `samples`
+//! triggered descents of the switch probe or `samples` stationary readings
+//! of the eddy probe at the lift height.
+//!
+//! Meaning of the result ([`PointProbe::z`], both kinds): the Z of the bed
+//! surface at the probed X/Y in the frame the last Z homing set
+//! (compensation off). 0 is the bed where Z homing measured it; + is a bed
+//! higher there (closer to the nozzle). Switch: logical Z at the trigger
+//! minus the Z homing `position`; eddy: the toolhead's Z during the
+//! readings minus the mean calibrated height.
+
+use crate::MachineError;
+use crate::homing::TrigErr;
+use crate::machine::Inner;
+use kiseki_config::Axis;
+use kiseki_config::eddy_probe::MapHeight;
+use kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
+use kiseki_host::HostError;
+use kiseki_host::trigger::Outcome;
+use kiseki_proto::TriggerCondition;
+use std::time::Duration;
+
+/// Which kind of probe measured a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    /// A switch-type probe as the Z endstop: triggered descents.
+    Switch,
+    /// The eddy-current probe as the Z endstop: stationary readings.
+    Eddy,
+}
+
+impl ProbeKind {
+    /// `"switch"` or `"eddy"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProbeKind::Switch => "switch",
+            ProbeKind::Eddy => "eddy",
+        }
+    }
+}
+
+impl std::fmt::Display for ProbeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One measured point.
+#[derive(Debug, Clone)]
+pub struct PointProbe {
+    /// Nozzle X/Y.
+    pub nozzle: (f64, f64),
+    /// Where the bed was measured: nozzle + `probe-offset` (switch) or
+    /// nozzle + the eddy probe's `offset` (the coil centre).
+    pub probe: (f64, f64),
+    /// Bed surface Z there (mean of the samples), mm, in the frame the last
+    /// Z homing set: 0 = the bed where Z homing measured it, + = higher
+    /// (closer to the nozzle). See the module docs.
+    pub z: f64,
+    /// Every sample (descent or reading), as a bed surface Z, mm.
+    pub samples: Vec<f64>,
+    /// Samples' max - min, mm.
+    pub spread: f64,
+    /// The probe that measured.
+    pub kind: ProbeKind,
+}
+
+/// The probe that measures the bed: the Z endstop's probe.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BedProbe {
+    /// Switch-type probe as the Z endstop: triggered descents.
+    Switch {
+        /// Z homing `position`: logical Z at the trigger at the homing
+        /// point.
+        trigger: f64,
+        /// `probe-offset`.
+        offset: (f64, f64),
+    },
+    /// Eddy probe as the Z endstop: stationary readings at the lift.
+    Eddy {
+        /// The eddy probe's `offset` (coil centre from the nozzle).
+        offset: (f64, f64),
+    },
+}
+
+impl BedProbe {
+    pub(crate) fn kind(&self) -> ProbeKind {
+        match self {
+            BedProbe::Switch { .. } => ProbeKind::Switch,
+            BedProbe::Eddy { .. } => ProbeKind::Eddy,
+        }
+    }
+
+    pub(crate) fn offset(&self) -> (f64, f64) {
+        match *self {
+            BedProbe::Switch { offset, .. } | BedProbe::Eddy { offset } => offset,
+        }
+    }
+}
+
+/// A coordinate in an error message: at most three decimals, no trailing
+/// zeros.
+fn mm(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+fn spread(v: &[f64]) -> f64 {
+    let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min = v.iter().copied().fold(f64::INFINITY, f64::min);
+    max - min
+}
+
+fn probe_err(msg: impl Into<String>) -> MachineError {
+    MachineError::Probe(msg.into())
+}
+
+impl Inner {
+    /// Which probe measures the bed, and every refusal that needs no
+    /// motion: no Z homing, Z homing not toward min or without
+    /// `xy-position`, no probe as the Z endstop (sensorless or none); eddy: not
+    /// working, not calibrated, a calibration session open, the probing
+    /// lift outside the reading window
+    /// ([`kiseki_config::probing::eddy_window_problem`]). A switch probe
+    /// is any switch endstop on Z (as Z tilt has always used it), offset
+    /// by `probe-offset` (0, 0 when absent). Called before a
+    /// procedure moves anything.
+    pub(crate) fn bed_probe(&self) -> Result<BedProbe, MachineError> {
+        let zc = self.cfg.axis(Axis::Z);
+        let h = zc
+            .homing
+            .as_ref()
+            .ok_or_else(|| probe_err("the Z axis has no homing"))?;
+        if h.direction != kiseki_config::Direction::Min || h.xy.is_none() {
+            return Err(probe_err(
+                "probing needs Z homing toward min on the probe at an `xy-position` (the measured heights are relative to the bed there)",
+            ));
+        }
+        if zc.eddy_probe.is_some() {
+            let p = self
+                .eddy_probe
+                .as_ref()
+                .ok_or_else(|| probe_err("the config has no `probe`"))?;
+            if let Err(e) = &p.ready {
+                return Err(probe_err(format!(
+                    "probe `{}` is not working ({e})",
+                    p.cfg.name
+                )));
+            }
+            if p.map.is_none() {
+                return Err(probe_err(format!(
+                    "probe `{}` is not calibrated: {}",
+                    p.cfg.name,
+                    p.problem.clone().unwrap_or_default()
+                )));
+            }
+            if p.session.is_some() {
+                return Err(probe_err(
+                    "a probe calibration session is open (`kiseki-cli eddy accept` or `abort`)",
+                ));
+            }
+            // The reading window (config load checks the same rule; this
+            // keeps it for a config built in code).
+            let depth = self.default_probe_depth();
+            if let Some(m) = kiseki_config::probing::eddy_window_problem(
+                self.cfg.probing.lift,
+                depth,
+                &format!("{depth} mm"),
+                p.cfg.calibrate.height,
+            ) {
+                return Err(probe_err(m));
+            }
+            return Ok(BedProbe::Eddy {
+                offset: self.cfg.probe_xy_offset(),
+            });
+        }
+        if zc.stall.is_some() || zc.endstop.is_none() {
+            return Err(probe_err(
+                "the Z axis has no probe as its endstop: probing needs a switch-type probe (`endstop \"<device>:<input>\"`, with `probe-offset` when it is not at the nozzle) or the eddy probe (`endstop eddy-probe=`)",
+            ));
+        }
+        Ok(BedProbe::Switch {
+            trigger: h.position,
+            offset: zc.probe_offset.unwrap_or((0.0, 0.0)),
+        })
+    }
+
+    /// How far below the homing trigger position a switch descent of
+    /// `probe.at` may go (before `PROBE_DEPTH_MARGIN`), and the half-width
+    /// of the eddy reading window: the bed mesh's `max-range`, else Z
+    /// tilt's `max-correction`, else 1 mm
+    /// ([`kiseki_config::probing::probe_at_depth`]).
+    pub(crate) fn default_probe_depth(&self) -> f64 {
+        kiseki_config::probing::probe_at_depth(
+            self.cfg.bed_mesh.as_ref().map(|m| m.max_range),
+            self.cfg.z_tilt.as_ref().map(|t| t.max_correction),
+        )
+    }
+
+    /// Abort check between stages (nothing moving): the fault path, as
+    /// for homing.
+    fn probe_abort_point(&mut self, op: &str) -> Result<(), MachineError> {
+        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            let r = self.abort_reason(format!("{op}: aborted"));
+            self.fault(r.clone());
+            return Err(MachineError::Faulted(r));
+        }
+        Ok(())
+    }
+
+    /// Move Z alone to `z` (absolute; only the upper limit is checked: a
+    /// probe trigger can lie below `position-min`).
+    pub(crate) fn probe_move_z(&mut self, z: f64) -> Result<(), MachineError> {
+        let zc = self.cfg.axis(Axis::Z).clone();
+        if z > zc.max + 1e-9 {
+            return Err(MachineError::OutOfLimits {
+                axis: Axis::Z,
+                value: z,
+                min: zc.min,
+                max: zc.max,
+            });
+        }
+        let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
+        let cur = self.toolhead();
+        let mut to = cur;
+        to[2] = z;
+        self.move_toolhead(cur, to, speed, None, [true, true, false])
+            .map(|_| ())
+    }
+
+    /// Half the coarsest Z motor microstep, mm: a move to the lift height
+    /// ends within it (the toolhead is computed from whole microsteps).
+    fn z_half_microstep(&self) -> f64 {
+        let z = self.kin.axis_motors(Axis::Z);
+        z.iter()
+            .map(|&i| 0.5 / self.motors[i].spm.max(1e-9))
+            .fold(1e-6, f64::max)
+    }
+
+    /// Best effort after a failure: Z back up to the lift height (only
+    /// while Ready; a faulted machine does not move).
+    fn probe_safe_lift(&mut self, lift: f64) -> String {
+        if !matches!(self.state, crate::State::Ready) {
+            return " (machine faulted: the bed stays where it stopped)".into();
+        }
+        if self.toolhead()[2] >= lift - self.z_half_microstep() {
+            return String::new();
+        }
+        match self.probe_move_z(lift) {
+            Ok(()) => format!(" (bed moved back to Z{lift})"),
+            Err(e) => format!(" (moving back to Z{lift} failed too: {e})"),
+        }
+    }
+
+    /// Measure the bed with the nozzle at `nozzle` (the probe at nozzle +
+    /// its offset) with the `probing` settings; the toolhead ends at the
+    /// lift height. `depth` (switch only): how far below the Z homing
+    /// trigger position a descent may go, plus `PROBE_DEPTH_MARGIN`. `op`
+    /// names the procedure in the abort fault. Requires X, Y, Z homed
+    /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss
+    /// or abort faults the machine (`Faulted`); every other failure is
+    /// [`MachineError::Probe`] `"probing at X.. Y.. (<kind> probe at X..
+    /// Y..): <why>"`, after a best-effort lift back to the lift height (the
+    /// message says so).
+    pub(crate) fn measure_bed(
+        &mut self,
+        p: &BedProbe,
+        op: &str,
+        nozzle: (f64, f64),
+        depth: f64,
+    ) -> Result<PointProbe, MachineError> {
+        let t = self.cfg.probing.clone();
+        let r = self.measure_bed_run(p, op, &t, nozzle, depth);
+        if let Err(e) = &r
+            && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
+        {
+            let tail = self.probe_safe_lift(t.lift);
+            let why = match e {
+                MachineError::Probe(m) => m.clone(),
+                e => e.to_string(),
+            };
+            let off = p.offset();
+            return Err(probe_err(format!(
+                "probing at X{} Y{} ({} probe at X{} Y{}): {why}{tail}",
+                mm(nozzle.0),
+                mm(nozzle.1),
+                p.kind(),
+                mm(nozzle.0 + off.0),
+                mm(nozzle.1 + off.1),
+            )));
+        }
+        r
+    }
+
+    fn measure_bed_run(
+        &mut self,
+        p: &BedProbe,
+        op: &str,
+        t: &kiseki_config::probing::ProbingConfig,
+        nozzle: (f64, f64),
+        depth: f64,
+    ) -> Result<PointProbe, MachineError> {
+        if !(self.homed[0] && self.homed[1] && self.homed[2]) {
+            let axes: String = ["X", "Y", "Z"]
+                .iter()
+                .zip(self.homed)
+                .filter(|(_, h)| !h)
+                .map(|(a, _)| *a)
+                .collect();
+            return Err(MachineError::NotHomed { axes });
+        }
+        // Up first, then across: the probe never travels low.
+        if (self.toolhead()[2] - t.lift).abs() > 1e-9 {
+            self.probe_move_z(t.lift)?;
+            self.probe_abort_point(op)?;
+        }
+        let cur = self.toolhead();
+        let homed = self.homed;
+        self.move_toolhead(cur, [nozzle.0, nozzle.1, t.lift], t.speed, None, homed)?;
+        self.probe_abort_point(op)?;
+        let samples = match *p {
+            BedProbe::Switch { trigger, .. } => self.switch_samples(op, t, trigger, depth)?,
+            BedProbe::Eddy { .. } => self.eddy_samples(op, t)?,
+        };
+        let s = spread(&samples);
+        if s > t.sample_tolerance {
+            let what = match p {
+                BedProbe::Switch { .. } => "probe not repeatable (loose mount, debris, noise)",
+                BedProbe::Eddy { .. } => "noise, a moving bed",
+            };
+            return Err(probe_err(format!(
+                "samples {} spread {s:.4} mm, more than sample-tolerance {} mm ({what})",
+                samples
+                    .iter()
+                    .map(|v| format!("{v:.4}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                t.sample_tolerance
+            )));
+        }
+        let off = p.offset();
+        Ok(PointProbe {
+            nozzle,
+            probe: (nozzle.0 + off.0, nozzle.1 + off.1),
+            z: samples.iter().sum::<f64>() / samples.len().max(1) as f64,
+            samples,
+            spread: s,
+            kind: p.kind(),
+        })
+    }
+
+    /// `samples` triggered descents with `sample-retract` between, back to
+    /// the lift height: each the bed surface Z (trigger Z - `trigger`).
+    fn switch_samples(
+        &mut self,
+        op: &str,
+        t: &kiseki_config::probing::ProbingConfig,
+        trigger: f64,
+        depth: f64,
+    ) -> Result<Vec<f64>, MachineError> {
+        if self.endstop_state(Axis::Z)?.is_some_and(|e| e.2) {
+            return Err(probe_err(format!(
+                "the probe reads triggered at Z{} before the descent: check the probe (stuck, wiring, `trigger=`)",
+                t.lift
+            )));
+        }
+        // Deepest descent: past the trigger position by `depth` (Z tilt:
+        // the largest correction one round may make, a point lower than
+        // that would need more than max-correction at a screw, refused
+        // anyway; bed mesh: max-range, a mesh that deep is refused), plus a
+        // margin: a dead probe presses the bed into the nozzle by at most
+        // depth + PROBE_DEPTH_MARGIN.
+        let floor = trigger - depth - PROBE_DEPTH_MARGIN;
+        let mut samples = Vec::new();
+        for k in 0..t.samples {
+            let from = self.toolhead()[2];
+            let z = self.probe_descent(from - floor, t.probe_speed)?;
+            samples.push(z - trigger);
+            self.probe_abort_point(op)?;
+            let up = if k + 1 < t.samples {
+                (z + t.sample_retract).min(t.lift)
+            } else {
+                t.lift
+            };
+            self.probe_move_z(up)?;
+            self.probe_abort_point(op)?;
+        }
+        Ok(samples)
+    }
+
+    /// One triggered descent of the Z probe by at most `travel` mm at
+    /// `speed`: logical Z at the trigger tick (the bit-exact mirror at that
+    /// tick, the reference homing uses). Nothing is re-referenced.
+    fn probe_descent(&mut self, travel: f64, speed: f64) -> Result<f64, MachineError> {
+        let zc = self.cfg.axis(Axis::Z).clone();
+        let es = zc
+            .endstop
+            .clone()
+            .ok_or_else(|| probe_err("the Z axis has no endstop (probe)"))?;
+        let accel = zc.homing.as_ref().map_or(zc.max_accel, |h| h.accel);
+        let cond = TriggerCondition::Digital {
+            input: es.index,
+            level: es.active_high,
+            min_ticks: 0,
+        };
+        let mut retries = 0;
+        let (rep, members) = loop {
+            match self.triggered(
+                Axis::Z,
+                -travel,
+                speed,
+                accel,
+                es.device,
+                cond,
+                es.min_duration_us,
+            ) {
+                Ok(r) => break r,
+                Err(TrigErr::Refused(e)) => {
+                    let m = e.to_string();
+                    let m = m.strip_prefix("homing z: ").unwrap_or(&m);
+                    return Err(probe_err(format!("probe descent refused: {m}")));
+                }
+                Err(TrigErr::Host(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                })) => {
+                    if retries < 3 {
+                        retries += 1;
+                        continue;
+                    }
+                    return Err(probe_err(format!(
+                        "clock model of device `{}` too poor ({uncertainty:?}) after {retries} retries; try again",
+                        self.dname(device)
+                    )));
+                }
+                Err(TrigErr::Host(e)) => {
+                    let msg = format!("probe: triggered move failed: {e}");
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(msg));
+                }
+            }
+        };
+        for (r, &i) in rep.motors.iter().zip(&members) {
+            self.motors[i].raw = r.final_position;
+        }
+        let fail = |this: &mut Self, msg: String| {
+            this.fault(msg.clone());
+            MachineError::Faulted(format!("probe: {msg}"))
+        };
+        match &rep.outcome {
+            Outcome::Triggered => {}
+            Outcome::AlreadyTriggered => {
+                return Err(probe_err(
+                    "the probe was already triggered when the descent was armed: check the probe (stuck, wiring, `trigger=`)",
+                ));
+            }
+            Outcome::NotTriggered if Self::ended_early(&rep) => {
+                return Err(self.halted_approach("probing", &rep));
+            }
+            Outcome::NotTriggered => {
+                return Err(probe_err(format!(
+                    "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than the probing depth (z-tilt max-correction, bed-mesh max-range) from the homing point (level it by hand first)",
+                    self.toolhead()[2]
+                )));
+            }
+            Outcome::Fault(f) => {
+                return Err(fail(
+                    self,
+                    format!("device fault {:?} on {:?} while probing", f.code, f.source),
+                ));
+            }
+            Outcome::StopUnconfirmed(d) => {
+                let names: Vec<String> = d.iter().map(|&i| self.dname(i)).collect();
+                return Err(fail(
+                    self,
+                    format!(
+                        "triggered, but no stop confirmed by device(s) {}",
+                        names.join(", ")
+                    ),
+                ));
+            }
+            Outcome::StoppedAtDeadline => {
+                return Err(fail(
+                    self,
+                    "motors still moving at the deadline; stopped by disarm".into(),
+                ));
+            }
+        }
+        let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
+        for (r, &i) in rep.motors.iter().zip(&members) {
+            if let Some(p) = r.at_trigger {
+                at[i] = self.motors[i].mm_at(p);
+            }
+        }
+        Ok(self.kin.toolhead_from_motors(&at)[2])
+    }
+
+    /// `settle-ms`, then `samples` stationary readings of `dwell-ms` at
+    /// the lift height: each the bed surface Z (toolhead Z - the
+    /// calibrated height). Nothing moves. Refused on any error sample, any
+    /// far sample, a height outside the calibrated range, no samples.
+    fn eddy_samples(
+        &mut self,
+        op: &str,
+        t: &kiseki_config::probing::ProbingConfig,
+    ) -> Result<Vec<f64>, MachineError> {
+        self.wait_serviced(Duration::from_secs_f64(t.settle_ms / 1000.0))?;
+        let z = self.toolhead()[2];
+        let mut samples = Vec::new();
+        for _ in 0..t.samples {
+            let m = match self.eddy_probe_measure(Duration::from_secs_f64(t.dwell_ms / 1000.0)) {
+                Ok(m) => m,
+                Err(MachineError::EddyProbe(e)) if e == "aborted" => {
+                    self.probe_abort_point(op)?;
+                    return Err(probe_err("aborted"));
+                }
+                Err(e @ MachineError::Faulted(_)) => return Err(e),
+                Err(e) => return Err(probe_err(format!("reading at Z{z:.3}: {e}"))),
+            };
+            let bad = |why: &str| probe_err(format!("reading at Z{z:.3}: {m}: {why}"));
+            if m.errors > 0 {
+                return Err(bad("the probe reported errors"));
+            }
+            if m.far > 0 {
+                return Err(bad(
+                    "the probe reads far (amplitude-high): no bed seen under the coil",
+                ));
+            }
+            match m.height {
+                Some(MapHeight::Height(v)) => samples.push(z - v),
+                Some(MapHeight::BelowRange) => {
+                    return Err(bad("below the calibrated range (the bed is very close)"));
+                }
+                Some(MapHeight::AboveRange) => {
+                    return Err(bad(
+                        "above the calibrated range (no bed in reach, or far below)",
+                    ));
+                }
+                None => return Err(bad("not calibrated")),
+            }
+            self.probe_abort_point(op)?;
+        }
+        if samples.is_empty() {
+            return Err(probe_err("no readings (probing samples 0)"));
+        }
+        Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_in_messages() {
+        assert_eq!(mm(150.0), "150");
+        assert_eq!(mm(25.000_000_000_004), "25");
+        assert_eq!(mm(-0.0001), "0");
+        assert_eq!(mm(12.5), "12.5");
+        assert_eq!(mm(-3.125), "-3.125");
+    }
+}

@@ -141,7 +141,7 @@ toolhead, and each device's clock and link counters.
 | command | does |
 |---|---|
 | `mesh [show\|calibrate\|clear]` | The bed mesh. |
-| `probe-at X Y` | One switch-probe measurement at X, Y. |
+| `probe-at X Y` | Measure the bed with the nozzle at X, Y, using the Z probe (switch or eddy; X, Y and Z homed). It prints, for example, `probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm`. `bed z` is the bed's height there relative to where Z homing measured it, + = higher (closer to the nozzle). The eddy probe reads at the `probing` lift height without descending. |
 | `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model. This takes several minutes and prints the `control "model" { ... }` text for the config. Start with a cold heater. |
 | `eddy status\|start\|accept\|abort` | Eddy probe calibration; see [below](#calibrating-the-eddy-probe). |
 
@@ -387,6 +387,10 @@ z-tilt: probe pass 0: X30.0 Y30.0 z=0.0475, X150.0 Y295.0 z=0.0625, X270.0 Y30.0
 z-tilt: round 1 corrections: z-front-left +0.1025 mm, z-rear +0.1025 mm, z-front-right -0.2050 mm
 z-tilt: done after 1 round(s), spread 0.0000 mm; ...; Z homed again
 ```
+
+Each `z` is the bed's height at that point relative to where Z homing
+measured it (+ = higher). With a Z homing `position` other than 0, it is
+the trigger height minus that `position`.
 
 `BED_MESH_CALIBRATE` (or `G29`, or `kiseki-cli mesh calibrate`) probes the
 grid of the config's `bed-mesh` node and applies the result to later

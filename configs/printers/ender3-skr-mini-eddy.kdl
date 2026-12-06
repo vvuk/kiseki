@@ -187,6 +187,17 @@ eddy-probe "probe" from="eddy:LDC" {
     }
 }
 
+// Measuring the bed at a point (`kiseki-cli probe-at`, hwtest 282): the
+// toolhead travels with the coil at `lift` and takes stationary,
+// calibrated height readings there (no descent). The readings must lie
+// inside the calibration for a bed up to 1 mm higher or lower than at
+// the Z homing point (config check): lift - 1 >= 0.5 and lift + 1 <=
+// `calibrate { height 5 }`, so 1.5..4; 2.5 sits in the middle.
+probing {
+    speed 50                        // travel between points, mm/s (the kinematics limit)
+    lift 2.5                        // coil height of the readings and of travel, mm
+}
+
 // Heaters from ender3-heat-hwtest.kdl (held at 200 C / 60 C on hardware,
 // 2026-12-02): same sensor type and limits as the room-temperature reads,
 // conservative first-run targets, bang-bang (no model fitted yet).

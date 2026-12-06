@@ -3087,7 +3087,29 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     }
     let probing = raw_probing.unwrap_or_default();
     let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &probing, &mut e);
+    let has_mesh = raw_mesh.is_some();
     let bed_mesh = mesh::resolve(raw_mesh, &axes, eddy_probe.as_ref(), &probing, &mut e);
+    // `probe.at` with the eddy probe as the Z endstop reads at the
+    // probing lift: the reading window must hold even without a bed mesh
+    // (with one, `mesh::resolve` checked the same rule with the same
+    // depth).
+    if let (Some(z), Some(p), false) = (&axes[2], &eddy_probe, has_mesh)
+        && z.eddy_probe.is_some()
+        && z.homing
+            .as_ref()
+            .is_some_and(|h| h.direction == Direction::Min && h.xy.is_some())
+    {
+        let depth = probing::probe_at_depth(None, z_tilt.as_ref().map(|t| t.max_correction));
+        probing::check_eddy_window(
+            &probing,
+            z,
+            p.calibrate.height,
+            (depth, &format!("{depth} mm (the probe-at depth)")),
+            "probe-at with the eddy probe",
+            &p.origin,
+            &mut e,
+        );
+    }
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }

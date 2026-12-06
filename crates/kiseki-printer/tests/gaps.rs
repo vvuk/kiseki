@@ -321,6 +321,9 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
     assert_eq!(p.nozzle, [150.0, 150.0]);
     assert!(p.z.abs() < 1.0 && !p.samples.is_empty(), "{p:?}");
     assert!(p.output[0].starts_with("probe at X"), "{p:?}");
+    // The Trident's switch probe; z is the bed surface Z from the homing
+    // point (homing `position` 0 there, so the trigger Z too).
+    assert_eq!(p.kind, "switch");
     // Outside the travel: refused.
     let err = c
         .call(Call::ProbeAt(ProbeAtParams {

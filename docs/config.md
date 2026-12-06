@@ -728,6 +728,17 @@ probe): Z homes toward `min` with an `xy-position` and `probe-offset` is
 given; `lift` inside the Z limits above the trigger `position`;
 `probe-speed` at most the homing speed and the Z `max-velocity`.
 
+**Eddy reading window.** With the eddy probe as the Z endstop and Z
+homing at an `xy-position` (so `probe-at` can run), the readings at
+`lift` must stay inside the calibration for a bed up to `D` mm higher or
+lower than at the homing point: `lift - D >= 0.5` and `lift + D <=
+calibrate { height }`, with `D` the bed mesh's `max-range`, else 1 mm
+(the mesh checks the same rule below). The default `lift 5` against
+`calibrate { height 5 }` is refused: with `D` 1, `lift` lies in
+1.5..4 (e.g. `probing { lift 2.5 }`). The lower bound is also the
+clearance of X/Y travel, which happens at `lift`. A printer that homes Z
+in place is not checked (it cannot use `probe-at`).
+
 ### Live G-code offset
 
 Added 2026-12-03 (ksk-d1rt).

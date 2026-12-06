@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Z tilt levelling (`z-tilt` in the config, bean ksk-o3tw,
-//! `docs/host-architecture.md`, "Z tilt"): probe the bed at a few points
-//! with the switch-type Z probe, fit the bed plane, and move each Z motor
+//! `docs/host-architecture.md`, "Z tilt"): measure the bed at a few points
+//! with the Z probe (`Inner::measure_bed`, `crate::probe`; the switch
+//! probe only: the config refuses the eddy probe for now), fit the bed plane, and move each Z motor
 //! alone by the plane's height at its pivot, until the probed heights
 //! agree.
 //!
@@ -12,9 +13,9 @@
 //! the pivots `P_i`. Moving motor `i` by `d` (+ = the motor's +Z, nozzle
 //! away from the bed) raises the nozzle-to-bed gap at `P_i` by `d`; for
 //! small corrections the bed stays a plane, so the gap change anywhere is
-//! the plane through the pivots' changes. A probe trigger at logical Z `h`
-//! means the gap there equals the trigger gap; a larger `h` is a bed
-//! closer to the nozzle. With the fitted plane `h(x, y) = a + b x + c y`
+//! the plane through the pivots' changes. A larger measured height `h`
+//! ([`PointProbe::z`], the bed surface Z) is a bed closer to the
+//! nozzle. With the fitted plane `h(x, y) = a + b x + c y`
 //! (least squares over the probe X/Y, which is nozzle + `probe-offset`),
 //! motor `i` moves by `h(P_i) - mean_j h(P_j)`: afterwards the plane is
 //! flat at its mean height (the corrections sum to zero: the least total
@@ -33,30 +34,11 @@
 //! (PROPOSED); on a failure after a correction Z is left unhomed and the
 //! message says which corrections stay applied.
 
-use crate::MachineError;
-use crate::homing::TrigErr;
 use crate::machine::Inner;
 use crate::planner;
+use crate::probe::{BedProbe, PointProbe};
+use crate::{MachineError, ProbeKind};
 use kiseki_config::Axis;
-use kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
-use kiseki_host::HostError;
-use kiseki_host::trigger::Outcome;
-use kiseki_proto::TriggerCondition;
-
-/// One probed point.
-#[derive(Debug, Clone)]
-pub struct PointProbe {
-    /// Nozzle X/Y.
-    pub nozzle: (f64, f64),
-    /// Probe X/Y (nozzle + probe-offset): where the bed was measured.
-    pub probe: (f64, f64),
-    /// Measured height: mean of the samples, logical Z at the trigger.
-    pub z: f64,
-    /// Every sample, mm.
-    pub samples: Vec<f64>,
-    /// Samples' max - min, mm.
-    pub spread: f64,
-}
 
 /// Progress of a Z tilt run.
 #[derive(Debug, Clone)]
@@ -146,6 +128,15 @@ pub fn diverging(best: f64, s: f64, tolerance: f64, sample_tolerance: f64) -> bo
     best.is_finite() && s > 1.5 * best && s - best > tolerance.max(2.0 * sample_tolerance)
 }
 
+/// A measurement's error as text for a Z tilt message (the
+/// [`MachineError::Probe`] text is self-describing).
+fn probe_msg(e: MachineError) -> String {
+    match e {
+        MachineError::Probe(m) => m,
+        e => e.to_string(),
+    }
+}
+
 fn applied_list(names: &[String], total: &[f64]) -> String {
     names
         .iter()
@@ -183,266 +174,6 @@ impl Inner {
                 "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
                     .into(),
             )
-        })
-    }
-
-    /// Move Z alone to `z` (absolute; only the upper limit is checked: a
-    /// probe trigger can lie below `position-min`).
-    fn zt_move_z(&mut self, z: f64) -> Result<(), MachineError> {
-        let zc = self.cfg.axis(Axis::Z).clone();
-        if z > zc.max + 1e-9 {
-            return Err(MachineError::OutOfLimits {
-                axis: Axis::Z,
-                value: z,
-                min: zc.min,
-                max: zc.max,
-            });
-        }
-        let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
-        let cur = self.toolhead();
-        let mut to = cur;
-        to[2] = z;
-        self.move_toolhead(cur, to, speed, None, [true, true, false])
-            .map(|_| ())
-    }
-
-    /// Best effort after a failure: Z back to the lift height (only while
-    /// Ready; a faulted machine does not move).
-    fn zt_safe_lift(&mut self, lift: f64) -> String {
-        if !matches!(self.state, crate::State::Ready) {
-            return " (machine faulted: the bed stays where it stopped)".into();
-        }
-        if self.toolhead()[2] >= lift - 1e-6 {
-            return String::new();
-        }
-        match self.zt_move_z(lift) {
-            Ok(()) => format!(" (bed moved back to Z{lift})"),
-            Err(e) => format!(" (moving back to Z{lift} failed too: {e})"),
-        }
-    }
-
-    /// One triggered descent of the Z probe by at most `travel` mm at
-    /// `speed`: logical Z at the trigger tick (the bit-exact mirror at that
-    /// tick, the reference homing uses). Nothing is re-referenced.
-    fn probe_descent(&mut self, travel: f64, speed: f64) -> Result<f64, MachineError> {
-        let zc = self.cfg.axis(Axis::Z).clone();
-        let es = zc
-            .endstop
-            .clone()
-            .ok_or_else(|| Self::zt_err("the Z axis has no endstop (probe)"))?;
-        let accel = zc.homing.as_ref().map_or(zc.max_accel, |h| h.accel);
-        let cond = TriggerCondition::Digital {
-            input: es.index,
-            level: es.active_high,
-            min_ticks: 0,
-        };
-        let mut retries = 0;
-        let (rep, members) = loop {
-            match self.triggered(
-                Axis::Z,
-                -travel,
-                speed,
-                accel,
-                es.device,
-                cond,
-                es.min_duration_us,
-            ) {
-                Ok(r) => break r,
-                Err(TrigErr::Refused(e)) => {
-                    let m = e.to_string();
-                    let m = m.strip_prefix("homing z: ").unwrap_or(&m);
-                    return Err(Self::zt_err(format!("probe descent refused: {m}")));
-                }
-                Err(TrigErr::Host(HostError::ClockQuality {
-                    device,
-                    uncertainty,
-                })) => {
-                    if retries < 3 {
-                        retries += 1;
-                        continue;
-                    }
-                    return Err(Self::zt_err(format!(
-                        "clock model of device `{}` too poor ({uncertainty:?}) after {retries} retries; try again",
-                        self.dname(device)
-                    )));
-                }
-                Err(TrigErr::Host(e)) => {
-                    let msg = format!("probe: triggered move failed: {e}");
-                    self.fault(msg.clone());
-                    return Err(MachineError::Faulted(msg));
-                }
-            }
-        };
-        for (r, &i) in rep.motors.iter().zip(&members) {
-            self.motors[i].raw = r.final_position;
-        }
-        let fail = |this: &mut Self, msg: String| {
-            this.fault(msg.clone());
-            MachineError::Faulted(format!("probe: {msg}"))
-        };
-        match &rep.outcome {
-            Outcome::Triggered => {}
-            Outcome::AlreadyTriggered => {
-                return Err(Self::zt_err(
-                    "the probe was already triggered when the descent was armed: check the probe (stuck, wiring, `trigger=`)",
-                ));
-            }
-            Outcome::NotTriggered if Self::ended_early(&rep) => {
-                return Err(self.halted_approach("probing", &rep));
-            }
-            Outcome::NotTriggered => {
-                return Err(Self::zt_err(format!(
-                    "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than the probing depth (z-tilt max-correction, bed-mesh max-range) from the homing point (level it by hand first)",
-                    self.toolhead()[2]
-                )));
-            }
-            Outcome::Fault(f) => {
-                return Err(fail(
-                    self,
-                    format!("device fault {:?} on {:?} while probing", f.code, f.source),
-                ));
-            }
-            Outcome::StopUnconfirmed(d) => {
-                let names: Vec<String> = d.iter().map(|&i| self.dname(i)).collect();
-                return Err(fail(
-                    self,
-                    format!(
-                        "triggered, but no stop confirmed by device(s) {}",
-                        names.join(", ")
-                    ),
-                ));
-            }
-            Outcome::StoppedAtDeadline => {
-                return Err(fail(
-                    self,
-                    "motors still moving at the deadline; stopped by disarm".into(),
-                ));
-            }
-        }
-        let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
-        for (r, &i) in rep.motors.iter().zip(&members) {
-            if let Some(p) = r.at_trigger {
-                at[i] = self.motors[i].mm_at(p);
-            }
-        }
-        Ok(self.kin.toolhead_from_motors(&at)[2])
-    }
-
-    /// How far below the homing trigger position a descent of
-    /// [`Inner::probe_point`] may go (before `PROBE_DEPTH_MARGIN`) when no
-    /// procedure says: the bed mesh's `max-range`, else Z tilt's
-    /// `max-correction`, else 1 mm.
-    pub(crate) fn default_probe_depth(&self) -> f64 {
-        self.cfg
-            .bed_mesh
-            .as_ref()
-            .map(|m| m.max_range)
-            .or_else(|| self.cfg.z_tilt.as_ref().map(|t| t.max_correction))
-            .unwrap_or(1.0)
-    }
-
-    /// Probe the bed with the nozzle at `(x, y)` (the probe at that plus
-    /// `probe-offset`) with the `probing` settings: travel at the lift
-    /// height, `samples` descents with `sample-retract` between, back to
-    /// the lift height. A descent goes at most `depth` +
-    /// `PROBE_DEPTH_MARGIN` below the homing trigger position. Requires X,
-    /// Y, Z homed and a switch probe as the Z endstop. On an error the bed
-    /// goes back to the lift height when it can.
-    pub(crate) fn probe_point(
-        &mut self,
-        x: f64,
-        y: f64,
-        depth: f64,
-    ) -> Result<PointProbe, MachineError> {
-        let t = self.cfg.probing.clone();
-        let lift = t.lift;
-        let r = self.probe_point_run(&t, x, y, depth);
-        if let Err(e) = &r
-            && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
-        {
-            let tail = self.zt_safe_lift(lift);
-            return Err(Self::zt_err(format!(
-                "probing at X{x} Y{y}: {}{tail}",
-                e.to_string().trim_start_matches("z-tilt: ")
-            )));
-        }
-        r
-    }
-
-    fn probe_point_run(
-        &mut self,
-        t: &kiseki_config::probing::ProbingConfig,
-        x: f64,
-        y: f64,
-        depth: f64,
-    ) -> Result<PointProbe, MachineError> {
-        if !(self.homed[0] && self.homed[1] && self.homed[2]) {
-            let axes: String = ["X", "Y", "Z"]
-                .iter()
-                .zip(self.homed)
-                .filter(|(_, h)| !h)
-                .map(|(a, _)| *a)
-                .collect();
-            return Err(MachineError::NotHomed { axes });
-        }
-        let zc = self.cfg.axis(Axis::Z).clone();
-        let h = zc
-            .homing
-            .clone()
-            .ok_or_else(|| Self::zt_err("the Z axis has no homing"))?;
-        let off = zc.probe_offset.unwrap_or((0.0, 0.0));
-        // Up first, then across: the probe never travels low.
-        self.zt_move_z(t.lift)?;
-        self.zt_abort_point()?;
-        let cur = self.toolhead();
-        let homed = self.homed;
-        self.move_toolhead(cur, [x, y, t.lift], t.speed, None, homed)?;
-        self.zt_abort_point()?;
-        if self.endstop_state(Axis::Z)?.is_some_and(|e| e.2) {
-            return Err(Self::zt_err(format!(
-                "the probe reads triggered at Z{} before the descent: check the probe (stuck, wiring, `trigger=`)",
-                t.lift
-            )));
-        }
-        // Deepest descent: past the trigger position by `depth` (Z tilt:
-        // the largest correction one round may make, a point lower than
-        // that would need more than max-correction at a screw, refused
-        // anyway; bed mesh: max-range, a mesh that deep is refused), plus a
-        // margin: a dead probe presses the bed into the nozzle by at most
-        // depth + PROBE_DEPTH_MARGIN.
-        let floor = h.position - depth - PROBE_DEPTH_MARGIN;
-        let mut samples = Vec::new();
-        for k in 0..t.samples {
-            let from = self.toolhead()[2];
-            let z = self.probe_descent(from - floor, t.probe_speed)?;
-            samples.push(z);
-            self.zt_abort_point()?;
-            let up = if k + 1 < t.samples {
-                (z + t.sample_retract).min(t.lift)
-            } else {
-                t.lift
-            };
-            self.zt_move_z(up)?;
-            self.zt_abort_point()?;
-        }
-        let s = spread(samples.iter().copied());
-        if s > t.sample_tolerance {
-            return Err(Self::zt_err(format!(
-                "samples {} spread {s:.4} mm, more than sample-tolerance {} mm: probe not repeatable (loose mount, debris, noise)",
-                samples
-                    .iter()
-                    .map(|v| format!("{v:.4}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                t.sample_tolerance
-            )));
-        }
-        Ok(PointProbe {
-            nozzle: (x, y),
-            probe: (x + off.0, y + off.1),
-            z: samples.iter().sum::<f64>() / samples.len().max(1) as f64,
-            samples,
-            spread: s,
         })
     }
 
@@ -514,11 +245,20 @@ impl Inner {
                 "refused: how far the Z motors differ is unknown (an earlier Z tilt correction or undo stopped part way, or the motors were already enabled when the host connected); {RESET}"
             )));
         }
+        let bp = self.bed_probe().map_err(|e| Self::zt_err(probe_msg(e)))?;
+        if bp.kind() == ProbeKind::Eddy {
+            // The config refuses this already (slice b of the bed probing
+            // proposal builds it); kept as a guard.
+            return Err(Self::zt_err(
+                "Z tilt with the eddy probe is not supported yet; nothing was corrected",
+            ));
+        }
         let mut total = vec![0.0f64; motors.len()];
         let mut spreads: Vec<f64> = Vec::new();
         let mut round = 0usize;
         let r = self.z_tilt_rounds(
             &t,
+            &bp,
             &motors,
             &names,
             &pivots,
@@ -626,6 +366,7 @@ impl Inner {
     fn z_tilt_rounds(
         &mut self,
         t: &kiseki_config::ztilt::ZTiltConfig,
+        bp: &BedProbe,
         motors: &[usize],
         names: &[String],
         pivots: &[(f64, f64)],
@@ -653,12 +394,11 @@ impl Inner {
         loop {
             let mut points = Vec::new();
             for &(x, y) in &t.points {
-                match self.probe_point(x, y, t.max_correction) {
+                match self.measure_bed(bp, "z-tilt", (x, y), t.max_correction) {
                     Ok(p) => points.push(p),
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
-                        let m = e.to_string();
-                        let m = m.trim_start_matches("z-tilt: ").to_string();
+                        let m = probe_msg(e);
                         if total.iter().any(|d| *d != 0.0) {
                             // Probing failed after a correction: with
                             // swapped or wrong pivots a big first tilt is

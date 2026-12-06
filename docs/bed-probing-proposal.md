@@ -1,7 +1,9 @@
 # Bed probing: one "bed height at a point" for every levelling procedure (proposal)
 
-Status: PROPOSED 2026-12-06 (feature ksk-k2ic; slices ksk-owpg, ksk-61mc). Nothing here is
-built. Everything marked PROPOSED is the designer's choice; OPEN items wait
+Status: PROPOSED 2026-12-06 (feature ksk-k2ic; slices ksk-owpg, ksk-61mc). Slice a
+(ksk-owpg) is built on the simulator, on the recommended option of every
+decision below (still unconfirmed by the user): "As built (slice a)" at the
+end. Slice b (eddy Z tilt) is not built. Everything marked PROPOSED is the designer's choice; OPEN items wait
 for the user ("Decisions needed from the user" at the end). No firmware and
 no wire change: everything is host code in `kiseki-machine`, plus config
 checks in `kiseki-config`, one API field and the simulator printer config.
@@ -391,3 +393,47 @@ refactor plus `probe.at`. Two slices is honest: a is reviewable alone
 | ksk-1aom | completed by slice b (its simulator point is already true, see above) |
 | ksk-olj4 | QGL: calls `measure_bed` unchanged |
 | ksk-a23a | probe selection: separate; `bed_probe` is where it plugs in |
+
+## As built (slice a, ksk-owpg, simulator only)
+
+Built on the recommended option of decisions 1, 2, 6 and 8 (3, 4, 5, 7
+belong to slice b); all still PROPOSED.
+
+| piece | as built |
+|---|---|
+| `crates/kiseki-machine/src/probe.rs` | `ProbeKind { Switch, Eddy }` (public), `PointProbe` (moved from `ztilt.rs`, re-exported, new field `kind`), `BedProbe { Switch { trigger, offset }, Eddy { offset } }`, `Inner::bed_probe()`, `Inner::measure_bed(&probe, op, nozzle, depth)`; the switch descent (`probe_descent`, the floor, the clock-quality retries, every trigger outcome, the halted-mid-descent detection) moved from `ztilt.rs`, the eddy readings from `mesh.rs`; `default_probe_depth`, the Z-only move and the safe lift moved with them |
+| `bed_probe` | takes no `op` (its messages need none). A switch probe is any switch endstop on Z, `probe-offset` defaulting to 0, 0 (Z tilt's config does not require `probe-offset`; requiring it would have refused valid Z tilt configs). Refuses: no Z homing, Z homing not toward min or without `xy-position`, sensorless or no Z endstop, eddy not working / not calibrated / session open / `lift` outside the reading window. An eddy printer that homes Z in place (no `xy-position`, user decision 2026-12-02) therefore cannot use `probe.at` (as the mesh and Z tilt): `z` has no zero there (bean ksk-mbvk) |
+| reading window (fix round, decision 4 option a) | one rule, `kiseki_config::probing::eddy_window_problem(lift, D, .., calibrate height)`: `lift - D >= 0.5` and `lift + D <= height`, `D` = `probing::probe_at_depth` (mesh `max-range`, else Z tilt `max-correction`, else 1). Config load: the mesh's check calls it with `max-range`; without a mesh, an eddy Z endstop homing at an `xy-position` is checked with the probe-at depth (`probe-at with the eddy probe: probing lift ...`). `bed_probe` calls it again before motion (for a config built in code). Slice b's Z tilt window uses the same function with its own `D` |
+| `measure_bed` | as the table above. Abort fault reason `"<op>: aborted"` with op `probe`, `z-tilt` or `bed-mesh` (the mesh with the switch probe said `z-tilt: aborted` before). The safe lift is skipped when Z is within half a Z microstep of `lift` (a move to `lift` ends on whole microsteps; the eddy fixture's 2.5 mm is not one, and a 1e-6 tolerance reported a spurious "bed moved back"). Error text `probing at X<n> Y<n> (<kind> probe at X<p> Y<p>): <why>`; the eddy texts lost their own `at X Y` and `; no mesh applied` (the caller adds the latter) |
+| `MachineError::Probe(String)` | displayed as the bare text. Z tilt wraps it in `ZTilt` (with its "nothing was corrected" / undo logic as before), the mesh in `Mesh` with `; no mesh applied`; `Faulted` passes through (the mesh appends `; no mesh applied` to the inner text, no longer to the doubled "machine faulted:" display). The API maps errors by machine state, not by variant, so no new arm was needed |
+| Z tilt | `bed_probe` once per run (after the homed and racking checks), then `measure_bed(.., "z-tilt", .., max-correction)`; an eddy `BedProbe` is refused by the machine too (guard; the config refuses first) |
+| bed mesh | `bed_probe` replaces the eddy readiness checks (same order: before the region and any motion); `mesh_point` calls `measure_bed` for the grid and the zero; `mesh_switch_point`, `mesh_eddy_point`, `mesh_safe_lift` deleted (the safe-lift tail of the max-range messages was always empty: the toolhead is at `lift` after every point) |
+| `Machine::probe_point` | `bed_probe` (refusals before motion) + `measure_bed(.., "probe", .., default_probe_depth)`: works with the eddy probe |
+| Z tilt progress lines | `z-tilt: probe pass N: X.. Y.. z=..` print `PointProbe::z`, now the bed surface Z: on a printer whose Z homing `position` is not 0 every printed `z` is shifted by `-position` against before (corrections, spreads and the divergence rule are differences and unchanged). The Trident example homes at `position 0`: unchanged |
+| API | `ProbeAtResult.kind: String` (`"switch"`/`"eddy"`); `z`/`samples` documented as the bed surface Z; `output` line `probe at X.. Y.. (nozzle X.. Y.., <kind> probe): bed z=<signed> mm, samples .., spread ..`; web `types.ts` (`kind: 'switch' \| 'eddy'`) and `fixture.json` |
+
+Tests: the existing Z tilt, mesh, eddy, halt, G-code and daemon tests
+pass unchanged; no test asserted the old raw trigger Z with a non-zero
+homing `position` (the Trident example homes at `position 0`, so its
+`probe.at` values are numerically unchanged). New
+`crates/kiseki-machine/tests/probe.rs`: the switch Trident and the eddy
+Ender measure the same planar tilt at the same displacements from their
+homing points and agree with the injected bed and each other (sign
+included); eddy `probe_point` over a non-planar bed with a 20 mm coil
+offset (value, the toolhead never below `lift`, X/Y travel only at
+`lift`); refusals before motion (unhomed, session open, uncalibrated, no
+chip at bring-up); failures after travel (far, bus errors, stale stream,
+above the calibrated range; the machine stays Ready at `lift`); abort
+mid-reading (fault path; the test shows the motors still at the lift
+and the measurement not returned at the abort, so it lands inside the
+first reading); a lift outside the reading window refused before motion
+(too low, at the top of the calibration). The switch Trident at Z homing
+`position 0.8` and `-0.4` (slow list): `probe_point` z against the
+injected bed and 0 at the homing point, Z tilt convergence, the mesh
+flat afterwards; dropping or doubling `- position` fails it. Config:
+the probe-at window without a mesh in both directions, not applied when
+Z homes in place. Not reachable on the simulator without a
+descent: a reading below the calibrated range.
+
+Hardware: hwtest 282 (ksk-obj2).
+

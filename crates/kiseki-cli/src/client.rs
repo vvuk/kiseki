@@ -31,7 +31,7 @@
 //!   objects | exclude NAME       the running job's labelled objects; cancel one
 //!                                (an exact name or a unique prefix of it)
 //!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
-//!   probe-at X Y                 one switch-probe measurement
+//!   probe-at X Y                 measure the bed at one point (Z probe)
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
 //!                                (several axes, all one form); none: show
 //!   eddy status|start|accept|abort

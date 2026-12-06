@@ -18,9 +18,7 @@ use kiseki_kdl::*;
 const MESH_CHILDREN: &str =
     "min, max, count, max-range, fade-start, fade-end, tolerance, below-min";
 
-/// Smallest clearance kept between an eddy reading height and the bed
-/// over the whole mesh range, mm.
-pub const EDDY_MIN_CLEARANCE: f64 = 0.5;
+pub use crate::probing::EDDY_MIN_CLEARANCE;
 
 /// Raw `bed-mesh` as parsed.
 #[derive(Clone, Debug)]
@@ -211,22 +209,15 @@ pub(crate) fn resolve(
         }
         if eddy {
             if let Some(p) = probe {
-                let hi = p.calibrate.height;
-                if probing.lift - r.max_range < EDDY_MIN_CLEARANCE
-                    || probing.lift + r.max_range > hi
-                {
-                    e.at(
-                        probing.origin.as_ref().unwrap_or(o),
-                        format!(
-                            "bed-mesh with the eddy probe: probing lift {} (the reading height) +- max-range {} must stay within {EDDY_MIN_CLEARANCE}..{hi} mm (the calibrated heights, `calibrate {{ height }}`, kept {EDDY_MIN_CLEARANCE} mm off the bed)",
-                            probing.lift, r.max_range
-                        ),
-                        Some("set `probing { lift 2.5 }` or so, inside the calibration".into()),
-                    );
-                }
-                if probing.lift > z.max {
-                    e.at(o, "bed-mesh: probing lift is above position-max", None);
-                }
+                crate::probing::check_eddy_window(
+                    probing,
+                    z,
+                    p.calibrate.height,
+                    (r.max_range, &format!("max-range {}", r.max_range)),
+                    "bed-mesh",
+                    o,
+                    e,
+                );
             }
             match &z.homing {
                 Some(h) if h.xy.is_some() => {}

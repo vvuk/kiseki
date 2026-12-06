@@ -577,6 +577,7 @@ export interface ProbeAtResult {
   z: number;
   samples: number[];
   spread: number;
+  kind: 'switch' | 'eddy';
   output: string[];
   machine: string;
 }

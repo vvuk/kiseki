@@ -202,6 +202,12 @@ pub enum MachineError {
     /// which corrections stay applied and whether Z is still homed).
     #[error("z-tilt: {0}")]
     ZTilt(String),
+    /// Measuring the bed at a point failed or was refused before motion
+    /// (`crate::probe`): the text says where and why, and whether the bed
+    /// was moved back up. Procedures that measure wrap it in their own
+    /// error.
+    #[error("{0}")]
+    Probe(String),
     /// Bed mesh measurement or application failed (no mesh was applied).
     #[error("bed-mesh: {0}")]
     Mesh(String),

@@ -1043,11 +1043,13 @@ it: `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl -
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
-> Proposed (not built): [bed-probing-proposal.md](bed-probing-proposal.md)
-> makes these readings the eddy side of one bed measurement shared with
-> `probe-at` and Z tilt (Z tilt with the eddy probe). It also notes that
-> "Simulator" below is out of date: the coil's height follows the bed model
-> (`Bed::gap`: tilt, surface, Z motors at the pivots), not the toolhead Z.
+> Built (ksk-owpg, [bed-probing-proposal.md](bed-probing-proposal.md)
+> slice a): these readings are the eddy side of the one bed measurement
+> (`crates/kiseki-machine/src/probe.rs`, `Inner::measure_bed`) that the
+> mesh and `probe-at` share; Z tilt with the eddy probe is slice b (not
+> built). The proposal also notes that "Simulator" below is out of date:
+> the coil's height follows the bed model (`Bed::gap`: tilt, surface, Z
+> motors at the pivots), not the toolhead Z.
 
 The bed mesh ([host-architecture.md](host-architecture.md), "Bed mesh";
 config `probing` and `bed-mesh`) with the eddy probe as the Z endstop
@@ -1075,6 +1077,11 @@ measures each grid point without a descent and without a device trigger:
 5. The point's value is the motor Z minus the mean height: the bed
    surface's Z in the frame Z homing set from such a reading at the
    homing point.
+
+`kiseki-cli probe-at X Y` (API `probe.at`) takes the same measurement at
+one point (steps 1 to 3 and 5; the refusals do not mention the mesh) and
+answers `kind "eddy"`; it is refused before anything moves when the probe
+is not working, not calibrated, or a calibration session is open.
 
 The config keeps `lift - max-range >= 0.5 mm` and `lift + max-range <=
 calibrate { height }`, so for every mesh the run accepts each reading lies

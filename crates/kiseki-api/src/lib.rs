@@ -446,8 +446,9 @@ pub enum Call {
     /// `progress` events). `machine.abort` ends it with the heater off;
     /// `estop` halts the machine (every heater off).
     HeaterCalibrate(HeaterCalibrateParams),
-    /// `probe.at` -> [`ProbeAtResult`]: one switch-probe measurement with
-    /// the nozzle at X/Y (X, Y, Z homed).
+    /// `probe.at` -> [`ProbeAtResult`]: one measurement of the bed with
+    /// the nozzle at X/Y by the Z endstop's probe, switch or eddy (X, Y, Z
+    /// homed).
     ProbeAt(ProbeAtParams),
     /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
     /// look at the machine.
@@ -1145,12 +1146,17 @@ pub struct HeaterCalibrateResult {
 pub struct ProbeAtResult {
     /// Nozzle X/Y, mm.
     pub nozzle: [f64; 2],
-    /// Probe X/Y (nozzle + probe offset): where the bed was measured, mm.
+    /// Probe X/Y (nozzle + the probe's offset; the coil centre for the
+    /// eddy probe): where the bed was measured, mm.
     pub probe: [f64; 2],
-    /// Measured height (mean of the samples), mm.
+    /// Bed surface Z there (mean of the samples), mm, in the frame the
+    /// last Z homing set: 0 = the bed where Z homing measured it, + = the
+    /// bed higher (closer to the nozzle).
     pub z: f64,
-    /// Every sample, mm.
+    /// Every sample (switch: descent, eddy: reading), as a bed surface Z, mm.
     pub samples: Vec<f64>,
+    /// The probe that measured: `"switch"` or `"eddy"`.
+    pub kind: String,
     /// Max - min of the samples, mm.
     pub spread: f64,
     /// The CLI's `probe-at` text.

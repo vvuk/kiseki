@@ -97,8 +97,6 @@
 use crate::MachineError;
 use crate::machine::Inner;
 use kiseki_config::Axis;
-use kiseki_config::eddy_probe::MapHeight;
-use std::time::Duration;
 
 /// Shortest piece a move is split into, mm of path.
 pub const MIN_PIECE: f64 = 0.01;
@@ -799,7 +797,6 @@ impl Inner {
             .ok_or_else(|| Self::mesh_err("the Z axis has no homing"))?;
         let eddy = zc.eddy_probe.is_some();
         let off = self.cfg.probe_xy_offset();
-        let pr = self.cfg.probing.clone();
         let Some(hxy) = h.xy else {
             return Err(Self::mesh_err("Z homing has no `xy-position`"));
         };
@@ -809,30 +806,12 @@ impl Inner {
         } else {
             hxy
         };
-        if eddy {
-            let p = self
-                .eddy_probe
-                .as_ref()
-                .ok_or_else(|| Self::mesh_err("the config has no `probe`"))?;
-            if let Err(e) = &p.ready {
-                return Err(Self::mesh_err(format!(
-                    "probe `{}` is not working ({e})",
-                    p.cfg.name
-                )));
-            }
-            if p.map.is_none() {
-                return Err(Self::mesh_err(format!(
-                    "probe `{}` is not calibrated: {}",
-                    p.cfg.name,
-                    p.problem.clone().unwrap_or_default()
-                )));
-            }
-            if p.session.is_some() {
-                return Err(Self::mesh_err(
-                    "a probe calibration session is open (`kiseki-cli eddy accept` or `abort`)",
-                ));
-            }
-        }
+        // Which probe, and its refusals (eddy: not working, not
+        // calibrated, a calibration session open), before anything moves.
+        let bp = self.bed_probe().map_err(|e| match e {
+            MachineError::Probe(m) => Self::mesh_err(m),
+            e => e,
+        })?;
         let (xa, ya) = (
             self.cfg.axis(Axis::X).clone(),
             self.cfg.axis(Axis::Y).clone(),
@@ -856,15 +835,10 @@ impl Inner {
                     bed.0, bed.1
                 )));
             }
-            let (z, spread) = if eddy {
-                self.mesh_eddy_point(&pr, nx, ny)?
-            } else {
-                self.mesh_switch_point(nx, ny, mc.max_range, h.position)?
-            };
+            let (z, spread) = self.mesh_point(&bp, nx, ny, mc.max_range)?;
             if z.abs() > mc.max_range {
-                let tail = self.mesh_safe_lift(pr.lift);
                 return Err(Self::mesh_err(format!(
-                    "the bed at X{} Y{} is {z:+.4} mm from the homing reference, more than max-range {} mm: a bed this uneven (or a wrong probe offset, a loose sheet) is refused; no mesh applied{tail}",
+                    "the bed at X{} Y{} is {z:+.4} mm from the homing reference, more than max-range {} mm: a bed this uneven (or a wrong probe offset, a loose sheet) is refused; no mesh applied",
                     bed.0, bed.1, mc.max_range
                 )));
             }
@@ -890,15 +864,10 @@ impl Inner {
                     "the zero reading needs the nozzle at X{nx} Y{ny}, outside the X/Y limits; no mesh applied"
                 )));
             }
-            let (z, spread) = if eddy {
-                self.mesh_eddy_point(&pr, nx, ny)?
-            } else {
-                self.mesh_switch_point(nx, ny, mc.max_range, h.position)?
-            };
+            let (z, spread) = self.mesh_point(&bp, nx, ny, mc.max_range)?;
             if z.abs() > mc.max_range {
-                let tail = self.mesh_safe_lift(pr.lift);
                 return Err(Self::mesh_err(format!(
-                    "the bed at the homing point X{} Y{} reads {z:+.4} mm from the homing reference, more than max-range {} mm; no mesh applied{tail}",
+                    "the bed at the homing point X{} Y{} reads {z:+.4} mm from the homing reference, more than max-range {} mm; no mesh applied",
                     reference.0, reference.1, mc.max_range
                 )));
             }
@@ -985,120 +954,25 @@ impl Inner {
         })
     }
 
-    /// One switch-probe point with the nozzle at `nx`, `ny`: the bed's
-    /// height there from the homing trigger position and the samples'
-    /// spread.
-    fn mesh_switch_point(
+    /// One point with the nozzle at `nx`, `ny` ([`Inner::measure_bed`]):
+    /// the bed's height there from the homing reference and the samples'
+    /// spread; errors say that no mesh was applied.
+    fn mesh_point(
         &mut self,
+        bp: &crate::probe::BedProbe,
         nx: f64,
         ny: f64,
         depth: f64,
-        trigger: f64,
     ) -> Result<(f64, f64), MachineError> {
-        match self.probe_point(nx, ny, depth) {
-            Ok(p) => Ok((p.z - trigger, p.spread)),
-            Err(e @ MachineError::Faulted(_)) => {
-                Err(MachineError::Faulted(format!("{e}; no mesh applied")))
+        match self.measure_bed(bp, "bed-mesh", (nx, ny), depth) {
+            Ok(p) => Ok((p.z, p.spread)),
+            Err(MachineError::Faulted(m)) => {
+                Err(MachineError::Faulted(format!("{m}; no mesh applied")))
             }
-            Err(e) => {
-                let m = e.to_string();
-                Err(Self::mesh_err(format!(
-                    "{}; no mesh applied",
-                    m.trim_start_matches("z-tilt: ")
-                )))
-            }
+            Err(e @ MachineError::NotHomed { .. }) => Err(e),
+            Err(MachineError::Probe(m)) => Err(Self::mesh_err(format!("{m}; no mesh applied"))),
+            Err(e) => Err(Self::mesh_err(format!("{e}; no mesh applied"))),
         }
-    }
-
-    /// Best effort after a failure: Z back up to the lift height.
-    fn mesh_safe_lift(&mut self, lift: f64) -> String {
-        if !matches!(self.state, crate::State::Ready) || self.toolhead()[2] >= lift - 1e-6 {
-            return String::new();
-        }
-        let cur = self.toolhead();
-        let zc = self.cfg.axis(Axis::Z).clone();
-        let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
-        match self.move_toolhead(cur, [cur[0], cur[1], lift], speed, None, self.homed) {
-            Ok(_) => format!(" (moved back up to Z{lift})"),
-            Err(e) => format!(" (moving back up to Z{lift} failed too: {e})"),
-        }
-    }
-
-    /// One eddy point: up to the lift height, across, settle, `samples`
-    /// readings of `dwell-ms`; the bed's motor-frame height there (Z
-    /// minus the mean calibrated height) and the readings' spread.
-    fn mesh_eddy_point(
-        &mut self,
-        pr: &kiseki_config::probing::ProbingConfig,
-        nx: f64,
-        ny: f64,
-    ) -> Result<(f64, f64), MachineError> {
-        let zc = self.cfg.axis(Axis::Z).clone();
-        let cur = self.toolhead();
-        let homed = self.homed;
-        if (cur[2] - pr.lift).abs() > 1e-9 {
-            let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
-            self.move_toolhead(cur, [cur[0], cur[1], pr.lift], speed, None, homed)?;
-            self.mesh_abort_point()?;
-        }
-        let cur = self.toolhead();
-        self.move_toolhead(cur, [nx, ny, pr.lift], pr.speed, None, homed)?;
-        self.mesh_abort_point()?;
-        self.wait_serviced(Duration::from_secs_f64(pr.settle_ms / 1000.0))?;
-        let z = self.toolhead()[2];
-        let mut hs = Vec::new();
-        for _ in 0..pr.samples {
-            let m = match self.eddy_probe_measure(Duration::from_secs_f64(pr.dwell_ms / 1000.0)) {
-                Ok(m) => m,
-                Err(MachineError::EddyProbe(e)) if e == "aborted" => {
-                    self.mesh_abort_point()?;
-                    return Err(Self::mesh_err("aborted"));
-                }
-                Err(e @ MachineError::Faulted(_)) => return Err(e),
-                Err(e) => {
-                    return Err(Self::mesh_err(format!(
-                        "reading at X{nx} Y{ny}: {e}; no mesh applied"
-                    )));
-                }
-            };
-            let bad = |why: &str| {
-                Self::mesh_err(format!(
-                    "reading with the nozzle at X{nx} Y{ny} Z{z:.3}: {m}: {why}; no mesh applied"
-                ))
-            };
-            if m.errors > 0 {
-                return Err(bad("the probe reported errors"));
-            }
-            if m.far > 0 {
-                return Err(bad(
-                    "the probe reads far (amplitude-high): no bed seen under the coil",
-                ));
-            }
-            match m.height {
-                Some(MapHeight::Height(v)) => hs.push(v),
-                Some(MapHeight::BelowRange) => {
-                    return Err(bad("below the calibrated range (the bed is very close)"));
-                }
-                Some(MapHeight::AboveRange) => {
-                    return Err(bad(
-                        "above the calibrated range (no bed in reach, or far below)",
-                    ));
-                }
-                None => return Err(bad("not calibrated")),
-            }
-            self.mesh_abort_point()?;
-        }
-        let lo = hs.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = hs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if hi - lo > pr.sample_tolerance {
-            return Err(Self::mesh_err(format!(
-                "readings at X{nx} Y{ny} spread {:.4} mm, more than sample-tolerance {} mm (noise, a moving bed); no mesh applied",
-                hi - lo,
-                pr.sample_tolerance
-            )));
-        }
-        let mean = hs.iter().sum::<f64>() / hs.len().max(1) as f64;
-        Ok((z - mean, hi - lo))
     }
 }
 
