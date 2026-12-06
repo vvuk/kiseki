@@ -1,10 +1,11 @@
 ---
 # ksk-9i4w
 title: 'hwtest 273: Manta M8P V2.0: the Katapult request from the running image lands in Katapult (10/10)'
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-12-06T05:19:53Z
-updated_at: 2026-12-06T05:19:53Z
+updated_at: 2026-12-06T06:00:20Z
 parent: ksk-ucrl
 blocked_by:
     - ksk-2iew
@@ -24,3 +25,11 @@ Needs the Manta running Kiseki (hwtest 271, ksk-2iew) and Katapult `v0.0.1-96-gb
   4. Once: the 1200-baud touch (`stty -F /dev/serial/by-id/usb-Kiseki_* 1200`, close) reaches Katapult too (same reset path).
 - [ ] **Expected:** 10/10 tries enumerate as Katapult within 10 s, never as `1209:0001` straight away; step 3 writes, verifies and comes back with the new build hash; step 4 reaches Katapult.
 - [ ] **Record:** the count out of 10, the dmesg lines of each try (USB disconnect, Katapult enumeration), step 3's output, the reset cause the image reports after Katapult's hand-off. If a try comes back into Kiseki: with probe-rs, read 8 bytes at `0x2401_FFF8` in Katapult (halt right after reset) and from the running image just before a request (read only) and attach them to ksk-rjfh.
+
+## Result (2026-12-05, main bd56ca36, ELF hash 0xa01fda16e08d4444)
+
+Request landed in Katapult 10/10 via the normal path (1d50:6177 each time, never straight back to 1209:0001); 8/10 flashed fully hands-off, 2/10 (tries 1, 7) hit `/dev/ttyACM0: Permission denied` right after Katapult enumerated (udev race) and were recovered with `--port --yes`. Flash+request wall 9.4-9.7 s. 1200-baud touch lands in Katapult. Step-1 first flash by hand (user double-tap), probe-rs could not attach (SWD protocol error), so no slot reads. Reset cause after hand-off: software only. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-273.md.
+
+## Summary of Changes
+
+Hardware test only; no code changed. Follow-up: Katapult tty open should retry on Permission denied.
