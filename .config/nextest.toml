@@ -39,6 +39,10 @@ default-filter = """
     | (package(kiseki-printer) & (binary(ownership) | binary(real_device)))
     | (package(kiseki-printer) & binary(exclude_object)
           & test(=the_api_request_prints_what_the_gcode_command_prints))
+    | (package(kiseki-gcode) & binary(resonance_towers) & (
+            test(=full_tower_on_the_ender)
+          | test(=full_tower_on_the_trident)
+          | test(=towers_stay_on_the_bed)))
   )
 """
 # A bound on a hung test (a wait that cannot end): reported slow after

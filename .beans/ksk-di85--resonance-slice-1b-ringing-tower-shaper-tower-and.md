@@ -1,11 +1,11 @@
 ---
 # ksk-di85
 title: 'Resonance slice 1b: ringing tower, shaper tower and ruler-formula macros'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-06T21:11:07Z
-updated_at: 2026-12-06T21:11:08Z
+updated_at: 2026-12-06T23:15:30Z
 parent: ksk-2xzs
 blocked_by:
     - ksk-w4zz
