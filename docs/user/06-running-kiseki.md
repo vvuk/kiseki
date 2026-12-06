@@ -25,7 +25,7 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 |---|---|---|
 | `--config FILE`, `--board-dir DIR`, `--include-dir DIR` | the printer config and extra search directories | |
 | `--sim` | simulated devices | real devices |
-| `--pace N`, `--realtime`, `--seed N`, `--sim-*` | simulation options ([page 6](06-running-a-print.md#options)) | `--pace 1` |
+| `--pace N`, `--realtime`, `--seed N`, `--sim-*` | simulation options ([page 6](07-other-commands.md#options)) | `--pace 1` |
 | `--socket PATH` | the Unix socket | `$XDG_RUNTIME_DIR/kiseki.sock` |
 | `--listen ADDR:PORT`, `--no-listen` | the WebSocket, uploads and the web app | `127.0.0.1:8780` |
 | `--allow-origin ORIGIN` | a further web origin that may connect (repeatable) | none |
@@ -119,8 +119,8 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `eddy status\|start\|accept\|abort` | eddy probe calibration (below) |
 | `offset [z+MM\|z-MM ... \| z=MM ...]` | the live G-code offset (`SET_GCODE_OFFSET`): `offset z-0.02` adds, `offset z=0.1 x=0.2` sets (one form per call); answered at once, also while a print runs; no argument shows it |
 | `files`, `upload LOCAL [NAME] [--http ADDR:PORT]`, `delete NAME` | the G-code directory |
-| `print NAME [--no-wait]`, `print --run MACRO [KEY=VALUE]...`, `pause`, `resume`, `cancel` | a print job (a file, or one macro call: [Macros](12-macros.md)); `print` follows it (interrupting the client leaves the job running) |
-| `objects`, `exclude NAME` | the running print's labelled objects (name, `[excluded]`, `[current]`, centre), and cancel one. `NAME` is picked in this order: an exact name; the one name equal to it apart from case; the one name it is a case-insensitive prefix of. An unknown or ambiguous prefix is refused, listing the objects or the matches (names that differ only by case are ambiguous unless the case matches one exactly). The rest of the line is the name, so a name with spaces needs no quotes (`exclude my part`; one pair of single quotes is accepted and stripped). Also while paused. `exclude` reads the list, then sends the name with the job identifier the list came with: if the print ends and the same file is printed again between the two, the daemon refuses it ("the job has changed") and excludes nothing. Over the API the `job` parameter of `job.exclude_object` is optional: absent or `null` means the running job; an empty string is refused as a mismatch and a non-string is a parameter error. [Page 7](07-supported-gcode.md#object-labels-and-excluding-an-object) |
+| `print NAME [--no-wait]`, `print --run MACRO [KEY=VALUE]...`, `pause`, `resume`, `cancel` | a print job (a file, or one macro call: [Macros](09-macros.md)); `print` follows it (interrupting the client leaves the job running) |
+| `objects`, `exclude NAME` | the running print's labelled objects (name, `[excluded]`, `[current]`, centre), and cancel one. `NAME` is picked in this order: an exact name; the one name equal to it apart from case; the one name it is a case-insensitive prefix of. An unknown or ambiguous prefix is refused, listing the objects or the matches (names that differ only by case are ambiguous unless the case matches one exactly). The rest of the line is the name, so a name with spaces needs no quotes (`exclude my part`; one pair of single quotes is accepted and stripped). Also while paused. `exclude` reads the list, then sends the name with the job identifier the list came with: if the print ends and the same file is printed again between the two, the daemon refuses it ("the job has changed") and excludes nothing. Over the API the `job` parameter of `job.exclude_object` is optional: absent or `null` means the running job; an empty string is refused as a mismatch and a non-string is a parameter error. [Page 7](08-supported-gcode.md#object-labels-and-excluding-an-object) |
 | `estop` | emergency stop |
 | `abort` | end the running console command (below) |
 | `skip-dwell` | end the `G4` being waited out; the next line runs |
@@ -333,7 +333,7 @@ kiseki-cli print small-print.gcode
 
 ## Excluding an object through the API
 
-For a print whose file labels its objects ([page 7](07-supported-gcode.md#object-labels-and-excluding-an-object)):
+For a print whose file labels its objects ([page 7](08-supported-gcode.md#object-labels-and-excluding-an-object)):
 
 | method | answer |
 |---|---|
@@ -371,7 +371,7 @@ console take only these lines:
 | `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | the live offset; the next move of the job applies it (`MOVE=1` refused) |
 | `SET_HEATER_TEMPERATURE HEATER=.. TARGET=..` | the heater target changes at once, with the `M104` rule below |
 | `TURN_OFF_HEATERS` | every heater off at once when paused; while printing refused (the hotend at 0 °C is below `min-extrude-temp`): pause or cancel first |
-| `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | cancel one labelled object of the print, or list the objects ([page 7](07-supported-gcode.md#object-labels-and-excluding-an-object)) |
+| `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | cancel one labelled object of the print, or list the objects ([page 7](08-supported-gcode.md#object-labels-and-excluding-an-object)) |
 
 Everything else (moves, `G28`, `G92`, modes, `M84`, `M400`, `G4`, `M109`,
 `M190`, `TEMPERATURE_WAIT`, pressure advance and shaper changes) is
@@ -436,7 +436,7 @@ position, heaters and fans, enable, home, release, recover, reconnect,
 abort, reload, the shared console, the Files panel, the job with pause,
 resume and cancel, the last job, the event log and the emergency stop. It
 reconnects by itself. The `Monitor` section is fed by `kiseki-monitor --web`
-on its own port ([page 6](06-running-a-print.md#telemetry-and-the-monitor)),
+on its own port ([page 6](07-other-commands.md#telemetry-and-the-monitor)),
 not by the daemon.
 
 The Job panel of `#/control` shows the live G-code offset with Z buttons

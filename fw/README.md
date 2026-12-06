@@ -481,7 +481,7 @@ derives every option from the config's device (board, link, bootloader, flash-ki
 `link id=` as the baked device id, CAN bit rate, the eddy probe bus, clock and pull-ups
 only when the probe is on this device, the LED driver only when a `neopixel` is on it,
 `heat-without-watchdog` and the `firmware { }` node: `docs/config.md`,
-`docs/user/02-building-firmware.md`). `--config-node` is refused there; `--set`,
+`docs/user/04-building-firmware.md`). `--config-node` is refused there; `--set`,
 `--features`, `--out`, `--clippy`, `--print` work, `--print` names the config line of each
 option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
 config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent checks of the
@@ -537,7 +537,7 @@ config only. It prints the ELF path (and, for the RP2040, writes
 `kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). The firmware
 options come from config nodes (`--config-node 'link "usb" id="eddy"'`,
 `--config-node 'firmware { watchdog #false }'`; the table in
-`docs/user/02-building-firmware.md`; the old flags `--link`, `--eddy-probe`,
+`docs/user/04-building-firmware.md`; the old flags `--link`, `--eddy-probe`,
 `--watchdog`, ... are refused naming their node), `--set KEY=VALUE` for the
 bench options, `--features F,..` for cargo features (bench-stream, ...),
 `--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`. A flag's value may
@@ -1748,7 +1748,7 @@ python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
 
 Katapult's README says to query only with a single Katapult node waiting.
 The build tool does all of this itself (`cargo build-fw <printer.kdl>
---device tool --flash`, flash slice 4, `docs/user/03-flashing.md`;
+--device tool --flash`, flash slice 4, `docs/user/05-flashing.md`;
 simulator only, not run on hardware): it addresses the node by the UUID
 computed from the board's `uid_hash` (`kiseki-device ... identify` prints it
 as `Katapult CAN UUID`), so other waiting nodes do not matter.
@@ -1840,7 +1840,7 @@ unique id. defmt logs go over RTT (SWD debug probe only). Hardware tests
 To build a printer config's image and flash it with the board-state checks
 and the build-hash check afterwards, use the tool instead:
 `cargo build-fw <printer.kdl> --device NAME --flash --flash-method probe-rs`
-(`docs/user/03-flashing.md`, "With the build tool"; flash slice 1, run on
+(`docs/user/05-flashing.md`, "With the build tool"; flash slice 1, run on
 the simulator only, hardware test 229). The commands below stay the
 development path (`probe-rs run` streams the log).
 
@@ -2081,7 +2081,7 @@ run is hardware test 231):** `cargo build-fw <printer.kdl> --device NAME
 --flash` flashes a Katapult USB board through Kiseki's own Katapult client
 (bootloader request, Katapult matched on the same USB port path, every
 block read back, build hash checked after); a board already waiting in
-Katapult with `--port <node>`. `docs/user/03-flashing.md` and
+Katapult with `--port <node>`. `docs/user/05-flashing.md` and
 `docs/firmware-flash-proposal.md` section 12. The manual flashtool path
 below stays the fallback.
 

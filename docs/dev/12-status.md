@@ -17,7 +17,7 @@ the hwtest beans (`beans list -S hwtest`), the other beans in
   its CLI client and console and the web control and calibration pages,
   and the firmware build and flash tool (`cargo build-fw`, `--flash`
   against simulated bootloaders), extended G-code macros in the printer
-  config with the pressure-advance tower (`docs/user/12-macros.md`;
+  config with the pressure-advance tower (`docs/user/09-macros.md`;
   hwtest 258) and the ringing and shaper towers (hwtests 287, 288).
 * **Hardware:** the SKR Mini E3 V3.0 in an Ender 3 and a BTT Eddy USB
   (RP2040) on the same printer. Session of 2026-11-30
@@ -174,8 +174,8 @@ run on hardware.
 | builtin heater commands `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT` (passive range wait on a sensor or a heater's thermistor), `TURN_OFF_HEATERS` (every heater off, queued targets cut off) from the console and in jobs (hardware tests 259 to 261) | 7, 9 | `docs/std-heater-macros-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
 | resonance slice 1a: input shapers changed by a job restored at its end on every path; macro names for the toolhead and kinematics limits, the last move's cruise speed and the shapers (simulator only; host logic, no hardware test) | 9 | `docs/resonance-measurement-proposal.md` section 2.5 |
-| resonance slice 1b: `RINGING_TOWER`, `RINGING_RESULT` and `SHAPER_TOWER` config macros in the Ender 3 and Trident configs (simulator only, never printed; hwtests 287, 288) | 9 | `docs/resonance-measurement-proposal.md` section 2.6, `docs/user/12-macros.md` "Ringing tower" |
-| `G2`/`G3` arcs in the XY plane (I/J and R, full circles, helix), cut into chords within 0.01 mm and queued as `G1` moves (simulator only; host geometry, no hardware test) | 9 | `docs/user/07-supported-gcode.md` "Arcs" |
+| resonance slice 1b: `RINGING_TOWER`, `RINGING_RESULT` and `SHAPER_TOWER` config macros in the Ender 3 and Trident configs (simulator only, never printed; hwtests 287, 288) | 9 | `docs/resonance-measurement-proposal.md` section 2.6, `docs/user/09-macros.md` "Ringing tower" |
+| `G2`/`G3` arcs in the XY plane (I/J and R, full circles, helix), cut into chords within 0.01 mm and queued as `G1` moves (simulator only; host geometry, no hardware test) | 9 | `docs/user/08-supported-gcode.md` "Arcs" |
 | firmware retraction: `G10`/`G11` from the extruder's `retraction` settings, optional z-hop, as extrude-only and Z-only moves through the queue (hardware test 276) | 9 | `docs/config.md` "Firmware retraction" |
 | live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
 | exclude object, slice 1 (G-code layer): `EXCLUDE_OBJECT_DEFINE`/`_START`/`_END` built-ins, `EXCLUDE_OBJECT` from the console, files and macros, skipped moves with the file's position, E and retraction tracked, rejoin with the retraction balance (`exclude-object { retraction-correction #false }` turns the replay off, ksk-iro8); checked against OrcaSlicer output (simulator only) | 9 | `docs/exclude-object-proposal.md` section 14 |

@@ -290,7 +290,7 @@ Crate `kiseki-daemon` -> `kiseki-printer` (lib `kiseki_printer`), binary
 `CARGO_BIN_EXE_kiseki-daemon` (`tests/signal.rs`, `ownership.rs`,
 `real_device.rs`), `kiseki-cli` (uses `kiseki-api` only; text), systemd
 example `docs/user/examples/kiseki-daemon.service` -> `kiseki-printer.service`,
-`docs/user/09-daemon.md` and `01`, `03`, `04`, `08`, `README.md`,
+`docs/user/06-running-kiseki.md` and `01`, `03`, `04`, `08`, `README.md`,
 `docs/dev/01`, `02`, `09`, `10`, `docs/development.md`, `docs/monitor.md`,
 `docs/host-architecture.md`, `docs/protocol.md`, `AGENTS.md` (status, repo
 map), `web/` (text naming the daemon), `.config/nextest.toml` (binary

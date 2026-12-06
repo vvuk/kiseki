@@ -72,7 +72,7 @@ board resources as `main:<name>`.
 | `link "usb" sim=#true` | a simulated device |
 
 The `id=` is also baked into the firmware built for this device
-([page 2](02-building-firmware.md)). After renaming a board add
+([page 2](04-building-firmware.md)). After renaming a board add
 `previous-id="<old id>"`: the host then reports that a board answering to
 the old id needs the new firmware, instead of "not found".
 
@@ -82,7 +82,7 @@ image carries the prefix (`trident-ebb36`, at most 15 characters) and each
 board appends `-` and the first four hex digits of its Katapult CAN UUID
 (here `1c5d71fffcd7`); the config names the full id, which must end in `-`
 and four lowercase hex digits. Details and how to learn a board's suffix:
-[page 3](03-flashing.md#identical-boards-with-one-image-toolchangers),
+[page 3](05-flashing.md#identical-boards-with-one-image-toolchangers),
 `docs/config.md` "Chip-suffixed ids".
 
 `jumper` states a jumper the board file declares (here: the endstop inputs
@@ -94,7 +94,7 @@ Other device settings: `host-loss-timeout` (seconds or `"off"`, default 5;
 `max-clock-uncertainty-us` (default 350: homing and moves are refused with
 "try again" while the host's model of this board's clock is less certain),
 `bootloader`, `flash-kib`, and `firmware { }` with the image's options
-([page 2](02-building-firmware.md)).
+([page 2](04-building-firmware.md)).
 
 ### Kinematics and steppers
 
@@ -152,7 +152,7 @@ extruder. Pressure advance moves the extruder ahead by `pressure-advance`
 times the filament speed (typical 0.02 to 0.08 direct drive, 0.3 to 1
 bowden); while it is on, moves run a little below the extruder's limits to
 leave room for it. Change it with `SET_PRESSURE_ADVANCE` or `M900`
-([page 7](07-supported-gcode.md)).
+([page 7](08-supported-gcode.md)).
 
 `retraction` is what the slicer's firmware retraction (`G10`, `G11`) does:
 pull back `length` mm at `speed`, then raise Z by `z-hop`; `G11` lowers Z
@@ -230,7 +230,7 @@ again) before the motors can be enabled.
 `input-shaper` (X and Y): `zv`, `mzv` (a good default) or `zvd`, at the
 axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Find the
 frequency with the ringing tower (`print --run RINGING_TOWER`, then
-`RINGING_RESULT`, which prints this line: [12-macros.md](12-macros.md)
+`RINGING_RESULT`, which prints this line: [09-macros.md](09-macros.md)
 "Ringing tower"; not yet printed on hardware). Homing and
 probing are never shaped. Change it with `SET_INPUT_SHAPER` (a change
 made inside a print job, a macro run as the job (`print --run`) included,
@@ -276,7 +276,7 @@ fan "hotend-fan" output="main:FAN1" {
 * `sensor-type`: a built-in part name, or `"beta"`, `"steinhart-hart"` or
   `"points"` with parameters (a beta-only model warns).
 * `control` is `"bang-bang"` or `"model"`; the model's parameters come from
-  `kiseki-cli heater calibrate` ([page 9](09-daemon.md)).
+  `kiseki-cli heater calibrate` ([page 9](06-running-kiseki.md)).
 * The G-code layer's tool heater is the one named `hotend`, the bed `bed`,
   the part fan `part`.
 
@@ -340,7 +340,7 @@ setting matters mostly when an object is skipped part way through, after
 its deretraction, so that the retraction it would have ended with is
 dropped. Leave it on unless the replay itself
 misbehaves with your slicer's output. Details:
-[page 7](07-supported-gcode.md#object-labels-and-excluding-an-object).
+[page 7](08-supported-gcode.md#object-labels-and-excluding-an-object).
 
 ## A second device: the BTT Eddy USB
 
@@ -388,8 +388,8 @@ To change the bus clock or pull-ups, override the bus:
 `from=` cannot be combined with `bus=`.
 
 Build and flash its firmware with `--device eddy`
-([page 2](02-building-firmware.md), [page 3](03-flashing.md#rp2040-rom-bootloader-btt-eddy-usb)).
-Calibrate it as any eddy probe ([page 9](09-daemon.md#calibrating-the-eddy-probe)).
+([page 2](04-building-firmware.md), [page 3](05-flashing.md#rp2040-rom-bootloader-btt-eddy-usb)).
+Calibrate it as any eddy probe ([page 9](06-running-kiseki.md#calibrating-the-eddy-probe)).
 
 ## Layering
 

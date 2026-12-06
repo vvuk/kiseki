@@ -142,7 +142,7 @@ mode's own option plumbing (`Args::options` for non-bench keys,
 |---|---|---|
 | `AGENTS.md` check block | 1 (`--device-id eddy` in the flash plan line) | `--config-node 'link "usb" id="eddy"'` |
 | `docs/hardware-test-queue.md` | 20 commands with generic flags | rewritten per 2.4; expected outputs unchanged except the hash note of 2.6 |
-| `docs/user/02-building-firmware.md`, `03-flashing.md` | 8 + 2 | option table becomes "config node -> option"; board mode explained as 2.2 |
+| `docs/user/04-building-firmware.md`, `05-flashing.md` | 8 + 2 | option table becomes "config node -> option"; board mode explained as 2.2 |
 | `docs/dev/11-build-system.md`, `12-status.md` | 3 in the size table | same per 2.4 |
 | `fw/README.md` | 1 (`--link usb`) plus "The build tool" section | same |
 | `docs/firmware-build-proposal.md` 4.2, slice 2 | grammar text | left as history with a pointer here (section 7) |

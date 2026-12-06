@@ -145,7 +145,7 @@ What a change has to pass. Kiseki's gates are listed in `AGENTS.md`
 | every image | each board, link and option combination is built and linted in the check block |
 | protocol | key uniqueness and message sizes are compile-time and unit checks; the schema hash follows any type change |
 | process | each change in its own branch, an independent review that tries to break it, then one full run of all tests and Miri on the rebased result before `main` moves |
-| hardware claims | a claim that needs a board is a recorded test (`hwtest NNN`) with equipment, commands and result; [page 10](10-hardware-status.md) is built from those |
+| hardware claims | a claim that needs a board is a recorded test (`hwtest NNN`) with equipment, commands and result; [page 10](11-hardware-status.md) is built from those |
 
 Klipper's side, as far as general knowledge goes: a regression suite that
 runs G-code cases through the host in batch mode against the command

@@ -31,7 +31,7 @@ without issues; not yet ready for general printing.
   shows a simulated print.
 - The host daemon (`kiseki-printer`, `kiseki-cli`, a web control page)
   runs against real devices too: bring-up from the config, moves, heating,
-  uploads, the client, console, TUI and web pages; `docs/user/09-daemon.md`.
+  uploads, the client, console, TUI and web pages; `docs/user/06-running-kiseki.md`.
 - Pressure advance and input shaping are implemented (simulator-tested;
   their hardware tests are still open). `docs/dev/12-status.md` is the
   current account.

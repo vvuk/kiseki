@@ -3,7 +3,7 @@
 `kiseki-device` talks to one board without a printer config: identify it,
 set up a driver, move a motor, reboot it into its bootloader, measure it.
 It runs one command and exits. To run a printer use `kiseki-printer`
-([page 6](06-running-a-print.md), [page 9](09-daemon.md)). The full usage
+([page 6](07-other-commands.md), [page 9](06-running-kiseki.md)). The full usage
 is at the top of `crates/kiseki-device/src/main.rs`.
 
 ```text
@@ -45,7 +45,7 @@ kiseki-device --serial /dev/pts/17 identify
 | `move M USTEPS SECONDS [--poll-driver M]`, `stream` | move a motor; `stream` a demo move on motor 0 |
 | `pwm INDEX DUTY [--hold SECS]` | set a board PWM output (`pwm-output` order; `0..1`, `N%` or `A/B`); no printer config |
 | `led info`, `led HEX... [--repeat N] [--every MS]` | addressable LED chain 0, raw bytes in wire order |
-| `bootloader` | reboot into Katapult (STM32) or the RP2040 ROM's BOOTSEL, and print the next step ([Flashing](03-flashing.md)) |
+| `bootloader` | reboot into Katapult (STM32) or the RP2040 ROM's BOOTSEL, and print the next step ([Flashing](05-flashing.md)) |
 | `call PATH [JSON]` | call an endpoint by name |
 | `bench stream ...` | measure the motion tick on a bench image (below) |
 | `board check FILE` | load a board file and print a summary and its hashes |

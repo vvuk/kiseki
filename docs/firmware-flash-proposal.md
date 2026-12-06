@@ -9,7 +9,7 @@ extends the firmware build tool (`docs/firmware-build-proposal.md`,
 
 | is | is not |
 |---|---|
-| `cargo build-fw <printer.kdl> --device D --flash`: build, find the board, check it is safe to reset, put it in its bootloader, write, verify, wait for the new image, identify it, compare the build hash | a way to install a bootloader (Katapult, or anything at `0x0800_0000`): that stays manual (`dfu-util`, `docs/user/03-flashing.md`) |
+| `cargo build-fw <printer.kdl> --device D --flash`: build, find the board, check it is safe to reset, put it in its bootloader, write, verify, wait for the new image, identify it, compare the build hash | a way to install a bootloader (Katapult, or anything at `0x0800_0000`): that stays manual (`dfu-util`, `docs/user/05-flashing.md`) |
 | one library (`kiseki-flash`) that `kiseki-fwbuild`, later `kiseki-cli` and later the daemon call | a firmware updater inside the daemon (later slice, section 8 slice 6) |
 | a clean-room MPL-2.0 Katapult client and PICOBOOT client written from their published interfaces | a wrapper around Katapult's GPL `flashtool.py` |
 | a refusal to reset a board that is holding motors or heating, unless told so with a flag naming the consequence | a way to move, enable, heat or switch anything: the flash step never does |
@@ -94,7 +94,7 @@ A failure before the first SEND_BLOCK leaves the old image intact;
 | size | ~600 lines (frame, CRC, six commands, retry), plus CAN transport ~300 | ~150 lines of process handling |
 
 Fallback if our client fails on some Katapult version: the manual
-`flashtool.py` path stays documented in `docs/user/03-flashing.md`.
+`flashtool.py` path stays documented in `docs/user/05-flashing.md`.
 
 ### 2.3 RP2040 ROM (`rp2040-rom`): BTT Eddy USB
 
@@ -126,7 +126,7 @@ re-running the command recovers; the ROM cannot be damaged.
 
 Out. It is the first-install and last-resort path (`dfu-util`, BOOT0),
 needs a jumper or button, and on these boards writes at `0x0800_0000`,
-where Katapult lives. It stays in `docs/user/03-flashing.md`.
+where Katapult lives. It stays in `docs/user/05-flashing.md`.
 
 ## 3. Choosing the method
 
@@ -336,7 +336,7 @@ tool).
   or Klipper protocol"): this proposal would speak Katapult's flash
   protocol from its documented interface; pointer added, and the
   protocol facts are recorded there.
-* `docs/user/03-flashing.md` describes today's manual path; unchanged
+* `docs/user/05-flashing.md` describes today's manual path; unchanged
   until a slice is built.
 
 ## 10. Decisions (DECIDED by the user 2026-12-01: every recommendation below accepted)

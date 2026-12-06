@@ -815,7 +815,7 @@ fn not_built(m: Method, t: &Target) -> String {
     };
     format!(
         "flash method {} for {} is not built yet ({slice} of docs/firmware-flash-proposal.md). \
-         With a debug probe wired to this board: --flash-method probe-rs; otherwise flash by hand (docs/user/03-flashing.md)",
+         With a debug probe wired to this board: --flash-method probe-rs; otherwise flash by hand (docs/user/05-flashing.md)",
         m.name(),
         t.device.as_deref().unwrap_or(&t.board)
     )

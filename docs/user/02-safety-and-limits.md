@@ -2,7 +2,7 @@
 
 > **Read this before connecting a motor or a heater.** The mechanisms below
 > are implemented and tested on the simulator; few have been exercised on
-> a real board ([Hardware status](10-hardware-status.md)). Do not run a
+> a real board ([Hardware status](11-hardware-status.md)). Do not run a
 > real print on the strength of these documents. Keep a hand on the power
 > switch.
 
@@ -85,7 +85,7 @@ machine unattended.**
   leaves the board with outputs safe and its link up: it can be identified
   and reflashed.
 * An application that does not start: double-press reset into Katapult
-  (if built with it), or the ROM bootloaders ([Flashing](03-flashing.md)).
+  (if built with it), or the ROM bootloaders ([Flashing](05-flashing.md)).
 
 ## What is not protected against
 
@@ -108,7 +108,7 @@ machine unattended.**
 * **Burst steps.** Steps are emitted back to back at the start of each
   motion tick, not spread across it.
 * **No authentication** on the daemon's port or the telemetry socket. Keep
-  them on loopback ([page 9](09-daemon.md#access)).
+  them on loopback ([page 9](06-running-kiseki.md#access)).
 
 ## Limits
 

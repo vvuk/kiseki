@@ -115,9 +115,9 @@ With `--sim`, the one-shots (`check`, `run`, `exec`) run in **virtual
 time** (as fast as the CPU allows; `--seed N` seeds the simulated link
 jitter; `--pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--realtime` run in real time (`--sim-scale` applies there only).
-`docs/user/06-running-a-print.md` and `09-daemon.md` have the full grammar.
+`docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
-Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/02-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that the check block keeps, and checks:
+Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that the check block keeps, and checks:
 
 ```sh
 cd fw && cargo build --release     # default board: SKR Mini E3 V3.0

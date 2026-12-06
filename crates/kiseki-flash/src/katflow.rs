@@ -252,7 +252,7 @@ pub(crate) fn run(
             in_bootloader(format!(
                 "{name} is in Katapult on {} (USB {usb}) but it cannot be opened ({e}); its old image is intact. \
                  It waits in Katapult (power-cycling it starts the old image instead). If the error is `Permission denied`, check the \
-                 udev rule and the `dialout` group (docs/user/03-flashing.md); if it is `busy`, another program (ModemManager, for example) holds the port. {}",
+                 udev rule and the `dialout` group (docs/user/05-flashing.md); if it is `busy`, another program (ModemManager, for example) holds the port. {}",
                 node.display(),
                 recover(&node)
             ))
@@ -311,7 +311,7 @@ pub(crate) fn already_in(
         )
         .map_err(|e| {
             Failure::refused(format!(
-                "{port}: {e}. Nothing was sent; the board is still in Katapult. If it persists with `Permission denied`, check the udev rule and the `dialout` group (docs/user/03-flashing.md); with `busy`, another program (ModemManager, for example) holds the port"
+                "{port}: {e}. Nothing was sent; the board is still in Katapult. If it persists with `Permission denied`, check the udev rule and the `dialout` group (docs/user/05-flashing.md); with `busy`, another program (ModemManager, for example) holds the port"
             ))
         })?;
         let usb_shown = usb.clone().unwrap_or_else(|| "?".into());

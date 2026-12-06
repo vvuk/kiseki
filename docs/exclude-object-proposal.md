@@ -105,7 +105,7 @@ Outside a job (the console, `gcode.batch`, `exec`) there is no table: the
 three markers are accepted and do nothing, with one note.
 
 Interaction with macros: today a config macro may take a harmless name
-(`docs/user/07-supported-gcode.md`, "Macros"). Once the three become
+(`docs/user/08-supported-gcode.md`, "Macros"). Once the three become
 built-ins, a macro with one of these names is a config load error, as
 for any built-in name. This behaviour change was accepted by the user on
 2026-12-06 (nothing is released, so no alias). Existing tests that use them as harmless words
@@ -385,7 +385,7 @@ worth doing once slice 2 lands, and would get an hwtest bean then (O3).
 ## 11. Disagreements with older text
 
 - `docs/config.md` ("Unknown G-code commands"),
-  `docs/user/07-supported-gcode.md` (harmless list) and `kiseki-gcode`
+  `docs/user/08-supported-gcode.md` (harmless list) and `kiseki-gcode`
   `HARMLESS` list `EXCLUDE_OBJECT_DEFINE`/`_START`/`_END` as harmless and
   skipped, and say a macro may take those names. This proposal makes them
   built-ins (3.1). Resolved with slice 1: those texts and the list now
@@ -446,7 +446,7 @@ Built in `kiseki-gcode` (`src/objects.rs`, the gate in
 lists). Simulator only; nothing here depends on hardware beyond what a
 G-code move already does, so there is no hwtest bean (O3 stays for a real
 print after slice 2). User-facing description:
-`docs/user/07-supported-gcode.md`, "Object labels and excluding an
+`docs/user/08-supported-gcode.md`, "Object labels and excluding an
 object".
 
 **Structure.**
@@ -653,7 +653,7 @@ the cap on label notes.
 
 Built in `kiseki-api` (`lib.rs`, `text.rs`), `kiseki-printer` (`core.rs`,
 `convert.rs`, `journal.rs`) and `kiseki-cli` (`client.rs`). Simulator
-only. User-facing description: `docs/user/09-daemon.md` "Excluding an
+only. User-facing description: `docs/user/06-running-kiseki.md` "Excluding an
 object through the API" and the `objects` / `exclude` rows of its command
 table. No `kiseki-proto`, evaluator or firmware change, and slice 1's code
 is untouched.
@@ -753,7 +753,7 @@ the journal test, cover the new fields.
 The Objects panel of `#/control`. Web only (`web/src/lib/control/`:
 `Objects.svelte`, `plate.ts`, state in `view.svelte.ts`; the panel is
 placed in `web/src/routes/Control.svelte`). No daemon, wire or fixture
-change. User-facing text: `docs/user/09-daemon.md` "Web pages".
+change. User-facing text: `docs/user/06-running-kiseki.md` "Web pages".
 Verified by component tests in jsdom only; the page was not looked at in
 a browser.
 

@@ -8,7 +8,7 @@
 | firmware | the targets `thumbv6m-none-eabi` (STM32G0, RP2040) and `thumbv7em-none-eabihf` (STM32H723) |
 | a `.bin` for flashing by hand | `arm-none-eabi-objcopy`, `llvm-objcopy` or `rust-objcopy` |
 | flashing with a debug probe | [`probe-rs`](https://probe.rs) and an SWD probe |
-| flashing without a probe | Katapult on the board (STM32), or nothing (RP2040 ROM); see [Flashing](03-flashing.md) |
+| flashing without a probe | Katapult on the board (STM32), or nothing (RP2040 ROM); see [Flashing](05-flashing.md) |
 | first install or recovery of an STM32 | `dfu-util` |
 | CAN | Linux SocketCAN and a USB-CAN adapter |
 | the web pages | Node 22 |
@@ -19,7 +19,7 @@ rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
 ```
 
 Kiseki does not build or include Katapult; install it on the board
-yourself with the settings on the [Flashing](03-flashing.md) page.
+yourself with the settings on the [Flashing](05-flashing.md) page.
 
 ## The programs
 
@@ -31,11 +31,11 @@ CAN (SocketCAN) support is built in on Linux; nothing extra to enable.
 
 | program | what it is | page |
 |---|---|---|
-| `kiseki-printer` | the printer: runs a printer config on its devices or, with `--sim`, on simulated ones. A daemon by default; `check`, `run FILE` and `exec ...` run one command and exit | [6](06-running-a-print.md), [9](09-daemon.md) |
-| `kiseki-cli` | the client of a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive `console` and a full-screen `tui` | [9](09-daemon.md) |
-| `kiseki-device` | device-level debug tool: talks to one board without a printer config | [4](04-talking-to-a-device.md) |
-| `kiseki-monitor` | live statistics of a print (terminal UI, web feed) | [6](06-running-a-print.md#telemetry-and-the-monitor) |
-| `cargo build-fw` | builds and flashes firmware, from the repository root | [2](02-building-firmware.md), [3](03-flashing.md) |
+| `kiseki-printer` | the printer: runs a printer config on its devices or, with `--sim`, on simulated ones. A daemon by default; `check`, `run FILE` and `exec ...` run one command and exit | [6](07-other-commands.md), [9](06-running-kiseki.md) |
+| `kiseki-cli` | the client of a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive `console` and a full-screen `tui` | [9](06-running-kiseki.md) |
+| `kiseki-device` | device-level debug tool: talks to one board without a printer config | [4](10-talking-to-a-device.md) |
+| `kiseki-monitor` | live statistics of a print (terminal UI, web feed) | [6](07-other-commands.md#telemetry-and-the-monitor) |
+| `cargo build-fw` | builds and flashes firmware, from the repository root | [2](04-building-firmware.md), [3](05-flashing.md) |
 
 The pages write the program name for `target/release/<name>`
 (`cargo run --release -p <name> -- ...` is the same).
@@ -104,7 +104,7 @@ X:50.0000 Y:50.0000 Z:3.9991 E:0.0000
 machine time 36.8 s, wall time 0.4 s, 95.7x real time
 ```
 
-[Page 6](06-running-a-print.md) continues from here; [page 9](09-daemon.md)
+[Page 6](07-other-commands.md) continues from here; [page 9](06-running-kiseki.md)
 runs the same printer as a daemon.
 
 ## Tests

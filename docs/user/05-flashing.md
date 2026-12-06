@@ -105,7 +105,7 @@ from the ELF in memory.
 
 Logging on or off is in the hash, the `DEFMT_LOG` level is not: a
 logging-on image built by hand at `debug` passes the check for the `info`
-image `cargo build-fw` makes (see [building](02-building-firmware.md)).
+image `cargo build-fw` makes (see [building](04-building-firmware.md)).
 
 The device id is not in the build hash: two devices on the same board file
 and link with the same options (each with its own `id=`) have the same
@@ -182,7 +182,7 @@ to skip the question). Without a printer config give the interface and id:
 Boards of one kind (the Trident's two EBB36 toolheads, a toolchanger's
 tools) can share one image: give each link a **chip-suffixed id**,
 `id="<prefix>-xxxx" id-suffix="chip"`
-([page 5](05-printer-configuration.md#devices-and-links)). The image
+([page 5](03-printer-configuration.md#devices-and-links)). The image
 carries only the prefix; each board appends `-xxxx`, the first four hex
 digits of its own Katapult CAN UUID, at start. So the toolhead whose
 Katapult UUID is `1c5d71fffcd7` answers as `trident-ebb36-1c5d`, the one

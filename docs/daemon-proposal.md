@@ -457,7 +457,7 @@ Crates: `kiseki-api` (wire types, fixture), `kiseki-daemon` (`core`,
 `server`, `files`, the `kiseki-daemon` binary), `kiseki-httpd` (moved out
 of the monitor). Clients: `kiseki-cli --daemon [SOCK] ...`
 (`crates/kiseki-cli/src/daemon_cmd.rs`) and the web route `#/control`.
-User guide: [user/09-daemon.md](user/09-daemon.md).
+User guide: [user/06-running-kiseki.md](user/06-running-kiseki.md).
 
 **Threads as built** (`crates/kiseki-daemon/src/core.rs`):
 
@@ -765,7 +765,7 @@ complete).
 ## 13. Slice 2 as built (2026-12-01, ksk-dbvq)
 
 Simulator and pty only; nothing has run against the SKR (hardware tests
-#196 to #201). User guide: [user/09-daemon.md](user/09-daemon.md).
+#196 to #201). User guide: [user/06-running-kiseki.md](user/06-running-kiseki.md).
 
 **What it adds.**
 
@@ -1118,7 +1118,7 @@ an unplug is never blocked (review finding 6). Hardware test 227.
 
 The four methods slice 2 left out, on the simulator only; nothing has run
 against the SKR (hardware tests #220 and #221). User guide:
-[user/09-daemon.md](user/09-daemon.md), "Reloading the config" and
+[user/06-running-kiseki.md](user/06-running-kiseki.md), "Reloading the config" and
 "Abort, cancel, estop". No wire or `kiseki-machine` change; `kiseki-api`
 gains the four methods and their results (fixture and `web/` types
 updated).
@@ -1210,7 +1210,7 @@ The files half of slice 3 and the job journal, on the simulator and
 with real sockets; nothing has run against a board (hardware test #225).
 Not built here (the second half of ksk-12l3): console G-code lines during
 a print (job line injection, decision 7) and immediate heater and fan
-changes during a print. User guide: [user/09-daemon.md](user/09-daemon.md),
+changes during a print. User guide: [user/06-running-kiseki.md](user/06-running-kiseki.md),
 "Files and jobs". No wire, `kiseki-machine` or `kiseki-gcode`
 change; `kiseki-api` gains `files.delete`, `ErrorCode::TooLarge`,
 `UploadResult`, `FILES_PATH`, `MAX_UPLOAD` (fixture and `web/` types

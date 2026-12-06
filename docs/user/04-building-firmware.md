@@ -49,7 +49,7 @@ is refused.
 
 To rename a board, change its `id=`, rebuild, flash, and add
 `previous-id="<old id>"` to the link so the host can say the board needs
-the new image ([page 5](05-printer-configuration.md#devices-and-links)).
+the new image ([page 5](03-printer-configuration.md#devices-and-links)).
 
 ## A board with no printer config
 
@@ -130,7 +130,7 @@ apart.
 
 Every image has the hardware watchdog on. `firmware { watchdog #false }`
 turns it off for bench work; the build warns, and such an image does not
-heat ([Safety](08-safety-and-limits.md#the-watchdog-and-heating)).
+heat ([Safety](02-safety-and-limits.md#the-watchdog-and-heating)).
 
 ## By hand in `fw/` (development path)
 

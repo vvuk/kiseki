@@ -521,7 +521,7 @@ telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
 
 Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), sections 12
 to 16 for what is built; [`docs/binaries-proposal.md`](../binaries-proposal.md)
-sections 15 to 19 for the binaries; [user guide page 9](../user/09-daemon.md).
+sections 15 to 19 for the binaries; [user guide page 9](../user/06-running-kiseki.md).
 
 ## Virtual time
 

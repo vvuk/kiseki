@@ -284,7 +284,7 @@ gcode-macro "PA_TOWER" group="calibration" {
 
 // ---- BEGIN resonance towers (ksk-di85) ----
 // Ringing tower, shaper tower and the ruler formula (resonance slice 1b;
-// docs/resonance-measurement-proposal.md section 2, docs/user/12-macros.md
+// docs/resonance-measurement-proposal.md section 2, docs/user/09-macros.md
 // "Ringing tower"). This block is the same text in ender3-skr-mini-eddy.kdl
 // and trident-manta-ebb36.kdl, from BEGIN to END (a test compares them:
 // crates/kiseki-gcode/tests/resonance_towers.rs); nothing in it is

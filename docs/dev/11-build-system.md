@@ -10,7 +10,7 @@ remain the development path and give the same images.
 
 The user-facing reference, with every command and option, is
 [`fw/README.md`](../../fw/README.md) and the user guide's
-[Building firmware](../user/02-building-firmware.md). This chapter explains
+[Building firmware](../user/04-building-firmware.md). This chapter explains
 the mechanism.
 
 ## Two workspaces

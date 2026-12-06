@@ -49,7 +49,7 @@ on the build.
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with
-`cargo build-fw` (`docs/user/02-building-firmware.md`): `<board> --board`
+`cargo build-fw` (`docs/user/04-building-firmware.md`): `<board> --board`
 plus the option flags, `--set key=value` for bench options, `--features` for
 cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
 directory (relative to `fw/`, as before). The direct builds with `KISEKI_*`

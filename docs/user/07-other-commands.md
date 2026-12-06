@@ -2,7 +2,7 @@
 
 `kiseki-printer` runs one command against a printer and exits: it brings
 the printer up once, acts through the same command queue, emergency-stop
-latch and job runner as the daemon ([page 9](09-daemon.md)), and ends
+latch and job runner as the daemon ([page 9](06-running-kiseki.md)), and ends
 through the daemon's shutdown (every device halted, heaters off, motors
 released). With `--sim` every device of the config is simulated, running
 the same device logic as the firmware, in virtual time as fast as the
@@ -36,7 +36,7 @@ Options go before the command.
 | `--sim-start X,Y,Z` | where the simulated toolhead is before homing |
 | `--sim-bed-tilt C,BX,BY`, `--sim-bed-surface BOWL,TWIST,BUMPS` | an uneven simulated bed |
 | `--sim-pty`, `--sim-scale S` | with `--sim --realtime`: simulated devices on ptys |
-| `--unknown POLICY` | unknown G-code: `harmless` (default), `error`, `warn`, `ignore=M201,...` ([page 7](07-supported-gcode.md#everything-else-the-unknown-command-policy)) |
+| `--unknown POLICY` | unknown G-code: `harmless` (default), `error`, `warn`, `ignore=M201,...` ([page 7](08-supported-gcode.md#everything-else-the-unknown-command-policy)) |
 | `--stop-at-corners`, `--merge-tolerance U` | lookahead off; segment merge tolerance (microsteps, 0 to 1) |
 | `--allow-firmware-mismatch` | run against an image built for other options (a warning instead of a refusal; for tests) |
 | `--force-can-reset` | reset CAN node ids although another host seems active |
@@ -118,10 +118,10 @@ of machine time. A virtual-time run is too fast for keys: add `--pace 1`.
 * **Excluding an object**: in a file whose slicer labelled its objects,
   `kiseki-cli exclude NAME` (with `objects` to list them) or
   `EXCLUDE_OBJECT NAME=<name>` (a file or macro line here; the daemon
-  console during a print, [page 9](09-daemon.md#the-console-during-a-print))
+  console during a print, [page 9](06-running-kiseki.md#the-console-during-a-print))
   skips that object for the rest of the print. The job's output names the
   excluded objects at the end. Details:
-  [page 7](07-supported-gcode.md#object-labels-and-excluding-an-object).
+  [page 7](08-supported-gcode.md#object-labels-and-excluding-an-object).
 
 ## Homing
 
@@ -144,7 +144,7 @@ distance before the end of Z travel: check `kiseki-cli eddy status` on a
 new setup. Without `xy-position` the coil must be over the bed: right after
 X/Y homing it usually is not, so `G28` refuses Z there and names a `G1`
 that fixes it. The probe needs a calibration first
-([page 9](09-daemon.md#calibrating-the-eddy-probe)); on the simulator it
+([page 9](06-running-kiseki.md#calibrating-the-eddy-probe)); on the simulator it
 has one from its model.
 
 ## Z tilt and bed mesh
@@ -224,7 +224,7 @@ Reference: [`docs/monitor.md`](../monitor.md).
 * Pause does not park, retract or lift; no resume after a fault or power loss.
 * No rapid eddy scan for the mesh; no probe temperature compensation.
 * No calibration tool for input shaping. Pressure advance: the
-  `PA_TOWER` macro ([Macros](12-macros.md)).
+  `PA_TOWER` macro ([Macros](09-macros.md)).
 * No filament change or multiple tools. Excluding an object: the web
   Objects panel, `kiseki-cli exclude`, the API and the G-code line.
 * A heater other than `hotend` and `bed` has no G-code to set it yet.

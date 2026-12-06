@@ -353,7 +353,7 @@ in the AGENTS.md block produces a byte-identical ELF to the env-var build
 
 Places that name the variables and change in slice 5: the AGENTS.md check
 block and status text, `fw/README.md` (options table, Size), 
-`docs/user/02-building-firmware.md` (option tables, examples),
+`docs/user/04-building-firmware.md` (option tables, examples),
 `docs/user/03-*` flashing examples, `docs/hardware-test-queue.md` (every
 build command), `docs/dev/` build-system chapter, `docs/eddy-probe.md` and
 `docs/rp2040.md` "Firmware", `.claude/agents/bench.md` and
@@ -670,7 +670,7 @@ Unmeasured: none relevant.
 
 ## 10. Older text that disagrees
 
-- `fw/README.md`, `docs/user/02-building-firmware.md`: env vars are "the"
+- `fw/README.md`, `docs/user/04-building-firmware.md`: env vars are "the"
   build interface; after slice 5 they are the development override.
 - `fw/kiseki-fw-support/src/chip.rs` header: "Adding a family: an alias in
   `fw/.cargo/config.toml`..." becomes "a row in the `kiseki-board` table".

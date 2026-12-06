@@ -179,7 +179,7 @@ printer-config mode (the usual way): the options come from the config
   --device NAME the device (may be left out when the config has exactly one)
 
 board mode: a board with no printer config (an in-memory config with one device
-`main` on the board, its first link; docs/user/02-building-firmware.md)
+`main` on the board, its first link; docs/user/04-building-firmware.md)
   <board>       a board file, or the id of configs/boards/<id>.board.kdl
   --board       build the board itself
   --config-node KDL   one or more config nodes added to that config, repeatable, in order;
@@ -209,7 +209,7 @@ common:
                       (with --flash also the flash plan; with --elf the ELF's build hash
                       and whether it matches, no cargo command; nothing is touched)
 
-flash (docs/user/03-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
+flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
   --flash             build (or take --elf), then write the image to the device and check
                       that it comes back under its id with the image's build hash. Refused
                       while a daemon owns the device, while it moves, while a heater is on,

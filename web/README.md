@@ -3,7 +3,7 @@
 Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 (`src/routes.ts`): the live monitor (`#/monitor`, fed by
 `kiseki-monitor --web`; `docs/monitor.md`, "Web UI"), the control page
-(`#/control`, fed by `kiseki-printer`; `docs/user/09-daemon.md`) and the
+(`#/control`, fed by `kiseki-printer`; `docs/user/06-running-kiseki.md`) and the
 calibration page (`#/calibration`, fed by `kiseki-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`, the eddy probe first;
 `docs/eddy-calibration-daemon-proposal.md` section 15). Each page

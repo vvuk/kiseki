@@ -57,7 +57,7 @@ BTT Eddy USB mounted on the toolhead
 | Z moved, through the daemon | run |
 | extruder: direction and steps per mm, 100 mm of filament fed | run |
 | G-code motion | run: an XY square, moves through the daemon, and printed files (a square, a cube) with extrusion |
-| Z homing by the Eddy USB probe through the host relay | run through the daemon (then `kiseki-daemon`), with the earlier stepped approach: 60 homings (40 at 3 mm/s, 20 at 5 mm/s) after two fixes; before them 3 of 25 faulted (a clock-model limit, a trigger between two disarms). The continuous approach of [page 6](06-running-a-print.md) has not run on hardware. No overshoot or stop-latency figures |
+| Z homing by the Eddy USB probe through the host relay | run through the daemon (then `kiseki-daemon`), with the earlier stepped approach: 60 homings (40 at 3 mm/s, 20 at 5 mm/s) after two fixes; before them 3 of 25 faulted (a clock-model limit, a trigger between two disarms). The continuous approach of [page 6](07-other-commands.md) has not run on hardware. No overshoot or stop-latency figures |
 | sensorless homing, Z tilt, bed mesh, input shaping, pressure advance | **never run** |
 | CoreXY | **never run** |
 

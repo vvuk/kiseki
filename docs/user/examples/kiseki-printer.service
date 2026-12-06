@@ -1,4 +1,4 @@
-# Example systemd user unit for kiseki-printer (docs/user/09-daemon.md).
+# Example systemd user unit for kiseki-printer (docs/user/06-running-kiseki.md).
 # NOT RUN ON HARDWARE OR UNDER SYSTEMD YET (docs/hardware-test-queue.md).
 #
 # Install as ~/.config/systemd/user/kiseki-printer.service, adjust the

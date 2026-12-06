@@ -123,14 +123,14 @@ ratio of successive ripple heights, which a ruler cannot read; R1 leaves
 
 The first design said "no new Rust"; that was wrong (review F1). A macro
 can read only the axis limits and two extruder values from the config
-(`docs/user/12-macros.md`, "Printer state"), nothing of the limits in
+(`docs/user/09-macros.md`, "Printer state"), nothing of the limits in
 force, the planned speeds or the shapers; and nothing resets a shaper a
 job changed (the job resets only the toolhead limits:
 `crates/kiseki-gcode/src/job.rs:551,595`, `Machine::reset_toolhead_limits`).
 
 | piece | what | crates |
 |---|---|---|
-| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`; as built: `last_queued_move`, 2.5); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/12-macros.md` |
+| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`; as built: `last_queued_move`, 2.5); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/09-macros.md` |
 | shaper restore at job end (decision 9, DECIDED (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
 | `Machine::restore_shaping(saved)` | sets the shaping settings directly under the machine and queue locks when the queue is idle and empty (always true after a cancel, a halt or a fault, and after a finished job's drain), in any machine state, Faulted included; otherwise waits for rest like `set_input_shaper`. It does not go through `begin_drain`, which refuses a Faulted machine and returns a stop left from an abort (`machine.rs:2278-2287`) | `kiseki-machine` |
 | tests | a cancelled, an aborted and a faulted `SHAPER_TOWER` job leave the shapers that were in force before it; a band capped by the planner aborts with the message; `RINGING_RESULT` echoes the line for a known band | `kiseki-gcode` tests, sim |
@@ -164,7 +164,7 @@ config for the test when the macro warns.
   empties the queue. Pressure advance and the toolhead-limit reset are
   unchanged. Details: [host-architecture.md](host-architecture.md),
   "Input shaping and pressure advance".
-* **Macro names** ([user/12-macros.md](user/12-macros.md), "Printer
+* **Macro names** ([user/09-macros.md](user/09-macros.md), "Printer
   state"): `printer.toolhead.velocity` `.accel` `.square_corner_velocity`
   (`Machine::toolhead_limits`); `printer.config.kinematics.max_velocity`
   `.max_accel` `.square_corner_velocity` (constants from the config);
@@ -195,7 +195,7 @@ config for the test when the macro warns.
   and `trident-manta-ebb36.kdl` (a test keeps the two equal). Not in an
   included file: many tests copy the Trident config's text to a
   temporary directory, where an `include` beside it does not resolve. No
-  Rust changed; user doc [user/12-macros.md](user/12-macros.md) "Ringing
+  Rust changed; user doc [user/09-macros.md](user/09-macros.md) "Ringing
   tower", with the numbers for both printers.
 * **Geometry as 2.1**, counter-clockwise from the front-left corner, Z
   raised at that corner; side refused below `V_MAX²/A + 20`; band speeds
@@ -791,8 +791,8 @@ Each slice lands on its own.
 
 | # | slice | crates / files | size | depends on | bean |
 |---|---|---|---|---|---|
-| 1a | **R1 host support**: macro names for the limits in force, the config's kinematics limits, the last move's cruise speed and the shapers; job-scoped shaper restore (decision 9) with `Machine::restore_shaping`; tests | `kiseki-gcode`, `kiseki-machine`, `docs/user/12-macros.md` | about 350 | decision 9 | ksk-w4zz |
-| 1b | **R1 towers**: `RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT` macros in the Ender 3 and Trident configs (section 2.1 geometry, speed check, band formula); user doc; sim runs | `configs/printers/`, `docs/user/12-macros.md`, `kiseki-gcode` tests, `docs/config.md` | about 350 | 1a | new |
+| 1a | **R1 host support**: macro names for the limits in force, the config's kinematics limits, the last move's cruise speed and the shapers; job-scoped shaper restore (decision 9) with `Machine::restore_shaping`; tests | `kiseki-gcode`, `kiseki-machine`, `docs/user/09-macros.md` | about 350 | decision 9 | ksk-w4zz |
+| 1b | **R1 towers**: `RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT` macros in the Ender 3 and Trident configs (section 2.1 geometry, speed check, band formula); user doc; sim runs | `configs/printers/`, `docs/user/09-macros.md`, `kiseki-gcode` tests, `docs/config.md` | about 350 | 1a | new |
 | 2 | **Analysis library**: H1, coherence, orientation and scale, mode fit, shaper scoring, suggestion, config text; synthetic-data unit tests | `kiseki-machine` (`resonance.rs`, pure) | about 800 | none | ksk-uxk2 |
 | 3 | **Wire, device core, simulator**: proto types and keys (`SCHEMA_HASH` changes), fw-core `accel`, `kiseki-host` client, the sim plant event handler (single, two-mass, cross-axis), `kiseki-sim::accel`, config `accelerometer` and `resonance-test` nodes | `kiseki-proto`, `kiseki-fw-core`, `kiseki-host`, `kiseki-sim`, `kiseki-machine::sim`, `kiseki-config` | about 1300 | none | ksk-qrcv |
 | 4 | **Excitation generator and measurement run**: `excite.rs` (chirped triangle, pre-flight, stop), `MotorGen::add_cubic`, the queue's exclusive source; `Machine::resonance_measure`; `resonance.check` / `.measure` / `.last`, CLI; end-to-end virtual-time tests of section 5 | `kiseki-machine`, `kiseki-api`, `kiseki-printer`, `kiseki-cli` | about 1500 | 2, 3 | later |

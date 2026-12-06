@@ -163,7 +163,7 @@ copy pointers, so a new client cannot stall the monitor.
 
 A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
 Hash-routed app shell (`#/monitor`; `#/control` is the daemon's page,
-fed by `kiseki-printer` and not by the monitor: `docs/user/09-daemon.md`;
+fed by `kiseki-printer` and not by the monitor: `docs/user/06-running-kiseki.md`;
 a configuration section later). Colour has a fixed meaning: one colour per device on every chart,
 amber for a warning (guarantee line, a drop), red for a fault; series
 within one panel (motors, heaters) use a separate palette. Dark and light

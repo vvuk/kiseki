@@ -35,7 +35,7 @@ A bad word on a known command is an error whatever the policy
 | `M400` | | Wait for queued motion |
 | `M114` | | The queued position, `X:.. Y:.. Z:.. E:..`; an unhomed axis prints `?` |
 | `M220`, `M221` | `S<percent>` 1 to 1000 | Speed / flow factor for later moves |
-| `G10`, `G11` | none | Firmware retract / unretract by the extruder's `retraction` settings ([page 5](05-printer-configuration.md)): pull back `length`, raise Z by `z-hop`; `G11` lowers and pushes `length` plus `unretract-extra-length` back. A second `G10` (or a `G11` when not retracted) does nothing. The job's E and Z (`M114`) do not change. Refused without a `retraction` block, and when cold like any extrusion. `G10 P.. L..` and other forms with parameters are errors |
+| `G10`, `G11` | none | Firmware retract / unretract by the extruder's `retraction` settings ([page 5](03-printer-configuration.md)): pull back `length`, raise Z by `z-hop`; `G11` lowers and pushes `length` plus `unretract-extra-length` back. A second `G10` (or a `G11` when not retracted) does nothing. The job's E and Z (`M114`) do not change. Refused without a `retraction` block, and when cold like any extrusion. `G10 P.. L..` and other forms with parameters are errors |
 
 No inches, no plane selection: arcs are always in the XY plane, `G18` and
 `G19` are errors (`G18: only the XY plane (G17) is supported for arcs`).
@@ -131,7 +131,7 @@ any other, so the next `G11` does nothing.
 **Behaviour change:** `G10` and `G11` are not unknown commands any more,
 so `--unknown warn` and `ignore=G10,G11` no longer skip them. A file that
 uses them stops at the first `G10` unless the printer config has a
-`retraction` block in `extruder` ([page 5](05-printer-configuration.md));
+`retraction` block in `extruder` ([page 5](03-printer-configuration.md));
 add the block, or turn firmware retraction off in the slicer.
 
 ## Motors and recovery
@@ -227,7 +227,7 @@ SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=90: heater `chamber_heat`: tar
 | `Z_TILT_ADJUST` | none | Level the Z motors (`z-tilt`), then home Z again |
 | `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z` [`DISTANCE=<mm>`, signed; on a homed axis default half the axis away from the homing end; required on an unhomed axis] | Sensorless axes only: move at the homing speed with the drivers set up as for homing (DIAG armed as the stop), read the TMC2209's SG_RESULT during the move, print min/max/mean and a suggested `threshold` (a quarter of the lowest reading); drivers restored afterwards. At most the axis length (inside the limits if homed; unhomed, the position is unknown and only DIAG stops the move at an end, so without `DISTANCE` it is refused: place the carriage by hand and pass a short signed one); the axis is unhomed afterwards (on CoreXY, after a stall at an end, the other axis too: its belt motor ran into the end as well). Waits for queued motion. Soldered drivers and socket-line modules (Manta) alike (the Octopus board file has no DIAG routes yet, bean ksk-fork); refused if a motor of the axis is on another board than the DIAG ([TMC2209](../tmc2209.md) "Tuning the threshold") |
 | `BED_MESH_CALIBRATE`, `G29` | none | Probe the `bed-mesh` grid and apply it |
-| `BED_MESH_CALIBRATE` (part of the bed) | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>`, or `ADAPTIVE=1` [`ADAPTIVE_MARGIN=<mm>`, 0..100, default 0] | Probe only that rectangle, or only the running print's area (the box around the file's extruding moves, read before the file starts, plus the margin), at the config grid's spacing, at least 2 x 2 points; clipped to the config's region. Outside the measured part moves get its edge values. `ADAPTIVE=1` without a print area (console, no extruding move, a macro job) probes the whole region with a note (also when the file sets `G92 X`/`G92 Y` right after `G28`). `ADAPTIVE=0` is the whole region (`ADAPTIVE` takes the literal `0` or `1`, as `MOVE` of `SET_GCODE_OFFSET` does: a number rendered as `1.0` is refused); `G29` takes no parameters ([Running a print](06-running-a-print.md#z-tilt-and-bed-mesh)) |
+| `BED_MESH_CALIBRATE` (part of the bed) | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>`, or `ADAPTIVE=1` [`ADAPTIVE_MARGIN=<mm>`, 0..100, default 0] | Probe only that rectangle, or only the running print's area (the box around the file's extruding moves, read before the file starts, plus the margin), at the config grid's spacing, at least 2 x 2 points; clipped to the config's region. Outside the measured part moves get its edge values. `ADAPTIVE=1` without a print area (console, no extruding move, a macro job) probes the whole region with a note (also when the file sets `G92 X`/`G92 Y` right after `G28`). `ADAPTIVE=0` is the whole region (`ADAPTIVE` takes the literal `0` or `1`, as `MOVE` of `SET_GCODE_OFFSET` does: a number rendered as `1.0` is refused); `G29` takes no parameters ([Running a print](07-other-commands.md#z-tilt-and-bed-mesh)) |
 | `BED_MESH_CLEAR` | none | Drop the mesh (logical Z changes by the compensation that was in force) |
 | `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` | Pressure advance for moves queued after it (0 = off), without stopping the toolhead while advance (or an input shaper) is already on, `SMOOTH_TIME` does not grow beyond what the run started with and the extruder's limits can be held through the change (the toolhead may slow at that point, as at a corner); otherwise it waits for queued motion when it changes. No parameters: report |
 | `M900` | `K<s>` | `SET_PRESSURE_ADVANCE ADVANCE=<s>` |
@@ -245,7 +245,7 @@ Z_TILT_ADJUST FOO=1: Z_TILT_ADJUST: takes no parameters (found `FOO=1`); its set
 ## Object labels and excluding an object
 
 From a client: `kiseki-cli objects` lists the running print's objects and
-`kiseki-cli exclude NAME` cancels one ([page 9](09-daemon.md#excluding-an-object-through-the-api)).
+`kiseki-cli exclude NAME` cancels one ([page 9](06-running-kiseki.md#excluding-an-object-through-the-api)).
 
 A slicer that labels its objects lets you cancel one object of a running
 print while the rest of the plate prints. Turn it on in the slicer:
@@ -264,7 +264,7 @@ stops the job as an unknown command.
 | `EXCLUDE_OBJECT` | list the objects, one per line: `<name> [excluded] [current]` |
 
 `EXCLUDE_OBJECT` is accepted from the daemon console during a print
-([page 9](09-daemon.md#the-console-during-a-print)), in the file and in
+([page 9](06-running-kiseki.md#the-console-during-a-print)), in the file and in
 macros. It is refused for the last object still printing (`... is the
 last object still printing (...): cancel the job instead`), for a name the
 file does not define (the known names are listed), for a file without
@@ -320,7 +320,7 @@ What happens to the moves of an excluded object:
   deretraction after the object's end marker still runs; the file's E counting, the positions and the
   `G10`/`G11` state are followed as before, so a later `G11` still does
   what the file means. The risks of turning it off are on
-  [page 5](05-printer-configuration.md#exclude-object).
+  [page 5](03-printer-configuration.md#exclude-object).
 * Resuming: the first line after the object that moves X or Y (Z-only
   moves, E-only retractions and feed-rate lines in between are taken
   into account first) ends the stretch. The toolhead first rises to the
@@ -369,7 +369,7 @@ unknown-command policy, so a macro may take a name from the harmless
 list (`SET_PRINT_STATS_INFO`) and then runs instead of being skipped; it
 may not take the name of a command above (also not
 `EXCLUDE_OBJECT_DEFINE`, `_START`, `_END` or `EXCLUDE_OBJECT`: a config
-with such a macro does not load). See [Macros](12-macros.md).
+with such a macro does not load). See [Macros](09-macros.md).
 
 ## Everything else: the unknown-command policy
 
@@ -403,7 +403,7 @@ Motion queued before the offending line still runs out to rest.
 | fault | a device fault, a lost link | every device halted, homing lost; `recover` |
 
 During a print the daemon's console takes only a few lines
-([page 9](09-daemon.md#the-console-during-a-print)).
+([page 9](06-running-kiseki.md#the-console-during-a-print)).
 
 ## Slicer files
 
