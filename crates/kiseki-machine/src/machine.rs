@@ -2799,6 +2799,31 @@ impl Machine {
         Ok(out)
     }
 
+    /// StallGuard tuning helper (G-code `STALLGUARD_TUNE`, docs/tmc2209.md
+    /// "Tuning the threshold"): move sensorless axis `axis` by `distance`
+    /// mm (default: half the axis, away from the homing end; at most the
+    /// axis length, inside the limits if the axis is homed) at its homing
+    /// speed, with the drivers set up exactly as for its homing (chopper,
+    /// homing current; restored on every exit) and DIAG armed as the stop,
+    /// reading the DIAG stepper's SG_RESULT during the move. The axis is
+    /// unhomed afterwards. Refused for a driver on a socket line (no reads
+    /// during motion, bean ksk-exc3). Waits for queued motion first;
+    /// [`Machine::abort`] stops it (the fault path, as for homing).
+    pub fn stall_tune(
+        &self,
+        axis: Axis,
+        distance: Option<f64>,
+    ) -> Result<crate::StallTuneReport, MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("tune StallGuard")?;
+        g.begin_op()?;
+        g.eddy_probe_refuse_xy("tune StallGuard", axis != Axis::Z)?;
+        self.forget_tail();
+        g.last_dir = None;
+        g.stall_tune_run(axis, distance)
+    }
+
     /// Z tilt levelling (`z-tilt` in the config, G-code `Z_TILT_ADJUST`):
     /// probe the points, correct each Z motor alone, repeat until the
     /// probed heights agree within the tolerance, then home Z again. X, Y

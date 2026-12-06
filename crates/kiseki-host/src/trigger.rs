@@ -363,7 +363,17 @@ where
 
 /// A hook the wait for a triggered move calls on every pass (about every
 /// 0.5 ms) with the devices; an error ends the move like any other error
-/// (the group is stopped). It must not block (fire-and-forget sends only).
+/// (the group is stopped). It should not block: while it runs, the wait
+/// neither pumps events nor sends the host lifelines. A hook may block
+/// briefly only when the move's stop is local (the trigger armed on the
+/// device that drives every motor of the move, so no host relay or
+/// keepalive of the move waits on it), and only for a bounded time: the
+/// machine's SG_RESULT sampler (`kiseki-machine` `SgSampler`) makes up
+/// to two blocking register reads per pass under that rule, and stops
+/// after the first failed one, so the longest lifeline gap it adds is one
+/// client timeout (500 ms) plus a round trip, on top of
+/// [`crate::HOST_ALIVE_INTERVAL`]: under the 1 s minimum host-loss
+/// timeout (`HOST_TIMEOUT_MIN_MS`).
 pub type IdleHook<'a, L> = dyn FnMut(&mut [Device<L>]) -> Result<(), String> + 'a;
 
 /// [`run`] with an idle hook (the machine's periodic host tasks).

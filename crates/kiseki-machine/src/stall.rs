@@ -74,10 +74,29 @@ impl Inner {
                 es.name
             )));
         }
-        // The drivers to set up for the homing: the DIAG stepper switched
-        // to StealthChop if it prints in SpreadCycle, and with `current=`
-        // every motor of the axis (CoreXY: A and B both drive the move and
-        // both hit the end) at the homing current.
+        let label = format!("homing {axis}");
+        self.with_stall_drive(axis, &st, &label, |me| {
+            me.home_stall_inner(axis, &st, &h, es.device, es.index, moved)
+        })
+    }
+
+    /// Run `run` with the drivers of `axis` set up as for its sensorless
+    /// homing, and restore them afterwards on every exit (success, error,
+    /// cancel, fault, link loss). `label` starts every message ("homing
+    /// X"). Shared by homing and the StallGuard tuning helper, so both set
+    /// up and restore the drivers the same way.
+    pub(crate) fn with_stall_drive<T>(
+        &mut self,
+        axis: Axis,
+        st: &kiseki_config::StallConfig,
+        label: &str,
+        run: impl FnOnce(&mut Self) -> Result<T, MachineError>,
+    ) -> Result<T, MachineError> {
+        let cfg = self.cfg.clone();
+        // The drivers to set up: the DIAG stepper switched to StealthChop
+        // if it prints in SpreadCycle, and with `current=` every motor of
+        // the axis (CoreXY: A and B both drive the move and both hit the
+        // end) at the homing current.
         let plan: Vec<(usize, bool)> = cfg
             .steppers
             .iter()
@@ -103,7 +122,7 @@ impl Inner {
                 Ok(()) => applied.push((si, switch)),
                 Err(e) => {
                     let msg = format!(
-                        "homing {axis}: setting stepper `{}` to {what} for StallGuard: {}",
+                        "{label}: setting stepper `{}` to {what} for StallGuard: {}",
                         cfg.steppers[si].name, e.msg
                     );
                     setup_err = Some((msg, e.touched));
@@ -112,7 +131,7 @@ impl Inner {
             }
         }
         let r = match setup_err {
-            None => self.home_stall_inner(axis, &st, &h, es.device, es.index, moved),
+            None => run(self),
             Some((msg, false)) => Err(MachineError::Refused(msg)),
             Some((msg, true)) => {
                 // The motor was released (or its registers partly
@@ -144,10 +163,10 @@ impl Inner {
         if failed.is_empty() {
             // A halt or abort raised while the restore ran (it does not
             // look at the flag; the halt takes the lock once it is done):
-            // the homing was cut into, so never report success. The
+            // the operation was cut into, so never report success. The
             // drivers are already back at their config.
             if r.is_ok() {
-                self.abort_point(axis)?;
+                self.abort_check(label)?;
             }
             return r;
         }
@@ -156,7 +175,7 @@ impl Inner {
         // motor is energised.
         self.drivers_stale = true;
         let msg = format!(
-            "homing {axis}: {}; the drivers are set up again before the motors can be enabled (recover, then reload)",
+            "{label}: {}; the drivers are set up again before the motors can be enabled (recover, then reload)",
             failed.join("; ")
         );
         self.fault(msg.clone());
@@ -463,4 +482,468 @@ pub(crate) struct SwitchErr {
     pub touched: bool,
     /// What failed.
     pub msg: String,
+}
+
+/// Time between two SG_RESULT samples of the tuning helper (two register
+/// reads each: TSTEP, then SG_RESULT).
+pub(crate) const SG_SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Samples one tuning move must have room for at speed (the move must
+/// hold the homing speed for this many sample intervals).
+const SG_MIN_SAMPLES: u32 = 10;
+
+/// Most samples one tuning move keeps.
+const SG_SAMPLES_MAX: usize = 10_000;
+
+/// A TSTEP read slower than this skips its SG_RESULT read: one sampler
+/// pass then makes at most one slow read (a client timeout, 500 ms) plus
+/// this, which with the 250 ms lifeline interval keeps the host's gap to
+/// every device under the 1 s minimum host-loss timeout (the `IdleHook`
+/// contract, `kiseki-host` `trigger.rs`).
+const SG_READ_SLOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// SG_RESULT reads during a triggered move, polled from its wait loop.
+/// A sample counts only when the chip's own TSTEP (read just before) says
+/// the motor turns at least at `1 / (1 + 1/8)` of the homing speed:
+/// SG_RESULT is updated every full step and is unstable at low velocity
+/// (Rev. 1.09 pp. 59-60), so the acceleration and the deceleration are
+/// left out. The 1/8 margin covers the chip clock's spread (11.5..12.5
+/// MHz, p. 77) and TSTEP's 1/16 hysteresis (p. 28).
+pub(crate) struct SgSampler {
+    device: usize,
+    motor: u8,
+    tstep_max: u32,
+    last: Option<std::time::Instant>,
+    /// SG_RESULT values read at speed.
+    pub samples: Vec<u16>,
+    /// Reads taken below speed (not counted).
+    pub below_speed: usize,
+    /// TSTEP reads slower than [`SG_READ_SLOW`] (SG_RESULT not read).
+    pub slow: usize,
+    /// The first failed read; sampling stops there (the move goes on).
+    pub err: Option<HostError>,
+}
+
+impl SgSampler {
+    fn new(device: usize, motor: u8, tstep_cruise: u32) -> Self {
+        Self {
+            device,
+            motor,
+            tstep_max: tstep_cruise.saturating_add(tstep_cruise / 8),
+            last: None,
+            samples: Vec::new(),
+            below_speed: 0,
+            slow: 0,
+            err: None,
+        }
+    }
+
+    /// Take one sample if [`SG_SAMPLE_EVERY`] has passed: TSTEP, then
+    /// (at speed, and only if the TSTEP read took at most
+    /// [`SG_READ_SLOW`]) SG_RESULT. Blocking register reads of a round
+    /// trip each: the caller arms the trigger on the device that drives
+    /// every motor of the move, so the stop is local and no host relay or
+    /// keepalive of the move waits on this.
+    pub(crate) fn poll(
+        &mut self,
+        devs: &mut [kiseki_host::trigger::Device<kiseki_host::relay::HubLink>],
+        now: std::time::Instant,
+    ) {
+        if self.err.is_some() || self.samples.len() >= SG_SAMPLES_MAX {
+            return;
+        }
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < SG_SAMPLE_EVERY)
+        {
+            return;
+        }
+        self.last = Some(now);
+        let Some(d) = devs.get_mut(self.device) else {
+            return;
+        };
+        let c = &mut d.client;
+        let t0 = c.clock().now();
+        let t = match c.read_driver_reg(self.motor, kiseki_host::tmc2209::reg::TSTEP) {
+            Ok(t) => t,
+            Err(e) => {
+                self.err = Some(e);
+                return;
+            }
+        };
+        if c.clock().elapsed(t0) > SG_READ_SLOW {
+            // A slow bus: skip the second read so one pass of the wait
+            // loop stays bounded (the `IdleHook` contract).
+            self.slow += 1;
+            return;
+        }
+        if t > self.tstep_max {
+            self.below_speed += 1;
+            return;
+        }
+        match c.read_driver_reg(self.motor, kiseki_host::tmc2209::reg::SG_RESULT) {
+            // 10 bits, 0..510 (Rev. 1.09 p. 29).
+            Ok(sg) => self.samples.push((sg & 0x3FF) as u16),
+            Err(e) => self.err = Some(e),
+        }
+    }
+}
+
+/// Result of the StallGuard tuning helper ([`crate::Machine::stall_tune`]).
+#[derive(Debug, Clone)]
+pub struct StallTuneReport {
+    /// Axis.
+    pub axis: Axis,
+    /// The DIAG stepper whose SG_RESULT was read.
+    pub stepper: String,
+    /// Axis speed of the move (the homing speed within the limits), mm/s.
+    pub speed: f64,
+    /// Planned move, mm (signed, axis coordinates).
+    pub distance: f64,
+    /// Distance actually moved, mm (signed).
+    pub moved: f64,
+    /// SG_RESULT read at speed, in order.
+    pub samples: Vec<u16>,
+    /// Reads taken below speed (accelerating or decelerating), not in
+    /// `samples`.
+    pub below_speed: usize,
+    /// Reads skipped because the bus answered slowly (a TSTEP read over
+    /// 50 ms), not in `samples`.
+    pub slow_reads: usize,
+    /// DIAG fired and stopped the move (an axis end reached, or the
+    /// configured threshold fires running free).
+    pub stalled: bool,
+    /// The configured `threshold` (SGTHRS) the move ran with.
+    pub threshold: u8,
+}
+
+impl StallTuneReport {
+    /// Lowest SG_RESULT at speed.
+    pub fn min(&self) -> Option<u16> {
+        self.samples.iter().copied().min()
+    }
+
+    /// Highest SG_RESULT at speed.
+    pub fn max(&self) -> Option<u16> {
+        self.samples.iter().copied().max()
+    }
+
+    /// Mean SG_RESULT at speed.
+    pub fn mean(&self) -> Option<f64> {
+        (!self.samples.is_empty()).then(|| {
+            self.samples.iter().map(|&v| f64::from(v)).sum::<f64>() / self.samples.len() as f64
+        })
+    }
+
+    /// Largest threshold that does not fire at the lowest reading: DIAG
+    /// fires at `SG_RESULT <= 2 x SGTHRS` (Rev. 1.09 p. 29), so SGTHRS
+    /// must stay below `min / 2`. `None` without samples, at a lowest
+    /// reading under 3, or when DIAG stopped the move (the readings then
+    /// include the stall).
+    pub fn limit(&self) -> Option<u8> {
+        if self.stalled {
+            return None;
+        }
+        let m = self.min()?;
+        let l = (m.checked_sub(1)?) / 2;
+        (l >= 1).then(|| l.min(255) as u8)
+    }
+
+    /// Suggested `threshold`: a quarter of the lowest reading, so DIAG
+    /// fires at about half of it, a margin below the free-running band
+    /// for the load a stall adds (the datasheet's tuning procedure,
+    /// section 11.2, p. 59, then refines it on the machine). `None`
+    /// without samples, at a lowest reading under 4, or when DIAG stopped
+    /// the move.
+    pub fn suggested(&self) -> Option<u8> {
+        if self.stalled {
+            return None;
+        }
+        let s = self.min()? / 4;
+        (s >= 1).then(|| s.min(255) as u8)
+    }
+}
+
+impl Inner {
+    /// [`crate::Machine::stall_tune`] under the lock.
+    pub(crate) fn stall_tune_run(
+        &mut self,
+        axis: Axis,
+        distance: Option<f64>,
+    ) -> Result<StallTuneReport, MachineError> {
+        let label = format!("stallguard tune {axis}");
+        let refuse = |m: String| MachineError::Refused(format!("{label}: {m}"));
+        let cfg = self.cfg.clone();
+        let ac = cfg.axis(axis);
+        let (Some(st), Some(h)) = (ac.stall.clone(), ac.homing.clone()) else {
+            return Err(refuse(
+                "the axis has no sensorless homing (`endstop stall=\"<stepper>\"`)".into(),
+            ));
+        };
+        let s = cfg.steppers[st.stepper].clone();
+        if let Some(sock) = s.driver.as_ref().and_then(|d| d.socket.clone()) {
+            return Err(refuse(format!(
+                "stepper `{}` is a module in socket `{sock}`: its register line is a software UART that runs only while the device is quiet (docs/tmc2209.md \"Socket lines\"), so SG_RESULT cannot be read during the move; a read after the stop only returns the value of the last full step of the deceleration, at a speed where StallGuard is unstable (TMC2209 datasheet Rev. 1.09 pp. 59-60). Reading during motion needs bean ksk-exc3",
+                s.name
+            )));
+        }
+        let Some(es) = ac.endstop.clone() else {
+            return Err(refuse("no DIAG input".into()));
+        };
+        let members = self.kin.axis_motors(axis);
+        if let Some(&i) = members
+            .iter()
+            .find(|&&i| self.motors[i].device != es.device)
+        {
+            return Err(refuse(format!(
+                "a motor of the axis ({}) is on device `{}`, the DIAG on `{}`: the SG_RESULT reads would delay the host's stop relay; the helper needs every motor of the axis on the DIAG's device",
+                cfg.steppers
+                    .iter()
+                    .find(|st| st.motor.device == self.motors[i].device
+                        && st.motor.index == self.motors[i].index)
+                    .map_or("?", |st| st.name.as_str()),
+                cfg.devices[self.motors[i].device].name,
+                cfg.devices[es.device].name
+            )));
+        }
+        let dir = if h.direction == Direction::Min {
+            -1.0
+        } else {
+            1.0
+        };
+        let span = ac.max - ac.min;
+        let ai = axis.index();
+        // An unhomed Z that homes to max: the default (away from the homing
+        // end) moves toward the nozzle-bed contact from an unknown
+        // position, with only Z StallGuard (unreliable on lead screws) as
+        // the stop. Homing never moves an unhomed Z that way; neither does
+        // a default here.
+        if distance.is_none() && axis == Axis::Z && !self.homed[ai] && dir > 0.0 {
+            return Err(refuse(
+                "Z is not homed and homes to max, so the default move would go toward the bed from an unknown position: position Z by hand and pass an explicit DISTANCE well inside the free travel".into(),
+            ));
+        }
+        // Default: away from the homing end, half the axis.
+        let d = distance.unwrap_or(-dir * span / 2.0);
+        if !d.is_finite() || d == 0.0 || d.abs() > span {
+            return Err(refuse(format!(
+                "DISTANCE={d}: must be a distance other than 0 of at most the axis length {span} mm"
+            )));
+        }
+        if self.homed[ai] {
+            let to = self.toolhead()[ai] + d;
+            if !(to >= ac.min && to <= ac.max) {
+                return Err(refuse(format!(
+                    "the move to {to:.2} leaves the axis limits {}..{}",
+                    ac.min, ac.max
+                )));
+            }
+        }
+        let mut u = [0.0; 3];
+        u[ai] = 1.0;
+        let (v, a) = self.limits(u, h.speed, Some(h.accel));
+        let prof = planner::plan(d.abs(), v, a).map_err(&refuse)?;
+        let hold = SG_SAMPLE_EVERY.as_secs_f64() * SG_MIN_SAMPLES as f64;
+        if prof.tc < hold {
+            return Err(refuse(format!(
+                "{:.1} mm is too short to reach the homing speed {v} mm/s and hold it for {hold} s ({SG_MIN_SAMPLES} samples): at least {:.1} mm",
+                d.abs(),
+                prof.accel * prof.ta * prof.ta + v * hold
+            )));
+        }
+        self.plan_triggered(axis, d, h.speed, h.accel)
+            .map_err(&refuse)?;
+        let (_, _, active) = self
+            .endstop_state(axis)?
+            .ok_or_else(|| refuse("no DIAG input".into()))?;
+        if active {
+            let why = self.driver_status_text(st.stepper);
+            return Err(refuse(format!(
+                "the DIAG of stepper `{}` ({}) reads active at standstill: a driver error, a wiring or jumper fault{why}",
+                s.name, es.name
+            )));
+        }
+        // Motor speed of the DIAG stepper at the axis speed (CoreXY: the
+        // axis's share of the motor).
+        let share = s.role.row()[ai].abs();
+        let tstep = kiseki_host::tmc2209::tstep(v * share / s.rotation_distance, s.full_steps);
+        let sampler = SgSampler::new(s.motor.device, s.motor.index, tstep);
+        self.with_stall_drive(axis, &st, &label, |me| {
+            me.stall_tune_inner(axis, &label, d, &h, &es, sampler, v, &st, &s.name)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stall_tune_inner(
+        &mut self,
+        axis: Axis,
+        label: &str,
+        d: f64,
+        h: &kiseki_config::HomingConfig,
+        es: &kiseki_config::EndstopConfig,
+        mut sampler: SgSampler,
+        speed: f64,
+        st: &kiseki_config::StallConfig,
+        sname: &str,
+    ) -> Result<StallTuneReport, MachineError> {
+        let ai = axis.index();
+        let cond = TriggerCondition::Digital {
+            input: es.index,
+            level: true,
+            min_ticks: 0,
+        };
+        let was = self.homed[ai];
+        let start = self.toolhead()[ai];
+        let mut clock_retries = 0;
+        let rep = loop {
+            // The move may end anywhere (DIAG, a fault): the axis is
+            // unhomed from here on.
+            self.homed[ai] = false;
+            match self.triggered_sampled(
+                axis,
+                d,
+                h.speed,
+                h.accel,
+                es.device,
+                cond,
+                0.0,
+                Some(&mut sampler),
+            ) {
+                Ok((rep, members)) => {
+                    for (r, &i) in rep.motors.iter().zip(&members) {
+                        self.motors[i].raw = r.final_position;
+                    }
+                    break rep;
+                }
+                Err(TrigErr::Refused(e)) => {
+                    self.homed[ai] = was;
+                    return Err(e);
+                }
+                Err(TrigErr::Host(HostError::ClockQuality { .. })) if clock_retries < 3 => {
+                    clock_retries += 1;
+                }
+                Err(TrigErr::Host(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                })) => {
+                    // Checked before anything is armed or sent.
+                    self.homed[ai] = was;
+                    return Err(MachineError::Refused(format!(
+                        "{label}: clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {clock_retries} retries; try again",
+                        self.cfg.devices[device].name,
+                        self.clock_limit(device)
+                    )));
+                }
+                Err(TrigErr::Host(e)) => {
+                    let msg = format!("{label}: the move failed: {e}");
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(msg));
+                }
+            }
+        };
+        let stalled = match &rep.outcome {
+            Outcome::Triggered => {
+                // DIAG also shows driver errors (Rev. 1.09 fig. 15.1, p. 69).
+                if let Err(why) = self.stall_driver_clean(st.stepper) {
+                    let msg = format!(
+                        "{label}: the DIAG of stepper `{sname}` fired, but {why}: a driver error"
+                    );
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(msg));
+                }
+                true
+            }
+            Outcome::NotTriggered if Self::ended_early(&rep) => {
+                return Err(self.halted_approach(label, &rep));
+            }
+            Outcome::NotTriggered => false,
+            Outcome::AlreadyTriggered => {
+                // The device refuses to start a move whose condition holds
+                // at arm time: nothing moved, so a refusal, and the homed
+                // state (with it the G-code layer's G92 offset) stays.
+                self.homed[ai] = was;
+                return Err(MachineError::Refused(format!(
+                    "{label}: the DIAG of stepper `{sname}` was active when the stop was armed (at standstill): driver error or wiring; see `driver status`"
+                )));
+            }
+            Outcome::Fault(f) => {
+                let msg = format!("{label}: device fault {:?} on {:?}", f.code, f.source);
+                self.fault(msg.clone());
+                return Err(MachineError::Faulted(msg));
+            }
+            Outcome::StopUnconfirmed(_) | Outcome::StoppedAtDeadline => {
+                let msg = format!("{label}: stop not confirmed ({:?})", rep.outcome);
+                self.fault(msg.clone());
+                return Err(MachineError::Faulted(msg));
+            }
+        };
+        self.abort_check(label)?;
+        if let Some(e) = sampler.err.take() {
+            return Err(MachineError::Device {
+                device: self.cfg.devices[sampler.device].name.clone(),
+                source: HostError::Invalid(format!(
+                    "{label}: reading SG_RESULT of stepper `{sname}` failed after {} samples: {e}",
+                    sampler.samples.len()
+                )),
+            });
+        }
+        Ok(StallTuneReport {
+            axis,
+            stepper: sname.to_string(),
+            speed,
+            distance: d,
+            moved: self.toolhead()[ai] - start,
+            samples: sampler.samples,
+            below_speed: sampler.below_speed,
+            slow_reads: sampler.slow,
+            stalled,
+            threshold: st.threshold,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rep(samples: &[u16]) -> StallTuneReport {
+        StallTuneReport {
+            axis: Axis::X,
+            stepper: "x".into(),
+            speed: 40.0,
+            distance: 100.0,
+            moved: 100.0,
+            samples: samples.to_vec(),
+            below_speed: 0,
+            slow_reads: 0,
+            stalled: false,
+            threshold: 60,
+        }
+    }
+
+    #[test]
+    fn summary_limit_and_suggestion() {
+        let r = rep(&[200, 180, 190]);
+        assert_eq!((r.min(), r.max()), (Some(180), Some(200)));
+        assert!((r.mean().unwrap() - 190.0).abs() < 1e-9);
+        // 2 x 89 = 178 < 180: never fires running free; 90 would (180).
+        assert_eq!(r.limit(), Some(89));
+        assert_eq!(r.suggested(), Some(45));
+        let r = rep(&[]);
+        assert_eq!(
+            (r.min(), r.mean(), r.limit(), r.suggested()),
+            (None, None, None, None)
+        );
+        assert_eq!(rep(&[3]).limit(), Some(1));
+        assert_eq!(rep(&[2]).limit(), None);
+        assert_eq!(rep(&[0]).limit(), None);
+        assert_eq!(rep(&[3]).suggested(), None);
+        assert_eq!(rep(&[4]).suggested(), Some(1));
+        assert_eq!(rep(&[510]).limit(), Some(254));
+        assert_eq!(rep(&[510]).suggested(), Some(127));
+        let mut r = rep(&[200, 180]);
+        r.stalled = true;
+        assert_eq!((r.limit(), r.suggested()), (None, None), "stalled");
+        assert_eq!(r.min(), Some(180));
+    }
 }

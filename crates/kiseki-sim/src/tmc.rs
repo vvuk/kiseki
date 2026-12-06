@@ -23,9 +23,17 @@
 //! StealthChop (`GCONF.en_SpreadCycle` = 0), with `SGTHRS` > 0 and
 //! `TCOOLTHRS >= TSTEP > TPWMTHRS`; the caller says whether the motor is
 //! blocked (at an axis end) and gives its TSTEP ([`tstep_of`], computed
-//! here from the step rate, independent of the host's code). No SG_RESULT
-//! curve, no load model; [`StallFault`] injects "never stalls" and "stalls
-//! at once". A driver error ([`DriverFlag`], injected to fire once the
+//! here from the step rate, independent of the host's code). [`StallFault`]
+//! injects "never stalls" and "stalls at once".
+//!
+//! `SG_RESULT` (0x41, Rev. 1.09 p. 29) is a minimal model for the tuning
+//! helper, not a motor: updated on every [`SimTmc2209::diag`] call while
+//! the motor moves enabled in StealthChop (the chip updates it every full
+//! step, p. 59) and held otherwise. Running free it is
+//! [`sg_free`] of the full-step rate and IRUN (rises with speed, falls with
+//! current, at most 510); blocked (or with `StallsImmediately`) 0, which is
+//! below every `2 x SGTHRS`, as the DIAG model stalls. It does not drive
+//! DIAG, which keeps following `blocked` alone. A driver error ([`DriverFlag`], injected to fire once the
 //! motor moves) sets its GSTAT/DRV_STATUS bits and drives DIAG high, as
 //! DIAG shows errors too (Rev. 1.09 fig. 15.1, p. 69).
 
@@ -168,6 +176,20 @@ pub struct SimTmc2209 {
     error_latched: bool,
     /// DRV_STATUS error bits of the latched error.
     drv_error_bits: u32,
+    /// SG_RESULT as last updated.
+    sg_result: u32,
+}
+
+/// Simulated free-running SG_RESULT at `full_steps_per_s` and current
+/// scale `irun`: `full_steps_per_s x 16 / (irun + 1)`, rounded, at most
+/// 510 (the register's range, Rev. 1.09 p. 58). 200 full steps/s (1 rev/s)
+/// at IRUN 15 reads 200.
+pub fn sg_free(full_steps_per_s: f64, irun: u32) -> u32 {
+    let v = full_steps_per_s.abs() * 16.0 / f64::from(irun.min(31) + 1);
+    if !v.is_finite() {
+        return 0;
+    }
+    v.round().clamp(0.0, 510.0) as u32
 }
 
 /// Is `reg` readable? (R, RW and R+WC registers in the register map.)
@@ -205,6 +227,7 @@ impl SimTmc2209 {
             fault_after_stall: None,
             error_latched: false,
             drv_error_bits: 0,
+            sg_result: 0,
         }
     }
 
@@ -294,6 +317,7 @@ impl SimTmc2209 {
         {
             self.raise(f);
         }
+        self.update_sg(blocked, tstep);
         if self.error_latched && self.enabled {
             return true;
         }
@@ -311,6 +335,31 @@ impl SimTmc2209 {
         stall
     }
 
+    /// SG_RESULT update: only while moving enabled in StealthChop
+    /// (StallGuard4 is StealthChop only, Rev. 1.09 p. 58), else held.
+    fn update_sg(&mut self, blocked: bool, tstep: u32) {
+        if !self.enabled
+            || self.fault == TmcFault::Unpowered
+            || self.raw(reg::GCONF) & (1 << 2) != 0
+            || tstep >= TSTEP_STANDSTILL
+            || tstep == 0
+        {
+            return;
+        }
+        let stall = match self.stall_fault {
+            StallFault::None => blocked,
+            StallFault::NeverStalls => false,
+            StallFault::StallsImmediately => true,
+        };
+        self.sg_result = if stall {
+            0
+        } else {
+            // TSTEP = fCLK / f256STEP (p. 28): full steps/s = fCLK / (256 TSTEP).
+            let fs = FCLK_HZ / (256.0 * f64::from(tstep));
+            sg_free(fs, (self.raw(reg::IHOLD_IRUN) >> 8) & 0x1F)
+        };
+    }
+
     /// `DRV_STATUS.CS_ACTUAL` as a read would report it: IRUN while the
     /// driver is enabled, 0 when not. A current scale, not a current: the
     /// current also depends on `CHOPCONF.vsense` and the sense resistor.
@@ -325,6 +374,7 @@ impl SimTmc2209 {
         match r {
             reg::IFCNT => u32::from(self.ifcnt),
             reg::TSTEP => self.tstep,
+            reg::SG_RESULT => self.sg_result,
             // VERSION 0x21 (p. 25), ENN (bit 0: 1 = disabled), others 0.
             reg::IOIN => (0x21 << 24) | u32::from(!self.enabled),
             reg::DRV_STATUS => {
@@ -541,6 +591,36 @@ mod tests {
         assert_eq!(c.fault, TmcFault::None);
         assert!(c.diag(true, 100));
         assert_eq!(c.fault, TmcFault::DropWrites);
+        // SG_RESULT: held at 0 until the motor moves in StealthChop; free
+        // running from speed and IRUN; 0 when blocked; held at standstill.
+        let mut c = SimTmc2209::new(0);
+        c.enabled = true;
+        c.write(reg::IHOLD_IRUN, 15 << 8);
+        assert_eq!(c.read(reg::SG_RESULT), 0);
+        // 200 full steps/s: TSTEP 12 MHz / (256 x 200) = 234.375.
+        c.diag(false, 234);
+        let sg = c.read(reg::SG_RESULT);
+        assert!((199..=201).contains(&sg), "{sg}");
+        assert_eq!(sg_free(200.0, 15), 200);
+        assert_eq!(sg_free(200.0, 31), 100);
+        assert_eq!(sg_free(1e6, 0), 510);
+        c.diag(false, TSTEP_STANDSTILL);
+        assert_eq!(c.read(reg::SG_RESULT), sg, "held at standstill");
+        c.diag(true, 234);
+        assert_eq!(c.read(reg::SG_RESULT), 0, "blocked");
+        c.diag(false, 117);
+        assert!(c.read(reg::SG_RESULT) > sg, "faster: higher");
+        c.write(reg::GCONF, 1 << 2);
+        let held = c.read(reg::SG_RESULT);
+        c.diag(true, 234);
+        assert_eq!(c.read(reg::SG_RESULT), held, "SpreadCycle: not updated");
+        c.write(reg::GCONF, 0);
+        c.stall_fault = StallFault::NeverStalls;
+        c.diag(true, 234);
+        assert_eq!(c.read(reg::SG_RESULT), sg, "never stalls");
+        c.stall_fault = StallFault::StallsImmediately;
+        c.diag(false, 234);
+        assert_eq!(c.read(reg::SG_RESULT), 0, "stalls at once");
         // TSTEP from the step rate: 200 full steps at 1 rev/s, 16
         // microsteps: 3200 microsteps/s -> 12 MHz x 16 / (256 x 3200).
         assert_eq!(tstep_of(3200.0, 16), 234);

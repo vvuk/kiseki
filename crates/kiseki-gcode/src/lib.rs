@@ -209,6 +209,15 @@ pub enum Command {
     ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
     ZTiltAdjust,
+    /// STALLGUARD_TUNE AXIS= [DISTANCE=]: read SG_RESULT during a move at
+    /// the homing speed and suggest a `threshold` (docs/tmc2209.md).
+    StallGuardTune {
+        /// `AXIS=`.
+        axis: Axis,
+        /// `DISTANCE=`, mm, signed (`None`: half the axis, away from the
+        /// homing end).
+        distance: Option<f64>,
+    },
     /// BED_MESH_CALIBRATE, G29: over what.
     BedMeshCalibrate(MeshRequest),
     /// BED_MESH_CLEAR.
@@ -1079,6 +1088,102 @@ fn parse_temperature_wait(args: &[Arg]) -> Result<Command, String> {
     })
 }
 
+fn parse_stallguard_tune(args: &[Arg]) -> Result<Command, String> {
+    const NAME: &str = "STALLGUARD_TUNE";
+    const USAGE: &str = "STALLGUARD_TUNE AXIS=<X|Y|Z> [DISTANCE=<mm>]";
+    let (mut axis, mut distance) = (None, None);
+    for (k, v) in kv(NAME, args, &["AXIS"], USAGE)? {
+        match k.to_ascii_uppercase().as_str() {
+            "AXIS" => {
+                if axis.is_some() {
+                    return Err(format!("{NAME}: `{k}` given twice"));
+                }
+                axis = Some(match v.to_ascii_uppercase().as_str() {
+                    "X" => Axis::X,
+                    "Y" => Axis::Y,
+                    "Z" => Axis::Z,
+                    _ => return Err(format!("{NAME}: AXIS is X, Y or Z, not `{v}`")),
+                });
+            }
+            "DISTANCE" => {
+                if distance.is_some() {
+                    return Err(format!("{NAME}: `{k}` given twice"));
+                }
+                let bad =
+                    || format!("{NAME}: DISTANCE must be a distance in mm other than 0, got `{v}`");
+                let d = finite(&v, bad)?;
+                if d == 0.0 {
+                    return Err(bad());
+                }
+                distance = Some(d);
+            }
+            _ => return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})")),
+        }
+    }
+    let axis = axis.ok_or_else(|| format!("{NAME}: AXIS is required ({USAGE})"))?;
+    Ok(Command::StallGuardTune { axis, distance })
+}
+
+/// The reply of `STALLGUARD_TUNE`.
+pub fn format_stall_tune(r: &kiseki_machine::StallTuneReport) -> String {
+    let mut out = vec![format!(
+        "stallguard-tune {}: stepper `{}` at {:.1} mm/s, moved {:.2} of {:.2} mm; the axis is unhomed",
+        r.axis, r.stepper, r.speed, r.moved, r.distance
+    )];
+    match (r.min(), r.max(), r.mean()) {
+        (Some(lo), Some(hi), Some(mean)) => out.push(format!(
+            "SG_RESULT at speed: {} samples, min {lo}, max {hi}, mean {mean:.1} ({} more read below speed, not counted)",
+            r.samples.len(),
+            r.below_speed
+        )),
+        _ => out.push(format!(
+            "SG_RESULT: no sample at speed ({} read below speed)",
+            r.below_speed
+        )),
+    }
+    if r.slow_reads > 0 {
+        out.push(format!(
+            "{} skipped: the driver bus answered slowly (a TSTEP read over 50 ms)",
+            r.slow_reads
+        ));
+    }
+    if r.stalled {
+        out.push(format!(
+            "DIAG fired after {:.2} mm and stopped the move: the axis reached an end, or threshold={} fires running free (lower it); the readings include the stall, so no suggestion. To run again with a lower threshold, place the carriage by hand away from the ends and pass a short explicit DISTANCE well inside the free travel: a low threshold may not stop the move at an end",
+            r.moved.abs(),
+            r.threshold
+        ));
+    }
+    let now = format!(
+        "threshold={} now: DIAG fires at SG_RESULT <= {}",
+        r.threshold,
+        2 * u16::from(r.threshold)
+    );
+    match (r.suggested(), r.limit(), r.min()) {
+        (Some(s), Some(l), Some(lo)) => {
+            let fits = if r.threshold <= l {
+                "below the lowest reading"
+            } else {
+                "at or above the lowest reading: it would fire running free"
+            };
+            out.push(format!("{now} ({fits})"));
+            out.push(format!(
+                "suggested: threshold={s} (DIAG at SG_RESULT <= {}, half the lowest reading {lo}); keep it at most {l}, then check homing at 75 % to 150 % of the speed (TMC2209 datasheet Rev. 1.09 section 11.2)",
+                2 * u16::from(s)
+            ));
+            out.push(
+                "the readings are free running only if the carriage stayed clear of the ends: they are not valid if the motor ran into an end without DIAG stopping it (it grinds there and reads low), which this helper cannot tell".into(),
+            );
+        }
+        _ if r.stalled => out.push(now),
+        _ => {
+            out.push(now);
+            out.push("no suggestion: too few or too low readings at speed (a longer DISTANCE, a higher homing speed, or check the motor and the DIAG stepper)".into());
+        }
+    }
+    out.join("\n")
+}
+
 fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
@@ -1222,6 +1327,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
             Ok(Command::SetGcodeOffset { change, move_now })
         }
         "FORCE_MOVE" => parse_force_move(args),
+        "STALLGUARD_TUNE" => parse_stallguard_tune(args),
         "SET_VELOCITY_LIMIT" => parse_velocity_limit(args),
         "SET_PRESSURE_ADVANCE" | "SET_INPUT_SHAPER" => extended(name, args),
         _ => Ok(Command::Unknown(name.to_string())),
@@ -1863,6 +1969,22 @@ impl Interpreter {
                     "force-move: {:.3} mm; moved axes are unhomed",
                     r.distance
                 )));
+            }
+            Command::StallGuardTune { axis, distance } => {
+                // A flush point like G28 (`stall_tune` waits for the queue).
+                let r = m.stall_tune(axis, distance);
+                // The axis is unhomed after the move (also after a fault
+                // mid-move); its G92 offset no longer applies. A refusal
+                // leaves the homed state as it was.
+                let i = axis.index();
+                if !m.homed()[i] {
+                    self.offset[i] = 0.0;
+                    self.offset_applied[i] = 0.0;
+                    if axis == Axis::Z {
+                        self.hop = 0.0;
+                    }
+                }
+                return Ok(Some(format_stall_tune(&r?)));
             }
             Command::ZTiltAdjust => {
                 // A flush point like G28: queued motion runs to its end.
@@ -3169,6 +3291,84 @@ mod tests {
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parses_stallguard_tune() {
+        assert_eq!(
+            parse_line("STALLGUARD_TUNE AXIS=x").unwrap(),
+            Some(Command::StallGuardTune {
+                axis: Axis::X,
+                distance: None
+            })
+        );
+        assert_eq!(
+            parse_line("stallguard_tune axis=Y distance=-40").unwrap(),
+            Some(Command::StallGuardTune {
+                axis: Axis::Y,
+                distance: Some(-40.0)
+            })
+        );
+        for bad in [
+            "STALLGUARD_TUNE",
+            "STALLGUARD_TUNE AXIS=E",
+            "STALLGUARD_TUNE AXIS=X DISTANCE=0",
+            "STALLGUARD_TUNE AXIS=X DISTANCE=abc",
+            "STALLGUARD_TUNE AXIS=X AXIS=Y",
+            "STALLGUARD_TUNE AXIS=X SPEED=40",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn formats_the_stall_tune_report() {
+        let mut r = kiseki_machine::StallTuneReport {
+            axis: Axis::X,
+            stepper: "stepper-x".into(),
+            speed: 50.0,
+            distance: 100.0,
+            moved: 100.0,
+            samples: vec![200, 180, 190],
+            below_speed: 4,
+            slow_reads: 0,
+            stalled: false,
+            threshold: 95,
+        };
+        let t = format_stall_tune(&r);
+        assert!(
+            t.contains("3 samples, min 180, max 200, mean 190.0 (4 more read below speed"),
+            "{t}"
+        );
+        assert!(t.contains("threshold=95 now: DIAG fires at SG_RESULT <= 190 (at or above the lowest reading: it would fire running free)"), "{t}");
+        assert!(t.contains("suggested: threshold=45 (DIAG at SG_RESULT <= 90, half the lowest reading 180); keep it at most 89"), "{t}");
+        r.stalled = true;
+        r.moved = 40.0;
+        let t = format_stall_tune(&r);
+        assert!(t.contains("DIAG fired after 40.00 mm"), "{t}");
+        assert!(
+            t.contains("short explicit DISTANCE") && t.contains("may not stop the move at an end"),
+            "the stall line says how to rerun with a lower threshold: {t}"
+        );
+        assert!(!t.contains("suggested"), "{t}");
+        r.stalled = false;
+        r.samples.clear();
+        let t = format_stall_tune(&r);
+        assert!(
+            t.contains("no sample at speed") && t.contains("no suggestion"),
+            "{t}"
+        );
+        assert!(!t.contains("answered slowly"), "{t}");
+        r.slow_reads = 7;
+        let t = format_stall_tune(&r);
+        assert!(
+            t.contains("7 skipped: the driver bus answered slowly"),
+            "{t}"
+        );
+        // Without a stall the reply still says what the readings cannot show.
+        r.samples = vec![200, 180, 190];
+        let t = format_stall_tune(&r);
+        assert!(t.contains("not valid if the motor ran into an end"), "{t}");
     }
 
     #[test]

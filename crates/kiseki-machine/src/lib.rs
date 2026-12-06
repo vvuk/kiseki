@@ -73,3 +73,4 @@ pub use queue::{
     ActionContext, AllowExtrusion, CapturedMove, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats,
     PENDING_AHEAD, PeriodicTask, PrintAction, QueueHealth, QueueOptions,
 };
+pub use stall::StallTuneReport;

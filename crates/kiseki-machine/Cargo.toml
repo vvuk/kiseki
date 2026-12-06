@@ -44,6 +44,10 @@ name = "sensorless"
 required-features = ["sim"]
 
 [[test]]
+name = "stall_tune"
+required-features = ["sim"]
+
+[[test]]
 name = "bringup"
 required-features = ["sim"]
 

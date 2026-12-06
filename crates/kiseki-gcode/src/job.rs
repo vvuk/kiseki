@@ -1478,6 +1478,7 @@ fn command_name(c: &Command) -> String {
         Command::Recover => "M999".into(),
         Command::ForceMove(..) => "FORCE_MOVE".into(),
         Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
+        Command::StallGuardTune { .. } => "STALLGUARD_TUNE".into(),
         Command::BedMeshCalibrate(_) => "BED_MESH_CALIBRATE".into(),
         Command::BedMeshClear => "BED_MESH_CLEAR".into(),
         Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),

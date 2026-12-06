@@ -442,3 +442,79 @@ fn force_move_moves_unhomed_and_unhomes() {
     drop(m);
     sim.stop();
 }
+
+/// `STALLGUARD_TUNE` on the Ender 3 with X sensorless (shared UART): the
+/// reply has the SG_RESULT summary and a suggested threshold, X is unhomed
+/// afterwards (M114 says so), and a parse error names the usage.
+#[test]
+fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
+    let t =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replace("jumper \"X-DIAG\" off", "jumper \"X-DIAG\" on")
+            .replacen(
+                "endstop \"main:X-STOP\" trigger=\"high\"",
+                "endstop stall=\"stepper-x\" threshold=60",
+                1,
+            )
+            .replacen("        second-speed 5\n", "", 1);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gcode-stallguard-tune");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, t).unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &f,
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(1)),
+            start: Some([30.0, 30.0, 4.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28 X", 2).unwrap();
+    let r = it
+        .run_line(&m, "STALLGUARD_TUNE AXIS=X DISTANCE=80", 3)
+        .unwrap()
+        .unwrap();
+    assert!(
+        r.starts_with(
+            "stallguard-tune X: stepper `stepper-x` at 50.0 mm/s, moved 80.00 of 80.00 mm"
+        ),
+        "{r}"
+    );
+    assert!(r.contains("SG_RESULT at speed: "), "{r}");
+    assert!(
+        r.contains("threshold=60 now: DIAG fires at SG_RESULT <= 120 (below the lowest reading)"),
+        "{r}"
+    );
+    assert!(r.contains("suggested: threshold="), "{r}");
+    assert!(
+        (sim.toolhead()[0] - 85.0).abs() < 0.05,
+        "{:?}",
+        sim.toolhead()
+    );
+    let p = it.run_line(&m, "M114", 4).unwrap().unwrap();
+    assert!(p.contains("not homed: X"), "{p}");
+    match it.run_line(&m, "STALLGUARD_TUNE DISTANCE=10", 5) {
+        Err(GcodeError::Parse { line: 5, msg }) => {
+            assert!(msg.contains("AXIS is required"), "{msg}")
+        }
+        r => panic!("{r:?}"),
+    }
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}

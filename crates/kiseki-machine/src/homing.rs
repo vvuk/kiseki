@@ -272,8 +272,14 @@ impl Inner {
 
     /// Abort check between homing stages (nothing is moving).
     pub(crate) fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
+        self.abort_check(&format!("homing {axis}"))
+    }
+
+    /// [`Inner::abort_point`] for any operation: `label` starts the
+    /// message ("homing X").
+    pub(crate) fn abort_check(&mut self, label: &str) -> Result<(), MachineError> {
         if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
-            let r = self.abort_reason(format!("homing {axis}: aborted"));
+            let r = self.abort_reason(format!("{label}: aborted"));
             self.fault(r.clone());
             return Err(MachineError::Faulted(r));
         }
@@ -624,6 +630,23 @@ impl Inner {
         cond: TriggerCondition,
         min_us: f64,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
+        self.triggered_sampled(axis, d, speed, accel, sensor, cond, min_us, None)
+    }
+
+    /// [`Inner::triggered`] that also polls `sampler` during the wait
+    /// (the StallGuard tuning helper's SG_RESULT reads).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn triggered_sampled(
+        &mut self,
+        axis: Axis,
+        d: f64,
+        speed: f64,
+        accel: f64,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
+        mut sampler: Option<&mut crate::stall::SgSampler>,
+    ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let (motors, members) = self
             .plan_triggered(axis, d, speed, accel)
             .map_err(|m| TrigErr::Refused(MachineError::Refused(format!("homing {axis}: {m}"))))?;
@@ -664,6 +687,9 @@ impl Inner {
             ..
         } = self;
         let rep = kiseki_host::trigger::run_with_idle(&mv, devs, Some(hub), &mut |d| {
+            if let Some(s) = sampler.as_deref_mut() {
+                s.poll(d, clock.now());
+            }
             crate::queue::host_tasks(peripherals, periodic, d, clock.now(), true)
         });
         let rep = rep.map_err(TrigErr::Host)?;
