@@ -244,7 +244,7 @@ earlier idea of a `device-id-from-config` switch is dropped.
   `device id` line saying so. The
   simulator does the same (`SimConfig::chip_suffix`; the simulated printer
   picks a simulated chip UID with the configured suffix). Docs:
-  `docs/config.md` "Chip-suffixed ids", user guide page 3.
+  `docs/config.md` "Chip-suffixed ids", user guide "Flashing".
 
 ### 4.4 `mcu` table
 

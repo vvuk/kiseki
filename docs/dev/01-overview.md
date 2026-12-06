@@ -1,13 +1,15 @@
 # 1. Overview
 
-Kiseki is a 3D-printer control stack in Rust: a host program on a small Linux
-machine and firmware on the printer's microcontroller boards. The host does
-everything that needs knowledge (G-code, kinematics, planning, temperature
-maths); the boards execute timed actions and enforce the safety rules that
-must not depend on the host. Klipper/Kalico is the feature baseline; the
-design and the code are new.
+Kiseki is a 3D-printer control stack written in Rust. A host program runs
+on a small Linux computer, and firmware runs on the printer's
+microcontroller boards.
 
-This chapter gives the picture the other chapters fill in.
+The host does everything that needs knowledge of the printer: G-code,
+kinematics, motion planning and temperature control. The boards execute
+timed actions and enforce the safety rules that must hold even when the
+host fails.
+
+This chapter gives the overall picture. The later chapters fill it in.
 
 ## What runs where
 
@@ -24,55 +26,56 @@ flowchart LR
     HO -- "CAN link" --> F2["Device: toolhead MCU<br/>fw-core + board code"]:::device
 ```
 
-* **Host.** One process, which owns its devices exclusively (a lock per
-  device). It is either the device-level debug tool (`kiseki-device`
-  against one device) or `kiseki-printer`, which runs a whole printer:
-  as the host daemon serving a JSON API over a Unix socket and a
-  WebSocket to the `kiseki-cli` client and the web pages, or as a one-shot
-  command (`check`, `run`, `exec`) through the same core
-  ([`docs/daemon-proposal.md`](../daemon-proposal.md),
-  [`docs/binaries-proposal.md`](../binaries-proposal.md)). The host owns the
-  printer configuration, parses G-code, plans motion, and sends every motor
-  its own stream of short polynomial pieces called *segments*. It runs the
-  heater controllers and sends duty cycles with deadlines.
-* **Device.** One microcontroller running Kiseki firmware, reached over one
-  point-to-point *link* (USB CDC-ACM serial or classic CAN). The firmware
-  runs on STM32G0B1 and STM32H723 (`kiseki-fw-stm32`) and, as a probe-only
-  device with no motors, on the RP2040 (`kiseki-fw-rp`). A printer can
-  have several devices; the host talks to each directly. The firmware
-  evaluates segments at a fixed rate, emits step pulses, switches heater and
-  PWM outputs, samples sensors, watches trigger inputs, and applies the
-  device-side safety rules.
-* **Shared code.** The device logic that does not touch hardware lives in
-  `kiseki-fw-core`. The firmware and the simulator both run it, so most
-  firmware behaviour is tested on a PC. The motion arithmetic lives in
-  `kiseki-motion-eval` and is run by both the device and the host.
+**The host** is one process, `kiseki-printer`. It owns the printer
+configuration, parses G-code, plans motion and sends every motor its own
+stream of short polynomial pieces called *segments*. It also runs the
+heater controllers and sends duty cycles with deadlines. Clients reach it
+through a JSON API on a Unix socket and a WebSocket: `kiseki-cli` and the
+web pages. The same core also runs one-shot commands (`check`, `run`,
+`exec`). A separate debug tool, `kiseki-device`, talks to a single device.
+
+**A device** is one microcontroller running Kiseki firmware. The host
+reaches it over one point-to-point *link*, either USB serial or classic
+CAN. A printer can have several devices, and the host talks to each one
+directly. The firmware evaluates segments at a fixed rate, emits step
+pulses, switches heater and PWM outputs, samples sensors, watches trigger
+inputs and applies the device-side safety rules. It runs on the STM32G0B1
+and STM32H723 (`kiseki-fw-stm32`) and, as a probe-only device without
+motors, on the RP2040 (`kiseki-fw-rp`).
+
+**Shared code.** All device logic that does not touch hardware is in
+`kiseki-fw-core`. The firmware and the simulator both run it, so most
+firmware behaviour can be tested on a PC. The motion arithmetic is in
+`kiseki-motion-eval`, which the device and the host both run.
 
 ## Timing domains
 
-There are three clocks to keep apart.
+There are three notions of time.
 
-| domain | what it is | where defined |
-|---|---|---|
-| device tick | a free-running 32-bit counter on each device; 8 MHz (125 ns) on the STM32 boards, 1 MHz on the RP2040, 10 MHz in the simulator. Wraps; the host extends it. Every scheduled action on the wire is an absolute device tick | `Capabilities::tick_rate_hz`; STM32: `hal::TICK_HZ`, TIM2 |
-| motion tick | the period at which the device evaluates one sample per motor: 10 kHz on the STM32G0 burst build (800 device ticks), 20 kHz on the H723 (400), 5 kHz on a G0 timed build (1600); the simulator follows the board (1000, 500, 2000 of its 10 MHz clock; 500 for the built-in device) | `Capabilities::motion_tick_ticks`; STM32: `motion::MOTION_HZ`, SysTick |
-| print time | the host's time line for planned motion, in host seconds. Converted to each device's ticks through that device's clock model | `kiseki_host::clock::ClockModel`, `kiseki_machine::trajectory::SampleGrid` |
+| domain | what it is |
+|---|---|
+| device tick | A free-running 32-bit counter on each device: 8 MHz on the STM32 boards, 1 MHz on the RP2040, 10 MHz in the simulator. It wraps, and the host extends it. Every scheduled action on the wire is given as an absolute device tick. |
+| motion tick | The period at which a device evaluates one sample per motor: 10 kHz on the STM32G0, 20 kHz on the H723. A device reports both rates in its `Capabilities`. |
+| print time | The host's time line for planned motion, in seconds. |
 
-The host owns time. For every device it keeps a clock model (offset and
-rate, fitted by least squares over `kiseki/clock` exchanges) and uses it in
-both directions: to place a segment's start on the device's tick counter, and
-to map a tick a device reports (a trigger, a sample) back to host time.
-Devices never talk to each other; two devices act at the same instant only
+The host owns time. For every device it keeps a *clock model*, an offset
+and a rate fitted to repeated `kiseki/clock` exchanges
+(`kiseki_host::clock::ClockModel`). It uses the model in both directions:
+to place a segment's start on the device's tick counter, and to map a tick
+that a device reports, such as a trigger, back to host time.
+
+Devices never talk to each other. Two devices act at the same instant only
 because the host converted one host instant into two tick values.
 
-Inside the host there is a second split, between the **command thread**
-(reads G-code, calls `Machine` methods, may block) and the **motion thread**
-(plans, generates segments, feeds the device queues). Chapter 9 covers it.
+Inside the host, work is split between two threads. The **command thread**
+reads G-code and calls `Machine` methods, and may block. The **motion
+thread** plans, generates segments and feeds the device queues.
+[Chapter 9](09-host.md) covers this.
 
 ## Life of a move
 
-One `G1` line, from text to step pulses. The names are real functions and
-types; chapters 3, 4 and 5 expand each stage.
+This section follows one `G1` line from text to step pulses. Chapters 3,
+4 and 5 expand each stage.
 
 ```mermaid
 sequenceDiagram
@@ -122,20 +125,27 @@ sequenceDiagram
 
 A run of moves ends with a segment that carries the end flag and brings the
 motor to rest. A queue that runs empty without that flag is a fault
-(`QueueUnderrun`), because moves are synchronised across devices and one
-device stopping silently would be unsafe.
+(`QueueUnderrun`). Moves are synchronised across devices, so one device
+stopping silently would be unsafe.
 
-## Safety split in one paragraph
+## The safety split
 
-A device never needs the host to become safe. Drivers start released and are
-energised only on request. A heater runs only while it is configured,
-commanded and inside a deadline of at most 3 s. When the link reports a
-disconnect the device stops motion at once; when it has heard nothing from a
-host for the host-loss timeout (5 s by default) it stops motion and releases
-the drivers; only commands and the host's lifeline (`kiseki/host/alive`)
-restart that timer, reads never do. Faults of severity `StopMotion` or higher latch and
-turn the heaters off. Chapter 5 covers the firmware-level guards (overrun
-guard, watchdog, panic path), chapter 7 the thermal rules.
+A device never needs the host in order to become safe:
+
+* Drivers start released and are energised only on request.
+* A heater runs only while it is configured, commanded and inside a
+  deadline of at most 3 s.
+* When the link reports a disconnect, the device stops motion at once.
+* When the device has heard no command from a host for the host-loss
+  timeout (5 s by default), it stops motion and releases the drivers. Only
+  commands and the host's lifeline message restart that timer. Reads never
+  do.
+* A fault of severity `StopMotion` or higher latches and turns the heaters
+  off.
+
+[Chapter 5](05-firmware-architecture.md) covers the firmware-level guards
+(overrun guard, watchdog, panic path) and
+[chapter 7](07-thermal.md) the thermal rules.
 
 ## Glossary
 
@@ -147,9 +157,9 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | endpoint | a request with a reply (`kiseki/motion/enq`) |
 | topic | a one-way message without a reply (`kiseki/fault`, `kiseki/heater/set`) |
 | device tick | one count of the device's free-running counter |
-| motion tick | the evaluator sample period, 10 or 20 kHz by chip (5 kHz on the G0's timed-step build) |
-| daemon | `kiseki-printer`: the long-running host process with the JSON API, one command queue and one print job |
-| build hash | the hash a firmware image reports at identify: board file, link and the image's firmware build options; the host refuses a mismatch |
+| motion tick | the evaluator's sample period: 10 or 20 kHz, depending on the chip |
+| daemon | `kiseki-printer` running as a long-lived process, with the JSON API, one command queue and one print job |
+| build hash | a hash of the board file, link and build options of a firmware image; the image reports it and the host refuses a mismatch |
 | lifeline | `kiseki/host/alive`, the session's message that keeps a device's host-loss timer running |
 | segment | one polynomial piece (order at most 3) of one motor's trajectory, `WireSegment` |
 | stream | a run of segments on one motor, from a start segment to an end segment |
@@ -167,9 +177,3 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | printer config | a KDL file describing one printer in terms of board resources |
 | `cargo build-fw` | the firmware build tool (`kiseki-fwbuild`): builds, and with `--flash` flashes, an image from a printer config or a board file |
 | bean | one work item in `.beans/` (the project's issue tracker) |
-
-## Where to go next
-
-* The crates and how they depend on each other: [chapter 2](02-repository-map.md).
-* The older overview with goals and motivation:
-  [`docs/overview.md`](../overview.md).

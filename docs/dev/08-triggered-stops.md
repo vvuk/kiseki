@@ -1,26 +1,22 @@
 # 8. Triggered stops, homing and probing
 
 A triggered stop is a move that ends early when a sensor condition becomes
-true. Homing against an endstop, probing the bed, sensorless homing and
-homing against the eddy-current probe are all this one mechanism.
-
-Everything here is implemented and tested on the simulator, over in-memory
-links, ptys and virtual CAN. The firmware reads its inputs and runs the same
-fw-core trigger code. On hardware, the Ender 3 homes X and Y on switches
-and Z by the Eddy USB probe through the host relay (chapter 12); sensorless
-homing, a switch probe, Z tilt and bed mesh have not run there.
+true. Homing against an endstop, sensorless homing, probing the bed and
+homing with the eddy-current probe all use this one mechanism.
 
 References: [`docs/triggered-stops.md`](../triggered-stops.md) for the
 design, the wire messages and the relay's worst cases;
-[`docs/eddy-probe.md`](../eddy-probe.md) for the probe;
-[`docs/host-architecture.md`](../host-architecture.md) "Homing", "Z tilt" and
-"Bed mesh" for the machine-level procedures.
+[`docs/eddy-probe.md`](../eddy-probe.md) for the probe; and "Homing",
+"Z tilt" and "Bed mesh" in
+[`docs/host-architecture.md`](../host-architecture.md) for the
+machine-level procedures. [Chapter 12](12-status.md) says which parts have
+run on hardware.
 
 ## The key idea: the reference is the trigger instant
 
 The hard case is a printer whose Z motors are on one device and whose Z
-sensor is on another. The sensor triggers on the toolhead; the motors on the
-mainboard must stop. Two things matter and they are different:
+sensor is on another. The sensor triggers on the toolhead, and the motors
+on the mainboard must stop. Two different things matter:
 
 * **Accuracy of the reference:** Z = 0 must be where the gantry was when the
   sensor triggered.
@@ -39,10 +35,10 @@ defines it as "where the motors were at the trigger tick":
 4. The motors' final positions are read afterwards. The difference is the
    overshoot, known exactly; it is simply part of the current position.
 
-So the stop latency does not move the reference. The reference error is the
-clock synchronisation error times the speed. One part of that error is
-invisible to the host: if a link's two directions have different delays, the
-clock estimate is off by half the difference (hardware test 34 measures it).
+The stop latency therefore does not move the reference. The error of the
+reference is the clock synchronisation error times the speed. One part of
+that error is invisible to the host: if the two directions of a link have
+different delays, the clock estimate is off by half the difference.
 
 Overshoot still matters physically, so the stop must also be fast.
 
@@ -92,7 +88,7 @@ group is disarmed. A triggered stop is not a fault.
 |---|---|---|
 | local | sensor and motors on the same device | implemented |
 | relayed through the host | always | implemented |
-| CAN stop broadcast, received directly by other devices on the bus | devices sharing a CAN bus | **not implemented** (bean blt-q5qq; the identifier is reserved) |
+| CAN stop broadcast, received directly by other devices on the bus | devices sharing a CAN bus | **not implemented**; the identifier is reserved |
 
 ## The safety nets
 
@@ -121,14 +117,22 @@ another link.
 On a real machine the hub threads ask for real-time scheduling
 (`SCHED_FIFO`); without the privilege they run normally and say so.
 
-`trigger::run` is the whole procedure for one triggered move: check the
-clock models (re-sync if too old or too uncertain), clear leftover armings,
-read positions and build mirrors, join and arm, queue the move with one host
-start instant, wait for the trigger and the stop reports, disarm on every
-exit path, take further clock samples so the trigger instant lies between
-samples, read the final positions and check them against the mirrors. The
-result, `TriggeredReport`, gives per motor the position at the trigger tick
-(the reference), its uncertainty, the final position and the overshoot.
+`trigger::run` is the whole procedure for one triggered move:
+
+1. Check the clock models, and synchronise again if they are too old or
+   too uncertain.
+2. Clear leftover armings, read the positions and build the mirrors.
+3. Join the group and arm the trigger.
+4. Queue the move with one host start instant.
+5. Wait for the trigger and the stop reports.
+6. Disarm. This happens on every exit path.
+7. Take further clock samples, so that the trigger instant lies between
+   samples.
+8. Read the final positions and check them against the mirrors.
+
+The result, `TriggeredReport`, gives for each motor the position at the
+trigger tick (the reference), its uncertainty, the final position and the
+overshoot.
 
 ## Homing
 
@@ -146,7 +150,7 @@ Three kinds of endstop are supported by the config:
 | kind | config | trigger |
 |---|---|---|
 | switch or probe output on any free input pin | `endstop "main:X-STOP" trigger="high"` | `Digital` |
-| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input; the host switches the driver's mode (and with `current=` every axis motor's run current) for the move and restores it (`stall.rs`); `STALLGUARD_TUNE` runs the same move setup with SG_RESULT reads, on a shared UART or a socket line (`stall_tune` tests; every motor of the axis on the DIAG's device) |
+| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input. The host switches the driver's mode, and with `current=` the run current of every motor of the axis, for the move and restores them afterwards (`stall.rs`). `STALLGUARD_TUNE` runs the same move setup while reading SG_RESULT, on a shared UART or a socket line; every motor of the axis must be on the DIAG input's device. |
 | eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
 Built on the same mechanism: **Z tilt** (`ztilt.rs`: probe at three or more
@@ -167,50 +171,49 @@ flowchart LR
     L -- "probe/batch topic" --> H["host: frequency,<br/>height, calibration"]:::host
 ```
 
-* **Device.** The host computes the chip's register values from the printer
-  config and sends them (`kiseki/eddy-probe/cfg`). A thread-mode task
-  (the LDC1612 task `kiseki_fw_support::ldc1612_task`, shared by the STM32
-  and RP2040 images; per-chip seams in `ldc1612.rs` and `i2c_bus.rs`) polls the chip and timestamps every
-  conversion. fw-core (`probe.rs` in fw-core, the link core) publishes the
-  latest sample in a sequence-locked cell and batches samples for the host on
-  request. The motion core's trigger check compares the raw reading with a
-  raw threshold. The device never converts to frequency or height. An error
-  flag or a stale sample while armed stops the group and latches a fault
-  (`EddyProbeError`, `EddyProbeStale`), so a dead probe cannot let the nozzle reach
-  the bed.
-* **Host.** `kiseki_machine::probe` converts readings to frequency and, with
-  a calibration, to height. Calibration (`eddy-probe-calibrate`) is a guided
-  procedure: the user moves the nozzle down to the bed with `force-move`
-  (any distance, no limit), then the machine lifts to the top of the calibration
-  range and samples frequency at every height on the way down, fits the map and
-  writes `<printer>.eddy-probe.kdl` next to the config. The daemon runs
-  the same procedure as a session of typed `eddy.*` requests (chapter 9). Homing picks the raw
-  threshold for the configured trigger height from that map, then takes Z
-  from a stationary averaged reading after the stop.
-* **Approach bounds.** Probe homing refuses an implausible
-  starting reading (already near the bed, or no signal), moves down in
-  one continuous triggered move until the reading enters the calibrated
-  range (trigger at the range entry height), then in checked steps of at
-  most 1 mm with a read between them; with Z unhomed the bound is the Z
-  travel (user decision 2026-12-02), so a probe that never
-  triggers can drive the nozzle into the bed: the accepted trade-off
-  (`docs/eddy-probe.md` "Approach bounds").
-* **Probe on its own device.** The Eddy USB is an RP2040 board with no
-  motors (`fw/kiseki-fw-rp`); its trigger reaches the Z motors on the
-  mainboard through the host relay above. Z homes this way on the
-  simulator; through the relay on the Ender 3 it ran with the stepped
-  approach (40 of 40 at 3 mm/s and 20 of 20 at 5 mm/s after the per-device
-  clock limit and the at-rest stop fix; earlier runs faulted 2 of 9 and 1 of
-  16; the disarm order that left that gap is fixed on the simulator,
-  ksk-38qu, not yet confirmed on hardware); the continuous approach is simulator only (chapter 12;
-  [`docs/rp2040.md`](../rp2040.md)).
-* **Bus choice.** The probe's I2C bus pins are chosen when the firmware is
-  built (`KISEKI_EDDY_PROBE`, or a board-level `eddy-probe` as on the Eddy
-  USB); the config names the bus too and the device refuses a bus it was
-  not built for. The bus clock (400 or 100 kHz) and the MCU's internal
-  pull-ups are settings of the `i2c-bus` node, sent by the host and applied
-  by the device at run time; they are in no image and no build hash
-  (power-on default 400 kHz, pull-ups off).
+**Device.** The host computes the chip's register values from the printer
+config and sends them (`kiseki/eddy-probe/cfg`). A thread-mode task
+(`kiseki_fw_support::ldc1612_task`, shared by the STM32 and RP2040 images)
+polls the chip and timestamps every conversion. fw-core publishes the
+latest sample in a sequence-locked cell and, on request, batches samples
+for the host.
+
+The motion core's trigger check compares the raw reading with a raw
+threshold. The device never converts to frequency or height. An error flag
+or a stale sample while armed stops the group and latches a fault
+(`EddyProbeError`, `EddyProbeStale`), so a dead probe cannot let the
+nozzle reach the bed.
+
+**Host.** `kiseki_machine::probe` converts readings to frequency and, with
+a calibration, to height. Homing picks the raw threshold for the
+configured trigger height from the calibration, and after the stop takes Z
+from a stationary averaged reading.
+
+**Calibration** is a guided procedure. The user moves the nozzle down to
+the bed with `force-move`. The machine then lifts to the top of the
+calibration range, samples the frequency at every height on the way down,
+fits the map and writes `<printer>.eddy-probe.kdl` beside the config. The
+daemon runs this as a session of `eddy.*` requests
+([chapter 9](09-host.md)).
+
+**Approach bounds.** Probe homing refuses an implausible starting reading,
+such as one that is already near the bed or shows no signal. It moves down
+in one continuous triggered move until the reading enters the calibrated
+range, then continues in checked steps of at most 1 mm with a reading
+between them. With Z unhomed, the bound of the first move is the Z travel.
+A probe that never triggers can therefore drive the nozzle into the bed.
+This is an accepted trade-off; see "Approach bounds" in
+`docs/eddy-probe.md`.
+
+**A probe on its own device.** The Eddy USB is an RP2040 board without
+motors. Its trigger reaches the Z motors on the mainboard through the host
+relay described above.
+
+**Bus settings.** The pins of the probe's I2C bus are fixed when the
+firmware is built, and the device refuses a bus it was not built for. The
+bus clock (400 or 100 kHz) and the MCU's internal pull-ups are settings of
+the config's `i2c-bus` node. The host sends them and the device applies
+them at run time, so they are not part of any image or build hash.
 
 The reading drifts with temperature and nothing compensates for it yet. The
 model, the latency budget and every chip fact with its datasheet reference

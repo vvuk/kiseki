@@ -1,13 +1,12 @@
 # 3. Wire protocol
 
-The protocol carries requests, replies and one-way messages between the host
-and one device over one link. It is transport-abstract: the same messages run
-over USB serial and over CAN, and only the framing below them differs. The
-Rust types in `kiseki-proto` are the schema; there is no separate interface
-description.
+The protocol carries requests, replies and one-way messages between the
+host and one device over one link. The same messages run over USB serial
+and over CAN; only the framing below them differs. The Rust types in
+`kiseki-proto` are the schema. There is no separate interface description.
 
-The reference for every message and rule is
-[`docs/protocol.md`](../protocol.md). This chapter explains the structure.
+This chapter explains the structure. The reference for every message and
+rule is [`docs/protocol.md`](../protocol.md).
 
 ## Layers
 
@@ -22,10 +21,10 @@ flowchart TB
     B --> C2
 ```
 
-A link delivers datagrams up to its maximum size whole and in order, or not
-at all. A lossy link detects and counts loss; the protocol's own sequence
-numbers decide what a loss means. There is no retransmission anywhere in the
-link layer.
+A link delivers each datagram whole and in order, or not at all. A link
+that can lose data detects and counts the loss, and the protocol's own
+sequence numbers decide what a loss means. Nothing in the link layer
+retransmits.
 
 ## Message format
 
@@ -80,48 +79,46 @@ Topics:
 | device to host | `kiseki/fault`, `kiseki/motion/credit`, `kiseki/sensor/batch`, `kiseki/trigger/fired`, `kiseki/trigger/alive`, `kiseki/group/stopped`, `kiseki/thermal/report`, `kiseki/eddy-probe/batch` |
 | host to device | `kiseki/group/stop`, `kiseki/group/alive`, `kiseki/heater/set`, `kiseki/pwm/set`, `kiseki/led/write` |
 
-Heater and fan commands are topics on purpose: the device's answer is the
-applied duty in its next thermal report, and a request would block the
-control loop on a round trip.
+Heater and fan commands are topics on purpose. A request would block the
+control loop on a round trip, and the device's answer is in any case the
+applied duty in its next thermal report.
 
 Every fixed-size message fits in `MIN_LINK_MESSAGE` (64 bytes), which every
 link and device must accept (unit test `max_messages_fit`).
 
 ## Schema hash and identify
 
-`SCHEMA_HASH` is an FNV-1a-64 hash computed at compile time over
-`PROTOCOL_VERSION` and, for every endpoint and topic in declaration order,
-its path, its key and its type schema. Any change to a type, a path or a key
-changes the hash.
+`SCHEMA_HASH` is a 64-bit hash computed at compile time over
+`PROTOCOL_VERSION` and, for every endpoint and topic, its path, its key
+and its type schema. Any change to a type, a path or a key changes the
+hash.
 
 Connecting to a device takes two requests:
 
-1. `kiseki/identify` returns `Identity` (`identity.rs`): schema hash,
-   protocol version, device id and firmware version. Its key, request and
-   reply layout are **frozen**, so a host can always read it, even from
-   firmware built with a different schema.
+1. `kiseki/identify` returns `Identity` (`identity.rs`): the schema hash,
+   protocol version, device id and firmware version. Its key and layout
+   are **frozen**, so a host can always read it, even from firmware built
+   with a different schema.
 2. If the hash and version match, `kiseki/describe` returns `DeviceInfo`:
-   the device build hash (field `board_hash`), link kind and `Capabilities` (tick rate, motion tick, motor
-   count, queue depth, inputs, stop-group slots, message limit, step limit)
-   and a hash of the chip's unique id (`uid_hash`: fasthash64 with seed
-   `0xA16231A7`, Katapult's own hash, so its low 6 bytes are the chip's
-   Katapult CAN UUID; checked by the flash step against the UID read
-   through the debug probe, and used to address the Katapult node of a
-   CAN board). The meaning is folded into the schema hash by
-   `SEMANTIC_REVISION`.
+   the build hash (field `board_hash`), the link kind, the `Capabilities`
+   (tick rate, motion tick, motor count, queue depth, inputs, stop-group
+   slots, message limit, step limit) and `uid_hash`, a hash of the chip's
+   unique id.
 
-A mismatch is `HostError::SchemaMismatch`, with a message naming the device
-and its firmware version and saying to reflash. In practice a schema-hash
-mismatch means the host tool and the firmware were built from different
-trees.
+A mismatch is `HostError::SchemaMismatch`. Its message names the device
+and its firmware version and says to reflash. In practice it means that
+the host program and the firmware were built from different trees.
 
-`PROTOCOL_VERSION` is 12 and, by the owner's decision, is not bumped for wire
-changes until a test version is tagged; the hash guards mismatches meanwhile.
+`uid_hash` uses the same hash function as Katapult, so its low 6 bytes are
+the chip's Katapult CAN UUID. The flash step relies on this to address a
+CAN board's Katapult node and to check that a debug probe is wired to the
+right board.
 
-Small devices do not store the schema. For calls by name (`kiseki-device call`)
-`kiseki-device` uses the schema built into it (`SchemaFile::current()`) when the
-device reports the same hash; for any other hash it loads
-`schema-out/kiseki-schema-<hash>.json`, written by `kiseki-schema-dump`.
+`PROTOCOL_VERSION` is not bumped for wire changes until a test version is
+tagged. Until then the hash alone guards against mismatches.
+
+Devices do not store the schema. For calls by name, `kiseki-device call`
+uses the schema built into the tool when the device reports the same hash.
 
 ## Framing
 
@@ -134,13 +131,14 @@ Code: [`crates/kiseki-link/src/cobs.rs`](../../crates/kiseki-link/src/cobs.rs)
 0x00  COBS(message ++ crc16_le(message))  0x00
 ```
 
-COBS removes zero bytes from the body, so `0x00` only ever delimits. A
-receiver that starts mid-stream, or loses part of a frame, resynchronises at
-the next zero. The CRC (CRC-16/CCITT-FALSE) catches a truncated frame glued
-to the next one. Dropped frames are counted and not retransmitted.
+COBS removes zero bytes from the body, so `0x00` appears only as a
+delimiter. A receiver that starts mid-stream, or loses part of a frame,
+resynchronises at the next zero. The CRC catches a truncated frame that
+was glued to the next one. Dropped frames are counted and not
+retransmitted.
 
-The USB link is a standard CDC-ACM serial device, which gives a plain serial
-port on every host OS. The firmware accepts messages up to 512 bytes
+The USB link is a standard CDC-ACM serial device, so it appears as a plain
+serial port on every host OS. The firmware accepts messages up to 512 bytes
 (`usb_link::MAX_MESSAGE`); the host side of a serial link accepts 4096
 (`SERIAL_MTU`).
 
@@ -154,21 +152,18 @@ per `Client` and drains stale input before `identify`.
 Code: [`crates/kiseki-link/src/can.rs`](../../crates/kiseki-link/src/can.rs)
 (`Fragmenter`, `Reassembler`); host link `canlink.rs` `CanLink`.
 
-Classic 8-byte frames with Kiseki's own split and reassembly (not ISO-TP).
-Byte 0 of every frame holds a START bit, an END bit and a 4-bit frame
-counter. A message of at most 6 bytes (`SINGLE_MAX`) fits one frame; longer
-ones, up to 255 bytes (`MAX_MESSAGE`), span several. A per-message sequence
-byte and the frame counter detect lost and duplicated frames.
+Kiseki uses classic 8-byte frames with its own split and reassembly, not
+ISO-TP. Byte 0 of every frame holds a START bit, an END bit and a 4-bit
+frame counter. A message of at most 6 bytes fits in one frame. Longer
+messages, up to 255 bytes, span several. A per-message sequence byte and
+the frame counter detect lost and duplicated frames.
 
-Each device has a pair of 11-bit identifiers, `0x100 + 2N` (host to node N)
-and `0x101 + 2N` (node N to host), for N in 0..=63. A device boots without a
-node id and stays silent; the host's **discovery** assigns ids at every
-start, addressing devices by a key derived from their unique id
-(`kiseki_link::can_discovery`, host side `kiseki_host::can_discovery`,
-device side `kiseki_fw_core::can_port`). The identifier map and the
-discovery protocol are in `docs/protocol.md`, "CAN identifier map" and "CAN
-discovery". A stop broadcast on identifier `0x000` is reserved and not
-implemented.
+Each device has a pair of 11-bit identifiers: `0x100 + 2N` from the host
+to node N and `0x101 + 2N` back, for N from 0 to 63. A device boots
+without a node id and stays silent. The host's **discovery** assigns ids
+at every start, addressing each device by a key derived from its unique
+id. The identifier map and the discovery protocol are in
+`docs/protocol.md`.
 
 ## Streams and credit
 
@@ -228,10 +223,8 @@ losing what matters:
   drop is counted.
 
 On the host, `kiseki_host::inflight::InFlight` matches replies to requests
-in order, so the 1-byte sequence number cannot alias: at most 128 tracked
-requests are outstanding. These rules came out of a failure found on
-hardware (four motors streaming over USB); the account is in
-`docs/protocol.md`, "Transmit queue and reply matching".
+in order, with at most 128 requests outstanding, so the 1-byte sequence
+number cannot be ambiguous.
 
 ## Faults, halt and clear
 
@@ -258,20 +251,22 @@ tick, detail }` on the `kiseki/fault` topic.
 
 ## Host-loss watchdog
 
-Every command or configuration message restarts the device's host-loss
-timer (`kiseki/host/timeout`; default `HOST_TIMEOUT_DEFAULT_MS` = 5 s,
-settable from 1 s to 24 h, or off); reads never do (identify, describe,
-`kiseki/clock`, position, status, statistics). Each endpoint and topic
-declares which in its row in `kiseki-proto` (`Liveness`; the table is in
-`docs/protocol.md` "Host liveness"). When it expires the device halts and
-releases every driver, latching `HostLost` (`Shutdown`) if anything was
-moving or enabled. A session's lifeline is `kiseki/host/alive`, a clock
-exchange that counts: the machine layer's clients send it for every clock
-sample (100 ms idle) and as a fire-and-forget request every
-`HOST_ALIVE_INTERVAL` (250 ms) in long waits; every lifeline period is at
-most a quarter of the 1 s minimum timeout (`LIFELINE_MAX_PERIOD`). A link-level disconnect (USB port closed)
-stops motion at once but leaves the drivers enabled until the timeout, so a
-quick reconnect does not drop an unbraked axis.
+Each device runs a host-loss timer. Its default is 5 s, and
+`kiseki/host/timeout` sets it between 1 s and 24 h or turns it off.
+
+* Every command or configuration message restarts the timer. Reads never
+  do: identify, describe, `kiseki/clock`, position, status and statistics.
+  Each endpoint and topic declares which kind it is (`Liveness` in
+  `kiseki-proto`).
+* When the timer expires, the device halts and releases every driver. If
+  anything was moving or enabled, it latches the fault `HostLost`.
+* A host session keeps the timer running with a *lifeline*,
+  `kiseki/host/alive`: a clock exchange that counts as a command. The
+  machine layer sends it with every clock sample and at least every
+  250 ms during long waits.
+* A link-level disconnect, such as a closed USB port, stops motion at once
+  but leaves the drivers enabled until the timeout. A quick reconnect
+  therefore does not drop an unbraked axis.
 
 ## Invariants worth remembering
 

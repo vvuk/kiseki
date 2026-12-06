@@ -1,52 +1,52 @@
 # 12. Where things stand
 
-This chapter states plainly what has run on real hardware, what has run only
-on the simulator, and which problems are known. It is a snapshot of `main`
-at the time of writing (last updated 2026-12-03); the sources are
-the hwtest beans (`beans list -S hwtest`), the other beans in
-`.beans/` and the code. For decisions and their status see
+This chapter says what has run on real hardware, what has run only on the
+simulator, and which problems are known. Its sources are the hardware test
+beans (`beans list -S hwtest`), the other beans and the code. The numbers
+in the "queue entry" columns are hwtest numbers. Decisions are in
 [`docs/decisions.md`](../decisions.md).
 
 ## The short version
 
-* **Simulator:** a whole printer runs end to end: bring-up from a config,
-  homing (switch, sensorless, eddy probe), continuous motion with lookahead,
-  extrusion, heated prints, print jobs with pause and cancel, Z tilt, bed
-  mesh, input shaping and pressure advance, telemetry and the monitor, the
-  host daemon (slices 1 to 3b, eddy calibration) with its one-shot modes,
-  its CLI client and console and the web control and calibration pages,
-  and the firmware build and flash tool (`cargo build-fw`, `--flash`
-  against simulated bootloaders), extended G-code macros in the printer
-  config with the pressure-advance tower (`docs/user/09-macros.md`;
-  hwtest 258) and the ringing and shaper towers (hwtests 287, 288).
-* **Hardware:** the SKR Mini E3 V3.0 in an Ender 3 and a BTT Eddy USB
-  (RP2040) on the same printer. Session of 2026-11-30
-  (then `ender3-hwtest.kdl`; the session configs are merged into
-  `configs/printers/ender3-skr-mini-eddy.kdl` since 2026-12-03): two fans on hardware PWM, both
-  thermistors, the TMC2209s over UART, X/Y/Z holding, X and Y moved and
-  homed, a 40 mm XY square from G-code. Sessions of 2026-12-02
-  (`ender3-heat-hwtest.kdl`, `ender3-eddy-usb-hwtest.kdl`): the watchdog
-  does not survive the reset into Katapult, Kiseki's Katapult client and
-  RP2040 ROM client flashed the boards, hotend held at 200 °C and bed at
-  60 °C on bang-bang, the extruder direction fixed and 100 mm of filament
-  fed exact, Z moved, the eddy probe calibrated and Z homed by it through
-  the host relay (60 of 60 with the stepped approach after two fixes); the
-  eddy calibration and Z homing ran through the daemon. Session of
-  2026-12-03: the daemon's emergency stop, link loss and reconnect,
-  shutdown and kill, and the systemd unit.
-  **Simple G-code files (a square, a cube) have printed on it without issues**,
-  as daemon print jobs, with the client, console, TUI, web pages, one-shot
-  commands, live G-code offset, force-move, fans and LEDs in use.
-* The EBB36 (CAN) and Octopus H723 firmware images build but have never
-  run.
+**On the simulator** a whole printer runs end to end:
+
+* bring-up from a config, and homing with switches, sensorless and with
+  the eddy probe,
+* continuous motion with lookahead, input shaping and pressure advance,
+* heated print jobs with pause and cancel, Z tilt and bed mesh,
+* G-code macros, including the pressure-advance, ringing and shaper
+  test towers, arcs, firmware retraction and excluding an object,
+* the daemon with its one-shot modes, `kiseki-cli`, the console, the TUI
+  and the web pages,
+* telemetry and the monitor,
+* the firmware build and flash tool, against simulated bootloaders.
+
+**On hardware** Kiseki has run on one printer: an Ender 3 with an SKR Mini
+E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
+2026-11-30 to 2026-12-03 (config:
+`configs/printers/ender3-skr-mini-eddy.kdl`).
+
+* Motion: the TMC2209s over UART, X and Y moved and homed on switches, Z
+  moved, the extruder fed 100 mm of filament accurately.
+* Heat: the hotend held at 200 °C and the bed at 60 °C with bang-bang
+  control; fans on hardware PWM.
+* Probe: the eddy probe calibrated, and Z homed by it through the host
+  relay, 60 times out of 60 after two fixes.
+* Flashing: Kiseki's Katapult client flashed the SKR, and its RP2040 ROM
+  client the Eddy USB.
+* Daemon: emergency stop, link loss and reconnect, shutdown and kill, and
+  the systemd unit.
+* **Simple G-code files (a square, a cube) have printed without issues**
+  as daemon print jobs.
+
+The EBB36 (CAN), Octopus H723 and Manta M8P images build and have never
+run.
 
 ## What has run on hardware
 
-The SKR Mini E3 V3.0 (STM32G0B1) over USB and, from 2026-12-02, the BTT
-Eddy USB (RP2040) over USB. Each hwtest bean records its observations in
-"Result" paragraphs; the bench measurements ran with drivers held off,
-the sessions of 2026-11-30 and 2026-12-02 with normal images in the
-Ender 3.
+Each hwtest bean records what was observed in its "Result" paragraphs. The
+bench measurements ran with the drivers held off. The other rows ran with
+normal images in the Ender 3.
 
 | what | evidence | queue entry |
 |---|---|---|
@@ -116,15 +116,10 @@ Everything else. In particular:
 
 ## Firmware images
 
-Measured 2026-11-29 with `arm-none-eabi-size` (flash used = text + data);
-the current figures and budgets are in [`fw/README.md`](../../fw/README.md)
-"Size". Every link fails above its size budget (85 % by default). The RP2040
-image is built by `cargo build-fw btt-eddy-usb --board` (with a UF2 file).
-
-Since ksk-npum every image must be rebuilt: the build hash now always
-includes the logging setting (`log`), so an image built before is refused
-by its printer config until it is rebuilt and reflashed (the SKR and the
-Eddy USB on the Ender 3 included).
+Flash used is text plus data, measured with `arm-none-eabi-size`. The
+current figures and budgets are in "Size" in
+[`fw/README.md`](../../fw/README.md). Every link fails above its size
+budget, 85 % by default.
 
 | image | command | flash used | of |
 |---|---|---|---|
@@ -163,13 +158,12 @@ run on hardware.
 | one host process per device (lock files), host liveness (reads never restart the host-loss timer) | 3, 9 | `docs/daemon-proposal.md` section 13, `docs/protocol.md` "Host liveness" (hardware tests 227, 228) |
 | firmware flash step (`cargo build-fw --flash`): probe-rs, Katapult over USB and over CAN, RP2040 ROM bootloader (PICOBOOT and `--uf2-dir`); the RP2040 path (233, 234) and the Katapult-over-USB client (45) have run on hardware, the rest on the simulator and fakes only (hardware tests 229 to 232, 235 to 238) | 11 | `docs/firmware-flash-proposal.md` |
 | board mode as an in-memory config (`--config-node`), board-level `eddy-probe` named by `from=`, I2C bus speed and pull-ups set at run time (hardware tests 245, 246) | 11 | `docs/board-mode-config-proposal.md` |
-| host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
-| host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (run on hardware 2026-12-03, tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
-| host daemon slice 2b: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (simulator only; hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |
-| host daemon slice 3a: upload (`PUT /api/files/NAME`), `files.delete`, job journal with the `interrupted` last job after a restart, file requests off the intake, server threads joined; web Files panel (hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |
-| host daemon slice 3b: console lines during a print and while paused, under an allow-list (hardware test 226) | 9 | `docs/daemon-proposal.md` section 16 |
-| host binaries: `kiseki-printer` one-shot `check`/`run`/`print`/`exec`/`exec --file` through the daemon core, `gcode.batch`, the API reaching the standalone `machine` prompt (endstops, heater calibration, probe-at, mesh, sensors, LEDs, progress events), `kiseki-cli` as the daemon's client with `console`, the device tool `kiseki-device` (hardware tests 251 to 254) | 9 | `docs/binaries-proposal.md` sections 15 to 19 |
-| host binaries slice 6: the standalone `kiseki-cli --config` path removed (refused with a hint); gap round and fix round: SocketCAN always built on Linux (no `socketcan` feature), eddy poll timing in `eddy.status`, thermal warnings as `warn` events (simulator only) | 9 | `docs/binaries-proposal.md` section 24 |
+| daemon: the API on a Unix socket and a loopback WebSocket, the shared console, one print job, the emergency stop latch, the web control page (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
+| daemon on real devices: retry in `no-device`, `session.reconnect` after a lost link (hardware tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
+| daemon: `config.reload` and SIGHUP, `machine.abort`, `queue.clear`, `log.get` (hardware tests 220, 221) | 9 | `docs/daemon-proposal.md` section 14 |
+| daemon: uploads, `files.delete`, the job journal with the `interrupted` last job after a restart (hardware test 225) | 9 | `docs/daemon-proposal.md` section 15 |
+| daemon: console lines during a print and while paused, under an allow-list (hardware test 226) | 9 | `docs/daemon-proposal.md` section 16 |
+| the programs: `kiseki-printer` with its one-shot `check`, `run` and `exec`; `kiseki-cli` as the daemon's client; the device tool `kiseki-device` (hardware tests 251 to 254) | 9 | `docs/binaries-proposal.md` |
 | eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
 | builtin heater commands `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT` (passive range wait on a sensor or a heater's thermistor), `TURN_OFF_HEATERS` (every heater off, queued targets cut off) from the console and in jobs (hardware tests 259 to 261) | 7, 9 | `docs/std-heater-macros-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
@@ -197,17 +191,17 @@ run on hardware.
 
 ## In progress
 
-* **Precisely timed step output** (bean ksk-3kkc, completed as an
-  experimental option). Design
-  `docs/step-timing-proposal.md`; on the STM32G0 it is an experimental build
-  option (`KISEKI_STEP_OUTPUT=timed`, chapter 6), measured on the SKR on the
-  bench with drivers off (queue entries 171, 172); burst output is the
-  default. No motor has been driven with it.
+* **Precisely timed step output.** The design is
+  `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
+  build option ([chapter 6](06-step-output-and-drivers.md)) that has been
+  measured on the SKR on a bench with the drivers off (hardware tests 171,
+  172). Burst output is the default. No motor has been driven with timed
+  steps.
 
 ## Known open problems
 
-Bugs and gaps with a bean, most relevant first. `beans list` has the full
-set; there are about 150 open items, most of them planned work and not
+These are the bugs and gaps that have a bean, most relevant first.
+`beans list` shows everything; most open beans are planned work, not
 defects.
 
 | bean | problem |
@@ -233,7 +227,4 @@ defects.
 
 ## Documents that disagree with the code
 
-None known. The eleven disagreements found while writing these guides
-(bean ksk-uzlr) were fixed in the documents (bean ksk-uf92); the guides
-were brought up to date with `main` again on 2026-12-02 and on
-2026-12-03 (host binaries, recent hardware results).
+None known.

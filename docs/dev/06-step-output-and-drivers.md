@@ -1,20 +1,20 @@
 # 6. Step output and drivers
 
-The evaluator produces, for every motor and every motion tick, a signed count
-of whole microsteps. This chapter covers how the firmware turns those counts
-into STEP and DIR signals, how the stepper drivers are enabled and
-configured, and what is in progress.
+For every motor and every motion tick, the evaluator produces a signed
+count of whole microsteps. This chapter covers how the firmware turns
+those counts into STEP and DIR signals, and how the stepper drivers are
+enabled and configured.
 
-References: [`docs/motion.md`](../motion.md) "Step output and the step-rate
-limit"; [`docs/tmc2209.md`](../tmc2209.md) for every driver fact with its
-datasheet page.
+References: "Step output and the step-rate limit" in
+[`docs/motion.md`](../motion.md), and [`docs/tmc2209.md`](../tmc2209.md)
+for every driver fact with its datasheet page.
 
 ## Burst output
 
-On `main` every firmware image emits a tick's steps as a **burst** at the
-start of that tick. Pulses are not spread across the tick, so step timing has
-up to one motion tick of jitter (100 us on the G0 at 10 kHz, 50 us on the
-H723); within the burst the steps leave back to back about 1 us apart.
+The firmware emits a tick's steps as a **burst** at the start of that
+tick. Pulses are not spread across the tick. Step timing therefore has up
+to one motion tick of jitter (100 µs at 10 kHz, 50 µs at 20 kHz), and
+within a burst the steps follow each other about 1 µs apart.
 
 ```mermaid
 flowchart LR
@@ -34,8 +34,8 @@ flowchart LR
    pulses. All STEP pins on one GPIO port switch in a single register write
    (BSRR): active, wait, inactive, wait.
 
-The cost of a burst is therefore the *largest* count of any motor, not the
-sum, whatever the number of motors.
+The cost of a burst therefore depends on the *largest* step count of any
+motor, not on the sum over the motors.
 
 ### Pulse rules
 
@@ -47,10 +47,9 @@ sum, whatever the number of motors.
 
 Each wait is timed on TIM2 from a read taken after the pin write, so every
 high and low time is at least the stated value. The TMC2209 needs about
-100 ns for each (datasheet Rev. 1.09 p. 63); 250 ns leaves margin for series
-resistors, input capacitance and slew. A slot takes roughly 1.1 us on the
-G0B1 by instruction count. Pulse widths have not been measured on a logic
-analyser (hardware tests 13 and 69).
+100 ns for each (datasheet Rev. 1.09 p. 63). The extra margin allows for
+series resistors, input capacitance and slew. Pulse widths have not been
+measured with a logic analyser yet.
 
 ### The step limit
 
@@ -66,30 +65,23 @@ pins and, on the G0, the number of driven motors
 | STM32H723 (Octopus V1.1) | 20 kHz | 4 | 8 | 16 | 320 000 |
 
 A G0 board with STEP pins on more than one port is refused at build time.
-The G0 figures come from a cost model of the burst tick fitted to the bench
-sweep at 20 kHz (hardware test #73) with one term derived from the
-10 kHz bench run (#186) (`step::G0_BURST_COST`, `docs/motion.md` "Burst
-cost model"): the limit keeps the modelled tick at or below 3/4 of the
-period and a catch-up tick (two samples per motor, merged or reversing)
-within 3/2 of it; for four motors the reversal tick decides, 12 steps
-(PROPOSED). On the bench with drivers off (hardware tests #188 and
-#189) four motors reversing at 12 and at 14 steps per tick, and a sweep to
-25, ran clean with no tick lost; but no run produced a two-sample tick, so
-the two-burst path, the reversal-tick term and with it the limit 12 are
-untested on hardware; the `segment` term is not refitted. At 20 kHz the measured limits were 14, 7 and 2 for
-one, two and three motors and none for four, which is why the G0 burst
-tick was lowered to 10 kHz (user decision 2026-11-30). The H7 figure is an
-upper-end estimate. The device reports the limit in
-`Capabilities::max_steps_per_tick` and the host plans just below it. A
-sample above the limit is still emitted in full, so the pins carry the
-evaluator's count, and then the motor raises `Late` (`StopMotion`,
-`detail` = the step count). The burst `step` merges a motor's second
-sample of a catch-up tick into the same burst when the direction is the
-same (`step::StepBuffer`); a second sample in the other direction goes
-to a second burst, so a catch-up tick is at most two bursts however many
-motors reverse. fw-core decides which samples are due against
-the tick's scheduled time (`Clock::tick_time`), so intake work never
-doubles a sample up.
+
+The G0 figures come from a cost model of the burst tick that was fitted to
+bench measurements (`step::G0_BURST_COST`; "Burst cost model" in
+`docs/motion.md`). The limit keeps the modelled tick at or below 3/4 of
+the period, and a catch-up tick within 3/2 of it. The H723 figure is an
+estimate.
+
+The device reports the limit in `Capabilities::max_steps_per_tick`, and
+the host plans just below it. A sample above the limit is still emitted in
+full, so the pins always carry the evaluator's count. The motor then
+raises the fault `Late`.
+
+A tick that runs late has to catch up, which means two samples per motor
+in one tick. A second sample in the same direction is merged into the same
+burst. A second sample in the other direction goes into a second burst. A
+catch-up tick is therefore at most two bursts, however many motors
+reverse.
 
 ### Where the code is
 
@@ -102,23 +94,21 @@ doubles a sample up.
 
 ## In progress: precisely timed steps
 
-> **In progress, not on `main` as firmware behaviour.** A separate branch is
-> replacing burst output with steps placed at their proper instants inside
-> each motion tick. The design is
-> [`docs/step-timing-proposal.md`](../step-timing-proposal.md); the mechanism
-> has changed since that document was written and is not described here.
+Work is in progress to replace burst output with steps placed at their
+proper instants inside each motion tick. The design is
+[`docs/step-timing-proposal.md`](../step-timing-proposal.md).
 
-Since 2026-11-29 the G0 firmware has an experimental timed build
-(`KISEKI_STEP_OUTPUT=timed`: per-motor step intervals played by the TIM2
-compare interrupt, motion tick 5 kHz since 2026-11-30, handler
-hand-shaped for the Cortex-M0+); see `docs/motion.md` "Timed step
-output" and `fw/README.md`. Earlier pieces: the hooks in fw-core's
-`StepOutput` trait (`step_lead`, `step_timed`, `discard_steps`), a placement
-library in `fw/kiseki-fw-support/src/step_interval.rs`, a simulator back end
-(`crates/kiseki-sim/src/timed.rs`) and a benchmark crate
-(`fw/step-time-bench`). No firmware image calls them: `BoardHal` keeps the
-trait's default `step_lead` of 0, which selects the burst path. Positions, step counts and the
-evaluator are unaffected by the choice of back end.
+The G0 firmware has an experimental timed build
+(`firmware { step-output "timed" }`). It plays per-motor step intervals
+from a TIM2 compare interrupt and uses a 5 kHz motion tick. It has been
+measured on a bench and has never driven a motor. See "Timed step output"
+in `docs/motion.md` and `fw/README.md`.
+
+The pieces are the timing hooks in fw-core's `StepOutput` trait, a
+placement library (`fw/kiseki-fw-support/src/step_interval.rs`), a
+simulator back end (`crates/kiseki-sim/src/timed.rs`) and a benchmark
+crate (`fw/step-time-bench`). Positions, step counts and the evaluator do
+not depend on which back end is used.
 
 ## Enable handling
 
@@ -135,14 +125,14 @@ first instructions of `main` and stay so until the host asks.
   `kiseki_host::tmc2209::ENABLE_SETTLE` (130 ms) after an enable before the
   first step.
 
-`KISEKI_UNUSED_MOTORS` makes named steppers inert at build time: the motor
-keeps its index, its ENABLE is held inactive, the device reports it in
+The firmware option `unused-motors` makes named steppers inert at build
+time: the motor keeps its index, its ENABLE is held inactive, the device reports it in
 `Capabilities::unavailable_motors` and refuses every request to it.
 
 ## TMC2209 configuration
 
-The split follows the rest of the system: the device moves bytes, the host
-knows what they mean.
+As elsewhere in the system, the device moves bytes and the host knows what
+they mean.
 
 ```mermaid
 sequenceDiagram
@@ -162,11 +152,11 @@ sequenceDiagram
 ```
 
 **Device side.** `kiseki/driver/reg` reads or writes one register. The bus
-transaction takes milliseconds, so it is not done inside request handling:
-the link core records a job, a thread-mode task takes it
-(`LinkCtx::take_driver_job`), runs the UART exchange without holding
-anything, and hands back the result (`finish_driver_job`), which sends the
-reply. One job at a time. The datagram codec with its CRC is
+transaction takes milliseconds, so it does not run inside request
+handling. The link core records a job, a thread-mode task takes it
+(`LinkCtx::take_driver_job`), runs the UART exchange, and hands back the
+result (`finish_driver_job`), which sends the reply. One job runs at a
+time. The datagram codec with its CRC is
 `kiseki_fw_core::tmc_uart`, shared by the firmware and the simulator.
 
 Two kinds of bus exist:
@@ -200,9 +190,9 @@ accepts only after a successful register write, the device refuses to enable
 it, start a stream on it or put it in a stop group. Register writes and the
 configured flag are refused while the motor is enabled or moving.
 
-The reason: the power-up current of a TMC2209 on these boards is undefined
-(the reference pin is unconnected on the SKR Mini), so a driver must not be
-energised before the host has set its current. Plain STEP/DIR drivers
+The gate exists because the power-up current of a TMC2209 on these boards
+is undefined (the reference pin is unconnected on the SKR Mini). A driver
+must not be energised before the host has set its current. Plain STEP/DIR drivers
 without a bus are not gated.
 
 The drivers answer on the UART only when the motor supply is on. On USB
@@ -210,8 +200,8 @@ power alone, driver setup fails with no reply.
 
 **Known gap.** If the motor supply dips while the MCU stays up, the driver
 resets to its defaults but the device still believes it is configured. Only a
-host status read notices (the `reset` flag in GSTAT); nothing polls it yet
-(bean blt-svab).
+host status read notices, through the `reset` flag in GSTAT, and nothing
+polls it yet.
 
 ## Invariants
 

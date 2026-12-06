@@ -1840,7 +1840,7 @@ unique id. defmt logs go over RTT (SWD debug probe only). Hardware tests
 To build a printer config's image and flash it with the board-state checks
 and the build-hash check afterwards, use the tool instead:
 `cargo build-fw <printer.kdl> --device NAME --flash --flash-method probe-rs`
-(`docs/user/05-flashing.md`, "With the build tool"; flash slice 1, run on
+(`docs/user/05-flashing.md`, "Debug probe"; flash slice 1, run on
 the simulator only, hardware test 229). The commands below stay the
 development path (`probe-rs run` streams the log).
 

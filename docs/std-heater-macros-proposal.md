@@ -393,8 +393,8 @@ crate root:
 * Not repeated under the daemon: the paused deadline (the 30-minute slow
   test in `kiseki-gcode`), the console wait timeout (30 min). Injection
   at the job level is `kiseki-gcode/tests/job_console.rs` (slice 2).
-* Guides: user guide page 7 "Named heaters, range waits, all off", page
-  9's console-during-a-print table; `docs/thermal.md` "Machine and
+* Guides: user guide "Supported G-code", "Any heater or sensor by name",
+  and "Running Kiseki", "What the console accepts during a print"; `docs/thermal.md` "Machine and
   G-code".
 * Hardware: tests 259 (named set and range wait, hotend and bed), 260
   (all-off removes power, no reheat from a queued target), 261 (aborted

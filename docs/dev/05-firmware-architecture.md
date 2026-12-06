@@ -1,27 +1,23 @@
 # 5. Firmware architecture
 
 The STM32 firmware is one crate, `fw/kiseki-fw-stm32`, built on the Embassy
-HAL, for every STM32 family. The RP2040 has its own crate, `fw/kiseki-fw-rp`
-(below). Both are thin: it brings up the chip, owns the pins and peripherals, and runs
-`kiseki-fw-core`, which holds all device logic that does not touch hardware.
-This chapter describes how that logic is split across execution contexts, who
-owns which state, and the mechanisms that keep the board reachable and safe
-when something goes wrong.
+HAL and shared by every STM32 family. The RP2040 has its own crate,
+`fw/kiseki-fw-rp`. Both are thin: a firmware crate brings up the chip,
+owns the pins and peripherals, and runs `kiseki-fw-core`, which holds all
+device logic that does not touch hardware.
 
-References: [`fw/README.md`](../../fw/README.md) for every behaviour note and
-measurement; [`docs/firmware-contexts-proposal.md`](../firmware-contexts-proposal.md)
-for the design of the context split (the document is still titled a proposal;
-its steps 1 to 3 are on `main`, step 4 is not).
+This chapter describes how that logic is split across execution contexts,
+which context owns which state, and the mechanisms that keep a board safe
+and reachable when something goes wrong. It describes the STM32 crate.
 
-The RP2040 crate (stage 1, the BTT Eddy USB) runs the same fw-core contexts
-with no motors: a 1 MHz device tick from the system timer, USB CDC-ACM, the
-LDC1612 on I2C0 through the shared `kiseki_fw_support::ldc1612_task`, the
-coil thermistor on ADC0, and a reboot into the ROM's USB bootloader for
-flashing. It runs on the simulator and on the Eddy USB: chip ids and
-readings on its bus, a calibration, Z homing through the host relay and
-flashing through the ROM bootloader (chapter 12;
-[`docs/rp2040.md`](../rp2040.md)). The rest of this chapter describes the
-STM32 crate.
+The RP2040 crate runs the same cores without motors, as a probe-only
+device for the BTT Eddy USB: a 1 MHz device tick, USB, the LDC1612 sensor
+on I2C and the coil thermistor. See [`docs/rp2040.md`](../rp2040.md).
+
+References: [`fw/README.md`](../../fw/README.md) for behaviour notes and
+measurements, and
+[`docs/firmware-contexts-proposal.md`](../firmware-contexts-proposal.md)
+for the design of the context split.
 
 ## The three cores
 
@@ -36,16 +32,14 @@ outright and talks to the others only through `shared.rs`.
 
 The same cores run in two arrangements:
 
-* `ctx.rs` splits them into `MotionCtx` (M and H) and `LinkCtx` (L), each
-  for its own execution context, with no lock between them. **The firmware
-  and the simulator run this.**
-* `Device` in `lib.rs` (`#[cfg(test)]`, in no image and not in the
-  simulator) wraps all three under one lock and settles every exchange
-  within a call. Most of fw-core's functional tests run this; its
-  `schedule.rs` runs the cores one at a time in any order for the
-  core-level adversarial tests (chapter 10). The order-sensitive safety
-  tests (host loss, thermal fault, heater deadline, preemption schedules)
-  run on the split contexts (`tests_ctx*.rs`).
+* `ctx.rs` splits them into `MotionCtx` (M and H) and `LinkCtx` (L). Each
+  runs in its own execution context, with no lock between them. **The
+  firmware and the simulator run this arrangement.**
+* `Device` in `lib.rs` wraps all three under one lock. It exists only in
+  test builds, and most of fw-core's functional tests use it. The tests
+  that depend on ordering, such as host loss, thermal faults and
+  preemption schedules, run on the split contexts
+  ([chapter 10](10-simulator-and-tests.md)).
 
 ## Execution contexts
 
@@ -60,9 +54,9 @@ flowchart TB
     I -. "wakes tasks" .-> S
 ```
 
-From the motion interrupt to thread mode go the transmit ring, the fault
-rings and published status words; the other way go the segment rings, the
-command rings and the stop words.
+The transmit ring, the fault rings and the published status words go from
+the motion interrupt to thread mode. The segment rings, the command rings
+and the stop words go the other way.
 
 | context | what runs | may be delayed by |
 |---|---|---|
@@ -70,15 +64,16 @@ command rings and the stop words.
 | **Peripheral interrupts** (priority 2) | Embassy's handlers for USB, FDCAN, its time driver (TIM4 on the G0B1, TIM3 on the H723), the driver UART, I2C and DMA | the motion interrupt |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, supervisor, ADC sampling, driver bus, probe | everything above |
 
-Priority 1 is left free for a future housekeeping interrupt (step 4 of the
-proposal); today H runs inside the motion interrupt, after M.
+Priority 1 is left free for a future housekeeping interrupt. Today H runs
+inside the motion interrupt, after M.
 
-The motion interrupt owns `MotionSide` (`MotionCtx`, the motion half of the
-board HAL `BoardHal`, the overrun guard) in the static `MOTION`, an
-`IrqCell`. It takes no lock. Thread mode owns `LinkSide` (`LinkCtx` and the
-link half `BoardLink`) behind a thread-mode mutex that masks nothing; tasks
-are cooperative, so a closure without an `await` is never interleaved with
-another task.
+The motion interrupt owns `MotionSide`: the `MotionCtx`, the motion half
+of the board HAL (`BoardHal`) and the overrun guard. It takes no lock.
+
+Thread mode owns `LinkSide`: the `LinkCtx` and the link half of the HAL
+(`BoardLink`). It sits behind a thread-mode mutex that masks no
+interrupts. Tasks are cooperative, so code without an `await` is never
+interleaved with another task.
 
 ### What crosses between contexts
 
@@ -141,23 +136,20 @@ faults.
 | 6 | `EddyProbeFlush`: probe sample batches | 8 ticks |
 | 7 | `Board`: board code's own item, the supervisor-beat check | 8 ticks |
 
-Each chore is time-based: it does what is due at the current device tick, so
-running it less often delays its work by one slot spacing and loses nothing.
-The split exists so that the cost of a tick is the fast path plus *one*
-chore, not all of them.
+The rotation keeps the cost of a tick to the fast path plus *one* chore.
+Each chore does whatever is due at the current device tick, so running it
+less often delays its work slightly and loses nothing.
 
 **Time base.** SysTick runs from the same system clock as TIM2, the device
 tick counter, so the two do not drift. The fast path decides what is due from
 TIM2, so a late SysTick delays work without losing any.
 
-**Tick in RAM.** On the STM32G0 the functions of the fast path (`SysTick`,
-`start_segment`, `segment_done`, `step_out`, `BoardHal::emit_pending`,
-`pulse_run_one`; the list is `RAMTEXT_FUNCTIONS` in `build.rs`) are copied to
-SRAM at boot and run from there, because the G0 executes from SRAM without
-flash wait states. This is a board build option, on by default for the G0
-and off for the H723 (chapter 11). `ramtext::init` copies and verifies the
-code; a mismatch is a boot check failure and the motion interrupt is never
-started.
+**Tick in RAM.** On the STM32G0 the functions of the fast path are copied
+to SRAM at boot and run from there, because the G0 executes from SRAM
+without flash wait states. This is a build option, on by default for the
+G0 and off for the H723 ([chapter 11](11-build-system.md)).
+`ramtext::init` copies and verifies the code. A mismatch is a boot check
+failure, and the motion interrupt is then never started.
 
 ## Faults and lock-outs
 
@@ -194,28 +186,29 @@ The lock-out faults (`MotionCore::lock_out`):
 
 ### Tick overrun: two levels
 
-1. **Overrun monitor** (`hal.note_overrun`, `OVERRUN_FAULT_TICKS` = 3): the
-   interrupt body took longer than its period on 3 ticks in a row while a
-   motor is active. Raises `Late` (`System`, `StopMotion`), an ordinary
-   latched fault.
-2. **Overrun guard** (`kiseki_fw_support::tick_guard::TickGuard`): trips,
-   moving or not, when 8 ticks in a row (`TRIP_TICKS`) each cost at least 7/8
-   of the period, or when the bodies of a 64-tick window (`WINDOW_TICKS`)
-   cost at least 7/8 of its wall time. It exists because a motion interrupt
-   that consumes the whole processor starves thread mode, so USB never
-   answers; that happened on hardware (bean ksk-sta8). On a trip the outputs
-   are forced safe by direct register writes, `TickOverrun` is latched, and
-   from then on the interrupt only counts ticks, re-forces the safe levels
-   and takes in forwarded requests. Thread mode gets the processor back.
+1. **Overrun monitor.** If the interrupt body takes longer than its period
+   on 3 ticks in a row while a motor is active, the fault `Late` is
+   raised. It is an ordinary latched fault.
+2. **Overrun guard** (`kiseki_fw_support::tick_guard::TickGuard`). The
+   guard trips, moving or not, when 8 ticks in a row each cost at least
+   7/8 of the period, or when the ticks of a 64-tick window cost at least
+   7/8 of its wall time.
 
-A single tick that never returns is not caught by the guard; the watchdog
-resets the chip then, if it is on.
+The guard exists because a motion interrupt that consumes the whole
+processor starves thread mode, and USB then never answers. On a trip the
+outputs are forced safe by direct register writes and `TickOverrun` is
+latched. From then on the interrupt only counts ticks, re-forces the safe
+levels and takes in forwarded requests, so thread mode gets the processor
+back.
+
+A single tick that never returns is not caught by the guard. The watchdog
+resets the chip in that case.
 
 ### Other guards
 
 | guard | mechanism | where |
 |---|---|---|
-| independent watchdog (IWDG) | 500 ms timeout, fed every 50 ms by the supervisor task **only if the motion interrupt ran since the last feed**; so an executor hang, a dead motion interrupt, a panic and a HardFault all end in a reset. On in every image (user decision 2026-12-03; hardware test 45 on the SKR: the reset into Katapult stops it), off only with the device's `firmware { watchdog #false; }` (bench work) | `status.rs` |
+| independent watchdog (IWDG) | 500 ms timeout. The supervisor task feeds it every 50 ms, but **only if the motion interrupt ran since the last feed**. An executor hang, a dead motion interrupt, a panic and a HardFault therefore all end in a reset. On in every image unless the device's config says `firmware { watchdog #false; }`. | `status.rs` |
 | motion stall | the supervisor sees the motion-tick counter frozen for 100 ms (`MOTION_STALL_MS`): forces the safe levels, latches `MotionStalled` | `status.rs` |
 | supervisor stall | the motion interrupt sees the supervisor's beat frozen for 300 ms (`SUPERVISOR_STALL_MS`): `SupervisorLost`, heaters off and disarmed | `MotionSide::supervisor_stalled` |
 | no watchdog, no heating | without the IWDG fw-core refuses every heater configuration (`NoWatchdog`) unless the image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` | fw-core `thermal.rs`, `build.rs` |
@@ -235,9 +228,8 @@ Set explicitly at boot, the same logical levels on every chip
 Embassy's own DMA priority setting is pointed at level 2
 (`chip::hal_interrupt_config`). The registers are read back and logged at
 boot and again 2 s after start; any other result latches
-`InterruptPriority`. A dependency upgrade must re-verify that nothing in
-Embassy sets a priority after `init` (`fw/README.md`, "Interrupt
-priorities").
+`InterruptPriority`. After a dependency upgrade, verify again that nothing
+in Embassy sets a priority after `init`.
 
 ## Boot sequence
 
@@ -293,14 +285,18 @@ shows the fault on the LED only.
 
 ## Logging
 
-The firmware has its own defmt global logger (`logger.rs`; the rules are in
-`kiseki_fw_support::log_ring`, host-tested) on the standard RTT control
-block, so `probe-rs` decodes it as usual. It differs from `defmt-rtt` in
-three ways: a log line never masks interrupts while it is encoded; it never
-waits for a reader; and a line that does not fit, or that another context
-interrupted mid-line, is **dropped whole** and counted, with a "N log lines
-dropped" line later. No safety path depends on a log line: trips and faults
-reach the host over the protocol and the LED.
+The firmware has its own defmt logger (`logger.rs`). It uses the standard
+RTT control block, so `probe-rs` decodes its output as usual. It differs
+from `defmt-rtt` in three ways:
+
+* A log line never masks interrupts while it is encoded.
+* The logger never waits for a reader.
+* A line that does not fit, or that another context interrupted, is
+  dropped whole and counted. A later line reports the number of dropped
+  lines.
+
+No safety path depends on a log line. Trips and faults reach the host over
+the protocol and show on the LED.
 
 Every 10 s the supervisor logs tick statistics: whole-tick cost, the fast
 path and each chore, and the longest entry lateness with the thread-mode site

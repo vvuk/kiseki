@@ -1,13 +1,12 @@
 # 4. Motion
 
 The host plans motion and sends each motor a stream of short polynomial
-pieces. The device evaluates them with integer arithmetic at a fixed rate and
-emits the resulting steps. Because host and device run the same arithmetic,
+pieces. The device evaluates them with integer arithmetic at a fixed rate
+and emits the resulting steps. Host and device run the same arithmetic, so
 the host always knows the device's position exactly without asking.
 
-Detailed reference: [`docs/motion.md`](../motion.md) (format, limits, error
-bounds, planner) and the module documentation of
-[`kiseki-motion-eval`](../../crates/kiseki-motion-eval/src/lib.rs).
+The reference is [`docs/motion.md`](../motion.md): the format, limits,
+error bounds and the planner.
 
 ## The pipeline
 
@@ -43,7 +42,7 @@ bits (`FRAC_BITS`). `d1`, `d2`, `d3` are `i64`. Position is kept as a whole
 microstep count plus a 55-bit fraction, so one sample costs a few 64-bit
 additions, a shift and a mask, with no 128-bit arithmetic on the per-tick
 path. The carry out of the fraction is the number of whole microsteps to
-emit in that tick: step generation falls out of the evaluator for free.
+emit in that tick, so the evaluator generates the steps as a by-product.
 
 **Wire format.** `WireSegment` carries only as many fractional bits per term
 as its duration needs (`d1_frac_bits`, `d2_frac_bits`, `d3_frac_bits`), so a
@@ -82,9 +81,10 @@ positions, bit for bit.
   the device reports (`kiseki/motion/pos`) equals the mirror exactly. A
   difference is `HostError::PositionMismatch` and faults the machine.
 
-Consequences: a trigger tick reported by a device can be turned into an exact
-motor position on the host without any step history on the device (chapter
-8), and a move that ends anywhere but on the mirror's position is detected.
+This has two consequences. The host can turn a trigger tick reported by a
+device into an exact motor position, without the device keeping any step
+history ([chapter 8](08-triggered-stops.md)). And a move that ends
+anywhere but at the mirror's position is detected.
 
 Any change to the evaluator is a protocol change. The schema hash covers the
 wire types but cannot see arithmetic, so evaluator changes also keep a frozen
@@ -163,8 +163,8 @@ queue-time guarantee) as part of the host.
 ### The single-move planner
 
 `planner.rs` plans one straight move from rest to rest as a symmetric
-trapezoid, one order-2 segment per phase. It predates the queue and is still
-used by `Machine::move_to` and inside homing, where a move must run alone.
+trapezoid, with one order-2 segment per phase. `Machine::move_to` and
+homing use it, because their moves must run alone.
 
 ## Device side: from queue to steps
 
@@ -207,8 +207,8 @@ motor's stop epoch. Entries queued under an older epoch are dropped when
 popped, so a stop that races an enqueue cannot let a stale segment run. M
 publishes the stop position for L, which resets the stream's tail to it.
 
-**No wide arithmetic in the tick.** Validation moved out of the motion
-interrupt for cost. `fw/check-tick-code.sh` disassembles the firmware and
+**No wide arithmetic in the tick.** Validation runs outside the motion
+interrupt because of its cost. `fw/check-tick-code.sh` disassembles the firmware and
 fails the build check if the tick's functions call a wide-arithmetic helper
 (chapter 10).
 
@@ -216,8 +216,8 @@ fails the build check if the tick's functions call a wide-arithmetic helper
 
 A sample may ask for many steps. The board code can emit a bounded number
 per motion tick; it reports that bound as `Capabilities::max_steps_per_tick`
-(25 on the G0B1 boards, 16 on the Octopus H723, both estimates until
-measured). The host plans every motor just below its device's limit. A sample
+(12 on the SKR Mini E3, 25 on the EBB36, 16 on the H723 boards;
+[chapter 6](06-step-output-and-drivers.md) explains how it is derived). The host plans every motor just below its device's limit. A sample
 that still exceeds it is emitted in full, so position stays right, and then
 raises a `Late` fault on that motor.
 
@@ -234,11 +234,14 @@ raises a `Late` fault on that motor.
 
 ## Shaping, advance and step timing
 
-Pressure advance and input shaping are built on the host and tested on
-the simulator: a transform stage between the planner's pieces and the
-segment generators (`crates/kiseki-machine/src/shaping.rs`) turns each
-motor's trajectory into a sum of time-shifted copies, still exactly
-piecewise quadratic, so the wire format and the evaluator are unchanged
-(`docs/host-architecture.md`, "Input shaping and pressure advance"). Steps
-are emitted in a burst at the start of each motion tick; precisely timed
-steps are in progress (chapter 6).
+Input shaping and pressure advance are a transform stage on the host,
+between the planner's pieces and the segment generators
+(`crates/kiseki-machine/src/shaping.rs`). The stage turns each motor's
+trajectory into a sum of time-shifted copies. Such a sum is still exactly
+piecewise quadratic, so the wire format and the evaluator are unchanged.
+See "Input shaping and pressure advance" in
+[`docs/host-architecture.md`](../host-architecture.md).
+
+Steps are emitted in a burst at the start of each motion tick.
+[Chapter 6](06-step-output-and-drivers.md) describes this and the timed
+step output that is in progress.

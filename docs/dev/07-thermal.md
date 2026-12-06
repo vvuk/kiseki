@@ -1,19 +1,14 @@
 # 7. Thermal
 
-Heaters, fans and temperature sensors follow the same split as motion:
-knowledge on the host, enforcement that must not depend on the host on the
-device. The device works entirely in raw ADC units and never computes a
-temperature; the host converts, controls and decides limits.
+Heaters, fans and temperature sensors follow the same split as motion. The
+host holds the knowledge, and the device enforces whatever must not depend
+on the host. The device works entirely in raw ADC units and never computes
+a temperature. The host converts readings, runs the controllers and
+decides the limits.
 
-Everything in this chapter runs on the simulator. On hardware, the SKR in
-the Ender 3 has held the hotend at 200 °C and the bed at 60 °C on
-bang-bang with the watchdog on (hardware tests 52 and 55, chapter 12) and
-has run its fans and LEDs through prints; the
-model-based controller, runaway detection and the thermal faults are
-still owed (hwtest 53, 54 partly done, 56 to 61).
-
-Reference: [`docs/thermal.md`](../thermal.md), which holds the full safety
-argument, the sensor sources and the controller details.
+The reference is [`docs/thermal.md`](../thermal.md), which holds the full
+safety argument, the sensor sources and the controller details.
+[Chapter 12](12-status.md) says which parts have run on hardware.
 
 ## The loop
 
@@ -30,28 +25,25 @@ sequenceDiagram
     D->>D: PWM the output until the deadline
 ```
 
-* The firmware's ADC task (`adc.rs`, thread mode) converts every board
-  thermistor once per millisecond and publishes the latest values. The motion
-  interrupt never touches the ADC.
-* The thermal chore (`kiseki_fw_core::thermal::ThermalCore`, in H) samples
-  each channel 16 times per report period (`OVERSAMPLE`) and sums them. Four
-  times a second (`REPORT_HZ`) it checks every configured heater's limits on
-  the sums and publishes a `ThermalReport`.
-* The host (`kiseki_machine::heater`, driven by
-  `kiseki_machine::peripherals`) converts the sums to temperatures with the
-  sensor model, runs one controller step per report, and sends the duty as
-  a `kiseki/heater/set` topic with a deadline 2 s after the report's
-  device tick (`HOLD`).
-* The device applies the duty by software time-proportioning (heaters with a
-  configurable period, 100 ms by default; PWM outputs at 100 Hz, `PWM_OUTPUT_HZ`) and
-  sets the output to 0 when the deadline passes without a fresh command.
-  A `pwm-output` whose board-file entry names a timer channel
-  (`pwm="TIM15_CH2"`) is instead driven by that timer's hardware PWM (see
-  "Hardware PWM" below); heaters are always software.
+1. **Sample.** The firmware's ADC task (`adc.rs`, thread mode) converts
+   every board thermistor once per millisecond and publishes the latest
+   values. The motion interrupt never touches the ADC.
+2. **Check and report.** The thermal chore
+   (`kiseki_fw_core::thermal::ThermalCore`, in H) sums 16 samples of each
+   channel per report period. Four times a second it checks the limits of
+   every configured heater on the sums and publishes a `ThermalReport`.
+3. **Control.** The host (`kiseki_machine::heater`, driven by
+   `kiseki_machine::peripherals`) converts the sums to temperatures with
+   the sensor model and runs one controller step per report. It sends the
+   duty as a `kiseki/heater/set` topic with a deadline 2 s after the
+   report's device tick.
+4. **Apply.** The device applies the duty by software time-proportioning,
+   with a period of 100 ms by default. When the deadline passes without a
+   fresh command, it sets the output to 0.
 
 Thermal control runs in every machine state, including during homing and
-long moves: reports are kept in their own queue in the host `Client`
-(`Client::take_thermal`) and processed by every wait loop.
+long moves. Thermal reports have their own queue in the host `Client`
+(`Client::take_thermal`), and every wait loop processes them.
 
 ## Device side
 
@@ -87,12 +79,13 @@ Loosening needs `kiseki/heater/release`, accepted only while the heater is
 off. The device caps what a host may configure: command hold at most 3 s
 (`HEATER_MAX_HOLD_MS`), runaway window at most 120 s, and so on.
 
-A board's switched PWM-capable outputs are generic (`pwm-output` in the
-board file, `kiseki/pwm/*` on the wire); `fan` and `led` are printer-config
-roles placed on one. A fan can be linked to a heater (`FanLink` in
-`PwmConfig`): the device forces its output on while that heater's sensor
-reads above a threshold, whatever the host does. This is the heat-sink fan
-rule.
+A board's switched outputs are generic: `pwm-output` in the board file and
+`kiseki/pwm/*` on the wire. `fan` and `led` are roles that the printer
+config places on such an output.
+
+A fan can be linked to a heater (`FanLink` in `PwmConfig`). The device
+then forces the fan on while that heater's sensor reads above a threshold,
+whatever the host does. This is the rule for a hotend's heat-sink fan.
 
 ## Host side
 
@@ -118,29 +111,22 @@ heating, stuck on, and for the model controller a divergence check.
 On any machine fault the host sends duty 0 to every heater before it halts
 the devices. The device's deadline is the backstop if that message is lost.
 
-Thermal control runs in every machine state, not only in `Ready`, so a
-heated print and a heat wait behave the same on the simulator as they would
-on hardware.
+**Bound fans.** A fan is manual (`M106`), linked to a heater as above, or
+bound to one host rule that sets its duty and refuses manual commands:
 
-**Bound fans and sensors** (host rules; `docs/thermal.md`
-"Bound fans"). A fan is manual (`M106`), heater-linked (`heater` +
-`on-above`), or bound to one rule that sets its duty and refuses manual
-commands:
+* `fan { with-motors }` is on while any motor is enabled, with a delay
+  after the motors are released. It suits an electronics-bay fan.
+* `fan { cool }` keeps a `temperature-sensor` below a target with a
+  proportional band. Failing to cool is never a fault.
 
-* `fan { with-motors }`: on while any motor is enabled (an
-  electronics-bay fan), with a delay after the motors are released;
-* `fan { cool }`: keeps a `temperature-sensor` (a thermistor with no
-  heater) below a target with a proportional band; failing to cool is
-  never a fault.
-
-**Single-colour LEDs** (`led "name" output="main:FAN0"`, G-code `SET_LED`)
-drive a board `pwm-output` as a dimmable light (`docs/thermal.md` "LEDs").
+**Single-colour LEDs** (`led` in the config, `SET_LED` in G-code) drive a
+`pwm-output` as a dimmable light.
 
 ## The hazard argument in brief
 
-The primary requirement: a heater must not run away whatever the host, the
-link or the control algorithm do. The full table (hazard, mechanism, where,
-time bound) is in `docs/thermal.md`, "Safety argument". The shape of it:
+The primary requirement is that a heater must not run away, whatever the
+host, the link or the control algorithm do. The full table is in "Safety
+argument" in `docs/thermal.md`. In outline:
 
 | if this fails | this still holds |
 |---|---|
@@ -154,63 +140,59 @@ time bound) is in `docs/thermal.md`, "Safety argument". The shape of it:
 | the chip resets | pins are high impedance until the first instructions of `main` drive them inactive; heaters start unconfigured |
 | the image has no watchdog | fw-core refuses to configure any heater |
 
-**Not covered:** a shorted MOSFET or welded relay. The device can only fault
-and call `Thermal::power_cutoff`, which drives nothing yet (bean ksk-jlm3).
-A thermal fuse or the user's power switch is the only protection there.
+**Not covered:** a shorted MOSFET or a welded relay. The device can only
+fault and call `Thermal::power_cutoff`, which drives nothing yet. A
+thermal fuse or the user's power switch is the only protection.
 
 ## The watchdog and heating
 
-Every image has the independent watchdog on, every chip and bootloader
-(user decision 2026-12-03, ksk-6yzp). Hardware test 45 showed on the SKR
-that the watchdog does not survive the reset into Katapult; the EBB36
-(test 88) and the Octopus H723 (test 110) are not measured. A printer
-config turns it off for bench work with `firmware { watchdog #false; }`.
-Without the watchdog fw-core refuses `kiseki/heater/cfg` with `NoWatchdog`.
+Every image has the independent watchdog on. A printer config turns it off
+for bench work with `firmware { watchdog #false; }`. Without the watchdog,
+fw-core refuses `kiseki/heater/cfg` with `NoWatchdog`, so **an image built
+without the watchdog cannot heat.**
 
-So **an image built without the watchdog cannot heat.** Two switches must both be
-set to override: the build variable `KISEKI_HEAT_WITHOUT_WATCHDOG=1` and
-`heat-without-watchdog #true` on the device in the printer config. The
-simulator reports a watchdog, so simulated printers heat.
+Overriding this takes `heat-without-watchdog #true` on the device in the
+printer config, which also sets the matching build option of the image.
+The simulator reports a watchdog, so simulated printers heat.
 
 ## Hardware PWM
 
-Where a `pwm-output` pin is on a timer channel the firmware can use, the board file
-says so (`pwm-output "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"`, optional
-`pwm-hz=`, default 100). `kiseki-board` checks the channel against its chip
-table (`src/timers.rs`, from the datasheet); the firmware build
-(`kiseki_fw_support::tables::hw_pwm`) refuses timers the firmware uses
-itself and generates the set-up, the compare store and the safe-state writes
-into `board.rs`.
+A `pwm-output` normally runs on 100 Hz software PWM. If its pin is on a
+timer channel that the firmware can use, the board file can say so:
 
-```text
-host PwmSet duty ──> fw-core ThermalCore::run (thermal chore)
-                        │ software PWM: Pwm::advance -> set_pwm_output(on/off) per sample
-                        └ hardware PWM: set_pwm_output_duty(duty) on change + every ADC sample
-                                         │
-                       BoardHal: compare = duty x period / 65 535 -> TIMx.CCRy (preloaded)
-force_safe_levels / all_off ──> hw_pwm_safe(): CCR 0 + update event (inactive at once)
+```kdl
+pwm-output "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"
 ```
 
-The host sees no difference: same wire, duty scale and reports; a
-heater-linked fan is forced to full the same way; faults, host loss and
-session end leave PWM outputs alone on both paths. A timer keeps running
-through a hang (an output keeps its duty); a reset stops it. Board pins and the
-measurement plan: `docs/thermal.md` "PWM outputs: hardware timer or software", hardware test #174.
+The output is then driven by that timer's hardware PWM, at `pwm-hz`
+(default 100). `kiseki-board` checks the channel against its table of the
+chip's timers, and the firmware build refuses timers that the firmware
+uses itself. Heaters always use software PWM.
+
+The host sees no difference: the wire messages, the duty scale and the
+reports are the same, and a heater-linked fan is forced on the same way.
+One difference matters for safety. A hardware timer keeps running through
+a firmware hang, so the output keeps its duty until the watchdog resets
+the chip.
+
+See "PWM outputs: hardware timer or software" in `docs/thermal.md`.
 
 ## Addressable LEDs
 
-Not thermal, but they live beside the fans and single-colour LEDs. The
-host turns colours into frame bytes (colour order, brightness cap) and
-sends them as 32-byte chunks into a staging buffer; the last chunk
-latches the frame (`LedWrite::show`), so the device never shows half a
-frame, and a newer frame replaces one still waiting. fw-core's
-`led.rs` (link context, thread mode) sequences frames and the 500 µs
-reset gap; the G0 driver (`fw/kiseki-fw-stm32/src/neopixel.rs`) runs a
-timer in PWM mode with DMA reloading the compare register once per bit,
-with no interrupt, so the motion interrupt only loses bus cycles while a
-frame is on the wire. The simulator decodes the encoder's waveform
-against the WS2812B and SK6812 windows. Details: `docs/thermal.md`
-"Addressable LEDs".
+Addressable LEDs are not thermal, but they are handled beside the fans and
+single-colour LEDs.
+
+* The host turns colours into frame bytes, applying the colour order and
+  the brightness cap, and sends them in 32-byte chunks into a staging
+  buffer on the device.
+* The last chunk latches the frame, so the device never shows half a
+  frame. A newer frame replaces one that is still waiting.
+* fw-core's `led.rs` sequences the frames in thread mode.
+* The G0 driver (`fw/kiseki-fw-stm32/src/neopixel.rs`) runs a timer in PWM
+  mode, with DMA reloading the compare register once per bit. It needs no
+  interrupt, so it costs the motion interrupt only bus cycles.
+
+See "Addressable LEDs" in `docs/thermal.md`.
 
 ## Bench images
 

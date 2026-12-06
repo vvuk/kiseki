@@ -653,8 +653,7 @@ the cap on label notes.
 
 Built in `kiseki-api` (`lib.rs`, `text.rs`), `kiseki-printer` (`core.rs`,
 `convert.rs`, `journal.rs`) and `kiseki-cli` (`client.rs`). Simulator
-only. User-facing description: `docs/user/06-running-kiseki.md` "Excluding an
-object through the API" and the `objects` / `exclude` rows of its command
+only. User-facing description: `docs/user/06-running-kiseki.md` "Excluding an object" and the `objects` / `exclude` rows of its command
 table. No `kiseki-proto`, evaluator or firmware change, and slice 1's code
 is untouched.
 
@@ -753,7 +752,7 @@ the journal test, cover the new fields.
 The Objects panel of `#/control`. Web only (`web/src/lib/control/`:
 `Objects.svelte`, `plate.ts`, state in `view.svelte.ts`; the panel is
 placed in `web/src/routes/Control.svelte`). No daemon, wire or fixture
-change. User-facing text: `docs/user/06-running-kiseki.md` "Web pages".
+change. User-facing text: `docs/user/06-running-kiseki.md` "The web pages".
 Verified by component tests in jsdom only; the page was not looked at in
 a browser.
 
