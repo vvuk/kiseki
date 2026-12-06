@@ -174,12 +174,15 @@ Two kinds of bus exist:
 | bus | boards | code |
 |---|---|---|
 | a shared UART for all drivers, addressed | SKR Mini E3 V3.0 (USART4, shared line through resistors), EBB36 (USART2 half duplex on one pin) | `driver_bus.rs` |
-| one single-wire line per driver socket, driven by a software UART at 115200 baud | Octopus V1.1 (the module in each socket is a config fact) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
+| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H723 only | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
 
 A socket's driver is unknown to the firmware until the host attaches a module
-(`kiseki/driver/attach`). The software UART masks interrupts for a bounded
-window, so a socket job is accepted only while nothing timed is running
-(`socket_quiet`: no stream, no stop group, no scheduled pin toggle).
+(`kiseki/driver/attach`). Nothing is masked and nothing runs in an
+interrupt for the line (two timer starts excepted), so a socket job follows
+the board-bus rules: reads at any time (during motion, homing, probing),
+writes refused while that motor is enabled or moving. The transmit phase
+holds thread mode (460 us for a read); the reply is captured while the
+task awaits. Design and numbers: `docs/tmc2209.md` "Socket lines".
 
 **Host side.** `kiseki_host::tmc2209::setup` validates the settings, reads
 the driver's version and status, writes GCONF, CHOPCONF, IHOLD_IRUN and

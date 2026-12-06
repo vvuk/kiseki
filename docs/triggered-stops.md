@@ -97,6 +97,18 @@ All three are active at once; whichever arrives first wins and the rest are igno
 | **CAN broadcast, received directly** | motor device is on the same CAN bus as the sensor device, **including a mainboard acting as the USB-CAN bridge** | about 0.15 to 0.4 ms: wait for a frame already on the wire, send ours, act within one motion tick |
 | **Through the host** | always (decided: halts go through the host) | about 1 to 3 ms typical, with no hard upper bound, since it crosses Linux |
 
+On an STM32H723 image with driver socket lines (Octopus V1.1 H723, Manta
+M8P V2.0), a socket transaction holds the device's thread mode for its
+transmit phase: up to 0.46 ms for a register read, 0.81 ms for a write
+([tmc2209.md](tmc2209.md) "Socket lines"). The motion tick that stops the
+motors is never held, so the local path is unaffected. But a stop the
+device receives as a message (a CAN broadcast, or the host's relay) is
+handled in thread mode, and so are the `Triggered` report and the
+device's part of a relay: each can wait that long on top of the figures
+above. No host path issues socket reads during a triggered move today
+(sensorless homing reads before arming and after the stop;
+`STALLGUARD_TUNE` is refused on socket lines, bean ksk-jl3z).
+
 The bridge case is the important one. The common layout for the flying-gantry
 printer is a mainboard that bridges USB to CAN, with the toolhead on that bus. The
 mainboard forwards CAN frames to the host, so it sees the stop broadcast itself

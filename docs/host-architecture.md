@@ -830,8 +830,8 @@ axis; after the trigger the DIAG stepper's driver status is read and any
 driver error faults instead of homing; a stall within the
 acceleration distance backs off 2 x retract and retries once; overshoot of
 two full steps or more is an error; then the retract. All driver register
-traffic happens before arming and after the stop (socket lines need a
-quiet device). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
+traffic happens before arming and after the stop (the host's choice; since
+ksk-exc3 the firmware also allows socket-line reads during a move). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
 
 ### Z tilt (implemented, PROPOSED, 2026-11-28, ksk-o3tw)
 

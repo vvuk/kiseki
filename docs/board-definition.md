@@ -438,7 +438,9 @@ build gets the line per motor (`SOCKET_LINE`, idle as input with pull-up),
 the host attaches the module at bring-up (`kiseki/driver/attach`) and
 configures it ([tmc2209.md](tmc2209.md) "Socket lines"). A board with both
 a driver bus and socket lines is refused by the firmware build (one
-driver task).
+driver task), and so are socket lines on a chip other than the STM32H723
+(they are moved by DMA to and from the GPIO port, which the G0's DMA
+cannot reach).
 
 ## Revisions and variants
 

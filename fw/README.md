@@ -34,7 +34,7 @@ fw/
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
     src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
-    src/socket_bus.rs    Octopus H723 socket modules: TMC2209 over a software UART per socket line
+    src/socket_bus.rs    H723 socket modules (Octopus, Manta): TMC2209 per socket line by timer-paced DMA
   kiseki-fw-rp/          RP2040 firmware crate (stage 1: probe-only device, BTT Eddy USB; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
@@ -685,7 +685,7 @@ EBB36 then logging):
 | EBB36 CAN, probe bus I2C.3/I2C.4 | 122 940 (does not link) | 104 192 | 121 700 | 122 880 | 84.8 % / 99.0 % |
 | EBB36 CAN, timed step output | 106 884 | 93 652 | not measured | 122 880 | 76.2 % |
 | SKR Mini E3 V3.0 (default) | 160 388 | 138 480 | 158 784 | 516 096 | 26.8 % / 30.8 % |
-| Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round |
+| Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round; after ksk-exc3 (socket lines timed by DMA, 2026-12-06): 139 812 (35.6 %) for `--board`, 140 988 (35.9 %) for the Manta M8P V2.0 `--board`, 140 672 (35.8 %) for the Trident main image (review fix round) |
 
 The SKR and H723 log by default (the "logging on" column); their gain is
 Part 1 of ksk-npum (the eddy-probe config and stream endpoints of a
@@ -1922,9 +1922,10 @@ C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`). Socket modules: a socket whose stepper names
 `driver "tmc2209" sense-ohm=...` is attached at bring-up
 (`kiseki/driver/attach`), gated, and configured over the socket's own
-line (DRIVERn_CS: PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) by one
-software UART at 115200 baud (`src/socket_bus.rs`, design in
-`docs/tmc2209.md` "Socket lines"); other sockets (no module, `plain`)
+line (DRIVERn_CS: PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) at 115200
+baud, moved by timer-paced DMA (TIM6, TIM7, DMA2 streams 0 and 1; no
+interrupt; `src/socket_bus.rs`, design in `docs/tmc2209.md` "Socket
+lines"), reads also during motion; other sockets (no module, `plain`)
 keep their VREF current, ungated. Lines idle as inputs with pull-up.
 **Jumpers for UART mode** (per socket, the board's 2x4 mode block, J1A..J1D
 for MOTOR0, per the vendor user guide section 3 and schematic sheet 1 as

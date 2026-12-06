@@ -658,8 +658,10 @@ the executor's run queue (3-13), embassy's time queue insert
 (`_embassy_time_schedule_wake`, 217), defmt acquire/release (75/42),
 embassy USB driver state (20-58), `Flex` reconfiguration (17-30), boot
 only (init, `StaticCell`) and the bootloader-entry section before the
-reset. H723 with socket lines: the software UART masks one byte time per
-byte (`socket_bus.rs`, unchanged from before). 1 device tick = 8 CPU
+reset. H723 with socket lines: since ksk-exc3 the line is moved by
+timer-paced DMA, and the only masked section is the two timer starts of a
+transaction (a few cycles; before, one byte time, 87 us, per transmitted
+byte and up to 1.41 ms per reply). 1 device tick = 8 CPU
 cycles on the G0, so the TX copy is about 10 device ticks; whether
 anything still delays SysTick by more than a few tens of device ticks is
 for the bench run to show (entry lateness, lost ticks).

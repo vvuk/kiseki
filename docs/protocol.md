@@ -719,7 +719,7 @@ which registers and values ([tmc2209.md](tmc2209.md)).
 ### Socket lines and `kiseki/driver/attach` (2026-11-28, PROPOSED)
 
 A board socket with a dedicated single-wire line (board file `driver
-"socket" { comm-pin }`, BTT Octopus) has no driver bus until the host says
+"socket" { comm-pin }`, BTT Octopus H723, Manta M8P V2.0) has no driver bus until the host says
 what module sits in it: the module kind is a printer-config fact, not a
 board fact. `kiseki/driver/attach { motor, kind, address }`:
 
@@ -736,15 +736,16 @@ board fact. `kiseki/driver/attach { motor, kind, address }`:
 - the same attach again is a no-op (allowed enabled); another address
   restarts unconfigured; RAM only (a device reset forgets it; host loss
   does not, like the configured flags);
-- a socket job is accepted only while the device is **quiet**: no stream
-  running or queued (`MotorActive` otherwise), no stop group slot in use
-  (joined, trigger armed, keepalive running, stopped and not disarmed) and
-  no pin toggle scheduled (`Busy` otherwise); the firmware re-checks when it
-  takes the job (`Device::take_socket_job`), and while a socket job is
-  taken, stream starts, group joins, trigger arms and pin toggles are
-  refused with `SocketBusy` (`EnqueueError`, `GroupError`, `PinError`). The
-  software UART masks interrupts for up to 1.41 ms ([tmc2209.md](tmc2209.md)
-  "Socket lines").
+- a socket job follows the board-bus rules alone (since ksk-exc3): reads
+  at any time, writes refused while that motor is enabled or moving
+  (`MotorActive`), one driver job at a time (`Busy`). The firmware moves
+  the line with timer-paced DMA and masks no interrupts for it
+  ([tmc2209.md](tmc2209.md) "Socket lines"). Before ksk-exc3 a socket job
+  needed a quiet device (no stream, no stop group slot, no pin toggle;
+  `MotorActive` or `Busy` otherwise) and, while one was taken, stream
+  starts, group joins, trigger arms and pin toggles were refused with
+  `SocketBusy` (`EnqueueError`, `GroupError`, `PinError`); the variants
+  stay on the wire and are no longer produced. No wire change.
 
 The host attaches at bring-up for every stepper whose config names a
 `tmc2209` module on a socket with a line, then configures and verifies as

@@ -212,8 +212,9 @@ grinds there; readings taken then are not valid, and the helper cannot
 tell. So on an unhomed axis the helper refuses to move without
 `DISTANCE`: position the carriage by hand and pass a short signed
 `DISTANCE` well inside the free travel. It does not work for driver
-modules on socket lines with their own wire (Octopus, Manta): those
-cannot be read while moving yet. `current=` lowers the current of all
+modules on socket lines with their own wire (Octopus, Manta) yet: the
+firmware can read them while moving now, the helper does not use that
+yet. `current=` lowers the current of all
 the axis's motors (both belt motors on CoreXY) for the homing, which also
 softens the knock at the end. It must not be above the motors'
 `run-current` and is not accepted on Z (the Z motors would be switched off
