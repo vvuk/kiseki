@@ -4,7 +4,8 @@ Status: **ACCEPTED, nothing built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
-other choice below is PROPOSED unless marked OPEN; decision 9 is OPEN.
+other choice below is PROPOSED unless marked OPEN. Decision 9, new in fix
+round 1, is DECIDED (a) by the user on 2026-12-06.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -129,7 +130,7 @@ job changed (the job resets only the toolhead limits:
 | piece | what | crates |
 |---|---|---|
 | macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/12-macros.md` |
-| shaper restore at job end (decision 9, OPEN; recommended (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
+| shaper restore at job end (decision 9, DECIDED (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
 | `Machine::restore_shaping(saved)` | sets the shaping settings directly under the machine and queue locks when the queue is idle and empty (always true after a cancel, a halt or a fault, and after a finished job's drain), in any machine state, Faulted included; otherwise waits for rest like `set_input_shaper`. It does not go through `begin_drain`, which refuses a Faulted machine and returns a stop left from an abort (`machine.rs:2278-2287`) | `kiseki-machine` |
 | tests | a cancelled, an aborted and a faulted `SHAPER_TOWER` job leave the shapers that were in force before it; a band capped by the planner aborts with the message; `RINGING_RESULT` echoes the line for a known band | `kiseki-gcode` tests, sim |
 
@@ -712,7 +713,7 @@ is built):
   perpendicular to it, and checks several speeds. The bean is left as it
   is; slice 1b's hwtest supersedes its first step.
 * Today a `SET_INPUT_SHAPER` inside a job outlives the job; with decision
-  9 (a) it would not (slice 1a).
+  9 (a), DECIDED, it does not (slice 1a).
 * `docs/protocol.md` lists `kiseki/sensor/batch` (8 samples, dummy
   sensors) as the generic sensor topic; the accelerometer does not reuse
   it (fixed 3-axis layout, sample index, `left`, own rate bound).
@@ -741,7 +742,8 @@ is built):
 DECIDED: option (a), the recommendation, on items 1 to 8. The options and
 reasons are kept as they were put to the user; notes after the list
 correct their wording where the review found it wrong. Item 9 is new in
-fix round 1 and **OPEN**.
+fix round 1; the user took option (a), the recommendation, on 2026-12-06:
+**DECIDED**.
 
 1. **Routes and order.** (a) Both, ringing tower first, accelerometer
    second; (b) accelerometer only; (c) ringing tower only for now.
@@ -782,7 +784,8 @@ fix round 1 and **OPEN**.
    macros and the console. **Recommend (a):** a 60 s unattended sweep at
    raised acceleration is not something a print file or macro should start;
    it can be added later.
-9. **(OPEN, new in fix round 1) What happens to shapers a job changes.**
+9. **(DECIDED (a), user, 2026-12-06; new in fix round 1) What happens to
+   shapers a job changes.**
    (a) The job records the shapers in force at its start and restores them
    when it ends, on every path (done, cancel, abort, fault); a shaper set
    outside a job (console, "apply now") is untouched; (b) shapers reset to

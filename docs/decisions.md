@@ -106,6 +106,10 @@ history at revision `d90c92ab`.
   apply at run time; the daemon does not write the config. Accelerometer
   code is in a device's image only when the config declares an
   accelerometer on it (user, 2026-12-06).
+- Shapers changed by a job last only for that job: the job records the
+  shapers in force at its start and restores them when it ends, on every
+  path (done, cancel, abort, fault). A shaper set outside a job is
+  untouched (user, 2026-12-06).
 
 ## Firmware and step output
 
