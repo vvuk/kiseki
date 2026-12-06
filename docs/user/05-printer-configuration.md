@@ -197,7 +197,22 @@ no `xy-position`, Z homes where the toolhead is (the coil must be over the
 bed); a bed mesh needs `xy-position`.
 
 Sensorless homing: the stall `threshold` depends on the motor current, so
-tune it at the current you home with. `current=` lowers the current of all
+tune it at the current you home with. `STALLGUARD_TUNE AXIS=X` helps: with
+the carriage away from the ends, it moves the axis (default half its
+length, away from the homing end; `DISTANCE=` signed mm) at the homing speed
+and current, reads the driver's StallGuard value during the move, and
+prints the lowest, highest and mean reading with a suggested `threshold`
+(a quarter of the lowest reading). Then home a few times at that value and
+adjust. The axis is unhomed afterwards. On an unhomed axis Kiseki does
+not know where the carriage is: only the configured `threshold` stops
+the move at an end. If DIAG fires running free and you lower the
+threshold to get readings, the move can run into the end and the motor
+grinds there; readings taken then are not valid, and the helper cannot
+tell. So position the carriage by hand and pass a short explicit
+`DISTANCE` well inside the free travel. An unhomed Z that homes to max
+needs an explicit `DISTANCE` (the default would move it toward the bed). It does not work for driver
+modules on socket lines with their own wire (Octopus, Manta): those
+cannot be read while moving yet. `current=` lowers the current of all
 the axis's motors (both belt motors on CoreXY) for the homing, which also
 softens the knock at the end. It must not be above the motors'
 `run-current` and is not accepted on Z (the Z motors would be switched off

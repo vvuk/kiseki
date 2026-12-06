@@ -146,7 +146,7 @@ Three kinds of endstop are supported by the config:
 | kind | config | trigger |
 |---|---|---|
 | switch or probe output on any free input pin | `endstop "main:X-STOP" trigger="high"` | `Digital` |
-| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input; the host switches the driver's mode (and with `current=` every axis motor's run current) for the move and restores it (`stall.rs`) |
+| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input; the host switches the driver's mode (and with `current=` every axis motor's run current) for the move and restores it (`stall.rs`); `STALLGUARD_TUNE` runs the same move setup with SG_RESULT reads (`stall_tune` tests) |
 | eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
 Built on the same mechanism: **Z tilt** (`ztilt.rs`: probe at three or more
@@ -223,7 +223,7 @@ are in `docs/eddy-probe.md`.
 | device: groups, triggers, filter, keepalive, idempotent and stale stops | `crates/kiseki-fw-core/src/tests_groups.rs`, `tests_eddy_probe.rs` |
 | two simulated devices with drift and link delay: local and relayed paths, reference against simulator ground truth, keepalive loss, races | `crates/kiseki-host/tests/triggered.rs` |
 | the relay over real link types (ptys; virtual CAN opt-in) | `crates/kiseki-host/tests/triggered_links.rs` |
-| homing outcomes on whole simulated printers | `crates/kiseki-machine/tests/motion.rs`, `single_approach.rs`, `sensorless.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |
+| homing outcomes on whole simulated printers | `crates/kiseki-machine/tests/motion.rs`, `single_approach.rs`, `sensorless.rs`, `stall_tune.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |
 
 ## Invariants
 

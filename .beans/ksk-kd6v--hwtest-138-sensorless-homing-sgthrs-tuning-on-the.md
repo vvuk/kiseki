@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-06T18:59:37Z
+updated_at: 2026-12-06T20:52:51Z
 parent: ksk-2l99
 blocked_by:
     - ksk-5bzs
@@ -61,3 +61,6 @@ Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run sinc
 
 `kiseki-cli enable` was refused twice, before any motor was energised: `device main: clock model too poor (1.04 ms / 1.11 ms after 3 re-syncs, limit 350µs)`. Bug ksk-23tv. No motion, no homing, no driver reading with the motors enabled. Raw data: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-138.md.
 Text note: the line "if the first homing at 100 does not stop on contact, lower it (less sensitive)" contradicts docs/tmc2209.md (stall when SG_RESULT <= 2 x SGTHRS, higher = more sensitive) and this bean's own knock check. A missed stall needs a HIGHER threshold; a stop mid-travel needs a lower one.
+
+
+Note (ksk-udp4): the `STALLGUARD_TUNE` helper cannot be used here: the Trident's A/B drivers are socket modules, whose lines refuse register reads during motion (bean ksk-exc3); it is refused with that message. Tune by the procedure above; the helper's own hardware test is hwtest 281 on the Ender.

@@ -351,7 +351,9 @@ the board input on the stepper's `diag` pin (board file). A DIAG jumper on
 the way must be stated fitted (`jumper "MOTOR0-DIAG" on`; `off` or
 unstated is an error naming the jumper), and the config summary repeats
 that it must be fitted. `threshold` is SGTHRS, 1..=255, higher = more
-sensitive, required, tuned on the machine (hardware test 138).
+sensitive, required, tuned on the machine (hardware test 138);
+`STALLGUARD_TUNE AXIS=<axis>` reads SG_RESULT during a move at the homing
+speed and suggests one ([tmc2209.md](tmc2209.md) "Tuning the threshold").
 
 The stop covers every motor of the axis (CoreXY: A and B; either motor's
 DIAG sees an X or a Y stall). Drivers in `driver-mode "spreadcycle"` switch

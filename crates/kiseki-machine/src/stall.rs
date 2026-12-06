@@ -742,7 +742,7 @@ impl Inner {
         let mut u = [0.0; 3];
         u[ai] = 1.0;
         let (v, a) = self.limits(u, h.speed, Some(h.accel));
-        let prof = planner::plan(d.abs(), v, a).map_err(&refuse)?;
+        let prof = planner::plan(d.abs(), v, a).map_err(refuse)?;
         let hold = SG_SAMPLE_EVERY.as_secs_f64() * SG_MIN_SAMPLES as f64;
         if prof.tc < hold {
             return Err(refuse(format!(
@@ -752,7 +752,7 @@ impl Inner {
             )));
         }
         self.plan_triggered(axis, d, h.speed, h.accel)
-            .map_err(&refuse)?;
+            .map_err(refuse)?;
         let (_, _, active) = self
             .endstop_state(axis)?
             .ok_or_else(|| refuse("no DIAG input".into()))?;
