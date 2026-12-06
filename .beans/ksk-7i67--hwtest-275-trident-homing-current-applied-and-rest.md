@@ -3,8 +3,9 @@
 title: 'hwtest 275: Trident: homing current applied and restored on the belt drivers'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-06T07:32:34Z
-updated_at: 2026-12-06T07:32:34Z
+updated_at: 2026-12-06T18:06:23Z
 parent: ksk-2l99
 blocked_by:
     - ksk-kd6v
@@ -27,3 +28,9 @@ Implementation: ksk-9dz8
 - **Expected:** the current visibly lower during the approach on both motors, back to the step-1 values after the homing and after the aborted homing; CS_ACTUAL and vsense after equal those before (6, vsense 0); no driver error in `driver status`.
 
 Not run.
+
+
+
+## Result 2026-12-06 (bench agent, main 1cba015b, deployed images Manta a01fda16e08d4444 / EBB36 1c5d dff0651322b01d1d, no reflash): NOT RUN, blocked
+
+`kiseki-cli enable` was refused twice, before any motor was energised: `device main: clock model too poor (1.04 ms / 1.11 ms after 3 re-syncs, limit 350µs)`. Bug ksk-23tv. No motion, no homing, no driver reading with the motors enabled. Raw data: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-138.md.

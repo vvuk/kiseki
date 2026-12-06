@@ -1,11 +1,11 @@
 ---
 # ksk-kd6v
-title: "hwtest 138: Sensorless homing: SGTHRS tuning on the Trident"
+title: 'hwtest 138: Sensorless homing: SGTHRS tuning on the Trident'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T18:06:23Z
 parent: ksk-2l99
 ---
 
@@ -52,3 +52,10 @@ Implementation: ksk-mted (sensorless homing), ksk-9dz8 (homing current)
   window, the final value, the spread, the motor type and temperature.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+
+
+## Result 2026-12-06 (bench agent, main 1cba015b, deployed images Manta a01fda16e08d4444 / EBB36 1c5d dff0651322b01d1d, no reflash): NOT RUN, blocked
+
+`kiseki-cli enable` was refused twice, before any motor was energised: `device main: clock model too poor (1.04 ms / 1.11 ms after 3 re-syncs, limit 350µs)`. Bug ksk-23tv. No motion, no homing, no driver reading with the motors enabled. Raw data: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-138.md.
+Text note: the line "if the first homing at 100 does not stop on contact, lower it (less sensitive)" contradicts docs/tmc2209.md (stall when SG_RESULT <= 2 x SGTHRS, higher = more sensitive) and this bean's own knock check. A missed stall needs a HIGHER threshold; a stop mid-travel needs a lower one.
