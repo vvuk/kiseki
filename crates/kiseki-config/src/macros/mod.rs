@@ -42,7 +42,12 @@ pub const CONTROL_WORDS: &[&str] = &[
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "G0",
     "G1",
+    "G2",
+    "G3",
     "G4",
+    "G17",
+    "G18",
+    "G19",
     "G21",
     "G28",
     "G90",

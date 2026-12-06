@@ -274,7 +274,8 @@ struct Flags {
 
 /// Controls a running job from any thread, and reads its status. Cheap to
 /// clone. Requests are flags the runner acts on at its next check (between
-/// lines, every 100 ms while waiting): they never block.
+/// lines, macro steps and the chords of an arc, every 100 ms while
+/// waiting): they never block.
 #[derive(Clone)]
 pub struct JobHandle {
     flags: Arc<Flags>,
@@ -304,7 +305,8 @@ impl JobHandle {
     }
     /// Give the job a console line (`docs/daemon-proposal.md` section 16):
     /// the runner runs it at its next look at the flags (between file
-    /// lines, while pausing, paused or waiting for a heater) and calls
+    /// lines, macro steps and arc chords, while pausing, paused or waiting
+    /// for a heater) and calls
     /// `reply` with its output. Never blocks; `reply` is called exactly
     /// once: here (job ended, [`INJECT_BOUND`] lines waiting) or later.
     pub fn inject(&self, line: impl Into<String>, reply: InjectReply) {
@@ -674,7 +676,7 @@ impl Runner<'_> {
                     Ok(None) => Ok(()),
                     Ok(Some(c)) => {
                         self.it.lines += 1;
-                        let move_z = matches!(c, Command::Move { .. });
+                        let move_z = matches!(c, Command::Move { .. } | Command::Arc { .. });
                         let e_before = self.it.e;
                         match self.exec(c, cb) {
                             Ok(Flow::Go) => {
@@ -753,7 +755,7 @@ impl Runner<'_> {
                     Some((t, Err(msg))) => Err(format!("{t}: {msg}")),
                     Some((t, Ok(Some(c)))) => {
                         self.it.lines += 1;
-                        let move_z = matches!(c, Command::Move { .. });
+                        let move_z = matches!(c, Command::Move { .. } | Command::Arc { .. });
                         let e_before = self.it.e;
                         match self.exec(c, cb) {
                             Ok(Flow::Go) => {
@@ -846,6 +848,28 @@ impl Runner<'_> {
                 }
                 self.refresh(cb, true);
                 Ok(f)
+            }
+            // An arc is queued chord by chord with cancel, pause and
+            // console lines served between chords as between file lines:
+            // one arc can hold minutes of motion, and `queue_move` blocks
+            // once the planner is full. A cancel drops the chords not yet
+            // queued; after a pause the rest of the arc follows.
+            Command::Arc {
+                xyz,
+                e,
+                feed,
+                centre,
+                clockwise,
+            } => {
+                let mut run = self.it.arc_begin(self.m, xyz, e, feed, centre, clockwise)?;
+                while self.it.arc_step(self.m, &mut run)? {
+                    match self.check(cb) {
+                        Flow::Go => {}
+                        f => return Ok(f),
+                    }
+                    self.refresh(cb, false);
+                }
+                Ok(Flow::Go)
             }
             c => {
                 if let Some(s) = self.it.execute(self.m, c)? {
@@ -1411,6 +1435,7 @@ impl Runner<'_> {
 fn command_name(c: &Command) -> String {
     match c {
         Command::Move { .. } => "a move (G0/G1)".into(),
+        Command::Arc { .. } => "an arc (G2/G3)".into(),
         Command::Dwell(_) => "G4".into(),
         Command::Home(_) => "G28".into(),
         Command::Absolute => "G90".into(),

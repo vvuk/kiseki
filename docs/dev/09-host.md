@@ -45,6 +45,38 @@ flowchart TB
 Every G-code command maps to one or a few `Machine` calls, so G-code is one
 front end of the core API and not a special path.
 
+**Arcs.** `G2`/`G3` never reach the machine as arcs: the G-code layer
+(`crates/kiseki-gcode/src/arc.rs`) cuts each into chords of equal angle,
+as few as keep every chord within `CHORD_TOLERANCE` (0.01 mm) of the true
+arc (chord height `r (1 - cos(a/2))`), at most `MAX_CHORDS` (1024), the
+last ending exactly on the commanded point. The step uses the half-angle
+form `4 asin(sqrt(tol / 2r))` and the points are computed as offsets from
+the start, never from the centre's coordinates, so any finite radius
+(tested up to 1e18 mm) gives finite chords that advance monotonically; an
+arc whose whole sagitta is within the tolerance is one chord. An `I`/`J`
+end within `FULL_CIRCLE_SNAP` (0.0001 mm) of the start is a full circle.
+
+`Interpreter::arc_begin` checks everything it can first (X/Y homed, the
+geometry, every chord end inside the axis limits with the live offset
+taken once for the whole arc), so a malformed arc queues nothing and
+changes no modal state, F included; it returns an `ArcRun` with the chord
+targets and E shares. `Interpreter::arc_step` queues one chord through the
+same `Interpreter::linear` as a `G1` (absolute logical target, relative E
+share, the arc's offset snapshot), so G92, M220/M221, the limits and the
+cold-extrusion guard apply unchanged. E is shared by chord length, Z goes
+linearly along the sweep (a helix), and the G-code E is set to the
+commanded value after the last chord, so M82 totals are exact.
+`Interpreter::execute` steps the whole arc at once (console, `exec`,
+macros outside a job); the job runner steps it itself and serves cancel,
+pause and console lines between chords (`Runner::exec`), so a long arc
+holds up job control no longer than a `G1` line does. The machine's
+per-move checks (the queue-time extrusion guard, a fault) can still refuse
+a later chord: the chords before it stay queued and the interpreter's E
+and applied offset are those of the queued chords (`linear` updates them
+per chord); F keeps the line's value unless the first chord was refused. A
+cancel mid-arc leaves the same state. Only the XY plane (`G17`, accepted
+as a no-op) is built; `G18`/`G19` are parse errors (bean ksk-mnd3).
+
 ## Configuration
 
 A printer config (KDL, `kiseki-config`) names devices, each with a board file
@@ -255,7 +287,8 @@ stateDiagram-v2
 ```
 
 `JobHandle` only sets flags and never blocks, so a keyboard thread or a
-signal handler can use it. The runner looks at the flags between lines.
+signal handler can use it. The runner looks at the flags between lines,
+between the steps of a macro and between the chords of an arc.
 
 * **Pause** stops reading lines; queued motion runs to its end at rest;
   heaters keep their targets. There is no park move or retract.

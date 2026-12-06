@@ -13,7 +13,9 @@
 //! | G-code | meaning | machine call |
 //! |---|---|---|
 //! | `G0`/`G1 [X] [Y] [Z] [E] [F]` | straight move (G0 = G1; F mm/min, modal; E-only: F is the filament speed) | `queue_move` |
+//! | `G2`/`G3 [X] [Y] [Z] [E] [F] I J \| R` | arc in the XY plane, clockwise / counter-clockwise (centre offset I/J from the start, or radius R; Z: helix); cut into chords within [`arc::CHORD_TOLERANCE`], each queued as a G1 | `queue_move` per chord |
 //! | `G4 P<ms>` / `G4 S<s>` | dwell in print time (the toolhead stops) | `queue_dwell` |
+//! | `G17` | XY plane for arcs (the only one; `G18`/`G19` are refused) | none |
 //! | `G21` | millimetres (the only unit) | none |
 //! | `G28 [X] [Y] [Z]` | home the named axes (none: all); flushes the queue; resets X/Y/Z offsets | `home` |
 //! | `G90` / `G91` | absolute / relative X, Y, Z (G91 also makes E relative; G90 never cancels M83) | modal state |
@@ -57,6 +59,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod arc;
 pub mod job;
 pub mod macros;
 pub mod offset;
@@ -85,6 +88,19 @@ pub enum Command {
         e: Option<f64>,
         /// F word, mm/min.
         feed: Option<f64>,
+    },
+    /// G2 (clockwise) / G3: an arc in the XY plane.
+    Arc {
+        /// X, Y, Z words (the end point; Z: a helix).
+        xyz: [Option<f64>; 3],
+        /// E word.
+        e: Option<f64>,
+        /// F word, mm/min.
+        feed: Option<f64>,
+        /// I/J or R.
+        centre: arc::Centre,
+        /// G2.
+        clockwise: bool,
     },
     /// G4.
     Dwell(Duration),
@@ -1177,6 +1193,48 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             }
             Command::Move { xyz, e, feed }
         }
+        "G2" | "G3" => {
+            only("XYZEFIJR")?;
+            let mut ij: [Option<f64>; 2] = [None; 2];
+            let mut r = None;
+            let mut axes = Vec::new();
+            for (l, v) in rest {
+                match l {
+                    'I' => ij[0] = Some(num(*l, v)?),
+                    'J' => ij[1] = Some(num(*l, v)?),
+                    'R' => r = Some(num(*l, v)?),
+                    _ => axes.push((*l, v.clone())),
+                }
+            }
+            let (xyz, e, feed) = axes4(&axes)?;
+            if let Some(v) = feed
+                && v <= 0.0
+            {
+                return Err(format!("F must be positive, not {v}"));
+            }
+            let centre = match (r, ij) {
+                (Some(_), [Some(_), _] | [_, Some(_)]) => {
+                    return Err(format!(
+                        "{cmd}: give the centre as I/J or the radius as R, not both"
+                    ));
+                }
+                (Some(0.0), _) => return Err(format!("{cmd}: R0 is a zero radius")),
+                (Some(r), _) => arc::Centre::Radius(r),
+                (None, [None, None]) => {
+                    return Err(format!(
+                        "{cmd}: needs the centre (I/J, relative to the start) or the radius (R)"
+                    ));
+                }
+                (None, [i, j]) => arc::Centre::Offset(i.unwrap_or(0.0), j.unwrap_or(0.0)),
+            };
+            Command::Arc {
+                xyz,
+                e,
+                feed,
+                centre,
+                clockwise: cmd == "G2",
+            }
+        }
         "G4" => {
             only("PS")?;
             let mut secs = 0.0f64;
@@ -1194,9 +1252,16 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             }
             Command::Dwell(Duration::try_from_secs_f64(secs).map_err(|e| format!("G4: {e}"))?)
         }
-        "G21" => {
+        // XY is the only arc plane: G17 selects it (slicers with arc
+        // fitting emit it), G18/G19 are refused.
+        "G17" | "G21" => {
             only("")?;
             Command::Nothing
+        }
+        "G18" | "G19" => {
+            return Err(format!(
+                "{cmd}: only the XY plane (G17) is supported for arcs"
+            ));
         }
         "G28" => {
             only("XYZ")?;
@@ -1521,6 +1586,23 @@ pub fn format_position(m: &Machine) -> String {
     Interpreter::default().format_position(m)
 }
 
+/// A G2/G3 arc planned and checked ([`Interpreter::arc_begin`]), queued
+/// one chord at a time ([`Interpreter::arc_step`]).
+#[derive(Debug)]
+pub(crate) struct ArcRun {
+    /// Each chord: its absolute logical X/Y/Z target and relative E share.
+    chords: Vec<([Option<f64>; 3], Option<f64>)>,
+    /// The next chord to queue.
+    next: usize,
+    /// The live G-code offset taken when the arc began, used for every
+    /// chord (a change applies from the next line after the arc).
+    offset: [f64; 3],
+    /// The G-code E after the last chord (exactly the commanded value).
+    final_e: Option<f64>,
+    /// F before the line, restored if the first chord is refused.
+    old_feed: f64,
+}
+
 impl Interpreter {
     /// Execute one command; returns text to print (M114, warnings).
     pub fn execute(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
@@ -1529,59 +1611,23 @@ impl Interpreter {
                 if let Some(f) = feed {
                     self.feed = f;
                 }
-                let q = m.queued_pose()?;
-                let homed = m.homed();
-                let mut target = [None; 3];
-                let mut unhomed = String::new();
-                // The live offset: a move naming any of X/Y/Z carries the
-                // change on all three (user decision 2026-12-03); an
-                // unnamed axis moves by the change alone, if homed.
+                let (absolute, relative_e) = (self.absolute, self.relative_e || !self.absolute);
                 let u = self.gcode_offset.get();
-                let names_xyz = xyz.iter().any(Option::is_some);
-                let mut applied = self.offset_applied;
-                for a in Axis::ALL {
-                    let i = a.index();
-                    let du = u[i] - self.offset_applied[i];
-                    if let Some(v) = xyz[i] {
-                        if self.absolute {
-                            target[i] = Some(v + self.offset[i] + u[i]);
-                            applied[i] = u[i];
-                        } else if homed[i] {
-                            target[i] = Some(q[i] + v + du);
-                            applied[i] = u[i];
-                        } else {
-                            unhomed.push_str(&a.name().to_uppercase());
-                        }
-                    } else if names_xyz && du != 0.0 && homed[i] {
-                        target[i] = Some(q[i] + du);
-                        applied[i] = u[i];
-                    }
-                }
-                if !unhomed.is_empty() {
-                    return Err(MachineError::NotHomed { axes: unhomed });
-                }
-                let has_xyz = (0..3).any(|i| target[i].is_some_and(|t| (t - q[i]).abs() > 1e-12));
-                let relative_e = self.relative_e || !self.absolute;
-                // Delta in G-code space; the machine moves it times the flow
-                // factor (extrusion with X/Y/Z motion only).
-                let delta = e.map(|v| if relative_e { v } else { v - self.e });
-                let e_target = delta.map(|d| {
-                    let flow = if has_xyz && d > 0.0 {
-                        self.flow_factor
-                    } else {
-                        1.0
-                    };
-                    q[3] + d * flow
-                });
-                if target.iter().any(Option::is_some) || e_target.is_some() {
-                    let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
-                    m.queue_move(target, e_target, speed)?;
-                    self.moves += 1;
-                    self.offset_applied = applied;
-                }
-                if let Some(d) = delta {
-                    self.e += d;
-                }
+                self.linear(m, xyz, e, absolute, relative_e, u)?;
+            }
+            Command::Arc {
+                xyz,
+                e,
+                feed,
+                centre,
+                clockwise,
+            } => {
+                // Outside a job (console, `exec`, a macro run by the
+                // interpreter) the whole arc is queued here; the job
+                // runner steps it itself, serving pause, cancel and
+                // console lines between chords.
+                let mut run = self.arc_begin(m, xyz, e, feed, centre, clockwise)?;
+                while self.arc_step(m, &mut run)? {}
             }
             Command::Dwell(d) => m.queue_dwell(d)?,
             Command::Home(axes) => {
@@ -1932,6 +1978,222 @@ impl Interpreter {
             }
         }
         Ok(None)
+    }
+
+    /// One straight move at the current feed (G1, and each chord of an
+    /// arc): X/Y/Z words absolute (logical) or relative, the E word
+    /// absolute or relative (in G-code space). `u` is the live G-code
+    /// offset to apply (G1: the cell now; an arc: the cell when the arc
+    /// began). The G-code E and the applied live offset change only once
+    /// the move is queued.
+    fn linear(
+        &mut self,
+        m: &Machine,
+        xyz: [Option<f64>; 3],
+        e: Option<f64>,
+        absolute: bool,
+        relative_e: bool,
+        u: [f64; 3],
+    ) -> Result<(), MachineError> {
+        let q = m.queued_pose()?;
+        let homed = m.homed();
+        let mut target = [None; 3];
+        let mut unhomed = String::new();
+        // The live offset: a move naming any of X/Y/Z carries the
+        // change on all three (user decision 2026-12-03); an
+        // unnamed axis moves by the change alone, if homed.
+        let names_xyz = xyz.iter().any(Option::is_some);
+        let mut applied = self.offset_applied;
+        for a in Axis::ALL {
+            let i = a.index();
+            let du = u[i] - self.offset_applied[i];
+            if let Some(v) = xyz[i] {
+                if absolute {
+                    target[i] = Some(v + self.offset[i] + u[i]);
+                    applied[i] = u[i];
+                } else if homed[i] {
+                    target[i] = Some(q[i] + v + du);
+                    applied[i] = u[i];
+                } else {
+                    unhomed.push_str(&a.name().to_uppercase());
+                }
+            } else if names_xyz && du != 0.0 && homed[i] {
+                target[i] = Some(q[i] + du);
+                applied[i] = u[i];
+            }
+        }
+        if !unhomed.is_empty() {
+            return Err(MachineError::NotHomed { axes: unhomed });
+        }
+        let has_xyz = (0..3).any(|i| target[i].is_some_and(|t| (t - q[i]).abs() > 1e-12));
+        // Delta in G-code space; the machine moves it times the flow
+        // factor (extrusion with X/Y/Z motion only).
+        let delta = e.map(|v| if relative_e { v } else { v - self.e });
+        let e_target = delta.map(|d| {
+            let flow = if has_xyz && d > 0.0 {
+                self.flow_factor
+            } else {
+                1.0
+            };
+            q[3] + d * flow
+        });
+        if target.iter().any(Option::is_some) || e_target.is_some() {
+            let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
+            m.queue_move(target, e_target, speed)?;
+            self.moves += 1;
+            self.offset_applied = applied;
+        }
+        if let Some(d) = delta {
+            self.e += d;
+        }
+        Ok(())
+    }
+
+    /// G2/G3, first half: the arc from the queued logical position, cut
+    /// into chords ([`arc::plan`]), each to be queued by [`Self::arc_step`]
+    /// as an absolute G1 with its share of the E delta (by chord length).
+    /// Z, when given, goes linearly along the sweep (a helix). Everything
+    /// that can be checked before queueing is checked here (X/Y homed, the
+    /// geometry, every chord end inside the axis limits with the live
+    /// offset taken now, once for the whole arc), so a malformed arc
+    /// queues nothing and changes no modal state, F included. F takes the
+    /// line's value here, once the checks passed.
+    pub(crate) fn arc_begin(
+        &mut self,
+        m: &Machine,
+        xyz: [Option<f64>; 3],
+        e: Option<f64>,
+        feed: Option<f64>,
+        centre: arc::Centre,
+        clockwise: bool,
+    ) -> Result<ArcRun, MachineError> {
+        let name = if clockwise { "G2" } else { "G3" };
+        let homed = m.homed();
+        let mut unhomed = String::new();
+        for a in Axis::ALL {
+            let i = a.index();
+            if (i < 2 || xyz[i].is_some()) && !homed[i] {
+                unhomed.push_str(&a.name().to_uppercase());
+            }
+        }
+        if !unhomed.is_empty() {
+            return Err(MachineError::NotHomed { axes: unhomed });
+        }
+        let q = m.queued_pose()?;
+        let start: [f64; 3] =
+            std::array::from_fn(|i| q[i] - self.offset[i] - self.offset_applied[i]);
+        let end: [f64; 3] = std::array::from_fn(|i| match xyz[i] {
+            Some(v) if self.absolute => v,
+            Some(v) => start[i] + v,
+            None => start[i],
+        });
+        let chords = arc::plan([start[0], start[1]], [end[0], end[1]], centre, clockwise)
+            .map_err(|e| MachineError::Refused(format!("{name}: {e}")))?;
+        let n = chords.points.len();
+        let z_at = |k: usize| {
+            xyz[2].map(|_| {
+                if k == n {
+                    end[2]
+                } else {
+                    start[2] + (end[2] - start[2]) * k as f64 / n as f64
+                }
+            })
+        };
+        // Every chord end in the machine frame inside the limits (the
+        // chords are straight, so the whole path is).
+        let cfg = m.config();
+        let u = self.gcode_offset.get();
+        for (k, p) in chords.points.iter().enumerate() {
+            for (i, v) in [Some(p[0]), Some(p[1]), z_at(k + 1)]
+                .into_iter()
+                .enumerate()
+            {
+                let Some(v) = v else { continue };
+                let a = Axis::ALL[i];
+                let ac = cfg.axis(a);
+                let t = v + self.offset[i] + u[i];
+                if !t.is_finite() || t < ac.min || t > ac.max {
+                    return Err(MachineError::OutOfLimits {
+                        axis: a,
+                        value: t,
+                        min: ac.min,
+                        max: ac.max,
+                    });
+                }
+            }
+        }
+        // E: the G-code delta, shared by chord length (Z included).
+        let relative_e = self.relative_e || !self.absolute;
+        let total_e = e.map(|v| if relative_e { v } else { v - self.e });
+        let mut lengths = Vec::with_capacity(n);
+        let mut prev = start;
+        for (k, p) in chords.points.iter().enumerate() {
+            let z = z_at(k + 1).unwrap_or(start[2]);
+            lengths.push((p[0] - prev[0]).hypot(p[1] - prev[1]).hypot(z - prev[2]));
+            prev = [p[0], p[1], z];
+        }
+        let path: f64 = lengths.iter().sum();
+        let mut done = 0.0;
+        let mut given = 0.0;
+        let mut chord_list = Vec::with_capacity(n);
+        for (k, p) in chords.points.iter().enumerate() {
+            done += lengths[k];
+            let share = total_e.map(|t| {
+                let upto = if k + 1 == n || path <= 0.0 {
+                    t
+                } else {
+                    t * done / path
+                };
+                let d = upto - given;
+                given = upto;
+                d
+            });
+            chord_list.push(([Some(p[0]), Some(p[1]), z_at(k + 1)], share));
+        }
+        // The G-code E lands exactly where the line says.
+        let final_e = total_e.map(|t| match e {
+            Some(v) if !relative_e => v,
+            _ => self.e + t,
+        });
+        let old_feed = self.feed;
+        if let Some(f) = feed {
+            self.feed = f;
+        }
+        Ok(ArcRun {
+            chords: chord_list,
+            next: 0,
+            offset: u,
+            final_e,
+            old_feed,
+        })
+    }
+
+    /// G2/G3, second half: queue the next chord of `run`; `Ok(true)` while
+    /// chords remain. After the last one the G-code E is exactly the
+    /// commanded value. A refusal (the machine's checks run again on every
+    /// chord: the cold-extrusion guard, a fault) leaves the chords before
+    /// it queued, with the position, applied offset and E they reached; a
+    /// refusal of the first chord also restores F (nothing was queued), a
+    /// later one keeps the line's F, as the queued chords ran at it. A
+    /// caller that stops stepping (a cancelled job) leaves the same state.
+    pub(crate) fn arc_step(&mut self, m: &Machine, run: &mut ArcRun) -> Result<bool, MachineError> {
+        let Some(&(target, share)) = run.chords.get(run.next) else {
+            return Ok(false);
+        };
+        if let Err(err) = self.linear(m, target, share, true, true, run.offset) {
+            if run.next == 0 {
+                self.feed = run.old_feed;
+            }
+            return Err(err);
+        }
+        run.next += 1;
+        if run.next < run.chords.len() {
+            return Ok(true);
+        }
+        if let Some(v) = run.final_e {
+            self.e = v;
+        }
+        Ok(false)
     }
 
     /// `SET_GCODE_OFFSET MOVE=1`: queue a move of just the offset change
@@ -2696,6 +2958,64 @@ mod tests {
                 .unwrap_err()
                 .contains("unsupported word")
         );
+    }
+
+    #[test]
+    fn parses_arcs() {
+        assert_eq!(
+            parse_line("G2 X10 Y5 I5 E1.5 F1200").unwrap(),
+            Some(Command::Arc {
+                xyz: [Some(10.0), Some(5.0), None],
+                e: Some(1.5),
+                feed: Some(1200.0),
+                centre: arc::Centre::Offset(5.0, 0.0),
+                clockwise: true,
+            })
+        );
+        assert_eq!(
+            parse_line("g03 x1 z2 r-4").unwrap(),
+            Some(Command::Arc {
+                xyz: [Some(1.0), None, Some(2.0)],
+                e: None,
+                feed: None,
+                centre: arc::Centre::Radius(-4.0),
+                clockwise: false,
+            })
+        );
+        assert_eq!(
+            parse_line("G3 J-2").unwrap(),
+            Some(Command::Arc {
+                xyz: [None; 3],
+                e: None,
+                feed: None,
+                centre: arc::Centre::Offset(0.0, -2.0),
+                clockwise: false,
+            })
+        );
+        for (bad, want) in [
+            ("G2 X1 Y1", "needs the centre"),
+            ("G2 X1 I1 R1", "not both"),
+            ("G2 X1 R0", "zero radius"),
+            ("G2 X1 I1 K1", "unsupported word `K`"),
+            ("G2 X1 I1 F0", "F must be positive"),
+            ("G3 X1 I.", "I needs a number"),
+            ("G17 X1", "unsupported word"),
+            ("G18", "only the XY plane (G17)"),
+            ("g19", "only the XY plane (G17)"),
+        ] {
+            assert!(parse_line(bad).unwrap_err().contains(want), "{bad}");
+        }
+        // A number too large for a float is refused, not taken as infinite.
+        let huge = format!("1{}", "0".repeat(400));
+        for (bad, want) in [
+            (format!("G3 X1 I{huge}"), "I needs a number"),
+            (format!("G2 X1 R-{huge}"), "R needs a number"),
+        ] {
+            assert!(parse_line(&bad).unwrap_err().contains(want), "{want}");
+        }
+        // G17 selects the XY plane, the only one: nothing to do.
+        assert_eq!(parse_line("G17").unwrap(), Some(Command::Nothing));
+        assert_eq!(parse_line("G17 ; arcs").unwrap(), Some(Command::Nothing));
     }
 
     /// The extended names the config treats as harmless are skipped here.

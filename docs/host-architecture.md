@@ -1665,8 +1665,9 @@ gives a `JobHandle` (clone, any thread: `pause`, `resume`, `cancel`,
 final state and returns a `JobReport` (final `JobStatus`, output lines,
 interpreter, `exit_code`). The handle only sets flags (never blocks), so a
 keyboard thread or a signal handler outside a virtual-time world may use
-it; the runner looks at them between lines, every 100 ms while it waits in
-M109/M190 and while paused.
+it; the runner looks at them between lines (and between macro steps and
+the chords of a `G2`/`G3` arc), every 100 ms while it waits in M109/M190
+and while paused.
 
 * **States:** Idle → Running ⇄ Pausing → Paused → Running; Running,
   Pausing or Paused → Cancelling → Cancelled; Running → Done; any →

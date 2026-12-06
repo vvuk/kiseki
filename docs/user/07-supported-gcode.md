@@ -24,17 +24,70 @@ A bad word on a known command is an error whatever the policy
 | command | parameters | behaviour |
 |---|---|---|
 | `G0`, `G1` | `X` `Y` `Z` `E` `F` | Straight move. `F` mm/min, modal, initially 3000. With only `E`, `F` is the filament speed. Queued with lookahead. Refused if an axis is not homed or the target is outside its limits |
+| `G2`, `G3` | `X` `Y` `Z` `E` `F`, and `I` `J` or `R` | Arc in the XY plane: `G2` clockwise, `G3` counter-clockwise, seen from above. The centre is `I`/`J` (offset from the start point, always relative; a missing one is 0) or the radius `R` (positive: the arc of at most half a turn; negative: the longer one). With `I`/`J` and the end equal to the start (within 0.0001 mm) it is a full circle. `Z` makes a helix. `X`/`Y`/`Z`/`E`/`F` behave as on `G1` (G90/G91, M82/M83, G92, M220/M221, limits); `E` is spread along the arc by length. Cut into straight moves that stay within 0.01 mm of the true arc. See "Arcs" below |
 | `G4` | `P<ms>` and/or `S<s>` | Dwell; negative or over 3600 s is an error |
 | `G28` | `X` `Y` `Z` (none = all) | Home. Waits for queued motion; resets the X/Y/Z `G92` offsets. With an eddy probe and no Z `xy-position`, Z is refused while the coil is outside the bed (move first) |
 | `G90`, `G91` | | Absolute / relative X, Y, Z; `G91` also makes E relative |
 | `G92` | `X` `Y` `Z` `E` | Set the logical position without moving; bare `G92` sets all to 0 |
 | `M82`, `M83` | | Absolute / relative E (E is absolute only under both `G90` and `M82`) |
+| `G17` | | XY plane for arcs, the only one; accepted, does nothing |
 | `G21` | | Millimetres; accepted, does nothing |
 | `M400` | | Wait for queued motion |
 | `M114` | | The queued position, `X:.. Y:.. Z:.. E:..`; an unhomed axis prints `?` |
 | `M220`, `M221` | `S<percent>` 1 to 1000 | Speed / flow factor for later moves |
 
-No arcs (`G2`, `G3`), no firmware retraction (`G10`, `G11`), no inches.
+No firmware retraction (`G10`, `G11`), no inches, no plane selection:
+arcs are always in the XY plane, `G18` and `G19` are errors
+(`G18: only the XY plane (G17) is supported for arcs`).
+
+### Arcs
+
+An arc is refused, with nothing of it moved and the position, `E` and `F`
+unchanged, when:
+
+* it has neither `I`/`J` nor `R`, or both; or `R0`;
+* `R` is given and the end equals the start (a full circle needs `I`/`J`);
+* `R` is shorter than half the distance from start to end by more than
+  0.05 mm (up to that, rounding in the file, it is taken as a half circle);
+* the centre falls on the start or the end point (zero radius);
+* with `I`/`J`, the end is not on the circle: its distance from the centre
+  differs from the start's by more than 0.05 mm (up to that the radius
+  changes smoothly along the arc so both ends are met exactly);
+* any point of the arc is outside the axis limits, even when both ends
+  are inside;
+* X or Y (or Z, when given) is not homed.
+
+`K` is an error (no other plane). Arcs need X and Y homed even in `G91`.
+An arc is cut into at most 1024 straight moves; only an arc of a radius
+of more than about 2 m would need more. An arc that stays within 0.01 mm
+of the straight line between its ends (a very large `R`, say) is one
+straight move.
+
+With `I`/`J`, an end within 0.0001 mm of the start counts as the start: a
+full circle. An end further away, however little, is an arc to that end:
+just ahead of the start in the direction of travel a tiny arc, just behind
+it almost a full circle.
+
+A live G-code offset change (`SET_GCODE_OFFSET`, the web Z buttons) made
+while an arc is being queued applies from the next line after the arc; the
+whole arc uses the offset it began with.
+
+The checks above run before any of the arc moves. The checks the machine
+makes on every move still run on each piece of the arc, so a piece after
+the first can be refused (the hotend dropping below `min-extrude-temp`
+partway, a fault). The pieces before it stay queued, and the position and
+`E` are where they reached (`M114` shows it); `F` is the line's `F`, as
+those pieces ran at it. In a print job this stops the job, as a refused
+`G1` would.
+
+In a print job an arc does not hold up the job's controls: pause, cancel
+and console lines are taken between the arc's pieces as between lines. A
+cancel drops the rest of the arc; after a pause, resume runs the rest of
+the same arc and it ends exactly where the line says, with the line's `E`.
+
+```text
+G2 X130 Y100 R10: refused (...): G2: radius 10 is too small: start and end are 30 mm apart
+```
 
 ## Motors and recovery
 
@@ -164,7 +217,7 @@ chooses what happens:
 The harmless list: `M73`, `M117`, `M118` (display), `M75`, `M77`, `M31`
 (timers), `M300` (beep), `M115`, `M110`, `EXCLUDE_OBJECT_DEFINE`,
 `EXCLUDE_OBJECT_START`, `EXCLUDE_OBJECT_END`, `SET_PRINT_STATS_INFO`. Never
-on it: `M201` to `M205`, arcs, retraction, `M600`, tool changes, object
+on it: `M201` to `M205`, retraction, `M600`, tool changes, object
 cancelling. `T0` on its own line is unknown too (`ignore=T0`).
 
 ```text
@@ -193,5 +246,7 @@ shows a start sequence that works: `M140`/`M104`, `M190`/`M109`, `G21`,
 from the slicer profile, or list checked commands under `--unknown ignore=...`.
 
 **OrcaSlicer**: set the G-code flavour to Klipper (its `SET_VELOCITY_LIMIT`
-lines run), and turn off arc fitting, firmware retraction and "emit machine
-limits to G-code".
+lines run), and turn off firmware retraction and "emit machine limits to
+G-code". Arc fitting may stay on: its `G2`/`G3` run as above. It saves file
+size, not print quality (the arcs become short straight moves again), so
+leaving it off is just as good.
