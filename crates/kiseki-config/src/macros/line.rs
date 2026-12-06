@@ -765,8 +765,8 @@ mod tests {
         assert_eq!(text_line("(c)", &mac), classic(""));
         assert_eq!(text_line("ECHO hi", &mac), TextLine::Word("ECHO".into()));
         assert_eq!(
-            text_line("EXCLUDE_OBJECT_START NAME=\"a", &mac),
-            TextLine::Word("EXCLUDE_OBJECT_START".into())
+            text_line("SET_PRINT_STATS_INFO NAME=\"a", &mac),
+            TextLine::Word("SET_PRINT_STATS_INFO".into())
         );
         assert!(matches!(
             text_line("(c) SAY T=1", &mac),

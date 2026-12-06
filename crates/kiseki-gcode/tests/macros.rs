@@ -1021,18 +1021,34 @@ fn braces_in_quoted_values() {
     );
 }
 
-/// Unknown extended words in a file (sliced object labels) are skipped
+/// Unknown extended words in a file (`SET_PRINT_STATS_INFO`) are skipped
 /// with a note whatever their quotes hold, as before quoting existed;
 /// stray `)` is dropped on extended lines too; spaces around `=` are
 /// named. (Review of ksk-ic5u, 2, 4 and 5.)
 #[test]
 fn unknown_words_skip_and_quote_errors() {
     for l in [
+        r#"SET_PRINT_STATS_INFO NAME="part"#,
+        r#"SET_PRINT_STATS_INFO NAME="C:\x""#,
+    ] {
+        assert!(
+            matches!(parse_line(l), Ok(Some(kiseki_gcode::Command::Unknown(_)))),
+            "{l}"
+        );
+    }
+    // The object labels are built-ins now; one that does not lex is a
+    // note, never an error (exclude object, user decision 2026-12-06).
+    for l in [
         r#"EXCLUDE_OBJECT_DEFINE NAME="part"#,
         r#"EXCLUDE_OBJECT_START NAME="C:\x""#,
     ] {
         assert!(
-            matches!(parse_line(l), Ok(Some(kiseki_gcode::Command::Unknown(_)))),
+            matches!(
+                parse_line(l),
+                Ok(Some(kiseki_gcode::Command::Object(
+                    kiseki_gcode::objects::ObjectCommand::Malformed(_)
+                )))
+            ),
             "{l}"
         );
     }
@@ -1112,7 +1128,7 @@ fn computed_command_words() {
     extra += &mac("CCLASSIC", r#"        {"G4"} P="1;x""#);
     extra += &mac(
         "CUNKNOWN",
-        r#"        {"EXCLUDE_OBJECT_START"} NAME="a;b"
+        r#"        {"SET_PRINT_STATS_INFO"} NAME="a;b"
         ECHO after"#,
     );
     extra += &mac("SELF", "        LET c=\"SELF\"\n        {c}");

@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-06T17:35:04Z
-updated_at: 2026-12-06T20:32:55Z
+updated_at: 2026-12-06T21:04:41Z
 ---
 
 Feature-parity gap found 2026-12-06 (no bean existed). A job file that labels its objects (slicer object definitions and start/end markers) lets the user cancel one failed object while the rest of the plate prints: moves inside an excluded object are dropped, with the extruder position and the toolhead position kept consistent across the dropped stretch.
@@ -13,9 +13,9 @@ Feature-parity gap found 2026-12-06 (no bean existed). A job file that labels it
 Design from the slicers' documented output only (clean-room: no other firmware's code or docs).
 
 - [x] design: which G-code markers are accepted, state kept across pause/resume, interaction with the lookahead queue and pressure advance at the dropped stretch
-- [ ] G-code layer: object definitions, start/end, exclude command
+- [x] G-code layer: object definitions, start/end, exclude command
 - [ ] API (object list with outlines, excluded set), kiseki-cli, web control page (pick an object on a plate view)
-- [ ] simulator tests: excluded object produces no extrusion, positions exact afterwards
+- [x] simulator tests: excluded object produces no extrusion, positions exact afterwards
 - [ ] docs
 
 
@@ -25,3 +25,5 @@ Proposal: docs/exclude-object-proposal.md (PROPOSED; 8 decisions for the user in
 
 
 Decisions 2026-12-06: the user accepted all eight as recommended, and the macro-name behaviour change (proposal section 13). M486 follow-up: ksk-zcxx (draft). O1 marker syntax stays OPEN, pending sample files.
+
+Slice 1 (ksk-zdij) built 2026-12-06 on the simulator: proposal section 14 "As built"; O1 settled for OrcaSlicer (PrusaSlicer still open).

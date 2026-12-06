@@ -345,6 +345,7 @@ console take only these lines:
 | `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | the live offset; the next move of the job applies it (`MOVE=1` refused) |
 | `SET_HEATER_TEMPERATURE HEATER=.. TARGET=..` | the heater target changes at once, with the `M104` rule below |
 | `TURN_OFF_HEATERS` | every heater off at once when paused; while printing refused (the hotend at 0 °C is below `min-extrude-temp`): pause or cancel first |
+| `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | cancel one labelled object of the print, or list the objects ([page 7](07-supported-gcode.md#object-labels-and-excluding-an-object)) |
 
 Everything else (moves, `G28`, `G92`, modes, `M84`, `M400`, `G4`, `M109`,
 `M190`, `TEMPERATURE_WAIT`, pressure advance and shaper changes) is

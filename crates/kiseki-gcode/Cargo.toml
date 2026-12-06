@@ -62,3 +62,7 @@ required-features = ["sim"]
 [[test]]
 name = "macros"
 required-features = ["sim"]
+
+[[test]]
+name = "exclude_object"
+required-features = ["sim"]

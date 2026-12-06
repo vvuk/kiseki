@@ -36,6 +36,7 @@
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
 use crate::extents::{ExtentsScan, PrintArea};
+use crate::objects::{Gate, ObjectCell, ObjectCommand, ObjectView};
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
 use kiseki_machine::{
     Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
@@ -282,6 +283,7 @@ pub struct JobHandle {
     flags: Arc<Flags>,
     status: Arc<Mutex<JobStatus>>,
     inbox: Arc<Mutex<Inbox>>,
+    objects: ObjectCell,
 }
 
 fn lock_inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
@@ -341,6 +343,29 @@ impl JobHandle {
         lock_inbox(&self.inbox).items.len()
     }
 
+    /// The job's labelled objects, in file order (empty: the file labels
+    /// none, or the markers were not read yet).
+    pub fn objects(&self) -> Vec<ObjectView> {
+        self.objects.views()
+    }
+
+    /// Exclude the object `name` (`docs/exclude-object-proposal.md`
+    /// section 4.3): `Ok(true)` newly excluded, `Ok(false)` already
+    /// excluded. Refused without a running job (not started, final), while
+    /// cancelling, for a file without labels, an unknown name, or the last
+    /// object not excluded. It takes effect at the next line the runner
+    /// reads; what is already queued still prints. Never blocks on the
+    /// runner.
+    pub fn exclude_object(&self, name: &str) -> Result<bool, String> {
+        match self.status().state {
+            JobState::Idle | JobState::Done | JobState::Cancelled | JobState::Failed(_) => {
+                Err("no job".into())
+            }
+            JobState::Cancelling => Err("the job is cancelling".into()),
+            _ => self.objects.exclude(name),
+        }
+    }
+
     /// The latest status snapshot (refreshed at least every
     /// [`JobOptions::status_interval`] of machine time while the job runs).
     pub fn status(&self) -> JobStatus {
@@ -387,8 +412,11 @@ pub struct JobReport {
     pub status: JobStatus,
     /// Output lines (M114, notes, warnings).
     pub output: Vec<String>,
-    /// The interpreter at the end (E position, counters).
+    /// The interpreter at the end (E position, counters; without the
+    /// job's object table).
     pub interpreter: Interpreter,
+    /// The job's labelled objects at the end, excluded ones marked.
+    pub objects: Vec<ObjectView>,
 }
 
 impl JobReport {
@@ -488,6 +516,7 @@ impl Job {
                 flags: Arc::default(),
                 status: Arc::new(Mutex::new(status)),
                 inbox: Arc::default(),
+                objects: ObjectCell::default(),
             },
             shared_done: Arc::default(),
         }
@@ -557,6 +586,7 @@ impl Job {
                 offset_applied: self.opts.offset_applied,
                 in_job: true,
                 print_area: self.print_area,
+                objects: Some(self.handle.objects.clone()),
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),
@@ -615,6 +645,15 @@ impl Job {
         if u != [0.0; 3] {
             r.output.push(crate::format_offset(u));
         }
+        let excluded = self.handle.objects.excluded_names();
+        if !excluded.is_empty() {
+            r.output
+                .push(format!("excluded objects: {}", excluded.join(", ")));
+        }
+        // The table ends with the job: the console has none.
+        r.it.objects = None;
+        r.it.stretch = None;
+        r.it.retraction_depth = 0.0;
         r.it.in_job = false;
         r.it.print_area = PrintArea::NoJob;
         // Firmware retraction is forgotten with the job: the console
@@ -627,6 +666,7 @@ impl Job {
             status: self.handle.status(),
             output: r.output,
             interpreter: r.it,
+            objects: self.handle.objects.views(),
         }
     }
 }
@@ -728,6 +768,13 @@ impl Runner<'_> {
                 self.mark();
             }
             self.refresh(cb, false);
+        }
+        // A stretch still open (the file ended after or inside an excluded
+        // object): the end of the print is kept, Z up and the retraction.
+        if self.it.stretch.is_some()
+            && let Err(e) = self.it.end_stretch(self.m)
+        {
+            return self.fail(e.to_string());
         }
         self.mark();
         match self.m.wait_idle() {
@@ -879,13 +926,23 @@ impl Runner<'_> {
             // one arc can hold minutes of motion, and `queue_move` blocks
             // once the planner is full. A cancel drops the chords not yet
             // queued; after a pause the rest of the arc follows.
-            Command::Arc {
-                xyz,
-                e,
-                feed,
-                centre,
-                clockwise,
-            } => {
+            c @ Command::Arc { .. } => {
+                // Inside an excluded object: skipped (tracked); after one:
+                // the rejoin first.
+                if let Gate::Done(s) = self.it.object_gate(self.m, &c)? {
+                    self.output.extend(s);
+                    return Ok(Flow::Go);
+                }
+                let Command::Arc {
+                    xyz,
+                    e,
+                    feed,
+                    centre,
+                    clockwise,
+                } = c
+                else {
+                    return Ok(Flow::Go);
+                };
                 let mut run = self.it.arc_begin(self.m, xyz, e, feed, centre, clockwise)?;
                 while self.it.arc_step(self.m, &mut run)? {
                     match self.check(cb) {
@@ -1189,6 +1246,11 @@ impl Runner<'_> {
             c @ Command::SetGcodeOffset { .. } => {
                 Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect())
             }
+            // Exclude an object of this job, or list them: the next line
+            // the job reads honours it.
+            c @ Command::Object(ObjectCommand::Exclude(_)) => {
+                Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect())
+            }
             // As M104: at once, with the same extrusion-minimum refusal.
             Command::NamedHeater { name, target } => {
                 if printing && let Some(min) = self.extrusion_min(&name)
@@ -1228,7 +1290,7 @@ impl Runner<'_> {
                 "TEMPERATURE_WAIT waits: not from the console while a job prints or is paused".into(),
             )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET, EXCLUDE_OBJECT); cancel the job first",
                 command_name(&c)
             ))),
         }
@@ -1485,6 +1547,7 @@ fn command_name(c: &Command) -> String {
         Command::InputShaper { .. } => "SET_INPUT_SHAPER".into(),
         Command::VelocityLimit { .. } => "SET_VELOCITY_LIMIT".into(),
         Command::Unknown(n) => format!("`{n}`"),
+        Command::Object(_) => "an object label (EXCLUDE_OBJECT_DEFINE/_START/_END)".into(),
         _ => "this command".into(),
     }
 }

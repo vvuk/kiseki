@@ -111,9 +111,11 @@ a quoted value for a number key is an error
 letter-and-number command) never have quoted values: a `"` there is an
 ordinary character and `;` starts a comment as always, so
 `M117 5" nozzle ; note` is unchanged. A line whose command word is
-neither a built-in command nor a macro (`EXCLUDE_OBJECT_START
-NAME="C:\x"`, sliced object labels) is skipped with a note as before:
-its quotes are never checked. `ECHO`, `ABORT` and `PROGRESS` text
+neither a built-in command nor a macro (`SET_PRINT_STATS_INFO
+NAME="C:\x"`) is skipped with a note as before: its quotes are never
+checked. An object label (`EXCLUDE_OBJECT_START NAME="C:\x`) whose
+quotes do not read is skipped with a note too: label lines never stop a
+print. `ECHO`, `ABORT` and `PROGRESS` text
 is free text: quotes there are printed as written.
 
 From a shell, put the G-code quotes inside the shell's:
@@ -219,7 +221,7 @@ When the line runs, the word must expand to one word (letters, digits,
   word and the line is read as a classic line, so `{cmd} X{v}` with `v`
   2 is `G1 X2`, and `P="1;x"` is refused (`unexpected =`);
 * an unknown word: the same unknown-command policy as a literal line
-  (a harmless word such as `EXCLUDE_OBJECT_START` is skipped with a
+  (a harmless word such as `SET_PRINT_STATS_INFO` is skipped with a
   note; any other stops the run, `unsupported command`).
 
 A computed line and the same line written out give the same result for

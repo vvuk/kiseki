@@ -241,13 +241,122 @@ to the config. The three probing commands take no parameters:
 Z_TILT_ADJUST FOO=1: Z_TILT_ADJUST: takes no parameters (found `FOO=1`); its settings are the config's `z-tilt`
 ```
 
+## Object labels and excluding an object
+
+A slicer that labels its objects lets you cancel one object of a running
+print while the rest of the plate prints. Turn it on in the slicer:
+OrcaSlicer "Exclude objects" with the Klipper G-code flavour, PrusaSlicer
+"Label objects: Firmware-specific" with the Klipper flavour. Only this
+form of labels is read; `; printing object` comments and Cura's `;MESH:`
+comments are ignored, and `M486` (the Marlin and RepRapFirmware form)
+stops the job as an unknown command.
+
+| line | effect |
+|---|---|
+| `EXCLUDE_OBJECT_DEFINE NAME=<name> [CENTER=<x>,<y>] [POLYGON=[[x,y],...]]` | adds the object to the job's table (the slicer writes these before the start code) |
+| `EXCLUDE_OBJECT_START NAME=<name>` | the object's moves start (a START while another object is current ends that one) |
+| `EXCLUDE_OBJECT_END [NAME=<name>]` | they end |
+| `EXCLUDE_OBJECT NAME=<name>` | exclude the object: from the next line the job reads, its moves are skipped for the rest of the print |
+| `EXCLUDE_OBJECT` | list the objects, one per line: `<name> [excluded] [current]` |
+
+`EXCLUDE_OBJECT` is accepted from the daemon console during a print
+([page 9](09-daemon.md#the-console-during-a-print)), in the file and in
+macros. It is refused for the last object still printing (`... is the
+last object still printing (...): cancel the job instead`), for a name the
+file does not define (the known names are listed), for a file without
+labels, and outside a print job; in a file or a macro a refusal stops the
+job like any refused line. Excluding an object twice is not an error. An
+excluded object stays excluded: there is no un-exclude. `NAME` given
+twice is refused.
+
+"The last object still printing" means exactly: the last object not
+excluded among those the file has named so far (by
+`EXCLUDE_OBJECT_DEFINE` or `EXCLUDE_OBJECT_START`). The job does not read
+ahead, so it cannot tell a finished object from one with layers to come:
+an object counts as still printing either way. With a file that defines
+every object at the top (OrcaSlicer, PrusaSlicer) that is every object
+on the plate. A file that only names objects as it starts them makes the
+rule stricter early in the print (objects not started yet are not
+counted), and in a print by object an object already finished still
+counts, so the last unfinished one may be excluded too; the job then
+reads the rest of the file printing nothing.
+
+What happens to the moves of an excluded object:
+
+* Moves of the object already handed to the machine still print: up to
+  about 3 s of it after the request (the planning window); nothing is
+  cut out of queued motion.
+* Every later `G0`/`G1`/`G2`/`G3`, `G4`, `G10`/`G11` inside the object is
+  skipped, while the file's own position, its E (absolute and relative),
+  `G92`, the feed rate, absolute or relative mode and the firmware
+  retraction state are followed, so the moves after it land exactly where
+  the file means. `M114` reports the file's position meanwhile.
+* Heater, fan, LED and limit commands, `SET_GCODE_OFFSET` and `M400`
+  inside the object still run: they set plate-wide state.
+* `G28 X`/`Y`/`Z` (not every axis), `FORCE_MOVE`, `Z_TILT_ADJUST`, the
+  bed-mesh commands and `M17` inside a skipped stretch first bring the
+  toolhead to where the file believes it is. `G28` of every axis only
+  raises Z first (homing moves the toolhead itself). `M18`/`M84` raise Z
+  and retract as the file expects, and release the motors where the
+  toolhead waits, never over the skipped object.
+* Filament: the job follows how far the file's E moves have pulled the
+  filament back (its retraction depth): a retraction (an E-only move back,
+  or a wipe) adds to it, any forward E takes it off first, and what is
+  left over is plastic. A push with nothing retracted before it (the
+  first prime of a file, or the "extra length on restart" a slicer adds to
+  each deretraction) is plastic too. When printing resumes, the change of
+  depth over the skipped stretch runs as one extruder move, so the
+  filament ends up retracted or not as the file expects, wherever the
+  slicer put its retraction around the labels; that move is never more
+  than one retraction, however many travels the skipped stretch had.
+* Resuming: the first line after the object that moves X or Y (Z-only
+  moves, E-only retractions and feed-rate lines in between are taken
+  into account first) ends the stretch. The toolhead first rises to the
+  higher of its own and the next Z, then a travel goes straight from where
+  it stopped to that line's target: it never drives back over the
+  excluded object at print height. If that line extrudes, a separate
+  travel to the file's position comes first, so a slicer that extrudes
+  straight out of an object (no travel first) draws that line from the
+  cancelled object's last point.
+* A file that ends after an excluded object (the last object of the
+  plate, with end code that lifts Z or retracts without an X/Y move), or
+  inside one: the lift and the retraction still run, where the toolhead
+  waits; it does not travel to the cancelled object first.
+* Pausing and resuming keep the exclusions; one made while paused applies
+  from the first line after resume.
+
+Each excluded object gives one note when its skipping starts
+(`exclude-object: skipping <name> from here`), and the job ends with
+`excluded objects: a, b`.
+
+Label lines never stop a print: one that cannot be read (no `NAME`, a
+bad `CENTER` or `POLYGON`, an unterminated quote, a single quote that does
+not close) is skipped with a note, and unknown parameters are ignored with
+one note each; a second `NAME` on a label line is ignored with a note (the
+first counts). At most 20 such notes per job, then one saying the rest are
+not shown. Names are compared exactly; a value may be bare, in `"..."` or
+in `'...'` quotes (inside single quotes a run of spaces is read as one
+space, with a note), and
+whitespace inside `CENTER` and `POLYGON` is allowed in a file (a macro
+body is checked when the config loads: there every parameter is one
+`KEY=VALUE` word). At most 1024 objects
+per job (later ones print but cannot be excluded), 512 outline points per
+object and 65 536 per job (beyond that the object has no outline). Outside
+a print job the three label lines are skipped with one note.
+
+Checked against OrcaSlicer output (by layer, by object, with arc
+fitting: `configs/printers/orca-exclude-object*.gcode`). PrusaSlicer
+output has not been checked yet.
+
 ## Macros
 
 A macro of the printer config is called like an extended command:
 `PA_TOWER START=0 END=1` (keys in any case). It is looked up before the
 unknown-command policy, so a macro may take a name from the harmless
-list (`EXCLUDE_OBJECT_START`) and then runs instead of being skipped; it
-may not take the name of a command above. See [Macros](12-macros.md).
+list (`SET_PRINT_STATS_INFO`) and then runs instead of being skipped; it
+may not take the name of a command above (also not
+`EXCLUDE_OBJECT_DEFINE`, `_START`, `_END` or `EXCLUDE_OBJECT`: a config
+with such a macro does not load). See [Macros](12-macros.md).
 
 ## Everything else: the unknown-command policy
 
@@ -262,10 +371,9 @@ chooses what happens:
 | `ignore=M201,M204,...` | the harmless list plus these are skipped silently (only unknown commands: `ignore=G10` has no effect) |
 
 The harmless list: `M73`, `M117`, `M118` (display), `M75`, `M77`, `M31`
-(timers), `M300` (beep), `M115`, `M110`, `EXCLUDE_OBJECT_DEFINE`,
-`EXCLUDE_OBJECT_START`, `EXCLUDE_OBJECT_END`, `SET_PRINT_STATS_INFO`. Never
-on it: `M201` to `M205`, `M600`, tool changes, object
-cancelling. `T0` on its own line is unknown too (`ignore=T0`).
+(timers), `M300` (beep), `M115`, `M110`, `SET_PRINT_STATS_INFO`. Never
+on it: `M201` to `M205`, `M600`, tool changes, `M486` (object
+cancelling). `T0` on its own line is unknown too (`ignore=T0`).
 
 ```text
 M204 S100: refused (nothing was sent, machine unchanged): unsupported command `M204`: the job stops (...)
@@ -298,4 +406,5 @@ Firmware retraction works when the printer config has a `retraction` block
 in `extruder`; without one, turn it off in the slicer (the first `G10`
 stops the job). Arc fitting may stay on: its `G2`/`G3` run as above. It
 saves file size, not print quality (the arcs become short straight moves
-again), so leaving it off is just as good.
+again), so leaving it off is just as good. "Exclude objects" may be on:
+see [Object labels](#object-labels-and-excluding-an-object).

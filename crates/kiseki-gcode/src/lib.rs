@@ -45,6 +45,8 @@
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
 //! | `SET_INPUT_SHAPER [AXIS=<X\|Y>] [TYPE=<zv\|mzv\|zvd\|none>] [FREQUENCY=<Hz>] [DAMPING=<ratio>]` | input shaper of one axis (both without `AXIS`) for later moves; waits for queued motion to end; no parameters: report | `set_input_shaper` |
+//! | `EXCLUDE_OBJECT_DEFINE NAME= [CENTER=] [POLYGON=]`, `EXCLUDE_OBJECT_START NAME=`, `EXCLUDE_OBJECT_END [NAME=]` | slicer object labels: fill the job's object table, name the current object (outside a job: skipped with a note; unreadable: skipped with a note) | none |
+//! | `EXCLUDE_OBJECT [NAME=<name>]` | exclude a labelled object of the running job: its moves are skipped from the next line read ([`objects`]); no parameters: list the objects | none |
 //!
 //! The tool heater is the one named `hotend` (else `extruder`, else the
 //! first with `min-extrude-temp`), the bed the one named `bed`. Heater
@@ -66,6 +68,7 @@ mod arc_hop_tests;
 pub mod extents;
 pub mod job;
 pub mod macros;
+pub mod objects;
 pub mod offset;
 #[cfg(feature = "sim")]
 pub mod sim;
@@ -262,6 +265,8 @@ pub enum Command {
     },
     /// GET_GCODE_OFFSET.
     GetGcodeOffset,
+    /// EXCLUDE_OBJECT_DEFINE / _START / _END, EXCLUDE_OBJECT.
+    Object(objects::ObjectCommand),
     /// G21 (and other no-ops).
     Nothing,
     /// A command this layer does not know (its name, upper case).
@@ -466,11 +471,12 @@ pub fn format_ztilt_report(r: &kiseki_machine::ZTiltReport) -> String {
 
 /// Commands that can never affect motion, temperature or safety: skipped
 /// (with one note per name) under the default policy. Progress and display
-/// text, print timers, beeps, firmware and line-number housekeeping, and
-/// object labels (markers only: cancelling objects, M486 and EXCLUDE_OBJECT,
-/// would change motion and is not on the list). Never on it: heater, fan,
-/// limit and motion commands (M104/M109/M140/M190/M106/M107, M201-M205,
-/// G2/G3, M600, T<n>, ...). User decision 2026-11-27.
+/// text, print timers, beeps, firmware and line-number housekeeping. Never
+/// on it: heater, fan, limit and motion commands
+/// (M104/M109/M140/M190/M106/M107, M201-M205, G2/G3, M600, T<n>, ...), or
+/// `M486` (object cancelling). User decision 2026-11-27; the
+/// `EXCLUDE_OBJECT_*` labels left the list when they became built-ins
+/// (exclude object, user decision 2026-12-06).
 pub const HARMLESS: &[&str] = &[
     "M73",
     "M117",
@@ -481,9 +487,6 @@ pub const HARMLESS: &[&str] = &[
     "M31",
     "M115",
     "M110",
-    "EXCLUDE_OBJECT_DEFINE",
-    "EXCLUDE_OBJECT_START",
-    "EXCLUDE_OBJECT_END",
     "SET_PRINT_STATS_INFO",
 ];
 
@@ -1283,6 +1286,12 @@ type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 /// NAME="C:\x"`, `ECHO`) is [`Command::Unknown`].
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     match line::text_line(line, &|_| false) {
+        line::TextLine::Extended(name, Err(e)) if objects::MARKERS.contains(&name.as_str()) => {
+            // Label metadata never stops a print (user decision 2026-12-06).
+            Ok(Some(Command::Object(objects::ObjectCommand::Malformed(
+                format!("note: {name} not read ({e}): skipped"),
+            ))))
+        }
         line::TextLine::Extended(name, args) => {
             let args = args.map_err(|e| format!("{name}: {e}"))?;
             parse_call(&name, &args).map(Some)
@@ -1330,6 +1339,10 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         "STALLGUARD_TUNE" => parse_stallguard_tune(args),
         "SET_VELOCITY_LIMIT" => parse_velocity_limit(args),
         "SET_PRESSURE_ADVANCE" | "SET_INPUT_SHAPER" => extended(name, args),
+        "EXCLUDE_OBJECT_DEFINE"
+        | "EXCLUDE_OBJECT_START"
+        | "EXCLUDE_OBJECT_END"
+        | "EXCLUDE_OBJECT" => objects::parse(name, args).map(Command::Object),
         _ => Ok(Command::Unknown(name.to_string())),
     }
 }
@@ -1669,6 +1682,17 @@ pub struct Interpreter {
     /// Asked between the steps of a macro run by [`Interpreter::run_line`]:
     /// an error (an abort, an emergency stop) ends the macro with it.
     pub macro_check: Option<MacroCheck>,
+    /// The running job's object table (`None`: no job, the markers do
+    /// nothing): see [`objects`].
+    pub objects: Option<objects::ObjectCell>,
+    /// The open dropped stretch of an excluded object, if any (kept by
+    /// the interpreter; `None` from outside).
+    pub stretch: Option<objects::Stretch>,
+    /// How far the file's E moves have pulled the filament back, mm
+    /// (never below 0), kept while a job's object table is set: a
+    /// retraction adds, any forward E takes off. A dropped stretch replays
+    /// its change ([`objects`]).
+    pub retraction_depth: f64,
 }
 
 /// The check a macro makes between its steps ([`Interpreter::macro_check`]).
@@ -1721,6 +1745,9 @@ impl Default for Interpreter {
             hop: 0.0,
             motion_drops: None,
             macro_check: None,
+            objects: None,
+            stretch: None,
+            retraction_depth: 0.0,
         }
     }
 }
@@ -1890,7 +1917,11 @@ impl Interpreter {
     }
 
     fn execute_inner(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
+        if let objects::Gate::Done(r) = self.object_gate(m, &c)? {
+            return Ok(r);
+        }
         match c {
+            Command::Object(oc) => return self.object_command(oc),
             Command::Move { xyz, e, feed } => {
                 if let Some(f) = feed {
                     self.feed = f;
@@ -3529,10 +3560,7 @@ mod tests {
             ),
             ("N4 M73 P12 R33*90", "M73"),
             ("G29.1", "G29.1"),
-            (
-                "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[1,2]]",
-                "EXCLUDE_OBJECT_DEFINE",
-            ),
+            ("M486 S-1", "M486"),
         ] {
             assert_eq!(
                 parse_line(l).unwrap(),

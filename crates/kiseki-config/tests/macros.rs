@@ -600,10 +600,30 @@ fn names_and_calls() {
     // A harmless extended name may be a body line or a macro.
     load(
         "harmless",
-        "gcode-macro \"EXCLUDE_OBJECT_START\" {\n    gcode \"M117 hi\"\n}\ngcode-macro \"B\" {\n    gcode \"EXCLUDE_OBJECT_END\"\n}\n",
+        "gcode-macro \"SET_PRINT_STATS_INFO\" {\n    gcode \"M117 hi\"\n}\n",
         &[],
     )
     .unwrap();
+    load(
+        "harmless-line",
+        "gcode-macro \"B\" {\n    gcode \"SET_PRINT_STATS_INFO\"\n}\n",
+        &[],
+    )
+    .unwrap();
+    // The object labels are built-in commands (exclude object, user
+    // decision 2026-12-06): a macro may not take their names.
+    for n in [
+        "EXCLUDE_OBJECT_DEFINE",
+        "EXCLUDE_OBJECT_START",
+        "EXCLUDE_OBJECT_END",
+        "EXCLUDE_OBJECT",
+    ] {
+        let e = error(
+            &format!("builtin-{n}"),
+            &format!("gcode-macro \"{n}\" {{\n    gcode \"M117 hi\"\n}}\n"),
+        );
+        assert!(e.3.contains("has the name of a built-in command"), "{e:?}");
+    }
 }
 
 #[test]
@@ -783,7 +803,7 @@ fn quote_load_errors() {
     assert!(m.contains("SET_FAN: `junk` is not KEY=VALUE"), "{m}");
     load(
         "bare-computed",
-        &body("LET c=\"ECHO\" x=\"w\"\n{c} hello {x} X{1 + 1}\nEXCLUDE_OBJECT_START {x}"),
+        &body("LET c=\"ECHO\" x=\"w\"\n{c} hello {x} X{1 + 1}\nSET_PRINT_STATS_INFO {x}"),
         &[],
     )
     .unwrap();

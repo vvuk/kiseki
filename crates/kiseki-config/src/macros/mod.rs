@@ -89,18 +89,17 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "SET_HEATER_TEMPERATURE",
     "TEMPERATURE_WAIT",
     "TURN_OFF_HEATERS",
+    "EXCLUDE_OBJECT_DEFINE",
+    "EXCLUDE_OBJECT_START",
+    "EXCLUDE_OBJECT_END",
+    "EXCLUDE_OBJECT",
 ];
 
 /// Extended-form names the G-code layer skips as harmless
 /// (`kiseki-gcode`'s `HARMLESS`): a body may name them without a load
 /// error, and a macro may take one of these names (it then runs instead
 /// of being skipped).
-pub const HARMLESS_EXTENDED: &[&str] = &[
-    "EXCLUDE_OBJECT_DEFINE",
-    "EXCLUDE_OBJECT_START",
-    "EXCLUDE_OBJECT_END",
-    "SET_PRINT_STATS_INFO",
-];
+pub const HARMLESS_EXTENDED: &[&str] = &["SET_PRINT_STATS_INFO"];
 
 /// `WHILE` passes one macro run may make in all, every loop of every
 /// macro it calls counted together, before it fails (a tower of a few

@@ -1,7 +1,9 @@
 # Exclude object: cancel one object of a running print (proposal)
 
-Status: **ACCEPTED, not built** (feature ksk-nqp5; slices in "Beans" at
-the end). The eight decisions of section 13 were made by the user on
+Status: **ACCEPTED; slice 1 (the G-code layer) built on the simulator**,
+slices 2 and 3 not built (feature ksk-nqp5; slices in "Beans" at the
+end; what slice 1 built, and where it departs from this design, is in
+section 14, "As built"). The eight decisions of section 13 were made by the user on
 2026-12-06, all as recommended, and are marked DECIDED where they apply.
 Other choices in this design stay PROPOSED, and unresolved points OPEN.
 
@@ -93,7 +95,9 @@ outline drops only the outline, and the object stays in the table.
 Limits (PROPOSED): at most 1024 objects per job, at most 512 points per
 outline and 65 536 outline points per job. Past a limit the object is
 still printed but gets no outline (the point limits), or is not entered
-and cannot be excluded (the object limit), with one note each.
+and cannot be excluded (the object limit), with one note each. (As
+built, one note per limit for the whole job, and at most 20 label notes
+per job: section 14, departure 9.)
 
 Outside a job (the console, `gcode.batch`, `exec`) there is no table: the
 three markers are accepted and do nothing, with one note.
@@ -158,7 +162,7 @@ Interpreter (job's) ─────────┘        (command thread: DEFIN
 | unknown name | refused, with the known names listed (first 20) |
 | no job, or the job is final | refused (`no job`) |
 | the job is cancelling | refused |
-| the last object that is not excluded | refused: `\`<name>\` is the last object still printing: cancel the job instead` (DECIDED, decision 4) |
+| the last object that is not excluded | refused: `\`<name>\` is the last object still printing: cancel the job instead` (DECIDED, decision 4). As built: the last object not excluded among those the file has named so far (DEFINE or START); the job does not read ahead, so a finished object counts as still printing (section 14, departure 10) |
 | un-exclude | not offered |
 
 The same rules apply to the API, `kiseki-cli`, the web page and the
@@ -190,7 +194,7 @@ the current object takes effect at the next motion line the runner reads
 | `G90`, `G91`, `M82`, `M83`, `G92` | applied to the file's modal state. `G92 X/Y/Z` redefines the frame against `V` (`offset[i] += V[i] - v`), `G92 E` sets the G-code E |
 | `F` on any dropped move | kept (modal) |
 | `M104`/`M109`/`M140`/`M190`, `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT`, `M106`/`M107`, `SET_FAN`, `SET_LED`, `M220`/`M221`, `SET_PRESSURE_ADVANCE`, `SET_VELOCITY_LIMIT`, `SET_INPUT_SHAPER`, `M400`, `SET_GCODE_OFFSET` | executed as usual. They set plate-wide state that later objects depend on (slicers put fan changes inside object blocks). A wait still waits |
-| `G28`, `FORCE_MOVE`, `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `M18`/`M84`, `M17` | the stretch is left first with a rejoin (5.3, separate-travel form), then the command runs (a slicer does not put these inside an object, but if one does, the machine is consistent before it) |
+| `G28`, `FORCE_MOVE`, `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `M18`/`M84`, `M17` | the stretch is left first with a rejoin (5.3, separate-travel form), then the command runs (a slicer does not put these inside an object, but if one does, the machine is consistent before it). As built, `M18`/`M84` and `G28` of every axis leave without the travel (section 14, departure 8) |
 | markers, `EXCLUDE_OBJECT` | as in section 3 |
 
 `M114` while dropping reports the file's position `V` (what the file
@@ -203,7 +207,7 @@ believes). The status `z` stays the toolhead's real Z.
 | `R` | the real logical position: the queued machine pose minus the G92 offset, the applied G-code offset and the hop (`Interpreter::logical`). Unchanged |
 | `V` | the file's logical X/Y/Z. Starts at `R` when the stretch starts and follows every dropped move |
 | G-code E | updated in both E modes (absolute: `v - e`; relative: `v`), so the next real move's E delta is right |
-| `B` | **retraction balance**, mm of filament, starts at 0. It adds the G-code E delta of every dropped move **except** a positive delta on a move with X/Y/Z motion (that is deposited plastic). So it holds retracts, unretracts, wipes that retract while moving, and E-only primes |
+| `B` | **retraction balance**, mm of filament, starts at 0. It adds the G-code E delta of every dropped move **except** a positive delta on a move with X/Y/Z motion (that is deposited plastic). So it holds retracts, unretracts, wipes that retract while moving, and E-only primes. As built, the change of the file's retraction depth over the stretch instead (section 14, departure 7) |
 | `file_retracted` | the file's `G10`/`G11` state. `retracted` and `hop` (real) are unchanged |
 | feed `F` | modal, as in the file. Also `F_travel`: the F of the last dropped move without E |
 
@@ -263,6 +267,8 @@ apply unchanged.
 
 A file that ends while dropping (no `END`, no motion after it): no rejoin.
 The job ends as usual. `B` is not replayed (nothing follows to need it).
+As built, a stretch still open at the end of the file is closed with the
+retract side and the Z rise (section 14, departure 8).
 
 ### 5.4 Timing and the queue
 
@@ -380,20 +386,34 @@ worth doing once slice 2 lands, and would get an hwtest bean then (O3).
   `docs/user/07-supported-gcode.md` (harmless list) and `kiseki-gcode`
   `HARMLESS` list `EXCLUDE_OBJECT_DEFINE`/`_START`/`_END` as harmless and
   skipped, and say a macro may take those names. This proposal makes them
-  built-ins (3.1). The old text stays until slice 1 is built. A pointer is
-  added in `docs/config.md`.
+  built-ins (3.1). Resolved with slice 1: those texts and the list now
+  say that the labels are built-in commands.
 
 ## 12. OPEN
 
-- **O1** Exact parameter syntax of the `EXCLUDE_OBJECT_*` markers (quote
-  style, names with spaces or quotes, the `CENTER` and `POLYGON` format).
-  Needed from the user: one G-code file each from PrusaSlicer (Label
-  objects: Firmware-specific, flavour Klipper) and OrcaSlicer (Exclude
-  objects on, flavour Klipper), a plate of two or three objects with one
-  object name containing a space. Ideally also a sequential ("by object")
-  print and one with arcs on.
-  Status 2026-12-06: the coordinator is obtaining the OrcaSlicer sample;
-  the PrusaSlicer sample is still owed by the user.
+- **O1** Exact parameter syntax of the `EXCLUDE_OBJECT_*` markers.
+  **Settled for OrcaSlicer** (2026-12-06, from real output: by layer, by
+  object, with arc fitting; the file headers name OrcaSlicer 2.3.1;
+  reduced copies are `configs/printers/orca-exclude-object*.gcode`):
+  `EXCLUDE_OBJECT_DEFINE NAME=left_cube.stl_id_0_copy_0 CENTER=116,116
+  POLYGON=[[111,111],[121,111],[121,121],[111,121],[111,111]]`. The name
+  is unquoted, with the model's spaces already turned into `_` by the
+  slicer and an `_id_<n>_copy_<m>` suffix; `CENTER` is unquoted `x,y`;
+  `POLYGON` is closed by repeating its first point; numbers are plain
+  decimals (`81.4995`). Every DEFINE comes before the start code and
+  any START; `EXCLUDE_OBJECT_START NAME=` and `EXCLUDE_OBJECT_END NAME=`
+  bracket each object's section, and by layer the objects alternate
+  within a layer. Placement seen: the retraction and wipe that leave an
+  object sit inside its markers, before END; the deretraction (`G1 E4`)
+  is inside, after START (by object, between two blocks of the same
+  object, it is outside); the layer change (`;LAYER_CHANGE`, `G92 E0`,
+  the next retraction) falls inside the block of the last object of a
+  layer. **Still open for PrusaSlicer**: no sample yet. The parser
+  takes `'...'` and `"..."` around a value and whitespace inside
+  `CENTER` and `POLYGON`; anything else that does not read is skipped
+  with a note (decision 7). Needed from the user: one PrusaSlicer file
+  (Label objects: Firmware-specific, flavour Klipper), ideally with an
+  object name containing a space.
 - **O2** Closed by decision 1: comment-style labels are not read, so
   their undocumented end marker is not needed.
 - **O3** An hwtest for a real print with an exclusion (after slice 2).
@@ -416,6 +436,183 @@ user also accepted the macro-name behaviour change of section 3.1.
 | 6 | rejoin shape | fold into the next travel, Z up first; a separate travel only before an extruding line or a "left first" command | never drives back over the failed object |
 | 7 | malformed markers | skipped with a note; the print goes on | label metadata cannot affect motion |
 | 8 | G-code form of the request | `EXCLUDE_OBJECT NAME=<name>` (no parameters: list), on the console allow-list and allowed in files and macros | natural member of the marker family; usable from macros and the console |
+
+## 14. As built (slice 1, ksk-zdij, 2026-12-06)
+
+Built in `kiseki-gcode` (`src/objects.rs`, the gate in
+`Interpreter::execute`, the job runner) and `kiseki-config` (the command
+lists). Simulator only; nothing here depends on hardware beyond what a
+G-code move already does, so there is no hwtest bean (O3 stays for a real
+print after slice 2). User-facing description:
+`docs/user/07-supported-gcode.md`, "Object labels and excluding an
+object".
+
+**Structure.**
+
+- `objects::parse` reads the three markers and `EXCLUDE_OBJECT` into an
+  `ObjectCommand` (a built-in extended command, so `parse_call` handles
+  file, console and macro lines alike). A marker never fails: what does
+  not read becomes `ObjectCommand::Malformed` or a note on the command
+  (also a lexer error such as an unterminated quote, caught in
+  `parse_line`). The request is strict: a key other than `NAME` or a
+  bare word is a parse error.
+- `ObjectTable` (objects in file order, excluded flags, current index,
+  outline point count) in an `ObjectCell` (`Arc<Mutex<..>>`). `Job`
+  creates one per job; `JobHandle::objects()` and
+  `JobHandle::exclude_object(name)` read and change it from any thread
+  (refused before the job runs, after it ends and while cancelling); the
+  job's interpreter holds a clone in `Interpreter::objects`. No
+  generation counter: the gate takes the uncontended lock once per
+  motion command, which is cheap enough (the proposal's cache is an
+  optimisation not needed now).
+- `Interpreter::object_gate` runs before every command (`execute`, and
+  the job runner's arc path). With no table, or no excluded current
+  object and no open stretch, it returns at once. Otherwise it drops,
+  tracks or rejoins as in section 5; the open stretch is
+  `Interpreter::stretch` (`V`, the retraction depth when it opened,
+  `file_retracted`, the last travel and E-only feeds); the depth itself
+  is `Interpreter::retraction_depth`, kept on every G0-G3 with E of the
+  job. The rejoin goes through `Interpreter::linear`,
+  `retract` and `unretract`, so limits, the hop, the G-code offset's
+  target rule, the mesh and the speed factor apply as to any move; the
+  balance `B` is one E-only `queue_move` that leaves the G-code E alone
+  and takes no flow factor.
+- Job end: the output gets `excluded objects: a, b`; `JobReport.objects`
+  holds the table's final view (for `last_job` in slice 2); the
+  interpreter handed back has no table and no stretch, so the daemon's
+  console interpreter never carries one.
+- The console allow-list during a job takes `EXCLUDE_OBJECT` (with and
+  without `NAME`); the markers are refused there.
+
+**Departures from sections 3 to 5, and why.**
+
+1. *Lines after END join the stretch.* Section 5.3 ends the stretch at
+   the first motion line read while not dropping. As built, a G0/G1 read
+   after the object ended that moves neither X nor Y and lays down no
+   plastic (a Z-only move, an E-only retraction or deretraction, a bare
+   `F`), and `G10`/`G11`, still join the open stretch: its Z goes into
+   `V`, its E into the retraction depth (departure 7), its retraction
+   into `file_retracted`. The stretch
+   ends at the first line that moves X or Y (or an arc, or a "left first"
+   command). Why: OrcaSlicer starts every object with `G1 Z.6` before its
+   travel. Folding that Z-only line, as written, would have sent the
+   toolhead to the excluded object's last X/Y (the line's unnamed axes
+   come from `V`), which decision 6 means to avoid; and a deretraction
+   between two blocks of the same object (by object) belongs to the
+   balance, not to the travel. With this rule the travel goes straight
+   from where the toolhead waits to the next X/Y target, and the replayed
+   balance keeps the filament exact (tested).
+2. *Folded travel and the Z rule.* When the folded line's Z is below the
+   real Z, its X/Y move runs at the real Z and a Z move down follows (the
+   Z rule of 5.3 applied to the folded form too). The separate travel
+   moves X/Y only, at the higher Z.
+3. *G92 with nothing dropped yet* (the excluded object is current, no
+   motion line read since): it runs as usual (the file and the toolhead
+   agree); the stretch's G92 rule applies once a stretch is open.
+4. *Separate travel F.* `F_travel` falls back to the modal F when the
+   stretch had no travel move (O4 unchanged otherwise). The balance runs
+   at the F of the last E-only move of the stretch, else the modal F,
+   for both signs.
+5. *A refused `EXCLUDE_OBJECT` in a file or macro* stops the job, as any
+   refused line does (section 4.3 says the same rules apply to every
+   form; this is what "refused" means for a file line).
+6. *Macro bodies.* The markers are built-in extended commands, so a
+   macro body using them is checked when the config loads: every
+   parameter there must be one `KEY=VALUE` word (a `POLYGON` with spaces
+   is a load error in a body; in a file it is read).
+7. *The balance is a change of retraction depth* (review finding 2). As
+   designed, `B` summed every non-depositing E delta of the stretch. With
+   a slicer's "extra length on restart" each deretraction inside the
+   object pushes a little more than its retraction pulled, and the sum
+   came out as one large push at the rejoin (40 travels with 0.1 mm extra
+   gave a 4 mm blob on the next object). As built, the interpreter keeps
+   the file's retraction depth `D >= 0` through the whole job, on every
+   G0-G3 with E, dropped or not: a negative E delta (E-only, or a wipe)
+   adds `|d|`; a positive one, with or without X/Y motion, gives
+   `D = max(0, D - d)`, and what it pushes beyond `D` is plastic. A
+   stretch records `D` when it opens (`D0`); the rejoin replays
+   `B = D0 - D` with `D` as of the line before the one that ends the
+   stretch (the folded line's own E runs with it). So the replay is never
+   more than one retraction. Decision 5's intent holds: the filament
+   ends retracted or not as the file expects. What changes: the
+   extra-on-restart pushes inside the skipped stretch, and a push with
+   nothing retracted before it (a file's first prime), count as plastic
+   and are skipped with it. For the S2 bracket layouts with equal
+   retraction and deretraction lengths both rules give the same `B`
+   (tested). `D` starts at 0 for each job (the job cannot know how the
+   last job left the filament).
+8. *Leaving where the print ends* (review findings 1 and 3). Three ways
+   to leave a stretch:
+   - *Travel* (section 5.3): at a line that moves X or Y, an arc, partial
+     `G28`, `FORCE_MOVE`, `Z_TILT_ADJUST`, the mesh commands and `M17`.
+   - *Park*, before `G28` of every axis: retract side, Z up to the higher
+     of `R.z` and `V.z`, unretract side; no X/Y travel and no Z down
+     (homing moves the toolhead itself).
+   - *End*, at the end of the job's file (after or inside an excluded
+     object) and before `M18`/`M84`: retract side (`B < 0` and the
+     file's `G10`), Z up to the higher of `R.z` and `V.z`; no travel, no
+     Z down, no push. Why: with departure 1, end code after the last
+     object's END (a Z-only lift, an E-only retraction) joins the open
+     stretch; with no X/Y line after it, it would never have run, and the
+     nozzle stayed at print height on the plate. And `M84` straight after
+     the last END used to drive the toolhead over the cancelled object
+     and lower it to print height before releasing the motors.
+   `Interpreter::end_stretch` is the End form; the job runner calls it
+   after the last line.
+9. *Label notes and names* (review findings 4, 5, 7). `EXCLUDE_OBJECT`
+   refuses a second `NAME` and a single quote that does not close; a
+   marker keeps the first `NAME` (a note) and is skipped when its `NAME`
+   opens a single quote and does not close it (a note). A single-quoted
+   name with spaces is joined from the lexer's words with one space each
+   (the lexer keeps no whitespace), with a note. The limit notes carry no
+   name (one per limit), and a job gives at most 20 distinct label notes,
+   then one saying the rest are not shown, with no lookups after (a file
+   with many bad markers cannot flood the output or slow the job).
+10. *The last-object rule* (review finding 6), exactly: the refusal
+   counts the objects not excluded among those the file has named so far.
+   Without reading ahead the job cannot tell a finished object from one
+   with layers to come, so a finished object counts (in a print by
+   object the last unfinished object can be excluded, and the job then
+   reads the rest printing nothing), and in a file that only names
+   objects at their START the rule is stricter early on. A look-ahead
+   would be slice 2 material at the earliest.
+
+Not built in slice 1: the event-log lines, the state-document fields,
+`job.objects`, `job.exclude_object`, `last_job` fields, `kiseki-cli`,
+the web view (slices 2 and 3).
+
+**Tests** (`crates/kiseki-gcode/tests/exclude_object.rs`, simulator,
+virtual time). Each file runs plain and with an exclusion in identical
+worlds; after every line outside an open stretch the queued X/Y/Z, the
+G-code E and the retraction state are equal, and the machine E differs by
+exactly the plastic the skipped lines would have deposited; after the
+moves both runs share, no committed move extrudes inside the excluded
+outline and every X/Y move across it runs above the height last printed.
+Files: the three OrcaSlicer files (middle, first and left objects; arcs;
+by object), synthetic files with absolute E, relative E, relative X/Y/Z,
+firmware retraction with a hop, and the retraction brackets on either
+side of the markers. Also: mid-object exclusion between lines;
+pause, exclude while paused, resume (job); exclusion from the job handle
+and the console during a job; the rejoin's shape (Z rise, fold, separate
+travel, `M114` inside a stretch); a stretch that ends retracted with the
+file unretracted (`G11` at the rejoin); fan and `G92` inside a stretch;
+`G92 X/Y` and `SET_GCODE_OFFSET Z_ADJUST` inside a stretch; the request
+rules; malformed markers; a file without labels (identical committed
+moves with and without a table); moves from a macro inside an excluded
+object; `G28 Z` inside a stretch (the travel to the file's position
+first) and a file that ends while dropping; the last object excluded with
+a Z-only end and an E-only or `G10` retraction after its END (the
+comparison also checks the end of the file, after the runner's
+end-of-file step, so an open stretch at the end cannot hide a lost park);
+the same as a job; "extra length on restart" inside an excluded object
+(no accumulated push) and a shortfall (no growing retraction); `M84`
+straight after the last END; `G28` inside a stretch (no travel); the
+arcs file as a job, whose committed moves equal the line-by-line
+compared run (the job runner's own arc path). The synthetic files
+retract once after the opening travel, as a slicer does after its purge
+line. Unit tests in `objects.rs` cover the parser forms (also a second
+`NAME`, an unclosed single quote, a joined name), the table limits and
+the cap on label notes.
 
 ## Beans
 
