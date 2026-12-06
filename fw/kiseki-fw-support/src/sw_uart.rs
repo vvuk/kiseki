@@ -78,17 +78,22 @@ impl Timing {
         if baud == 0 {
             return None;
         }
+        // u32 inputs: none of these overflow a u64; the divisors are >= 1.
         let clk = clk_hz as u64;
         let b = baud as u64;
-        let bit = (clk + b / 2) / b;
-        let per = b * OVERSAMPLE as u64;
-        let sample = (clk + per / 2) / per;
+        let Some(bit) = clk.saturating_add(b / 2).checked_div(b) else {
+            return None;
+        };
+        let per = b.saturating_mul(OVERSAMPLE as u64);
+        let Some(sample) = clk.saturating_add(per / 2).checked_div(per) else {
+            return None;
+        };
         if bit > 65_536 || sample < 2 || sample > 65_536 {
             return None;
         }
         // bit / sample within OVERSAMPLE +- 1.
-        let lo = sample * (OVERSAMPLE as u64 - 1);
-        let hi = sample * (OVERSAMPLE as u64 + 1);
+        let lo = sample.saturating_mul((OVERSAMPLE as u64).saturating_sub(1));
+        let hi = sample.saturating_mul((OVERSAMPLE as u64).saturating_add(1));
         if bit < lo || bit > hi {
             return None;
         }
@@ -100,7 +105,10 @@ impl Timing {
 
     /// Ticks for `half` half-bit times, rounded to the nearest tick.
     pub const fn half_bits(&self, half: u32) -> u32 {
-        let t = ((half as u64) * (self.bit as u64) + 1) / 2;
+        let t = (half as u64)
+            .saturating_mul(self.bit as u64)
+            .saturating_add(1)
+            / 2;
         if t > u32::MAX as u64 {
             u32::MAX
         } else {
@@ -187,7 +195,7 @@ pub const fn capture_bits(tx_n: usize, rx_n: usize) -> u32 {
 pub const fn rx_samples(t: &Timing, tx_n: usize, rx_n: usize) -> usize {
     let ticks = t.bits(capture_bits(tx_n, rx_n)) as u64;
     let s = if t.sample == 0 { 1 } else { t.sample as u64 };
-    let n = ticks.div_ceil(s) + 1;
+    let n = ticks.div_ceil(s).saturating_add(1);
     if n > usize::MAX as u64 {
         usize::MAX
     } else {

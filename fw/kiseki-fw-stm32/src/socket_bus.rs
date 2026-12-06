@@ -21,23 +21,45 @@
 //!   Rev 3 section 17.3.2, p. 672), request inputs TIM7_UP = 70 and
 //!   TIM6_UP = 69 (Table 118, p. 673). DMA2 reaches the GPIO ports (AHB4)
 //!   and the AXI SRAM that holds the buffers (Table 2, p. 106). No stream
-//!   and no timer has an interrupt enabled: nothing here runs in an
-//!   interrupt, and nothing enables an NVIC line. Thread mode sees the end
-//!   of a transfer by reading the stream's count. The D-cache is off
-//!   (`chip/h7.rs`), so no cache maintenance; the buffers are atomics, so
-//!   the DMA's accesses are another agent's on shared memory and need no
-//!   `unsafe`.
-//! * TIM6, TIM7 and DMA2 are used for nothing else (PWM uses TIM1, TIM3,
-//!   TIM4, TIM8, TIM15-17, the time driver TIM3, the device tick TIM2; the
-//!   I2C probe DMA1). Their `Peri` tokens are taken at start-up.
+//!   and no timer has an interrupt-enable bit set (TCIE, HTIE, TEIE,
+//!   DMEIE, FEIE, DIER.UIE all 0): nothing here runs in an interrupt and
+//!   this module adds no handler. Note that embassy-stm32 0.6.0 enables
+//!   the NVIC line of every DMA stream in `embassy_stm32::init`, and DMA2
+//!   streams 0/1 are bound to no handler: setting one of those enable bits
+//!   (an optimisation, bean ksk-jmxg) would land in `DefaultHandler`
+//!   (safe levels, halt). Thread mode sees the end of a transfer by
+//!   reading the stream's count. The D-cache is off (`chip/h7.rs`), so no
+//!   cache maintenance; the buffers are atomics, so the DMA's accesses are
+//!   another agent's on shared memory and need no `unsafe`. A DMB
+//!   (`fence(SeqCst)`) orders the buffer accesses against the stream's
+//!   registers where a buffer is handed to and taken back from the DMA:
+//!   on the M7 the buffer (Normal memory, AXI SRAM over AXIM) and the
+//!   stream registers (Device memory on AHB1 over AHBP) are separate bus
+//!   paths.
+//! * TIM6, TIM7 and DMA2 are used for nothing else (PWM can use TIM1, TIM4,
+//!   TIM8, TIM15-17; TIM6/TIM7 are basic timers without channels, so no
+//!   board file can claim them; TIM3 is the time driver's, TIM2 the device
+//!   tick's; the I2C probe uses DMA1). Their `Peri` tokens are taken at
+//!   start-up.
 //!
 //! Masked windows: one, the two timer starts (a few cycles), so the two
 //! streams start a fixed few cycles apart. Thread mode busy-waits during
 //! the transmission with interrupts enabled (at most about 0.46 ms for a
-//! read, 0.81 ms for a write) because the line must be released before
-//! the module can reply (8 bit times = 69 us after our last stop bit at
-//! SENDDELAY 0..1, 208 us at the 2 the host sets): a motion tick or an
-//! interrupt in between delays the release by its length, under 50 us.
+//! read, 0.81 ms for a write) and releases the line as soon as the count
+//! reaches 0. The module replies 8 bit times = 69 us after our last stop
+//! bit at SENDDELAY 0..1 (its reset value) and 208 us at the 2 the host
+//! writes first in every bring-up. Whatever preempts thread mode at that
+//! moment delays the release by its length: a motion tick (at most
+//! 43.75 us), a HAL interrupt, or several back to back. At SENDDELAY 2
+//! the margin is ample. At SENDDELAY 0..1 (a read right after a module
+//! reset, e.g. a motor-supply cycle, before the host rewrites SLAVECONF)
+//! a delay of 69 us or more is possible but rare: e.g. on the CAN-link
+//! Octopus the FDCAN interrupt runs its whole body (estimated 20..90 us,
+//! unmeasured) masked, and a tick that fell due meanwhile follows it.
+//! Then our push-pull high overlaps the module's start bit for at most a
+//! few tens of us: the read fails (`Bus`, `BadEcho`, `NoReply`, `BadCrc`
+//! or `BadReply`), never wrong data (`sw_uart` tests). Open-drain drive
+//! would remove both the overlap and the busy-wait: bean ksk-jmxg.
 //! It then waits for the capture without blocking the executor.
 //!
 //! Concurrency: this is an Embassy task in thread mode. It takes a job
@@ -50,7 +72,7 @@ use crate::board;
 use crate::hal::{TICK_HZ, TickTimer};
 use crate::motion;
 use crate::outbox::ChannelOutbox;
-use core::sync::atomic::{AtomicU16, AtomicU32, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicU16, AtomicU32, Ordering, fence};
 use defmt::{debug, error, info};
 use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Flex, Pin, Pull, Speed};
@@ -167,11 +189,15 @@ impl Hw {
         rx.m0ar().write_value(RX_BUF.as_ptr() as u32);
         rx.ndtr()
             .write(|w| w.set_ndt(u16::try_from(samples).unwrap_or(0)));
-        // The words were written with ordinary atomic stores; the enables
-        // below are volatile register writes. Keep the order (the D-cache
-        // is off, so nothing else reorders them).
-        compiler_fence(Ordering::SeqCst);
-        // Direct mode (FCR reset value): PSIZE = MSIZE.
+        // The words were written with ordinary atomic stores (Normal
+        // memory, AXIM); the enables below are register writes (Device
+        // memory, AHBP), and the transmit stream preloads its first word
+        // as soon as EN is set (RM0468 Rev 3 section 15.3.8, p. 619). A
+        // DMB (not just a compiler fence) makes the stores visible first.
+        fence(Ordering::SeqCst);
+        // Direct mode (FCR.DMDIS = 0): PSIZE = MSIZE.
+        tx.fcr().write(|_| {});
+        rx.fcr().write(|_| {});
         tx.cr().write(|w| {
             w.set_dir(Dir::MEMORY_TO_PERIPHERAL);
             w.set_minc(true);
@@ -224,10 +250,16 @@ fn clear_flags(st: usize) {
     });
 }
 
-/// A transfer or direct-mode error on stream `st`.
+/// A transfer error (TEIF: a bus error) or a FIFO error (FEIF) on stream
+/// `st`. In direct mode FEIF reports a capture sample the memory port did
+/// not take in time (overrun) or a transmit word not loaded before its
+/// request (underrun: a late or missing bit on the line) (RM0468 Rev 3
+/// section 15.3.20, p. 632). DMEIF cannot be set here: it needs MINC = 0,
+/// and both streams increment. Either flag fails the transaction: a
+/// capture or a transmission it marks is never decoded or trusted.
 fn stream_error(st: usize) -> bool {
     let isr = pac::DMA2.isr(st / 4).read();
-    isr.teif(st % 4) || isr.dmeif(st % 4)
+    isr.teif(st % 4) || isr.feif(st % 4)
 }
 
 fn left(st: usize) -> u16 {
@@ -349,8 +381,10 @@ async fn transact(
     }
     line.set_as_input(Pull::Up);
     pac::TIM7.cr1().write(|_| {});
-    if !sent || stream_error(TX_STREAM) {
+    let tx_fault = stream_error(TX_STREAM);
+    if !sent || tx_fault {
         stop_all();
+        debug!("socket line: transmit sent {} DMA error {}", sent, tx_fault);
         return Err(DriverError::Bus);
     }
     // Receive: the capture runs on; wait for it without blocking the
@@ -362,23 +396,24 @@ async fn transact(
     let elapsed = TickTimer::now_raw().wrapping_sub(t0);
     let rest_us = u64::from(total.saturating_sub(elapsed)) * 1_000_000 / u64::from(TICK_HZ);
     Timer::after(Duration::from_micros(rest_us)).await;
-    let mut done = false;
-    for _ in 0..100 {
+    let done = loop {
         if left(RX_STREAM) == 0 {
-            done = true;
-            break;
+            break true;
         }
         if TickTimer::now_raw().wrapping_sub(t0) > total.saturating_mul(2) {
-            break;
+            break false;
         }
         embassy_futures::yield_now().await;
-    }
+    };
     let dma_fault = stream_error(RX_STREAM);
     stop_all();
     if !done || dma_fault {
+        debug!("socket line: capture done {} DMA error {}", done, dma_fault);
         return Err(DriverError::Bus);
     }
-    compiler_fence(Ordering::SeqCst);
+    // The count read 0 (a register, AHBP); the samples are Normal memory
+    // (AXIM): a DMB keeps their loads after it.
+    fence(Ordering::SeqCst);
     let mask = 1u16 << n;
     let levels = RX_BUF
         .iter()
