@@ -555,6 +555,75 @@ fn an_image_without_the_eddy_probe_answers_stats_as_an_unknown_key() {
     assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
 }
 
+/// The eddy probe config and stream endpoints are compiled out of an image
+/// without a probe bus too, like `stats`: each answers an unknown key.
+/// Their reply encoders (postcard, inlined per type) would otherwise cost
+/// flash in every image.
+#[test]
+fn an_image_without_the_eddy_probe_answers_config_and_stream_as_unknown_keys() {
+    let mut d = dev_at(0);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        kiseki_proto::EddyProbeConfigEp::REQ_ID,
+        &EddyProbeConfig {
+            eddy_probe: 0,
+            bus: kiseki_proto::EddyProbeBus::Board(0),
+            bus_mode: 0,
+            address: 0x2A,
+            channel: 0,
+            rcount: 2999,
+            settlecount: 750,
+            clock_dividers: 0x2001,
+            idrive: 15,
+            clock: EddyProbeClock::External,
+            deglitch: 5,
+            sample_offset_ticks: 25,
+            stale_ticks: 140,
+            far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
+        },
+    );
+    let (h, b) = split(&o.0[0]).unwrap();
+    assert!(h.key == ERROR_KEY);
+    assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        kiseki_proto::EddyProbeStreamEp::REQ_ID,
+        &EddyProbeStream {
+            eddy_probe: 0,
+            decimate: 0,
+        },
+    );
+    let (h, b) = split(&o.0[0]).unwrap();
+    assert!(h.key == ERROR_KEY);
+    assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
+}
+
+/// A HAL without raw sensors (`Sensors::SENSORS` false) has no
+/// `kiseki/sensor` handler: `ConfigureSensor` is an unknown key, and the
+/// sensor chore produces no batches.
+#[test]
+fn an_image_without_sensors_answers_as_an_unknown_key() {
+    let mut d = dev_at(0);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        ConfigureSensor::REQ_ID,
+        &SensorConfig {
+            sensor: 0,
+            interval_ticks: 80,
+        },
+    );
+    assert_eq!(o.0.len(), 1);
+    let (h, b) = split(&o.0[0]).unwrap();
+    assert!(h.key == ERROR_KEY);
+    assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
+}
+
 /// ksk-qung: a host that only identifies (a refusing bring-up retrying, a
 /// tool polling) does not keep a dead host's drivers enabled.
 #[test]

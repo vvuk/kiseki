@@ -468,10 +468,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         out: &mut impl Outbox,
     ) {
         match c {
-            MotionCmd::Toggle(hdr, r) => {
+            MotionCmd::Toggle(hdr, r) if P > 0 => {
                 let res = self.schedule_toggle(hal, p, r);
                 self.reply(p, out, &hdr, ScheduleToggleEp::RESP_ID, &res);
             }
+            // Never constructed without schedule slots (the link core
+            // answers `kiseki/pin/toggle` like an unknown key there).
+            MotionCmd::Toggle(..) => {}
             MotionCmd::Position(hdr, motor) => {
                 let res = self.position(hal, motor);
                 self.reply(p, out, &hdr, Position::RESP_ID, &res);

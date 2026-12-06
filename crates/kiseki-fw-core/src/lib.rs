@@ -405,6 +405,13 @@ impl DriverJob {
 
 /// Raw sensors.
 pub trait Sensors {
+    /// The image has raw sensors at all. `false` (the default) compiles
+    /// fw-core's sensor requests and the sensor chore out: `kiseki/sensor`
+    /// answers [`kiseki_proto::ConfigureSensor`] like any unknown key and
+    /// no `kiseki/sensor` batches are produced (flash on small boards).
+    /// A HAL whose `sensor_count` is above 0 must set it `true`: identify
+    /// reports `sensor_count` whatever this says.
+    const SENSORS: bool = false;
     /// Number of sensors.
     fn sensor_count(&self) -> u8;
     /// Read sensor `sensor`.

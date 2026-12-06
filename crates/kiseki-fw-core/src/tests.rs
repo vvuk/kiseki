@@ -54,6 +54,7 @@ impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
+    const SENSORS: bool = true;
     fn sensor_count(&self) -> u8 {
         1
     }
@@ -661,6 +662,43 @@ fn sensor_batches() {
             "sample {k}: {v}"
         );
     }
+}
+
+/// An image with no pin schedule slots (`P` = 0, the firmware sets it when
+/// the board has no host pins) has no `kiseki/pin/toggle` handler: the
+/// request is an unknown key, like a schedule that is out of slots.
+#[test]
+fn an_image_without_pin_slots_answers_toggle_as_an_unknown_key() {
+    let mut d: Device<Mock, 2, 4, 0> = Device::new(
+        Mock::default(),
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: 1_000_000,
+            motion_tick_ticks: 10,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
+            bench: false,
+        },
+    );
+    let mut o = Out::default();
+    let mut buf = [0u8; BUF];
+    let n = encode(
+        &mut buf,
+        ScheduleToggleEp::REQ_ID,
+        1,
+        &ScheduleToggle { pin: 0, tick: 100 },
+    )
+    .unwrap();
+    d.handle(&buf[..n], &mut o);
+    assert_eq!(o.0.len(), 1);
+    let (h, b) = split(&o.0[0]).unwrap();
+    assert!(h.key == ERROR_KEY);
+    assert_eq!(decode::<WireError>(b).unwrap(), WireError::UnknownKey);
 }
 
 #[test]

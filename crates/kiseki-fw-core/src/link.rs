@@ -753,14 +753,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             // The session's lifeline: the same sample, and it counts.
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, HostAliveEp::RESP_ID, &s);
-        } else if *k == ScheduleToggleEp::REQ_ID {
+        } else if P > 0 && *k == ScheduleToggleEp::REQ_ID {
             req!(ScheduleToggle, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Toggle(hdr, r)
             ));
-        } else if *k == ConfigureSensor::REQ_ID {
+        } else if H::SENSORS && *k == ConfigureSensor::REQ_ID {
             req!(SensorConfig, |r| self.forward_h(
                 p,
                 out,
@@ -990,7 +990,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 let res = self.enter_bootloader(hal, p, r);
                 self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
             });
-        } else if *k == EddyProbeConfigEp::REQ_ID {
+        } else if H::EDDY_PROBE && *k == EddyProbeConfigEp::REQ_ID {
             req!(EddyProbeConfig, |r| {
                 if let Err(e) = self.eddy_probe_request(hal, p, hdr, r) {
                     let res: EddyProbeConfigResult = Err(e);
@@ -1002,7 +1002,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 let res = self.eddy_probe_stats(hal, eddy_probe);
                 self.reply(out, &hdr, EddyProbeStatsEp::RESP_ID, &res);
             });
-        } else if *k == EddyProbeStreamEp::REQ_ID {
+        } else if H::EDDY_PROBE && *k == EddyProbeStreamEp::REQ_ID {
             req!(EddyProbeStream, |r| {
                 let res = self.eddy_probe_stream(hal, p, r);
                 self.reply(out, &hdr, EddyProbeStreamEp::RESP_ID, &res);

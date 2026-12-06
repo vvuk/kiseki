@@ -60,8 +60,9 @@ const _: () = {
 pub const MOTORS: usize = 0;
 /// Segment queue depth per motor: fw-core's minimum (no motor uses it).
 pub const QUEUE_DEPTH: usize = 2;
-/// Scheduled pin toggles held at once (no pins).
-pub const PIN_SLOTS: usize = 1;
+/// Scheduled pin toggles held at once: none (no host pins; fw-core then
+/// compiles the `kiseki/pin/toggle` handler out).
+pub const PIN_SLOTS: usize = 0;
 
 /// fw-core's shared state of this build.
 pub type KisekiShared = Shared<MOTORS, QUEUE_DEPTH>;

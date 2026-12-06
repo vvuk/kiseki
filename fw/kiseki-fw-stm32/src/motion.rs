@@ -91,8 +91,10 @@ const _: () = {
 /// four motors; the G0B1 has 144 KiB).
 pub const QUEUE_DEPTH: usize = 64;
 
-/// Scheduled pin toggles held at once (same as the simulator).
-pub const PIN_SLOTS: usize = 8;
+/// Scheduled pin toggles held at once (same as the simulator). Zero when
+/// the board exposes no host pins (`KISEKI_SPARE_PINS`; `board::PIN_COUNT`
+/// is 0): fw-core then compiles the `kiseki/pin/toggle` handler out.
+pub const PIN_SLOTS: usize = if board::PIN_COUNT == 0 { 0 } else { 8 };
 
 /// The receiving task's tail copies for segment work done before the
 /// link lock (`LinkCtx::handle_prepared`, ksk-t9n3).

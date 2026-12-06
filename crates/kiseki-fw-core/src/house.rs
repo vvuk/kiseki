@@ -362,10 +362,13 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
                 let res = self.set_host_timeout(r);
                 self.reply(p, out, &hdr, HostTimeoutEp::RESP_ID, &res);
             }
-            HouseCmd::Sensor(hdr, r) => {
+            HouseCmd::Sensor(hdr, r) if H::SENSORS => {
                 let res = self.configure_sensor(hal, p, r);
                 self.reply(p, out, &hdr, ConfigureSensor::RESP_ID, &res);
             }
+            // Never constructed without `Sensors::SENSORS` (the link core
+            // answers `kiseki/sensor` like an unknown key there).
+            HouseCmd::Sensor(..) => {}
             HouseCmd::ClearFault => {
                 self.supervisor_lost = false;
                 self.fault = None;
@@ -643,6 +646,11 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         p: &mut HousePort<'_, M, Q>,
         now: Tick,
     ) {
+        // No raw sensors in this image: the chore does nothing (the loop
+        // below is compiled out for `Sensors::SENSORS` false).
+        if !H::SENSORS {
+            return;
+        }
         let n = usize::from(hal.sensor_count()).min(MAX_SENSORS);
         for i in 0..n {
             if !self

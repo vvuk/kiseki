@@ -1080,6 +1080,7 @@ impl StepOutput for SimHal {
     }
 }
 impl Sensors for SimHal {
+    const SENSORS: bool = true;
     fn sensor_count(&self) -> u8 {
         1
     }
