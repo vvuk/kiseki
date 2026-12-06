@@ -3,8 +3,9 @@
 title: 'hwtest 274: One chip-suffixed EBB36 image on both Trident toolheads, each back under its own id (ksk-mxnz) (needs the user)'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-06T05:46:30Z
-updated_at: 2026-12-06T05:46:30Z
+updated_at: 2026-12-06T06:26:14Z
 parent: ksk-r7oy
 blocked_by:
     - ksk-dlhg
@@ -30,3 +31,28 @@ Do:
 Expected: as in each step; both boards run byte-identical images (same build hash in identify); the suffix equals the first 4 hex digits of each board's Katapult UUID.
 
 Implementation: ksk-mxnz
+
+## Result 2026-12-05 (bench, main 6b2e07c7): PARTIAL, toolhead 1 passes, toolhead 0 not flashed
+
+Raw: `~/proj/kiseki-docs/bench-results/RESULTS-hwtest-274.md` and `hwtest-274/`. The image is the deployed
+`fw/trident-manta-ebb36-tool.elf` (deploy wuqpysnk-6b2e07c7), build hash 0xdff0651322b01d1d, sha256 916d7716...fe41, 89,144 bytes.
+
+- Steps 1-2: PASS. Config `--device tool --print` and board mode `link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"` `--print`
+  resolve the same options (device-id "trident-ebb36", device-id-suffix "chip") and hash 0xdff0651322b01d1d. Both local builds and the
+  deployed ELF are byte-identical (same sha256).
+- Step 3 (toolhead 0): NOT DONE. `--print` with `--katapult-uuid 1c5d71fffcd7` plans "comes back as `trident-ebb36-1c5d`". The user
+  double-tapped its reset, but the find (no UUID, stdin closed) refused: "no Kiseki device with id `trident-ebb36-1c5d` on can0 (found:
+  trident-ebb36-7572) ... (no Katapult node waits without a node id)". This matches hwtest 268. The user deferred it: a full power cycle
+  is needed. Bug ksk-d16t.
+- Step 4: PASS. `--katapult-uuid 7572a3173ee8 --print` for device tool gave exit 2, "wrong board for device `tool`: ... would come back as
+  `trident-ebb36-7572`, not `trident-ebb36-1c5d`. Nothing was touched."
+- Step 5: PASS. Board-mode flash of toolhead 1 (it ran Kiseki as `trident-ebb36-t1`, so the node also carried `previous-id="trident-ebb36-t1"`):
+  the running image asked itself into Katapult (7572a3173ee8, node 128), 1393 blocks, 0 resends, 0 NACKs, read back ok, "came back as
+  trident-ebb36-7572 on can0", hash 0xdff0651322b01d1d, 11.0 s, exit 0.
+- Step 6: toolhead 1 only. `devices --can can0` lists one device, `trident-ebb36-7572` (hash dff0...). Identify prints `Katapult CAN UUID
+  7572a3173ee8 (chip suffix 7572)`. 13 identify runs over 33 s, about 4 min after boot: no fault, no lock-out.
+  can0 ERROR-ACTIVE. error-warn rose 0 -> 2 during the flash (no bus errors, error-passive or bus-off) and stayed at 2 during the watch.
+- Step 7: `kiseki-printer --config configs/printers/trident-manta-ebb36.kdl check` exit 0 (tool = `trident-ebb36-1c5d`, hash dff0...).
+  Bring-up was not run (not approved for this run).
+
+Still open: steps 3 and 6 for toolhead 0 (two devices, one hash), and step 7 bring-up.
