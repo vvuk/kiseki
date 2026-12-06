@@ -724,7 +724,32 @@ fn objects_and_exclude_select_by_prefix() {
         s.contains("excluded: left_cube.stl_id_0_copy_0, middle.stl_id_1_copy_0"),
         "{s}"
     );
+    // The list the command resolved against carries the running job's
+    // identifier (what `exclude` sends back), the one the state shows.
+    let listed: kiseki_api::JobObjectsResult = c.call(&Call::JobObjects, |_| {}).unwrap();
+    let state: kiseki_api::StateDoc = c.call(&Call::StateGet, |_| {}).unwrap();
+    assert!(listed.job.is_some(), "{listed:?}");
+    assert_eq!(listed.job, state.job.and_then(|j| j.id));
     let _ = r.run(&mut c, &["cancel"]);
+}
+
+#[test]
+fn exclude_carries_the_job_it_was_resolved_against() {
+    let r = kiseki_api::JobObjectsResult {
+        job: Some("abc-7".into()),
+        objects: Vec::new(),
+        bed: kiseki_api::BedRange {
+            x: [0.0, 1.0],
+            y: [0.0, 1.0],
+        },
+    };
+    assert_eq!(
+        client::exclude_call(&r, "a"),
+        Call::JobExcludeObject(kiseki_api::ExcludeObjectParams {
+            name: "a".into(),
+            job: Some("abc-7".into()),
+        })
+    );
 }
 
 #[test]

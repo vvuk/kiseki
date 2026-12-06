@@ -212,6 +212,8 @@ export interface JobStatus {
   /** idle, running, pausing, paused, cancelling, done, cancelled, failed;
    *  in last_job also interrupted (the daemon stopped during the job; never resumed) */
   state: string;
+  /** New for every started job, unique across daemon restarts; null in a journal from before it existed. */
+  id: S;
   reason: S;
   line: number;
   read_line: number;
@@ -241,6 +243,8 @@ export interface JobObject {
 }
 
 export interface JobObjectsResult {
+  /** The job these objects belong to (its status id); pass back as job.exclude_object's job. */
+  job: S;
   objects: JobObject[];
   /** The config's X and Y axis limits, for drawing. */
   bed: { x: [number, number]; y: [number, number] };
@@ -629,7 +633,7 @@ export interface Methods {
   /** The running job's labelled objects; refused without a job. */
   'job.objects': { params: Empty; result: JobObjectsResult };
   /** Exclude one object (exact name); the rules of the G-code EXCLUDE_OBJECT. */
-  'job.exclude_object': { params: { name: string }; result: Ack };
+  'job.exclude_object': { params: { name: string; job?: string }; result: Ack };
   estop: { params: Empty; result: EstopResult };
   'config.reload': { params: Empty; result: ReloadResult };
   'machine.abort': { params: Empty; result: AbortResult };

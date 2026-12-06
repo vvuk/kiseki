@@ -131,6 +131,7 @@
         "excluded_objects": [
           "a"
         ],
+        "id": "i-1",
         "layer": 2,
         "line": 120,
         "name": "benchy.gcode",
@@ -296,6 +297,7 @@
           "excluded_objects": [
             "a"
           ],
+          "id": "i-1",
           "layer": 2,
           "line": 120,
           "name": "benchy.gcode",
@@ -336,6 +338,7 @@
             "excluded_objects": [
               "a"
             ],
+            "id": "i-1",
             "layer": 2,
             "line": 120,
             "name": "benchy.gcode",
@@ -511,6 +514,7 @@
       "id": 16,
       "method": "job.exclude_object",
       "params": {
+        "job": "i-1",
         "name": "left_cube.stl_id_0_copy_0"
       }
     },
@@ -922,6 +926,7 @@
           235.0
         ]
       },
+      "job": "i-1",
       "objects": [
         {
           "center": [
@@ -1294,6 +1299,7 @@
         "excluded_objects": [
           "a"
         ],
+        "id": "i-1",
         "layer": 2,
         "line": 120,
         "name": "benchy.gcode",
@@ -1334,6 +1340,7 @@
           "excluded_objects": [
             "a"
           ],
+          "id": "i-1",
           "layer": 2,
           "line": 120,
           "name": "benchy.gcode",

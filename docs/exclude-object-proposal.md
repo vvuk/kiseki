@@ -710,8 +710,20 @@ is untouched.
   match, then the unique case-insensitive prefix. Known limits, as beans:
   no "takes effect" event (ksk-4k3l; clients read `current_object` in
   `excluded_objects` as "being skipped now"); a name-only request can land
-  in the next job of the same file between the cli's two calls (ksk-6b6k,
-  to settle before slice 3).
+  in the next job of the same file between the cli's two calls (closed by
+  the job identifier, below).
+
+  **Job identifier (ksk-6b6k).** `JobStatus.id` (state `job`, the `job`
+  topic, `last_job.status`) is `<instance>-<n>`: the daemon's random
+  `instance` (hello) and a counter bumped at every `job.start` in the
+  daemon's live state. It is therefore new for every job and never repeats
+  across a daemon restart. `job.objects` returns it as `job`;
+  `job.exclude_object` takes an optional `job` and, when it is not the
+  running job's, refuses with "the job has changed since the object list
+  was read" and excludes nothing; absent (or `null`), the running job is meant
+  (G-code, console and old clients unchanged); an empty string is a value
+  and is refused as a mismatch, a non-string is a parameter error. `kiseki-cli exclude` passes the one
+  it read with the list. Old journals have no `id` (`None`).
 
 **Departures from section 7.**
 

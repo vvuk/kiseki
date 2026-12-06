@@ -515,6 +515,7 @@ mod tests {
         JobStatus {
             name: "cube.gcode".into(),
             state: "running".into(),
+            id: Some("i-1".into()),
             reason: None,
             line: 120,
             read_line: 140,

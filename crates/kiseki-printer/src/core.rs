@@ -344,6 +344,11 @@ struct Live {
     session: Session,
     machine: Option<Arc<Machine>>,
     job: Option<JobHandle>,
+    /// The identifier of `job` (`instance-N`); it stays on the last job's
+    /// status.
+    job_id: Option<String>,
+    /// Jobs started so far (the N of the identifier).
+    job_seq: u64,
     /// A `job.start` is queued or opening its file: nothing else queues.
     starting: bool,
     /// What the clients asked of the job (the runner shows it up to
@@ -785,9 +790,9 @@ impl Shared {
             (
                 l.session,
                 self.summary_of(&l, snap.map(|s| &s.status.state)),
-                l.job
-                    .as_ref()
-                    .map(|h| convert::job_status_summary(&h.status(), &h.object_summary())),
+                l.job.as_ref().map(|h| {
+                    convert::job_status_summary(&h.status(), &h.object_summary(), l.job_id.clone())
+                }),
                 l.last_job.clone(),
                 match (&l.last_error, &l.latch_file_error) {
                     (Some(a), Some(b)) => Some(format!("{a}; {b}")),
@@ -1154,6 +1159,8 @@ impl Daemon {
                 session: first.session,
                 machine: None,
                 job: None,
+                job_id: None,
+                job_seq: 0,
                 starting: false,
                 want_paused: false,
                 cancelling: false,
@@ -2433,9 +2440,12 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         evs.into_iter().for_each(|e| send(Notification::Event(e)));
                     }
                     Topic::Job => {
-                        let j = lock(&s.live).job.as_ref().map(JobHandle::status);
+                        let (j, jid) = {
+                            let l = lock(&s.live);
+                            (l.job.as_ref().map(JobHandle::status), l.job_id.clone())
+                        };
                         if let Some(j) = j {
-                            send(Notification::Job(convert::job_status(&j)));
+                            send(Notification::Job(convert::job_status(&j, jid)));
                         }
                     }
                     Topic::Console => {}
@@ -2526,12 +2536,18 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
         }
         Call::JobObjects => {
-            let job = lock(&s.live).job.clone();
+            // Handle and identifier in one snapshot under one lock, so the
+            // list and the id always belong to the same job.
+            let (job, jid) = {
+                let l = lock(&s.live);
+                (l.job.clone(), l.job_id.clone())
+            };
             match job {
                 Some(j) => s.respond_ok(
                     c,
                     id,
                     &kiseki_api::JobObjectsResult {
+                        job: jid,
                         objects: convert::object_states(&j.objects()),
                         bed: lock(&s.bed).clone(),
                     },
@@ -2547,11 +2563,15 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // `job` and `cancelling` under one lock: the cancel is known
             // here at once, the runner's status shows it up to one status
             // interval later.
-            let (job, cancelling) = {
+            let (job, cancelling, running) = {
                 let l = lock(&s.live);
-                (l.job.clone(), l.cancelling)
+                (l.job.clone(), l.cancelling, l.job_id.clone())
             };
             let r = match job {
+                Some(_) if p.job.is_some() && p.job != running => Err(
+                    "the job has changed since the object list was read (job id mismatch)"
+                        .to_string(),
+                ),
                 Some(_) if cancelling => Err("the job is cancelling".to_string()),
                 Some(j) => j.exclude_object(&p.name),
                 None => Err("no job".to_string()),
@@ -4419,14 +4439,17 @@ impl CommandThread {
                     "job.start: cancelled by an emergency stop",
                 ));
             }
+            l.job_seq += 1;
+            let jid = format!("{}-{}", s.hello.instance, l.job_seq);
             l.job = Some(h.clone());
+            l.job_id = Some(jid.clone());
             l.starting = false;
             l.want_paused = false;
             l.cancelling = false;
             l.last_job = None;
-            Ok((job, h))
+            Ok((job, h, jid))
         });
-        let (job, h) = match opened {
+        let (job, h, jid) = match opened {
             Ok(j) => j,
             Err(e) => {
                 {
@@ -4461,7 +4484,9 @@ impl CommandThread {
                 s.journal.notify_all();
             }
         };
-        write_journal(convert::job_status(&first), Vec::new());
+        let status_of =
+            |st: &kiseki_gcode::job::JobStatus| convert::job_status(st, Some(jid.clone()));
+        write_journal(status_of(&first), Vec::new());
         if s.stopping.load(Ordering::SeqCst) {
             // `Daemon::shutdown` may have looked before the job existed.
             h.cancel();
@@ -4489,7 +4514,7 @@ impl CommandThread {
             let changed = st.state != last || st.done.layer != last_layer;
             if changed && !st.state.is_final() {
                 last_layer = st.done.layer;
-                write_journal(convert::job_status(st), Vec::new());
+                write_journal(status_of(st), Vec::new());
             }
             if st.state != last {
                 if last != JobState::Idle || st.state != JobState::Running {
@@ -4503,17 +4528,17 @@ impl CommandThread {
                 // The state document follows at once.
                 s.kick();
             }
-            s.notify(Notification::Job(convert::job_status_summary(
-                st,
-                &h.object_summary(),
-            )));
+            let js = convert::job_status_summary(st, &h.object_summary(), Some(jid.clone()));
+            s.notify(Notification::Job(js));
         });
         if let Some(t) = &self.tap {
             t.set_job(None);
         }
         let from = report.output.len().saturating_sub(JOB_OUTPUT_KEPT);
+        let final_status =
+            convert::job_status_objects(&report.status, &report.objects, Some(jid.clone()));
         let last_job = JobReport {
-            status: convert::job_status_objects(&report.status, &report.objects),
+            status: final_status,
             output: report.output[from..].to_vec(),
             heaters: convert::holds(&m.heater_window()),
         };

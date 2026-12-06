@@ -104,6 +104,7 @@ mod tests {
         JobStatus {
             name: "a.gcode".into(),
             state: state.into(),
+            id: Some("i-1".into()),
             reason: None,
             line: 120,
             read_line: 150,
@@ -128,6 +129,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("job.json")
+    }
+
+    #[test]
+    fn a_journal_from_before_the_job_id_loads() {
+        let p = path("noid");
+        write(
+            &p,
+            &Journal {
+                version: VERSION,
+                status: status("done"),
+                output: Vec::new(),
+            },
+        )
+        .unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let st = v["status"].as_object_mut().unwrap();
+        assert!(st.remove("id").is_some(), "the fixture writes an id");
+        std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
+        let r = restore(&p).unwrap().unwrap();
+        assert_eq!(r.status.id, None);
+        assert_eq!(r.status.name, "a.gcode");
     }
 
     #[test]

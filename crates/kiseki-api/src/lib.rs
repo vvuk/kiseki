@@ -793,6 +793,12 @@ impl ServerMessage {
 pub struct ExcludeObjectParams {
     /// The object's name, exactly as `job.objects` lists it.
     pub name: String,
+    /// The job the name was resolved against (`job.objects`' `job`, or
+    /// `id` of the job status). When given and it is not the running
+    /// job's, the request is refused and nothing is excluded. Absent: the
+    /// running job, whichever it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 /// One labelled object of the running job.
@@ -822,6 +828,10 @@ pub struct BedRange {
 /// Result of `job.objects`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobObjectsResult {
+    /// The identifier of the job these objects belong to (its status
+    /// `id`): pass it back as `job.exclude_object`'s `job`.
+    #[serde(default)]
+    pub job: Option<String>,
     /// The objects in file order.
     pub objects: Vec<ObjectState>,
     /// For drawing them.
@@ -1562,6 +1572,11 @@ pub struct JobStatus {
     /// stopped while the job ran: restored from the job journal at start,
     /// never resumed).
     pub state: String,
+    /// The job's identifier: new for every started job, unique across
+    /// daemon restarts (it embeds the daemon's `instance`), `None` only in
+    /// a record from before it existed.
+    #[serde(default)]
+    pub id: Option<String>,
     /// Why, when `failed`.
     pub reason: Option<String>,
     /// Lines executed (print time reached them).
@@ -1891,6 +1906,27 @@ pub struct ConsoleEntry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exclude_object_job_parameter_forms() {
+        let p = |v: serde_json::Value| serde_json::from_value::<ExcludeObjectParams>(v);
+        // Absent and null both mean "the running job".
+        assert_eq!(p(serde_json::json!({"name": "a"})).unwrap().job, None);
+        assert_eq!(
+            p(serde_json::json!({"name": "a", "job": null}))
+                .unwrap()
+                .job,
+            None
+        );
+        // An empty string is a value (the daemon refuses it as a mismatch).
+        assert_eq!(
+            p(serde_json::json!({"name": "a", "job": ""})).unwrap().job,
+            Some(String::new())
+        );
+        // Not a string: a parameter error.
+        assert!(p(serde_json::json!({"name": "a", "job": 7})).is_err());
+        assert!(p(serde_json::json!({"name": "a", "job": true})).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1957,7 +1993,10 @@ mod tests {
             Call::JobResume,
             Call::JobCancel,
             Call::JobObjects,
-            Call::JobExcludeObject(ExcludeObjectParams { name: "a".into() }),
+            Call::JobExcludeObject(ExcludeObjectParams {
+                name: "a".into(),
+                job: None,
+            }),
             Call::Estop,
             Call::ConfigReload,
             Call::MachineAbort,

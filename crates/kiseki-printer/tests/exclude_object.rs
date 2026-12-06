@@ -114,6 +114,16 @@ impl Rig {
         self.c
             .call(Call::JobExcludeObject(ExcludeObjectParams {
                 name: name.into(),
+                job: None,
+            }))
+            .map(|_| ())
+    }
+
+    fn exclude_in(&self, name: &str, job: &str) -> Result<(), ApiError> {
+        self.c
+            .call(Call::JobExcludeObject(ExcludeObjectParams {
+                name: name.into(),
+                job: Some(job.into()),
             }))
             .map(|_| ())
     }
@@ -403,5 +413,55 @@ fn exclude_right_after_a_cancel_is_refused() {
     assert!(
         !log.iter().any(|m| m.starts_with("object excluded")),
         "{log:?}"
+    );
+}
+
+#[test]
+fn a_request_for_the_previous_job_is_refused_in_the_next() {
+    let text = orca();
+    let r = Rig::up(5, &[("orca.gcode", &text)]);
+    r.start("orca.gcode");
+    let d = r.wait(600, |d| d.job.as_ref().is_some_and(|j| j.object_count == 3));
+    let first = d.job.unwrap().id.expect("job id in state");
+    // State, job topic summary and job.objects agree.
+    let o = r.objects().unwrap();
+    assert_eq!(o.job.as_deref(), Some(first.as_str()));
+    // The daemon's own instance is part of it (unique across restarts).
+    assert!(first.contains('-'), "{first}");
+    r.c.call(Call::JobCancel).unwrap();
+    let d = r.wait(120, |d| d.job.is_none());
+    let last = d.last_job.unwrap().status;
+    assert_eq!(last.id.as_deref(), Some(first.as_str()));
+
+    // The same file again: a new identifier.
+    r.start("orca.gcode");
+    let d = r.wait(600, |d| d.job.as_ref().is_some_and(|j| j.object_count == 3));
+    let second = d.job.unwrap().id.expect("second job id");
+    assert_ne!(first, second);
+    assert_eq!(r.objects().unwrap().job.as_deref(), Some(second.as_str()));
+    // The old identifier: refused, nothing excluded.
+    let e = refusal(r.exclude_in(MIDDLE, &first));
+    assert!(e.message.contains("the job has changed"), "{e:?}");
+    let j = r.c.state().unwrap().job.unwrap();
+    assert!(j.excluded_objects.is_empty(), "{j:?}");
+    assert!(
+        !r.log().iter().any(|m| m.starts_with("object excluded")),
+        "{:?}",
+        r.log()
+    );
+    // An empty identifier is a value, not "absent": refused too.
+    let e = refusal(r.exclude_in(MIDDLE, ""));
+    assert!(e.message.contains("the job has changed"), "{e:?}");
+    // The right identifier works, and so does none.
+    r.exclude_in(MIDDLE, &second).unwrap();
+    r.exclude(LEFT).unwrap();
+    let j = r.c.state().unwrap().job.unwrap();
+    assert_eq!(j.excluded_objects, [LEFT, MIDDLE]);
+    assert_eq!(j.id.as_deref(), Some(second.as_str()));
+    r.c.call(Call::JobCancel).unwrap();
+    let d = r.wait(120, |d| d.job.is_none());
+    assert_eq!(
+        d.last_job.unwrap().status.id.as_deref(),
+        Some(second.as_str())
     );
 }

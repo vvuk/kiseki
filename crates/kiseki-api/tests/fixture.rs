@@ -33,6 +33,7 @@ fn job_status() -> JobStatus {
     JobStatus {
         name: "benchy.gcode".into(),
         state: "failed".into(),
+        id: Some("i-1".into()),
         reason: Some("line 12: cold extrusion".into()),
         line: 120,
         read_line: 150,
@@ -374,6 +375,7 @@ fn fixture() -> Value {
         Call::JobObjects,
         Call::JobExcludeObject(ExcludeObjectParams {
             name: "left_cube.stl_id_0_copy_0".into(),
+            job: Some("i-1".into()),
         }),
         Call::Estop,
         Call::ConfigReload,
@@ -459,6 +461,7 @@ fn fixture() -> Value {
                 serde_json::to_value(Ack {})
             }
             Call::JobObjects => serde_json::to_value(JobObjectsResult {
+                job: Some("i-1".into()),
                 objects: vec![
                     ObjectState {
                         name: "left_cube.stl_id_0_copy_0".into(),

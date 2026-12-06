@@ -479,6 +479,16 @@ pub fn immediate_call(word: &str) -> Option<Call> {
     })
 }
 
+/// The `job.exclude_object` call for a name resolved against `r`: it
+/// carries the job `r` was read from, so a job that ended and was replaced
+/// in between refuses it.
+pub fn exclude_call(r: &JobObjectsResult, name: &str) -> Call {
+    Call::JobExcludeObject(ExcludeObjectParams {
+        name: name.to_string(),
+        job: r.job.clone(),
+    })
+}
+
 /// The object `prefix` names, in this order: an exact name; the one name
 /// that equals it apart from case; the one name it is a case-insensitive
 /// prefix of. Unknown and ambiguous prefixes are refused with the
@@ -911,12 +921,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             let r: JobObjectsResult = c.call(&Call::JobObjects, ignore)?;
             let names: Vec<&str> = r.objects.iter().map(|o| o.name.as_str()).collect();
             let name = resolve_object(&names, prefix).map_err(Fail::failed)?;
-            let _: Ack = c.call(
-                &Call::JobExcludeObject(ExcludeObjectParams {
-                    name: name.to_string(),
-                }),
-                ignore,
-            )?;
+            let _: Ack = c.call(&exclude_call(&r, name), ignore)?;
             writeln!(out, "excluded {name}")?;
         }
         w if immediate_call(w).is_some() => {

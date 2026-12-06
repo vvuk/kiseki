@@ -162,7 +162,7 @@ pub(crate) fn holds(v: &[HeaterRun]) -> Vec<kiseki_api::HeaterHold> {
         .collect()
 }
 
-pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus) -> JobStatus {
+pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus, id: Option<String>) -> JobStatus {
     let (state, reason) = match &s.state {
         JobState::Idle => ("idle", None),
         JobState::Running => ("running", None),
@@ -176,6 +176,7 @@ pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus) -> JobStatus {
     JobStatus {
         name: s.name.clone(),
         state: state.into(),
+        id,
         reason,
         line: s.done.lines as u64,
         read_line: s.read.lines as u64,
@@ -199,8 +200,9 @@ pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus) -> JobStatus {
 pub(crate) fn job_status_objects(
     s: &kiseki_gcode::job::JobStatus,
     objects: &[kiseki_gcode::objects::ObjectView],
+    id: Option<String>,
 ) -> JobStatus {
-    let mut j = job_status(s);
+    let mut j = job_status(s, id);
     j.object_count = objects.len() as u32;
     j.current_object = objects
         .iter()
@@ -218,8 +220,9 @@ pub(crate) fn job_status_objects(
 pub(crate) fn job_status_summary(
     s: &kiseki_gcode::job::JobStatus,
     o: &kiseki_gcode::objects::ObjectSummary,
+    id: Option<String>,
 ) -> JobStatus {
-    let mut j = job_status(s);
+    let mut j = job_status(s, id);
     j.object_count = o.count as u32;
     j.current_object = o.current.clone();
     j.excluded_objects = o.excluded.clone();
