@@ -1,11 +1,11 @@
 ---
 # ksk-dlhg
-title: "hwtest 236: First flash of the EBB36 through Katapult over CAN, drivers off (ksk-z91r) (needs the user)"
+title: 'hwtest 236: First flash of the EBB36 through Katapult over CAN, drivers off (ksk-z91r) (needs the user)'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T03:03:05Z
 parent: ksk-wfyf
 ---
 
@@ -56,3 +56,7 @@ Implementation: ksk-z91r
   frame starts with `0x12`). If no Katapult answers under the computed
   UUID: the message lists the UUIDs seen; record them (test 238 explains
   it) and power-cycle.
+
+
+## Observation 2026-12-05 (hwtest 268, ksk-yods)
+Not run as written (no Kiseki image was running on the EBB36 before). Parts of the CAN Katapult path were seen on toolhead 1 (EBB36 V1.2, UUID 7572a3173ee8) through the --katapult-uuid path: query on 0x3F0 answered, set node id 128, GET_CANBUS_ID confirmed the UUID, CONNECT 'MCU stm32g0b1xx, application at 0x08002000, block 64 bytes, version     v0.0.1-96-gbc1ecea', 1384 blocks written and read back (0 resends, 0 NACKs), COMPLETE, come-back by passive discovery under the new id with the ELF's hash, 11.2 s in total. The uid_hash-derived Katapult UUID of the running image (7572a3173ee8) matches the UUID Katapult reported. No candump (none on the host). The Trident has a second EBB36 toolhead (toolhead 0, UUID 1c5d71fffcd7) that is not yet on Kiseki.

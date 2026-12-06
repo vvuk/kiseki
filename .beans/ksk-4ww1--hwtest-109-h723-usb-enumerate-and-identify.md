@@ -1,11 +1,11 @@
 ---
 # ksk-4ww1
-title: "hwtest 109: H723: USB enumerate and identify"
+title: 'hwtest 109: H723: USB enumerate and identify'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T03:03:05Z
 parent: ksk-8oub
 ---
 
@@ -27,3 +27,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   the reset button: the image reports `pin` only when no other flag is
   set, because the H7 drives NRST on every internal reset, unverified;
   after pressing reset, `pin` must appear); every replug re-enumerates.
+
+
+## Observation 2026-12-05 (hwtest 268)
+Not reached: the H723 image could not be flashed (ksk-b7tb). The Octopus is still on its previous firmware.

@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T01:24:45Z
-updated_at: 2026-12-06T01:57:19Z
+updated_at: 2026-12-06T03:03:05Z
 parent: ksk-r7oy
 blocked_by:
     - ksk-2tm4
@@ -41,3 +41,7 @@ patterns, ksk-qpw4), 160 (EBB36 at the size profile, ksk-3jz7).
   are as hwtest 012 describes, the panic image lights it steadily; the
   logging-on rebuild has another build hash (only `log` differs in
   `--print`) and streams the boot and statistics lines over RTT.
+
+
+## Observation 2026-12-05 (hwtest 268)
+A logging-off EBB36 CAN image (hash 0xdff0651322b01d1d, board mode, id trident-ebb36-t1) booted on Trident toolhead 1 and was discovered over CAN, but latched InterruptPriority 1 s after boot (ksk-azro), so no bring-up is possible yet. LED not observed.

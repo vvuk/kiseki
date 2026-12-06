@@ -1,11 +1,11 @@
 ---
 # ksk-3rb3
-title: "hwtest 108: H723: boot log, crystal check, clocks"
+title: 'hwtest 108: H723: boot log, crystal check, clocks'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T03:03:05Z
 parent: ksk-8oub
 ---
 
@@ -39,3 +39,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   BootCheck ...` and the cause, and `$DEVICE --serial $DEV bootloader`
   reaches Katapult; nothing is driven (test 111 measures it). Test 156
   covers the same states with a faked failure on the real crystal.
+
+
+## Observation 2026-12-05 (hwtest 268)
+Not reached: the H723 image could not be flashed (ksk-b7tb).

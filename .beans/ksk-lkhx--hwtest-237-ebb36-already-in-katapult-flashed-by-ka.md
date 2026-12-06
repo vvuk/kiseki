@@ -1,11 +1,11 @@
 ---
 # ksk-lkhx
-title: "hwtest 237: EBB36 already in Katapult, flashed by `--katapult-uuid` (ksk-z91r) (needs the user)"
+title: 'hwtest 237: EBB36 already in Katapult, flashed by `--katapult-uuid` (ksk-z91r) (needs the user)'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T03:03:05Z
 parent: ksk-wfyf
 ---
 
@@ -35,3 +35,7 @@ Implementation: ksk-z91r
   `the identity is not checked and there is no terminal to ask ... with
   --katapult-uuid <uuid> --yes`, exit 2, no frame on `0x200`. Step 3 the
   IDENTITY NOT CHECKED notice, the question, then as 236, exit 0.
+
+
+## Observation 2026-12-05 (hwtest 268, ksk-yods)
+Steps 1 and 3 seen in part: with the config's id not found and no terminal, the flash exited 2 with 'no Kiseki device with id `trident-ebb36` on can0 (found: none) ... (Katapult nodes waiting without a node id: 7572a3173ee8)'. With --katapult-uuid 7572a3173ee8 --yes (board mode, on toolhead 1, not the config's tool): the IDENTITY NOT CHECKED notice, no question, flashed and came back, exit 0. Step 2 (without --yes and without a terminal) and the question on a terminal were not run.
