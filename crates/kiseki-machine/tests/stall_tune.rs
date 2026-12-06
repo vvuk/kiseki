@@ -6,8 +6,11 @@
 //! `STALLGUARD_TUNE`) on the simulator, in virtual time: SG_RESULT read
 //! during a move at the homing speed on the SKR's shared UART (Ender 3 with
 //! X sensorless), the drivers set up as for homing and restored on every
-//! exit (end of travel, stall, abort, device fault, read error), and the
-//! refusal on a socket line (Trident).
+//! exit (end of travel, stall, abort, device fault, read error); and on
+//! the Trident (Manta M8P V2.0, CoreXY), whose TMC2209 modules are on
+//! socket lines: X and Y sampled over the socket line during the move, the
+//! unhomed DISTANCE rule, restores, and the refusal of an axis with a
+//! motor on another device than the DIAG.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -487,22 +490,364 @@ fn a_slow_bus_skips_the_sg_result_reads() {
     sim.stop();
 }
 
-/// The Trident's A/B drivers are modules on socket lines: refused before
-/// anything moves, naming ksk-jl3z.
+/// The Trident (Manta M8P V2.0, CoreXY): every TMC2209 is a module on its
+/// socket's own line.
+fn trident() -> kiseki_config::PrinterConfig {
+    config("trident-manta-ebb36.kdl")
+}
+
+/// Motor index on the Manta of Trident stepper `name` (belt-b on M1 = 0,
+/// belt-a on M2 = 1).
+fn motor_of(cfg: &kiseki_config::PrinterConfig, name: &str) -> usize {
+    let s = cfg.steppers.iter().find(|s| s.name == name).unwrap();
+    assert_eq!(s.motor.device, 0, "{name} on the Manta");
+    assert!(
+        s.driver.as_ref().unwrap().socket.is_some(),
+        "{name} is a socket module"
+    );
+    usize::from(s.motor.index)
+}
+
+/// The Trident's free-running SG_RESULT at its X/Y homing speed (40 mm/s
+/// on 40 mm pulleys, 200 full steps: 200 full steps/s per belt motor; a
+/// CoreXY motor turns at the axis speed for a single-axis move) and the
+/// homing current 0.4 A.
+fn trident_sg() -> u16 {
+    kiseki_sim::tmc::sg_free(200.0, u32::from(cs(0.4))) as u16
+}
+
+/// Run `stall_tune(axis, distance)` on a thread and do `act` after `after`.
+fn tune_axis_and<R: Send>(
+    m: &Machine,
+    axis: Axis,
+    distance: Option<f64>,
+    after: Duration,
+    act: impl FnOnce() -> R,
+) -> (Result<StallTuneReport, MachineError>, R) {
+    std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "tune", || m.stall_tune(axis, distance))
+            .unwrap();
+        m.clock().sleep(after);
+        let r = act();
+        (h.join().unwrap(), r)
+    })
+}
+
+/// X on the Trident, homed: both belt motors turn (CoreXY), the head
+/// moves along X only, the DIAG stepper `belt-b` (socket M1) is sampled
+/// during the move over its socket line with the stop armed, gated on its
+/// own motor speed; set up as for homing (belt-b to StealthChop, both belt
+/// motors at 0.4 A) and restored (SpreadCycle, 0.85 A), motors enabled,
+/// X unhomed and Y still homed.
 #[test]
-fn a_socket_line_driver_is_refused() {
-    let cfg = config("trident-manta-ebb36.kdl");
+fn trident_x_samples_belt_b_over_its_socket_line_during_the_move() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let th0 = sim.toolhead();
+    assert!((th0[0] - 240.0).abs() < 0.05 && (th0[1] - 240.0).abs() < 0.05);
+    {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        assert_eq!(t.chips[b].bus, kiseki_sim::socket_bus(b as u8));
+        assert_eq!(t.chips[a].bus, kiseki_sim::socket_bus(a as u8));
+    }
+    let g0 = (gconf_writes(&sim, b).len(), gconf_writes(&sim, a).len());
+    let i0 = (irun_writes(&sim, b).len(), irun_writes(&sim, a).len());
+    let steps0 = sim.motor_steps();
+    let r = m.stall_tune(Axis::X, None).unwrap();
+    // Default: half the axis (300 mm) away from the homing end (max).
+    assert!((r.distance + 150.0).abs() < 1e-9, "{r:?}");
+    assert!((r.moved + 150.0).abs() < 0.01, "{r:?}");
+    let th = sim.toolhead();
+    assert!((th[0] - 90.0).abs() < 0.05, "{th:?}");
+    assert!((th[1] - th0[1]).abs() < 0.05, "Y untouched: {th:?}");
     let steps = sim.motor_steps();
-    let writes = sim.device(0).tmc().lock().unwrap().chips[0].writes.len();
-    let e = m.stall_tune(Axis::X, None).unwrap_err();
+    // A pure X move on CoreXY turns both belt motors by the same amount
+    // (and nothing else).
+    let turned: Vec<u64> = steps
+        .iter()
+        .zip(&steps0)
+        .map(|(s, s0)| s.abs_diff(*s0))
+        .filter(|&d| d > 0)
+        .collect();
+    assert_eq!(turned.len(), 2, "{steps0:?} -> {steps:?}");
+    assert!(
+        turned[0] > 1000 && turned[0].abs_diff(turned[1]) <= 2,
+        "{turned:?}"
+    );
+    assert_eq!(r.stepper, "belt-b");
+    assert!(!r.stalled);
+    // 150 mm at 40 mm/s: about 3.5 s at speed, one sample every 10 ms.
+    assert!(r.samples.len() > 250, "{} samples", r.samples.len());
+    assert!(r.below_speed > 0, "acceleration reads left out");
+    assert_eq!(r.slow_reads, 0);
+    assert_near(&r, trident_sg());
+    // Set up and restored as for X homing: belt-b StealthChop and back,
+    // belt-a stays in SpreadCycle; both at 0.4 A and back to 0.85 A.
+    let g = gconf_writes(&sim, b);
+    assert_eq!(g.len(), g0.0 + 2, "{g:x?}");
+    assert!(g[g.len() - 2] & SPREAD == 0 && g[g.len() - 1] & SPREAD != 0);
+    // belt-a is set up again at the homing current (GCONF rewritten),
+    // always in SpreadCycle.
+    let ga = gconf_writes(&sim, a);
+    assert!(ga[g0.1..].iter().all(|v| v & SPREAD != 0), "{ga:x?}");
+    assert_eq!(&irun_writes(&sim, b)[i0.0..], [cs(0.4), cs(0.85)]);
+    assert_eq!(&irun_writes(&sim, a)[i0.1..], [cs(0.4), cs(0.85)]);
+    let out = sim.device(0).outputs();
+    assert!(out.enabled[a] && out.enabled[b]);
+    assert!(r.also_unhomed.is_empty(), "{r:?}");
+    assert_eq!(m.homed(), [false, true, false]);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// Y on the Trident, unhomed: refused without DISTANCE (nothing moves or
+/// is written); with a short explicit DISTANCE the DIAG stepper `belt-a`
+/// (socket M2) is sampled, X stays where it was, belt-a is switched and
+/// restored, belt-b keeps its chopper.
+#[test]
+fn trident_unhomed_y_needs_a_distance_and_samples_belt_a() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    assert_eq!(m.homed(), [false, false, false]);
+    let steps = sim.motor_steps();
+    let writes = sim.device(0).tmc().lock().unwrap().transactions;
+    let e = m.stall_tune(Axis::Y, None).unwrap_err();
     assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
     let t = e.to_string();
-    assert!(t.contains("socket") && t.contains("ksk-jl3z"), "{t}");
-    assert_eq!(sim.motor_steps(), steps);
+    assert!(
+        t.contains("Y is not homed") && t.contains("DISTANCE"),
+        "{t}"
+    );
+    assert_eq!(sim.motor_steps(), steps, "nothing moved");
+    let after = sim.device(0).tmc().lock().unwrap().transactions;
+    assert_eq!(after, writes, "no driver transaction");
+    let g0 = (gconf_writes(&sim, b).len(), gconf_writes(&sim, a).len());
+    let r = m.stall_tune(Axis::Y, Some(-100.0)).unwrap();
+    assert_eq!(r.stepper, "belt-a");
+    assert!((r.moved + 100.0).abs() < 0.01, "{r:?}");
+    let th = sim.toolhead();
+    assert!(
+        (th[1] - 50.0).abs() < 0.05 && (th[0] - 150.0).abs() < 0.05,
+        "{th:?}"
+    );
+    assert!(r.samples.len() > 150, "{} samples", r.samples.len());
+    assert_near(&r, trident_sg());
+    let g = gconf_writes(&sim, a);
+    assert_eq!(g.len(), g0.1 + 2, "{g:x?}");
+    assert!(g[g.len() - 2] & SPREAD == 0 && g[g.len() - 1] & SPREAD != 0);
+    let gb = gconf_writes(&sim, b);
+    assert!(gb[g0.0..].iter().all(|v| v & SPREAD != 0), "{gb:x?}");
+    for i in [a, b] {
+        assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
+    }
+    assert_eq!(m.homed(), [false, false, false]);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// The Trident's X runs into its end (max): DIAG on the socket module
+/// stops both belt motors there, the report says stalled, both belt
+/// drivers back (belt-b SpreadCycle, both at the run current). Y was homed:
+/// the belt motors ran into the end until the stop and also drive Y, so Y
+/// is unhomed too (the report names it). A move that ends at its planned
+/// end keeps Y homed (`trident_x_samples_belt_b_...`).
+#[test]
+fn trident_a_stall_at_the_end_stops_both_belt_motors() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::Y]).unwrap();
+    assert_eq!(m.homed(), [false, true, false]);
+    let y0 = sim.toolhead()[1];
+    let r = m.stall_tune(Axis::X, Some(250.0)).unwrap();
+    assert!(r.stalled, "{r:?}");
+    let th = sim.toolhead();
+    assert!((th[0] - 300.0).abs() < 0.5, "stopped at the end: {th:?}");
+    assert!((th[1] - y0).abs() < 0.05, "both motors stopped: {th:?}");
+    assert_eq!((r.suggested(), r.limit()), (None, None));
+    let g = gconf_writes(&sim, b);
+    assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
+    for i in [a, b] {
+        assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
+    }
+    assert_eq!(r.also_unhomed, vec![Axis::Y]);
+    assert_eq!(m.homed(), [false, false, false], "Y unhomed by the stall");
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// A device fault mid-move on the Trident (a thermistor opens): Faulted,
+/// both belt drivers restored over their socket lines, not re-enabled.
+#[test]
+fn trident_a_device_fault_mid_move_restores_both_belt_drivers() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 150.0, 100.0]));
+    let (r, ()) = tune_axis_and(
+        &m,
+        Axis::X,
+        Some(250.0),
+        Duration::from_millis(1500),
+        || {
+            sim.device(0).thermal().lock().unwrap().channel_fault[0] =
+                Some(kiseki_sim::ChannelFault::Open);
+        },
+    );
+    let e = r.unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    let g = gconf_writes(&sim, b);
+    assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
+    let out = sim.device(0).outputs();
+    for i in [a, b] {
+        assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
+        assert!(!out.enabled[i], "motor {i} not re-enabled");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// A slow bus on the Trident (60 ms round trip to the Manta): every TSTEP
+/// read over its socket line is over the 50 ms limit, so no SG_RESULT read
+/// follows it; the readings are counted as skipped, the move runs to its
+/// end, no suggestion.
+#[test]
+fn trident_a_slow_bus_skips_the_sg_result_reads() {
+    let cfg = trident();
+    let so = kiseki_machine::sim::SimOptions {
+        delay: vec![Duration::from_millis(30), Duration::from_micros(800)],
+        ..sim_opts([20.0, 150.0, 100.0])
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    let r = m.stall_tune(Axis::X, Some(200.0)).unwrap();
+    assert_eq!(r.stepper, "belt-b");
+    assert!(r.samples.is_empty(), "{r:?}");
+    assert!(r.slow_reads > 10, "{r:?}");
+    assert_eq!(r.suggested(), None);
+    assert!((r.moved - 200.0).abs() < 0.01, "{r:?}");
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// Abort mid-move on the Trident: Faulted, both belt drivers restored over
+/// their socket lines (SpreadCycle, run current), not re-enabled.
+#[test]
+fn trident_abort_mid_move_restores_both_belt_drivers() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 150.0, 100.0]));
+    let (r, ()) = tune_axis_and(
+        &m,
+        Axis::X,
+        Some(250.0),
+        Duration::from_millis(1500),
+        || m.abort(),
+    );
+    let e = r.unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    let g = gconf_writes(&sim, b);
+    assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
+    let out = sim.device(0).outputs();
+    for i in [a, b] {
+        assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
+        assert!(!out.enabled[i], "motor {i} not re-enabled");
+    }
+    assert_ne!(m.recover().unwrap(), State::Connected);
+    drop(m);
+    sim.stop();
+}
+
+/// Socket-line reads fail mid-move (bad CRC for a while): the move runs to
+/// its end, the drivers are restored once the line is clean, the helper
+/// reports the read error, the machine stays Ready.
+#[test]
+fn trident_a_socket_read_error_mid_move_is_reported_after_the_restore() {
+    let cfg = trident();
+    let (b, a) = (motor_of(&cfg, "belt-b"), motor_of(&cfg, "belt-a"));
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 150.0, 100.0]));
+    let (r, ()) = tune_axis_and(
+        &m,
+        Axis::X,
+        Some(250.0),
+        Duration::from_millis(1500),
+        || {
+            sim.device(0).tmc().lock().unwrap().chips[b].fault = kiseki_sim::TmcFault::BadCrc;
+            m.clock().sleep(Duration::from_millis(100));
+            sim.device(0).tmc().lock().unwrap().chips[b].fault = kiseki_sim::TmcFault::None;
+        },
+    );
+    let t = r.unwrap_err().to_string();
+    assert!(
+        t.contains("reading SG_RESULT of stepper `belt-b` failed"),
+        "{t}"
+    );
+    assert!((sim.toolhead()[0] - 270.0).abs() < 0.05, "ran to its end");
+    let g = gconf_writes(&sim, b);
+    assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
+    for i in [a, b] {
+        assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
+    }
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// A motor of the axis on another device than the DIAG (the Trident with
+/// belt-a moved to the EBB36): still refused before anything moves or is
+/// written, since the blocking reads would delay the host's stop relay.
+#[test]
+fn a_motor_on_another_device_than_the_diag_is_refused() {
+    let t = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))
+        .unwrap()
+        .replacen(
+            "stepper \"belt-a\" motor=\"main:M2\" {\n    rotation-distance 40\n    full-steps-per-rotation 200\n    microsteps 32\n    driver \"tmc2209\" sense-ohm=0.11\n",
+            "stepper \"belt-a\" motor=\"tool:E\" {\n    rotation-distance 40\n    full-steps-per-rotation 200\n    microsteps 32\n",
+            1,
+        )
+        .replacen(
+            "stepper \"extruder\" motor=\"tool:E\" {",
+            "stepper \"extruder\" motor=\"main:M6\" {\n    driver \"tmc2209\" sense-ohm=0.11",
+            1,
+        )
+        .replacen("jumper \"M2-DIAG\" on", "jumper \"M2-DIAG\" off", 1)
+        .replacen(
+            "endstop stall=\"belt-a\" threshold=100 current=0.4",
+            "endstop \"main:M3-STOP\" trigger=\"high\"",
+            1,
+        );
+    let cfg = config_text("tune-two-devices", &t);
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let steps = sim.motor_steps();
+    let n = sim.device(0).tmc().lock().unwrap().transactions;
+    let n_tool = sim.device(1).tmc().lock().unwrap().transactions;
+    let e = m.stall_tune(Axis::X, Some(-100.0)).unwrap_err();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    let t = e.to_string();
+    assert!(
+        t.contains("`belt-a`") || t.contains("(belt-a)"),
+        "names the motor: {t}"
+    );
+    assert!(
+        t.contains("device `tool`") && t.contains("stop relay"),
+        "{t}"
+    );
+    assert_eq!(sim.motor_steps(), steps, "nothing moved");
+    assert_eq!(sim.device(0).tmc().lock().unwrap().transactions, n);
     assert_eq!(
-        sim.device(0).tmc().lock().unwrap().chips[0].writes.len(),
-        writes
+        sim.device(1).tmc().lock().unwrap().transactions,
+        n_tool,
+        "no driver transaction on `tool` (belt-a's device) either"
     );
     assert_eq!(m.state(), State::Ready);
     drop(m);

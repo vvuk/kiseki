@@ -103,7 +103,7 @@ Everything else. In particular:
 | Octopus H723: everything (socket lines timed by DMA, reads during motion: 283, 284; 124, 129, 131 scrapped by that change) | not run | 74, 106 to 131, 283, 284 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
-| two-device printers, sensorless homing (with its homing current: 275; the `STALLGUARD_TUNE` threshold helper on a shared driver UART: 281), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279, 281 |
+| two-device printers, sensorless homing (with its homing current: 275; the `STALLGUARD_TUNE` threshold helper on a shared driver UART: 281, on the Trident's socket-line modules: 286), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279, 281, 286 |
 | clock model on the Trident host (ksk-23tv): fit over the lowest-RTT samples, every sample instant dithered by 0 to 1 ms (also the queue's samples during a print), gap and wander terms, break test; the old model's 0.65 to 1.1 ms figure refused every enable there (blocking 137, 138, 275) | not run; replayed on traces recorded on the Trident (at most 266 / 326 µs, limit 350) and simulated on a 1 ms frame-locked link, idle and printing | 280 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
@@ -149,7 +149,7 @@ run on hardware.
 | print-time queue with lookahead, extruder as a motion axis | 4, 9 | `docs/host-architecture.md` |
 | cartesian and CoreXY kinematics | 4 | `kinematics.rs` |
 | TMC2209 socket lines (H723: Octopus, Manta) timed by DMA, no masked software UART: register reads during motion, homing and probing; the decoder host-tested against a simulated line and chip, the device rule in fw-core and the simulator (hardware tests 283 to 285) | 6 | `docs/tmc2209.md` "Socket lines" |
-| triggered stops, local and relayed; homing; sensorless homing | 8 | `docs/triggered-stops.md` |
+| triggered stops, local and relayed; homing; sensorless homing; the `STALLGUARD_TUNE` helper on a shared UART and on socket lines (Trident, CoreXY X and Y; hardware tests 281, 286) | 8 | `docs/triggered-stops.md` |
 | eddy probe: mesh by static readings (calibration and Z homing have run on hardware, 96 and 216, see above) | 8 | `docs/eddy-probe.md` |
 | Z tilt, bed mesh; mesh over part of the region (`MESH_MIN`/`MESH_MAX`, `ADAPTIVE=1` from the job file's extents read ahead; hardware tests 278, 279) | 8 | `docs/host-architecture.md` "Region of a run" |
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |

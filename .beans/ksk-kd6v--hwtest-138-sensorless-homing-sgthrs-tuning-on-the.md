@@ -63,4 +63,4 @@ Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run sinc
 Text note: the line "if the first homing at 100 does not stop on contact, lower it (less sensitive)" contradicts docs/tmc2209.md (stall when SG_RESULT <= 2 x SGTHRS, higher = more sensitive) and this bean's own knock check. A missed stall needs a HIGHER threshold; a stop mid-travel needs a lower one.
 
 
-Note (ksk-udp4): the `STALLGUARD_TUNE` helper cannot be used here: the Trident's A/B drivers are socket modules, whose lines refuse register reads during motion (bean ksk-exc3); it is refused with that message. Tune by the procedure above; the helper's own hardware test is hwtest 281 on the Ender.
+Note (ksk-jl3z, 2026-12-06): `STALLGUARD_TUNE AXIS=X|Y` now runs on the Trident's socket modules (it was refused before ksk-exc3 and ksk-jl3z); its suggestion may be the starting point here. Its own hardware test on the Trident is hwtest 286 (ksk-tcn7), on the Ender hwtest 281.

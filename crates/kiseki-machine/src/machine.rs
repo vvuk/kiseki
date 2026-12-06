@@ -2893,8 +2893,9 @@ impl Machine {
     /// speed, with the drivers set up exactly as for its homing (chopper,
     /// homing current; restored on every exit) and DIAG armed as the stop,
     /// reading the DIAG stepper's SG_RESULT during the move. The axis is
-    /// unhomed afterwards. Refused for a driver on a socket line (not yet
-    /// supported there, bean ksk-jl3z). Waits for queued motion first;
+    /// unhomed afterwards. Works on a shared driver UART and on socket
+    /// lines alike; refused if a motor of the axis is on another device
+    /// than the DIAG. Waits for queued motion first;
     /// [`Machine::abort`] stops it (the fault path, as for homing).
     pub fn stall_tune(
         &self,

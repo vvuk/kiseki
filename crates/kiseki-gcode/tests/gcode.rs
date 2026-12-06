@@ -555,3 +555,58 @@ fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
     drop(m);
     sim.stop();
 }
+
+/// `STALLGUARD_TUNE` on the Trident (CoreXY, both belt motors turn for an
+/// X move): a run that ends at its planned end keeps Y homed and its G92
+/// offset; a run that stalls at the X end unhomes Y as well (the reply says
+/// so) and clears Y's offset with X's.
+#[test]
+fn stallguard_tune_on_corexy_clears_the_other_axis_offset_only_after_a_stall() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/printers/trident-manta-ebb36.kdl"),
+            &LoadOptions {
+                board_dirs: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(1)),
+            start: Some([150.0, 150.0, 100.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28 Y", 2).unwrap();
+    it.run_line(&m, "G92 Y10", 3).unwrap();
+    let y = |it: &Interpreter| it.logical(&m.queued_pose().unwrap(), 1);
+    assert!((y(&it) - 10.0).abs() < 1e-6, "{}", y(&it));
+    // Clean end: Y keeps its homing and its offset.
+    let r = it
+        .run_line(&m, "STALLGUARD_TUNE AXIS=X DISTANCE=-100", 4)
+        .unwrap()
+        .unwrap();
+    assert!(!r.contains("also unhomed"), "{r}");
+    assert_eq!(m.homed(), [false, true, false]);
+    assert!((y(&it) - 10.0).abs() < 1e-6, "Y offset kept: {}", y(&it));
+    // Stall at the X end: Y unhomed, its offset cleared.
+    let r = it
+        .run_line(&m, "STALLGUARD_TUNE AXIS=X DISTANCE=280", 5)
+        .unwrap()
+        .unwrap();
+    assert!(r.contains("DIAG fired after"), "{r}");
+    assert!(r.contains("Y also unhomed"), "{r}");
+    assert_eq!(m.homed(), [false, false, false]);
+    let q = m.queued_pose().unwrap();
+    assert_eq!(it.logical(&q, 1), q[1], "Y offset cleared");
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}

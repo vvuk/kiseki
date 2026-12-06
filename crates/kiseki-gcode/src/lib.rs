@@ -1157,6 +1157,14 @@ pub fn format_stall_tune(r: &kiseki_machine::StallTuneReport) -> String {
             r.threshold
         ));
     }
+    if !r.also_unhomed.is_empty() {
+        let names: Vec<String> = r.also_unhomed.iter().map(|a| a.to_string()).collect();
+        out.push(format!(
+            "{} also unhomed: the motors of {} also drive it and ran into the end until the stop, so its position is no longer trusted; home it again",
+            names.join(", "),
+            r.axis
+        ));
+    }
     let now = format!(
         "threshold={} now: DIAG fires at SG_RESULT <= {}",
         r.threshold,
@@ -2013,18 +2021,28 @@ impl Interpreter {
             Command::StallGuardTune { axis, distance } => {
                 // A flush point like G28 (`stall_tune` waits for the queue).
                 let i = axis.index();
-                let was = m.homed()[i];
+                let was = m.homed();
                 let r = m.stall_tune(axis, distance);
                 // The axis is unhomed after the move (also after a fault
                 // mid-move); its G92 offset no longer applies. A refusal
                 // moved nothing and leaves the homed state as it was: the
                 // offsets stay, also on an axis that was already unhomed.
+                // Another axis (CoreXY after a stall, every axis after a
+                // fault) loses its offset only when the command unhomed it.
                 let refused = matches!(r, Err(MachineError::Refused(_)));
-                if !m.homed()[i] && (was || !refused) {
-                    self.offset[i] = 0.0;
-                    self.offset_applied[i] = 0.0;
-                    if axis == Axis::Z {
-                        self.hop = 0.0;
+                let now = m.homed();
+                for j in 0..3 {
+                    let clear = if j == i {
+                        !now[j] && (was[j] || !refused)
+                    } else {
+                        was[j] && !now[j]
+                    };
+                    if clear {
+                        self.offset[j] = 0.0;
+                        self.offset_applied[j] = 0.0;
+                        if j == Axis::Z.index() {
+                            self.hop = 0.0;
+                        }
                     }
                 }
                 return Ok(Some(format_stall_tune(&r?)));
@@ -3377,6 +3395,7 @@ mod tests {
             slow_reads: 0,
             stalled: false,
             threshold: 95,
+            also_unhomed: Vec::new(),
         };
         let t = format_stall_tune(&r);
         assert!(
@@ -3394,6 +3413,14 @@ mod tests {
             "the stall line says how to rerun with a lower threshold: {t}"
         );
         assert!(!t.contains("suggested"), "{t}");
+        assert!(!t.contains("also unhomed"), "{t}");
+        r.also_unhomed = vec![Axis::Y];
+        let t = format_stall_tune(&r);
+        assert!(
+            t.contains("Y also unhomed: the motors of X also drive it"),
+            "{t}"
+        );
+        r.also_unhomed.clear();
         r.stalled = false;
         r.samples.clear();
         let t = format_stall_tune(&r);

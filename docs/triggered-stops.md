@@ -105,9 +105,11 @@ motors is never held, so the local path is unaffected. But a stop the
 device receives as a message (a CAN broadcast, or the host's relay) is
 handled in thread mode, and so are the `Triggered` report and the
 device's part of a relay: each can wait that long on top of the figures
-above. No host path issues socket reads during a triggered move today
-(sensorless homing reads before arming and after the stop;
-`STALLGUARD_TUNE` is refused on socket lines, bean ksk-jl3z).
+above. One host path issues socket reads during a triggered move:
+`STALLGUARD_TUNE` (two reads every 10 ms), and only when every motor of
+the axis is on the DIAG's device, so its stop is local and no relay or
+received stop waits on it (sensorless homing reads before arming and
+after the stop).
 
 The bridge case is the important one. The common layout for the flying-gantry
 printer is a mainboard that bridges USB to CAN, with the toolhead on that bus. The

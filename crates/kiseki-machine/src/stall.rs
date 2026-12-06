@@ -499,7 +499,9 @@ const SG_SAMPLES_MAX: usize = 10_000;
 /// pass then makes at most one slow read (a client timeout, 500 ms) plus
 /// this, which with the 250 ms lifeline interval keeps the host's gap to
 /// every device under the 1 s minimum host-loss timeout (the `IdleHook`
-/// contract, `kiseki-host` `trigger.rs`).
+/// contract, `kiseki-host` `trigger.rs`). A healthy read takes a few ms on
+/// either bus kind (a socket-line read about 1.8 ms on the device plus the
+/// link round trip, docs/tmc2209.md "Socket lines"), far below this.
 const SG_READ_SLOW: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// SG_RESULT reads during a triggered move, polled from its wait loop.
@@ -615,6 +617,10 @@ pub struct StallTuneReport {
     pub stalled: bool,
     /// The configured `threshold` (SGTHRS) the move ran with.
     pub threshold: u8,
+    /// Other axes unhomed by the helper: after a stall, the axes that
+    /// share a motor with `axis` (CoreXY: Y for X, X for Y); empty
+    /// otherwise.
+    pub also_unhomed: Vec<Axis>,
 }
 
 impl StallTuneReport {
@@ -680,13 +686,13 @@ impl Inner {
                 "the axis has no sensorless homing (`endstop stall=\"<stepper>\"`)".into(),
             ));
         };
+        // A module on a socket line (Octopus, Manta) is sampled like a
+        // driver on a shared bus: the device reads socket lines during
+        // motion with the stop armed, and every write here (setup and
+        // restore, `set_homing_drive`) runs with the motor released and
+        // idle, which the device requires on both (docs/tmc2209.md
+        // "Socket lines").
         let s = cfg.steppers[st.stepper].clone();
-        if let Some(sock) = s.driver.as_ref().and_then(|d| d.socket.clone()) {
-            return Err(refuse(format!(
-                "stepper `{}` is a module in socket `{sock}`: STALLGUARD_TUNE does not support socket-line drivers yet: the firmware can read a socket line during the move (docs/tmc2209.md \"Socket lines\"), but the tuning path has not been extended to it, bean ksk-jl3z",
-                s.name
-            )));
-        }
         let Some(es) = ac.endstop.clone() else {
             return Err(refuse("no DIAG input".into()));
         };
@@ -761,14 +767,25 @@ impl Inner {
                 s.name, es.name
             )));
         }
-        // Motor speed of the DIAG stepper at the axis speed (CoreXY: the
-        // axis's share of the motor).
+        // Motor speed of the DIAG stepper at the axis speed (CoreXY: A and
+        // B both turn at the axis speed for a single-axis move, row
+        // entries +-1; only the DIAG stepper is sampled).
         let share = s.role.row()[ai].abs();
         let tstep = kiseki_host::tmc2209::tstep(v * share / s.rotation_distance, s.full_steps);
         let sampler = SgSampler::new(s.motor.device, s.motor.index, tstep);
         self.with_stall_drive(axis, &st, &label, |me| {
             me.stall_tune_inner(axis, &label, d, &h, &es, sampler, v, &st, &s.name)
         })
+    }
+
+    /// The other axes driven by a motor of `axis` (CoreXY: Y for X and X
+    /// for Y; none on a cartesian printer).
+    fn axes_sharing_motors(&self, axis: Axis) -> Vec<Axis> {
+        let members = self.kin.axis_motors(axis);
+        Axis::ALL
+            .into_iter()
+            .filter(|&b| b != axis && members.iter().any(|&i| self.kin.row(i)[b.index()] != 0.0))
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -849,6 +866,17 @@ impl Inner {
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
                 }
+                // The motors ran into the end until the stop. On a
+                // kinematics where they also drive another axis (CoreXY),
+                // what each one lost there moves that axis too, and the
+                // helper does not check the overshoot past the stall as
+                // homing does: that axis is unhomed as well. A move that
+                // ends at its planned end keeps it homed (it moved the
+                // other axis by nothing); an abort or a fault faults the
+                // machine, which unhomes every axis (as for homing).
+                for b in self.axes_sharing_motors(axis) {
+                    self.homed[b.index()] = false;
+                }
                 true
             }
             Outcome::NotTriggered if Self::ended_early(&rep) => {
@@ -896,6 +924,11 @@ impl Inner {
             slow_reads: sampler.slow,
             stalled,
             threshold: st.threshold,
+            also_unhomed: if stalled {
+                self.axes_sharing_motors(axis)
+            } else {
+                Vec::new()
+            },
         })
     }
 }
@@ -916,6 +949,7 @@ mod tests {
             slow_reads: 0,
             stalled: false,
             threshold: 60,
+            also_unhomed: Vec::new(),
         }
     }
 

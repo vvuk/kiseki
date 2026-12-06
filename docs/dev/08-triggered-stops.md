@@ -146,7 +146,7 @@ Three kinds of endstop are supported by the config:
 | kind | config | trigger |
 |---|---|---|
 | switch or probe output on any free input pin | `endstop "main:X-STOP" trigger="high"` | `Digital` |
-| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input; the host switches the driver's mode (and with `current=` every axis motor's run current) for the move and restores it (`stall.rs`); `STALLGUARD_TUNE` runs the same move setup with SG_RESULT reads (`stall_tune` tests) |
+| sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input; the host switches the driver's mode (and with `current=` every axis motor's run current) for the move and restores it (`stall.rs`); `STALLGUARD_TUNE` runs the same move setup with SG_RESULT reads, on a shared UART or a socket line (`stall_tune` tests; every motor of the axis on the DIAG's device) |
 | eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
 Built on the same mechanism: **Z tilt** (`ztilt.rs`: probe at three or more
