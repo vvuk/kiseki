@@ -29,7 +29,10 @@ const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
 const LED_CHILDREN: &str = "default, max-power";
 const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
 const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
-     stuck-grace, device-window, device-rise, jump, stuck-time";
+     stuck-grace, passive-ceiling, device-window, device-rise, jump, stuck-time";
+/// Shortest `stuck-grace` accepted, s: it is also the rate rule's window,
+/// and a window of a few samples never sees a rise (review of ksk-mxbp).
+pub const MIN_STUCK_GRACE: f64 = 10.0;
 
 /// How a heater is controlled.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,8 +79,12 @@ pub struct RunawayConfig {
     pub hold_time: f64,
     /// Host "stuck on" rise, °C.
     pub stuck_rise: f64,
-    /// Host "stuck on" settling time, s.
+    /// Host "stuck on" settling time and rate window, s (at least
+    /// [`MIN_STUCK_GRACE`]).
     pub stuck_grace: f64,
+    /// Host "stuck on" passive ceiling, °C: the hottest the surroundings can
+    /// make the heater; at most `max-temp` - `stuck_rise`.
+    pub passive_ceiling: f64,
     /// Device runaway window, s (backstop; longer than the host's).
     pub device_window: f64,
     /// Device runaway rise, °C (converted at the least sensitive point).
@@ -103,6 +110,7 @@ impl RunawayConfig {
             hold_time: m.hold_time,
             stuck_rise: m.stuck_rise,
             stuck_grace: m.stuck_grace,
+            passive_ceiling: m.passive_ceiling,
             device_window: m.heating_window * 1.5,
             device_rise: 2.0,
             jump: 20.0,
@@ -1108,6 +1116,7 @@ pub(crate) fn resolve(
                 "hold-time" => &mut runaway.hold_time,
                 "stuck-rise" => &mut runaway.stuck_rise,
                 "stuck-grace" => &mut runaway.stuck_grace,
+                "passive-ceiling" => &mut runaway.passive_ceiling,
                 "device-window" => &mut runaway.device_window,
                 "device-rise" => &mut runaway.device_rise,
                 "jump" => &mut runaway.jump,
@@ -1134,6 +1143,47 @@ pub(crate) fn resolve(
                 Some("these are the device's own limits; it refuses anything else".into()),
             );
             continue;
+        }
+        if runaway.stuck_grace < MIN_STUCK_GRACE {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: runaway `stuck-grace` {} s is below {MIN_STUCK_GRACE} s",
+                    h.name, runaway.stuck_grace
+                ),
+                Some(format!(
+                    "`stuck-grace` is also the window of the \"stuck on\" rate rule; a shorter window never sees a rise of `stuck-rise`, which would switch the rule off; use at least `stuck-grace {MIN_STUCK_GRACE}`"
+                )),
+            );
+            continue;
+        }
+        // The passive ceiling leaves at least one `stuck-rise` below
+        // `max-temp`, so the rule can fire before the device's cut-off. An
+        // explicit value above that is refused; the default is lowered to it
+        // (a heater with a low `max-temp`, e.g. a chamber heater).
+        let max_ceiling = max_temp - runaway.stuck_rise;
+        if runaway.passive_ceiling > max_ceiling {
+            if h.runaway.iter().any(|(k, _, _)| k == "passive-ceiling") {
+                e.at(
+                    &h.origin,
+                    format!(
+                        "heater `{}`: runaway `passive-ceiling` {} °C is above max-temp {max_temp} - stuck-rise {} = {max_ceiling} °C",
+                        h.name, runaway.passive_ceiling, runaway.stuck_rise
+                    ),
+                    Some("above it the \"stuck on\" rule could not fire before the device's max-temp cut-off; the ceiling is the hottest the surroundings (an enclosure, a heated chamber) can make the heater while it is off".into()),
+                );
+                continue;
+            }
+            warnings.push(h.origin.diag(
+                format!(
+                    "heater `{}`: runaway `passive-ceiling` lowered from the default {} °C to max-temp {max_temp} - stuck-rise {} = {max_ceiling} °C",
+                    h.name, runaway.passive_ceiling, runaway.stuck_rise
+                ),
+                Some(format!(
+                    "with the heater off, the \"stuck on\" rule faults above {max_ceiling} °C; if its surroundings (a chamber warmed by the bed) can make it that hot, raise `max-temp`"
+                )),
+            ));
+            runaway.passive_ceiling = max_ceiling;
         }
         if max_temp <= h.min_temp + 10.0 {
             e.at(

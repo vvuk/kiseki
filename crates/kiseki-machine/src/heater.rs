@@ -304,6 +304,7 @@ impl HeaterRt {
             hold_time: r.hold_time,
             stuck_rise: r.stuck_rise,
             stuck_grace: r.stuck_grace,
+            passive_ceiling: r.passive_ceiling,
             ..base
         });
         Ok(HeaterRt {

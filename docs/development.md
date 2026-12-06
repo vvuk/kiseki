@@ -53,7 +53,7 @@ list when it takes 10 s or more in the full parallel run.
 
 | test | area: a task touching this runs it |
 |---|---|
-| `kiseki-machine` `thermal`: `detachment_worst_cases`, `sensor_reading_low_is_caught_by_the_model` | heaters, thermistors, controllers, the runaway monitor, device-side thermal safety (`kiseki-thermal`, the thermal parts of `kiseki-machine`, `kiseki-fw-core` and `kiseki-sim`) |
+| `kiseki-machine` `thermal`: `detachment_worst_cases`, `sensor_reading_low_is_caught_by_the_model`, `bed_heat_soak_does_not_fault_the_idle_hotend` | heaters, thermistors, controllers, the runaway monitor, device-side thermal safety (`kiseki-thermal`, the thermal parts of `kiseki-machine`, `kiseki-fw-core` and `kiseki-sim`) |
 | `kiseki-machine` `periph`: `cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot` | fans bound to a sensor or to the motors, temperature sensors without a heater |
 | `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |

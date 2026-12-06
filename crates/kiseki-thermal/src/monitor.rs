@@ -13,9 +13,22 @@
 //! * **temperature lost**: once the target was reached, the temperature
 //!   stayed more than `hold_band` °C below it for `hold_time` s (sensor
 //!   falling off at temperature, heater failing);
-//! * **heater stuck on**: with duty 0 (after a `stuck_grace` s settling
-//!   time) the temperature rose `stuck_rise` °C above its minimum since
-//!   (shorted MOSFET, SSR failed closed);
+//! * **heater stuck on** (shorted MOSFET, SSR failed closed): with duty 0,
+//!   after a `stuck_grace` s settling time, any of three rules:
+//!   - *rate*: the temperature rose `stuck_rise` °C within a sliding
+//!     window of `stuck_grace` s. An idle heater warmed from outside (a hot
+//!     bed under the hotend, a heated chamber) climbs far slower than
+//!     `stuck_rise` / `stuck_grace` (hotend 0.5 °C/s, bed 10 °C/min with
+//!     the defaults);
+//!   - *above target*: a target is set, the temperature is `stuck_rise`
+//!     above it and `stuck_rise` above its minimum since the settling time
+//!     ended. The minimum follows a heater cooling to a lowered target, so
+//!     that never counts; the overshoot after switch-off is over before the
+//!     settling time ends;
+//!   - *passive ceiling*: the temperature is above `passive_ceiling` (the
+//!     hottest the surroundings can make this heater) and `stuck_rise`
+//!     above its minimum since the settling time ended. Below the ceiling
+//!     only the rate rule applies, so outside warming never faults;
 //! * **model divergence** (model controller only): every `heating_window`
 //!   s the model, started from the measured temperature with the applied
 //!   duties, predicts the rise; a predicted rise of at least 10 °C of
@@ -23,6 +36,7 @@
 //!   `stuck_rise` °C more than predicted, is a fault.
 
 use crate::model::ThermalModel;
+use std::collections::VecDeque;
 
 /// Ambient error the model-consistency rule tolerates, °C (configure
 /// `ambient` in the model for an enclosure warmer or colder than this).
@@ -32,6 +46,11 @@ pub const DIVERGENCE_MIN_RISE: f64 = 10.0;
 /// ... of which less than this fraction is measured, faults (from the
 /// error analysis in `tests/control.rs::divergence_error_analysis`).
 pub const DIVERGENCE_FRACTION: f64 = 0.2;
+/// Default `passive_ceiling`, °C, hotend and bed alike (`docs/thermal.md`
+/// "Stuck on": an idle hotend over a 110 °C bed reaches about 52 °C in the
+/// simulator; a chamber heater counts as a bed and its air may reach 60 °C
+/// from the bed in an enclosure).
+pub const DEFAULT_PASSIVE_CEILING: f64 = 75.0;
 
 /// Monitor numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +69,9 @@ pub struct MonitorParams {
     pub stuck_rise: f64,
     /// s.
     pub stuck_grace: f64,
+    /// Hottest the surroundings can make this heater with it off, °C: above
+    /// it a rise of `stuck_rise` since the minimum is "stuck on".
+    pub passive_ceiling: f64,
     /// "Falling while heating": after `fall_grace` s of continuous hard
     /// heating the temperature must not be `fall_drop` °C below its peak
     /// since the hard heating began (a sensor coming off the block cools
@@ -77,6 +99,7 @@ impl MonitorParams {
             hold_time: 30.0,
             stuck_rise: 10.0,
             stuck_grace: 20.0,
+            passive_ceiling: DEFAULT_PASSIVE_CEILING,
             fall_grace: 5.0,
             fall_drop: 3.0,
             hold_window: 60.0,
@@ -93,6 +116,7 @@ impl MonitorParams {
             hold_time: 60.0,
             stuck_rise: 10.0,
             stuck_grace: 60.0,
+            passive_ceiling: DEFAULT_PASSIVE_CEILING,
             fall_grace: 15.0,
             fall_drop: 2.0,
             hold_window: 120.0,
@@ -186,7 +210,15 @@ pub struct Monitor {
     reached: bool,
     low_since: Option<f64>,
     off_since: Option<f64>,
+    /// Stuck-on window: (time, temperature) with increasing temperatures,
+    /// the front the minimum over the last `stuck_grace` s.
+    off_window: VecDeque<(f64, f64)>,
+    /// Minimum since the settling time of the off period ended or the
+    /// target changed (the above-target rule).
     off_min: Option<f64>,
+    /// Minimum since the settling time of the off period ended; a target
+    /// change does not restart it (the passive-ceiling rule).
+    ceil_min: Option<f64>,
     /// Model divergence: (window start, measured at start, modelled
     /// block, modelled sensor, modelled sensor at start).
     model: Option<(f64, f64, f64, f64, f64)>,
@@ -204,7 +236,9 @@ impl Monitor {
             reached: false,
             low_since: None,
             off_since: None,
+            off_window: VecDeque::new(),
             off_min: None,
+            ceil_min: None,
             model: None,
             hard: None,
             hold: None,
@@ -212,8 +246,13 @@ impl Monitor {
         }
     }
 
-    /// The target changed: "reached" starts over.
+    /// The target changed: "reached" starts over, and so does the
+    /// above-target rule's minimum (a low target set on a heater warmed
+    /// from outside counts from the temperature at the change, not from
+    /// before the warming). The passive-ceiling rule's minimum does not
+    /// depend on the target and is kept.
     pub fn target_changed(&mut self) {
+        self.off_min = None;
         self.hold = None;
         self.reached = false;
         self.low_since = None;
@@ -271,16 +310,42 @@ impl Monitor {
         // Stuck on.
         if duty <= 0.0 {
             let s = *self.off_since.get_or_insert(now);
-            if now - s >= p.stuck_grace {
-                let m = self.off_min.get_or_insert(temp);
-                *m = m.min(temp);
-                if temp - *m >= p.stuck_rise {
-                    return Some(Alarm::StuckOn { rise: temp - *m });
+            if now - s >= p.stuck_grace && temp.is_finite() {
+                // Sliding minimum over the last `stuck_grace` s.
+                let w = &mut self.off_window;
+                while w.back().is_some_and(|b| b.1 >= temp) {
+                    w.pop_back();
+                }
+                w.push_back((now, temp));
+                while w.front().is_some_and(|f| now - f.0 > p.stuck_grace) {
+                    w.pop_front();
+                }
+                if let Some(&(_, m)) = w.front()
+                    && temp - m >= p.stuck_rise
+                {
+                    return Some(Alarm::StuckOn { rise: temp - m });
+                }
+                // Rise since the minimum, where outside warming cannot
+                // explain it: `stuck_rise` above a held target (minimum
+                // since the target changed), or above the passive ceiling
+                // (minimum since the duty was last above 0).
+                let m = self.off_min.map_or(temp, |m| m.min(temp));
+                self.off_min = Some(m);
+                let rise = temp - m;
+                if rise >= p.stuck_rise && target > 0.0 && temp >= target + p.stuck_rise {
+                    return Some(Alarm::StuckOn { rise });
+                }
+                let cm = self.ceil_min.map_or(temp, |m| m.min(temp));
+                self.ceil_min = Some(cm);
+                if temp - cm >= p.stuck_rise && temp > p.passive_ceiling {
+                    return Some(Alarm::StuckOn { rise: temp - cm });
                 }
             }
         } else {
             self.off_since = None;
+            self.off_window.clear();
             self.off_min = None;
+            self.ceil_min = None;
         }
         if !(temp.is_finite() && duty.is_finite() && target.is_finite()) {
             return Some(Alarm::NotFinite);

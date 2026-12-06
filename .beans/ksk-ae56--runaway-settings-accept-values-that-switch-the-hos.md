@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: normal
 created_at: 2026-12-05T20:18:40Z
-updated_at: 2026-12-05T20:18:40Z
+updated_at: 2026-12-06T19:02:57Z
 parent: ksk-q0p2
 ---
 
@@ -19,3 +19,7 @@ Proposed: real lower bounds (e.g. heating-rise >= 0.5, stuck-rise >= 2, hold-ban
 
 - [ ] bounds per key, with config tests
 - [ ] docs/config.md
+
+
+
+Note (ksk-mxbp fix round, 2026-12-06): `stuck-grace` now has a lower bound of 10 s (kiseki-config `MIN_STUCK_GRACE`): since ksk-mxbp it is also the window of the stuck-on rate rule, and 0 to 2 s switched that rule off (review finding 2). `passive-ceiling` (new) is bounded by `max-temp` - `stuck-rise`. `stuck-rise` itself is still unbounded (0 still means a false fault on every idle heater; a large value weakens all three stuck-on rules): left for this bean.

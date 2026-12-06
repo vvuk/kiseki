@@ -179,6 +179,11 @@ history at revision `d90c92ab`.
   the software does not enforce it (user).
 - A fan that cools a sensor (`cool`) never faults for failing to cool
   (user, 2026-11-30).
+- "Stuck on" with duty 0 is three host rules, any one faulting: a rise
+  within a sliding window (rate), a rise to above a held target, and a
+  rise to above a configurable passive ceiling. Outside warming of an idle
+  heater must not fault, a short at print temperature must be reported
+  (user, 2026-12-06; `thermal.md` "Stuck on").
 - Built-in sensor types only with a cited source.
 
 ## Protocol and links

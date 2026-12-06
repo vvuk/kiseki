@@ -126,7 +126,7 @@ plant).
 | NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
 | ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
-| heater switch shorted (stuck on) | host "stuck on": rise of 10 °C with duty 0 after a 20 s grace → machine fault; device `OverTemp` at `max-temp` calls `power_cutoff` | host + device (+ relay hook) | host 16 s at 200 °C, 24 s from cold; device at `max-temp` |
+| heater switch shorted (stuck on) | host "stuck on" (three rules, any one faults; see "Stuck on" below): with duty 0, after a `stuck-grace` settling time (20 s, bed 60 s; at least 10 s), (1) *rate*: a rise of `stuck-rise` (10 °C) within a sliding window of `stuck-grace`; (2) *above target*: a target set, the temperature `stuck-rise` above it and `stuck-rise` above its minimum since the settling time ended (or since the last target change); (3) *passive ceiling*: the temperature above `passive-ceiling` (75 °C, hotend and bed) and `stuck-rise` above that minimum → machine fault. Outside warming of an idle heater faults none of them (it stays under the ceiling and climbs slower than the rate). The device then reaches `OverTemp` at `max-temp` only if the short's equilibrium is above it; `power_cutoff` drives nothing (ksk-jlm3), so the report is the protection. Gaps: "Stuck on" below | host + device (+ relay hook) | host 21-22 s at 200 °C, 24-25 s from cold; bed shorted at hold 60/80/100 (Ender-like): 102/149/507 s; table below |
 | any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off and **disarms** it; commands refused while latched and, after `ClearFault`, until the heater is configured again (the host's `recover` re-arms deliberately), so a stale `heater/set` arriving after the clear does nothing (test) | device | at once |
 | any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
 | firmware panic | panic handler forces heater and PWM output pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
@@ -234,13 +234,124 @@ longer, so it cannot starve the IWDG supervisor.
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
 | sensor detached at temperature | host falling-while-heating; device runaway | ~6 s (hotend), 15 s (bed) sim; 30 s device |
 | sensor reads low (wrong pull-up) | host model consistency (model controller only) | ~190 s; bang-bang: none |
-| switch shorted | nothing can switch it off; faults + cut-off hook (no output yet) | thermal fuse required |
+| switch shorted | nothing can switch it off; host "stuck on" report (three rules; gaps in "Stuck on"), device `OverTemp` if the short's equilibrium reaches `max-temp`, cut-off hook (no output yet) | thermal fuse required |
 | motion interrupt dead | supervisor layer 2; IWDG | 100-150 ms; 0.5 s |
 | executor dead | motion-interrupt layer 2; IWDG | ≤ 350 ms; 0.5 s |
 | HardFault / unhandled exception | handler forces pins | at once |
 | panic | panic handler | at once |
 | init hangs (dead HSE) | pins already driven inactive before init; IWDG | – |
 | same failures in an override build without IWDG | as above minus the IWDG; full hang: none | – |
+
+### Stuck on (shorted switch)
+
+Three host rules, all with duty 0 and only after the heater has been at
+duty 0 for `stuck-grace` (the settling time: the overshoot after a
+switch-off is over by then). Any one faults `StuckOn`
+(`kiseki-thermal/src/monitor.rs`, user decision 2026-12-06):
+
+| rule | faults when | catches |
+|---|---|---|
+| rate | the temperature rose `stuck-rise` within the last `stuck-grace` s | a fast climb from anywhere: a full short of a hotend or a strong bed, cold or hot |
+| above target | target > 0, temperature ≥ target + `stuck-rise`, and ≥ `stuck-rise` above its minimum since the settling time ended or the target last changed | a short while a target is held (the switch fails during a print) |
+| passive ceiling | temperature > `passive-ceiling` and ≥ `stuck-rise` above its own minimum since the settling time ended (a target change does not restart it) | a slow climb above the hottest the surroundings can make the heater: a weak bed shorted cold, a short after switch-off from print temperature, a partial short |
+
+The minimum, not "not falling", is the reference of the last two: a
+heater cooling to a lowered target makes a new minimum at every sample,
+so it never counts, and the reference needs no noise threshold. Each
+rule keeps its own minimum, and both restart when the duty goes above 0.
+The above-target rule's minimum also restarts at each target change, so
+a low target set on a heater already warmed from outside counts from the
+temperature at the change. The passive-ceiling rule's minimum does not
+depend on the target and survives target changes: a short that began
+while a target was held is still reported after the target is set to 0,
+ramped down or set again and again (`target_changes_after_a_short_do_not_hide_it`:
+the Ender-like bed shorted at hold 100 and switched off 30 to 480 s
+later, or ramped down 5 °C every 30 s, faults after 507 s as without
+the change; the hotend with f = 0.4 switched off 120 or 200 s after the
+short faults after 288 s; targets toggled by 1 °C or ramped down 1 °C at
+a time: Ender-like bed at hold 80 149 to 219 s, hotend f = 0.45 at hold
+240 86 to 87 s). A heater cooling after a target change still cannot
+trip it: it makes a new minimum at every sample.
+
+`passive-ceiling` (runaway key, °C, default 75 for hotend and bed, at
+most `max-temp` - `stuck-rise`; a default above that bound is lowered to
+it, an explicit value above it is refused). What the default rests on:
+the idle hotend over a 110 °C bed reaches 52 °C in the simulator, with
+its plant ambient following the bed (22 + 0.35 × (bed - 22), an
+assumption: `kiseki-machine/tests/thermal.rs::bed_heat_soak_does_not_fault_the_idle_hotend`),
+a margin of 23 °C; hwtest 277 (ksk-stgy) measures the real rise,
+including the nozzle lowered over a soaked bed. A chamber heater counts as
+a bed (`max-temp` ≤ 150) and reads chamber air, which the bed can warm to
+about 60 °C in an enclosure; 75 keeps it clear. The bound
+`max-temp` - `stuck-rise` lowers that default on a chamber heater with
+`max-temp` below 85 (the config warns): at `max-temp` 70 the ceiling is
+60 °C, inside that range, so a chamber heater needs `max-temp` at least
+its passive chamber temperature + `stuck-rise`. **An enclosed printer
+whose chamber passes about 50 °C** (a heated chamber, a long 110 °C soak)
+can warm an idle hotend past 75 °C: raise that heater's
+`passive-ceiling` (for example 100). Below the ceiling only the rate rule
+applies, so the rate threshold `stuck-rise` / `stuck-grace` (hotend
+0.5 °C/s, bed 10 °C/min) is the margin against outside warming there: a
+step of the surroundings of ΔT faults the rate rule only if
+ΔT × (1 - e^(-`stuck-grace`/τ)) ≥ `stuck-rise`, τ the heater's own time
+constant. For a hotend that is a step of at least 139 °C at τ = 224 s
+(the simulated hotend), 80 °C at τ = 150 s, 55 °C at τ = 100 s: a small
+block with a strong heat-sink fan has the smaller τ and the smaller
+margin (hwtest 277 records the fastest 20 s rise).
+
+Detection with the defaults (`kiseki-thermal/tests/stuck_on.rs`, 4 Hz,
+noise ±0.1 °C, bang-bang; seconds after the short, sensor temperature at
+the fault). "Ender-like bed": 220 W, 680 J/K, 2.32 W/K (full-power
+equilibrium 117 °C, below the Ender's `max-temp` 120); "big bed": 250 W,
+1500 J/K, 2.4 W/K (126 °C); hotend: 40 W, 15 J/K (a short passing a
+fraction f of full power settles at 22 + 597 f °C):
+
+| short | detected by | after | at |
+|---|---|---|---|
+| Ender-like bed, cold, idle | rate | 38 s | 32 °C |
+| big bed, cold, idle | passive ceiling | 454 s | 75 °C |
+| Ender-like bed, at hold 60 / 80 / 100 | above target, passive ceiling | 102 / 149 / 507 s | 75 / 93 / 114 °C |
+| Ender-like bed, hold 100, off, short 30 s later | passive ceiling | 198 s | 104 °C |
+| big bed, at hold 60 / 80 | above target, passive ceiling | 164 / 221 s | 75 / 94 °C |
+| hotend f = 0.5 / 0.45 / 0.4, at hold 240 | above target, passive ceiling | 59 / 86 / 288 s | 261 / 259 / 256 °C |
+| hotend f = 0.5 / 0.45 / 0.4, 5 s after switch-off from 250 | passive ceiling | 49 / 74 / 270 s | 260 / 258 / 256 °C |
+| 12 W hotend, at hold 150 | above target, passive ceiling | 64 s | 162 °C |
+| 40 W hotend full short, cold (machine simulator) | rate | 24-25 s | |
+| 40 W hotend full short at 200 °C (machine simulator) | rate | 21-22 s | |
+
+With the ceiling raised to its maximum (bed 110 °C at `max-temp` 120,
+hotend 265 °C at 275), the held shorts above are caught in the same
+times by the above-target rule (`held_shorts_are_reported_with_the_ceiling_raised`).
+Model divergence (model controller only) may fault some of them earlier.
+
+**Not reported** by any host rule (the device's `OverTemp` stops them
+only where the short's equilibrium reaches `max-temp`, which none of
+these does by construction; otherwise only the thermal fuse, if its
+temperature is below the equilibrium, or the user):
+
+* A partial short whose equilibrium lies **below the temperature at which
+  it starts**, or, while a target is held, below target + `stuck-rise`:
+  there is no rise with duty 0. Held, the heater sits up to `stuck-rise`
+  above its target with duty 0 (the status shows it). After a switch-off it
+  cools to the equilibrium and stays there: the simulated hotend with
+  f = 0.3 switched off from 250 °C stays at 201 °C with no report. The
+  old rule (rise since the minimum) had the same gap. Bean ksk-gi5s
+  proposes a "does not cool" rule.
+* An idle heater (no target) with a short whose equilibrium is **at or
+  below the passive ceiling** and climbs slower than the rate threshold:
+  it settles at or below 75 °C (the configured ceiling).
+* The part of a rise that falls in the first `stuck-grace` after the duty
+  went to 0 (the settling time): the minimums start after it. Above a
+  held target, a target changed again and again keeps restarting the
+  above-target rule's minimum; the rate and passive-ceiling rules keep
+  running, so such a short is still reported once it passes the ceiling.
+
+**False faults** the rules can still give: a heater **held at a target
+`stuck-rise` or more below what its surroundings make it** (a hotend held
+at 40 °C while a 110 °C bed warms it from 40 to above 50 °C), by the
+above-target rule; a target of 0 is the setting for that. An idle heater
+warmed past its `passive-ceiling` by more than `stuck-rise` above its
+minimum: raise the ceiling.
 
 ### Worst cases (simulator, virtual time, sensor lag 2 s and 15 s)
 

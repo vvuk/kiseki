@@ -305,6 +305,55 @@ fn stuck_heater_without_target_trips_host_and_device() {
     }
 }
 
+/// ksk-mxbp: a 20 min bed heat soak at 110 °C with the hotend off. The
+/// hotend sits in air the bed warms: its plant's ambient follows the bed
+/// (35 % of the bed's rise above 22 °C, about 53 °C at 110 °C), so the
+/// idle hotend drifts up by some 30 °C, to about 52 °C, under the 75 °C
+/// passive ceiling. That is no "stuck on" fault (the old rule, a rise of
+/// 10 °C above the minimum anywhere, faulted it), and the real
+/// short (the tests above) is still caught. One sensor lag: the drift is
+/// minutes long, the lag seconds. On the slow list (15 s in the parallel
+/// run).
+#[test]
+fn bed_heat_soak_does_not_fault_the_idle_hotend() {
+    for lag in [LAGS[0]] {
+        let cfg = config(&format!("soak-{lag}"), |t| t);
+        let (m, sim) = up_lag(&cfg, lag);
+        let th = sim.device(0).thermal();
+        let clk = m.clock().clone();
+        clk.sleep(Duration::from_secs(2));
+        let start = temp(&m, "hotend");
+        m.set_temperature("bed", 110.0).unwrap();
+        let t0 = clk.now();
+        let mut peak: f64 = start;
+        while clk.elapsed(t0) < Duration::from_secs(20 * 60) {
+            clk.sleep(Duration::from_secs(1));
+            {
+                let mut g = th.lock().unwrap();
+                let bed = g.plants[1].sensor;
+                g.plants[HOTEND_PLANT].p.ambient = 22.0 + 0.35 * (bed - 22.0);
+            }
+            peak = peak.max(temp(&m, "hotend"));
+            assert!(
+                !matches!(m.state(), State::Faulted(_)),
+                "lag {lag}: {:?} after {:?}",
+                m.state(),
+                clk.elapsed(t0)
+            );
+        }
+        let bed = temp(&m, "bed");
+        println!(
+            "lag {lag}: bed soak at {bed:.1} °C for 20 min: idle hotend {start:.1} -> {peak:.1} °C, no fault"
+        );
+        assert!((bed - 110.0).abs() < 3.0, "{bed}");
+        assert!(
+            peak - start > 20.0,
+            "the hotend did warm: {start} -> {peak}"
+        );
+        m.shutdown().unwrap();
+    }
+}
+
 #[test]
 fn failed_fan_is_compensated_and_lost_link_stops_heating() {
     let cfg = config("fan-fail", |t| t);

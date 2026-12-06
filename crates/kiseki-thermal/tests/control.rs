@@ -382,6 +382,85 @@ fn monitor_catches_runaway_and_stuck_heater() {
     }
 }
 
+/// An idle heater warmed from outside (a hot bed under the hotend, a
+/// heated chamber) is not "stuck on" (ksk-mxbp): the rule looks for a rise
+/// of `stuck_rise` within a sliding `stuck_grace` window, not a rise since
+/// the minimum. Harsh case: the surroundings step from 22 to 60 °C at
+/// once, so the idle block climbs with its own time constant (hotend
+/// 3.4 °C per 20 s at first, bed 0.6 °C per 60 s); real passive warming
+/// is slower. 30 min, sensor noise ±0.5 °C, with and without a model.
+#[test]
+fn monitor_ignores_an_idle_heater_warmed_from_outside() {
+    for (name, p, mp) in [
+        ("hotend", PlantParams::hotend(), MonitorParams::hotend()),
+        ("bed", PlantParams::bed(), MonitorParams::bed()),
+    ] {
+        let model = true_model(p);
+        for with_model in [false, true] {
+            let mut plant = Plant::new(p);
+            plant.p.ambient = 60.0;
+            let mut mon = Monitor::new(mp);
+            let mut noise = Noise(0x5eed_1234);
+            for k in 0..(1800.0 / DT) as usize {
+                let t = k as f64 * DT;
+                plant.step(DT, 0.0, 0.0);
+                let r = plant.sensor + noise.next(0.5);
+                let m = with_model.then_some(&model);
+                assert_eq!(
+                    mon.update(t, r, 0.0, 0.0, 1.0, 0.0, m),
+                    None,
+                    "{name} (model {with_model}) at {t} s, {r:.1} °C"
+                );
+            }
+            println!(
+                "{name} warmed from outside: {:.1} °C after 30 min, no alarm",
+                plant.sensor
+            );
+            assert!(plant.sensor > 50.0, "{name}: {}", plant.sensor);
+        }
+    }
+}
+
+/// The stuck-on rule's reach with the defaults: a steady climb with duty 0
+/// faults when it is faster than `stuck_rise` / `stuck_grace` (hotend
+/// 0.5 °C/s, bed 10 °C/min) and not when it is clearly slower; the time to
+/// the fault is at most twice the grace. The rate rule alone: the climb
+/// starts at 30 °C with no target, and the passive ceiling is lifted out of
+/// the way (above it a slower climb faults too, `tests/stuck_on.rs`).
+#[test]
+fn monitor_stuck_rule_rate_threshold() {
+    for (name, mp) in [
+        ("hotend", MonitorParams::hotend()),
+        ("bed", MonitorParams::bed()),
+    ] {
+        let mp = MonitorParams {
+            passive_ceiling: f64::INFINITY,
+            ..mp
+        };
+        let limit = mp.stuck_rise / mp.stuck_grace;
+        for (factor, faults) in [(1.1, true), (2.0, true), (10.0, true), (0.8, false)] {
+            let rate = limit * factor;
+            let mut mon = Monitor::new(mp);
+            let mut found = None;
+            for k in 0..(20.0 * mp.stuck_grace / DT) as usize {
+                let t = k as f64 * DT;
+                if mon
+                    .update(t, 30.0 + rate * t, 0.0, 0.0, 1.0, 0.0, None)
+                    .is_some()
+                {
+                    found = Some(t);
+                    break;
+                }
+            }
+            println!("{name}: climb {rate:.3} °C/s -> {found:?}");
+            assert_eq!(found.is_some(), faults, "{name} at {rate} °C/s");
+            if let Some(t) = found {
+                assert!(t <= 2.0 * mp.stuck_grace + DT, "{name}: {t}");
+            }
+        }
+    }
+}
+
 #[test]
 fn identification_exact_on_a_first_order_plant() {
     let mut p = PlantParams::hotend();

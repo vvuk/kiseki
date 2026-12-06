@@ -1278,6 +1278,77 @@ fn runaway_numbers_match_the_device_caps() {
     assert_eq!(c.heaters[0].runaway.device_window, 120.0);
 }
 
+/// `stuck-grace` is also the window of the stuck-on rate rule: below 10 s
+/// it would switch the rule off, so it is refused (review of ksk-mxbp,
+/// finding 2). `passive-ceiling` is bounded by `max-temp` - `stuck-rise`;
+/// the default (75 °C) is lowered to that bound on a low `max-temp`.
+#[test]
+fn stuck_on_numbers_cannot_switch_the_rule_off() {
+    let h = |max: u32, r: &str| {
+        with(&format!(
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp {max}\n    max-target {}\n    runaway {{ {r} }}\n}}\n",
+            max - 10
+        ))
+    };
+    for (max, r, msg) in [
+        (285, "stuck-grace 0", "`stuck-grace` 0 s is below 10 s"),
+        (285, "stuck-grace 2", "`stuck-grace` 2 s is below 10 s"),
+        (285, "stuck-grace 9.5", "below 10 s"),
+        (
+            285,
+            "passive-ceiling 276",
+            "`passive-ceiling` 276 °C is above max-temp 285 - stuck-rise 10 = 275 °C",
+        ),
+        (
+            120,
+            "stuck-rise 15; passive-ceiling 106",
+            "above max-temp 120 - stuck-rise 15 = 105 °C",
+        ),
+    ] {
+        let e = errors(
+            &format!("stuck-{}", r.replace([' ', ';', '.'], "")),
+            &[("p.kdl", &h(max, r))],
+        );
+        assert!(has(&e, msg), "{r}: {e:?}");
+    }
+    for (max, r, grace, ceiling) in [
+        (285, "stuck-grace 10", 10.0, 75.0),
+        (285, "passive-ceiling 275", 20.0, 275.0),
+        (285, "passive-ceiling 40", 20.0, 40.0),
+        (120, "", 60.0, 75.0),
+        (120, "passive-ceiling 110", 60.0, 110.0),
+        // Defaults lowered to the bound.
+        (80, "", 60.0, 70.0),
+    ] {
+        let c = load(
+            &format!("stuck-ok-{max}-{}", r.replace(' ', "")),
+            &[("p.kdl", &h(max, r))],
+        )
+        .unwrap();
+        let ra = &c.heaters[0].runaway;
+        assert_eq!(
+            (ra.stuck_grace, ra.passive_ceiling),
+            (grace, ceiling),
+            "{r}"
+        );
+        // A lowered default is warned about (delta review, finding 2: a
+        // chamber heater with a low max-temp); nothing else is.
+        let warned = c
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("`passive-ceiling` lowered"));
+        assert_eq!(warned, max == 80, "{max} {r}: {:?}", c.warnings);
+    }
+    let c = load("stuck-warn-80", &[("p.kdl", &h(80, ""))]).unwrap();
+    assert!(
+        c.warnings.iter().any(|w| w.message
+            == "heater `hotend`: runaway `passive-ceiling` lowered from the default 75 °C to max-temp 80 - stuck-rise 10 = 70 °C"
+            && w.help.as_deref().is_some_and(|h| h.contains("raise `max-temp`"))),
+        "{:?}",
+        c.warnings
+    );
+}
+
 #[test]
 fn extruder_is_a_kinematics_role() {
     let ok = MIN.replace(

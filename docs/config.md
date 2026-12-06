@@ -973,8 +973,12 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
         heating-rise 2        // °C
         hold-band 15          // °C below a reached target ... (10 bed)
         hold-time 30          // s ... for this long: "temperature lost" (60 bed)
-        stuck-rise 10         // °C rise with the heater off: "stuck on"
-        stuck-grace 20        // s after switching off before that rule runs (60 bed)
+        stuck-rise 10         // °C rise with the heater off: "stuck on" (within stuck-grace s, or
+                              // above a held target, or above passive-ceiling; thermal.md "Stuck on")
+        stuck-grace 20        // s after switching off before those rules run, and the rate window
+                              // (60 bed); at least 10
+        passive-ceiling 75    // °C: hottest the surroundings make this heater while off (hotend and
+                              // bed); at most max-temp - stuck-rise; raise it in a warm enclosure
         device-window 30      // s: device rule (default 1.5 x heating-window), 1..120 (device cap)
         device-rise 2         // °C, converted at the flattest point of the curve
         jump 20               // °C per 250 ms report, converted at the steepest point
@@ -1016,6 +1020,17 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve
   must stay within a quarter of full scale), with a message naming the
   rule.
+* `stuck-grace` is at least 10 s: it is also the window of the "stuck on"
+  rate rule, and a shorter window never sees a rise, which would switch
+  that rule off. `passive-ceiling` is at most `max-temp` - `stuck-rise`, so
+  the rule can fire before the device's cut-off; the default 75 °C is
+  lowered to that bound on a heater with a low `max-temp` (a chamber
+  heater at `max-temp` 80 gets 70) with a warning naming the heater and
+  the new ceiling, an explicit value above it is refused. A chamber heater
+  therefore needs `max-temp` at least the temperature the bed warms the
+  chamber to + `stuck-rise`, or the rule faults it while it is off.
+  An enclosed printer whose chamber passes about 50 °C should raise the
+  hotend's `passive-ceiling` ([thermal.md](thermal.md) "Stuck on").
 * A device node may say `heat-without-watchdog #true` (see
   [thermal.md](thermal.md)).
 
