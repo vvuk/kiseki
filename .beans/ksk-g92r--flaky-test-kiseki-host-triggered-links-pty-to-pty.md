@@ -11,3 +11,5 @@ updated_at: 2026-12-04T23:57:47Z
 Failed once in a reviewer's cargo test-quick (2026-12-04, right after a /tmp disk-quota error) and once in a fixer's cargo test-quick the same day; passed when rerun alone both times, and passed in three landing-gate runs. A pty timing test; neither branch touched kiseki-host. Find the real-time dependence and make it deterministic (iteration-capped wait, or virtual time).
 
 Also seen (2026-12-04, landing gate of ksk-enc8, full parallel `cargo test-gate` run): `pty_stalled_motor_link_does_not_delay_the_healthy_one` in the same `triggered_links` binary failed once and passed when the binary was re-run on its own. That branch does not touch kiseki-host.
+
+Again 2026-12-05 (landing gate of ksk-azro, fw/-only branch): `pty_stalled_motor_link_does_not_delay_the_healthy_one` failed at 1.5 s in the full `cargo test-gate`, passed alone in 1.45 s. Also 2026-12-05 (h723-window everyday run): `a_first_sigint_cancels_with_130_a_second_halts_with_131` failed once under load, passed twice after.
