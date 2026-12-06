@@ -36,6 +36,10 @@ history at revision `d90c92ab`.
   2026-12-01). Tests run under cargo-nextest. Only the Miri line uses the
   nightly toolchain (user, 2026-11-28).
 - Fix rounds squash into the commits they correct (user, 2026-12-03).
+- Development on a printer host that cannot build (the Trident's Raspberry
+  Pi CM5): host programs are cross-built on the development machine,
+  deployed with the firmware images and configs of the same tree, and run
+  over ssh; nothing is built on the printer host (user, 2026-12-05).
 - Safety reaction time (heaters off, motors halted on host loss, link loss
   or a fault): up to about 1 s is acceptable. Do not add complexity to
   shave these bounds. Does not apply to trigger latency or step timing

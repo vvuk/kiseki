@@ -57,6 +57,17 @@ variables in `fw/` still work and give the same images; this file keeps them
 only where the tool has no equivalent (`cargo run` under the debug probe, a
 cargo profile override).
 
+**Trident** (host: a Raspberry Pi CM5, ssh host `bigfoot`; nothing is built
+on it): deploy the tree from this machine with `scripts/deploy.sh bigfoot
+configs/printers/trident-octopus-ebb36.kdl` (host programs, the `main` and
+`tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
+`~/kiseki/current` pointing at it), then run the commands of a test there
+from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&
+./bin/kiseki-device ...'`. Where a test below says `kiseki-device` or
+`kiseki-printer`, it is `./bin/<name>` in `~/kiseki/current`; `cargo
+build-fw` stays on this machine. `docs/development.md` "Developing for a
+printer host that cannot build".
+
 **A test that runs `kiseki-printer --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo build-fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds

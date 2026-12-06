@@ -100,6 +100,7 @@ Everything else. In particular:
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
+| Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |

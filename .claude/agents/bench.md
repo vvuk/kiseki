@@ -19,7 +19,8 @@ You measure on the real hardware for the coordinator. You are the only agent tha
 2. Run each measurement once. Save raw outputs and captures under the results directory the brief names (by default `~/proj/kiseki-docs/bench-results/<tag>/`, never under `~/.cache`), with a tag per image and profile.
 3. Analyse with scripts kept beside the raw data. For every number say how it was computed. Do not explain away outliers: report them, with the raw evidence, as open.
 4. You change no repository code. A needed code change is a finding for the coordinator.
-5. Hardware tests are hwtest beans (`beans list -S hwtest`; `beans show <id>` for the steps; common setup in `docs/hardware-test-queue.md`). Read the test from its bean; afterwards record the result in that bean (observed numbers, image, commit) and set its status: `completed` with a `## Summary of Changes` when it passed, `todo` with the result and a bug bean named when it failed or ran only in part. Commit the bean files in your workspace.
+5. On the Trident the boards hang off the printer host (a Raspberry Pi CM5, ssh host `bigfoot`), which builds nothing: deploy the tree with `scripts/deploy.sh bigfoot <printer.kdl>` and run every board command there through ssh from the deployed directory (`ssh -t bigfoot 'cd ~/kiseki/current && ./bin/kiseki-device ...'`). Raw outputs and results files stay on this machine (capture the ssh output here). `docs/hardware-test-queue.md` "Common setup".
+6. Hardware tests are hwtest beans (`beans list -S hwtest`; `beans show <id>` for the steps; common setup in `docs/hardware-test-queue.md`). Read the test from its bean; afterwards record the result in that bean (observed numbers, image, commit) and set its status: `completed` with a `## Summary of Changes` when it passed, `todo` with the result and a bug bean named when it failed or ran only in part. Commit the bean files in your workspace.
 
 ## Output
 

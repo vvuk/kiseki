@@ -384,6 +384,157 @@ retries a refused flash against a dead host's board in virtual time and
 checks every request it sends is a read. `docs/firmware-flash-proposal.md`
 section 11.
 
+## Developing for a printer host that cannot build
+
+The Trident's host is a Raspberry Pi CM5 (aarch64, Debian 12, glibc 2.36,
+4 GiB RAM, a 16 GB eMMC). Nothing is built on it (user decision
+2026-12-05): the host programs are cross-built here with
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) for
+`aarch64-unknown-linux-gnu.2.36`, copied with rsync and run over ssh. The
+printer host needs ssh and rsync only: no Rust, no zig, no Node. The host
+dependency tree has no C library (USB through `nusb`, serial and SocketCAN
+in Rust, probe-rs an external program), so zig only links.
+
+Once on the development machine:
+
+```sh
+cargo install cargo-zigbuild --locked
+rustup target add aarch64-unknown-linux-gnu
+# zig: from ziglang.org or a version manager; cargo-zigbuild finds it on PATH
+```
+
+The ssh host below (`bigfoot`, the Trident's CM5) is an example; the scripts
+take any host and hard-code none.
+
+**Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
+switches): cross-builds `kiseki-printer`, `kiseki-cli`, `kiseki-device`,
+`kiseki-monitor` and `kiseki-fwbuild` (release), builds the firmware image
+of every device of the config (`cargo build-fw PRINTER.kdl --device NAME
+--out`; the device names come from the config loader, through `cargo
+build-fw`'s list of devices, so includes and `remove` count), builds the
+web app (`web/dist`; the daemon serves it from files, found next to its
+binary, so it is copied) and copies all of it with `configs/` to
+`HOST:~/kiseki/<id>/`. The config must be under `configs/` (only that is
+copied); a relative path is taken from the directory the script is run in.
+
+```
+~/kiseki/<id>/bin/            the five host programs
+~/kiseki/<id>/fw/             <printer>-<device>.elf per device
+~/kiseki/<id>/configs/        configs/ of the tree (boards, printers, sim), plus host-written files
+~/kiseki/<id>/web/dist/       the web app
+~/kiseki/<id>/DEPLOY          id, build time, config, commit
+~/kiseki/<id>/CONFIGS.sha256  checksums of the configs/ files this deploy shipped
+~/kiseki/<id>/COMPLETE        written last: only a directory with it is a deploy
+~/kiseki/current -> <id>      switched atomically after the copy
+```
+
+`<id>` is `<jj change>-<commit>` of the working copy (of its parent when the
+working copy is empty), with `-dirty` when the working copy has changes,
+and `.2`, `.3`, ... when a directory of that name exists already (a
+redeploy of the same tree with other switches, or after a rebuild). A
+deploy never writes into an existing deploy, `current` least of all: rsync
+copies into a fresh `~/kiseki/.stage-*` (`--link-dest` against `current`),
+and only when rsync exits 0 is the copy finished on the host (host-written
+config files carried over, `COMPLETE` written), renamed to its final name
+and made `current`. A failed or interrupted copy leaves `current` as it
+was; its staging directory is removed by a later deploy (after an hour).
+Pruning and the count of `--keep N` (default 5, `current` included) see
+only directories with `COMPLETE`. Files are compared by checksum and their
+time stamps are not kept, so a file the current deploy has with the same
+content is hard-linked, not sent, whatever its time stamp (`configs/` is
+the exception: each deploy has its own copy, so an edit on the host stays
+in that deploy). `--no-build` deploys what is built and says so in
+`DEPLOY` (the programs are not checked against the commit; the firmware's
+build hash still is, at bring-up); `--no-fw` and `--no-web` leave those
+out; `--dry-run` builds nothing but the firmware images (it implies
+`--no-build`), shows what rsync would copy and changes nothing on the host.
+
+**Files written on the host.** A deploy replaces `configs/` wholesale. A
+file under `current/configs/` that the tree does not have (written on the
+host: the eddy probe's `<printer>.eddy-probe.kdl` calibration, written next
+to the config by default) is carried into the new deploy, and the deploy
+lists it. A file the tree also has, changed on the host since the last
+deploy shipped it (told by `CONFIGS.sha256`) and different from the tree's
+version, is a host edit: the deploy refuses and lists those files; copy
+them back into the tree, or deploy with `--overwrite-host-edits`, which
+ships the tree's version and keeps the host's beside it as
+`<file>.host-edit-<old id>` (carried on by later deploys like any host
+file). A deploy made before `CONFIGS.sha256` existed cannot tell host edits
+from changes in the tree; the next deploy says so and replaces them. Edit
+configs in the tree, not on the host.
+
+```sh
+scripts/deploy.sh bigfoot configs/printers/trident-octopus-ebb36.kdl
+ssh bigfoot 'cd ~/kiseki/current && ./bin/kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl check'
+ssh -t bigfoot 'cd ~/kiseki/current && ./bin/kiseki-cli tui'
+```
+
+First deploy measured (2026-12-05, gigabit, warm caches): 38 s build here,
+22 MB copied in about a second. Sizes: `kiseki-printer` 4.1 MB,
+`kiseki-device` 3.5 MB, `kiseki-fwbuild` 1.7 MB, `kiseki-cli` 1.5 MB,
+`kiseki-monitor` 1.3 MB, the two Trident ELFs 4.8 MB and 3.9 MB (with
+debug info; the flash image is much smaller). The binaries need glibc 2.35
+at most (`aarch64-linux-gnu-objdump -T bin/kiseki-printer | grep -o
+'GLIBC_[0-9.]*' | sort -uV | tail -1`).
+
+Flashing from the printer host: the deployed `kiseki-fwbuild` is `cargo
+build-fw` without cargo; it writes prebuilt images from `fw/` once its
+flash-only mode lands (bean ksk-uxyw).
+
+**Run one binary on the host** (`.cargo/config.toml` sets
+`scripts/remote-run.sh` as the runner of `aarch64-unknown-linux-gnu`): it
+copies the binary to `HOST:~/kiseki/run/bin/` and runs it over ssh in
+`~/kiseki/current`, so relative config paths resolve against the last
+deploy. That deploy may be of another tree: the binary is this tree's, the
+configs, `fw/` and web app are the deploy's (a changed config format then
+fails to load; the firmware build hash still guards bring-up). Without a
+deploy it says so and runs in `~/kiseki`. `KISEKI_REMOTE_HOST` names the
+host; unset, the runner refuses. When stdin is a terminal the program gets
+one on the host (`ssh -t`; stdout and stderr then both come through it):
+Ctrl-C reaches it, and a dropped connection hangs it up. When stdin is not
+a terminal (cargo test, nextest, a script) the program runs with stdin from
+`/dev/null` under a small wrapper that stops it (SIGTERM) when the
+connection closes, and a Ctrl-C here closes the connection: no program is
+left running on the host either way. Binaries not run for two days are
+removed from `run/bin/`. cargo-zigbuild's `run` is a command of the
+`cargo-zigbuild` binary, not of `cargo zigbuild`:
+
+```sh
+KISEKI_REMOTE_HOST=bigfoot cargo-zigbuild run --release \
+    --target aarch64-unknown-linux-gnu.2.36 -p kiseki-device -- --serial /dev/ttyACM0 identify
+```
+
+**Tests on the host.** `.cargo/config.toml` also sets the target's linker
+to `scripts/zig-cc-aarch64.sh` (zig through cargo-zigbuild, glibc 2.36), so
+plain cargo commands build for the Pi too. Without anything installed there,
+cargo's runner runs test binaries on it one after the other:
+
+```sh
+KISEKI_REMOTE_HOST=bigfoot cargo test --target aarch64-unknown-linux-gnu -p kiseki-motion-eval
+```
+
+For nextest, build an archive here and run it there; the host then needs
+the `cargo-nextest` binary (a prebuilt aarch64 Linux release from
+nexte.st, copied to `~/kiseki/` for example; it runs without cargo).
+Turn debug info off: with it the whole workspace archives to 2.2 GB, without
+it to 236 MB (`-p` keeps it smaller still):
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo \
+  cargo nextest archive --workspace --target aarch64-unknown-linux-gnu \
+    --archive-file target/kiseki-tests-aarch64.tar.zst
+rsync target/kiseki-tests-aarch64.tar.zst bigfoot:kiseki/
+# on the host, from a directory holding the source tree's files the tests read:
+~/kiseki/cargo-nextest nextest run --archive-file ~/kiseki/kiseki-tests-aarch64.tar.zst \
+    --workspace-remap ~/kiseki/src -E 'package(kiseki-motion-eval)'
+```
+
+Tests that read files of the source tree (configs, fixtures) need those
+files under the remapped workspace (rsync the tree without `target/`);
+tests built with absolute `CARGO_MANIFEST_DIR` paths see this machine's
+paths and fail there. Only the archive build has been checked here; no test
+has been run on the CM5.
+
 ## Open follow-ups (beans)
 
 | bean | topic |

@@ -90,7 +90,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/overview.md` | goals, host/firmware split, timing domains, glossary |
 | `docs/dev/` | developer guide, 12 chapters; `12-status.md` is the status of everything |
 | `docs/user/` | user guide: building, flashing, config, the programs, G-code, safety, hardware status |
-| `docs/development.md` | checks in detail, slow tests, test layout, time in tests, lints |
+| `docs/development.md` | checks in detail, slow tests, test layout, time in tests, lints, cross-build and deploy to a printer host (`scripts/deploy.sh`) |
 | `docs/protocol.md` | wire protocol as implemented |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, segment fit |
 | `docs/host-architecture.md` | machine layer: states, faults, clock service, queue, shaping, homing, Z tilt, bed mesh |

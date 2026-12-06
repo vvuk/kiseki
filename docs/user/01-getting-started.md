@@ -40,6 +40,46 @@ CAN (SocketCAN) support is built in on Linux; nothing extra to enable.
 The pages write the program name for `target/release/<name>`
 (`cargo run --release -p <name> -- ...` is the same).
 
+## On the printer's computer
+
+The programs can be built on the computer the printer is attached to, as
+above. A small one (a Raspberry Pi) need not build anything: build on your
+own Linux machine and copy the result over. `scripts/deploy.sh` does that
+for a 64-bit ARM computer running Debian 12 (Raspberry Pi OS bookworm) or
+newer:
+
+```sh
+# once, on your machine
+cargo install cargo-zigbuild --locked
+rustup target add aarch64-unknown-linux-gnu
+# and zig on PATH (ziglang.org)
+
+# every time: host programs, the firmware images of the config's devices,
+# the web pages and configs/ go to ~/kiseki/<version>/ on the printer's computer
+scripts/deploy.sh printer-host configs/printers/trident-octopus-ebb36.kdl
+
+# then, on the printer's computer
+cd ~/kiseki/current
+./bin/kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl
+```
+
+`printer-host` is the name you `ssh` to; the printer's computer needs only
+ssh and rsync. `~/kiseki/current` always points at the last complete copy
+(a failed or interrupted copy leaves it as it was), the five newest are
+kept. Each copy replaces `configs/` wholesale: edit configs in your tree,
+not on the printer's computer. Files written there that your tree does not
+have (the eddy probe's calibration file) are carried into the new copy and
+listed. A config file changed on the printer's computer since the last copy
+stops the deploy with a list; copy the change back into your tree, or
+deploy with `--overwrite-host-edits`, which keeps the changed file beside
+the new one as `<file>.host-edit-<old version>`. The program names on the other pages are
+`~/kiseki/current/bin/<name>` there, and the images to flash are in
+`~/kiseki/current/fw/`. For real-time priority of the relay threads, grant
+`rtprio` to the user there (the developer guide,
+`docs/development.md` "Real-time priority for the relay threads"). Details
+and the switches (`--no-fw`, `--keep N`, ...): `scripts/deploy.sh --help`
+and `docs/development.md` "Developing for a printer host that cannot build".
+
 ## First commands, no hardware
 
 `kiseki-device` without `--serial` or `--can` talks to a simulated device
