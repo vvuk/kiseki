@@ -1111,3 +1111,90 @@ fn stops_and_halts_inside_cubic_segments_leave_host_and_device_in_agreement() {
     println!("cubic segments received over the sweep: {cubics}");
     assert!(cubics > 20, "{cubics}");
 }
+
+/// `restore_shaping` in a Faulted machine with nothing queued: the X and
+/// Y shapers are replaced at once; the state, the fault, pressure advance
+/// and the motors are left alone.
+#[test]
+fn restore_shaping_faulted_and_idle() {
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
+    m.set_pressure_advance(Some(0.04), None).unwrap();
+    let saved = m.shapers();
+    assert_eq!(saved, Shapers { x: None, y: None });
+    m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Zvd, 30.0)))
+        .unwrap();
+    m.set_input_shaper(Axis::Y, Some(shaper(ShaperKind::Zv, 60.0)))
+        .unwrap();
+    m.halt("test fault");
+    let State::Faulted(why) = m.state() else {
+        panic!("{}", m.state());
+    };
+    let steps = sim.motor_steps();
+    let t0 = m.clock().now();
+    m.restore_shaping(saved).unwrap();
+    assert!(m.clock().elapsed(t0).as_secs_f64() < 0.01, "no wait");
+    assert_eq!(m.shapers(), saved);
+    assert_eq!(m.shaping().advance, 0.04, "pressure advance untouched");
+    assert_eq!(m.state(), State::Faulted(why), "the fault stays");
+    m.clock().sleep(std::time::Duration::from_millis(300));
+    assert_eq!(sim.motor_steps(), steps, "nothing moved");
+    // Equal to those in force: nothing to do.
+    m.restore_shaping(saved).unwrap();
+    let _ = m.shutdown();
+}
+
+/// `restore_shaping` with motion queued waits for it to run out at rest
+/// (the move ends where it was sent), then replaces the shapers; the
+/// machine stays Ready.
+#[test]
+fn restore_shaping_waits_for_queued_motion() {
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
+    let saved = m.shapers();
+    m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Mzv, 45.0)))
+        .unwrap();
+    m.queue_move([Some(150.0), None, None], None, 100.0)
+        .unwrap();
+    assert!(!m.queue_health().idle);
+    let t0 = m.clock().now();
+    m.restore_shaping(saved).unwrap();
+    assert!(m.clock().elapsed(t0).as_secs_f64() > 0.3, "it waited");
+    assert!(m.queue_health().idle);
+    assert_eq!(m.shapers(), saved);
+    assert_eq!(m.state(), State::Ready);
+    assert!((m.queued_pose().unwrap()[0] - 150.0).abs() < 1e-9);
+    // The queue goes on under the restored settings.
+    m.queue_move([Some(120.0), None, None], None, 100.0)
+        .unwrap();
+    m.wait_idle().unwrap();
+    check_all(&m, &sim);
+    m.shutdown().unwrap();
+}
+
+/// A fault while `restore_shaping` waits for queued motion drops the
+/// queue: the wait ends and the shapers are replaced then, the machine
+/// Faulted.
+#[test]
+fn restore_shaping_wait_ended_by_a_fault() {
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
+    let saved = m.shapers();
+    m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Mzv, 45.0)))
+        .unwrap();
+    // 100 mm at 5 mm/s: 20 s of motion.
+    m.queue_move([Some(200.0), None, None], None, 5.0).unwrap();
+    let hc = cfg.heaters.iter().find(|h| h.name == "hotend").unwrap();
+    let th = sim.device(hc.output.device).thermal();
+    th.lock().unwrap().channel_fault[usize::from(hc.sensor.index)] =
+        Some(kiseki_sim::ChannelFault::Short);
+    let t0 = m.clock().now();
+    m.restore_shaping(saved).unwrap();
+    assert!(
+        m.clock().elapsed(t0).as_secs_f64() < 15.0,
+        "ended by the fault, not by the move"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    assert_eq!(m.shapers(), saved);
+    let _ = m.shutdown();
+}

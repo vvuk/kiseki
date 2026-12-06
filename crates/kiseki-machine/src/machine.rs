@@ -744,6 +744,16 @@ pub struct ToolheadLimits {
     pub square_corner_velocity: f64,
 }
 
+/// The input shapers of X and Y ([`Machine::shapers`],
+/// [`Machine::restore_shaping`]); `None`: no shaper on that axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shapers {
+    /// Axis X.
+    pub x: Option<kiseki_config::ShaperConfig>,
+    /// Axis Y.
+    pub y: Option<kiseki_config::ShaperConfig>,
+}
+
 impl ToolheadLimits {
     /// The config's values (the ceiling).
     pub fn of_config(cfg: &PrinterConfig) -> Self {
@@ -2458,6 +2468,81 @@ impl Machine {
             .map(|m| (m.v_max, m.accel, m.v_junction))
     }
 
+    /// The last move queued, as `(n, cruise)`: `n` counts every move
+    /// queued since start (a reader compares it with the count it saw
+    /// before, to know whether the move is one queued after that point);
+    /// `cruise` is that move's cruise speed limit, mm/s, as it was queued
+    /// (the requested feed after every per-move cap: toolhead, axis,
+    /// shaping, extruder, pressure advance, step rate and segment rate
+    /// limits; `Machine::move_spec`). Lookahead never raises it; a move
+    /// too short to reach it peaks lower, which this does not show.
+    /// `cruise` is `None` before the first move and after anything that
+    /// forgets the queue's tail (a fault, homing, a single move,
+    /// recovery). A clean stop keeps the last move that still runs.
+    pub fn last_queued_move(&self) -> (u64, Option<f64>) {
+        let s = self.queue.lock();
+        (s.moves_queued, s.last.as_ref().map(|m| m.v_max))
+    }
+
+    /// The input shapers of X and Y in force (to give back to
+    /// [`Machine::restore_shaping`] later).
+    pub fn shapers(&self) -> Shapers {
+        let g = lock(&self.inner);
+        Shapers {
+            x: g.shaping.x,
+            y: g.shaping.y,
+        }
+    }
+
+    /// Put back the input shapers `saved` (a job's end, decision 9 of
+    /// `docs/resonance-measurement-proposal.md`). Pressure advance is not
+    /// touched. Equal to those in force: nothing to do. With nothing
+    /// queued and nothing running (always so after a finished job's
+    /// drain, a cancel, a fault or an emergency stop) the settings are
+    /// replaced at once, in any machine state, Faulted and Shutdown
+    /// included: nothing moves, no state changes, no fault is cleared,
+    /// and a stop left from an abort stays for the next queue call (this
+    /// does not go through [`Machine::begin_drain`]). Otherwise it asks
+    /// for a flush and waits until the queue is empty, looking again
+    /// every 100 ms: queued motion ends by running out, by a stop or by a
+    /// fault (which drops it; the host stall watchdog faults a queue that
+    /// stops making progress), and the settings are replaced then. Errors
+    /// only when motion is still queued in a Shutdown machine (cannot
+    /// happen: shutdown drops the queue).
+    pub fn restore_shaping(&self, saved: Shapers) -> Result<(), MachineError> {
+        loop {
+            {
+                let mut g = lock(&self.inner);
+                if g.shaping.x == saved.x && g.shaping.y == saved.y {
+                    return Ok(());
+                }
+                let mut s = self.queue.lock();
+                if !g.engine.active() && s.pending.is_empty() {
+                    g.shaping.x = saved.x;
+                    g.shaping.y = saved.y;
+                    s.e_jump = g.advance_junction();
+                    s.advance_change = None;
+                    // A move being planned on another thread right now is
+                    // planned again under the restored shapers.
+                    s.shaping_gen += 1;
+                    return Ok(());
+                }
+                if g.state == State::Shutdown {
+                    return Err(MachineError::State {
+                        op: "restore the input shapers",
+                        state: State::Shutdown,
+                    });
+                }
+                s.flush = true;
+                s.kicked = true;
+            }
+            self.queue.notify_all();
+            let _ = self.queue.wait_timeout(Duration::from_millis(100), |s| {
+                (s.idle && s.pending.is_empty()).then_some(())
+            });
+        }
+    }
+
     /// Set (or with `None` remove) the input shaper of axis X or Y. A
     /// value equal to the one in force changes nothing and does not wait;
     /// otherwise waits for queued motion to end first (the toolhead comes
@@ -2714,6 +2799,7 @@ impl Machine {
                     }
                     s.last = Some(m);
                     s.tail = Some(m.end);
+                    s.moves_queued += 1;
                     s.pending.push_back(Item::Move(m));
                 } else {
                     s.pending.push_back(it);

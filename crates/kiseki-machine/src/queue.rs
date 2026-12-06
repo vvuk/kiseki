@@ -439,6 +439,10 @@ pub(crate) struct QueueState {
     /// Counts changes of the shaping settings: a move planned under older
     /// settings is planned again instead of being queued.
     pub shaping_gen: u64,
+    /// Moves queued since start (each one counted once, when it enters
+    /// `pending`): tells a reader of `last` whether it is a move queued
+    /// after a given point (`Machine::last_queued_move`).
+    pub moves_queued: u64,
 }
 
 impl QueueState {
@@ -472,6 +476,7 @@ impl QueueState {
             advance: (0.0, 0.0),
             advance_change: None,
             shaping_gen: 0,
+            moves_queued: 0,
         }
     }
 }

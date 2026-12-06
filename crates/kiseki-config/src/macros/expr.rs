@@ -126,6 +126,18 @@ pub enum StateRef {
     JobState,
     /// `printer.gcode_offset.<x|y|z>`.
     GcodeOffset(usize),
+    /// `printer.toolhead.<velocity|accel|square_corner_velocity>` (0, 1,
+    /// 2): the toolhead limits in force.
+    Toolhead(usize),
+    /// `printer.last_move.cruise`: the cruise speed limit of the last
+    /// move queued.
+    LastMoveCruise,
+    /// `printer.shaper.<x|y>.type` (0, 1): `zv`, `mzv`, `zvd` or `none`.
+    ShaperType(usize),
+    /// `printer.shaper.<x|y>.frequency`.
+    ShaperFrequency(usize),
+    /// `printer.shaper.<x|y>.damping`.
+    ShaperDamping(usize),
 }
 
 impl StateRef {
@@ -133,7 +145,7 @@ impl StateRef {
     pub fn ty(&self) -> Type {
         match self {
             StateRef::Homed(_) => Type::Bool,
-            StateRef::State | StateRef::JobState => Type::Str,
+            StateRef::State | StateRef::JobState | StateRef::ShaperType(_) => Type::Str,
             _ => Type::Number,
         }
     }

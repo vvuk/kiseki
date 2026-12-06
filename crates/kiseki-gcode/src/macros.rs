@@ -148,6 +148,45 @@ impl StateView<'_> {
                 .and_then(|s| s.temp)
                 .ok_or_else(|| format!("printer.sensors.{n}.temp: sensor `{n}` has no reading"))
                 .and_then(num),
+            StateRef::Toolhead(i) => {
+                let l = self.m.toolhead_limits();
+                num(match i {
+                    0 => l.velocity,
+                    1 => l.accel,
+                    _ => l.square_corner_velocity,
+                })
+            }
+            StateRef::LastMoveCruise => {
+                let (n, cruise) = self.m.last_queued_move();
+                let fresh = !self.it.in_job || n > self.it.moves_before_job;
+                match cruise {
+                    Some(v) if fresh => num(v),
+                    _ if self.it.in_job => {
+                        Err("printer.last_move.cruise: no move queued in this job yet".into())
+                    }
+                    _ => Err("printer.last_move.cruise: no move queued".into()),
+                }
+            }
+            StateRef::ShaperType(i) | StateRef::ShaperFrequency(i) | StateRef::ShaperDamping(i) => {
+                let sh = self.m.shapers();
+                let ax = if *i == 0 { "x" } else { "y" };
+                let s = if *i == 0 { sh.x } else { sh.y };
+                match (r, s) {
+                    (StateRef::ShaperType(_), None) => Ok(Value::Str("none".into())),
+                    (StateRef::ShaperType(_), Some(s)) => Ok(Value::Str(s.kind.name().into())),
+                    (_, None) => Err(format!(
+                        "printer.shaper.{ax}.{}: no input shaper on {}",
+                        if matches!(r, StateRef::ShaperFrequency(_)) {
+                            "frequency"
+                        } else {
+                            "damping"
+                        },
+                        ax.to_ascii_uppercase()
+                    )),
+                    (StateRef::ShaperFrequency(_), Some(s)) => num(s.frequency),
+                    (_, Some(s)) => num(s.damping),
+                }
+            }
         }
     }
 }

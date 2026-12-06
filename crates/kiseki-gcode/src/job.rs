@@ -584,6 +584,10 @@ impl Job {
         // `SET_VELOCITY_LIMIT` lasts one job: the config's toolhead limits
         // at its start and again at its end (user decision 2026-12-02).
         m.reset_toolhead_limits();
+        // Shapers changed by the job last only for the job: those in force
+        // now come back at its end, on every path (user decision 9 of
+        // `docs/resonance-measurement-proposal.md`, 2026-12-06).
+        let shapers = m.shapers();
         let mut r = Runner {
             m,
             it: Interpreter {
@@ -593,6 +597,7 @@ impl Job {
                 in_job: true,
                 print_area: self.print_area,
                 objects: Some(self.handle.objects.clone()),
+                moves_before_job: m.last_queued_move().0,
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),
@@ -632,6 +637,14 @@ impl Job {
         if !matches!(m.state(), State::Faulted(_)) {
             r.all_off();
         }
+        // After the heaters and fans are off, so that nothing can delay
+        // them. Every end comes here with the queue empty (done: drained;
+        // cancel and error: stopped; fault: dropped), so this replaces
+        // the settings at once, Faulted included; else it waits for rest.
+        if let Err(e) = m.restore_shaping(shapers) {
+            r.output
+                .push(format!("warning: input shapers not restored: {e}"));
+        }
         // The job is the command an abort raised during it was meant for:
         // it ends with the job (review finding 1), as a console line's
         // ends with the line. Never cleared while a halt is pending.
@@ -661,6 +674,7 @@ impl Job {
         r.it.stretch = None;
         r.it.retraction_depth = 0.0;
         r.it.in_job = false;
+        r.it.moves_before_job = 0;
         r.it.print_area = PrintArea::NoJob;
         // Firmware retraction is forgotten with the job: the console
         // starts unretracted, without a hop.

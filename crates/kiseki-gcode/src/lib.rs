@@ -1693,6 +1693,10 @@ pub struct Interpreter {
     /// retraction adds, any forward E takes off. A dropped stretch replays
     /// its change ([`objects`]).
     pub retraction_depth: f64,
+    /// The machine's move count ([`Machine::last_queued_move`]) when the
+    /// running job started: `printer.last_move.cruise` reads only a move
+    /// queued after it (0 outside a job: any move).
+    pub moves_before_job: u64,
 }
 
 /// The check a macro makes between its steps ([`Interpreter::macro_check`]).
@@ -1748,6 +1752,7 @@ impl Default for Interpreter {
             objects: None,
             stretch: None,
             retraction_depth: 0.0,
+            moves_before_job: 0,
         }
     }
 }

@@ -66,7 +66,7 @@ pub use machine::{
     AdvanceLimits, Calibration, ClearedFault, DeviceStatus, DrainTicket, EndstopStatus,
     FORCE_MOVE_SPEED, HaltPendingHold, Machine, MachineLink, MachineOptions, MotorPosition,
     MoveReport, OpenOptions, Position, RANGE_WAIT_MAX, RANGE_WAIT_POLL, RangeWait, RecoverGate,
-    ShapedLimits, State, Status, TempWait, TemperatureSource, ToolheadLimits, can_ids,
+    ShapedLimits, Shapers, State, Status, TempWait, TemperatureSource, ToolheadLimits, can_ids,
     claim_devices, device_claims, lock_out_cause, open_links, open_links_report, open_links_with,
 };
 pub use queue::{

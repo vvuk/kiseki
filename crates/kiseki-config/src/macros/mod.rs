@@ -971,6 +971,40 @@ impl Scope for Names<'_> {
                 )?;
                 st(StateRef::SensorTemp((*n).into()))
             }
+            [
+                "toolhead",
+                f @ ("velocity" | "accel" | "square_corner_velocity"),
+            ] => st(StateRef::Toolhead(match *f {
+                "velocity" => 0,
+                "accel" => 1,
+                _ => 2,
+            })),
+            ["last_move", "cruise"] => st(StateRef::LastMoveCruise),
+            [
+                "shaper",
+                a @ ("x" | "y"),
+                f @ ("type" | "frequency" | "damping"),
+            ] => {
+                let i = usize::from(*a == "y");
+                st(match *f {
+                    "type" => StateRef::ShaperType(i),
+                    "frequency" => StateRef::ShaperFrequency(i),
+                    _ => StateRef::ShaperDamping(i),
+                })
+            }
+            [
+                "config",
+                "kinematics",
+                f @ ("max_velocity" | "max_accel" | "square_corner_velocity"),
+            ] => {
+                let k = &cfg.kinematics;
+                let v = match *f {
+                    "max_velocity" => k.max_velocity,
+                    "max_accel" => k.max_accel,
+                    _ => k.square_corner_velocity,
+                };
+                Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
+            }
             ["config", "axes", a, f @ ("min" | "max")] if axis_of(a, false).is_some() => {
                 let ax = cfg.axes.iter().find(|x| x.axis.name() == *a);
                 let ax = ax.ok_or_else(|| format!("`{full}`: no axis `{a}`"))?;
@@ -994,7 +1028,7 @@ impl Scope for Names<'_> {
                 Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
             }
             _ => Err(format!(
-                "unknown printer name `{full}` (printer.position.<x|y|z|e>, now.position.<x|y|z>, homed.<x|y|z>, state, job.state, gcode_offset.<x|y|z>, heaters.<name>.<temp|target>, fans.<name>.duty, sensors.<name>.temp, config.axes.<x|y|z>.<min|max>, config.extruder.<filament_diameter|nozzle_diameter>)"
+                "unknown printer name `{full}` (printer.position.<x|y|z|e>, now.position.<x|y|z>, homed.<x|y|z>, state, job.state, gcode_offset.<x|y|z>, heaters.<name>.<temp|target>, fans.<name>.duty, sensors.<name>.temp, toolhead.<velocity|accel|square_corner_velocity>, last_move.cruise, shaper.<x|y>.<type|frequency|damping>, config.axes.<x|y|z>.<min|max>, config.kinematics.<max_velocity|max_accel|square_corner_velocity>, config.extruder.<filament_diameter|nozzle_diameter>)"
             )),
         }
     }
