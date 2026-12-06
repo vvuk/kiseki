@@ -17,3 +17,6 @@ Facts from BTT's published schematic and pin diagram (saved in ~/proj/kiseki-doc
 - [ ] Trident config renamed/retargeted to the Manta (only toolhead 0 declared, ksk-mxnz) with pins from the user's config
 - [ ] AGENTS.md check lines, docs (target order mentions 'Octopus + EBB36' for the Trident), status
 - [ ] pre-power hwtest bean(s) for the Manta (board facts, as hwtest 074 for the Octopus)
+
+## Fact (user, 2026-12-05)
+Katapult on the Trident's Manta M8P V2.0 was rebuilt and reflashed with CONFIG_FLASH_SIZE=0x80000 (H723ZE, 512 KiB), 128 KiB application offset kept: it writes 0x08020000..0x08080000 (384 KiB). The Trident config sets the Katapult window setting added by ksk-b7tb accordingly once that lands.
