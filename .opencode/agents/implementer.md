@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: "Builds one feature or change end to end in its own jj workspace: code, tests, docs, beans, and its own green checks. Use for new capability and for safety-critical building. Use model deepseek-flash-latest instead for mechanical ports."
-model: openrouter/~deepseek/deepseek-pro-latest
+model: claude-agent/opus
 mode: subagent
 ---
 
@@ -35,5 +35,5 @@ Write the handoff note the brief names: what is built and how it is structured, 
 - Tests: your own validation is `cargo test-quick` (nextest, every test except the slow list) plus `cargo test --workspace --doc`; add the slow tests of an area only when your work touches it (`docs/development.md` "Slow tests"; `cargo nextest run --profile gate -E '...'`). Do NOT run Miri or `cargo test-gate` unless your brief says you are running the landing gate: they run once, on the rebased result, before `main` is advanced (`AGENTS.md` "Checks and tests").
 - The harness moves any command that runs longer than about 3 minutes to the background by itself, and your turn then ends on a wait. Keep each call under about 150 s: compile first (`cargo nextest run --workspace --no-run`, `cargo build`), then `cargo test-quick` in one call (about a minute); at the landing gate `cargo test-gate` in one call and each Miri line in a call of its own; firmware images one or a few per call. Several short calls still count as running the check once. If a call is backgrounded anyway, do not write a report or end your turn: wait for its result first, then continue.
 - Your final message is your last action: before sending it, confirm nothing of yours is still running (no background shell, monitor, watcher or child process). Send exactly one final report, never interim ones.
-- If you start a sub-agent, name its model (`deepseek-flash-latest` or `deepseek-pro-latest`); never let it inherit.
+- If you start a sub-agent, name its model (sonnet or opus); never let it inherit.
 - Reports: write the full report to the file your brief names; reply to the coordinator with a short summary only (what the brief asks for, exact check results, commit ids, file path). Say plainly what was not done or not verified.
