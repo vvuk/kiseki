@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T03:17:12Z
-updated_at: 2026-12-06T03:17:12Z
+updated_at: 2026-12-06T03:47:06Z
 parent: ksk-r7oy
 ---
 
@@ -16,3 +16,9 @@ Do: power-cycle the EBB36 and at once start a loop of `kiseki-device --can can0 
 Expected: no Fault InterruptPriority (before the fix: Shutdown, detail 22, at 1.005 s); the command is accepted. With the probe log: both (abridged; the full line ends 'NVIC lines 0..31 min 2 max 2 (0 not at their level, step events line None; first None)') 'interrupt priorities read back (boot ...)' and '(after start ...)' show SysTick 0, NVIC lines 0..31 min 2 max 2, 0 not at 2, first None.
 
 Implementation: ksk-azro
+
+
+
+## 2026-12-05 run attempt (not run)
+
+Image built from main dfff8148 (ELF sha256 3584fe9c...7daa) and copied to bigfoot, but bigfoot has no can0 (USB device on 1-1.1 went to DFU ~19:17 and did not return). No board step ran; stays todo. Raw: bench-results/RESULTS-hwtest-269.md.
