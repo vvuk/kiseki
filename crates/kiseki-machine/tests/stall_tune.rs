@@ -387,9 +387,49 @@ fn a_poor_clock_is_a_refusal_naming_the_limit() {
     sim.stop();
 }
 
-/// Z sensorless homing to max (the bed-side end is min): on an unhomed Z
-/// the default move would go toward the bed, so it needs an explicit
-/// DISTANCE; with one, or once Z homes to min, the refusal does not apply.
+/// An unhomed X without DISTANCE: refused before anything moves or is
+/// written, telling the user to place the carriage and pass a DISTANCE;
+/// with one the refusal does not apply, and once X is homed the default
+/// (half the axis) runs (`shared_uart_tune_samples_at_speed_...`).
+#[test]
+fn unhomed_x_needs_an_explicit_distance() {
+    let cfg = ender("tune-unhomed", true, true);
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
+    assert!(!m.homed()[0]);
+    let steps = sim.motor_steps();
+    let writes = sim.device(0).tmc().lock().unwrap().chips[X].writes.len();
+    let e = m.stall_tune(Axis::X, None).unwrap_err();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    let t = e.to_string();
+    assert!(
+        t.contains("X is not homed") && t.contains("by hand") && t.contains("DISTANCE"),
+        "{t}"
+    );
+    assert_eq!(sim.motor_steps(), steps, "nothing moved");
+    assert_eq!(
+        sim.device(0).tmc().lock().unwrap().chips[X].writes.len(),
+        writes,
+        "no register written"
+    );
+    assert_eq!(m.state(), State::Ready);
+    // An explicit DISTANCE passes this check (here refused later, as too
+    // short for the homing speed: the point is the reason changes).
+    let e = m.stall_tune(Axis::X, Some(-1.0)).unwrap_err();
+    assert!(!e.to_string().contains("not homed"), "{e}");
+    // Homed, then released (M84): unhomed again, the bare command refused.
+    m.home(&[Axis::X]).unwrap();
+    m.disable().unwrap();
+    m.enable().unwrap();
+    assert!(!m.homed()[0]);
+    let e = m.stall_tune(Axis::X, None).unwrap_err();
+    assert!(e.to_string().contains("X is not homed"), "{e}");
+    drop(m);
+    sim.stop();
+}
+
+/// Z sensorless homing to max (the bed-side end is min): an unhomed Z
+/// needs an explicit DISTANCE like every unhomed axis (the default would
+/// go toward the bed); with one the refusal does not apply.
 #[test]
 fn unhomed_z_homing_to_max_needs_an_explicit_distance() {
     let t = ender_z_switch()
@@ -413,14 +453,14 @@ fn unhomed_z_homing_to_max_needs_an_explicit_distance() {
     assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
     let t = e.to_string();
     assert!(
-        t.contains("toward the bed") && t.contains("explicit DISTANCE"),
+        t.contains("Z is not homed") && t.contains("DISTANCE"),
         "{t}"
     );
     assert_eq!(sim.motor_steps(), steps, "nothing moved");
     // An explicit DISTANCE passes this check (here refused later, as too
     // short for the Z homing speed: the point is the reason changes).
     let e = m.stall_tune(Axis::Z, Some(-1.0)).unwrap_err();
-    assert!(!e.to_string().contains("toward the bed"), "{e}");
+    assert!(!e.to_string().contains("not homed"), "{e}");
     drop(m);
     sim.stop();
 }

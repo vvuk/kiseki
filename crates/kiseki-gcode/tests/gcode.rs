@@ -443,11 +443,9 @@ fn force_move_moves_unhomed_and_unhomes() {
     sim.stop();
 }
 
-/// `STALLGUARD_TUNE` on the Ender 3 with X sensorless (shared UART): the
-/// reply has the SG_RESULT summary and a suggested threshold, X is unhomed
-/// afterwards (M114 says so), and a parse error names the usage.
-#[test]
-fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
+/// The Ender 3 test fixture with X sensorless (shared UART), spawned at
+/// `start` and brought up.
+fn stall_x_printer(name: &str, start: [f64; 3]) -> (Machine, SimPrinter) {
     let t =
         std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
             .unwrap()
@@ -458,7 +456,7 @@ fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
                 1,
             )
             .replacen("        second-speed 5\n", "", 1);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gcode-stallguard-tune");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("printer.kdl");
     std::fs::write(&f, t).unwrap();
@@ -476,12 +474,51 @@ fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
         &cfg,
         &SimOptions {
             clock: Some(kiseki_time::World::new(1)),
-            start: Some([30.0, 30.0, 4.0]),
+            start: Some(start),
             ..SimOptions::default()
         },
     )
     .unwrap();
-    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    (
+        Machine::start(cfg, links, MachineOptions::default()).unwrap(),
+        sim,
+    )
+}
+
+/// A refused `STALLGUARD_TUNE` (and a refused `FORCE_MOVE`) on an unhomed
+/// axis leaves the G-code layer's G92 offset as it was.
+#[test]
+fn refused_stallguard_tune_on_an_unhomed_axis_keeps_the_offset() {
+    let (m, sim) = stall_x_printer("gcode-stallguard-refused", [100.0, 100.0, 50.0]);
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G92 X50", 2).unwrap();
+    let before = it.logical(&m.queued_pose().unwrap(), 0);
+    match it.run_line(&m, "STALLGUARD_TUNE AXIS=X", 3) {
+        Err(GcodeError::Machine {
+            source: MachineError::Refused(t),
+            ..
+        }) => assert!(t.contains("X is not homed"), "{t}"),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(it.logical(&m.queued_pose().unwrap(), 0), before);
+    assert!(it.run_line(&m, "FORCE_MOVE X=1e300", 4).is_err());
+    assert_eq!(it.logical(&m.queued_pose().unwrap(), 0), before);
+    // A force-move that ran resets the moved axis's offset.
+    it.run_line(&m, "FORCE_MOVE X=5", 5).unwrap();
+    let q = m.queued_pose().unwrap();
+    assert_eq!(it.logical(&q, 0), q[0]);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// `STALLGUARD_TUNE` on the Ender 3 with X sensorless (shared UART): the
+/// reply has the SG_RESULT summary and a suggested threshold, X is unhomed
+/// afterwards (M114 says so), and a parse error names the usage.
+#[test]
+fn stallguard_tune_replies_with_the_summary_and_a_suggestion() {
+    let (m, sim) = stall_x_printer("gcode-stallguard-tune", [30.0, 30.0, 4.0]);
     let mut it = Interpreter::default();
     it.run_line(&m, "M17", 1).unwrap();
     it.run_line(&m, "G28 X", 2).unwrap();

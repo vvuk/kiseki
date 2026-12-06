@@ -2801,7 +2801,8 @@ impl Machine {
 
     /// StallGuard tuning helper (G-code `STALLGUARD_TUNE`, docs/tmc2209.md
     /// "Tuning the threshold"): move sensorless axis `axis` by `distance`
-    /// mm (default: half the axis, away from the homing end; at most the
+    /// mm (default on a homed axis: half the axis, away from the homing
+    /// end; required on an unhomed axis, refused without one; at most the
     /// axis length, inside the limits if the axis is homed) at its homing
     /// speed, with the drivers set up exactly as for its homing (chopper,
     /// homing current; restored on every exit) and DIAG armed as the stop,

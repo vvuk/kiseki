@@ -218,7 +218,7 @@ pub enum Command {
         /// `AXIS=`.
         axis: Axis,
         /// `DISTANCE=`, mm, signed (`None`: half the axis, away from the
-        /// homing end).
+        /// homing end, on a homed axis; refused on an unhomed one).
         distance: Option<f64>,
     },
     /// BED_MESH_CALIBRATE, G29: over what.
@@ -1979,10 +1979,14 @@ impl Interpreter {
             }
             Command::ForceMove(d, speed) => {
                 // `force_move` waits for queued motion first (a flush point).
+                let was = m.homed();
                 let r = m.force_move(d, speed);
                 // A moved axis is unhomed, also after a fault or abort
                 // mid-move: its G92 offset no longer applies. A refusal
-                // that never started leaves the axis homed, offset kept.
+                // never started: the offsets stay as they were, also on an
+                // axis that was already unhomed (cleared only if the axis
+                // lost its homing).
+                let refused = matches!(r, Err(MachineError::Refused(_)));
                 let homed = m.homed();
                 // Z moved or may have: the hop is forgotten, also after a
                 // refusal that never started (the safe side, as for G28).
@@ -1990,7 +1994,7 @@ impl Interpreter {
                     self.hop = 0.0;
                 }
                 for (i, (v, h)) in d.iter().zip(homed).enumerate() {
-                    if v.is_some_and(|v| v != 0.0) && !h {
+                    if v.is_some_and(|v| v != 0.0) && !h && (was[i] || !refused) {
                         self.offset[i] = 0.0;
                         self.offset_applied[i] = 0.0;
                     }
@@ -2003,12 +2007,15 @@ impl Interpreter {
             }
             Command::StallGuardTune { axis, distance } => {
                 // A flush point like G28 (`stall_tune` waits for the queue).
+                let i = axis.index();
+                let was = m.homed()[i];
                 let r = m.stall_tune(axis, distance);
                 // The axis is unhomed after the move (also after a fault
                 // mid-move); its G92 offset no longer applies. A refusal
-                // leaves the homed state as it was.
-                let i = axis.index();
-                if !m.homed()[i] {
+                // moved nothing and leaves the homed state as it was: the
+                // offsets stay, also on an axis that was already unhomed.
+                let refused = matches!(r, Err(MachineError::Refused(_)));
+                if !m.homed()[i] && (was || !refused) {
                     self.offset[i] = 0.0;
                     self.offset_applied[i] = 0.0;
                     if axis == Axis::Z {

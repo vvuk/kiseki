@@ -198,8 +198,9 @@ bed); a bed mesh needs `xy-position`.
 
 Sensorless homing: the stall `threshold` depends on the motor current, so
 tune it at the current you home with. `STALLGUARD_TUNE AXIS=X` helps: with
-the carriage away from the ends, it moves the axis (default half its
-length, away from the homing end; `DISTANCE=` signed mm) at the homing speed
+the carriage away from the ends, it moves the axis (`DISTANCE=` signed
+mm; on a homed axis the default is half its length, away from the homing
+end; an unhomed axis needs `DISTANCE`) at the homing speed
 and current, reads the driver's StallGuard value during the move, and
 prints the lowest, highest and mean reading with a suggested `threshold`
 (a quarter of the lowest reading). Then home a few times at that value and
@@ -208,9 +209,9 @@ not know where the carriage is: only the configured `threshold` stops
 the move at an end. If DIAG fires running free and you lower the
 threshold to get readings, the move can run into the end and the motor
 grinds there; readings taken then are not valid, and the helper cannot
-tell. So position the carriage by hand and pass a short explicit
-`DISTANCE` well inside the free travel. An unhomed Z that homes to max
-needs an explicit `DISTANCE` (the default would move it toward the bed). It does not work for driver
+tell. So on an unhomed axis the helper refuses to move without
+`DISTANCE`: position the carriage by hand and pass a short signed
+`DISTANCE` well inside the free travel. It does not work for driver
 modules on socket lines with their own wire (Octopus, Manta): those
 cannot be read while moving yet. `current=` lowers the current of all
 the axis's motors (both belt motors on CoreXY) for the homing, which also

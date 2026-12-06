@@ -713,17 +713,15 @@ impl Inner {
         };
         let span = ac.max - ac.min;
         let ai = axis.index();
-        // An unhomed Z that homes to max: the default (away from the homing
-        // end) moves toward the nozzle-bed contact from an unknown
-        // position, with only Z StallGuard (unreliable on lead screws) as
-        // the stop. Homing never moves an unhomed Z that way; neither does
-        // a default here.
-        if distance.is_none() && axis == Axis::Z && !self.homed[ai] && dir > 0.0 {
-            return Err(refuse(
-                "Z is not homed and homes to max, so the default move would go toward the bed from an unknown position: position Z by hand and pass an explicit DISTANCE well inside the free travel".into(),
-            ));
+        // An unhomed axis has no default: from an unknown position half the
+        // axis can run into either end (or, for a Z that homes to max, the
+        // nozzle into the bed) with only StallGuard as the stop.
+        if distance.is_none() && !self.homed[ai] {
+            return Err(refuse(format!(
+                "{axis} is not homed, so there is no safe default move from an unknown position: place the carriage by hand well inside the travel and pass a short signed DISTANCE (mm) that stays clear of both ends"
+            )));
         }
-        // Default: away from the homing end, half the axis.
+        // Default on a homed axis: away from the homing end, half the axis.
         let d = distance.unwrap_or(-dir * span / 2.0);
         if !d.is_finite() || d == 0.0 || d.abs() > span {
             return Err(refuse(format!(
