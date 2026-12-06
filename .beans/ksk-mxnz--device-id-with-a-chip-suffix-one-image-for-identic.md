@@ -17,6 +17,6 @@ Decided by the user:
 - [ ] board/config: the suffix flag, validation (full id must be prefix-xxxx, hex), build options take the prefix only
 - [ ] build-fw/flash: expected come-back id computed from the board's uid_hash / --katapult-uuid; --print shows it
 - [ ] duplicate suffixes on one bus are caught (twin detection) with a clear message
-- [ ] trident config: second toolhead device (toolhead 0 = 1c5d71fffcd7 -> trident-ebb36-1c5d, toolhead 1 = 7572a3173ee8 -> trident-ebb36-7572), what each toolhead's parts are is for the user to confirm
+- [ ] trident config: declare only toolhead 0 for now (user, 2026-12-05): Katapult 1c5d71fffcd7 -> id trident-ebb36-1c5d with the chip suffix; toolhead 1 (7572a3173ee8 -> trident-ebb36-7572) is flashed with the same image but not declared
 - [ ] docs (config.md, board-definition.md, user guide flashing/config), sim coverage
 - [ ] hwtest bean
