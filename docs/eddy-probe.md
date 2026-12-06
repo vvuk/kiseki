@@ -843,11 +843,14 @@ stop failure is misread only for a trigger within the conversion error
 and the step is queued whole, so the travel is bounded by the step
 whatever the stop path does. A motor stopped short or a trigger earlier
 in the step (the motor ran on to its end) still faults, as does any
-other unconfirmed stop. On the simulator the case comes from a trigger
-after the step's wait has ended, between the mainboard's disarm and the
-eddy device's: the relayed stop finds nothing armed on the mainboard
-(`eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes`;
-the disarm order is bean ksk-38qu).
+other unconfirmed stop. The case came from a trigger after the step's
+wait had ended, between the mainboard's disarm and the eddy device's:
+the relayed stop found nothing armed on the mainboard. Since ksk-38qu
+the sensor device is disarmed first (`docs/triggered-stops.md`), which
+closes that gap: the same timing now ends with an ordinary trigger
+(`eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes`
+sweeps it). The exception stays for a stop lost on its way to the motor
+device; its predicate has unit tests (`at_rest_tests`).
 
 Cost: the far move runs at the homing speed without a pause; below the
 entry height each step stops, reads for 20 ms plus the stream delay, and

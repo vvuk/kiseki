@@ -210,7 +210,7 @@ defects.
 | ksk-l02j | clock-rate estimates on the SKR disagree between runs more than expected |
 | ksk-zp13 | no addressable-LED driver on the H723 |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
-| ksk-38qu | a trigger that arrives after a triggered move's wait loop has ended can reach a motor device already disarmed (`StopUnconfirmed`) |
+| ksk-38qu | a trigger after a triggered move's wait loop ended could reach a motor device already disarmed (`StopUnconfirmed`); fixed on the simulator (the sensor device is disarmed first), hardware confirmation open |
 | ksk-y5oo | the Eddy USB's clock model is 2 to 5 times less certain than the SKR's |
 | ksk-1afb | residual shutdown and halt races in `kiseki-printer` |
 | ksk-tx09 | unbounded clock waits inside Embassy's init can keep the link down on a chip fault |

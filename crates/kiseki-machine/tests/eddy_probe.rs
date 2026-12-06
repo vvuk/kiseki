@@ -921,7 +921,8 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
 /// height, so the probe can trigger when a step's motion is almost over.
 /// Every start must home. (Hardware session 2026-12-02: 1 of 16 homings
 /// faulted with `StopUnconfirmed`; this sweep does NOT reach that case,
-/// it guards the ordinary end-of-step triggers. The case itself is
+/// it guards the ordinary end-of-step triggers. That case, closed by
+/// ksk-38qu, is
 /// `eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes`.)
 #[test]
 fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
@@ -1338,52 +1339,39 @@ fn trigger_after_step_end(delay: Duration) -> (Result<Vec<HomingReport>, Machine
 }
 
 /// The hardware event of 2026-12-02 (ksk-94fx review finding 3a): the
-/// eddy probe triggers after the approach step's wait has ended, between
-/// the mainboard's disarm and the eddy device's (the mainboard's replies
-/// slowed to 10 ms widen that window). The relayed stop finds nothing
-/// armed on the mainboard, so the step reports `StopUnconfirmed([0])`
-/// with every motor at its planned end. That is taken as the end of the
-/// approach: Z homes from the stationary reading, the event is in the
-/// report's notes, and the true height agrees. (Deleting the at-rest
-/// branch makes this a machine fault.) Delays of 45 to 54 ms all give
-/// this case on this simulator; 50 ms is the middle.
+/// eddy probe triggers after the approach step's wait has ended, while the
+/// devices are being disarmed (the mainboard's replies slowed to 10 ms
+/// widen that window). When the mainboard was disarmed first, the relayed
+/// stop found nothing armed there and the step reported
+/// `StopUnconfirmed([0])` (taken as the end of the approach by the at-rest
+/// branch, with a note); delays of 45 to 54 ms gave that case on this
+/// simulator. ksk-38qu disarms the eddy device first, so that gap is gone:
+/// over the same delays the approach ends by an ordinary trigger or the
+/// stationary reading, never `StopUnconfirmed`, and Z homes at the true
+/// height. The at-rest branch stays for a stop that is lost on its way;
+/// its predicate is covered by `at_rest_tests` in `src/eddy_probe.rs`.
 #[test]
 fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
-    let (r, gap, trig) = trigger_after_step_end(Duration::from_millis(50));
-    let r = r.unwrap_or_else(|e| panic!("{e}"));
-    println!("{:?}", r[0].notes);
-    // No note means the approach ended by an ordinary trigger (the
-    // timing window moved): say so with what came back.
-    assert_eq!(
-        r[0].notes.len(),
-        1,
-        "expected the at-rest StopUnconfirmed note; got {}: the trigger came {}; re-sweep the delay (45 to 54 ms when written). Report: {r:?}",
-        if r[0].notes.is_empty() {
-            "no note".to_string()
-        } else {
-            format!("{:?}", r[0].notes)
-        },
-        if r[0].notes.is_empty() {
-            "as an ordinary Triggered (stop latency {:?})"
-        } else {
-            "with other notes"
-        }
-        .replace("{:?}", &format!("{:?}", r[0].approaches[0].stop_latency))
-    );
-    assert!(
-        r[0].notes[0].contains("after the motors had finished the step")
-            && r[0].notes[0].contains("StopUnconfirmed"),
-        "{:?}",
-        r[0].notes
-    );
-    // The coil was put 20 um below the trigger height: the stationary
-    // reading set Z there.
-    let m = r[0].eddy_probe.as_ref().unwrap();
-    let Some(MapHeight::Height(h)) = m.height else {
-        panic!("{m:?}")
-    };
-    assert!((h - (trig - 0.02)).abs() < HOME_TOL, "{h} vs {trig}");
-    assert!(gap > trig, "retracted after homing: {gap}");
+    for ms in [40, 45, 50, 54, 60] {
+        let (r, gap, trig) = trigger_after_step_end(Duration::from_millis(ms));
+        let r = r.unwrap_or_else(|e| panic!("{ms} ms: {e}"));
+        println!("{ms} ms: notes {:?}", r[0].notes);
+        assert!(
+            !r[0].notes.iter().any(|n| n.contains("StopUnconfirmed")),
+            "{ms} ms: {:?}",
+            r[0].notes
+        );
+        // The coil was put 20 um below the trigger height: Z homed there.
+        let m = r[0].eddy_probe.as_ref().unwrap();
+        let Some(MapHeight::Height(h)) = m.height else {
+            panic!("{ms} ms: {m:?}")
+        };
+        assert!(
+            (h - (trig - 0.02)).abs() < HOME_TOL,
+            "{ms} ms: {h} vs {trig}"
+        );
+        assert!(gap > trig, "{ms} ms: retracted after homing: {gap}");
+    }
 }
 
 /// ksk-k3gr (user decision 2026-12-02): Z homes from 200 mm above the bed

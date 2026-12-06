@@ -1123,6 +1123,11 @@ fn leftover_arming_is_recovered_before_the_next_move() {
     assert_eq!(rep.outcome, Outcome::NotTriggered);
 }
 
+/// Members still moving at the hard deadline: the motor devices get a
+/// stop before any disarm (review of ksk-38qu, finding 6: with the sensor
+/// device disarmed first, their stop otherwise waited behind the sensor's
+/// disarm, a full request timeout if the sensor had gone silent), so they
+/// record a stop message, not the disarm.
 #[test]
 fn members_still_moving_at_the_hard_deadline_are_reported() {
     let mut r = relayed_rig();
@@ -1149,5 +1154,136 @@ fn members_still_moving_at_the_hard_deadline_are_reported() {
     });
     r.sims[0].freeze_clock(false);
     assert_eq!(rep.outcome, Outcome::StoppedAtDeadline);
-    assert_eq!(rep.stops[0].cause, StopCause::Disarm);
+    assert_eq!(rep.stops[0].cause, StopCause::StopMessage);
+}
+
+/// Sets `flag` when a `group/disarm` request is sent on the link.
+struct DisarmWatch {
+    inner: MemLink,
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+struct DisarmWatchTx {
+    inner: MemTx,
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+impl LinkTx for DisarmWatchTx {
+    type Error = MemError;
+    fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
+        if let Ok((h, _)) = split(msg)
+            && h.key == GroupDisarmEp::REQ_ID
+        {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+        self.inner.send(msg)
+    }
+}
+impl Link for DisarmWatch {
+    type Error = MemError;
+    fn mtu(&self) -> usize {
+        self.inner.mtu()
+    }
+    fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+        self.inner.send(m)
+    }
+    fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, MemError> {
+        self.inner.try_recv(b)
+    }
+}
+impl BlockingLink for DisarmWatch {
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+        self.inner.recv_timeout(b, t)
+    }
+}
+impl SplitLink for DisarmWatch {
+    type Tx = DisarmWatchTx;
+    type Rx = <MemLink as SplitLink>::Rx;
+    fn split(self) -> (DisarmWatchTx, Self::Rx) {
+        let (tx, rx) = self.inner.split();
+        (
+            DisarmWatchTx {
+                inner: tx,
+                flag: self.flag,
+            },
+            rx,
+        )
+    }
+}
+
+/// ksk-38qu: a trigger in the gap between the end of the wait loop and the
+/// disarm. The sensor's input closes the moment the host sends the first
+/// `group/disarm` (to any device), after the members have finished their
+/// travel: an eddy probe resting at its trigger height, crossing it by
+/// noise. Disarming the motor device first let the relayed stop reach it
+/// with no arming left (`StopUnconfirmed([0])`). The sensor is disarmed
+/// first now: a trigger that fires before its disarm is in front of the
+/// disarm ack on the sensor's link, so the relay has queued the stop to the
+/// motor device before the host sends that device's disarm, and the motor
+/// device records a real stop (`StopMessage`, motors at rest). Both link
+/// orders of delay.
+#[test]
+fn trigger_between_the_wait_and_the_disarm_is_a_confirmed_stop() {
+    for (motor_us, sensor_us) in [(1500u64, 1000u64), (500, 4000), (4000, 500)] {
+        let clock = World::new(motor_us + sensor_us);
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut hub = Hub::new();
+        let mut sims = Vec::new();
+        let mut links = Vec::new();
+        for (i, (drift, us)) in [(75.0, motor_us), (-120.0, sensor_us)].iter().enumerate() {
+            let (h, d) = link_pair(&clock, 255, i as u64);
+            h.delay_handle().set(Duration::from_micros(*us));
+            d.delay_handle().set(Duration::from_micros(*us));
+            sims.push(spawn_virtual(
+                d,
+                SimConfig {
+                    drift_ppm: *drift,
+                    initial_tick: 0xC000_0000u32.wrapping_add(3000 * i as u32),
+                    ..SimConfig::default()
+                },
+            ));
+            links.push(
+                hub.attach(DisarmWatch {
+                    inner: h,
+                    flag: flag.clone(),
+                })
+                .unwrap(),
+            );
+        }
+        let mut devs: Vec<Device<RigLink>> = links
+            .into_iter()
+            .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
+            .collect();
+        let f = flag.clone();
+        sims[1].set_input(
+            0,
+            InputSource::Custom(kiseki_sim::InputFn(Arc::new(move || {
+                f.load(Ordering::SeqCst)
+            }))),
+        );
+        let mv = TriggeredMove::new(
+            GroupRef { group: 7, seq: 1 },
+            members(0, &[0, 1], &homing_move(1000)),
+            trigger_on(1),
+        );
+        let rep = run_ok(&mv, &mut devs, Some(&hub));
+        println!(
+            "links {motor_us}/{sensor_us} us: {:?}, stops {:?}",
+            rep.outcome, rep.stops
+        );
+        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(rep.outcome, Outcome::Triggered, "{motor_us}/{sensor_us}");
+        assert_eq!(rep.stops.len(), 1);
+        assert_eq!(
+            (rep.stops[0].device, rep.stops[0].cause),
+            (0, StopCause::StopMessage)
+        );
+        for m in &rep.motors {
+            // At rest: the whole travel was done before the trigger.
+            assert_eq!(m.final_position, m.planned_end);
+        }
+        assert!(devs[0].client.clear_fault().unwrap().is_none());
+        assert!(devs[1].client.clear_fault().unwrap().is_none());
+    }
 }

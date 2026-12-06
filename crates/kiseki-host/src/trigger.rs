@@ -438,10 +438,10 @@ where
             start_position: p.position,
         });
     }
-    let mut involved = motor_devs.clone();
-    if !involved.contains(&sensor) {
-        involved.push(sensor);
-    }
+    // The sensor device first: the disarm goes out in this order (see
+    // `Guard::disarm`).
+    let mut involved = vec![sensor];
+    involved.extend(motor_devs.iter().copied().filter(|&d| d != sensor));
     if !remote.is_empty() {
         mv.keepalive.validate()?;
     }
@@ -464,8 +464,12 @@ where
         &remote,
         idle,
     );
-    if res.is_err() {
-        // Never leave a started move running: stop before disarming.
+    if res.as_ref().map_or(true, |w| w.timed_out) {
+        // Never leave a started move running: stop before disarming. Also
+        // at the hard deadline with members still moving, so their stop
+        // does not wait behind the sensor device's disarm (sent first). The
+        // stop is queued without waiting on any link, so a trigger's
+        // relayed stop still reaches each motor device before its disarm.
         guard.stop_members();
     }
     let acks = guard.disarm();
@@ -687,6 +691,18 @@ where
 
     /// Disarm every involved device (a device-side disarm also stops member
     /// motors that still move) and remove the route.
+    ///
+    /// In `involved` order, the sensor device first (ksk-38qu): once its
+    /// disarm is acknowledged no trigger can fire any more, and a trigger
+    /// that fired before it is in front of the ack on the sensor's link, so
+    /// the relay has already queued its stop on every motor link (the
+    /// reader posts the stop before it hands the message on, and a client
+    /// send writes the queued priority messages first). Each motor device
+    /// therefore sees the stop before its own disarm and records a real
+    /// stop, also when its motors had finished (a probe at rest crossing
+    /// its threshold after the wait loop ended). Motor devices first left
+    /// a gap in which such a stop met a device with no arming
+    /// ([`Outcome::StopUnconfirmed`]).
     fn disarm(&mut self) -> Vec<(usize, Result<DisarmAck, HostError>)> {
         self.armed = false;
         let mut acks = Vec::new();

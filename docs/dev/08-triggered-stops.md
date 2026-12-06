@@ -201,7 +201,8 @@ flowchart LR
   simulator; through the relay on the Ender 3 it ran with the stepped
   approach (40 of 40 at 3 mm/s and 20 of 20 at 5 mm/s after the per-device
   clock limit and the at-rest stop fix; earlier runs faulted 2 of 9 and 1 of
-  16, ksk-38qu open); the continuous approach is simulator only (chapter 12;
+  16; the disarm order that left that gap is fixed on the simulator,
+  ksk-38qu, not yet confirmed on hardware); the continuous approach is simulator only (chapter 12;
   [`docs/rp2040.md`](../rp2040.md)).
 * **Bus choice.** The probe's I2C bus pins are chosen when the firmware is
   built (`KISEKI_EDDY_PROBE`, or a board-level `eddy-probe` as on the Eddy

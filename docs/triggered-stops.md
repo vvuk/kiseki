@@ -288,11 +288,25 @@ groups}`.
      other error fail the move;
   6. waits for the trigger and a stop report from every motor device, a
      fault, or the planned end plus `settle` (50 ms) with all members idle;
-  7. on any error, first sends `group/stop` to every motor device; then, on
+  7. on any error, and at the hard deadline with members still moving,
+     first queues `group/stop` to every motor device (without waiting on
+     any link, so the ordering below still holds); then, on
      every exit (a drop guard covers panics and early returns), disarms
      every device, which also stops members still moving; the acks are the
      authoritative trigger and stop ticks; a device that does not answer is
-     listed in `unreachable`;
+     listed in `unreachable`. The sensor device is disarmed first
+     (ksk-38qu): after its ack no trigger can fire, and a trigger that
+     fired before it is in front of the ack on the sensor's link, so the
+     relay has already queued the stop on every motor link (the reader
+     queues it before handing the message on, and the client's next send
+     on a link writes queued priority messages first). Each motor device
+     thus gets the stop before its own disarm and records a real stop
+     (`StopMessage`), also with its motors already at rest (a probe
+     resting at its trigger height that crosses it after the wait loop
+     ended). With the motor devices disarmed first, such a stop met a
+     device with no arming and the move ended `StopUnconfirmed`
+     (simulator test
+     `trigger_between_the_wait_and_the_disarm_is_a_confirmed_stop`);
   8. for a spanning group, takes `post_samples` (8) more clock samples on
      every involved device, so the trigger instant lies between samples;
   9. reads every member's final position and checks it bit-exactly against
@@ -301,7 +315,7 @@ groups}`.
   `AlreadyTriggered`, `Fault(f)`, `StopUnconfirmed(devices)` when the
   trigger fired but a motor device recorded no real stop, or
   `StoppedAtDeadline` when members were still moving at the hard deadline
-  and the disarm stopped them), `recovered` leftovers, the sensor's
+  and the stop of step 7 stopped them), `recovered` leftovers, the sensor's
   trigger tick, `reference_uncertainty` (sensor plus worst motor device
   clock uncertainty at the trigger instant; zero for a local group), and
   per motor: the trigger tick converted to its device, the position at that
