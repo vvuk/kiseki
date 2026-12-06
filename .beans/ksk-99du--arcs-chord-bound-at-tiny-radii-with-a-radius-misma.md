@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: low
 created_at: 2026-12-06T18:43:10Z
-updated_at: 2026-12-06T18:43:10Z
+updated_at: 2026-12-06T18:55:06Z
 parent: ksk-ppoi
 ---
 
@@ -16,3 +16,5 @@ Two nits left by the delta review of ksk-arnf (G2/G3 arcs), neither a hazard (ev
 
 - [ ] bound at tiny radii with a blended radius: fix or document
 - [ ] full-turn rule for an end at the start's angle: decide, document, test
+
+Note (2026-12-06): docs/user/07-supported-gcode.md "Arcs" now states both behaviours as they are (up to about 0.012 mm under 0.1 mm radius with an end off the circle; a full spiral turn for an end exactly in the start's direction). What remains here is whether to change them.

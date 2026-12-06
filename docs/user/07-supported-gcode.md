@@ -38,12 +38,14 @@ A bad word on a known command is an error whatever the policy
 
 No firmware retraction (`G10`, `G11`), no inches, no plane selection:
 arcs are always in the XY plane, `G18` and `G19` are errors
-(`G18: only the XY plane (G17) is supported for arcs`).
+(`G18: only the XY plane (G17) is supported for arcs`). They stop a print
+job whatever the unknown-command policy says, since arcs after them would
+be drawn in the wrong plane.
 
 ### Arcs
 
 An arc is refused, with nothing of it moved and the position, `E` and `F`
-unchanged, when:
+unchanged (a refused `G1` keeps its new `F`; a refused arc does not), when:
 
 * it has neither `I`/`J` nor `R`, or both; or `R0`;
 * `R` is given and the end equals the start (a full circle needs `I`/`J`);
@@ -57,16 +59,33 @@ unchanged, when:
   are inside;
 * X or Y (or Z, when given) is not homed.
 
-`K` is an error (no other plane). Arcs need X and Y homed even in `G91`.
-An arc is cut into at most 1024 straight moves; only an arc of a radius
-of more than about 2 m would need more. An arc that stays within 0.01 mm
-of the straight line between its ends (a very large `R`, say) is one
-straight move.
+`K` is an error (no other plane). Arcs need X and Y homed even in `G91`
+and even when the line names only one of them, because the whole arc is
+checked against the axis limits before it starts.
+
+The straight moves an arc is cut into stay within 0.01 mm of the true arc.
+This tolerance is fixed: there is no config setting or command for it. Two
+exceptions:
+
+* An arc is cut into at most 1024 moves. Only an arc of a radius of more
+  than about 2 m (for a full circle) would need more; it is still drawn,
+  in 1024 moves that lie further than 0.01 mm from the arc, not refused.
+* An `I`/`J` arc of a radius under about 0.1 mm whose end is off the
+  circle (see the 0.05 mm allowance above) can lie up to about 0.012 mm
+  from the path.
+
+An arc that stays within 0.01 mm of the straight line between its ends (a
+very large `R`, say; `R` has no upper limit) is one straight move.
+
+The 0.05 mm allowances and the 0.0001 mm below are fixed as well.
 
 With `I`/`J`, an end within 0.0001 mm of the start counts as the start: a
 full circle. An end further away, however little, is an arc to that end:
 just ahead of the start in the direction of travel a tiny arc, just behind
-it almost a full circle.
+it almost a full circle. The 0.0001 mm is a distance, whatever the radius.
+An end exactly in the start's direction from the centre but nearer to or
+further from it (by more than 0.0001 mm, at most 0.05 mm) is a full turn
+too, one that spirals in or out to the end.
 
 A live G-code offset change (`SET_GCODE_OFFSET`, the web Z buttons) made
 while an arc is being queued applies from the next line after the arc; the
@@ -84,6 +103,8 @@ In a print job an arc does not hold up the job's controls: pause, cancel
 and console lines are taken between the arc's pieces as between lines. A
 cancel drops the rest of the arc; after a pause, resume runs the rest of
 the same arc and it ends exactly where the line says, with the line's `E`.
+While paused partway through an arc, the job's progress already counts the
+arc's line as done (a pause inside a macro does the same).
 
 ```text
 G2 X130 Y100 R10: refused (...): G2: radius 10 is too small: start and end are 30 mm apart
