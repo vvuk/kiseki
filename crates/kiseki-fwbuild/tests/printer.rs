@@ -261,7 +261,7 @@ fn can_flash_plan() {
 #[test]
 fn refusals() {
     // an unknown device, with a suggestion
-    let f = repo().join("configs/printers/trident-octopus-ebb36.kdl");
+    let f = repo().join("configs/printers/trident-manta-ebb36.kdl");
     let e = plan_file(&f, "--device tol").unwrap_err();
     assert!(
         e.contains("no device `tol`")

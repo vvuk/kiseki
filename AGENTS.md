@@ -38,7 +38,8 @@ Where it stands, in short (the full account, with the hwtest numbers, is
   It has printed simple G-code files (a square, a cube) without issues;
   nothing more has been printed. The EBB36 (CAN) and Octopus H723 images build
   and have never run.
-- Hardware target order: SKR Ender 3, then Voron Trident (Octopus + EBB36),
+- Hardware target order: SKR Ender 3, then Voron Trident (Manta M8P V2.0 +
+  EBB36; the Octopus H723 stays a supported board without a printer),
   then Sovol Zero.
 - Not built: extensions, the object model, API tokens.
 
@@ -247,20 +248,22 @@ board, config or device is added:
 cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/dev/null \
   && cargo build-fw btt-ebb36-v1.2 --board --print >/dev/null \
   && cargo build-fw btt-octopus-v1.1-h723 --board --print >/dev/null \
+  && cargo build-fw btt-manta-m8p-v2.0 --board --print >/dev/null \
   && cargo build-fw btt-eddy-usb --board --print >/dev/null
 cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print >/dev/null \
-  && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print >/dev/null
+  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print >/dev/null
 # the flash plan (dry run: touches no board, runs no probe-rs)
 cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print | grep -q 'method        katapult' \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print | grep -q 'method        rp2040-rom' \
-  && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
+  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --flash --print | grep -q 'method        katapult' \
+  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
 # one real image through the tool, the tightest (EBB36 CAN, 72 % of its 85 % budget with logging off)
-cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool
 ```
 
 Firmware (when the change touches what `fw/` builds): every image (each

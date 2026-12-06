@@ -13,7 +13,7 @@ Implementation: ksk-tpbz (audit finding 10: `socketcan_io.rs` treats `ErrorKind:
 - [ ] **Closes:** ksk-tpbz, finding 10 on hardware.
 - **Equipment:** the Trident: Octopus H723 on USB and the EBB36 on CAN
   through a USB-CAN adapter on the host (`can0`), as
-  `trident-octopus-ebb36.kdl` expects. Bring-up needs both devices, so the
+  `trident-manta-ebb36.kdl` expects. Bring-up needs both devices, so the
   EBB36 alone cannot run this config. hwtest 076 done first.
 - **Setup:** `can0` up at the configured bitrate; Common setup.
 - **Do:** a signal sent to the process (`kill -INT <pid>`) goes to any
@@ -31,7 +31,7 @@ Implementation: ksk-tpbz (audit finding 10: `socketcan_io.rs` treats `ErrorKind:
   and library functions by signal handlers").
 
   ```sh
-  kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl \
+  kiseki-printer --config configs/printers/trident-manta-ebb36.kdl \
       exec 'G4 P90000' & PID=$!
   sleep 5                                    # past bring-up
   for i in $(seq 1 200); do

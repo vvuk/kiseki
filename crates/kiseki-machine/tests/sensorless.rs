@@ -20,10 +20,10 @@ const GCONF: u8 = 0x00;
 const SPREAD: u32 = 1 << 2;
 
 fn trident() -> kiseki_config::PrinterConfig {
-    config("trident-octopus-ebb36.kdl")
+    config("trident-manta-ebb36.kdl")
 }
 
-/// Motor indices of belt-a, belt-b on the Octopus (MOTOR0, MOTOR1).
+/// Motor indices of belt-b, belt-a on the Manta (M1, M2).
 const AB: [usize; 2] = [0, 1];
 
 fn gconf_writes(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> Vec<u32> {
@@ -46,10 +46,11 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
         let t = t.lock().unwrap();
         for i in AB {
             let c = &t.chips[i];
-            assert_eq!(c.raw(0x40), 80, "SGTHRS motor {i}");
-            // TCOOLTHRS: TSTEP at half the homing speed, 25 mm/s on 40 mm
-            // pulleys = 0.625 rev/s x 200 full steps x 256: 12 MHz / 32000.
-            assert_eq!(c.raw(0x14), 375, "TCOOLTHRS motor {i}");
+            assert_eq!(c.raw(0x40), 100, "SGTHRS motor {i}");
+            // TCOOLTHRS: TSTEP at half the homing speed, 20 mm/s on 40 mm
+            // pulleys = 0.5 rev/s x 200 full steps x 256: 12 MHz / 25600,
+            // 468.75 rounded.
+            assert_eq!(c.raw(0x14), 469, "TCOOLTHRS motor {i}");
             assert_eq!(c.raw(0x13), 0, "TPWMTHRS motor {i}");
             assert!(c.raw(GCONF) & SPREAD != 0, "prints in SpreadCycle");
         }
@@ -58,14 +59,14 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
     assert_eq!(reps.len(), 2);
     for r in &reps {
         assert_eq!(r.approaches.len(), 1, "one approach: {r:?}");
-        // Local stop (DIAG and motors on the Octopus): tiny overshoot.
+        // Local stop (DIAG and motors on the Manta): tiny overshoot.
         assert!(r.approaches[0].overshoot < 0.05, "{r:?}");
     }
     // Physically at position - retract on both axes: the stop covered A
     // and B (a motor that kept running would have moved the head off).
     let th = sim.toolhead();
-    assert!((th[0] - 295.0).abs() < 0.05, "{th:?}");
-    assert!((th[1] - 295.0).abs() < 0.05, "{th:?}");
+    assert!((th[0] - 240.0).abs() < 0.05, "{th:?}");
+    assert!((th[1] - 240.0).abs() < 0.05, "{th:?}");
     let truths = sim.truths();
     assert!(truths.iter().any(|t| t.axis == Axis::X));
     assert!(truths.iter().any(|t| t.axis == Axis::Y));
@@ -106,8 +107,8 @@ fn a_stall_never_detected_ends_at_the_travel_bound_and_restores() {
     let g = gconf_writes(&sim, 0);
     assert_eq!(g.len(), 3, "restored after the failure: {g:x?}");
     assert!(g[2] & SPREAD != 0);
-    // At most travel + 2 x retract (310 mm) from 150 mm.
-    assert!(sim.toolhead()[0] <= 150.0 + 310.0 + 0.1);
+    // At most travel + 2 x retract (420 mm) from 150 mm.
+    assert!(sim.toolhead()[0] <= 150.0 + 420.0 + 0.1);
     assert_eq!(m.state(), State::Ready);
     drop(m);
     sim.stop();
@@ -407,15 +408,15 @@ fn config_errors(test: &str, text: &str) -> String {
 }
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap()
 }
 
 /// One stepper as the stall stepper of two axes: a dedicated message.
 #[test]
 fn one_stall_stepper_for_two_axes_is_refused() {
     let t = trident_text().replacen(
-        "endstop stall=\"belt-b\" threshold=80",
-        "endstop stall=\"belt-a\" threshold=80",
+        "endstop stall=\"belt-b\" threshold=100",
+        "endstop stall=\"belt-a\" threshold=100",
         1,
     );
     let e = config_errors("stall-dup", &t);
@@ -430,10 +431,10 @@ fn one_stall_stepper_for_two_axes_is_refused() {
 #[test]
 fn a_stall_stepper_without_a_diag_route_is_refused() {
     let t = trident_text()
-        .replacen("motor=\"main:MOTOR0\"", "motor=\"tool:E\"", 1)
+        .replacen("motor=\"main:M1\"", "motor=\"tool:E\"", 1)
         .replacen(
             "stepper \"extruder\" motor=\"tool:E\"",
-            "stepper \"extruder\" motor=\"main:MOTOR5\"",
+            "stepper \"extruder\" motor=\"main:M6\"",
             1,
         );
     let e = config_errors("stall-nodiag", &t);
@@ -475,7 +476,7 @@ fn a_poor_clock_on_the_stall_device_is_a_refusal_not_a_fault() {
     let mut cfg = trident();
     cfg.devices[0].max_clock_uncertainty_us = 100;
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
-    // The Octopus' link turns noisy after bring-up: its model cannot get
+    // The Manta's link turns noisy after bring-up: its model cannot get
     // under 100 us any more.
     let (jh, ju) = sim.jitter(0).unwrap();
     jh.set(std::time::Duration::from_micros(400));

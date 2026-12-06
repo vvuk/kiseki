@@ -11,6 +11,7 @@ from that config. Full reference: [`fw/README.md`](../../fw/README.md);
 | BTT SKR Mini E3 V3.0 | STM32G0B1RE | `fw/kiseki-fw-stm32` |
 | BTT EBB36 CAN V1.2 | STM32G0B1CB | `fw/kiseki-fw-stm32` |
 | BTT Octopus V1.1 with the H723 | STM32H723ZE | `fw/kiseki-fw-stm32` |
+| BTT Manta M8P V2.0 (the Trident) | STM32H723ZE | `fw/kiseki-fw-stm32`: **does not build yet** (thermistors on ADC1/ADC2, ksk-eipv) |
 | BTT Eddy USB (probe only) | RP2040 | `fw/kiseki-fw-rp` |
 
 The Octopus F407, F429 and F446 board files cannot be built: there is no
@@ -21,7 +22,7 @@ STM32F4 support.
 ```sh
 cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main        # the SKR
 cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
-cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --print   # show, build nothing
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print   # show, build nothing
 ```
 
 The tool reads the device and takes from it: the board, the link, the

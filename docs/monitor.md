@@ -24,7 +24,7 @@ The tap is a **diagnostic stream, not the host's public API**
 
 ```sh
 # Simulated Trident print, held to real time so it can be watched:
-kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim \
+kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim \
     --telemetry --pace 1 run configs/printers/test-print.gcode
 # In another terminal (same machine):
 kiseki-monitor

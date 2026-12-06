@@ -13,16 +13,16 @@ Hardware test 137 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: blt-mupm, ksk-mted
 
-**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the DIAG route of `endstop stall=` (blt-mupm, ksk-mted):
   the board files' `diag` pins and jumpers (Octopus J16/J17, SKR X-DIAG),
   the polarity (DIAG active high, idle low through the 10K pull-up).
-- **Equipment:** the Trident (`configs/printers/trident-octopus-ebb36.kdl`, jumpers
+- **Equipment:** the Trident (`configs/printers/trident-manta-ebb36.kdl`, jumpers
   MOTOR0-DIAG and MOTOR1-DIAG fitted, no switches on DIAG0/DIAG1), motor
   supply on; optionally a scope on DIAG0.
 - **Do:** the daemon `kiseki-printer --config
-  configs/printers/trident-octopus-ebb36.kdl` running, then `kiseki-cli
+  configs/printers/trident-manta-ebb36.kdl` running, then `kiseki-cli
   enable` and `kiseki-cli endstops` with the motors enabled and still;
   then pull one jumper and `kiseki-cli endstops` again; then stop the
   daemon (Ctrl-C) and `kiseki-device --serial <octopus> driver status

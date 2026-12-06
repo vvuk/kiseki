@@ -30,7 +30,7 @@ Implementation: ksk-lddy
   `estop` is sent at once (halt, latched until `recover`); the power
   switch or e-stop is the fallback.
 - **Do (first use, in order; stop at the first mismatch):** the daemon
-  `kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl`
+  `kiseki-printer --config configs/printers/trident-manta-ebb36.kdl`
   running, every line below in one `kiseki-cli console`, `enable` first.
   1. *Probe offset sign, before any mesh.* `home`. Put the block flat on
      the bed with a pen mark on it at bed point B = X150 Y200. `G1 X150

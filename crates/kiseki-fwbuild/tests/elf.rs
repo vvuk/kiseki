@@ -16,7 +16,7 @@ use kiseki_fwbuild::plan::{self, Plan, Where};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TRIDENT: &str = "configs/printers/trident-octopus-ebb36.kdl";
+const TRIDENT: &str = "configs/printers/trident-manta-ebb36.kdl";
 
 fn repo() -> PathBuf {
     std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
@@ -165,18 +165,18 @@ fn a_deployed_tree_hashes_as_the_checkout() {
         let board = if dev == "tool" {
             "btt-ebb36-v1.2"
         } else {
-            "btt-octopus-v1.1-h723"
+            "btt-manta-m8p-v2.0"
         };
         assert_eq!(there.options.get(OptionKey::Board), Some(board), "{dev}");
         // From another directory (the config given by path), and with the
         // root found from the caller's directory alone.
         let sub = d.join("configs/printers");
-        let cfg = sub.join("trident-octopus-ebb36.kdl");
+        let cfg = sub.join("trident-manta-ebb36.kdl");
         let cfg = cfg.to_str().unwrap();
         let p = plan_from(Path::new("/"), &[cfg, "--device", dev, "--flash"]);
         assert_eq!(p.build_hash, checkout.build_hash, "{dev} from /");
         assert_eq!(
-            plan_from(&sub, &["trident-octopus-ebb36.kdl", "--device", dev]).build_hash,
+            plan_from(&sub, &["trident-manta-ebb36.kdl", "--device", dev]).build_hash,
             checkout.build_hash
         );
     }

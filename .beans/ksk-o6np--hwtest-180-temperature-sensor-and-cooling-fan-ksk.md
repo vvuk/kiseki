@@ -18,7 +18,7 @@ Implementation: ksk-k4bt
 Host-side law on existing device mechanisms (thermal reports, `fan/set`,
 `FanLink`). Needs a board with a spare thermistor input and fan output
 (SKR Mini E3 V3.0: none spare with a hotend and bed configured; use the
-Octopus T2 + FAN1 of `configs/printers/trident-octopus-ebb36.kdl`, or a config
+Octopus T2 + FAN1 of `configs/printers/trident-manta-ebb36.kdl`, or a config
 without a bed heater and its `THB` + `FAN2`), a 100 k NTC that can be
 warmed by hand or a hot-air source, a fan or a meter/analyser on the fan
 output.

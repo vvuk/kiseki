@@ -9,6 +9,7 @@ picks another.
 | SKR Mini E3 V3.0 (USB) | `katapult` over USB | `probe-rs`; Katapult's flashtool by hand; STM32 ROM DFU |
 | EBB36 (CAN) | `katapult` over CAN | Katapult's flashtool by hand; STM32 ROM DFU |
 | Octopus H723 (USB) | `katapult` over USB | `probe-rs`; STM32 ROM DFU |
+| Manta M8P V2.0 (USB, through the board's hub to its compute module) | `katapult` over USB | `probe-rs` (SWD header J24); STM32 ROM DFU (BOOT0 button) |
 | Eddy USB (RP2040) | `rp2040-rom` | `--uf2-dir` (a drive you mounted) |
 
 ```sh
@@ -76,14 +77,14 @@ cargo, no checkout.
 
 ```sh
 # on the machine that builds: the image, copied as <config>-<device>.elf
-cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --out dist/
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
 cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36 -p kiseki-fwbuild
 # copy target/aarch64-unknown-linux-gnu/release/kiseki-fwbuild, configs/ and
 # dist/*.elf to the printer host; there:
-./kiseki-fwbuild configs/printers/trident-octopus-ebb36.kdl --device tool \
-    --flash --elf dist/trident-octopus-ebb36-tool.elf --print   # plan and the ELF's hash; touches nothing
-./kiseki-fwbuild configs/printers/trident-octopus-ebb36.kdl --device tool \
-    --flash --elf dist/trident-octopus-ebb36-tool.elf
+./kiseki-fwbuild configs/printers/trident-manta-ebb36.kdl --device tool \
+    --flash --elf dist/trident-manta-ebb36-tool.elf --print   # plan and the ELF's hash; touches nothing
+./kiseki-fwbuild configs/printers/trident-manta-ebb36.kdl --device tool \
+    --flash --elf dist/trident-manta-ebb36-tool.elf
 ```
 
 The options are resolved from the config exactly as for a build, and
@@ -121,7 +122,7 @@ above the current directory.
 
 `--elf` needs `--flash`; `--out` and `--clippy` do not go with it.
 
-## Katapult over USB (SKR Mini, Octopus)
+## Katapult over USB (SKR Mini, Octopus, Manta)
 
 Kiseki's own Katapult client (no Python): it asks the running image to
 enter Katapult (an image on another schema gets the 1200-baud touch),
@@ -142,11 +143,15 @@ image over 128 KiB is rejected by Katapult during the write, and the board
 stays in Katapult without a runnable application. Rebuild Katapult with
 `CONFIG_FLASH_SIZE=0x80000` (H723ZE) and flash again.
 
+The Trident's Manta M8P V2.0 runs Katapult built for the H723's whole
+512 KiB: it writes `0x0802_0000..0x0808_0000` (384 KiB). The Manta's
+image does not build yet (ksk-eipv).
+
 ## Katapult over CAN (EBB36)
 
 ```sh
 sudo ip link set can0 up type can bitrate 1000000
-cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash
 ```
 
 The tool finds the board by Kiseki discovery under its id (this resets the
@@ -246,6 +251,7 @@ Katapult must be built for the chip with the application offset below
 |---|---|---|
 | SKR Mini E3 V3.0, EBB36 | `0x0800_2000` | 8 KiB |
 | Octopus V1.1 H723 | `0x0802_0000` | 128 KiB |
+| Manta M8P V2.0 | `0x0802_0000` | 128 KiB |
 
 ```sh
 kiseki-device --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00 bootloader

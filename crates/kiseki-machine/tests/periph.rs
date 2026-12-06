@@ -17,6 +17,23 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The Trident printer config with its simulator-only extras layer
+/// (`configs/sim/trident-manta-extras.kdl`: bound fans, standalone sensors,
+/// the case light) flattened into one text, so a test can edit it and load
+/// it from a temporary directory.
+fn trident_sim_text() -> String {
+    let printer =
+        std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
+    let extras =
+        std::fs::read_to_string(root().join("configs/sim/trident-manta-extras.kdl")).unwrap();
+    let extras: String = extras
+        .lines()
+        .filter(|l| !l.starts_with("format-version") && !l.starts_with("include "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    printer + "\n" + &extras
+}
+
 /// The Ender 3 example with `extra` appended.
 fn config(test: &str, extra: &str) -> PrinterConfig {
     let mut text =
@@ -348,9 +365,7 @@ fn motor_fan_config_errors() {
 #[test]
 fn zero_max_power_and_too_many_outputs_are_config_errors() {
     let load = |tag: &str, from: &str, to: &str| {
-        let text =
-            std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
-                .unwrap();
+        let text = trident_sim_text();
         assert!(text.contains(from), "{from}");
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-zero-power");
         std::fs::create_dir_all(&dir).unwrap();
@@ -409,12 +424,12 @@ fn zero_max_power_and_too_many_outputs_are_config_errors() {
 
 // ------------------------------------------------- temperature-controlled
 
-/// The Trident example (Octopus `main` with the `bay` sensor on T2 and
+/// The Trident example with its simulator-only extras (Manta `main` with
+/// the `bay` sensor on TH2 and
 /// `bay-fan` on FAN1, `cool "bay" { target 45; min-temp 35; min-duty 0.3 }`)
 /// with `edit` applied, the bay plant ten times faster than the default.
 fn trident(test: &str, edit: impl Fn(String) -> String) -> (Machine, SimPrinter) {
-    let text =
-        std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap();
+    let text = trident_sim_text();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("periph-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");
@@ -445,7 +460,7 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> (Machine, SimPrinter)
     (m, sim)
 }
 
-/// Board indices on the Octopus: FAN1, thermistor T2 (TB, T0, T1, T2).
+/// Board indices on the Manta: FAN1, thermistor TH2 (TB, TH0, TH1, TH2).
 const BAY_FAN: usize = 1;
 const BAY_CH: usize = 3;
 
@@ -612,9 +627,7 @@ fn cooling_fan_max_temp_faults_only_when_configured() {
 #[test]
 fn cooling_fan_and_sensor_config_errors() {
     let load = |from: &str, to: &str| {
-        let text =
-            std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
-                .unwrap();
+        let text = trident_sim_text();
         assert!(text.contains(from), "{from}");
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-cool-errors");
         std::fs::create_dir_all(&dir).unwrap();
@@ -656,17 +669,17 @@ fn cooling_fan_and_sensor_config_errors() {
     let e = load("    cool \"bay\" {", "    with-motors\n    cool \"bay\" {").unwrap_err();
     assert!(e.contains("cannot both set one fan"), "{e}");
     let e = load(
-        "temperature-sensor \"bay\" sensor=\"main:T2\"",
-        "temperature-sensor \"bed\" sensor=\"main:T2\"",
+        "temperature-sensor \"bay\" sensor=\"main:TH2\"",
+        "temperature-sensor \"bed\" sensor=\"main:TH2\"",
     )
     .unwrap_err();
     assert!(e.contains("a heater has this name already"), "{e}");
     let e = load(
-        "temperature-sensor \"bay\" sensor=\"main:T2\"",
+        "temperature-sensor \"bay\" sensor=\"main:TH2\"",
         "temperature-sensor \"bay\" sensor=\"main:TB\"",
     )
     .unwrap_err();
-    assert!(e.contains("TB") || e.contains("PF3"), "{e}");
+    assert!(e.contains("TB") || e.contains("PB1"), "{e}");
     // A heater's own sensor can be the one kept cool.
     load("cool \"bay\"", "cool \"bed\"").unwrap();
 }

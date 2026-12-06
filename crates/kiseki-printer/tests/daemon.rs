@@ -2003,7 +2003,7 @@ fn shutdown_with_console_lines_waiting_answers_each_once() {
 }
 
 /// Thermal warnings that are not faults reach clients (slice 6 gap round):
-/// on the Trident example a fault-injected `bay` sensor gives one `warn`
+/// on the Trident example's simulator-only extras a fault-injected `bay` sensor gives one `warn`
 /// event for the sensor and one for its `cool` fan at the fault duty, the
 /// reading coming back one each again, and nothing repeats while the state
 /// stands. No fault, the heaters untouched.
@@ -2011,14 +2011,14 @@ fn shutdown_with_console_lines_waiting_answers_each_once() {
 fn thermal_warnings_become_warn_events_once_per_change() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/trident-octopus-ebb36.kdl"),
+            root().join("configs/sim/trident-manta-extras.kdl"),
             &LoadOptions::default(),
         )
         .unwrap(),
     );
     let bay = cfg.sensors.iter().find(|t| t.name == "bay").unwrap();
     let (dev, ch) = (bay.sensor.device, usize::from(bay.sensor.index));
-    let r = Rig::new_with(11, &[], "trident-octopus-ebb36", cfg);
+    let r = Rig::new_with(11, &[], "trident-manta-ebb36", cfg);
     let c = r.client();
     let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
     assert_eq!(d.summary, Summary::Idle, "{d:?}");

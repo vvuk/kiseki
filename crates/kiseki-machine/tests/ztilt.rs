@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Z tilt levelling on the simulated Voron Trident (three Z motors on the
-//! Octopus, switch probe on the EBB36: the stop is relayed by the host), in
+//! Manta, switch probe on the EBB36: the stop is relayed by the host), in
 //! virtual time: convergence from a tilted bed, logical Z afterwards,
 //! divergence with mis-declared pivots, and every failure path.
 
@@ -17,11 +17,33 @@ use kiseki_machine::*;
 use std::time::Duration;
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap()
 }
 
 fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
     config_text(test, &edit(trident_text()))
+}
+
+/// The Trident with a compact Z tilt geometry (lead screws just outside
+/// the bed corners, points near them, as a stock 300 mm Trident): the
+/// scenarios tuned to land between max-correction and the descent floor
+/// need pivots close to the probe points, which the real printer's are not.
+fn compact(t: String) -> String {
+    let out = t
+        .replace(
+            "pivot \"z-front-left\" -52.12 -32.11",
+            "pivot \"z-front-left\" -5 25",
+        )
+        .replace("pivot \"z-rear\" 150.66 344.10", "pivot \"z-rear\" 150 330")
+        .replace(
+            "pivot \"z-front-right\" 351.20 -33.17",
+            "pivot \"z-front-right\" 305 25",
+        )
+        .replace("point 10 40", "point 30 30")
+        .replace("point 150 240", "point 150 295")
+        .replace("point 290 40", "point 270 30");
+    assert_ne!(out, t);
+    out
 }
 
 fn tilted(tilt: [f64; 3], noise: f64) -> SimOptions {
@@ -119,7 +141,7 @@ fn converges_from_a_tilted_bed_and_z_stays_consistent() {
 
 #[test]
 fn converges_with_probe_noise_and_samples() {
-    let cfg = trident("noise", |t| t.replace("samples 2", "samples 3"));
+    let cfg = trident("noise", |t| t.replace("samples 3", "samples 4"));
     let (m, sim) = up(&cfg, &tilted(TILT, 0.002));
     let (r, _) = run(&m);
     let r = r.unwrap();
@@ -150,12 +172,12 @@ fn swapped_pivots_diverge_and_are_undone() {
     let real = trident("swap-real", |t| t);
     let wrong = trident("swap-wrong", |t| {
         t.replace(
-            "pivot \"z-front-left\" -5 25",
-            "pivot \"z-front-left\" 305 25",
+            "pivot \"z-front-left\" -52.12 -32.11",
+            "pivot \"z-front-left\" 351.20 -33.17",
         )
         .replace(
-            "pivot \"z-front-right\" 305 25",
-            "pivot \"z-front-right\" -5 25",
+            "pivot \"z-front-right\" 351.20 -33.17",
+            "pivot \"z-front-right\" -52.12 -32.11",
         )
     });
     let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.0)).unwrap();
@@ -193,17 +215,17 @@ fn swapped_pivots_diverge_and_are_undone() {
 #[test]
 fn no_trigger_within_the_travel_bound() {
     let cfg = trident("notrig", |t| t);
-    // The rear point's bed 3 mm lower than at the homing point: beyond
+    // The rear point's bed 3.5 mm lower than at the homing point: beyond
     // the descent bound (trigger position - max-correction - 0.5 = -2.5).
     let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.025], 0.0));
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
-    assert!(s.contains("did not trigger within 12.50 mm"), "{s}");
-    assert!(s.contains("bed moved back to Z10"), "{s}");
+    assert!(s.contains("did not trigger within 7.50 mm"), "{s}");
+    assert!(s.contains("bed moved back to Z5"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     assert_eq!(m.homed(), [true, true, true]);
-    assert!((m.position().toolhead[2].unwrap() - 10.0).abs() < 1e-9);
+    assert!((m.position().toolhead[2].unwrap() - 5.0).abs() < 1e-9);
     assert_eq!(m.state(), State::Ready);
     m.shutdown().unwrap();
     sim.stop();
@@ -212,14 +234,14 @@ fn no_trigger_within_the_travel_bound() {
 #[test]
 fn probe_triggered_before_the_descent() {
     let cfg = trident("pretrig", |t| t);
-    // The first (front) point's bed 14.5 mm higher than at the homing
+    // The first (front) point's bed 6 mm higher than at the homing
     // point: the probe touches it already at the lift height.
     let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.1], 0.0));
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
     assert!(
-        s.contains("reads triggered at Z10 before the descent"),
+        s.contains("reads triggered at Z5 before the descent"),
         "{s}"
     );
     assert_eq!(m.state(), State::Ready);
@@ -229,14 +251,14 @@ fn probe_triggered_before_the_descent() {
 
 #[test]
 fn sample_spread_too_large() {
-    let cfg = trident("spread", |t| t.replace("samples 2", "samples 4"));
+    let cfg = trident("spread", |t| t.replace("samples 3", "samples 4"));
     let (m, sim) = up(&cfg, &tilted(TILT, 0.05));
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
     assert!(s.contains("more than sample-tolerance"), "{s}");
     assert!(s.contains("nothing was corrected"), "{s}");
-    assert!((m.position().toolhead[2].unwrap() - 10.0).abs() < 1e-9);
+    assert!((m.position().toolhead[2].unwrap() - 5.0).abs() < 1e-9);
     m.shutdown().unwrap();
     sim.stop();
 }
@@ -266,8 +288,11 @@ fn not_converged_leaves_z_unhomed_and_says_so() {
     // residual tilt, and one round is all it may do.
     let real = trident("noconv-real", |t| t);
     let wrong = trident("noconv", |t| {
-        t.replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 300")
-            .replace("max-iterations 5", "max-iterations 1")
+        t.replace(
+            "pivot \"z-rear\" 150.66 344.10",
+            "pivot \"z-rear\" 150.66 314.10",
+        )
+        .replace("max-iterations 5", "max-iterations 1")
     });
     let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.004)).unwrap();
     let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
@@ -349,12 +374,32 @@ fn abort_stops_the_run() {
     sim.stop();
 }
 
-/// Correct geometry, probe noise near the tolerance (uniform ±0.004 mm,
-/// samples within 0.008 of each other against sample-tolerance 0.01 =
-/// tolerance): over several tilts and noise seeds every run converges or
-/// ends with "could not reach the tolerance", never "diverging".
+/// Probe noise near the config's tolerances: uniform ±NEAR_TOL_NOISE, so one
+/// point's samples spread up to 0.016 mm, 80 % of the config's
+/// sample-tolerance 0.02 and 64 % of the Z tilt tolerance 0.025 (the same
+/// 80 % of sample-tolerance as the earlier config's ±0.004 against 0.01).
+const NEAR_TOL_NOISE: f64 = 0.008;
+
+/// The tolerances `NEAR_TOL_NOISE` is scaled to; fails if the config's
+/// change, so the noise is rescaled with them.
+fn assert_near_tol_config() {
+    let t = trident_text();
+    assert!(
+        t.contains("sample-tolerance 0.02 "),
+        "probing sample-tolerance changed: rescale NEAR_TOL_NOISE"
+    );
+    assert!(
+        t.contains("    tolerance 0.025 "),
+        "z-tilt tolerance changed: rescale NEAR_TOL_NOISE"
+    );
+}
+
+/// Correct geometry, probe noise near the tolerance (`NEAR_TOL_NOISE`):
+/// over several tilts and noise seeds every run converges or ends with
+/// "could not reach the tolerance", never "diverging".
 #[test]
 fn noise_near_the_tolerance_never_reads_as_divergence() {
+    assert_near_tol_config();
     let cfg = trident("noise-tol", |t| t);
     let tilts = [
         TILT,
@@ -367,7 +412,7 @@ fn noise_near_the_tolerance_never_reads_as_divergence() {
         for seed in [1u64, 7, 12345] {
             let so = SimOptions {
                 seed: seed + k as u64 * 1000,
-                ..tilted(*tilt, 0.004)
+                ..tilted(*tilt, NEAR_TOL_NOISE)
             };
             let (m, sim) = up(&cfg, &so);
             let (r, _) = run(&m);
@@ -385,24 +430,27 @@ fn noise_near_the_tolerance_never_reads_as_divergence() {
             sim.stop();
         }
     }
+    println!("{converged} of 12 converged");
     assert!(converged >= 6, "{converged} of 12 converged");
 }
 
-/// Swapped pivots are still detected with probe noise near the tolerance.
+/// Swapped pivots are still detected with probe noise near the tolerance
+/// (`NEAR_TOL_NOISE`).
 #[test]
 fn swapped_pivots_diverge_with_noise() {
+    assert_near_tol_config();
     let real = trident("swapn-real", |t| t);
     let wrong = trident("swapn-wrong", |t| {
         t.replace(
-            "pivot \"z-front-left\" -5 25",
-            "pivot \"z-front-left\" 305 25",
+            "pivot \"z-front-left\" -52.12 -32.11",
+            "pivot \"z-front-left\" 351.20 -33.17",
         )
         .replace(
-            "pivot \"z-front-right\" 305 25",
-            "pivot \"z-front-right\" -5 25",
+            "pivot \"z-front-right\" 351.20 -33.17",
+            "pivot \"z-front-right\" -52.12 -32.11",
         )
     });
-    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.004)).unwrap();
+    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, NEAR_TOL_NOISE)).unwrap();
     let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
     m.enable().unwrap();
     m.home(&[]).unwrap();
@@ -558,17 +606,18 @@ fn motors_enabled_before_the_host_connected_are_refused_until_release() {
 /// blames the pivot geometry, not only the bed and the probe.
 #[test]
 fn oscillating_geometry_names_the_pivots() {
-    let real = trident("oscillate-real", |t| t);
+    let real = trident("oscillate-real", compact);
     let wrong = trident("oscillate", |t| {
-        t.replace(
-            "pivot \"z-front-left\" -5 25",
-            "pivot \"z-front-left\" -160 -76.7",
-        )
-        .replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 533.3")
-        .replace(
-            "pivot \"z-front-right\" 305 25",
-            "pivot \"z-front-right\" 460 -76.7",
-        )
+        compact(t)
+            .replace(
+                "pivot \"z-front-left\" -5 25",
+                "pivot \"z-front-left\" -160 -76.7",
+            )
+            .replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 533.3")
+            .replace(
+                "pivot \"z-front-right\" 305 25",
+                "pivot \"z-front-right\" 460 -76.7",
+            )
     });
     let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.0)).unwrap();
     let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
@@ -587,9 +636,10 @@ fn oscillating_geometry_names_the_pivots() {
 /// divergence and mentions the pivots.
 #[test]
 fn swapped_pivots_with_a_big_tilt_undo_when_the_probe_does_not_trigger() {
-    let real = trident("swap-big-real", |t| t);
+    let real = trident("swap-big-real", compact);
     let wrong = trident("swap-big", |t| {
-        t.replace("max-correction 2 ", "max-correction 1 ")
+        compact(t)
+            .replace("max-correction 2 ", "max-correction 1 ")
             .replace(
                 "pivot \"z-front-left\" -5 25",
                 "pivot \"z-front-left\" 305 25",
@@ -619,8 +669,10 @@ fn swapped_pivots_with_a_big_tilt_undo_when_the_probe_does_not_trigger() {
     sim.stop();
 }
 
-/// Virtual time after the start at which the first descent is running.
-const HALT_AT_MS: u64 = 9500;
+/// Virtual time after the start at which a probing descent is running (not
+/// necessarily the first one; the test checks the probing-phase wording, so
+/// a halt outside a descent would fail it).
+const HALT_AT_MS: u64 = 7000;
 
 /// A device halted from outside in the middle of the probe descent: the
 /// outcome and wording match homing (machine Faulted, "halted"), not

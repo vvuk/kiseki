@@ -284,7 +284,7 @@ fn the_example_printers_load_as_firmware_views() {
     assert_eq!(ender.neopixels.len(), 1);
     assert_eq!(ender.neopixels[0].device, 0);
     let trident = PrinterConfig::load_firmware(
-        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        root().join("configs/printers/trident-manta-ebb36.kdl"),
         &opts(),
     )
     .unwrap();

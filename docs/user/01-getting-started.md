@@ -56,11 +56,11 @@ rustup target add aarch64-unknown-linux-gnu
 
 # every time: host programs, the firmware images of the config's devices,
 # the web pages and configs/ go to ~/kiseki/<version>/ on the printer's computer
-scripts/deploy.sh printer-host configs/printers/trident-octopus-ebb36.kdl
+scripts/deploy.sh printer-host configs/printers/trident-manta-ebb36.kdl
 
 # then, on the printer's computer
 cd ~/kiseki/current
-./bin/kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl
+./bin/kiseki-printer --config configs/printers/trident-manta-ebb36.kdl
 ```
 
 `printer-host` is the name you `ssh` to; the printer's computer needs only

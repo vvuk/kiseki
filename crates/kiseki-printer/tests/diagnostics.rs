@@ -214,7 +214,7 @@ fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
 fn trident_diagnostics_mesh_microsteps_can_bus_and_batch_stats() {
     let r = Rig::new(
         42,
-        load(&root().join("configs/printers/trident-octopus-ebb36.kdl")),
+        load(&root().join("configs/printers/trident-manta-ebb36.kdl")),
         SimOptions {
             start: Some([150.0, 150.0, 20.0]),
             bed_tilt: [0.0, 0.002, -0.001],

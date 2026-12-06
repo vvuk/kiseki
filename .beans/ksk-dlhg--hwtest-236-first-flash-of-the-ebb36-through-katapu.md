@@ -33,13 +33,13 @@ Implementation: ksk-z91r
   up at 1 Mbit/s (`ip link set can0 up type can bitrate 1000000`), an image
   of this change already on the EBB36 (an older image is "another schema"
   and is refused: flash it once by test 237's way), `candump can0` in a
-  second terminal (reading only), `configs/printers/trident-octopus-ebb36.kdl`.
+  second terminal (reading only), `configs/printers/trident-manta-ebb36.kdl`.
 - **Do:**
 
   ```sh
-  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print   # the plan; touches nothing
+  cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print   # the plan; touches nothing
   candump -t A can0 > /tmp/can-flash.log &                                                  # record the bus
-  cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash          # answer y
+  cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash          # answer y
   kill %1
   ```
 

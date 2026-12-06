@@ -1,0 +1,295 @@
+// Voron Trident, 300 mm build: CoreXY, bed moves in Z on three
+// independent lead-screw motors (front left, rear, front right).
+// Mainboard: BigTreeTech Manta M8P V2.0 (STM32H723) on USB, carrying the
+// host (a Raspberry Pi CM5 on the board; the MCU is a USB device behind the
+// board's hub), TMC2209 modules in its sockets M1..M5 (configured over each
+// socket's own line). Toolhead: BigTreeTech EBB36 CAN V1.2 on CAN at
+// 1 Mbit/s through a separate USB-CAN adapter on the CM5 (`can0`), carrying
+// the extruder, hotend heater and thermistor, part and hotend fans and the
+// toolhead's Z probe. The bed heater is a mains pad through a solid-state
+// relay on the Manta's HE0.
+//
+// The printer has two toolheads (a tool changer); only toolhead 0 is
+// declared here (user decision 2026-12-05). Pins, rotation distances,
+// currents, positions and sensor types are the owner's (from the printer's
+// previous configuration); limits and the rest are Kiseki choices.
+//
+// Run it on the simulator:
+//   kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim   (daemon; `kiseki-cli console`)
+//   kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim run configs/printers/test-print.gcode
+//
+// NOTHING here has run on hardware with Kiseki. SAFETY: Z = 0 after homing
+// means "the probe triggered", NOT "nozzle on the bed". Check the trigger
+// height (homing `position` of the z axis) BEFORE any print. BEFORE THE
+// FIRST REAL RUN, VERIFY every value marked VERIFY (endstop polarity with
+// `machine "endstops"`, directions by a short jog, thermistor readings).
+//
+// Not expressible yet:
+//   * the second toolhead and tool changing;
+//   * the Manta's RGB header and the toolhead LEDs: `neopixel` has no
+//     H723 driver yet (ksk-zp13), and the EBB36 image leaves it out unless
+//     the config has a `neopixel` on the tool device (`cargo build-fw`,
+//     fw/README.md); PS-ON is ksk-jlm3 / blt-c07b;
+//   * CAN through the Manta's own FDCAN (ksk-no9u): not built; the
+//     USB-CAN adapter is used.
+// The Manta image does not build yet: the H723 firmware reads thermistors
+// on ADC3 only and the Manta's are ADC1/ADC2 inputs (see the board file).
+format-version 1
+
+device "main" board="btt-manta-m8p-v2.0" {
+    // VERIFY: the device id Kiseki's image reports (`kiseki-device
+    // devices`); the id below is a PLACEHOLDER.
+    link "usb" id="trident-manta"
+    // Sensorless X/Y homing needs the DIAG jumpers of M1 (B, left) and
+    // M2 (A, right) FITTED. VERIFY on the board.
+    jumper "M1-DIAG" on
+    jumper "M2-DIAG" on
+    jumper "M3-DIAG" off
+    jumper "M4-DIAG" off
+    jumper "M5-DIAG" off
+    jumper "M6-DIAG" off
+    // NTC pull-ups (PT1000 jumpers open) on the example sensors' inputs.
+    jumper "TH1-PT1000" off
+    jumper "TH2-PT1000" off
+}
+device "tool" board="btt-ebb36-v1.2" {
+    // NTC hotend thermistor on TH0: the PT1000 pull-up jumper is off.
+    jumper "PT1000" off
+    // VERIFY: the EBB36's id on the bus (`kiseki-device devices --can can0`),
+    // the adapter named can0 at 1 Mbit/s (`ip link set can0 up type can
+    // bitrate 1000000`), the 120R jumper fitted on the EBB36 (bus end).
+    link "can" interface="can0" id="trident-ebb36"
+}
+
+// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The owner's
+// wiring: B (left) on M1, A (right) on M2. VERIFY with a jog after homing:
+// a mirrored result swaps the two `motor=` lines (or inverts one).
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    // Three Z motors in parallel on one axis: they move and stop together.
+    z "z-front-left" "z-rear" "z-front-right"
+    e "extruder"
+}
+
+// A/B: MOONS' MS17HD6P4201 (1.8 degree, 2 A), GT2 belt on 20-tooth pulleys
+// (40 mm per rotation), 128 microsteps (640 per mm).
+stepper "belt-a" motor="main:M2" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 128
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.85
+    max-current 2.0
+    driver-mode "spreadcycle"
+    interpolate #false
+    invert-direction #false         // VERIFY
+}
+stepper "belt-b" motor="main:M1" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 128
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.85
+    max-current 2.0
+    driver-mode "spreadcycle"
+    interpolate #false
+    invert-direction #false         // VERIFY
+}
+
+// Z: MOONS' LE172S-T0804 lead-screw motors, 4 mm per rotation, 64
+// microsteps, on M3 (front left), M4 (rear) and M5 (front right). VERIFY
+// that + moves the bed DOWN (nozzle away from the bed) on each.
+stepper "z-front-left" motor="main:M3" {
+    rotation-distance 4
+    microsteps 64
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.6
+    max-current 0.8                 // VERIFY: the motor's rated current
+    driver-mode "spreadcycle"
+    invert-direction #false         // VERIFY
+}
+stepper "z-rear" motor="main:M4" {
+    rotation-distance 4
+    microsteps 64
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.6
+    max-current 0.8                 // VERIFY
+    driver-mode "spreadcycle"
+    invert-direction #false         // VERIFY
+}
+stepper "z-front-right" motor="main:M5" {
+    rotation-distance 4
+    microsteps 64
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.6
+    max-current 0.8                 // VERIFY
+    driver-mode "spreadcycle"
+    invert-direction #false         // VERIFY
+}
+
+// Extruder on the EBB36 (its soldered TMC2209 on UART): a Sherpa Mini
+// with an 8-tooth motor gear on a 50-tooth gear, 26.45 mm of filament per
+// turn of the drive gear, so 26.45 x 8 / 50 = 4.232 mm per motor rotation.
+// There is no gear-ratio key: give the effective distance.
+stepper "extruder" motor="tool:E" {
+    rotation-distance 4.232         // VERIFY: mark, extrude 100 mm, measure
+    microsteps 16
+    run-current 0.7
+    max-current 1.0                 // VERIFY: the motor's rated current
+    driver-mode "spreadcycle"
+    invert-direction #true          // VERIFY: + feeds filament in
+}
+extruder {
+    max-velocity 30
+    max-accel 5000
+    max-extrude-only-velocity 120
+    max-extrude-only-accel 5000
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
+// X and Y home to max (rear right) without switches: sensorless homing
+// on the TMC2209s' StallGuard4 (docs/tmc2209.md "Sensorless homing").
+// X listens to M1's DIAG (B), Y to M2's (A); the stop covers both motors.
+// The drivers run SpreadCycle for printing and are switched to StealthChop
+// (StallGuard4 needs it) for the homing move. `threshold` is SGTHRS
+// (1..255, higher = more sensitive): VERIFY by tuning on the machine
+// (hardware test 138). The speed gives the motor 1 rev/s; keep it constant
+// once the threshold is tuned. After homing the axis backs off 60 mm.
+axis "x" {
+    position-min 0
+    position-max 300
+    endstop stall="belt-b" threshold=100   // VERIFY: tune on the machine
+    homing {
+        direction "max"
+        speed 40
+        retract 60
+    }
+}
+// Y reaches -65: the tool docks are in front of the bed.
+axis "y" {
+    position-min -65
+    position-max 300
+    endstop stall="belt-a" threshold=100   // VERIFY: tune on the machine
+    homing {
+        direction "max"
+        speed 40
+        retract 60
+    }
+}
+axis "z" {
+    // VERIFY together with the homing `position` below: the owner's -2.5
+    // pairs with their measured trigger height; with `position 0` G-code
+    // may drive the nozzle 2.5 mm below the trigger point until hwtest 134
+    // measures it.
+    position-min -2.5
+    position-max 250
+    max-velocity 15
+    max-accel 350
+    // Z homes on the toolhead's probe: the EBB36 endstop input PB6 (10K
+    // pull-up on the board), high when triggered.
+    endstop "tool:ENDSTOP-PB6" trigger="high"
+    // The probe sits at the nozzle.
+    probe-offset x=0 y=0
+    homing {
+        direction "min"
+        // VERIFY: the nozzle height when the probe triggers (paper test).
+        // The owner's previous setup measured the trigger about 0.27 mm
+        // from the touch; 0 here until measured with Kiseki.
+        position 0
+        speed 5
+        second-speed 2
+        retract 3
+        // Where to home Z.
+        xy-position 150 100
+    }
+}
+
+// Heaters and fans. VERIFY before the first heat-up
+// (docs/hardware-test-queue.md, thermal section).
+// Hotend on the EBB36: heater HE0, thermistor TH0 (100K NTC, beta 3950).
+heater "hotend" output="tool:HE0" sensor="tool:TH0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 300
+    max-target 285
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+    // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
+}
+// Bed: a 450 W mains silicone pad through a solid-state relay whose DC
+// input is on the Manta's HE0 (main supply voltage). The pad's thermal
+// fuse opens at 125 °C. VERIFY: the SSR's DC input accepts the main supply
+// voltage and the SSR is rated for the pad (heatsink). The firmware limits
+// below are no substitute for the fuse. Bed thermistor on TB (100K NTC
+// 3950).
+heater "bed" output="main:HE0" sensor="main:TB" {
+    sensor-type "ntc-100k-3950"
+    max-temp 120
+    max-target 110
+    max-power 0.9
+    pwm-period-ms 1000              // SSR on mains: slow time-proportioning
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="tool:FAN2"
+fan "hotend-fan" output="tool:FAN1" {   // a dead one heat-soaks the heatbreak
+    heater "hotend"
+    on-above 50
+}
+
+// How the probe measures the bed at a point, for Z tilt and the bed mesh
+// alike (the probe's X/Y offset is `probe-offset` on axis Z above).
+probing {
+    speed 200                       // travel between points, mm/s
+    lift 5                          // Z for travel and each descent start
+    probe-speed 5
+    samples 3
+    sample-retract 2
+    // VERIFY the probe's repeatability (hardware test 143).
+    sample-tolerance 0.02           // spread of one point's samples, mm
+}
+
+// Z tilt: the bed rests on three lead-screw nuts. Pivots are the X/Y (in
+// the toolhead frame) where each lead screw carries the bed, as the owner
+// measured them. A wrong ORDER (left and right swapped) makes the
+// correction diverge: the run stops after the second probing pass, undoes
+// its corrections and says so.
+z-tilt {
+    pivot "z-front-left" -52.12 -32.11
+    pivot "z-rear" 150.66 344.10
+    pivot "z-front-right" 351.20 -33.17
+    // Probe points (nozzle X/Y = probe X/Y here), one near each screw.
+    point 10 40
+    point 150 240
+    point 290 40
+    // A point's samples must agree within the probing sample-tolerance;
+    // tolerance must be at least sample-tolerance (the config refuses less).
+    tolerance 0.025                 // done when the probed heights agree within this
+    max-iterations 5
+    // max-correction is also how far below the trigger height a descent may
+    // go (plus 0.5 mm): a dead probe presses the bed into the nozzle by at
+    // most 2.5 mm, starting from lift 5.
+    max-correction 2                // per motor per round, mm
+    max-total-correction 4          // per motor over the run, mm
+    // Largest difference between the Z motors' corrections summed over
+    // every run since the motors were last enabled; past it a run is
+    // refused (reset: M84, level by hand if needed, G28). Every lead screw
+    // needs this much travel beyond position-min..position-max.
+    max-skew 4                      // VERIFY
+}
+
+// Bed mesh (BED_MESH_CALIBRATE or G29 after G28 and Z_TILT_ADJUST): a grid
+// of probed heights, applied as Z compensation from the first layer up and
+// faded out by fade-end. min/max are BED X/Y (where the probe measures;
+// here the nozzle's own position).
+bed-mesh {
+    min 10 40
+    max 290 240
+    count 5 5
+    max-range 1                     // refuse a mesh with more than 1 mm between its high and low points
+    fade-start 0                    // full compensation at Z0 only
+    fade-end 10                     // none above Z10
+    tolerance 0.005                 // long moves follow the mesh within this, mm
+}

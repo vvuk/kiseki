@@ -19,7 +19,7 @@ Implementation: none named by a bean id (see "Closes" below)
   start with a LOW threshold (e.g. 40: less sensitive) so a missed stall
   is the failure mode, not a false one.
 - **Do:** the daemon `kiseki-printer --config
-  configs/printers/trident-octopus-ebb36.kdl` running, from a second
+  configs/printers/trident-manta-ebb36.kdl` running, from a second
   terminal `kiseki-cli enable` and `kiseki-cli home x` (after each
   `threshold` edit `kiseki-cli reload`, which brings the session up again
   with the motors released, then `kiseki-cli enable`); raise `threshold` in steps of 10 until X stops at the

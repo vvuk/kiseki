@@ -57,9 +57,14 @@ variables in `fw/` still work and give the same images; this file keeps them
 only where the tool has no equivalent (`cargo run` under the debug probe, a
 cargo profile override).
 
-**Trident** (host: a Raspberry Pi CM5, ssh host `bigfoot`; nothing is built
-on it): deploy the tree from this machine with `scripts/deploy.sh bigfoot
-configs/printers/trident-octopus-ebb36.kdl` (host programs, the `main` and
+**Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
+Raspberry Pi CM5, on it, ssh host `bigfoot`; toolhead: an EBB36 V1.2 on CAN
+through a USB-CAN adapter on the CM5; two toolheads, only toolhead 0 is in
+the config; nothing is built on the CM5): its `main` image does not build
+until ksk-eipv (H723 thermistors on ADC1/ADC2), and hwtest 270 (board facts)
+comes before its first Kiseki power-up. The Octopus H723 tests (74, 106 to
+131) are for an Octopus, which the Trident does not have. Deploy the tree from this machine with `scripts/deploy.sh bigfoot
+configs/printers/trident-manta-ebb36.kdl` (host programs, the `main` and
 `tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
 `~/kiseki/current` pointing at it), then run the commands of a test there
 from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&

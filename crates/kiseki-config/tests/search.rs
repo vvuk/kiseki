@@ -337,7 +337,7 @@ fn the_example_configs_load_with_no_option() {
     for f in [
         "printers/ender3-skr-mini-test-fixture.kdl",
         "printers/ender3-skr-mini-eddy.kdl",
-        "printers/trident-octopus-ebb36.kdl",
+        "printers/trident-manta-ebb36.kdl",
         "sim/corexy-4z-ebb36.kdl",
         "sim/sovol-zero-sim.kdl",
     ] {

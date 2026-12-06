@@ -448,7 +448,7 @@ fn shaped_limits_of_the_example_printers() {
     for (name, corexy) in [
         ("ender3-skr-mini-test-fixture.kdl", false),
         ("corexy-4z-ebb36.kdl", true),
-        ("trident-octopus-ebb36.kdl", true),
+        ("trident-manta-ebb36.kdl", true),
     ] {
         for (x, y) in [
             (None, None),

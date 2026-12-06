@@ -972,6 +972,46 @@ fn octopus_base_is_abstract_and_variants_load() {
     assert_eq!(hashes.len(), 4);
 }
 
+/// The Manta M8P V2.0 (configs/boards/btt-manta-m8p-v2.0.board.kdl):
+/// H723 with a 25 MHz crystal behind Katapult, eight sockets with their
+/// own UART lines (DIAG on M1..M6 only), and an input table within the
+/// wire's 32 slots on either link.
+#[test]
+fn manta_m8p_loads() {
+    let b = Board::load(boards_dir().join("btt-manta-m8p-v2.0.board.kdl")).unwrap();
+    assert_eq!(b.mcu.chip, "STM32H723ZE");
+    assert_eq!(b.mcu.hse_hz, Some(25_000_000));
+    assert_eq!(b.mcu.app_offset(), 0x20000);
+    assert_eq!(b.links[0].name, "usb");
+    let l = b.links.iter().find(|l| l.name == "can").unwrap();
+    assert!(format!("{:?}", l.kind).contains("FDCAN1"), "{:?}", l.kind);
+    assert_eq!(b.steppers().count(), 8);
+    let pin = |r: &str| b.lookup(r).unwrap().pin().unwrap().as_str().to_string();
+    assert_eq!(pin("M1.comm"), "PC13");
+    assert_eq!(pin("M1.enable"), "PC14");
+    assert_eq!(pin("M6.diag"), "PC15");
+    assert!(b.lookup("M7.diag").is_err());
+    assert_eq!(pin("BED"), "PF5");
+    assert_eq!(pin("FAN6"), "PA2");
+    assert_eq!(pin("TB"), "PB1");
+    assert_eq!(b.thermal_index("TH0"), Some(1));
+    for link in ["usb", "can"] {
+        let d = b
+            .resolve(&DeviceChoices {
+                link: Some(link.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let t = d.input_table();
+        assert!(t.len() <= MAX_INPUTS, "{link}: {}", t.len());
+        assert_eq!(d.input_slot("M1-STOP").unwrap().0, 0);
+        let (_, probe) = d.input_slot("Probe.1").unwrap();
+        assert_eq!((probe.pull, probe.external_pull), (Pull::None, Pull::Up));
+        // PD9 (the compute module's GPIO4) is in no node.
+        assert!(d.input_slot("@PD9").is_err());
+    }
+}
+
 #[test]
 fn socket_comm_pin_rules() {
     let sock = |body: &str| {
@@ -1012,7 +1052,8 @@ fn socket_comm_pin_rules() {
 /// decision "one namespace per board"): the SKR's `spi-bus "SPI1"` is
 /// `"SPI1-BUS"` and the EBB36's inputs `PB5`/`PB6`/`PB7` are `ENDSTOP-PB5`..
 /// Bumped on purpose (2026-12-04, ksk-m0d6, user decision "generic PWM
-/// outputs"): every board's `fan` resources are `pwm-output`s.
+/// outputs"): every board's `fan` resources are `pwm-output`s. Added
+/// (2026-12-05, ksk-jszm): the Manta M8P V2.0.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
@@ -1022,6 +1063,7 @@ fn existing_board_hashes_are_pinned() {
         ("btt-octopus-v1.1-f407", 0x7cf6_e084_9ac8_84a2),
         ("btt-octopus-v1.1-f429", 0x33ee_f50c_d804_e30c),
         ("btt-octopus-v1.1-h723", 0x7280_0ade_83fa_6f98),
+        ("btt-manta-m8p-v2.0", 0x23fa_0945_54b1_19eb),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());

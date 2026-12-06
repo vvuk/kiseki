@@ -389,7 +389,7 @@ fn move_1_unhomed_is_atomic() {
 fn ztilt_and_probe_point_ignore_the_offset() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
-            root().join("configs/printers/trident-octopus-ebb36.kdl"),
+            root().join("configs/printers/trident-manta-ebb36.kdl"),
             &LoadOptions {
                 board_dirs: Vec::new(),
                 ..Default::default()
@@ -413,11 +413,38 @@ fn ztilt_and_probe_point_ignore_the_offset() {
         let p = m.probe_point(150.0, 150.0).unwrap();
         run(&mut it, &m, "G1 X150 Y150 Z5 F6000");
         let t = sim.toolhead();
-        res.push((out.last().cloned(), format!("{p:?}"), t));
+        res.push((out.last().cloned(), (p.nozzle, p.probe, p.z), t));
         down(m, sim);
     }
-    assert_eq!(res[0].0, res[1].0, "Z tilt result");
-    assert_eq!(res[0].1, res[1].1, "probe_point");
+    // The corrections are identical; the probed heights agree to the
+    // probe's step quantization (the runs start from different positions,
+    // so their trigger samples fall at different instants).
+    let lines = |r: &Option<String>| -> Vec<String> {
+        r.as_deref().unwrap().lines().map(str::to_string).collect()
+    };
+    let (a, b) = (lines(&res[0].0), lines(&res[1].0));
+    assert_eq!(a.len(), b.len(), "Z tilt result: {a:?} {b:?}");
+    for (la, lb) in a.iter().zip(&b) {
+        if la.contains("corrections") {
+            assert_eq!(la, lb, "Z tilt corrections");
+        }
+        let nums = |l: &str| -> Vec<f64> {
+            l.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+                .filter_map(|w| w.trim_start_matches('+').parse().ok())
+                .collect()
+        };
+        let (na, nb) = (nums(la), nums(lb));
+        assert_eq!(na.len(), nb.len(), "{la} / {lb}");
+        for (x, y) in na.iter().zip(&nb) {
+            assert!((x - y).abs() <= 0.0005, "Z tilt result: {la} / {lb}");
+        }
+    }
+    let (pa, pb) = (res[0].1, res[1].1);
+    assert_eq!((pa.0, pa.1), (pb.0, pb.1), "probe_point");
+    assert!(
+        (pa.2 - pb.2).abs() <= 0.0005,
+        "probe_point z: {pa:?} {pb:?}"
+    );
     assert!((res[1].2[0] - res[0].2[0] - 0.3).abs() < 0.01, "{res:?}");
     assert!((res[1].2[2] - res[0].2[2] - 0.4).abs() < 0.01, "{res:?}");
 }

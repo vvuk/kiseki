@@ -484,8 +484,8 @@ config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent chec
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
 byte-identical to the direct builds with the equivalent variables (same checkout path and
 target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"). The
-EBB36 CAN image of `trident-octopus-ebb36.kdl` `tool` (baked id, logging off) is 88 524
-bytes of flash (72.0 % of its region; 2026-12-05).
+EBB36 CAN image of `trident-manta-ebb36.kdl` `tool` (baked id, logging off) is 88 648
+bytes of flash (text 88 480 + data 168; 72.1 % of its 120 KiB window; 2026-12-05).
 
 **For a board** (board mode, `docs/board-mode-config-proposal.md`): a printer config
 made in memory (one device `main` on the board, its first link) plus the
@@ -2031,6 +2031,18 @@ write and the board stays in Katapult (docs/katapult-interface.md).
 
 **Debug probe:** `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_STATUS_PIN=<free pin> cargo run-h7`
 (probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).
+
+## Manta M8P V2.0 (the Trident's main board)
+
+Board file `configs/boards/btt-manta-m8p-v2.0.board.kdl`: the same chip
+(STM32H723ZE, the H7 chip code above) with a 25 MHz crystal, Katapult at
+the 128 KiB offset, USB through the board's hub to its compute module.
+**No image builds yet:** its five thermistors are ADC1/ADC2 inputs (PB1,
+PB0, PC5, PC4, PA7) and the H723 build reads ADC3 only, so build.rs stops
+with "thermistor `TB` on PB1: not an ADC3 input this build supports"
+(ksk-eipv). The status LED is on PC3 (active low), not on an SWD pin.
+Before the first Kiseki power-up: hardware test 270 (board facts), then
+271 (first boot).
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 

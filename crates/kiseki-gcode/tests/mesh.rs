@@ -74,7 +74,7 @@ fn print_with(
 
 #[test]
 fn trident_home_z_tilt_mesh_and_a_heated_print() {
-    let cfg = load("trident-octopus-ebb36.kdl");
+    let cfg = load("trident-manta-ebb36.kdl");
     let r = print_with(
         &cfg,
         [150.0, 150.0, 30.0],

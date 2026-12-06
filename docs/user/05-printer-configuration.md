@@ -38,7 +38,8 @@ the including file, then in each `--include-dir DIR`.
 |---|---|
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture and example (not a real printer): Ender 3 style, SKR Mini E3 V3.0, eddy probe on the SKR's EXP1 homes Z |
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device, Z homed by it, both heaters (bang-bang, first-run limits), FAN0 bound to the hotend |
-| `configs/printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB, three Z motors, EBB36 toolhead on CAN, sensorless X/Y |
+| `configs/printers/trident-manta-ebb36.kdl` | the real Voron Trident (toolhead 0 of its two): Manta M8P V2.0 (H723) on USB, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, sensorless X/Y. Its `main` image does not build yet (ksk-eipv) |
+| `configs/sim/trident-manta-extras.kdl` | the Trident config plus simulator-only fans, sensors and a case light (test fixture) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors, simulator-only mainboard, EBB36 toolhead |
 | `configs/sim/sovol-zero-sim.kdl` | simulator-only fast CoreXY (1200 mm/s) for host-speed measurements |
 
@@ -240,7 +241,7 @@ bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-en
 ```
 
 `probing` holds what every probing procedure shares; `bed-mesh` the grid
-and fade. `z-tilt` (see `trident-octopus-ebb36.kdl`) lists each Z motor's
+and fade. `z-tilt` (see `trident-manta-ebb36.kdl`) lists each Z motor's
 pivot and the probe points.
 
 ### Live G-code offset

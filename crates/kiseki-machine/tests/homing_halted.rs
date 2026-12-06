@@ -65,7 +65,7 @@ fn switch_homing_halted_from_outside_faults_and_says_so() {
 
 #[test]
 fn sensorless_homing_halted_from_outside_faults_and_says_so() {
-    let cfg = config("trident-octopus-ebb36.kdl");
+    let cfg = config("trident-manta-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
     sim.device(0).tmc().lock().unwrap().chips[0].stall_fault = kiseki_sim::StallFault::NeverStalls;
     let r = home_and_halt(&m, &sim, Axis::X, 0, Duration::from_millis(1000));

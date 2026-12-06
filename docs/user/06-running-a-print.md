@@ -137,7 +137,7 @@ has one from its model.
 ## Z tilt and bed mesh
 
 ```sh
-kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim --sim-start 150,150,10 \
+kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --sim-start 150,150,10 \
     --sim-bed-tilt 0.2,0.001,-0.0005 exec M17 G28 Z_TILT_ADJUST
 ```
 
@@ -159,7 +159,7 @@ directory, or `=PATH`, or `=ADDR:PORT`; unauthenticated, keep it on
 loopback). Nothing is sampled without it. `kiseki-monitor` reads it:
 
 ```sh
-kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl --sim --pace 1 --telemetry \
+kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 --telemetry \
     run configs/printers/test-print.gcode
 kiseki-monitor                # in a second terminal
 ```

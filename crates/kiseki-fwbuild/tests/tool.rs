@@ -816,16 +816,16 @@ fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
             ],
         ),
         (
-            "configs/printers/trident-octopus-ebb36.kdl",
+            "configs/printers/trident-manta-ebb36.kdl",
             1,
             "btt-ebb36-v1.2",
             &[r#"link "can" interface="can0" id="trident-ebb36""#],
         ),
         (
-            "configs/printers/trident-octopus-ebb36.kdl",
+            "configs/printers/trident-manta-ebb36.kdl",
             0,
-            "btt-octopus-v1.1-h723",
-            &[r#"link "usb" id="trident-octopus""#],
+            "btt-manta-m8p-v2.0",
+            &[r#"link "usb" id="trident-manta""#],
         ),
     ];
     for (file, index, board, nodes) in cases {

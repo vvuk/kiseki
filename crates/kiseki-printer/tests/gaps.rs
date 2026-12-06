@@ -28,6 +28,23 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The Trident printer config with its simulator-only extras layer
+/// (`configs/sim/trident-manta-extras.kdl`: bound fans, standalone sensors,
+/// the case light) flattened into one text, so a test can edit it and load
+/// it from a temporary directory.
+fn trident_sim_text() -> String {
+    let printer =
+        std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
+    let extras =
+        std::fs::read_to_string(root().join("configs/sim/trident-manta-extras.kdl")).unwrap();
+    let extras: String = extras
+        .lines()
+        .filter(|l| !l.starts_with("format-version") && !l.starts_with("include "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    printer + "\n" + &extras
+}
+
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
 /// A test directory, removed on drop: also when the rig's construction
@@ -63,12 +80,11 @@ fn ender3() -> PrinterConfig {
     )
 }
 
-/// The Trident example (switch probe, Z tilt, bed mesh, two
-/// `temperature-sensor`s, an `led`) with a `neopixel` chain added on the
+/// The Trident example with its simulator-only extras (switch probe, Z
+/// tilt, bed mesh, two `temperature-sensor`s, an `led`) with a `neopixel` chain added on the
 /// EBB36 RGB header.
 fn trident(dir: &Path) -> PrinterConfig {
-    let text = std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl"))
-        .unwrap()
+    let text = trident_sim_text()
         + "\nneopixel \"strip\" output=\"tool:RGB\" {\n    count 3\n    default 0 0 0.2\n}\n";
     let f = dir.join("trident.kdl");
     std::fs::write(&f, text).unwrap();

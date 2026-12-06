@@ -22,6 +22,7 @@ BTT Eddy USB mounted on the toolhead
 | BTT Eddy USB (RP2040) | runs: flashed, USB, LDC1612 read at 100 and 400 kHz, Z homing through the host relay; the coil thermistor reads high (below) |
 | EBB36 CAN V1.2 (STM32G0B1, CAN) | builds; **never run** |
 | Octopus V1.1 H723 | builds; **never run** |
+| Manta M8P V2.0 (H723, the Trident's main board) | board file only; **the image does not build yet** (thermistors on ADC1/ADC2, ksk-eipv); Katapult is installed on the Trident's board (hwtest 268) |
 
 ## Firmware
 

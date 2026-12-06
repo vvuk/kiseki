@@ -308,8 +308,8 @@ fn machine_abort_ends_a_console_macro() {
 // ------------------------------------------------ builtin heater commands
 
 /// The heater-command fixture (`configs/sim/trident-chamber-heat.kdl`):
-/// heaters `hotend`, `bed`, `chamber_heat` (main:HE0/T0, max 80 °C) and
-/// the standalone sensor `chamber` (main:T1) at ambient.
+/// heaters `hotend`, `bed`, `chamber_heat` (main:HE1/TH0, max 80 °C) and
+/// the standalone sensor `chamber` (main:TH1) at ambient.
 fn chamber_config() -> PrinterConfig {
     PrinterConfig::load(
         root().join("configs/sim/trident-chamber-heat.kdl"),

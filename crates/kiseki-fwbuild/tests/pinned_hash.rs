@@ -73,7 +73,7 @@ fn trident_tool_hash_is_pinned() {
          can-bitrate \"1000000\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"off\"\n",
     );
     assert_eq!(got, PIN_TOOL, "{got:#018x}");
-    assert_eq!(host_hash("trident-octopus-ebb36.kdl", "tool"), got);
+    assert_eq!(host_hash("trident-manta-ebb36.kdl", "tool"), got);
 }
 
 /// The build hash of `ender3-hwtest` `main` (now merged into

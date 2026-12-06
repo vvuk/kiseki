@@ -18,7 +18,7 @@ Implementation: none named by a bean id (see "Closes" below)
 - **Equipment:** the Trident with its switch probe on the EBB36, bed at
   printing temperature (heat-soaked 10 min).
 - **Do:** the daemon `kiseki-printer --config
-  configs/printers/trident-octopus-ebb36.kdl` running, the lines in one
+  configs/printers/trident-manta-ebb36.kdl` running, the lines in one
   `kiseki-cli console`: (a) `enable`, `home`, `probe-at 150 150` ten
   times; (b) loosen nothing, `disable`, turn one lead screw by hand about
   a quarter turn with the motors released, then `enable`, `home`,

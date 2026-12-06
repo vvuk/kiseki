@@ -146,7 +146,7 @@ not its rule against injected waits.
 
 | Layer | Fixture / assertions |
 |---|---|
-| Config | Load a test-only layer over the Trident Octopus/EBB36 printer: keep `hotend`, `bed`, standalone `temperature-sensor "chamber"` (`main:T1`); add heater `chamber_heat` on unused `main:HE0`/`main:T0`. Its sensor is **not** `chamber`. In `crates/kiseki-config/tests/macros.rs` verify that a config macro cannot claim any of the three builtin names. |
+| Config | Load a test-only layer over the Trident printer (Manta M8P V2.0 + EBB36 since ksk-jszm; it was the Octopus/EBB36 example): keep `hotend`, `bed`, standalone `temperature-sensor "chamber"` (`main:TH1`); add heater `chamber_heat` on unused `main:HE1`/`main:TH0`. Its sensor is **not** `chamber`. In `crates/kiseki-config/tests/macros.rs` verify that a config macro cannot claim any of the three builtin names. |
 | Parser/expander | `kiseki-gcode/src/lib.rs` tests and `tests/macros.rs`: both selector variants, neither/both, empty/duplicate/wrong keys, quoting/case, missing target, negative target, omitted/equal/reversed bounds, booleans, quoted/typed numeric strings, NaN/Inf. Confirm equivalent direct and typed macro dispatch and no success ECHO. |
 | Machine | Extend `kiseki-machine/tests/{thermal,periph}.rs` with `World` + `SimPrinter`. Heat `chamber_heat`, wait on its attached reading; wait on independent `chamber` using controlled sensor plant input. Verify inclusivity at observed endpoints, immediate in-range, cooling with zero target, unchanged targets, initial None then sample, faulted sensor, stale/missing timeout for both kinds; wrong-kind lookups list only the chosen kind. Short test deadlines; interrupt before/after first poll. Reject target above max without changing previous target. All-off across devices, including already-off/no heaters; confirm targets, subsequently reported duties, unchanged fans, stale queued set suppressed, later new set allowed, partial-link error with remaining outputs attempted. |
 | End to end | `kiseki-gcode/tests/job.rs`: run `SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45` → `TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46` → `TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30` → `TURN_OFF_HEATERS`. Arrange standalone ambient in-band; assert virtual elapsed time advances during first wait, temperature in-band before off, all targets zero **before** EOF cleanup (a following test macro checks state). A separate cold standalone probe crosses its range after a scheduled simulated change while the heater reading stays outside; no heater target changes. |
@@ -228,8 +228,10 @@ crate root:
   (`Ok`) when the generation has moved by the time it runs (the motion
   thread holds the machine lock there). Other queued items are untouched.
 * Fixture for all three slices: `configs/sim/trident-chamber-heat.kdl`
-  (`include`s the Trident example, adds `chamber_heat` on `main:HE0` /
-  `main:T0`, max-target 80 °C). Tests: `kiseki-machine/tests/thermal.rs`
+  (`include`s `trident-manta-extras.kdl`, the Trident example with its
+  simulator-only fans and sensors; adds `chamber_heat` on `main:HE1` /
+  `main:TH0` since ksk-jszm (`main:HE0` / `main:T0` on the Octopus
+  before), max-target 80 °C). Tests: `kiseki-machine/tests/thermal.rs`
   (`range_wait_*`, `turn_off_heaters_*`,
   `named_target_above_max_keeps_the_previous_one`) and unit tests
   `machine::range_tests`.

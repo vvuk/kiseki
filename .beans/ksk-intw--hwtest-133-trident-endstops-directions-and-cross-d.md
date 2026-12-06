@@ -13,12 +13,12 @@ Hardware test 133 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: none named by a bean id (see "Closes" below)
 
-**Image:** the config's image per device: `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the VERIFY items for endstops, `invert-direction` and the A/B
   assignment; X homing on the toolhead switch stopping the Octopus's motors.
 - **Do:** the daemon `kiseki-printer --config
-  configs/printers/trident-octopus-ebb36.kdl` running, these lines in one
+  configs/printers/trident-manta-ebb36.kdl` running, these lines in one
   `kiseki-cli console`: `endstops` with each switch
   open and pressed (X on EBB36 PB6, Y on DIAG1, probe on Probe.1);
   `enable`, `G91`, then `G1 X5`, `G1 Y5`, `G1 Z5` (each axis a few mm,

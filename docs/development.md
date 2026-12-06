@@ -464,8 +464,8 @@ from changes in the tree; the next deploy says so and replaces them. Edit
 configs in the tree, not on the host.
 
 ```sh
-scripts/deploy.sh bigfoot configs/printers/trident-octopus-ebb36.kdl
-ssh bigfoot 'cd ~/kiseki/current && ./bin/kiseki-printer --config configs/printers/trident-octopus-ebb36.kdl check'
+scripts/deploy.sh bigfoot configs/printers/trident-manta-ebb36.kdl
+ssh bigfoot 'cd ~/kiseki/current && ./bin/kiseki-printer --config configs/printers/trident-manta-ebb36.kdl check'
 ssh -t bigfoot 'cd ~/kiseki/current && ./bin/kiseki-cli tui'
 ```
 

@@ -706,7 +706,7 @@ fn target_cap_is_max_target() {
 // ------------------------------------------ range waits and all heaters off
 
 /// The shared heater-command fixture (`configs/sim/trident-chamber-heat.kdl`:
-/// the Trident example plus `chamber_heat` on main:HE0/main:T0), `edit`
+/// the Trident example plus `chamber_heat` on main:HE1/main:TH0), `edit`
 /// applied to the loaded config, on the simulator in virtual time.
 fn chamber(edit: impl Fn(&mut PrinterConfig)) -> (Machine, SimPrinter) {
     let mut cfg = PrinterConfig::load(
@@ -727,8 +727,8 @@ fn chamber(edit: impl Fn(&mut PrinterConfig)) -> (Machine, SimPrinter) {
     (m, sim)
 }
 
-/// On the Octopus (`main`, device 0): thermistor channels TB, T0, T1, T2;
-/// T1 is the standalone `chamber` sensor.
+/// On the Manta (`main`, device 0): thermistor channels TB, TH0, TH1, TH2;
+/// TH1 is the standalone `chamber` sensor.
 const T1_CH: usize = 2;
 
 fn heater(m: &Machine, name: &str) -> HeaterStatus {

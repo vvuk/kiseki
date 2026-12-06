@@ -687,7 +687,7 @@ fn bare_long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
 // ------------------------------------------------- heater builtins in a job
 
 /// The heater-command fixture (`configs/sim/trident-chamber-heat.kdl`: the
-/// Trident example plus heater `chamber_heat` on main:HE0/main:T0; the
+/// Trident example plus heater `chamber_heat` on main:HE1/main:TH0; the
 /// standalone sensor `chamber` reads ambient), enabled.
 fn chamber_up(seed: u64) -> (Machine, SimPrinter) {
     let cfg = PrinterConfig::load(
@@ -1159,7 +1159,7 @@ fn heater_commands_end_to_end() {
 fn cold_standalone_sensor_crosses_its_range_on_a_scheduled_change() {
     let (m, sim) = chamber_up(52);
     let th = sim.device(0).thermal();
-    // The Octopus's thermistor channels: TB, T0, T1, T2; T1 is `chamber`.
+    // The Manta's thermistor channels: TB, TH0, TH1, TH2; TH1 is `chamber`.
     let p = th.lock().unwrap().spec.channels[2]
         .plant
         .expect("chamber has a plant");

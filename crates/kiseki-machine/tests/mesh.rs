@@ -32,7 +32,35 @@ fn text(name: &str) -> String {
 }
 
 fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
-    config_text(test, &edit(text("trident-octopus-ebb36.kdl")))
+    config_text(test, &edit(offset_probe(text("trident-manta-ebb36.kdl"))))
+}
+
+/// The Trident with its probe 25 mm behind the nozzle (a stock Trident's
+/// inductive probe; the real printer's probe is at the nozzle), Z homed at
+/// the bed centre, Z limited to 0.., the mesh over X/Y 30..270 and the
+/// probing lift and samples these scenarios were tuned for: the mesh's
+/// probe-offset handling is what most of them test.
+fn offset_probe(t: String) -> String {
+    let edits = [
+        ("    probe-offset x=0 y=0\n", "    probe-offset x=0 y=25\n"),
+        ("    position-min -2.5\n", "    position-min 0\n"),
+        (
+            "        xy-position 150 100\n",
+            "        xy-position 150 150\n",
+        ),
+        ("    min 10 40\n", "    min 30 30\n"),
+        ("    max 290 240\n", "    max 270 270\n"),
+        ("    fade-start 0 ", "    fade-start 1 "),
+        ("    lift 5 ", "    lift 10 "),
+        ("    samples 3\n", "    samples 2\n"),
+        ("    speed 200 ", "    speed 150 "),
+    ];
+    let mut out = t;
+    for (from, to) in edits {
+        assert!(out.contains(from), "{from}");
+        out = out.replace(from, to);
+    }
+    out
 }
 
 fn ender(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
@@ -151,9 +179,11 @@ fn switch_probe_mesh_matches_the_surface_and_moves_follow_it() {
     // tolerance (and a microstep of each axis times the slope).
     m.move_to([Some(30.0), Some(30.0), Some(0.2)], 100.0)
         .unwrap();
+    // The reported position comes from the motors' whole microsteps with the
+    // mesh removed, so it is the target within half a Z microstep.
     let p = m.position().toolhead;
     assert!(
-        (p[2].unwrap() - 0.2).abs() < 1e-6,
+        (p[2].unwrap() - 0.2).abs() <= us / 2.0 + 1e-9,
         "logical Z reported: {p:?}"
     );
     let c = frame(&m, &cfg, &sim);

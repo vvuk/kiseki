@@ -154,7 +154,9 @@ fn heated_print_with(printer: &str, cfg: PrinterConfig, can_bus: bool, max_s: f6
     let q = m.queued_pose().unwrap();
     let mut want = m.motor_targets([q[0], q[1], q[2]]);
     let x = m.config().extruder.clone().unwrap();
-    want[x.stepper] = (q[3] * m.config().steppers[x.stepper].steps_per_mm()).round() as i64;
+    let e = &m.config().steppers[x.stepper];
+    let sign = if e.invert { -1.0 } else { 1.0 };
+    want[x.stepper] = (sign * q[3] * e.steps_per_mm()).round() as i64;
     assert_eq!(host, want);
     // Heaters off on the device (the off commands are on the wire).
     m.clock().sleep(Duration::from_millis(300));
@@ -182,20 +184,20 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
     heated_print("corexy-4z-ebb36.kdl", true);
 }
 
-/// The Voron Trident example (configs/printers/trident-octopus-ebb36.kdl): Octopus
-/// H723 with three Z socket motors (TMC2209 modules configured over their
-/// own lines) on USB, EBB36 toolhead with extruder, hotend and the Z
-/// probe on the simulated CAN bus; X and Y home sensorless (StallGuard on
-/// the A/B modules' DIAG, local to the Octopus). Asserted: the Z probe is
+/// The Voron Trident example (configs/printers/trident-manta-ebb36.kdl): Manta
+/// M8P V2.0 (H723) with three Z socket motors (TMC2209 modules configured
+/// over their own lines) on USB, EBB36 toolhead with extruder, hotend and
+/// the Z probe on the simulated CAN bus; X and Y home sensorless (StallGuard
+/// on the A/B modules' DIAG, local to the Manta). Asserted: the Z probe is
 /// on another device than the motors it stops and its homing reports a
 /// measured stop latency; X and Y home on DIAG; then a
-/// heated print (at 32 microsteps on A/B the arc moves need the
-/// corner floor of the segment-rate limit, ksk-7dhw). Not covered: motion
+/// heated print (at 32 microsteps and finer on A/B the arc moves need the
+/// corner floor of the segment-rate limit, ksk-7dhw; the printer runs 128). Not covered: motion
 /// at the configured 300 mm/s and 3000 mm/s^2 limits (the test print is slow).
 #[test]
 fn heated_print_on_the_trident_example() {
     use kiseki_config::Axis;
-    let cfg = config("trident-octopus-ebb36.kdl");
+    let cfg = config("trident-manta-ebb36.kdl");
     assert_eq!(cfg.devices.len(), 2);
     let z = cfg
         .steppers
@@ -204,9 +206,10 @@ fn heated_print_on_the_trident_example() {
         .count();
     assert_eq!(z, 3, "three Z motors on one axis");
     // ksk-7dhw: 32 microsteps on A/B (160 per mm) once missed the
-    // queued-time guarantee in the print's short arc moves.
+    // queued-time guarantee in the print's short arc moves; the printer
+    // runs 128 (640 per mm).
     for s in cfg.steppers.iter().filter(|s| s.role.moves(Axis::X)) {
-        assert_eq!(s.steps_per_mm(), 160.0, "{}: 32 microsteps", s.name);
+        assert_eq!(s.steps_per_mm(), 640.0, "{}: 128 microsteps", s.name);
     }
     for axis in [Axis::X, Axis::Y] {
         assert!(cfg.axis(axis).stall.is_some(), "{axis:?} sensorless");
@@ -230,9 +233,10 @@ fn heated_print_on_the_trident_example() {
     m.shutdown().unwrap();
     drop(m);
     sim.stop();
-    // 220.2 s with the corner floor (218.7 s before it, 32 microsteps
-    // aside): a few percent of slack, a gross over-throttle fails.
-    heated_print_with("trident-octopus-ebb36.kdl", cfg, true, 227.0);
+    // 239.6 s: the bed heats at max-power 0.9 (221.4 s at full power;
+    // 220.2 s with the corner floor at 32 microsteps, 218.7 s before it):
+    // a few percent of slack, a gross over-throttle fails.
+    heated_print_with("trident-manta-ebb36.kdl", cfg, true, 247.0);
 }
 
 /// ksk-7dhw: the queued-time guarantee also holds when X/Y motors run at
@@ -397,7 +401,7 @@ fn thermal_fault_mid_print_stops_everything() {
 /// the nozzle-to-bed gap everywhere afterwards.
 #[test]
 fn trident_home_z_tilt_adjust_then_print() {
-    let cfg = config("trident-octopus-ebb36.kdl");
+    let cfg = config("trident-manta-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {

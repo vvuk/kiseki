@@ -1,0 +1,434 @@
+// Board definition: BigTreeTech Manta M8P V2.0 (STM32H723ZET6, CM4/CM5 carrier)
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are labelled.
+// Sources (vendor documents, read for this file; local copies in the reference
+// directory, never committed), all from https://github.com/bigtreetech/Manta-M8P (master,
+// folder V2.0):
+//   [SCH] Hardware/BIGTREETECH MANTA M8P V2.0-SCH.pdf, 10 pages: p. 1 index, p. 2 block
+//         diagram, p. 3 "CM4" (compute module, USB hub, switches), p. 4 "Endstop"
+//         (endstops, thermistors, CAN, USB ports), p. 5 "EXP" (headers), p. 6 "MCU",
+//         p. 7 "MOS" (heater and fan outputs), p. 8 "Motor" (driver sockets), p. 9
+//         "Power", p. 10 revision history (V2.0 2023-06-13, V2.0.1 2024-04-13: USB shell
+//         resistor only).
+//   [PIN] Hardware/BIGTREETECH MANTA M8P V2.0 PinOut.png (silkscreen labels and pins).
+//   [MAN] BIGTREETECH MANTA M8P V2.0 User Manual.pdf (version 01.03, 2025-03-27; page
+//         numbers are PDF pages).
+//
+// Names are the silkscreen labels from [PIN] ("HE0", "FAN6", "M1-STOP", "TH0"); the
+// steppers are named M1..M8 as in [PIN]'s driver table (silkscreen "Motor1".."Motor8").
+// Schematic nets differ in places (FAN6 is net Cool_PWM, header "SysCooling"; BED-OUT is
+// net HB_PWM); the silkscreen wins and the net is noted.
+//
+// Pins the user's printer config (the Trident, handed over for printer facts) also names
+// agree with [SCH] and [PIN] everywhere (driver, endstop, heater, thermistor and fan pins).
+
+format-version 1
+
+board {
+    name "BigTreeTech Manta M8P V2.0"
+    vendor "BigTreeTech"
+    revision "2.0"
+}
+
+// ---------------------------------------------------------------- MCU
+
+mcu "STM32H723ZE" {
+    // U19 STM32H723ZET6 (LQFP144) [SCH p. 6]; 512 KiB flash (DS13313 Rev 5, ordering
+    // information: "E" = 512 Kbytes).
+    // Y2 25 MHz crystal on PH0/PH1, 10 pF load capacitors C58/C59, 100K R85 across it
+    // [SCH p. 6].
+    hse-hz 25_000_000
+    // Katapult is assumed installed (user decision 2026-11-27), at the H723's only
+    // application offset 0x20000 (128 KiB, one flash sector; docs/katapult-interface.md),
+    // the same as the Octopus H723. Measured on the Trident's board (hwtest 268): Katapult
+    // is installed with that offset. The stock bootloader also uses 128 KiB ([MAN] p. 32,
+    // firmware build settings).
+    bootloader "katapult" offset=0x20000
+    flash-kib 512
+    // J24 "SWD" (1 3.3V, 2 SWDIO, 3 GND, 4 SWCLK, 5 RESET) [SCH p. 6]. Neither pin is
+    // shared with anything else on this board.
+    swd swdio="PA13" swclk="PA14"
+}
+// BOOT0 (pin 138): 10K pull-down R82, button K2 "BOOT0" to 3.3V. PB2/BOOT1 (pin 48):
+// 10K pull-up R81, button K1 to GND (PB2 is a plain GPIO on the H7). NRST: 4.7K pull-up
+// R83, 0.1 uF, button K3 "RESET" [SCH p. 6]. The CM's 40-pin header, a DIP switch SW1
+// (EEPROM WP, nEXTRST, RPIBOOT, USB-OTG) and the CM side are on [SCH p. 3]; none of
+// them reaches an MCU pin except PD9 (see "Pins left alone" at the end).
+
+// ---------------------------------------------------------------- Links to the host
+
+// The firmware build picks one link. The first one listed is the default.
+link "usb" {
+    // PA11 (D-) / PA12 (D+) [SCH p. 6] through common-mode choke L1 to port 4 (DM4/DP4) of
+    // the on-board FE1.1S USB hub U3, whose upstream goes through the RS2227 switch U6 to
+    // the compute module's USB2 port; the switch's select is the CM's USB-OTG line (DIP
+    // switch SW1 position 4) [SCH p. 3]. So with the CM in its socket and USB-OTG off,
+    // the MCU is a USB device of the CM. Full speed (the H723's OTG_HS core with its
+    // internal FS PHY, as on the Octopus H723).
+    // Measured (hwtest 268): Katapult enumerates on the CM5 as 1d50:6177 "stm32h723xx".
+    usb dp="PA12" dm="PA11"
+}
+link "can" {
+    // J11 "CAN" (2-pin: CAN1_P, CAN1_N) [SCH p. 4][PIN: "L PD1 TX", "H PD0 RX"]: PD0 RX
+    // (net FDCAN1-RX) / PD1 TX (FDCAN1-TX) [SCH p. 6], transceiver U12 SN65HVD1050D
+    // (STBY to GND through R24 4.7K: always active), choke L2, split 2 x 59R
+    // termination R35/R37 that jumper J8 "120R" connects [SCH p. 4].
+    // The H723 firmware has no CAN link yet (beans ksk-no9u, ksk-pg52); this records
+    // the wiring.
+    can "FDCAN1" rx="PD0" tx="PD1"
+    connector "CAN"
+    termination jumper="120R"
+}
+
+// ---------------------------------------------------------------- On-board buses
+
+// "I2C" header P8 (PA8 SCL3, PC9 SDA3), 10K pull-ups R61/R62 to 3.3V [SCH p. 5][PIN].
+// I2C3: SCL PA8 and SDA PC9 are I2C3 functions (DS13313 Rev 5 Table 8, AF4).
+i2c-bus "I2C3" {
+    i2c "I2C3" scl="PA8" sda="PC9"
+}
+
+// "SPI" header P6 (BTT's net prefix "345SPI": meant for an ADXL345): PC10 SCK, PC11
+// MISO, PC12 MOSI (SPI3 on AF6, DS13313 Rev 5 Table 8), PA15 CS with a 10K pull-up R58
+// [SCH p. 5][PIN].
+spi-bus "SPI3" {
+    spi "SPI3" sck="PC10" miso="PC11" mosi="PC12"
+}
+
+// Not modelled as buses:
+// * The driver sockets' SPI (MOT_MOSI PG6, MOT_MISO PG7, MOT_SCK PG8) [SCH p. 6]: no
+//   SPI peripheral has SCK/MISO/MOSI on these pins (a software SPI), buffered to 5V by
+//   U22 74LVC2G17 (MOSI, SCK) and U23 74LVC1G17 (MISO back to 3.3V) [SCH p. 8].
+// * The MCU micro-SD socket "MCU-CARD1" on SPI2 (PB12 CS, PB13 SCK, PB14 MISO, PB15
+//   MOSI; 47K pull-up on CS) [SCH p. 5, p. 6]: no use yet.
+
+// ---------------------------------------------------------------- Stepper sockets
+
+// Eight stepstick sockets DM1..DM8 [SCH p. 8]. The driver kind is not a board fact: the
+// printer config names the module (`driver "tmc2209" sense-ohm=0.11` on its stepper).
+// Per socket [SCH p. 8]:
+// * Logic level: the module's VIO ("V") is M5V, the 5V rail through fuse F11 and choke
+//   L10. STEP, DIR, EN and the CS/UART line each pass a bidirectional N-MOSFET level
+//   shifter (ES3400, gate at 3.3V) with a 470R pull-up to 3.3V on the MCU side and an
+//   806R pull-up to M5V on the module side (Q14..Q45, R137..R203).
+// * EN reset level: with the MCU pin undriven (reset, hi-Z) both pull-ups hold EN high
+//   on both sides, so every module is DISABLED until the MCU drives its EN low (TMC2209
+//   EN is active low). This holds for every socket; no socket relies on a single
+//   resistor. Hardware test (Manta board facts) measures it.
+// * Driving any of these lines low sinks about 13 mA (3.3V / 470R + 5V / 806R).
+//   M1's EN (PC14) and CS (PC13) are on the H723's backup-domain pins, whose output is
+//   specified only up to 3 mA (DS13313 Rev 5 Table 53, p. 130). UNVERIFIED: that their
+//   low level stays below the module's input threshold (measure: hardware test).
+// * A 2x4 jumper block per socket (pins 8/6/4/2 = MOT_MOSI, MOT_SCK, Mn_CS, MOT_MISO;
+//   pins 7/5/3/1 = the module's M1, M2, M3, RST positions) selects the mode: step/dir,
+//   UART (Mn_CS to the module's M3 position, where TMC2209 modules have PDN_UART) or SPI
+//   [SCH p. 8][MAN p. 9-11]. `comm-pin` is Mn_CS: one dedicated line per socket.
+//   UNVERIFIED: that TMC2209 modules have PDN_UART on that position (a module fact) and
+//   that their address is 0 with the MS jumpers open (module/datasheet fact).
+// * A 4-pin header per socket (M5V, M5V, M5V, Mn-SLP) for the SLP/RST jumper, and a
+//   4-pin header (EN, STEP, DIR, GND, module-side levels) for an external driver.
+// * DIAG: on M1..M6 a 2-pin jumper "Mn-DIAG" has pin 2 on net Mn-STOP-Det, the endstop
+//   input on the MCU side (after the input's 1K) [SCH p. 8]. M7 and M8 have no DIAG
+//   jumper. UNVERIFIED: that the module's DIAG pin reaches jumper pin 1. The net
+//   "Mn-DIAG" on pin 1 appears only once in [SCH] and the socket symbol has no DIAG pin;
+//   [MAN p. 11] (figure, "no need to cut the DIAG pin of the driver") implies the module's
+//   extra DIAG pin lands on it. The Manta board-facts hardware test checks continuity.
+// * Motor supply: a 3-pin jumper "Mn-VM" (P22..P65) per socket selects VBB (the main
+//   input) or VM (the "HV" motor-power input) for the module's VM [SCH p. 8, p. 9].
+// Motor connectors carry 2B 2A 1A 1B [SCH p. 8][PIN].
+
+stepper "M1" connector="M1" {
+    step "PE6"
+    dir "PE5"
+    enable "PC14" active-low=#true
+    driver "socket" {
+        comm-pin "PC13"                      // net M1-CS
+        diag "PF4" jumper="M1-DIAG"
+    }
+}
+
+stepper "M2" connector="M2" {
+    step "PE2"
+    dir "PE1"
+    enable "PE4" active-low=#true
+    driver "socket" {
+        comm-pin "PE3"                       // net M2-CS
+        diag "PF3" jumper="M2-DIAG"
+    }
+}
+
+// One socket feeds two motor connectors wired in parallel, M3A and M3B [SCH p. 8].
+// UNVERIFIED: their silkscreen labels (not legible in [PIN]).
+stepper "M3" connector="M3A" {
+    also-connector "M3B"
+    step "PB8"
+    dir "PB7"
+    enable "PE0" active-low=#true
+    driver "socket" {
+        comm-pin "PB9"                       // net M3-CS
+        diag "PF2" jumper="M3-DIAG"
+    }
+}
+
+stepper "M4" connector="M4" {
+    step "PB4"
+    dir "PB3"
+    enable "PB6" active-low=#true
+    driver "socket" {
+        comm-pin "PB5"                       // net M4-CS
+        diag "PF1" jumper="M4-DIAG"
+    }
+}
+
+stepper "M5" connector="M5" {
+    step "PG13"
+    dir "PG12"
+    enable "PG15" active-low=#true
+    driver "socket" {
+        comm-pin "PG14"                      // net M5-CS
+        diag "PF0" jumper="M5-DIAG"
+    }
+}
+
+stepper "M6" connector="M6" {
+    step "PG9"
+    dir "PD7"
+    enable "PG11" active-low=#true
+    driver "socket" {
+        comm-pin "PG10"                      // net M6-CS
+        diag "PC15" jumper="M6-DIAG"
+    }
+}
+
+stepper "M7" connector="M7" {
+    step "PD4"
+    dir "PD3"
+    enable "PD6" active-low=#true
+    driver "socket" {
+        comm-pin "PD5"                       // net M7-CS
+    }
+}
+
+stepper "M8" connector="M8" {
+    step "PC7"
+    dir "PC8"
+    enable "PD2" active-low=#true
+    driver "socket" {
+        comm-pin "PC6"                       // net M8-CS
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Gate drive for every heater and fan output [SCH p. 7]: two 74HCT365 buffers U20/U21
+// (non-inverting, both output enables tied to GND, VCC 5V) with a 10K pull-down on each
+// input (R88..R110), then 10R into the MOSFET gate with a 100K gate pull-down. A high MCU
+// pin turns the output on; an undriven pin (reset) leaves it off. HCT inputs take 3.3V
+// as high (VIH 2.0V).
+// HE0..HE3 are low-side AP65N06NF MOSFETs (Q6, Q8, Q11, Q13) switching the main input
+// VBB (connectors E0..E3 in [SCH]). BED-OUT is HYG017N04LS1C2 (Q4) on net HB, the
+// separate "BED Power" input BED+ through fuse F14 (15 A) [SCH p. 7, p. 9].
+// active-low=#false on every heater and fan: from the schematic; hardware test (Manta
+// board facts) checks each output off at reset and on when driven, before any heater
+// is connected.
+heater "BED" pin="PF5" active-low=#false connector="BED-OUT"   // net HB_PWM, Q4
+heater "HE0" pin="PA0" active-low=#false connector="HE0"       // net HE0_PWM, Q6
+heater "HE1" pin="PA1" active-low=#false connector="HE1"       // net HE1_PWM, Q8
+heater "HE2" pin="PA3" active-low=#false connector="HE2"       // net HE2_PWM, Q11
+heater "HE3" pin="PA5" active-low=#false connector="HE3"       // net HE3_PWM, Q13
+
+// FAN0..FAN4: low-side ES3400 MOSFETs (Q3, Q5, Q7, Q9, Q12) behind the same buffers,
+// each fan's supply VFANn chosen by a 2x3 jumper block (5V, 12V or VBB; P12..P16), 1 A
+// fuse per fan [SCH p. 7][MAN p. 13].
+pwm-output "FAN0" pin="PF7" active-low=#false     // net FAN0_PWM, Q3
+pwm-output "FAN1" pin="PF9" active-low=#false     // net FAN1_PWM, Q5
+pwm-output "FAN2" pin="PF6" active-low=#false     // net FAN2_PWM, Q7
+pwm-output "FAN3" pin="PF8" active-low=#false     // net FAN3_PWM, Q9
+pwm-output "FAN4" pin="PA4" active-low=#false     // net FAN4_PWM, Q12
+// FAN5 and FAN6 are 4-pin fan headers (P18 "FAN5", P20 "SysCooling"): pin 1 is the
+// fan's PWM input, driven from the buffer through 10R (5V logic, high = fast); pin 2 the
+// tachometer, pin 3 the fan supply (VFAN5 / VCool by jumper, fused), pin 4 GND
+// [SCH p. 7][MAN p. 19]. There is no MOSFET: the fan stays powered, so "off" is the
+// fan's own behaviour at 0 % PWM (many 4-wire fans keep turning slowly).
+// Tachometers through optocouplers: FAN5 on PC2 (net FAN5-DET), FAN6 on PC1 (net
+// Cool-DET), 4.7K pull-up to 3.3V and 47R (R123/R126, R131/R134) [SCH p. 7]; not
+// modelled (no tachometer node yet).
+pwm-output "FAN5" pin="PA6" active-low=#false     // net FAN5_PWM, 4-pin header P18
+pwm-output "FAN6" pin="PA2" active-low=#false     // net Cool_PWM, 4-pin header P20
+// "IND Or FAN" [PIN]: connector P10 (1 VCool, 2 GND, 3 signal; the supply's silkscreen
+// name is VF6) and the 3-pin selector P11 "FAN/IND-DET", whose centre pin is P10's signal:
+// jumper 1-2 = FAN, 2-3 = IND [SCH p. 5]. As FAN, PB11 (net IND-FAN) switches ES3400 Q2
+// (10R gate resistor, 20K gate pull-down; not behind the buffers) at P10's signal pin
+// [SCH p. 5]. The IND side is the `IND-DET` input.
+pwm-output "IND-FAN" pin="PB11" active-low=#false  // net IND-FAN, Q2
+
+// Always-on fan headers: J35 "Motor Fan" (VBB) [SCH p. 7]; J31 "Pi-FAN" is switched by
+// the compute module's GPIO26, not by the MCU [SCH p. 7]. Not modelled.
+
+// ---------------------------------------------------------------- Analog inputs
+
+// Thermistor inputs [SCH p. 4]: 4.7K 0.1% pull-up to 3.3V at the connector, 2 x 2.37K
+// 1% in series, a BAV99 clamp and 0.1 uF to GND at the ADC pin. TH0..TH3 have a 2-pin
+// jumper "PT1000" (J16, J14, J4, J9) that adds 4.12K 0.1% in parallel (2195 ohm);
+// TB has none [SCH p. 4][MAN p. 13]. VREF+ is VDDA, 3.3V through R84 0R [SCH p. 6].
+// These pins are ADC1/ADC2 inputs (PB1 ADC12_INP5, PB0 ADC12_INP9, PC5 ADC12_INP8, PC4
+// ADC12_INP4, PA7 ADC12_INP7; DS13313 Rev 5 Table 7), not ADC3 like the Octopus's.
+thermistor "TB" pin="PB1" pullup-ohm=4700         // net THB, J2
+thermistor "TH0" pin="PB0" pullup-ohm=4700 {      // J17
+    jumper "TH0-PT1000" pullup-ohm=2195           // J16, 4.7K || 4.12K
+}
+thermistor "TH1" pin="PC5" pullup-ohm=4700 {      // J15
+    jumper "TH1-PT1000" pullup-ohm=2195           // J14
+}
+thermistor "TH2" pin="PC4" pullup-ohm=4700 {      // J6
+    jumper "TH2-PT1000" pullup-ohm=2195           // J4
+}
+thermistor "TH3" pin="PA7" pullup-ohm=4700 {      // J12
+    jumper "TH3-PT1000" pullup-ohm=2195           // J9
+}
+
+// ---------------------------------------------------------------- Digital inputs
+
+// Endstop inputs M1-STOP..M6-STOP (J1, J3, J5, J7, J10, J13; 1 V-STOP, 2 GND, 3 signal;
+// V-STOP is 5V through choke L3): 10K pull-up to 3.3V and 0.1 uF at the connector, then
+// 1K to the MCU pin (net Mn-STOP-Det) [SCH p. 4][PIN].
+input "M1-STOP" pin="PF4" external-pull="up" filter="rc"
+input "M2-STOP" pin="PF3" external-pull="up" filter="rc"
+input "M3-STOP" pin="PF2" external-pull="up" filter="rc"
+input "M4-STOP" pin="PF1" external-pull="up" filter="rc"
+input "M5-STOP" pin="PF0" external-pull="up" filter="rc"
+input "M6-STOP" pin="PC15" external-pull="up" filter="rc"
+
+// Proximity-switch input on connector P10 "IND-DET" (1 VCool, 2 GND, 3 signal) [SCH p. 5]:
+// the probe's output drives the LED of optocoupler U17 EL357C through 1K (R70); jumper
+// JP1 "NPN" adds a 4.7K pull-up to VCool (the supply chosen for the probe). The
+// transistor's emitter has 4.7K (R71) to GND and reaches PD8 through 2.2K (R72). So PD8
+// goes high while current flows through the LED, and the board's pull-down holds it low
+// otherwise. UNVERIFIED, the sources disagree: [SCH p. 5] labels JP1 "NPN" (an NPN
+// open-collector probe needs that pull-up), while [MAN p. 17-18] says NPN normally-open
+// needs no jumper and PNP normally-closed needs it fitted. Not used by the Trident.
+// Shares connector P10 with IND-FAN through selector P11 at 2-3 ("IND Or FAN" [PIN]).
+input "IND-DET" pin="PD8" external-pull="down"
+
+// "5V-DET" J22 (1 5V, 2 GND, 3 signal PB10) for a power-loss detection module [SCH p. 5]
+// [PIN]. No resistor is drawn on PB10. UNVERIFIED: no external pull (measure).
+input "5V-DET" pin="PB10" external-pull="none"
+
+// ---------------------------------------------------------------- Digital outputs
+
+// "PS-ON" J18 (1 GND, 2 PD14) [SCH p. 5][PIN]: PD14 straight to the connector, no
+// resistor drawn. No board-defined active level: polarity and use come from the printer
+// config; the firmware leaves it undriven until a config assigns it.
+// UNVERIFIED: no pull on PD14 (measure).
+output "PS-ON" pin="PD14"
+
+// "Motor" J23 (1 +5V (VM-5V), 2 GND, 3 PWM) [SCH p. 5][PIN]: PE9 (net Motor) has a 10K
+// pull-down R75 and drives U18 74LVC1G17 (VCC 5VIN, pin 1 tied to GND), then 100R to the
+// connector, with a 10K pull-up R77 to 5VIN at the buffer output. A 5V logic PWM (servo or
+// a motor controller input), low while PE9 is undriven: R75 holds PE9 low and the powered
+// buffer holds its output low.
+output "Motor" pin="PE9"
+
+// Red LED D22 with R86 1K from 3.3V, cathode on PC3 (net State): low = on [SCH p. 6].
+led "STATUS" pin="PC3" active-low=#true
+
+// "RGB" J19 (1 +5V (V-EXP), 2 data, 3 GND): PD15 (net RGB1-PWM, 10K pull-down R60) through
+// U15 74LVC1G17 at 5V [SCH p. 5][PIN]. No `timer=`: the H723 has no LED driver yet
+// (bean ksk-zp13).
+neopixel "RGB" pin="PD15"
+
+// ---------------------------------------------------------------- Headers
+
+// Pin numbers follow the schematic connector numbers. A signal is "<header>.<number>".
+
+// Probe header P9 (BLTouch style) [SCH p. 5][PIN: PD13, GND, PD12, +5V, GND]. PD13 (net
+// PROBE) has a 10K pull-up R65 to 3.3V; PD12 (net SERVOS) goes straight to the header.
+header "Probe" {
+    pin 1 "PD13" label="PROBE" external-pull="up"
+    pin 2 gnd=#true
+    pin 3 "PD12" label="SERVOS"
+    pin 4 power="5V"
+    pin 5 gnd=#true
+}
+
+// "FWS" P7 (filament sensor) [SCH p. 5]: 1 ADC2 PC0, 2 ADC1 PF10, 3 GND, 4 V-EXP (5V)
+// [PIN: PC0, PF10, GND, +5V]. No resistor drawn on either pin.
+header "FWS" {
+    pin 1 "PC0" label="ADC2"
+    pin 2 "PF10" label="ADC1"
+    pin 3 gnd=#true
+    pin 4 power="5V"
+}
+
+// "I2C" P8 [SCH p. 5]: 1 V-EXP (5V), 2 GND, 3 SCL3 PA8, 4 SDA3 PC9 (the bus above).
+header "I2C" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PA8" label="SCL" external-pull="up"
+    pin 4 "PC9" label="SDA" external-pull="up"
+}
+
+// "SPI" P6 (2x4) [SCH p. 5][PIN]: 1 V-EXP (5V), 2 GND, 3 CS PA15 (10K pull-up R58),
+// 4 SCK PC10, 5 MOSI PC12, 6 MISO PC11, 7 3.3V, 8 GND.
+header "SPI" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PA15" label="CS" external-pull="up"
+    pin 4 "PC10" label="SCK"
+    pin 5 "PC12" label="MOSI"
+    pin 6 "PC11" label="MISO"
+    pin 7 power="3V3"
+    pin 8 gnd=#true
+}
+
+// "TFT" [SCH p. 5][PIN]: 1 RESET, 2 RX PA10, 3 TX PA9 (USART1), 4 GND, 5 V-EXP (5V).
+header "TFT" {
+    pin 1 reset=#true
+    pin 2 "PA10" label="RX"
+    pin 3 "PA9" label="TX"
+    pin 4 gnd=#true
+    pin 5 power="5V"
+}
+
+// "EXP" J21 (one 18-pin connector for a display) [SCH p. 5][PIN]. LCD-BTN, LCD-ENCA and
+// LCD-ENCB have 10K pull-ups R66..R68 to 3.3V [SCH p. 5].
+header "EXP" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PF11" label="LCD_D7"
+    pin 4 "PF12" label="LCD_D6"
+    pin 5 "PF13" label="LCD_D5"
+    pin 6 "PF14" label="LCD_D4"
+    pin 7 "PF15" label="LCD_CS"
+    pin 8 "PG0" label="LCD_EN"
+    pin 9 "PG1" label="BTN" external-pull="up"
+    pin 10 "PE7" label="BEEP"
+    pin 11 reset=#true
+    pin 12 "PE8" label="SD_DET"
+    pin 13 "PE14" label="SD_MOSI"
+    pin 14 "PE10" label="ENCB" external-pull="up"
+    pin 15 "PE11" label="SD_CS"
+    pin 16 "PE15" label="ENCA" external-pull="up"
+    pin 17 "PE12" label="SD_SCK"
+    pin 18 "PE13" label="SD_MISO"
+}
+
+// ---------------------------------------------------------------- Jumpers
+
+// DIAG jumpers M1-DIAG..M6-DIAG: the module's DIAG to the endstop input [SCH p. 8]
+// [MAN p. 11]. Their position is the user's choice; the printer config states it.
+jumper "M1-DIAG" connects="M1.diag" to="M1-STOP"
+jumper "M2-DIAG" connects="M2.diag" to="M2-STOP"
+jumper "M3-DIAG" connects="M3.diag" to="M3-STOP"
+jumper "M4-DIAG" connects="M4.diag" to="M4-STOP"
+jumper "M5-DIAG" connects="M5.diag" to="M5-STOP"
+jumper "M6-DIAG" connects="M6.diag" to="M6-STOP"
+
+// ---------------------------------------------------------------- Pins left alone
+
+// * PD9 (net GPIO4) is wired to the compute module's GPIO4, which is also the
+//   "SOC LCD-CS" line of the CM's SPI display header P1 [SCH p. 3, p. 6]. It is not
+//   modelled, so the firmware never drives it: driving it would fight the CM.
+// * PD10, PD11, PG2..PG5 are not connected [SCH p. 6].
+// * PC1, PC2: fan tachometer inputs (FAN6, FAN5), not modelled (see FAN5/FAN6).

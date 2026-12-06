@@ -78,6 +78,11 @@ pwm-output "FAN1" pin="PA0" active-low=#false
 pwm-output "FAN2" pin="PA1" active-low=#false
 
 // 4.7K pull-up (R39). Jumper JP2 "PT1000" adds 4.12K (R38) in parallel. 2 x 2.37K series [SCH].
+// UNVERIFIED: 2188 below. 4.7K || 4.12K is 2195 ohm (the Manta's identical PT1000
+// circuit uses 2195), but the EBB36 schematic is not in the reference directory to
+// re-read R38/R39, and changing the value changes the board hash (every EBB36 image
+// would need a reflash). A 0.34 % pull-up error is about 1 to 2 C on a PT1000 at
+// 100..300 C; no config uses this jumper yet.
 thermistor "TH0" pin="PA3" pullup-ohm=4700 {
     jumper "PT1000" pullup-ohm=2188   // 4.7K || 4.12K
 }

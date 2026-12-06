@@ -22,9 +22,9 @@ patterns, ksk-qpw4), 160 (EBB36 at the size profile, ksk-3jz7).
 
 - **Equipment / Setup:** an EBB36 V1.2 with a USB-CAN adapter (can0 up
   at 1 Mbit/s) and a debug probe on SWD; the Trident config
-  (`configs/printers/trident-octopus-ebb36.kdl`, device `tool`).
+  (`configs/printers/trident-manta-ebb36.kdl`, device `tool`).
 - **Do:**
-  1. `cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device
+  1. `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device
      tool` (logging off, the default at 128 KiB: `--print` shows
      `log "off"` and `DEFMT_LOG=off` in the command); flash it; run
      `kiseki-device devices --can can0` and a bring-up of the config.

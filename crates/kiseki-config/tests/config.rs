@@ -1910,7 +1910,7 @@ fn sensorless_homing() {
 }
 
 fn trident_text() -> String {
-    std::fs::read_to_string(root().join("configs/printers/trident-octopus-ebb36.kdl")).unwrap()
+    std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap()
 }
 
 fn ender_text() -> String {
@@ -1926,14 +1926,14 @@ fn trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic
 #[test]
 fn trident_z_tilt_loads() {
     let c = PrinterConfig::load(
-        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        root().join("configs/printers/trident-manta-ebb36.kdl"),
         &opts(),
     )
     .unwrap();
     let t = c.z_tilt.as_ref().unwrap();
     assert_eq!(t.pivots.len(), 3);
     assert_eq!(t.points.len(), 3);
-    assert_eq!(c.axis(Axis::Z).probe_offset, Some((0.0, 25.0)));
+    assert_eq!(c.axis(Axis::Z).probe_offset, Some((0.0, 0.0)));
     let names: Vec<&str> = t
         .pivots
         .iter()
@@ -1946,7 +1946,7 @@ fn trident_z_tilt_loads() {
 #[test]
 fn z_tilt_diagnostics() {
     let e = trident_errors("zt-missing-pivot", |t| {
-        t.replace("    pivot \"z-rear\" 150 330          // VERIFY\n", "")
+        t.replace("    pivot \"z-rear\" 150.66 344.10\n", "")
     });
     assert!(has(&e, "`z-rear` has no `pivot`"));
     let e = trident_errors("zt-unknown", |t| {
@@ -1958,51 +1958,47 @@ fn z_tilt_diagnostics() {
     });
     assert!(has(&e, "`belt-a` does not drive Z"));
     let e = trident_errors("zt-collinear", |t| {
-        t.replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 25")
-    });
-    assert!(has(&e, "pivots are (nearly) on one line"));
-    let e = trident_errors("zt-points", |t| {
         t.replace(
-            "    point 150 270                   // VERIFY: probe at X150 Y295\n",
-            "",
+            "pivot \"z-rear\" 150.66 344.10",
+            "pivot \"z-rear\" 150 -32.64",
         )
     });
+    assert!(has(&e, "pivots are (nearly) on one line"));
+    let e = trident_errors("zt-points", |t| t.replace("    point 150 240\n", ""));
     assert!(has(&e, "2 probe `point`s; at least 3"));
     let e = trident_errors("zt-point-collinear", |t| {
-        t.replace("point 150 270", "point 150 5")
+        t.replace("point 150 240", "point 150 40")
     });
     assert!(has(&e, "probe points are (nearly) on one line"));
-    let e = trident_errors("zt-outside", |t| t.replace("point 270 5", "point 310 5"));
-    assert!(has(&e, "point X310 Y5 (nozzle) is outside the X/Y limits"));
-    let e = trident_errors("zt-offset", |t| {
-        t.replace("    probe-offset x=0 y=25           // VERIFY\n", "")
-    });
+    let e = trident_errors("zt-outside", |t| t.replace("point 290 40", "point 310 40"));
+    assert!(has(&e, "point X310 Y40 (nozzle) is outside the X/Y limits"));
+    let e = trident_errors("zt-offset", |t| t.replace("    probe-offset x=0 y=0\n", ""));
     assert!(has(&e, "has no `probe-offset`"));
-    let e = trident_errors("zt-lift", |t| t.replace("lift 10 ", "lift 3 "));
+    let e = trident_errors("zt-lift", |t| t.replace("lift 5 ", "lift 3 "));
     assert!(has(&e, "less than the largest racking 4"));
     let e = trident_errors("zt-tol", |t| {
-        t.replace(" tolerance 0.01 ", " tolerance 0.005 ")
+        t.replace(" tolerance 0.025 ", " tolerance 0.015 ")
     });
     assert!(has(
         &e,
-        "tolerance 0.005 is below the probing sample-tolerance 0.01"
+        "tolerance 0.015 is below the probing sample-tolerance 0.02"
     ));
     let e = trident_errors("zt-tol0", |t| {
-        t.replace(" tolerance 0.01 ", " tolerance 0 ")
+        t.replace(" tolerance 0.025 ", " tolerance 0 ")
     });
     assert!(has(&e, "`tolerance` 0 is outside"));
     let e = trident_errors("zt-skew", |t| t.replace("max-skew 4 ", "max-skew 1 "));
     assert!(has(&e, "max-correction 2 is above max-skew 1"));
     let e = trident_errors("zt-skew-top", |t| {
-        t.replace("position-max 250 ", "position-max 12 ")
+        t.replace("position-max 250\n", "position-max 8\n")
     });
-    assert!(has(&e, "lift 10 plus max-skew 4 is above position-max 12"));
+    assert!(has(&e, "lift 5 plus max-skew 4 is above position-max 8"));
     let e = trident_errors("zt-maxcorr", |t| {
         t.replace("max-correction 2 ", "max-correction 5 ")
     });
     assert!(has(&e, "max-correction 5 is above max-total-correction 4"));
     let e = trident_errors("zt-floor", |t| {
-        t.replace("xy-position 150 150", "xy-position 5 5")
+        t.replace("xy-position 150 100", "xy-position 5 5")
     });
     assert!(has(&e, "below the homing point, past the descent floor"));
     let e = trident_errors("zt-speed", |t| t.replace("probe-speed 5", "probe-speed 9"));
@@ -2013,8 +2009,8 @@ fn z_tilt_diagnostics() {
     assert!(has(&e, "probe-sped"));
     let e = trident_errors("zt-offset-x", |t| {
         t.replace(
-            "    position-max 300                // VERIFY: 250 / 350 for other sizes\n",
-            "    position-max 300\n    probe-offset x=1\n",
+            "    position-min 0\n    position-max 300\n",
+            "    position-min 0\n    position-max 300\n    probe-offset x=1\n",
         )
     });
     assert!(has(&e, "`probe-offset` is only for Z"));
@@ -2040,7 +2036,8 @@ fn ranged_zero_is_accepted_only_where_it_means_something() {
     load("zero-calibrate", &[("printer.kdl", &cal)]).unwrap();
 
     // A fade that starts at bed level means something too.
-    let t = trident_text().replace("fade-start 1 ", "fade-start 0 ");
+    let t = trident_text();
+    assert!(t.contains("fade-start 0 "));
     load("zero-fade-start", &[("printer.kdl", &t)]).unwrap();
 
     for (t, from, to, key) in [
@@ -2062,8 +2059,8 @@ fn ranged_zero_is_accepted_only_where_it_means_something() {
         );
     }
     for (t, from, to, key) in [
-        ("zero-speed", "speed 150", "speed 0", "speed"),
-        ("zero-lift", "    lift 10 ", "    lift 0 ", "lift"),
+        ("zero-speed", "speed 200", "speed 0", "speed"),
+        ("zero-lift", "    lift 5 ", "    lift 0 ", "lift"),
         (
             "zero-probe-speed",
             "probe-speed 5",
@@ -2078,7 +2075,7 @@ fn ranged_zero_is_accepted_only_where_it_means_something() {
         ),
         (
             "zero-ztilt-tol",
-            "    tolerance 0.01",
+            "    tolerance 0.025",
             "    tolerance 0",
             "tolerance",
         ),
@@ -2120,7 +2117,7 @@ fn ranged_zero_is_accepted_only_where_it_means_something() {
     for (t, from, to, msg) in [
         (
             "neg-ztilt-tol",
-            "    tolerance 0.01",
+            "    tolerance 0.025",
             "    tolerance -1",
             "`tolerance` -1 is outside 0..=1 (and not 0)",
         ),
@@ -2139,39 +2136,42 @@ fn ranged_zero_is_accepted_only_where_it_means_something() {
 #[test]
 fn bed_mesh_loads_and_diagnostics() {
     let c = PrinterConfig::load(
-        root().join("configs/printers/trident-octopus-ebb36.kdl"),
+        root().join("configs/printers/trident-manta-ebb36.kdl"),
         &opts(),
     )
     .unwrap();
     let m = c.bed_mesh.as_ref().unwrap();
     assert_eq!(
         (m.count, m.min, m.max),
-        ((5, 5), (30.0, 30.0), (270.0, 270.0))
+        ((5, 5), (10.0, 40.0), (290.0, 240.0))
     );
-    assert_eq!((c.probing.lift, c.probing.samples), (10.0, 2));
-    assert_eq!(c.probe_xy_offset(), (0.0, 25.0));
+    assert_eq!((c.probing.lift, c.probing.samples), (5.0, 3));
+    assert_eq!(c.probe_xy_offset(), (0.0, 0.0));
     assert!(c.summary().contains("bed-mesh: 5 x 5"));
-    let e = trident_errors("bm-reach", |t| t.replace("max 270 270 ", "max 270 330 "));
+    let e = trident_errors("bm-reach", |t| t.replace("max 290 240\n", "max 290 330\n"));
     assert!(
-        has(&e, "not reachable by the probe") && has(&e, "it can measure X0..300 Y25..325"),
+        has(&e, "not reachable by the probe") && has(&e, "it can measure X0..300 Y-65..300"),
         "{e:?}"
     );
-    let e = trident_errors("bm-reach-low", |t| t.replace("min 30 30 ", "min 30 10 "));
+    let e = trident_errors("bm-reach-low", |t| t.replace("min 10 40\n", "min 10 -70\n"));
     assert!(has(&e, "not reachable by the probe"));
-    let e = trident_errors("bm-order", |t| t.replace("min 30 30 ", "min 280 30 "));
+    let e = trident_errors("bm-order", |t| t.replace("min 10 40\n", "min 295 40\n"));
     assert!(has(&e, "must be below max"));
     let e = trident_errors("bm-count", |t| t.replace("count 5 5", "count 1 5"));
     assert!(has(&e, "`count` 1 is outside 2..=20"));
     let e = trident_errors("bm-fade", |t| t.replace("fade-end 10 ", "fade-end 1.5 "));
     assert!(has(&e, "less than twice max-range"));
-    let e = trident_errors("bm-fade2", |t| t.replace("fade-end 10 ", "fade-end 0.5 "));
+    let e = trident_errors("bm-fade2", |t| {
+        t.replace("fade-start 0 ", "fade-start 1 ")
+            .replace("fade-end 10 ", "fade-end 0.5 ")
+    });
     assert!(has(&e, "must be above fade-start"));
     let e = trident_errors("bm-lift", |t| {
         t.replace("max-range 1 ", "max-range 9.5 ")
             .replace("fade-end 10 ", "fade-end 30 ")
     });
     assert!(has(&e, "less than max-range 9.5 plus 1 mm"), "{e:?}");
-    let e = trident_errors("bm-min", |t| t.replace("    min 30 30 ", "    // "));
+    let e = trident_errors("bm-min", |t| t.replace("    min 10 40\n", "    //\n"));
     assert!(has(&e, "min"));
     let e = trident_errors("bm-child", |t| t.replace("count 5 5", "cuont 5 5"));
     assert!(has(&e, "cuont"));
