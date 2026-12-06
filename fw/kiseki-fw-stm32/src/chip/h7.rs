@@ -844,12 +844,12 @@ const _: () = assert!(PRIO_BITS == 4);
 /// Priorities embassy-stm32 sets itself during `init` (embassy-stm32 0.6.0
 /// `src/lib.rs` `Config`, default `Priority::P0`; `src/dma/dma_bdma.rs`
 /// lines 443-456 `set_priority_with_cs`): BDMA, DMA, MDMA, moved to the
-/// HAL level.
+/// HAL level (through [`super::hal_priority`], like every priority handed
+/// to embassy: ksk-azro).
 pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
-    use embassy_stm32::interrupt::Priority;
-    config.bdma_interrupt_priority = Priority::P2;
-    config.dma_interrupt_priority = Priority::P2;
-    config.mdma_interrupt_priority = Priority::P2;
+    config.bdma_interrupt_priority = super::hal_priority();
+    config.dma_interrupt_priority = super::hal_priority();
+    config.mdma_interrupt_priority = super::hal_priority();
 }
 
 /// Every NVIC line to the HAL level, SysTick to the motion level

@@ -512,6 +512,7 @@ fn main() {
                  /// Takes the CAN peripheral, RX and TX pins.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}) }}; }}\npub(crate) use can_parts;\n\
                  embassy_stm32::bind_interrupts!(pub struct CanIrqs {{ {it0} => embassy_stm32::can::IT0InterruptHandler<embassy_stm32::peripherals::{periph}>; {it1} => embassy_stm32::can::IT1InterruptHandler<embassy_stm32::peripherals::{periph}>; }});\n\
                  /// The FDCAN's interrupt line 0 (embassy's handler drains the receive FIFOs there).\npub const CAN_IT0: embassy_stm32::interrupt::Interrupt = embassy_stm32::interrupt::Interrupt::{it0};\n\
+                 /// The FDCAN's interrupt line 1 (embassy binds its IT1 handler there).\npub const CAN_IT1: embassy_stm32::interrupt::Interrupt = embassy_stm32::interrupt::Interrupt::{it1};\n\
                  /// FDCAN kernel clock (HSE).\npub const CAN_CLOCK_HZ: u32 = {kernel_hz};\n\
                  /// Nominal bit timing (kiseki_fw_support::can_timing): prescaler, TSEG1, TSEG2, SJW in quanta.\npub const CAN_TIMING: (u16, u16, u16, u16) = ({}, {}, {}, {});\n\
                  /// Sample point (per mille) and oscillator tolerance (ppm) of [`CAN_TIMING`].\npub const CAN_SAMPLE_PERMILLE: u32 = {};\npub const CAN_TOLERANCE_PPM: u32 = {};",

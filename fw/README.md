@@ -1311,14 +1311,31 @@ How (`src/chip/<family>.rs`, called from `main` straight after
 
 * `hal_interrupt_config`: embassy-stm32 0.6.0 sets the DMA lines' priority
   itself in `init` from `Config` (`bdma_`/`dma_`/`mdma_interrupt_priority`,
-  default P0; `src/dma/dma_bdma.rs` lines 443-456); set to P2.
+  default P0; `src/dma/dma_bdma.rs` lines 443-456); set to the HAL level
+  through `chip::hal_priority()`.
 * `set_interrupt_priorities`: every implemented NVIC line (G0B1 31 lines,
   H723 163, both checked at compile time against stm32-metapac 21.0.0's
   last `Interrupt` variant) to level 2 by direct IPR stores, then SysTick
   to level 0 (`SCB::set_priority`). Nothing else in the firmware or
   embassy sets a priority afterwards: embassy's `enable` only unmasks
   (embassy-hal-internal 0.5.0 `src/interrupt.rs` line 151), and the CAN
-  link sets FDCAN IT0 to P2 again (`can_link::CAN_IRQ_PRIORITY`).
+  link sets FDCAN IT0 and IT1 to the HAL level again
+  (`can_link::set_can_priorities`).
+* **Never a named `Priority::P<n>`** (ksk-azro): embassy-stm32 0.6.0
+  enables embassy-hal-internal's `prio-bits-4` for every chip, so
+  `Priority::P2` is the byte 0x20 on the G0B1 too, which its two
+  priority bits store as 0x00, level 0. The CAN link did exactly that
+  until ksk-azro: every EBB36 CAN image latched `InterruptPriority`
+  detail 22 (line 21, TIM16/FDCAN1_IT0) at the "after start" re-check
+  (hwtest 268). Every priority handed to embassy goes through
+  `chip::hal_priority()` (`irq_prio::embassy_stm32_byte`, which fails the
+  build for a chip the enum cannot carry); the host test
+  `irq_prio::tests::no_named_embassy_priorities_in_firmware` fails on any
+  `Priority::P` in the firmware sources, and
+  `g0_can_image_lines_after_driver_start` checks a driver's store on
+  every G0B1 driver line (`irq_prio::G0B1_DRIVER_LINES`, line numbers
+  checked against embassy-stm32 in `chip/g0.rs` at compile time),
+  including both FDCAN lines.
   Before this, every line was at its reset value 0, equal to SysTick
   (FDCAN IT0 was P1, IT1 0).
 * Log line `interrupt priorities read back (boot, levels of N): SysTick 0,

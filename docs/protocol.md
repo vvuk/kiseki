@@ -1258,8 +1258,8 @@ also runs (one implementation). **Not run on hardware**
   cancel the frame and drop the rest of its message (the receiver's frame
   counter sees the gap). **Done**: a lone node never spins and never
   blocks the motion tick or the supervisor.
-- Receive without overruns: the FDCAN interrupt (priority P1, below the
-  motion tick, but see the next paragraph) drains the 3-deep hardware FIFOs into a 64-frame RAM
+- Receive without overruns: the FDCAN interrupt (HAL level 2,
+  `can_link::set_can_priorities`; `fw/README.md` "Interrupt priorities"; below the motion tick, but see the next paragraph) drains the 3-deep hardware FIFOs into a 64-frame RAM
   buffer (embassy's buffered FDCAN mode); sizing: at most 21.3 frames/ms
   at 1 Mbit/s (47-bit empty frames) x 2 ms longest plausible task latency
   = 43 frames. The hardware FIFO can still overflow only if the interrupt

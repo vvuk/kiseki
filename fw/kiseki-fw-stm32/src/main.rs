@@ -414,6 +414,7 @@ async fn main(_spawner: Spawner) {
     #[cfg(link_can)]
     let link_task = {
         let (periph, rx_pin, tx_pin) = board::can_parts!(p);
+        can_link::set_can_priorities();
         let can = embassy_stm32::can::CanConfigurator::new(periph, rx_pin, tx_pin, board::CanIrqs);
         can_link::run(can, &port)
     };

@@ -64,7 +64,7 @@
 //!   counted anywhere (the host retries). Hardware FIFO overruns are
 //!   counted exactly (`rx lost`).
 //! * Interrupt priority and the motion tick (HONEST LIMIT): the FDCAN
-//!   interrupt runs at [`CAN_IRQ_PRIORITY`] (level 2, below SysTick at 0), but
+//!   interrupts run at level 2 (`set_can_priorities`, below SysTick at 0), but
 //!   that does **not** keep it from delaying the motion tick. embassy-stm32
 //!   0.6.0 runs the whole FDCAN interrupt body (transmit hand-off, then the
 //!   drain of both receive FIFOs) inside its state lock, a critical
@@ -127,7 +127,7 @@ use embassy_stm32::can::filter::{Action, FilterType, StandardFilter, StandardFil
 use embassy_stm32::can::{
     BufferedCanReceiver, BufferedCanSender, CanConfigurator, Frame, Properties, RxBuf, TxBuf,
 };
-use embassy_stm32::interrupt::{InterruptExt, Priority};
+use embassy_stm32::interrupt::InterruptExt;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
@@ -146,11 +146,20 @@ pub type Port = Mutex<NoopRawMutex, RefCell<CanPort>>;
 /// Receive buffer depth in frames (see the module docs for the sizing).
 pub const RX_BUF_FRAMES: usize = 64;
 
-/// The FDCAN interrupt's priority: the HAL level (2, below SysTick at 0
+/// Both FDCAN interrupt lines (IT0 and IT1, shared with TIM16 and
+/// TIM17, which nothing else enables) to the HAL level (2, below SysTick
 /// and the reserved housekeeping level 1; `kiseki_fw_support::irq_prio`).
 /// Boot already set every NVIC line to it (`chip::set_interrupt_priorities`);
-/// set again here so this link does not depend on that order.
-pub const CAN_IRQ_PRIORITY: Priority = Priority::P2;
+/// set again by `main` just before `CanConfigurator::new`, which is what
+/// unpends and enables the two lines (not `into_normal_mode`), so this
+/// link does not depend on boot's order. Through `chip::hal_priority`: a named
+/// `Priority::P2` is the byte 0x20, which the G0B1's two priority bits
+/// store as level 0, above SysTick, and the boot-time re-check then locked
+/// the board out (ksk-azro, hwtest 268).
+pub(crate) fn set_can_priorities() {
+    board::CAN_IT0.set_priority(crate::chip::hal_priority());
+    board::CAN_IT1.set_priority(crate::chip::hal_priority());
+}
 
 /// Frames drained from the hardware FIFOs by the FDCAN interrupt.
 static RX_BUF: static_cell::ConstStaticCell<RxBuf<RX_BUF_FRAMES>> =
@@ -194,7 +203,6 @@ pub async fn run(mut can: CanConfigurator<'static>, port: &Port) {
         board::CAN_SAMPLE_PERMILLE,
         board::CAN_TOLERANCE_PPM
     );
-    board::CAN_IT0.set_priority(CAN_IRQ_PRIORITY);
     let (Some(rxb), Some(txb)) = (RX_BUF.try_take(), TX_BUF.try_take()) else {
         // Only reachable if `run` were called twice. The device's own
         // timers still act (heater deadlines, host-loss timer).

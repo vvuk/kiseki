@@ -352,10 +352,39 @@ const _: () = assert!(PRIO_BITS == 2);
 /// Priorities embassy-stm32 sets itself during `init` (embassy-stm32 0.6.0
 /// `src/lib.rs` `Config`, default `Priority::P0`; `src/dma/dma_bdma.rs`
 /// line 448 `set_priority_with_cs`): DMA1/DMA2 (a BDMA-type controller
-/// in embassy's terms), moved to the HAL level.
+/// in embassy's terms), moved to the HAL level. Through
+/// [`super::hal_priority`], not a named `Priority` (that would be level 0
+/// here: ksk-azro); boot overwrites every line afterwards anyway.
 pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
-    config.bdma_interrupt_priority = embassy_stm32::interrupt::Priority::P2;
+    config.bdma_interrupt_priority = super::hal_priority();
 }
+
+// The driver lines of `kiseki_fw_support::irq_prio::G0B1_DRIVER_LINES`
+// (tested against the scheme on the host) are this chip's lines.
+const _: () = {
+    use embassy_stm32::interrupt::Interrupt as I;
+    let t = kiseki_fw_support::irq_prio::G0B1_DRIVER_LINES;
+    let real = [
+        I::USB_UCPD1_2,
+        I::DMA1_CHANNEL1,
+        I::DMA1_CHANNEL2_3,
+        I::DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR,
+        I::TIM3_TIM4,
+        I::TIM16_FDCAN_IT0,
+        I::TIM17_FDCAN_IT1,
+        I::I2C1,
+        I::I2C2_3,
+        I::USART1,
+        I::USART2_LPUART2,
+        I::USART3_4_5_6_LPUART1,
+    ];
+    assert!(t.len() == real.len());
+    let mut i = 0;
+    while i < t.len() {
+        assert!(t[i].1 == real[i] as u16);
+        i += 1;
+    }
+};
 
 /// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
 /// burst step output SysTick 0, every line 2; timed step output TIM2 (the

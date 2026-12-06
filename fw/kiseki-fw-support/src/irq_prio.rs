@@ -31,8 +31,18 @@
 //! `n << (8 - prio_bits)` (the NVIC and SCB use the top bits of each
 //! byte): the G0B1 (Cortex-M0+, 2 bits) as 0x00/0x40/0x80/0xC0, the H723
 //! (Cortex-M7, 4 bits of 16 levels) as 0x00/0x10/0x20/0x30, its top four
-//! levels. embassy-hal-internal 0.5.0 `Priority::P<n>` encodes the same
-//! way, so `Priority::P2` is level 2 on both.
+//! levels.
+//!
+//! **Never name an embassy-stm32 `Priority::P<n>`** (bean ksk-azro).
+//! embassy-stm32 0.6.0 enables embassy-hal-internal's `prio-bits-4` for
+//! every chip (its `Cargo.toml`, dependency `embassy-hal-internal`,
+//! features `prio-bits-4`), so `Priority::P<n>` is the byte `n << 4`
+//! whatever the chip implements: right on the H723, but on the G0B1
+//! (2 bits) `P2` = 0x20 is stored as 0x00, level 0, above SysTick. Take
+//! an embassy-stm32 priority from [`embassy_stm32_byte`] instead
+//! (`Priority::from(embassy_stm32_byte(HAL, PRIO_BITS))`). embassy-rp
+//! 0.10.0 enables `prio-bits-2`, matching the RP2040, but the firmware
+//! encodes through [`encode`] there too.
 
 /// The motion tick (SysTick).
 pub const MOTION: u8 = 0;
@@ -105,6 +115,31 @@ pub const fn encode(level: u8, prio_bits: u8) -> u8 {
     (l << 8u8.wrapping_sub(bits)) as u8
 }
 
+/// Priority bits embassy-stm32's `Priority` enum is built for
+/// (`prio-bits-4` on every chip; see the module docs).
+pub const EMBASSY_STM32_ENUM_BITS: u8 = 4;
+
+/// The byte embassy-stm32's `Priority` enum value `P<n>` stands for
+/// (`n << 4`, see [`EMBASSY_STM32_ENUM_BITS`]).
+pub const fn embassy_stm32_named(n: u8) -> u8 {
+    encode(n, EMBASSY_STM32_ENUM_BITS)
+}
+
+/// The byte to hand embassy-stm32 (`Priority::from(byte)`) for logical
+/// `level` on a chip with `prio_bits` implemented bits: [`encode`], which
+/// `Priority::from` keeps unchanged as long as the chip has at most
+/// [`EMBASSY_STM32_ENUM_BITS`] bits (it masks to the enum's top four).
+/// `None` if the enum cannot carry it (a chip with more bits).
+pub const fn embassy_stm32_byte(level: u8, prio_bits: u8) -> Option<u8> {
+    let b = encode(level, prio_bits);
+    if b & enum_mask() == b { Some(b) } else { None }
+}
+
+/// embassy-hal-internal's `PRIO_MASK` for [`EMBASSY_STM32_ENUM_BITS`].
+const fn enum_mask() -> u8 {
+    !(0xFFu8 >> EMBASSY_STM32_ENUM_BITS)
+}
+
 /// Logical level of register value `raw` (the inverse of [`encode`];
 /// unimplemented low bits are ignored).
 pub const fn decode(raw: u8, prio_bits: u8) -> u8 {
@@ -117,6 +152,29 @@ pub const fn decode(raw: u8, prio_bits: u8) -> u8 {
     };
     raw >> 8u8.wrapping_sub(bits)
 }
+
+/// The STM32G0B1 NVIC lines the drivers of some image bind or enable after
+/// boot (vector name in stm32-metapac 21.0.0 `stm32g0b1re`, line): USB
+/// link, DMA, embassy's time driver, CAN link (both FDCAN lines, shared
+/// with TIM16/TIM17), eddy-probe I2C, TMC UARTs. Every one must be at
+/// [`HAL`] in both schemes (the timed scheme's TIM2, line 15, is set by
+/// boot only and is not a driver line). `chip/g0.rs` checks each line
+/// number against embassy-stm32's `Interrupt` at compile time; the tests
+/// below check a driver's own store on each against the scheme.
+pub const G0B1_DRIVER_LINES: [(&str, u16); 12] = [
+    ("USB_UCPD1_2", 8),
+    ("DMA1_CHANNEL1", 9),
+    ("DMA1_CHANNEL2_3", 10),
+    ("DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR", 11),
+    ("TIM3_TIM4", 16),
+    ("TIM16_FDCAN_IT0", 21),
+    ("TIM17_FDCAN_IT1", 22),
+    ("I2C1", 23),
+    ("I2C2_3", 24),
+    ("USART1", 27),
+    ("USART2_LPUART2", 28),
+    ("USART3_4_5_6_LPUART1", 29),
+];
 
 /// The priorities read back from the registers at boot, as logical levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +346,137 @@ mod tests {
         let r = Readback::from_raw_for(0, raw.into_iter(), 2, sch);
         assert!(!r.ok());
         assert_eq!(fault_detail(Some(&r)), 0x8000_0000);
+    }
+
+    /// What an NVIC priority byte holds after a store of `byte` on a chip
+    /// with `prio_bits` bits (unimplemented low bits read as zero).
+    fn stored(byte: u8, prio_bits: u8) -> u8 {
+        byte & !(0xFFu8 >> prio_bits)
+    }
+
+    /// embassy-hal-internal's `Priority::from(u8)` under `prio-bits-4`.
+    fn through_enum(byte: u8) -> u8 {
+        byte & 0xF0
+    }
+
+    #[test]
+    fn embassy_stm32_bytes_per_chip() {
+        // Named variants are 4-bit encodings on every chip: right on the
+        // H723, wrong on the G0B1 (`P2` lands at level 0).
+        assert_eq!(embassy_stm32_named(2), 0x20);
+        assert_eq!(decode(stored(embassy_stm32_named(HAL), 4), 4), HAL);
+        assert_eq!(decode(stored(embassy_stm32_named(HAL), 2), 2), MOTION);
+        // The byte from `embassy_stm32_byte` survives the enum and the
+        // register at every level on both chips.
+        for bits in [2, 4] {
+            for level in [MOTION, HOUSEKEEPING, HAL, SPARE] {
+                let b = embassy_stm32_byte(level, bits).unwrap_or(0xFF);
+                assert_eq!(through_enum(b), b);
+                assert_eq!(decode(stored(through_enum(b), bits), bits), level);
+            }
+        }
+        assert_eq!(embassy_stm32_byte(HAL, 2), Some(0x80));
+        assert_eq!(embassy_stm32_byte(HAL, 4), Some(0x20));
+        // A chip with more bits than the enum: refused, not truncated.
+        assert_eq!(embassy_stm32_byte(1, 8), None);
+    }
+
+    /// The G0B1 boot, then a driver's own priority store on `line`, then
+    /// the re-check.
+    fn g0_after_store(scheme: Scheme, line: u16, byte: u8) -> Readback {
+        let mut raw: [u8; 31] = core::array::from_fn(|n| encode(scheme.line_level(n as u16), 2));
+        raw[usize::from(line)] = stored(through_enum(byte), 2);
+        Readback::from_raw_for(encode(scheme.systick, 2), raw.into_iter(), 2, scheme)
+    }
+
+    #[test]
+    fn g0_can_image_lines_after_driver_start() {
+        for scheme in [Scheme::BURST, Scheme::timed(15)] {
+            for (name, line) in G0B1_DRIVER_LINES {
+                assert_eq!(scheme.line_level(line), HAL, "{name}");
+                let b = embassy_stm32_byte(HAL, 2).unwrap_or(0);
+                let r = g0_after_store(scheme, line, b);
+                assert!(r.ok(), "{name}: {r:?}");
+            }
+            // The fault seen on the EBB36 (ksk-azro, hwtest 268): the CAN
+            // link storing `Priority::P2` on TIM16_FDCAN_IT0 latches
+            // detail 22 with SysTick correct.
+            let r = g0_after_store(scheme, 21, embassy_stm32_named(HAL));
+            assert!(!r.ok());
+            assert_eq!(fault_detail(Some(&r)), 22);
+        }
+    }
+
+    #[test]
+    fn h7_named_p2_is_hal() {
+        let mut raw = [encode(HAL, 4); 163];
+        raw[21] = stored(through_enum(embassy_stm32_named(HAL)), 4);
+        assert!(Readback::from_raw(0, raw.into_iter(), 4).ok());
+    }
+
+    /// Every priority store in the firmware goes through
+    /// `chip::hal_priority()` or the boot scheme's `encode` (module docs,
+    /// ksk-azro): a named embassy `Priority::P<n>` is the wrong level on the
+    /// G0B1. Checked at the sinks (`set_priority(`, `set_priority_with_cs(`,
+    /// `_interrupt_priority`) and for any use of the type name `Priority`
+    /// (`use ...::Priority::*`, `Priority as Pr`, `Priority::from(..)`),
+    /// outside `chip/mod.rs` (where `hal_priority` is defined). Each such
+    /// line must contain `hal_priority()` or be the boot scheme's
+    /// `SCB.set_priority(` (its `encode` is on the next line).
+    #[cfg(feature = "build")]
+    #[test]
+    fn priority_stores_go_through_hal_priority() {
+        fn scan(p: &std::path::Path, hits: &mut Vec<String>, files: &mut usize) {
+            if p.is_dir() {
+                for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                    scan(&e.path(), hits, files);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                *files += 1;
+                let s = std::fs::read_to_string(p).unwrap_or_default();
+                for (i, l) in s.lines().enumerate() {
+                    let code = l.split("//").next().unwrap_or("");
+                    if p.ends_with("chip/mod.rs") {
+                        continue;
+                    }
+                    let b = code.as_bytes();
+                    let word = code.match_indices("Priority").any(|(i, _)| {
+                        let before =
+                            i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                        let after = b
+                            .get(i + 8)
+                            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'));
+                        before && after && !code[..i].ends_with("TxBufferMode::")
+                    });
+                    let sink = [
+                        "set_priority(",
+                        "set_priority_with_cs(",
+                        "_interrupt_priority",
+                    ]
+                    .iter()
+                    .any(|k| code.contains(k));
+                    let ok = code.contains("hal_priority()") || code.contains("SCB.set_priority(");
+                    if (word || sink) && !ok {
+                        hits.push(format!("{}:{}: {l}", p.display(), i + 1));
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut hits = Vec::new();
+        let mut files = 0;
+        for c in ["kiseki-fw-stm32", "kiseki-fw-rp"] {
+            let d = root.join(c).join("src");
+            assert!(d.is_dir(), "{} missing", d.display());
+            scan(&d, &mut hits, &mut files);
+            scan(&root.join(c).join("build.rs"), &mut hits, &mut files);
+        }
+        // can_link.rs, main.rs, chip/g0.rs, ... were read.
+        assert!(files > 10, "{files} files scanned");
+        assert!(
+            hits.is_empty(),
+            "priority stores not through hal_priority(): {hits:#?}"
+        );
     }
 
     #[test]

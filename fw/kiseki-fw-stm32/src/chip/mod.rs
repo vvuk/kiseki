@@ -45,3 +45,23 @@ pub use g0::*;
 mod h7;
 #[cfg(chip_family = "h7")]
 pub use h7::*;
+
+/// The HAL level ([`kiseki_fw_support::irq_prio::HAL`]) as the register
+/// byte of this chip, in the form embassy-stm32's `Priority` carries it.
+/// Every priority this firmware hands embassy goes through
+/// [`hal_priority`]: embassy-stm32's named `Priority::P<n>` variants are
+/// 4-bit encodings on every chip, so `P2` is level 0 on the G0B1
+/// (`kiseki_fw_support::irq_prio` module docs, bean ksk-azro). A chip
+/// whose level the enum cannot carry fails the build here.
+const HAL_PRIORITY_BYTE: u8 = match kiseki_fw_support::irq_prio::embassy_stm32_byte(
+    kiseki_fw_support::irq_prio::HAL,
+    PRIO_BITS,
+) {
+    Some(b) => b,
+    None => panic!("embassy-stm32's Priority cannot carry the HAL level on this chip"),
+};
+
+/// The HAL level as an embassy-stm32 `Priority` (see [`HAL_PRIORITY_BYTE`]).
+pub fn hal_priority() -> embassy_stm32::interrupt::Priority {
+    embassy_stm32::interrupt::Priority::from(HAL_PRIORITY_BYTE)
+}
