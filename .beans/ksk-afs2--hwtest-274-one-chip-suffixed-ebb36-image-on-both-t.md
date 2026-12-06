@@ -1,11 +1,11 @@
 ---
 # ksk-afs2
 title: 'hwtest 274: One chip-suffixed EBB36 image on both Trident toolheads, each back under its own id (ksk-mxnz) (needs the user)'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-06T05:46:30Z
-updated_at: 2026-12-06T06:26:14Z
+updated_at: 2026-12-06T06:59:38Z
 parent: ksk-r7oy
 blocked_by:
     - ksk-dlhg
@@ -69,3 +69,22 @@ Raw: RESULTS-hwtest-274.md "Session 2", hwtest-274/11-b..14-b.
 - End: can0 ERROR-ACTIVE, error counters all 0, RX 236 / TX 108; toolhead 1 untouched as trident-ebb36-7572; Manta untouched.
 
 Still open: steps 3 and 6 for toolhead 0, step 7 bring-up. Blocked on ksk-d16t.
+
+## Result 2026-12-05 session 3 (bench, deploy 6b2e07c7, beans on main 76464d1b): PASS for toolhead 0
+
+The user reflashed Katapult on toolhead 0; it then waited in Katapult. Raw: RESULTS-hwtest-274.md "Session 3", hwtest-274/15-c..19-c.
+
+- Find listed the waiting node 1c5d71fffcd7 (expected). Plan with --katapult-uuid 1c5d71fffcd7 --print: exit 0, comes back as trident-ebb36-1c5d.
+- Step 3: flash with --katapult-uuid 1c5d71fffcd7 --yes: CONNECT stm32g0b1xx, application 0x08002000 (board file offset=0x2000), block 64;
+  0x08002000 erased before; 1393 blocks, 1 resend, 0 NACKs, read back ok; came back as trident-ebb36-1c5d, hash 0xdff0651322b01d1d, exit 0.
+- Step 6: devices --can can0 lists trident-ebb36-7572 and trident-ebb36-1c5d, both hash dff0651322b01d1d. identify: 1c5d prints
+  Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d), 7572 prints 7572a3173ee8 (chip suffix 7572). 28 identify runs over 35 s: no fault.
+  can0 ERROR-ACTIVE, every error counter 0 before, after the flash, and after the watch.
+- Step 7: kiseki-printer check exit 0 (tool = trident-ebb36-1c5d, hash dff0...). Bring-up not run (outside the brief).
+
+## Summary of Changes
+
+One chip-suffixed EBB36 image (build hash 0xdff0651322b01d1d, sha256 916d7716...fe41) runs on both Trident toolheads, which come back
+as trident-ebb36-1c5d and trident-ebb36-7572; the suffixes match each board's Katapult UUID; wrong-board refusal checked (session 1);
+config check finds the tool by trident-ebb36-1c5d. Bring-up with the Trident config was not run here (not approved); open for a later
+Trident bring-up test.
