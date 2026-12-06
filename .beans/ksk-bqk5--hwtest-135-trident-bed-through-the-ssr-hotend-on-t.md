@@ -13,9 +13,9 @@ Hardware test 135 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: none named by a bean id (see "Closes" below)
 
-**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Manta M8P V2.0 and `--device tool` for the EBB36 (one image per device) (Common setup).
 
-- [ ] **Closes:** the BED-OUT -> SSR wiring, the 1 s PWM period on mains, and
+- [ ] **Closes:** the Manta HE0 -> SSR wiring, the 1 s PWM period on mains, and
   the hotend/thermistor VERIFY items.
 - **Equipment:** heaters start DISCONNECTED (queue convention): first check
   the thermistor readings cold, then connect the heaters, with the bed

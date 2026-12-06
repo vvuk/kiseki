@@ -14,7 +14,7 @@ Hardware test 134 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 Implementation: none named by a bean id (see "Closes" below)
 Related beans named in the text: ksk-o3tw
 
-**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Manta M8P V2.0 and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** three Z motors moving and stopping together on a CAN-side probe.
 - **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); with the

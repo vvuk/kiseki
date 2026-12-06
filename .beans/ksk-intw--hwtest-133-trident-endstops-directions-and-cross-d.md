@@ -13,14 +13,17 @@ Hardware test 133 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02
 
 Implementation: none named by a bean id (see "Closes" below)
 
-**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Octopus and `--device tool` for the EBB36 (one image per device) (Common setup).
+**Image:** the config's image per device: `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main` for the Manta M8P V2.0 and `--device tool` for the EBB36 (one image per device) (Common setup).
 
 - [ ] **Closes:** the VERIFY items for endstops, `invert-direction` and the A/B
-  assignment; X homing on the toolhead switch stopping the Octopus's motors.
+  assignment; X and Y homing (in the current config sensorless, StallGuard on M1-DIAG for X
+  and M2-DIAG for Y, both on the Manta; the cross-device stop is Z on the
+  EBB36 probe, hwtest 134).
 - **Do:** the daemon `kiseki-printer --config
   configs/printers/trident-manta-ebb36.kdl` running, these lines in one
   `kiseki-cli console`: `endstops` with each switch
-  open and pressed (X on EBB36 PB6, Y on DIAG1, probe on Probe.1);
+  open and pressed (X on M1-DIAG and Y on M2-DIAG, read as stall inputs, probe on EBB36
+  ENDSTOP-PB6);
   `enable`, `G91`, then `G1 X5`, `G1 Y5`, `G1 Z5` (each axis a few mm,
   relative), `G90`, and watch the
   direction; `home x`, `home y` with a hand on the power switch; repeat
@@ -33,3 +36,5 @@ Implementation: none named by a bean id (see "Closes" below)
   step (0.2 mm at 200 steps and 40 mm per rotation).
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+**Note 2026-12-05 (hwtest 132):** at rest, `kiseki-cli endstops` read X (M1-STOP) and Y (M2-STOP) low -> open, and Z (tool:ENDSTOP-PB6, trigger high, board pull-up) **high -> TRIGGERED**. Check whether the probe is plugged in and its polarity before any Z homing (hwtest 134).
