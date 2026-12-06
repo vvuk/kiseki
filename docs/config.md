@@ -95,6 +95,7 @@ extruder {                             // limits; the stepper is role `e` in `ki
     heater "hotend"                    // the heater melting its filament (default: the one named `hotend`)
     min-extrude-temp 170               // default: the heater's min-extrude-temp, else 170 °C
     allow-cold-extrusion #false        // default #false, see below
+    retraction { length 0.8; speed 35; }   // G10/G11 ("Firmware retraction" below)
 }
 axis "x" {
     position-min 0
@@ -459,7 +460,12 @@ commands that can never affect motion, temperature or safety: `M73`
 `EXCLUDE_OBJECT_END` (object labels), `SET_PRINT_STATS_INFO`. Any other
 unknown command stops the job. Never on the list, until implemented:
 `M104`, `M109`, `M140`, `M190`, `M106`, `M107`, `M201`-`M205`, `G2`/`G3`,
-`G10`/`G11`, `M600`, `M486` (object cancel), `T<n>`. CLI `--unknown
+`M600`, `M486` (object cancel), `T<n>`. `G10` and `G11` are implemented
+(firmware retraction, below): the bare forms only; `G10` or `G11` with any
+word (`G10 P1 L2 X0`, `G10 S1`) is a parse error under every policy, so it
+never retracts by accident. Being known commands, they are not skipped by
+`warn` or `ignore=G10,G11` (a behaviour change: they were before); without
+a `retraction` block the job stops at the first one. CLI `--unknown
 error` (every unknown is an error), `ignore=M...` (adds names), `warn`
 (skips everything: UNSAFE on a real printer, for slicer files on the
 simulator).
@@ -468,7 +474,8 @@ simulator).
 
 Value ranges (refused outside): `rotation-distance` 0.001..10000 mm,
 velocities and homing speeds up to 10000 mm/s, accelerations up to 1e7
-mm/s^2, currents up to 10 A, `retract` up to 1000 mm, positions within
+mm/s^2, currents up to 10 A, `retract` up to 1000 mm, `retraction`
+values as listed under "Firmware retraction", positions within
 +-100000 mm, `full-steps-per-rotation` up to 100000. `run-current` must
 not exceed the TMC2209's full scale with the board's sense resistor
 (`0.325 V / (R + 0.02 Ohm) / sqrt 2`, 1.768 A for 0.11 Ohm). A Z homing
@@ -841,6 +848,102 @@ within `instantaneous-velocity` (see
 [host-architecture.md](host-architecture.md), "Settings"); a shaper change,
 and an advance change the run cannot take, waits for queued motion to end
 (a command that changes nothing does not wait).
+
+### Firmware retraction
+
+`G10` retracts and `G11` unretracts by the extruder's `retraction`
+settings (ksk-gbh4). PROPOSED (not yet decided by the user): the block
+syntax, the ranges and defaults below (`RETRACT_LENGTH_MAX`,
+`RETRACT_EXTRA_MAX` and `Z_HOP_MAX` in `crates/kiseki-config/src/lib.rs`),
+the hop speed (the Z axis `max-velocity`; there is no `z-hop-speed`) and
+the refusal without a block.
+
+```kdl
+extruder {
+    max-extrude-only-velocity 40
+    retraction {
+        length 0.8                  // mm of filament, required, above 0 to 50
+        speed 35                    // mm/s, required, above 0, at most max-extrude-only-velocity
+        unretract-speed 30          // mm/s (default: speed), at most max-extrude-only-velocity
+        unretract-extra-length 0    // mm pushed on top of length (default 0, 0 to 10)
+        z-hop 0.4                   // mm (default 0: no hop, 0 to 10)
+    }
+}
+```
+
+Without a `retraction` block `G10` and `G11` are refused with an error
+naming it (the job stops), so a slicer set to firmware retraction is
+noticed at the first one instead of printing without retractions. This is
+a behaviour change for existing configs: before firmware retraction was
+built, `G10`/`G11` were unknown commands, which `--unknown warn` and
+`ignore=G10,G11` skipped (the print then ran with no retractions). Now
+they are known commands, so neither policy skips them, and a file that
+uses them needs either a `retraction` block in `extruder` or firmware
+retraction turned off in the slicer (the error says both).
+
+- `G10`: an extrude-only move of `-length` at `speed`, then, with a hop,
+  a Z-only move up by `z-hop` at the Z axis `max-velocity`. `G11`: with a
+  hop, Z down by it first, then an extrude-only move of
+  `length + unretract-extra-length` at `unretract-speed`. They go through
+  the print-time queue as any `G1`: the cold-extrusion guard, the
+  extrude-only limits, lookahead and the pressure advance rule for
+  extrude-only moves (none) apply unchanged; `M220`/`M221` do not scale
+  them.
+- Idempotent: `G10` while retracted and `G11` while not are no-ops.
+- The G-code position does not change: the job's E (absolute or
+  relative, `M82`/`M83`, `G92 E`) counts only its own `E` words, and
+  `M114`, `G92 Z` and the macro `printer.position.z` leave the hop out.
+- While hopped, an absolute `G1 Z` goes to that Z plus the hop and a
+  relative one adds to the hopped height: the hop stays until `G11`
+  lowers it. The hop and the live G-code offset add up; a bed mesh
+  applies to the hopped Z as to any move.
+- Arcs (`G2`/`G3`) while hopped follow the same rule: the arc starts from
+  the logical position (without the hop) and every chord's Z carries the
+  hop. An arc without `Z` stays at the hopped height; one with an
+  absolute or relative `Z` (a helix) ends at that Z plus the hop and runs
+  on the helix raised by the hop. The arc's up-front limit check includes
+  the hop, so an arc whose Z plus the hop is outside the limits is refused
+  before any chord is queued, with the same error naming the hop.
+- A hop needs Z homed (else `G10` is refused before anything moves) and
+  is limit-checked like any move: refused above the Z limit, the
+  retraction already queued stays (retracted, no hop).
+- While hopped, a `G1 Z` that is inside the limits without the hop can be
+  refused above them; the error names the G-code Z, the hop and the
+  machine Z (`Z 5.8 plus the 0.4 mm z-hop of G10 is machine Z 6.200,
+  outside the axis limits 0..6`). Nothing is queued and the state stays.
+- A refused `G10` (cold extruder) leaves the state unretracted; a refused
+  `G11` unretract leaves it retracted (the hop, if lowered, is gone).
+- Queued motion dropped while the machine stays Ready (an abort during a
+  dwell, a motion stop) or by a fault: a queued `G10` or `G11` may then
+  never have run, so the state (retraction and hop) is forgotten whenever
+  the machine reports a drop (`Machine::motion_drops` moved), whichever
+  command or caller got the error. That is the safe side: the nozzle is at
+  or above the logical Z (`M114` then includes a hop that did run, as after
+  `G28 Z`) and the next `G11` does nothing, so nothing lowers Z by a hop
+  that never ran or pushes filament that was never pulled back. The drop
+  count also moves when an abort only cuts short a dwell with nothing
+  queued behind it, and on any fault even with an empty queue; a `G10`
+  that already ran is then forgotten as well. The cost is at most one
+  missed unretraction (under-extrusion), or a second retraction if the
+  dropped command was a `G11`. In a job the runner queues an arc chord by
+  chord without going through the per-command check, so the arc makes the
+  same check when it begins and around every chord: no chord is computed
+  from a hop forgotten in between.
+- `G92 E` keeps the retraction state (slicers reset E while retracted).
+  `G28` of Z, `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE` and `FORCE_MOVE` of Z
+  forget the hop (Z has a new frame; `G11` then only unretracts). `M18`/
+  `M84` and `M999` forget both. Every job starts unretracted and its end
+  (done, cancelled, failed) forgets both: the filament and Z stay where
+  the job left them. The daemon console and a job do not share the state:
+  a console `G10` before a job is not undone by the job's first `G11`
+  (which does nothing), and after a job that ended retracted a console
+  `G10` retracts again. Slicer start code primes the nozzle, so this does
+  not matter in practice; `G11` on the console before starting a job
+  avoids it.
+- Hop moves are not layers in the job's layer count.
+
+The values are fixed by the config; there is no `M207`/`M208` to change
+them at run time.
 
 ### Heaters and fans
 

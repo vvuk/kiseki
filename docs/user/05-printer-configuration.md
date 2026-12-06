@@ -136,6 +136,13 @@ extruder {
     nozzle-diameter 0.4
     pressure-advance 0.04               // seconds; 0 or absent = off
     pressure-advance-smooth-time 0.04
+    retraction {                        // firmware retraction: G10 / G11
+        length 0.8                      // mm, required
+        speed 35                        // mm/s, required
+        // unretract-speed 35           // mm/s, default: speed
+        // unretract-extra-length 0     // mm, default 0
+        // z-hop 0.4                    // mm, default 0 (no hop)
+    }
 }
 ```
 
@@ -146,6 +153,19 @@ times the filament speed (typical 0.02 to 0.08 direct drive, 0.3 to 1
 bowden); while it is on, moves run a little below the extruder's limits to
 leave room for it. Change it with `SET_PRESSURE_ADVANCE` or `M900`
 ([page 7](07-supported-gcode.md)).
+
+`retraction` is what the slicer's firmware retraction (`G10`, `G11`) does:
+pull back `length` mm at `speed`, then raise Z by `z-hop`; `G11` lowers Z
+and pushes `length` plus `unretract-extra-length` back at
+`unretract-speed`. Both speeds must be at most `max-extrude-only-velocity`.
+`length` is up to 50 mm, `unretract-extra-length` and `z-hop` up to 10 mm
+(these limits and the defaults are proposed, not final).
+Without the block `G10` and `G11` stop the job with an error: turn firmware
+retraction off in the slicer, or add the block. `--unknown warn` and
+`ignore=G10,G11` no longer skip them (they did before firmware retraction
+was built). The values are fixed by the
+config (no `M207`); details in [config.md](../config.md), "Firmware
+retraction".
 
 ### Axes, endstops and homing
 

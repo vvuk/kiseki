@@ -35,12 +35,12 @@ A bad word on a known command is an error whatever the policy
 | `M400` | | Wait for queued motion |
 | `M114` | | The queued position, `X:.. Y:.. Z:.. E:..`; an unhomed axis prints `?` |
 | `M220`, `M221` | `S<percent>` 1 to 1000 | Speed / flow factor for later moves |
+| `G10`, `G11` | none | Firmware retract / unretract by the extruder's `retraction` settings ([page 5](05-printer-configuration.md)): pull back `length`, raise Z by `z-hop`; `G11` lowers and pushes `length` plus `unretract-extra-length` back. A second `G10` (or a `G11` when not retracted) does nothing. The job's E and Z (`M114`) do not change. Refused without a `retraction` block, and when cold like any extrusion. `G10 P.. L..` and other forms with parameters are errors |
 
-No firmware retraction (`G10`, `G11`), no inches, no plane selection:
-arcs are always in the XY plane, `G18` and `G19` are errors
-(`G18: only the XY plane (G17) is supported for arcs`). They stop a print
-job whatever the unknown-command policy says, since arcs after them would
-be drawn in the wrong plane.
+No inches, no plane selection: arcs are always in the XY plane, `G18` and
+`G19` are errors (`G18: only the XY plane (G17) is supported for arcs`).
+They stop a print job whatever the unknown-command policy says, since arcs
+after them would be drawn in the wrong plane.
 
 ### Arcs
 
@@ -109,6 +109,30 @@ arc's line as done (a pause inside a macro does the same).
 ```text
 G2 X130 Y100 R10: refused (...): G2: radius 10 is too small: start and end are 30 mm apart
 ```
+
+### Firmware retraction
+
+While hopped, `G1 Z..` keeps the hop (the nozzle goes to that Z plus the
+hop until `G11`), so a Z near the top of travel can be refused while
+hopped; the error names the hop. `G92 E` keeps the retraction; homing Z
+forgets the hop; `M84`, `M999` and the end of a job forget both. So does
+an abort or a fault that drops queued motion (a queued `G10` may never
+have run): the next `G11` then does nothing rather than lower Z or push
+filament that was never pulled back.
+
+Arcs (`G2`, `G3`) keep the hop the same way. An arc without `Z` stays at
+the hopped height. An arc with `Z`, absolute or relative (a helix), ends at
+that Z plus the hop and runs along the helix raised by the hop. `M114`
+shows the Z without the hop. An arc whose Z plus the hop is outside the
+axis limits is refused before any of it is queued, and the error names the
+hop. An abort or a fault partway through an arc drops queued motion like
+any other, so the next `G11` does nothing.
+
+**Behaviour change:** `G10` and `G11` are not unknown commands any more,
+so `--unknown warn` and `ignore=G10,G11` no longer skip them. A file that
+uses them stops at the first `G10` unless the printer config has a
+`retraction` block in `extruder` ([page 5](05-printer-configuration.md));
+add the block, or turn firmware retraction off in the slicer.
 
 ## Motors and recovery
 
@@ -233,12 +257,12 @@ chooses what happens:
 | `harmless` (default) | commands on the harmless list are skipped with one note each; **any other stops the job** |
 | `error` | every unknown command stops the job |
 | `warn` | every unknown command is skipped with a warning. **Unsafe on a real printer**; for slicer files on the simulator |
-| `ignore=M201,M204,...` | the harmless list plus these are skipped silently |
+| `ignore=M201,M204,...` | the harmless list plus these are skipped silently (only unknown commands: `ignore=G10` has no effect) |
 
 The harmless list: `M73`, `M117`, `M118` (display), `M75`, `M77`, `M31`
 (timers), `M300` (beep), `M115`, `M110`, `EXCLUDE_OBJECT_DEFINE`,
 `EXCLUDE_OBJECT_START`, `EXCLUDE_OBJECT_END`, `SET_PRINT_STATS_INFO`. Never
-on it: `M201` to `M205`, retraction, `M600`, tool changes, object
+on it: `M201` to `M205`, `M600`, tool changes, object
 cancelling. `T0` on its own line is unknown too (`ignore=T0`).
 
 ```text
@@ -267,7 +291,9 @@ shows a start sequence that works: `M140`/`M104`, `M190`/`M109`, `G21`,
 from the slicer profile, or list checked commands under `--unknown ignore=...`.
 
 **OrcaSlicer**: set the G-code flavour to Klipper (its `SET_VELOCITY_LIMIT`
-lines run), and turn off firmware retraction and "emit machine limits to
-G-code". Arc fitting may stay on: its `G2`/`G3` run as above. It saves file
-size, not print quality (the arcs become short straight moves again), so
-leaving it off is just as good.
+lines run), and turn off "emit machine limits to G-code".
+Firmware retraction works when the printer config has a `retraction` block
+in `extruder`; without one, turn it off in the slicer (the first `G10`
+stops the job). Arc fitting may stay on: its `G2`/`G3` run as above. It
+saves file size, not print quality (the arcs become short straight moves
+again), so leaving it off is just as good.

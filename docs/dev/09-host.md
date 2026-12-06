@@ -43,7 +43,20 @@ flowchart TB
 | `kiseki-printer`, `kiseki-device`, `kiseki-cli` | argument parsing, printing, signals; the daemon's API, command queue, files and journal; the client of the API | |
 
 Every G-code command maps to one or a few `Machine` calls, so G-code is one
-front end of the core API and not a special path.
+front end of the core API and not a special path. Modal state stays in the
+`Interpreter`: G90/G91, M82/M83, the G-code E, G92 offsets, the speed and
+flow factors, and the firmware retraction state of `G10`/`G11` (retracted
+or not, the z-hop, which is outside the logical Z;
+[`docs/config.md`](../config.md) "Firmware retraction"); the machine sees
+only ordinary moves. Since that state describes what was queued, the
+interpreter forgets it whenever `Machine::motion_drops` moves (every fault and
+every clean queue stop, an aborted dwell included, even with nothing
+queued), checked before and after
+every command, and by the arc calls the job runner makes directly
+(`arc_begin`, and around every chord in `arc_step`). The hop is added in
+one place, `Interpreter::linear`, which builds both `G1` and every arc
+chord; an arc starts from the logical position without it
+(`Interpreter::logical`).
 
 **Arcs.** `G2`/`G3` never reach the machine as arcs: the G-code layer
 (`crates/kiseki-gcode/src/arc.rs`) cuts each into chords of equal angle,
