@@ -145,7 +145,7 @@ stays in Katapult without a runnable application. Rebuild Katapult with
 
 The Trident's Manta M8P V2.0 runs Katapult built for the H723's whole
 512 KiB: it writes `0x0802_0000..0x0808_0000` (384 KiB). The Manta's
-image does not build yet (ksk-eipv).
+image builds (35 % of that region) and has never been flashed.
 
 ## Katapult over CAN (EBB36)
 

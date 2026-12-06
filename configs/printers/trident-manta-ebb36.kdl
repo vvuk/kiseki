@@ -32,8 +32,8 @@
 //     fw/README.md); PS-ON is ksk-jlm3 / blt-c07b;
 //   * CAN through the Manta's own FDCAN (ksk-no9u): not built; the
 //     USB-CAN adapter is used.
-// The Manta image does not build yet: the H723 firmware reads thermistors
-// on ADC3 only and the Manta's are ADC1/ADC2 inputs (see the board file).
+// The Manta's thermistors are ADC1 inputs (see the board file); the H723
+// firmware picks ADC1 from the pins (fw/README.md, "Manta M8P V2.0").
 format-version 1
 
 device "main" board="btt-manta-m8p-v2.0" {

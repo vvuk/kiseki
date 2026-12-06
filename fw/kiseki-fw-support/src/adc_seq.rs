@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! One software-started conversion at a time on an STM32 "ADC v3/v4"
-//! style ADC (the H723's ADC3), with every failure discarded
+//! style ADC (the H723's ADC3 and ADC1), with every failure discarded
 //! (no_std, host-testable through [`AdcRegs`]).
 //!
 //! The hazard this exists for: a conversion that outlives its wait. If
@@ -85,6 +85,9 @@ pub enum Failure {
     Timeout,
     /// OVR set: more than one result since the start (discarded).
     Overrun,
+    /// DR held a value wider than the resolution ([`wire_value`] refused
+    /// it: a configuration that is not the one programmed).
+    Width,
 }
 
 /// The conversion state across calls.
@@ -148,6 +151,34 @@ impl Sequencer {
 
     /// One conversion of `ch`: its raw DR value, or why there is none.
     pub fn convert<R: AdcRegs>(&mut self, r: &mut R, ch: u8) -> Result<u32, Failure> {
+        let v = self.convert_raw(r, ch)?;
+        self.failures = 0;
+        Ok(v)
+    }
+
+    /// One conversion of `ch` at `bits` resolution as the wire's 12-bit
+    /// value ([`wire_value`]). A DR value that does not fit is
+    /// [`Failure::Width`] and counts towards
+    /// [`MAX_CONSECUTIVE_FAILURES`] like any other failure, so a
+    /// persistent wrong configuration takes the ADC out of service.
+    pub fn convert_wire<R: AdcRegs>(
+        &mut self,
+        r: &mut R,
+        ch: u8,
+        bits: u8,
+    ) -> Result<u16, Failure> {
+        let dr = self.convert_raw(r, ch)?;
+        match wire_value(dr, bits) {
+            Some(v) => {
+                self.failures = 0;
+                Ok(v)
+            }
+            None => Err(self.fail(Failure::Width)),
+        }
+    }
+
+    /// A conversion without touching the failure count on success.
+    fn convert_raw<R: AdcRegs>(&mut self, r: &mut R, ch: u8) -> Result<u32, Failure> {
         if !self.ready {
             return Err(Failure::NotReady);
         }
@@ -175,9 +206,52 @@ impl Sequencer {
         }
         let v = r.dr();
         r.clear_isr(ISR_EOC | ISR_EOS);
-        self.failures = 0;
         Ok(v)
     }
+}
+
+/// H723 ADC1/ADC2 CR bits the bring-up checks (RM0468 Rev 3, 28.6.3
+/// ADC_CR, pp. 1062-1064).
+pub mod h7_adc12_cr {
+    /// ADC enable.
+    pub const ADEN: u32 = 1 << 0;
+    /// ADDIS, ADSTART, JADSTART, ADSTP, JADSTP (bits 5:1) and ADCAL
+    /// (bit 31): act when written 1.
+    pub const ACTION_BITS: u32 = 0b11_1110 | (1 << 31);
+    /// LINCALRDYW1..6 (bits 27:22): set by hardware when a linearity
+    /// calibration completes; clearing one with ADEN = 1 starts a transfer
+    /// of a linearity-factor word, setting one a write of CALFACT2 into
+    /// the analog block, and software may toggle only one at a time
+    /// (RM0468 28.4.8 notes, p. 989). The bring-up never writes them
+    /// other than as read.
+    pub const LINCALRDYW_ALL: u32 = 0b11_1111 << 22;
+
+    /// The CR value that enables the ADC from `cr` (read just before):
+    /// every bit kept as read (DEEPPWD, ADVREGEN, BOOST, ADCALLIN and the
+    /// LINCALRDYWx bits: no toggle) except the action bits, written 0,
+    /// plus ADEN.
+    pub fn enable(cr: u32) -> u32 {
+        (cr & !ACTION_BITS) | ADEN
+    }
+
+    /// After an ADCALLIN = 1 calibration and ADEN, all six LINCALRDYWx
+    /// bits must still read 1 (nothing toggled them); anything else is a
+    /// bring-up failure.
+    pub fn linearity_kept(cr: u32) -> bool {
+        cr & LINCALRDYW_ALL == LINCALRDYW_ALL
+    }
+}
+
+/// A DR value of a `bits`-resolution right-aligned conversion (no offset,
+/// no shift, no oversampling) as the wire's 12-bit value, or `None` if it
+/// does not fit in `bits` (DR wider than the resolution: a configuration
+/// that is not the one programmed, discarded rather than truncated into a
+/// plausible reading).
+pub fn wire_value(dr: u32, bits: u8) -> Option<u16> {
+    if !(1..=16).contains(&bits) || dr >> bits != 0 {
+        return None;
+    }
+    Some(crate::clock::adc_to_12bit(dr as u16, bits))
 }
 
 #[cfg(test)]
@@ -385,6 +459,59 @@ mod tests {
         s.sqr_broken = true;
         assert_eq!(q.convert(&mut s, 9), Err(Failure::Channel));
         assert!(s.running.is_none());
+    }
+
+    #[test]
+    fn wire_value_scales_16_bit_and_refuses_what_does_not_fit() {
+        assert_eq!(wire_value(0, 16), Some(0));
+        assert_eq!(wire_value(0xFFFF, 16), Some(0x0FFF));
+        assert_eq!(wire_value(0x8000, 16), Some(0x0800));
+        assert_eq!(wire_value(0x000F, 16), Some(0));
+        assert_eq!(wire_value(0x1_0000, 16), None);
+        assert_eq!(wire_value(0xFFFF_FFFF, 16), None);
+        assert_eq!(wire_value(0x0FFF, 12), Some(0x0FFF));
+        assert_eq!(wire_value(0x1000, 12), None);
+        assert_eq!(wire_value(1, 0), None);
+        assert_eq!(wire_value(1, 17), None);
+    }
+
+    #[test]
+    fn a_value_wider_than_the_resolution_counts_as_a_failure() {
+        let (mut s, mut q) = (Sim::new(), Sequencer::new(true, EOC, STOP));
+        // Sim results are 100 + ch: channel 9 at 6 bits does not fit.
+        assert_eq!(q.convert_wire(&mut s, 9, 12), Ok(109));
+        for _ in 1..MAX_CONSECUTIVE_FAILURES {
+            assert_eq!(q.convert_wire(&mut s, 9, 6), Err(Failure::Width));
+        }
+        assert!(q.is_ready());
+        // A good one in between resets the count.
+        assert_eq!(q.convert_wire(&mut s, 9, 16), Ok(109 >> 4));
+        for _ in 0..MAX_CONSECUTIVE_FAILURES {
+            assert_eq!(q.convert_wire(&mut s, 9, 6), Err(Failure::Width));
+        }
+        assert!(!q.is_ready());
+        assert_eq!(q.convert_wire(&mut s, 9, 16), Err(Failure::NotReady));
+    }
+
+    #[test]
+    fn adc12_enable_keeps_lincalrdyw_and_clears_action_bits() {
+        use h7_adc12_cr::*;
+        // After calibration: ADVREGEN, BOOST = 10, ADCALLIN, all
+        // LINCALRDYWx set.
+        let after_cal = (1 << 28) | (0b10 << 8) | (1 << 16) | LINCALRDYW_ALL;
+        let on = enable(after_cal);
+        assert_eq!(on, after_cal | ADEN);
+        assert!(linearity_kept(on));
+        // A stray action bit read back is never written as 1.
+        assert_eq!(enable(after_cal | (1 << 31) | (1 << 2)) & ACTION_BITS, 0);
+        // Any LINCALRDYWx bit read as 0 is kept 0 (no toggle) and fails
+        // the check.
+        for b in 22..=27 {
+            let cr = after_cal & !(1 << b);
+            assert_eq!(enable(cr) & LINCALRDYW_ALL, cr & LINCALRDYW_ALL);
+            assert!(!linearity_kept(enable(cr)));
+        }
+        assert!(!linearity_kept(0));
     }
 
     #[test]

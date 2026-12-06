@@ -11,7 +11,7 @@ from that config. Full reference: [`fw/README.md`](../../fw/README.md);
 | BTT SKR Mini E3 V3.0 | STM32G0B1RE | `fw/kiseki-fw-stm32` |
 | BTT EBB36 CAN V1.2 | STM32G0B1CB | `fw/kiseki-fw-stm32` |
 | BTT Octopus V1.1 with the H723 | STM32H723ZE | `fw/kiseki-fw-stm32` |
-| BTT Manta M8P V2.0 (the Trident) | STM32H723ZE | `fw/kiseki-fw-stm32`: **does not build yet** (thermistors on ADC1/ADC2, ksk-eipv) |
+| BTT Manta M8P V2.0 (the Trident) | STM32H723ZE | `fw/kiseki-fw-stm32` |
 | BTT Eddy USB (probe only) | RP2040 | `fw/kiseki-fw-rp` |
 
 The Octopus F407, F429 and F446 board files cannot be built: there is no

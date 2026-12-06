@@ -1040,4 +1040,25 @@ pins (held inactive from right after init, as before) are now switched by
 fw-core's PWM through `Thermal::set_heater` / `set_fan`; nothing drives
 them until a heater is configured and commanded. Panic handler and
 Katapult reboot paths unchanged (they force the same pins inactive).
+
+On the H723 the thermistor ADC is chosen at build time from the board's
+pins (`kiseki_fw_support::chip::h7_thermistor_adc`): ADC3 (12 bit) for the
+Octopus's port F pins, ADC1 (16 bit, reported as 12) for the Manta M8P
+V2.0's ADC12_INPx pins; a board with thermistors on both is refused by
+the build. Both run one software-started conversion at a time through
+`kiseki_fw_support::adc_seq` (`chip/h7.rs`, `chip/h7/adc1.rs`). Anything
+that is not a fresh, complete conversion of the requested channel gives
+no value: a bring-up step that does not complete, an ADC1 configuration
+that does not read back (CR, CCR, CFGR, CFGR2, DIFSEL, SMPR, PCSEL), ADC1
+linearity-calibration bits (CR LINCALRDYW1..6) not all set after enable
+(the enable is a read-modify-write that never toggles them, RM0468 Rev 3
+28.4.8, p. 989), a conversion timeout, an overrun, a channel read-back
+mismatch, an ADC1 data value wider than 16 bits. The conversion failures,
+the width one included, count towards the out-of-service latch (16 in a
+row, logged). The channel's published sample then stays
+old and the stale rule above reports `SensorStale` and turns the heaters
+off; it is never turned into a plausible temperature. An open or shorted
+thermistor is a valid conversion (full scale or zero) and is caught by
+the range check (`SensorRange`). ADC1 on the Manta has not run: hwtest
+272.
 Size (default build): text 76 236 B, data 6 712 B, bss 11 336 B; Katapult 76 520 B text.

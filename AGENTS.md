@@ -278,12 +278,14 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
   && cargo clippy --release \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

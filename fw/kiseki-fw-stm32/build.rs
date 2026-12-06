@@ -878,6 +878,14 @@ fn main() {
         &kiseki_fw_support::chip::adc_parts(family, &res.adc)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
     );
+    // H723: the thermistor ADC (ADC3 or ADC1) from the pins (adc_parts has
+    // refused a mix above).
+    println!("cargo::rustc-check-cfg=cfg(h7_adc, values(\"adc1\", \"adc3\"))");
+    if family == Family::H7 {
+        let (which, _) = kiseki_fw_support::chip::h7_thermistor_adc(&res.adc)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+        println!("cargo::rustc-cfg=h7_adc=\"{}\"", which.cfg());
+    }
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
     println!("cargo::rustc-check-cfg=cfg(driver_bus)");

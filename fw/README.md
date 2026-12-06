@@ -377,6 +377,7 @@ KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 with
 KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
+KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
@@ -396,8 +397,10 @@ DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                     
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
+KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7            # one clippy per family and profile
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7               # one clippy per family and profile (H7: per thermistor ADC)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -2037,10 +2040,23 @@ write and the board stays in Katapult (docs/katapult-interface.md).
 Board file `configs/boards/btt-manta-m8p-v2.0.board.kdl`: the same chip
 (STM32H723ZE, the H7 chip code above) with a 25 MHz crystal, Katapult at
 the 128 KiB offset, USB through the board's hub to its compute module.
-**No image builds yet:** its five thermistors are ADC1/ADC2 inputs (PB1,
-PB0, PC5, PC4, PA7) and the H723 build reads ADC3 only, so build.rs stops
-with "thermistor `TB` on PB1: not an ADC3 input this build supports"
-(ksk-eipv). The status LED is on PC3 (active low), not on an SWD pin.
+Its five thermistors are ADC1/ADC2 inputs (PB1 INP5, PB0 INP9, PC5 INP8,
+PC4 INP4, PA7 INP7; DS13313 Rev 5 Table 7, p. 61), so `build.rs` picks
+ADC1 for this board (`cfg(h7_adc = "adc1")`,
+`kiseki_fw_support::chip::h7_thermistor_adc`; the Octopus's port F pins
+pick ADC3; a board with thermistors on both is refused). ADC1 runs at
+16 bit, reported as 12 on the wire (`chip/h7/adc1.rs`: clock, calibration,
+BOOST, sample time, the enable that keeps the linearity-calibration
+bits and the read-back check, with their RM0468 sections).
+The wire's limit of four thermistors holds TH3 off (bean ksk-fqp8). The
+status LED is on PC3 (active low), not on an SWD pin.
+
+Sizes 2026-12-05 (ksk-eipv after its fix round; flash = vector table +
+`.text` + `.rodata` + `.data`, bytes; region = 512 KiB - the 128 KiB
+Katapult = 393 216; budget 85 %): `cargo build-fw btt-manta-m8p-v2.0
+--board` 138 604 (35.2 %), `cargo build-fw
+configs/printers/trident-manta-ebb36.kdl --device main` 138 028 (35.1 %).
+The Octopus H723 image is unchanged in size by the ADC1 path (137 520).
 Before the first Kiseki power-up: hardware test 270 (board facts), then
 271 (first boot).
 

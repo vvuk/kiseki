@@ -8,13 +8,13 @@
 //! here must build there too: `cargo build-rp && cargo clippy-rp`).
 //!
 //! A thread-mode task converts every board `thermistor` pin once per
-//! millisecond (`chip::Thermistors`: ADC1 on the G0, ADC3 on the H723;
-//! 12-bit results, the wire's scale) and publishes each result with a
-//! sequence number in [`LATEST`]. The motion interrupt (fw-core,
-//! `Thermal::adc_read`) takes the latest value of each channel 64 times a
-//! second and sums 16 per report; a value it has already taken (the task
-//! stalled) counts as missing, so a stuck ADC task becomes `SensorStale`
-//! within two reports.
+//! millisecond (`chip::Thermistors`: ADC1 on the G0; ADC3 or ADC1 on the
+//! H723, chosen from the pins; 12-bit results, the wire's scale) and
+//! publishes each result with a sequence number in [`LATEST`]. The motion
+//! interrupt (fw-core, `Thermal::adc_read`) takes the latest value of
+//! each channel 64 times a second and sums 16 per report; a value it has
+//! already taken (the task stalled) counts as missing, so a stuck ADC task
+//! becomes `SensorStale` within two reports.
 //!
 //! The conversion is a short busy wait in the task, not in the interrupt:
 //! the motion tick preempts it and is never delayed by it. The ADC

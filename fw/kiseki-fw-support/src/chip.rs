@@ -27,7 +27,7 @@ use kiseki_board::build_target::ChipFamily;
 pub enum Family {
     /// STM32G0B1 (Cortex-M0+): SKR Mini E3 V3.0, EBB36.
     G0,
-    /// STM32H723 (Cortex-M7): Octopus V1.1 H723.
+    /// STM32H723 (Cortex-M7): Octopus V1.1 H723, Manta M8P V2.0.
     H7,
 }
 
@@ -147,6 +147,78 @@ pub fn h723_adc3_channel(pin: &str) -> Option<u8> {
     })
 }
 
+/// ADC1 input channel of a pin on the STM32H723 (positive single-ended
+/// inputs ADC12_INPx, which ADC1 and ADC2 share). DS13313 Rev 5, Table 7
+/// "STM32H723 pin and ball descriptions", p. 61 (LQFP144 pins 43..47):
+/// PA7 ADC12_INP7, PC4 ADC12_INP4, PC5 ADC12_INP8, PB0 ADC12_INP9,
+/// PB1 ADC12_INP5. Only the pins a board file names as a thermistor are
+/// listed (the Manta M8P V2.0's TH3, TH2, TH1, TH0, TB).
+pub fn h723_adc12_channel(pin: &str) -> Option<u8> {
+    Some(match pin {
+        "PA7" => 7,
+        "PC4" => 4,
+        "PC5" => 8,
+        "PB0" => 9,
+        "PB1" => 5,
+        _ => return None,
+    })
+}
+
+/// The ADC an H723 image reads its thermistors with (`cfg(h7_adc)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum H7Adc {
+    /// ADC1 (16 bit; the ADC12_INPx pins: Manta M8P V2.0).
+    Adc1,
+    /// ADC3 (12 bit; port F: Octopus V1.1 H723).
+    Adc3,
+}
+
+impl H7Adc {
+    /// Embassy peripheral name, also the `cfg(h7_adc)` value in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            H7Adc::Adc1 => "ADC1",
+            H7Adc::Adc3 => "ADC3",
+        }
+    }
+
+    /// The `cfg(h7_adc = "...")` value.
+    pub fn cfg(self) -> &'static str {
+        match self {
+            H7Adc::Adc1 => "adc1",
+            H7Adc::Adc3 => "adc3",
+        }
+    }
+}
+
+/// The H723's thermistor ADC and each thermistor's channel (board order),
+/// from the pins: all on ADC3 inputs, or all on ADC1 inputs. A pin that is
+/// neither, or a mix of the two, is refused (one ADC per image; a mix
+/// would need both brought up). No thermistors: ADC3 (nothing converts).
+pub fn h7_thermistor_adc(adc: &[(String, String)]) -> Result<(H7Adc, Vec<u8>), String> {
+    let mut on3 = Vec::new();
+    let mut on1 = Vec::new();
+    for (name, pin) in adc {
+        if let Some(ch) = h723_adc3_channel(pin) {
+            on3.push((name, pin, ch));
+        } else if let Some(ch) = h723_adc12_channel(pin) {
+            on1.push((name, pin, ch));
+        } else {
+            return Err(format!(
+                "thermistor `{name}` on {pin}: not an ADC1 or ADC3 input this build supports"
+            ));
+        }
+    }
+    match (on3.first(), on1.first()) {
+        (Some(a), Some(b)) => Err(format!(
+            "thermistors on two ADCs (`{}` on {}: ADC3, `{}` on {}: ADC1): one ADC per H723 image is supported",
+            a.0, a.1, b.0, b.1
+        )),
+        (None, Some(_)) => Ok((H7Adc::Adc1, on1.iter().map(|c| c.2).collect())),
+        _ => Ok((H7Adc::Adc3, on3.iter().map(|c| c.2).collect())),
+    }
+}
+
 /// Rust source of the `adc_parts!` macro: takes (ADC peripheral, the
 /// thermistor channels) out of Embassy's peripherals for the family's
 /// `chip::Thermistors::new`. `adc` = (name, pin) in board order.
@@ -159,14 +231,13 @@ pub fn adc_parts(family: Family, adc: &[(String, String)]) -> Result<String, Str
                 .collect::<Vec<_>>(),
         ),
         Family::H7 => {
-            let mut v = Vec::new();
-            for (name, pin) in adc {
-                let ch = h723_adc3_channel(pin).ok_or_else(|| {
-                    format!("thermistor `{name}` on {pin}: not an ADC3 input this build supports")
-                })?;
-                v.push(format!("crate::chip::AnalogIn::new($p.{pin}, {ch})"));
-            }
-            ("ADC3", v)
+            let (which, chs) = h7_thermistor_adc(adc)?;
+            let v = adc
+                .iter()
+                .zip(chs)
+                .map(|((_, pin), ch)| format!("crate::chip::AnalogIn::new($p.{pin}, {ch})"))
+                .collect();
+            (which.name(), v)
         }
     };
     Ok(format!(
@@ -206,6 +277,62 @@ mod tests {
         assert!(adc_parts(Family::H7, &bad).is_err());
         let g0 = adc_parts(Family::G0, &[("T".to_string(), "PA0".to_string())]).unwrap();
         assert!(g0.contains("($p.ADC1, [embassy_stm32::adc::AdcChannel::degrade_adc($p.PA0)])"));
+    }
+
+    fn named(pins: &[(&str, &str)]) -> Vec<(String, String)> {
+        pins.iter()
+            .map(|(n, p)| (n.to_string(), p.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn manta_thermistors_are_adc1_channels() {
+        // The Manta M8P V2.0 board file's order: TB, TH0..TH3.
+        let adc = named(&[
+            ("TB", "PB1"),
+            ("TH0", "PB0"),
+            ("TH1", "PC5"),
+            ("TH2", "PC4"),
+            ("TH3", "PA7"),
+        ]);
+        assert_eq!(
+            h7_thermistor_adc(&adc).unwrap(),
+            (H7Adc::Adc1, vec![5, 9, 8, 4, 7])
+        );
+        let s = adc_parts(Family::H7, &adc).unwrap();
+        assert!(s.contains(
+            "($p.ADC1, [crate::chip::AnalogIn::new($p.PB1, 5), crate::chip::AnalogIn::new($p.PB0, 9), \
+             crate::chip::AnalogIn::new($p.PC5, 8), crate::chip::AnalogIn::new($p.PC4, 4), \
+             crate::chip::AnalogIn::new($p.PA7, 7)])"
+        ));
+        // No pin is on both tables (the choice would be ambiguous).
+        for p in ["PA7", "PC4", "PC5", "PB0", "PB1"] {
+            assert_eq!(h723_adc3_channel(p), None, "{p}");
+        }
+        for p in ["PF3", "PF4", "PF5", "PF6", "PF7", "PF8", "PF9", "PF10"] {
+            assert_eq!(h723_adc12_channel(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn octopus_still_reads_adc3_and_a_mix_or_unknown_pin_is_refused() {
+        let octo = named(&[("TB", "PF3"), ("T0", "PF4"), ("T1", "PF5")]);
+        assert_eq!(
+            h7_thermistor_adc(&octo).unwrap(),
+            (H7Adc::Adc3, vec![5, 9, 4])
+        );
+        assert_eq!(h7_thermistor_adc(&[]).unwrap(), (H7Adc::Adc3, vec![]));
+        let mix = named(&[("TB", "PF3"), ("TH0", "PB0")]);
+        let e = h7_thermistor_adc(&mix).unwrap_err();
+        assert!(
+            e.contains("two ADCs") && e.contains("PF3") && e.contains("PB0"),
+            "{e}"
+        );
+        assert!(adc_parts(Family::H7, &mix).is_err());
+        let e = h7_thermistor_adc(&named(&[("X", "PA0")])).unwrap_err();
+        assert!(e.contains("`X` on PA0"), "{e}");
+        assert_eq!(H7Adc::Adc1.cfg(), "adc1");
+        assert_eq!(H7Adc::Adc3.cfg(), "adc3");
     }
 }
 

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! STM32H723 (Cortex-M7): Octopus V1.1 H723.
+//! STM32H723 (Cortex-M7): Octopus V1.1 H723, Manta M8P V2.0.
 //!
 //! References: RM0468 (STM32H723/733, H725/735, H730 reference manual),
 //! DS13313 (STM32H723xE/G datasheet). Section names are given, not page
@@ -43,13 +43,17 @@
 //! * **USB**: the OTG_HS core with its internal full-speed PHY on PA11/PA12
 //!   (the H723 has no OTG_FS core; RM0468 "USB on-the-go high-speed"),
 //!   full speed only; embassy's synopsys-otg driver; no VBUS sensing.
-//! * **ADC**: the thermistor pins PF3..PF7 are ADC3 inputs only (INP5, 9,
-//!   4, 8, 3). On the H72x/H73x, ADC3 is a separate 12-bit ADC with its own
-//!   register map (RM0468 has a chapter for ADC1/ADC2, 16-bit, and one for
-//!   ADC3, 12-bit; VERIFY). stm32-metapac 21 describes ADC3 with the
-//!   ADC1/2 ("v4") register blocks, whose RES and sample-time fields do
-//!   not match that, so embassy's ADC driver is not used for it: this
-//!   module programs ADC3 with whole-register values (raw bits below).
+//! * **ADC**: one ADC per image, chosen by `build.rs` from the board's
+//!   thermistor pins (`kiseki_fw_support::chip::h7_thermistor_adc`,
+//!   `cfg(h7_adc)`; a mix is refused). The Octopus's PF3..PF7 are ADC3
+//!   inputs only (INP5, 9, 4, 8, 3). On the H72x/H73x, ADC3 is a separate
+//!   12-bit ADC with its own register map (RM0468 Rev 3 chapter 28 is
+//!   ADC1/ADC2, 16-bit, chapter 29 ADC3, 12-bit). stm32-metapac 21
+//!   describes ADC3 with the ADC1/2 ("v4") register blocks, whose RES and
+//!   sample-time fields do not match that, so embassy's ADC driver is not
+//!   used for it: this module programs ADC3 with whole-register values
+//!   (raw bits below). The Manta M8P V2.0's thermistors are ADC12_INPx
+//!   inputs: [`adc1`] (`h7/adc1.rs`) programs ADC1 the same way.
 //! * **IWDG**: IWDG1, same key/prescaler/reload design as the G0 (LSI
 //!   32 kHz nominal); frozen while a debug probe halts the core
 //!   (DBGMCU_APB4FZ1.WDGLSD1).
@@ -60,6 +64,7 @@ use crate::hal::TickTimer;
 use embassy_stm32::gpio::Flex;
 use embassy_stm32::pac;
 use embassy_stm32::pac::iwdg::vals::{Key, Pr};
+#[cfg(h7_adc = "adc3")]
 use embassy_stm32::peripherals::ADC3;
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk, mux,
@@ -639,14 +644,20 @@ pub fn usb_driver<'d>(
     usb::Driver::new_fs(periph, UsbIrqs, dp, dm, ep_out, config)
 }
 
-/// One ADC3 input: the pin (owned, analog mode) and its channel.
+#[cfg(h7_adc = "adc1")]
+mod adc1;
+#[cfg(h7_adc = "adc1")]
+pub use adc1::Thermistors;
+
+/// One thermistor ADC input (ADC3 or ADC1, `cfg(h7_adc)`): the pin
+/// (owned, analog mode) and its channel.
 pub struct AnalogIn {
     _pin: Flex<'static>,
     ch: u8,
 }
 
 impl AnalogIn {
-    /// Take `pin` as ADC3 input `ch` (`kiseki_fw_support::chip`).
+    /// Take `pin` as input `ch` of the image's ADC (`kiseki_fw_support::chip`).
     pub fn new(pin: Peri<'static, impl Pin>, ch: u8) -> Self {
         let mut f = Flex::new(pin);
         f.set_as_analog();
@@ -656,25 +667,35 @@ impl AnalogIn {
 
 // ADC3 register bits (RM0468 ADC3 chapter, VERIFY; whole-register writes
 // through the PAC's raw values, see the module docs).
+#[cfg(h7_adc = "adc3")]
 const ISR_ADRDY: u32 = 1 << 0;
+#[cfg(h7_adc = "adc3")]
 const CR_ADEN: u32 = 1 << 0;
+#[cfg(h7_adc = "adc3")]
 use kiseki_fw_support::adc_seq::{CR_ADSTART, CR_ADSTP};
+#[cfg(h7_adc = "adc3")]
 const CR_ADVREGEN: u32 = 1 << 28;
+#[cfg(h7_adc = "adc3")]
 const CR_ADCAL: u32 = 1 << 31;
+#[cfg(h7_adc = "adc3")]
 /// CFGR: reset value (JQDIS) with RES = 00 (12 bit), right aligned,
 /// single conversion, software trigger; OVRMOD so a late read never stalls.
 const CFGR: u32 = (1 << 31) | (1 << 12);
+#[cfg(h7_adc = "adc3")]
 /// CCR: CKMODE = 00 (asynchronous kernel clock, per_ck = HSI 64 MHz),
 /// PRESC = 0010 (/4): 16 MHz ADC clock, as on the G0.
 const CCR: u32 = 0b0010 << 18;
+#[cfg(h7_adc = "adc3")]
 /// Sample time code 110: 247.5 ADC clocks (15.5 µs at 16 MHz). The pins'
 /// 0.1 µF at the ADC input (board file) makes the source stiff for the
 /// sampling capacitor; the long time also covers the 4.7 kΩ + 2 x 2.37 kΩ
 /// path. One conversion is about 16 µs.
 const SMP: u32 = 0b110;
+#[cfg(h7_adc = "adc3")]
 /// ADC3 resolution (bits): the wire's 12.
 const BITS: u8 = 12;
 
+#[cfg(h7_adc = "adc3")]
 /// The thermistor inputs on ADC3 (12 bit).
 pub struct Thermistors {
     _adc: Peri<'static, ADC3>,
@@ -683,8 +704,10 @@ pub struct Thermistors {
     reported_ready: bool,
 }
 
+#[cfg(h7_adc = "adc3")]
 /// EOC bound: 200 µs (one conversion is about 16 µs); ADSTP bound 100 µs.
 const EOC_TICKS: u32 = 200 * (crate::hal::TICK_HZ / 1_000_000);
+#[cfg(h7_adc = "adc3")]
 const STOP_TICKS: u32 = 100 * (crate::hal::TICK_HZ / 1_000_000);
 
 /// Busy-wait up to `us` microseconds for `done` (TIM2 runs from init).
@@ -701,6 +724,7 @@ fn wait_us(us: u32, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+#[cfg(h7_adc = "adc3")]
 impl Thermistors {
     /// Bring up ADC3: clock, regulator, calibration, enable; sample times
     /// of every channel used. A step that does not complete leaves it not
@@ -781,13 +805,16 @@ impl Thermistors {
     }
 }
 
+#[cfg(h7_adc = "adc3")]
 /// ADC3 register access for `kiseki_fw_support::adc_seq`.
 struct Adc3Regs;
 
+#[cfg(h7_adc = "adc3")]
 /// ADC3 CR bits that act when written 1 (ADDIS, ADSTART, JADSTART, ADSTP,
 /// JADSTP, ADCAL): written 0 unless asked for.
 const CR_ACTION_BITS: u32 = 0b11_1110 | (1 << 31);
 
+#[cfg(h7_adc = "adc3")]
 /// Read-modify-write of ADC3 CR: every other bit keeps its value
 /// (DEEPPWD, ADVREGEN, ADEN, the calibration-mode bits, which ST allows
 /// to be written only with ADEN = 0), plus the one action bit `bit`.
@@ -798,6 +825,7 @@ fn adc3_cr_set(bit: u32) {
         .write_value(pac::adc::regs::Cr((cr & !CR_ACTION_BITS) | bit));
 }
 
+#[cfg(h7_adc = "adc3")]
 impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
     fn isr(&mut self) -> u32 {
         pac::ADC3.isr().read().0

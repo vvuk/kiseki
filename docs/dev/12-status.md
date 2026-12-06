@@ -100,7 +100,7 @@ Everything else. In particular:
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
-| Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot | not run; the image does not build (H723 thermistors on ADC1/ADC2, ksk-eipv) | 270, 271 |
+| Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
@@ -206,7 +206,6 @@ defects.
 | ksk-4h5c | the fast unshaped Sovol Zero simulation holds 77 ms instead of 100 ms of queued motion (the speed limiter's lag) |
 | ksk-l02j | clock-rate estimates on the SKR disagree between runs more than expected |
 | ksk-zp13 | no addressable-LED driver on the H723 |
-| ksk-eipv | no Manta M8P V2.0 image: the H723 build reads thermistors on ADC3 only |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
 | ksk-38qu | a trigger that arrives after a triggered move's wait loop has ended can reach a motor device already disarmed (`StopUnconfirmed`) |
 | ksk-y5oo | the Eddy USB's clock model is 2 to 5 times less certain than the SKR's |
