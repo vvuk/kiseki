@@ -899,31 +899,39 @@ fn an_interrupt_during_the_come_back_wait_ends_it() {
     assert!(f.dev().completed);
 }
 
-/// The H723's Katapult writes at most 128 KiB behind its offset: a larger
-/// image is refused before anything is touched (finding 13).
+/// An image past the writable window (the chip's flash end, 0x0808_0000 on
+/// the H723ZE behind its 128 KiB offset) is refused before anything is
+/// touched (finding 13).
 #[test]
-fn an_image_past_katapults_end_is_refused_on_the_h723() {
-    assert_eq!(
-        crate::katflow::katapult_end("STM32H723ZG", 0x0810_0000),
-        0x0804_0000
-    );
-    assert_eq!(
-        crate::katflow::katapult_end("STM32G0B1RE", 0x0808_0000),
-        0x0808_0000
-    );
+fn an_image_past_the_window_is_refused_on_the_h723() {
     let mut f = KFake::new();
-    f.image_elf = crate::image::tests::elf(&[(0x0802_0000, &vec![0x5A; 130 * 1024])]);
+    f.image_elf = crate::image::tests::elf(&[(0x0802_0000, &vec![0x5A; 386 * 1024])]);
     kiseki_link::owner::private_lock_dir_for_tests();
     let mut t = target();
     t.chip = "STM32H723ZG".into();
     t.board = "btt-octopus-v1.1-h723".into();
     t.app_start = 0x0802_0000;
-    t.flash_end = 0x0810_0000;
+    t.flash_end = 0x0808_0000;
     let p = plan(t, Request::default()).unwrap();
     let e = flash(&p, &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused, "{e}");
-    assert!(e.message.contains("writes only up to 0x08040000"), "{e}");
+    assert!(e.message.contains("window ends at 0x08080000"), "{e}");
     assert!(!f.logged("enter"), "{:?}", f.log());
+}
+
+/// An image above Katapult's default H723 `FLASH_SIZE` (256 KiB from the
+/// flash start) but inside the chip's flash is accepted: Kiseki assumes a
+/// Katapult built for the whole chip (user decision 2026-12-05).
+#[test]
+fn an_image_inside_the_chips_flash_is_accepted_on_the_h723() {
+    let elf = crate::image::tests::elf(&[(0x0802_0000, &vec![0x5A; 130 * 1024])]);
+    let mut t = target();
+    t.chip = "STM32H723ZE".into();
+    t.app_start = 0x0802_0000;
+    t.flash_end = 0x0808_0000;
+    let p = plan(t, Request::default()).unwrap();
+    let img = crate::katflow::load_image(&p, &elf).unwrap();
+    assert_eq!(img.len(), 130 * 1024);
 }
 
 /// `cargo build-fw --flash --elf`: a prebuilt image is flashed exactly as a

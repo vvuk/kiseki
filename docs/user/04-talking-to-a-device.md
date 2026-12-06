@@ -117,9 +117,13 @@ computation. **These commands move motors on a real board.**
 ## Calling an endpoint by name
 
 ```sh
-cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # once: writes schema-out/
 kiseki-device call kiseki/motion/pos '{"motor":0}'
 ```
+
+`call` needs no schema file: a device on the schema the binary was built with
+uses the one built into it, so it works on a deployed host. Only a device on
+another schema reads `schema-out/kiseki-schema-<hash>.json` (`--schema-dir`),
+written by `cargo run -p kiseki-proto --features std --bin kiseki-schema-dump`.
 
 ## bench stream
 

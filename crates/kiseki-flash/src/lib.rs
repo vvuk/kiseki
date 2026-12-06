@@ -156,7 +156,10 @@ pub struct Target {
     /// bootloader offset (the Katapult method writes from here and checks
     /// that Katapult reports the same).
     pub app_start: u32,
-    /// End of the chip's flash (absolute, exclusive): the image must fit.
+    /// End of the flash the bootloader can write (absolute, exclusive): the
+    /// image must fit. `kiseki_board::model::Mcu::window_end_kib`, the one
+    /// source of the writable window (the chip's flash end unless the
+    /// bootloader writes less).
     pub flash_end: u32,
     /// The build hash the image reports (this run's).
     pub build_hash: u64,

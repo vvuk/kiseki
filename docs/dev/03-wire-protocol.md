@@ -119,8 +119,9 @@ trees.
 changes until a test version is tagged; the hash guards mismatches meanwhile.
 
 Small devices do not store the schema. For calls by name (`kiseki-device call`)
-the host loads `schema-out/kiseki-schema-<hash>.json`, written by the
-`kiseki-schema-dump` binary.
+`kiseki-device` uses the schema built into it (`SchemaFile::current()`) when the
+device reports the same hash; for any other hash it loads
+`schema-out/kiseki-schema-<hash>.json`, written by `kiseki-schema-dump`.
 
 ## Framing
 

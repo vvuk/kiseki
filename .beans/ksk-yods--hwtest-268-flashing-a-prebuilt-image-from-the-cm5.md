@@ -32,3 +32,6 @@ Implementation: ksk-uxyw
 
 ## Correction (user, 2026-12-05)
 The Trident's main board is a BTT Manta M8P V2.0 (STM32H723ZET6, CM5 on board), not an Octopus V1.1 H723: every "Octopus" above means that board. The config still names the Octopus board file until the Manta board file lands; the Octopus image must not be flashed onto it.
+
+## Re-run note (ksk-b7tb)
+The writable window is now the chip's flash after Katapult's offset (`0x08020000..0x08080000`, 384 KiB; user decision 2026-12-05), which assumes a Katapult built with `FLASH_SIZE 0x80000` (done on the Manta, ksk-jszm). The Trident main image logs again (136 952 bytes, build hash 0x787251e7a27b26de). The re-run must flash it through Katapult (`--flash --elf`) and see it come back with that hash; a Katapult still at its 256 KiB default would reject the write part-way.

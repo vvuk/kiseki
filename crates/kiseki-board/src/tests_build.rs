@@ -761,6 +761,32 @@ fn log_default_follows_the_flash_size_and_the_option_overrides_it() {
     assert_ne!(BuildOptions::empty().build_hash(7), off.build_hash(7));
 }
 
+/// Review finding 1 (ksk-b7tb fix round): a hand build leaves `log` unset;
+/// the build scripts hash the options with the resolved value, so two
+/// images that differ only in logging (by the default, here through the
+/// window size) never report the same hash, and a hand build hashes like
+/// a build that states the same value.
+#[test]
+fn the_resolved_log_enters_the_build_hash() {
+    let hand = BuildOptions::empty();
+    let small = hand.with_resolved_log(120).unwrap();
+    let large = hand.with_resolved_log(384).unwrap();
+    assert_eq!(small.get(OptionKey::Log), Some("off"));
+    assert_eq!(large.get(OptionKey::Log), Some("on"));
+    assert_ne!(small.build_hash(7), large.build_hash(7));
+    let mut stated = BuildOptions::empty();
+    stated.set(OptionKey::Log, "on");
+    assert_eq!(large.build_hash(7), stated.build_hash(7));
+    // A stated value is kept, whatever the window.
+    assert_eq!(
+        stated.with_resolved_log(120).unwrap().get(OptionKey::Log),
+        Some("on")
+    );
+    let mut bad = BuildOptions::empty();
+    bad.set(OptionKey::Log, "info");
+    assert!(bad.with_resolved_log(384).is_err());
+}
+
 /// The build scripts' DEFMT_LOG check: off needs `off`, on any level but
 /// `off`; the error names the command that fits.
 #[test]
@@ -773,7 +799,7 @@ fn check_log_wants_defmt_log_to_fit_and_names_the_command() {
     let e = o.check_log("b", 128, cmd, Some("info")).unwrap_err();
     assert!(
         e.contains("logging is off")
-            && e.contains("default for 128 KiB flash")
+            && e.contains("default for a 128 KiB writable window")
             && e.contains("DEFMT_LOG=off KISEKI_BOARD=b cargo build-small"),
         "{e}"
     );

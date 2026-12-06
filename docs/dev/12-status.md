@@ -132,7 +132,7 @@ Eddy USB on the Ender 3 included).
 | EBB36, USB | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'` | 85 880 B, logging off | 120 KiB (70 %) |
 | EBB36, CAN, logging on (debug image) | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { log #true }'` | 104 848 B | 120 KiB (85 %, not held to the budget: PROPOSED) |
 | EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 104 192 B, logging off (ksk-npum) | 120 KiB (85 %; listed exception, ksk-k1u0) |
-| Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 137 504 B (ksk-npum, 2026-12-05) | 384 KiB (35 %) |
+| Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 137 520 B, logging on (ksk-b7tb fix round, 2026-12-05) | 384 KiB, the chip's flash after Katapult's offset (35.0 %) |
 
 ## Implemented
 

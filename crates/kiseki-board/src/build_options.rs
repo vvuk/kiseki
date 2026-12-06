@@ -92,10 +92,11 @@ option_keys! {
 /// (user decision 2026-12-05).
 pub const SMALL_FLASH_KIB: u32 = 128;
 
-/// Whether an image logs over defmt when `log` is not set: not on a small
-/// board ([`SMALL_FLASH_KIB`]), yes on the others.
-pub fn log_default(flash_kib: u32) -> bool {
-    flash_kib > SMALL_FLASH_KIB
+/// Whether an image logs over defmt when `log` is not set: not when the
+/// writable application window (`Mcu::window_kib`: the chip's flash less
+/// the bootloader's offset) is [`SMALL_FLASH_KIB`] or less, yes above.
+pub fn log_default(window_kib: u32) -> bool {
+    window_kib > SMALL_FLASH_KIB
 }
 
 /// The `DEFMT_LOG` value an image with logging on or off is built with
@@ -226,6 +227,18 @@ impl BuildOptions {
         }
     }
 
+    /// These options with `log` stated: the resolved value ([`log_on`](Self::log_on)
+    /// for a `window_kib` writable window) when it is not set. The firmware
+    /// build scripts hash these, so the build hash always says whether the
+    /// image logs, as a `cargo build-fw` build's does (it states `log`
+    /// always); two images that differ in logging never share a hash.
+    pub fn with_resolved_log(&self, window_kib: u32) -> Result<BuildOptions, String> {
+        let on = self.log_on(window_kib)?;
+        let mut o = self.clone();
+        o.set(OptionKey::Log, if on { "on" } else { "off" });
+        Ok(o)
+    }
+
     /// A firmware build script's logging check: whether the image logs
     /// ([`log_on`](Self::log_on)), and that `DEFMT_LOG` (`defmt_log_env`, as
     /// the script sees it) fits. defmt reads `DEFMT_LOG` in every crate at
@@ -255,7 +268,7 @@ impl BuildOptions {
         let set = self.get(OptionKey::Log);
         let why = match set {
             Some(v) => format!("KISEKI_LOG={v}"),
-            None => format!("the default for {flash_kib} KiB flash"),
+            None => format!("the default for a {flash_kib} KiB writable window"),
         };
         let log_var = set.map_or(String::new(), |v| format!(" KISEKI_LOG={v}"));
         let (state, flip) = if on { ("on", "off") } else { ("off", "on") };

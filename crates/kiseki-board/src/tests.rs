@@ -1538,3 +1538,27 @@ fn references_resolve_by_name_and_check_the_kind() {
     ));
     assert!(has(&e, "is a spi-bus") || has(&e, "not an i2c-bus"));
 }
+
+/// The writable flash window is the chip's flash after the bootloader's
+/// offset on every board (user decision 2026-12-05; ksk-b7tb): the H723
+/// behind Katapult writes 0x0802_0000..0x0808_0000 (384 KiB).
+#[test]
+fn the_window_is_the_chips_flash_after_the_offset() {
+    let h = Board::load(boards_dir().join("btt-octopus-v1.1-h723.board.kdl")).unwrap();
+    assert_eq!((h.mcu.window_end_kib(), h.mcu.window_kib()), (512, 384));
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert_eq!((skr.mcu.window_end_kib(), skr.mcu.window_kib()), (512, 504));
+    let ebb = Board::load(boards_dir().join("btt-ebb36-v1.2.board.kdl")).unwrap();
+    assert_eq!((ebb.mcu.window_end_kib(), ebb.mcu.window_kib()), (128, 120));
+}
+
+/// `flash-size=` is not a property of `bootloader` (removed with the user
+/// decision of 2026-12-05).
+#[test]
+fn the_bootloader_takes_no_flash_size() {
+    let e = errors(&MINI.replace("offset=0x2000", "offset=0x2000 flash-size=0x80000"));
+    assert!(
+        has(&e, "unknown property `flash-size` on `bootloader`"),
+        "{e:?}"
+    );
+}

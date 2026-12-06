@@ -84,7 +84,8 @@ pub struct FlashFacts {
     /// Absolute address the image starts at (flash start + bootloader
     /// offset, the `bootloader` option's `@offset` when given).
     pub app_start: u32,
-    /// End of the chip's flash (absolute, exclusive).
+    /// End of the writable flash window (absolute, exclusive):
+    /// `Mcu::window_end_kib`.
     pub flash_end: u32,
 }
 
@@ -395,7 +396,7 @@ pub fn assemble(
     // defmt reads DEFMT_LOG in every crate at macro expansion; the build
     // scripts check it against the `log` option (fw/README.md, "Logging").
     let log = options
-        .log_on(device.mcu.flash_kib)
+        .log_on(device.mcu.window_kib())
         .map_err(|e| format!("board {}: {e}", board.id))?;
     let env_set = vec![
         (
@@ -452,7 +453,7 @@ pub fn assemble(
     };
     let flash = FlashFacts {
         app_start: flash_base.saturating_add(offset),
-        flash_end: flash_base.saturating_add(device.mcu.flash_kib.saturating_mul(1024)),
+        flash_end: flash_base.saturating_add(device.mcu.window_end_kib().saturating_mul(1024)),
         chip: device.mcu.chip.clone(),
         rp2040: target.family == kiseki_board::build_target::ChipFamily::Rp2040,
         bootloader,

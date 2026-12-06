@@ -416,7 +416,7 @@ read by `build.rs`:
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
 | `KISEKI_WATCHDOG` | `on` (every bootloader) | `on`/`off`: independent watchdog (see Status); `off` is for bench work and does not heat |
-| `KISEKI_LOG` | `off` at 128 KiB flash or less, `on` above | `on`/`off`: defmt logging over RTT; `DEFMT_LOG` must match (`off`, or a level for `on`; the build fails naming the command otherwise). See "Logging on or off" |
+| `KISEKI_LOG` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (the resolved value enters the build hash when unset) | `on`/`off`: defmt logging over RTT; `DEFMT_LOG` must match (`off`, or a level for `on`; the build fails naming the command otherwise). See "Logging on or off" |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
@@ -551,8 +551,10 @@ checkout path, the same `fw/target`), whole ELF compared with `cmp`. Since
 ksk-npum the tool always writes `log` into the build options, so a plain
 direct command no longer has the tool's build hash: a direct build matches
 the tool only with every variable `cargo build-fw ... --print` shows
-(`KISEKI_LOG` and `DEFMT_LOG` among them). Only the EBB36 CAN row was
-re-measured that way; the other rows are the slice 2 result:
+(`KISEKI_LOG` and `DEFMT_LOG` among them). Since the ksk-b7tb fix round
+a direct build hashes its resolved `log` (on or off by default), so
+`KISEKI_LOG` need not be given for the default. Only the EBB36 CAN and
+H723 rows were re-measured; the other rows are the slice 2 result:
 
 | image | direct command | tool | result |
 |---|---|---|---|
@@ -563,7 +565,7 @@ re-measured that way; the other rows are the slice 2 result:
 | EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | slice 2: identical. Since ksk-npum the plain `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` differs; `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off KISEKI_LOG=off cargo build-small` is identical (flash image and ELF, measured 2026-12-05) |
 | EBB36 USB | `... KISEKI_LINK=usb cargo build-small` | `--link usb` | identical |
 | EBB36 CAN, probe on I2C.3/I2C.4 | `... KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small` | `--eddy-probe I2C.3,I2C.4` | identical |
-| Octopus H723 | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `btt-octopus-v1.1-h723 --board` | identical |
+| Octopus H723 | `KISEKI_NEOPIXEL=off KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `btt-octopus-v1.1-h723 --board` | identical (flash image, hash `0x787251e7a27b26de`, measured 2026-12-05); without `KISEKI_NEOPIXEL=off` the bytes are the same but the hash differs (board mode states `neopixel "off"`) |
 | RP2040 (BTT Eddy USB) | `cargo build-rp` | `btt-eddy-usb --board` | identical; the UF2 equals `kiseki-uf2`'s |
 
 Two measured pitfalls, now handled: building the default chip feature with
@@ -634,12 +636,15 @@ other boards keep it in place (the reference costs the tick a pointer
 load; their tick code is unchanged).
 
 **Size budget.** The link fails when an image uses more than 85 % of its
-FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
+FLASH region (the chip's flash after the bootloader offset,
+`kiseki_board::model::Mcu::window_kib`, on every board; user decision
+2026-12-05: Katapult's own default size is not modelled) (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`), on every board
 the EBB36 included (user decision 2026-12-05, which replaced the EBB36's
 90 % of 2026-12-01: its images build without logging by default). An image
 built with logging asked for on a board that does not log by default
-(`KISEKI_LOG=on` at 128 KiB or less: a debug image) is not held to the
+(`KISEKI_LOG=on` at 128 KiB or less after the bootloader offset: a debug
+image) is not held to the
 budget, only to the FLASH region (PROPOSED in ksk-npum, not a user
 decision yet). Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
 after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
@@ -676,7 +681,7 @@ EBB36 then logging):
 | EBB36 CAN, probe bus I2C.3/I2C.4 | 122 940 (does not link) | 104 192 | 121 700 | 122 880 | 84.8 % / 99.0 % |
 | EBB36 CAN, timed step output | 106 884 | 93 652 | not measured | 122 880 | 76.2 % |
 | SKR Mini E3 V3.0 (default) | 160 388 | 138 480 | 158 784 | 516 096 | 26.8 % / 30.8 % |
-| Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on) |
+| Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round |
 
 The SKR and H723 log by default (the "logging on" column); their gain is
 Part 1 of ksk-npum (the eddy-probe config and stream endpoints of a
@@ -770,12 +775,14 @@ single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
 
 **Logging on or off (ksk-npum; user decision 2026-12-05).** Boards with
-128 KiB flash or less (`kiseki_board::build_options::SMALL_FLASH_KIB`; the
-EBB36) build without defmt logging by default; the others log at `info`
+128 KiB flash or less after the bootloader offset
+(`kiseki_board::build_options::SMALL_FLASH_KIB` against `Mcu::window_kib`;
+the EBB36) build without defmt logging by default; the others log at `info`
 as before. The printer config's `firmware { log #true }` (or
 `KISEKI_LOG=on` by hand) turns logging on for a debug session with a
 probe; `log #false` / `KISEKI_LOG=off` turns it off on a large board. The
-option enters the build hash and `cargo build-fw` always states it, so a
+option enters the build hash (a direct build hashes the resolved value
+when `KISEKI_LOG` is unset) and `cargo build-fw` always states it, so a
 logging image never passes as the default one. defmt reads `DEFMT_LOG` in
 every crate when its macros expand, and a build script cannot set it for
 the dependencies: `cargo build-fw` sets `DEFMT_LOG` itself (`off` or
@@ -2014,10 +2021,13 @@ instead, build Kiseki with `KISEKI_BOOTLOADER=sd-card@0x20000` and flash
 
 **With Katapult:** `python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki-h723.bin`;
 afterwards `kiseki-device --serial <kiseki dev> bootloader` returns to
-Katapult for the next flash (as below for the G0). Katapult's own
-`FLASH_SIZE` default for the H723 is 256 KiB, so behind its 128 KiB
-offset it writes at most 128 KiB of application (today about 75 KiB),
-although memory.x allows 384 KiB.
+Katapult for the next flash (as below for the G0). Build Katapult with
+`CONFIG_FLASH_SIZE=0x80000` (the whole 512 KiB): Kiseki's FLASH region,
+size budget and `--flash` end are the chip's flash after the offset
+(`0x0802_0000..0x0808_0000`, 384 KiB; user decision 2026-12-05). Katapult's
+own `FLASH_SIZE` default for the H723 is 256 KiB, and with it an image over
+128 KiB (the H723 image is about 137 KiB) is rejected part-way through the
+write and the board stays in Katapult (docs/katapult-interface.md).
 
 **Debug probe:** `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_STATUS_PIN=<free pin> cargo run-h7`
 (probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).

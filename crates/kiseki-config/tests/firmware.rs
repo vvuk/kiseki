@@ -431,10 +431,13 @@ fn log_is_derived_by_flash_size_and_overridden_by_the_firmware_node() {
     };
     let (on, from, h_on) = log_of("log-default", r#"    link "usb" id="a""#);
     assert_eq!(on, "on");
-    assert!(from.contains("default for 512 KiB flash"), "{from}");
+    assert!(
+        from.contains("default for a 504 KiB writable window"),
+        "{from}"
+    );
     let (off, from, h_small) = log_of("log-small", "    link \"usb\" id=\"a\"\n    flash-kib 128");
     assert_eq!(off, "off");
-    assert!(from.contains("128 KiB"), "{from}");
+    assert!(from.contains("120 KiB writable window"), "{from}");
     let (on, from, h_small_on) = log_of(
         "log-small-on",
         "    link \"usb\" id=\"a\"\n    flash-kib 128\n    firmware {\n        log #true\n    }",

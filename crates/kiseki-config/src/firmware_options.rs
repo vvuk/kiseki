@@ -246,17 +246,27 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         );
     }
     // Logging: always stated, so the build hash says whether the image logs
-    // (the default depends on the flash size, like `neopixel off`).
+    // (the default depends on the writable window, the chip's flash after
+    // the bootloader's offset).
     let flash_kib = match d.board.resolve(&d.choices) {
-        Ok(r) => r.mcu.flash_kib,
-        Err(_) => d.choices.flash_kib.unwrap_or(d.board.mcu.flash_kib),
+        Ok(r) => r.mcu.window_kib(),
+        Err(_) => {
+            let mut m = d.board.mcu.clone();
+            m.flash_kib = d.choices.flash_kib.unwrap_or(m.flash_kib);
+            if let Some(b) = &d.choices.bootloader {
+                m.bootloader = b.clone();
+            }
+            m.window_kib()
+        }
     };
     match &fw.log {
         Some(s) => set_fw(&mut out, OptionKey::Log, on_off(s.value).into(), &s.origin),
         None => out.set(
             OptionKey::Log,
             on_off(log_default(flash_kib)),
-            format!("default for {flash_kib} KiB flash (firmware node: `log #true` to log)"),
+            format!(
+                "default for a {flash_kib} KiB writable window (firmware node: `log #true` to log)"
+            ),
         ),
     }
     Ok(out)
@@ -270,8 +280,8 @@ pub struct ExpectedBuild {
     /// board cannot be resolved): what an image built before the options
     /// were hashed reports.
     pub base: u64,
-    /// The base with no firmware option set: what a direct `fw/` build with
-    /// no `KISEKI_*` variables reports.
+    /// The base with no firmware option set but the resolved `log`: what a
+    /// direct `fw/` build with no `KISEKI_*` variables reports.
     pub no_options: u64,
     /// The hash the config implies: the base with the options the config
     /// derives folded in. Equal to `base` for a device that has nothing to
@@ -293,11 +303,19 @@ pub struct ExpectedBuild {
 /// The expected build of device `index` of a view.
 pub fn expected_build(view: &FirmwareView, index: usize) -> ExpectedBuild {
     let d = &view.devices[index];
-    let base = d
-        .board
-        .resolve(&d.choices)
+    let resolved = d.board.resolve(&d.choices);
+    let base = resolved
+        .as_ref()
         .map_or_else(|_| d.board.hash(), |r| r.build_hash());
-    let no_options = BuildOptions::empty().build_hash(base);
+    // A direct build hashes its resolved `log` (the build scripts'
+    // `with_resolved_log`), the default for the writable window.
+    let window = resolved
+        .as_ref()
+        .map_or_else(|_| d.board.mcu.window_kib(), |r| r.mcu.window_kib());
+    let no_options = BuildOptions::empty().with_resolved_log(window).map_or_else(
+        |_| BuildOptions::empty().build_hash(base),
+        |o| o.build_hash(base),
+    );
     let unbuildable = d.board.info.simulated || matches!(d.link.transport, crate::Transport::Sim);
     match derive(view, index) {
         Ok(derived) if !unbuildable => {

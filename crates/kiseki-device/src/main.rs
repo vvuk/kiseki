@@ -428,8 +428,14 @@ where
             let path = cmd.get(1).ok_or("call <path> <json>")?;
             let args: serde_json::Value =
                 serde_json::from_str(cmd.get(2).map_or("null", String::as_str))?;
-            let schema =
-                kiseki_host::load_schema(std::path::Path::new(schema_dir), info.schema_hash)?;
+            // The schema this binary was built with needs no file (a
+            // deployed host has no `schema-out/`, ksk-er11); a device on
+            // another schema is resolved from the directory.
+            let schema = if info.schema_hash == SCHEMA_HASH {
+                kiseki_proto::schema_file::SchemaFile::current()
+            } else {
+                kiseki_host::load_schema(std::path::Path::new(schema_dir), info.schema_hash)?
+            };
             println!("{}", kiseki_host::dynamic::call(c, &schema, path, &args)?);
         }
         Some(other) => return Err(format!("unknown command {other}").into()),
@@ -1411,6 +1417,25 @@ mod led_cmd_tests {
 
     fn cmd(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    /// `call` on a host with no schema file (a deployed one): the schema
+    /// built into the binary serves a device on the same hash (ksk-er11).
+    #[test]
+    fn call_needs_no_schema_file_for_the_built_in_schema() {
+        let clock = kiseki_time::World::new(5);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let _sim = spawn_virtual(
+            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+            SimConfig::default(),
+        );
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+        run(
+            &mut c,
+            &cmd(&["call", "kiseki/system/info"]),
+            "/nonexistent-schema-dir",
+        )
+        .unwrap();
     }
 
     /// `led` against a simulated device that has a chain (and one that has

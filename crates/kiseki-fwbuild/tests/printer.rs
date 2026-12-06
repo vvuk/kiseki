@@ -436,10 +436,17 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
             assert!(want.derived);
             assert_eq!(built, want.hash, "{} {}", path.display(), d.name);
             assert_ne!(built, want.base);
-            // (a device with no hashed option, the Eddy USB since its bus
-            // mode left the options, ksk-i5di, has the no-options hash)
-            if !p.options.shaping_text().is_empty() {
+            // (a device whose only hashed option is its default `log`, the
+            // Eddy USB since its bus mode left the options, ksk-i5di, has
+            // the no-options hash: a direct build hashes its resolved `log`)
+            let mut only_log = kiseki_board::build_options::BuildOptions::empty();
+            if let Some(l) = p.options.get(OptionKey::Log) {
+                only_log.set(OptionKey::Log, l);
+            }
+            if p.options.shaping_text() != only_log.shaping_text() {
                 assert_ne!(built, want.no_options);
+            } else {
+                assert_eq!(built, want.no_options, "{} {}", path.display(), d.name);
             }
             if let Some(cfg) = &loaded {
                 assert_eq!(cfg.expected_build(i), want, "{} {}", path.display(), d.name);
@@ -772,4 +779,94 @@ fn flash_flags_are_checked() {
     assert!(e("--usb-path 1-1").contains("belong to --flash"));
     assert!(e("--flash --flash-only x").contains("does not exist"));
     assert!(e("--flash --yes=1").contains("takes no value"));
+}
+
+/// The writable flash window is one fact (`Mcu::window_end_kib`): for every
+/// shipped board with a bootloader, the plan's flash end, the `--flash
+/// --print` text (and so the flash step's `Target`) and the logging default
+/// all follow it (ksk-b7tb).
+#[test]
+fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
+    let mut n = 0;
+    for f in std::fs::read_dir(repo().join("configs/boards"))
+        .unwrap()
+        .flatten()
+    {
+        let path = f.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(".board.kdl"))
+        else {
+            continue;
+        };
+        // Abstract base files have no `mcu` node.
+        let Ok(board) = kiseki_board::Board::load(&path) else {
+            continue;
+        };
+        if matches!(board.mcu.bootloader, kiseki_board::model::Bootloader::None) {
+            continue;
+        }
+        let plan = match plan_of(&format!("{id} --board")) {
+            Ok(p) => p,
+            // Boards whose chip has no firmware crate yet cannot be planned.
+            Err(e) if e.contains("has no firmware crate") => continue,
+            Err(e) => panic!("{id}: {e}"),
+        };
+        n += 1;
+        let end = 0x0800_0000 + board.mcu.window_end_kib() * 1024;
+        assert_eq!(plan.flash.flash_end, end, "{id}");
+        assert_eq!(
+            plan.flash.app_start,
+            0x0800_0000 + board.mcu.app_offset(),
+            "{id}"
+        );
+        let target = kiseki_fwbuild::flash::target(&plan);
+        assert_eq!(target.flash_end, end, "{id}");
+        let a = args::parse(&[id.into(), "--board".into(), "--flash".into()]).unwrap();
+        if let Ok(fp) = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()) {
+            assert!(
+                fp.describe().contains(&format!("end before {end:#010x}")),
+                "{id}: {}",
+                fp.describe()
+            );
+        }
+        assert_eq!(
+            opt(&plan, OptionKey::Log),
+            Some(if board.mcu.window_kib() > 128 {
+                "on"
+            } else {
+                "off"
+            }),
+            "{id}"
+        );
+    }
+    assert!(n >= 2, "{n} boards checked");
+    // The H723 behind Katapult: the chip's flash after the offset, 384 KiB,
+    // flashed to 0x08020000..0x08080000, logging on (user decision
+    // 2026-12-05).
+    let h =
+        kiseki_board::Board::load(repo().join("configs/boards/btt-octopus-v1.1-h723.board.kdl"))
+            .unwrap();
+    assert_eq!((h.mcu.window_end_kib(), h.mcu.window_kib()), (512, 384));
+    let p = plan_of("btt-octopus-v1.1-h723 --board").unwrap();
+    assert_eq!(p.flash.flash_end, 0x0808_0000);
+    assert_eq!(opt(&p, OptionKey::Log), Some("on"));
+}
+
+/// `flash-size=` on a `bootloader` node is refused, in the config as in a
+/// board file (removed by the user decision of 2026-12-05: the window is
+/// the chip's flash).
+#[test]
+fn a_bootloader_flash_size_is_refused() {
+    let v: Vec<String> = [
+        "btt-octopus-v1.1-h723",
+        "--board",
+        "--config-node",
+        "bootloader \"katapult\" offset=0x20000 flash-size=0x80000",
+    ]
+    .map(String::from)
+    .to_vec();
+    let e = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap_err();
+    assert!(e.contains("flash-size"), "{e}");
 }

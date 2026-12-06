@@ -141,7 +141,7 @@ fn main() {
         ));
     }
 
-    log_cfg(&opts, &board.id, mcu.flash_kib, "cargo build-rp");
+    log_cfg(&opts, &board.id, mcu.window_kib(), "cargo build-rp");
 
     // memory.x
     let flash_len = mcu
@@ -193,7 +193,9 @@ fn main() {
             // with (a bench option set here adds its term, used or not).
             let chip_feats: Vec<&str> = chip_features("kiseki-fw-rp").collect();
             let features = extra_features(std::env::vars(), &chip_feats);
-            opts.image_build_hash(device.build_hash(), &features)
+            opts.with_resolved_log(mcu.window_kib())
+                .unwrap_or_else(|e| fail(e))
+                .image_build_hash(device.build_hash(), &features)
         }
     );
     let _ = writeln!(
@@ -382,8 +384,9 @@ fn main() {
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
 }
 
-/// defmt logging (user decision 2026-12-05): off by default on boards with
-/// 128 KiB flash or less, on above; `KISEKI_LOG` overrides
+/// defmt logging (user decision 2026-12-05): off by default when the
+/// writable window (chip flash after the bootloader offset) is 128 KiB or
+/// less, on above; `KISEKI_LOG` overrides
 /// (`BuildOptions::check_log`, which also checks `DEFMT_LOG`). Emits
 /// `cfg(log)` when on: the logger, its drop report and the statistics line
 /// are compiled only then.

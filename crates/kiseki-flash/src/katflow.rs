@@ -28,38 +28,14 @@ pub(crate) fn in_bootloader(m: impl Into<String>) -> Failure {
 /// `elf`: the image file's bytes, read once by [`crate::flash`].
 pub(crate) fn load_image(p: &FlashPlan, elf: &[u8]) -> Result<Vec<u8>, Failure> {
     let t = &p.target;
-    let end = katapult_end(&t.chip, t.flash_end);
-    let img = crate::image::flat_binary(elf, t.app_start, end).map_err(|e| {
-        let why = if end < t.flash_end {
-            format!(
-                " (Katapult on {} writes only up to {end:#010x}, short of the chip's flash end {:#010x}: \
-                 docs/katapult-interface.md \"STM32H723\")",
-                t.chip, t.flash_end
-            )
-        } else {
-            String::new()
-        };
+    let img = crate::image::flat_binary(elf, t.app_start, t.flash_end).map_err(|e| {
         Failure::refused(format!(
-            "{}: {e}{why}. Nothing was touched",
-            t.elf.display()
+            "{}: {e} (the writable window ends at {:#010x}: kiseki_board::model::Mcu::window_end_kib). Nothing was touched",
+            t.elf.display(),
+            t.flash_end
         ))
     })?;
     Ok(img)
-}
-
-/// Where Katapult stops writing on this chip: the chip's flash end, or less
-/// where Katapult's own default flash size is smaller (STM32H723:
-/// `FLASH_SIZE` 256 KiB from 0x0800_0000, so at most 128 KiB behind its
-/// 128 KiB offset, `docs/katapult-interface.md` "STM32H723"). An image
-/// past it is refused before anything is touched: what Katapult does with
-/// such an address is not known (open question 6).
-pub fn katapult_end(chip: &str, flash_end: u32) -> u32 {
-    let c = chip.to_ascii_lowercase();
-    if c.starts_with("stm32h723") {
-        flash_end.min(0x0800_0000 + 256 * 1024)
-    } else {
-        flash_end
-    }
 }
 
 /// The largest block this client handles: REQUEST_BLOCK's reply carries
@@ -502,7 +478,7 @@ pub(crate) fn write_session(
             "COMPLETE failed ({e}): it waits in Katapult; power-cycle to start the old image"
         ),
     };
-    let end = katapult_end(&p.target.chip, p.target.flash_end);
+    let end = p.target.flash_end;
     if let Err(why) = check_connect(p, &info)
         .and_then(|()| check_extent(info.app_start, info.block_size, img.len(), end))
     {

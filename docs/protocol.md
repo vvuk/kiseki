@@ -121,7 +121,8 @@ Source of truth is the code; this doc explains it and records why.
   from the stable identify ("device `x` runs incompatible firmware ...:
   reflash it"). Small chips do not store the schema; the host looks up
   `schema-out/kiseki-schema-<hash>.json` (written by `kiseki-schema-dump`) for
-  dynamic calls (`kiseki-device call`).
+  dynamic calls (`kiseki-device call`) to a device on another schema than the
+  binary's own, which is built in.
 - Capability negotiation is via `Capabilities` in the `Describe` reply.
 
 ## Identify: the stable part (DECIDED 2026-11-26, layout PROPOSED)

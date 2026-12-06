@@ -131,8 +131,16 @@ USB port**, writes every block, reads it back, and checks the come-back.
 A board already waiting in Katapult (double reset, empty application) is
 written only when named: `--port /dev/serial/by-path/... --yes`.
 
-On the Octopus H723, Katapult writes at most 128 KiB behind its 128 KiB
-offset; a larger image is refused before anything is touched.
+The image may fill the chip's flash behind the bootloader offset (on an
+STM32H723ZE behind Katapult: `0x0802_0000..0x0808_0000`, 384 KiB); the
+flash budget, the end `--flash --print` shows and the check before writing
+all use that window. Kiseki assumes a Katapult built for the chip's whole
+flash (user decision 2026-12-05). Katapult's own default for the H723 is
+smaller (`FLASH_SIZE` 256 KiB from the start of flash, so 128 KiB behind its
+offset), and Katapult does not report its size: with such a Katapult an
+image over 128 KiB is rejected by Katapult during the write, and the board
+stays in Katapult without a runnable application. Rebuild Katapult with
+`CONFIG_FLASH_SIZE=0x80000` (H723ZE) and flash again.
 
 ## Katapult over CAN (EBB36)
 

@@ -476,7 +476,8 @@ pub struct FirmwareConfig {
     /// has a timer channel (`#false`: every PWM output on software PWM).
     pub hardware_pwm: Option<Setting<bool>>,
     /// `log #true|#false`: defmt logging over RTT in the image (default:
-    /// off on boards with 128 KiB flash or less, on above).
+    /// off when the writable flash window (chip flash after the bootloader
+    /// offset) is 128 KiB or less, on above).
     pub log: Option<Setting<bool>>,
     /// Where the `firmware` node is (`None`: the device has none).
     pub origin: Option<Origin>,

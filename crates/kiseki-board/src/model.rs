@@ -114,6 +114,25 @@ impl Mcu {
             Bootloader::Kind { offset, .. } => *offset,
         }
     }
+
+    /// End of the writable flash window, in KiB from the start of flash:
+    /// the chip's flash (user decision 2026-12-05: budgets and the window
+    /// are measured against the chip's actual flash; a bootloader is
+    /// assumed to be built for all of it, `docs/katapult-interface.md`
+    /// "STM32H723"). The one source of the writable window: the firmware's
+    /// FLASH region and size budget, the `--print` plan and the flash step
+    /// all use it.
+    pub fn window_end_kib(&self) -> u32 {
+        self.flash_kib
+    }
+
+    /// Size of the writable application window in KiB (rounded down):
+    /// [`window_end_kib`](Self::window_end_kib) less the bootloader's
+    /// offset.
+    pub fn window_kib(&self) -> u32 {
+        self.window_end_kib()
+            .saturating_sub(self.app_offset() / 1024)
+    }
 }
 
 /// The `bootloader` child of `mcu`.

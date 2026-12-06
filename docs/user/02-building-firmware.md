@@ -110,7 +110,8 @@ arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-s
 The link fails when an image exceeds its size budget (85 % of the
 application region on every board); `fw/README.md` "Size".
 
-Boards with 128 KiB of flash or less (the EBB36) build without logging:
+Boards with 128 KiB of flash or less after the bootloader offset (the
+EBB36) build without logging:
 the image writes no defmt log lines over a debug probe, and a fault shows
 only on the status LED and over the protocol. To debug such a board with a
 probe, rebuild with `firmware { log #true }` in its device node (or
