@@ -97,7 +97,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/host-architecture.md` | machine layer: states, faults, clock service, queue, shaping, homing, Z tilt, bed mesh |
 | `docs/thermal.md` | heaters, fans, sensors, LEDs: device/host split and the safety argument |
 | `docs/std-heater-macros-proposal.md` | three builtin heater commands: named targets, passive sensor or heater range wait, and immediate all-off (built on the simulator) |
-| `docs/exclude-object-proposal.md` | cancel one labelled object of a running print: accepted markers, dropped stretch and rejoin, API/CLI/web (slices 1, the G-code layer, and 2, API and `kiseki-cli`, built on the simulator; web not built) |
+| `docs/exclude-object-proposal.md` | cancel one labelled object of a running print: accepted markers, dropped stretch and rejoin, API/CLI/web (all three slices built on the simulator: the G-code layer, API and `kiseki-cli`, the web plate view) |
 | `docs/triggered-stops.md` | homing and probing stops, keepalive, host relay |
 | `docs/eddy-probe.md`, `docs/rp2040.md`, `docs/tmc2209.md` | the eddy probe (LDC1612), the RP2040 port and Eddy USB, TMC2209 support, each with datasheet references |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |

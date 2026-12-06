@@ -7,6 +7,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import Panel from '../lib/monitor/Panel.svelte';
+  import Objects from '../lib/control/Objects.svelte';
   import { clock, dash, fmt, pct } from '../lib/monitor/format';
   import { ControlView } from '../lib/control/view.svelte';
   import type { Summary } from '../lib/api/types';
@@ -191,6 +192,8 @@
       <button disabled={!open || view.isBusy('gcode_offset.set') || (offX == null && offY == null)} onclick={() => view.setOffsetXY(offX, offY)}>Set XY</button>
     </div>
   </Panel>
+
+  <Objects {view} />
 
   <Panel title="Files" span={12}>
     {#snippet aside()}{#if view.filesDir}<span title="The daemon's G-code directory">{view.filesDir}</span>{/if}{/snippet}

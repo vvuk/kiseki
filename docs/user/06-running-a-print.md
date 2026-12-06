@@ -225,6 +225,6 @@ Reference: [`docs/monitor.md`](../monitor.md).
 * No rapid eddy scan for the mesh; no probe temperature compensation.
 * No calibration tool for input shaping. Pressure advance: the
   `PA_TOWER` macro ([Macros](12-macros.md)).
-* Excluding an object has no web view yet (`kiseki-cli exclude`, the API
-  and the G-code line exist). No filament change or multiple tools.
+* No filament change or multiple tools. Excluding an object: the web
+  Objects panel, `kiseki-cli exclude`, the API and the G-code line.
 * A heater other than `hotend` and `bed` has no G-code to set it yet.

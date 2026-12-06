@@ -1,7 +1,7 @@
 # Exclude object: cancel one object of a running print (proposal)
 
-Status: **ACCEPTED; slices 1 (the G-code layer) and 2 (API, state
-document, `kiseki-cli`; section 15) built on the simulator**, slice 3 not built (feature ksk-nqp5; slices in "Beans" at the
+Status: **ACCEPTED; slices 1 (the G-code layer), 2 (API, state
+document, `kiseki-cli`; section 15) and 3 (web plate view; section 16) built on the simulator** (feature ksk-nqp5; slices in "Beans" at the
 end; what slice 1 built, and where it departs from this design, is in
 section 14, "As built"). The eight decisions of section 13 were made by the user on
 2026-12-06, all as recommended, and are marked DECIDED where they apply.
@@ -321,7 +321,7 @@ extrusion, homed axes). No slice is safety-critical in the `AGENTS.md`
 sense. Slice 1 changes what motion is queued, so it gets the strongest
 model for building and review.
 
-## 7. API, CLI, web (PROPOSED)
+## 7. API, CLI, web (built: sections 14 to 16)
 
 Wire types in `kiseki-api` only. No `kiseki-proto`, `SCHEMA_HASH` or
 firmware change: object state never leaves the host.
@@ -336,7 +336,7 @@ firmware change: object state never leaves the host.
 | job output, summary | one line at the end: `excluded objects: a, b` |
 | `kiseki-cli objects` | the table (name, current, excluded, centre) |
 | `kiseki-cli exclude NAME` | `job.exclude_object`. The name is exact, or a unique case-insensitive prefix resolved on the client from `job.objects` (an ambiguous prefix is refused, listing the matches) |
-| web `#/control`, Job panel | an "Objects" plate view: SVG in bed coordinates (the bed rectangle from `bed`, each outline, or a dot at the centre without one). Current object highlighted, excluded ones hatched. Click selects, a confirm step names the object, then one `job.exclude_object` request (never re-sent). A plain list next to it works without outlines. The view is hidden when `object_count` is 0 |
+| web `#/control`, an "Objects" panel of its own (full width, between the Job and Files panels; section 16) | a plate view: SVG in bed coordinates (the bed rectangle from `bed`, each outline, or a dot at the centre without one). Current object highlighted, excluded ones hatched. Click selects, a confirm step names the object, then one `job.exclude_object` request (never re-sent). A plain list next to it works without outlines. The view is hidden when `object_count` is 0 |
 
 ## 8. Tests (simulator, virtual time)
 
@@ -747,6 +747,110 @@ last one is on the slow list). `kiseki-cli` `tests_client.rs`:
 `prefix_resolution`. `kiseki-api` `text.rs` and the web fixture test, and
 the journal test, cover the new fields.
 
+
+## 16. As built (slice 3, ksk-td3j, 2026-12-06)
+
+The Objects panel of `#/control`. Web only (`web/src/lib/control/`:
+`Objects.svelte`, `plate.ts`, state in `view.svelte.ts`; the panel is
+placed in `web/src/routes/Control.svelte`). No daemon, wire or fixture
+change. User-facing text: `docs/user/09-daemon.md` "Web pages".
+Verified by component tests in jsdom only; the page was not looked at in
+a browser.
+
+- **When it shows.** While the job status has `object_count` > 0 and
+  `job.objects` has answered with at least one object. Not with no job, a
+  job without labels, or after the job ends (the list is dropped when the
+  state has no labelled job).
+- **Fetching.** `ControlView` reads `job.objects` when the pair (job `id`,
+  `object_count`) in the pushed state changes, and again after an
+  exclusion attempt (answer or refusal) and on a new connection. There is
+  no timer. A pick survives a growing `object_count` and is dropped when
+  the job identifier changes. Late answers of superseded reads are
+  ignored. Excluded and current flags are taken from the job status
+  (`excluded_objects`, `current_object`), not from the list, so they move
+  with every push.
+- **Plate.** An SVG whose user units are millimetres of the bed: the bed
+  rectangle from `bed`, each outline as a polygon, an object with a centre
+  but no outline as a dot (radius 2 % of the larger side of the view),
+  an object with neither only in the list (a note counts them). Y is
+  flipped (`plate.ts` `toSvg`): bed (min X, min Y) is the bottom-left of
+  the picture, X to the right, Y up. Current: green, thick outline.
+  Excluded: grey outline with a hatch fill, not focusable, not selectable.
+  Selected: amber outline. "Zoom to the objects" (off by default) fits the
+  view to the objects with a margin, at the bed's aspect, for one small
+  object on a large bed; with 100 objects the plain bed view is used and
+  the dots stay readable.
+- **List.** Every object by name, with `current` and `excluded` chips; a
+  button per object, disabled when excluded. The same selection as the
+  plate (click, or Enter/Space on a focused shape).
+- **Confirm.** Selecting shows "Exclude NAME?" with an Exclude and a
+  Cancel button. Exclude sends one `job.exclude_object { name, job }`,
+  `job` from the `job.objects` reply the plate was drawn from; no resend.
+  It is disabled while a request is in flight, while the job is
+  `cancelling`, and when only one object is left. A refusal (last object,
+  job changed, cancelling, unknown name) is shown as "Not excluded: state:
+  <daemon message>" and the list is read again.
+- **Skipping now.** While `current_object` is in `excluded_objects` the
+  panel says "Skipping NAME now". This follows the job's read position, a
+  little ahead of the nozzle (section 15).
+- **Tests.** `plate.test.ts` (corner mapping, flip, zoom, shapes),
+  `Objects.test.ts` (panel absent with no job or no labels, outline, dot
+  and bare shapes, coordinates, current and excluded from the status, 100
+  objects, select and confirm: one call with name and job, cancel sends
+  nothing, excluded not selectable, last object blocked, refusal shown and
+  list re-read, refresh on a new job identifier and on a count change).
+
+**Rules of the fix round (review of slice 3).**
+
+- **A pick is bound to its list.** The selection is the pair (name, job
+  identifier of the `job.objects` reply it was picked from). The exclusion
+  request sends that pair and nothing else. `ControlView.selected` is the
+  name only while the pair's identifier is the displayed list's, so a pick
+  of another list can never be confirmed. When the pushed status names
+  another job identifier (or no job), the list, the plate, the pick, the
+  confirm and the notices are cleared at once, before the new
+  `job.objects` reply; until it arrives the panel is not shown. A reply
+  whose job is not the status's job is dropped, and a pick is accepted
+  only on a displayed list of the status's job. A pick made for a later job
+  survives the answer of an older request.
+- **Dropped picks.** A pick of an object that another client excluded (a
+  pushed status lists it, and it is not this page's request in flight), or
+  that is gone from a re-read list, is dropped with a short notice; the
+  confirm closes.
+- **Exclude is enabled** only for a job that is `running`, `pausing` or
+  `paused`, with the link open, no request in flight and more than one
+  live object. Every reason that holds is shown under the buttons. The
+  button reads "Exclude" (the name is in the confirm text and the button's
+  title), so a name of any length wraps.
+- **Keyboard and focus.** Opening the confirm moves focus to Cancel (the
+  safe default); Escape in the panel cancels; closing returns focus to
+  the element that opened it, or to the panel when that element is gone,
+  no longer selectable, or after an Exclude. A repeated key event (a held
+  Enter or Space) does not pick.
+- **Overlap.** Larger outlines are drawn first (bounding-box area), dots
+  last, so the smallest shape under the pointer is on top and takes the
+  click. Excluded shapes take no pointer events, so a live shape beneath
+  one can be clicked. The list is the unambiguous route.
+- **View.** The default view is the bed joined with the extent of every
+  outline and centre, so an object outside the bed limits is visible (the
+  bed rectangle is still drawn). A zero-size or missing bed is not drawn;
+  the view then fits the objects (padded), or a 100 mm square with none.
+- **Re-rendering.** The panel reads the status as primitives (job
+  identifier, object count, state, current object, the excluded set as a
+  string-keyed set). The plate geometry (point strings, centres, order)
+  derives from the list and view box only. A push that changes none of
+  them touches no DOM node (tested with a mutation observer); an exclusion
+  rewrites only that object's class and hatch. jsdom, 1024 objects of 64
+  points (the per-job limit), same machine load: per-push cost 93 to 181
+  ms before, 9 to 39 ms after (the rest is parsing the state and the
+  `ControlView` update); first render unchanged (500 to 770 ms in both).
+  Browser frame cost was not measured.
+- **Tests added.** Job-change gap (same object name in the next job, a
+  pick in the gap, a confirm open across the change, a late reply), an
+  older request answered after the next job began, excluded elsewhere,
+  gone from the re-read list, focus and Escape, held keys, Exclude disabled
+  for a `done` job and every reason shown, overlap order, long names,
+  objects outside the bed, a zero-size bed, reconnect, a superseded read.
 
 ## Beans
 

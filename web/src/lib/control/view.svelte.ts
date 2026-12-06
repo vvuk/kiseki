@@ -6,7 +6,7 @@
 // console, the event log and the job, fed by the API client.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
-import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObjectsResult, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
 export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -44,6 +44,25 @@ export class ControlView {
   failure = $state<string | null>(null);
   /** The file being uploaded, if any. */
   uploading = $state<string | null>(null);
+  /** The running job's objects (outlines, bed) as `job.objects` last
+   *  answered; null with no job or no labels. The excluded set and the
+   *  current object come from `state.job`, not from here. */
+  objects = $state.raw<JobObjectsResult | null>(null);
+  /** The object picked on the plate or in the list, with the job
+   *  identifier of the `job.objects` reply it was picked from: the pair
+   *  the exclusion request carries, and nothing else. */
+  private pick = $state.raw<{ name: string; job: string | null } | null>(null);
+  /** The last refusal of an exclusion or of the list read. */
+  objectsError = $state<string | null>(null);
+  /** A pick dropped because of what happened meanwhile (shown briefly). */
+  objectsNotice = $state<string | null>(null);
+  /** An exclusion request is in flight. */
+  excluding = $state(false);
+  /** What the list was last fetched for: job id and object count. */
+  private objectsKey: string | null = null;
+  private objectsSeq = 0;
+  /** The pick of the request in flight. */
+  private inflight: object | null = null;
   private local = 0;
   /** Lines this page sent whose console entry has not arrived yet. */
   private sent: string[] = [];
@@ -80,13 +99,130 @@ export class ControlView {
     this.hello = h;
     this.problem = apiProblem(h);
     this.events = [];
+    // The state that follows says what to fetch again.
+    this.objectsKey = null;
     void this.loadFiles();
+  }
+
+  /** The picked name, only while it belongs to the displayed list: a pick
+   *  whose job identifier is not the list's can never be confirmed. */
+  get selected(): string | null {
+    const p = this.pick;
+    return p && this.objects && p.job === this.objects.job ? p.name : null;
+  }
+
+  /** The job identifier of the pushed status (null without one). */
+  private get stateJob(): string | null {
+    return this.state?.job?.id ?? null;
+  }
+
+  /** Fetch `job.objects` when a job with labels starts or its job
+   *  identifier or object count changes; drop it when there is none. No
+   *  timer: the excluded set and the current object follow the state.
+   *  A change of job identifier clears the list, the pick and the notices
+   *  at once, before the new reply: the old plate is never shown with the
+   *  new job's flags. */
+  private followObjects(d: StateDoc): void {
+    const j = d.job;
+    const key = j && j.object_count > 0 ? `${j.id ?? ''}|${j.object_count}` : null;
+    if (key === this.objectsKey) return;
+    const jobChanged = key === null || this.objectsKey === null || key.split('|')[0] !== this.objectsKey.split('|')[0];
+    this.objectsKey = key;
+    if (jobChanged) {
+      this.pick = null;
+      this.objects = null;
+      this.objectsError = null;
+      this.objectsNotice = null;
+      this.objectsSeq++;
+    }
+    if (key === null) {
+      this.objectsSeq++;
+      this.objects = null;
+      return;
+    }
+    void this.loadObjects();
+  }
+
+  /** Another client excluded the picked object: drop the pick. */
+  private dropExcludedPick(d: StateDoc): void {
+    const p = this.pick;
+    if (!p || p === this.inflight) return;
+    if (d.job?.excluded_objects.includes(p.name)) {
+      this.pick = null;
+      this.objectsNotice = `${p.name} was excluded meanwhile: nothing to confirm.`;
+    }
+  }
+
+  async loadObjects(): Promise<void> {
+    const seq = ++this.objectsSeq;
+    try {
+      const r = await this.client.call('job.objects', {});
+      if (seq !== this.objectsSeq) return;
+      // A reply for another job than the pushed status's is never shown.
+      if (r.job !== this.stateJob) return;
+      this.objects = r;
+      const p = this.pick;
+      if (p && p !== this.inflight) {
+        const gone = p.job !== r.job || !r.objects.some((o) => o.name === p.name);
+        const out = this.state?.job?.excluded_objects.includes(p.name);
+        if (gone || out) {
+          this.pick = null;
+          this.objectsNotice = `${p.name} is no longer on the plate: nothing to confirm.`;
+        }
+      }
+    } catch (e) {
+      if (seq !== this.objectsSeq) return;
+      // The job ended between the state and the read: nothing to show.
+      this.objects = null;
+      this.pick = null;
+      this.objectsError = `job.objects: ${describe(e)}`;
+    }
+  }
+
+  /** Pick `name` (an object of the displayed list that is not excluded)
+   *  for the confirm step; null cancels. */
+  selectObject(name: string | null): void {
+    if (name === null) {
+      this.pick = null;
+      return;
+    }
+    const list = this.objects;
+    if (!list || list.job !== this.stateJob) return;
+    if (!list.objects.some((o) => o.name === name)) return;
+    if (this.state?.job?.excluded_objects.includes(name)) return;
+    this.objectsNotice = null;
+    this.pick = { name, job: list.job };
+  }
+
+  /** Exclude the picked object: one request carrying the pick's name and
+   *  the job identifier of the list it was picked from; never re-sent. A
+   *  refusal is shown and the list is read again. */
+  async confirmExclude(): Promise<void> {
+    const p = this.pick;
+    const list = this.objects;
+    if (!p || !list || p.job !== list.job || list.job !== this.stateJob || this.excluding) return;
+    this.excluding = true;
+    this.inflight = p;
+    this.objectsError = null;
+    try {
+      await this.client.call('job.exclude_object', p.job === null ? { name: p.name } : { name: p.name, job: p.job });
+    } catch (e) {
+      this.objectsError = `Not excluded: ${describe(e)}`;
+    } finally {
+      this.excluding = false;
+      this.inflight = null;
+      // Only this request's pick: a pick made for a later job stays.
+      if (this.pick === p) this.pick = null;
+    }
+    void this.loadObjects();
   }
 
   onNote(n: Notification): void {
     switch (n.topic) {
       case 'state':
         this.state = n.data;
+        this.followObjects(n.data);
+        this.dropExcludedPick(n.data);
         break;
       case 'event':
         if (!this.events.some((e) => e.seq === n.data.seq)) {

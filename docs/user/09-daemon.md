@@ -445,6 +445,27 @@ sends one request and is never re-sent; the value shown comes from the
 daemon's state, so a click whose answer was lost shows up there or not
 at all.
 
+While a job whose file labels its objects runs (or is paused), the
+Objects panel of `#/control` shows the plate (the bed from above, X to
+the right, Y up; outlines, or a dot at an object's centre) and a list of
+the objects. The current object is green, excluded ones hatched and grey.
+Click an object on the plate or in the list (Enter or Space with the
+keyboard), then press Exclude in the confirm box that names it; that sends
+one `job.exclude_object` request. A refusal (the last object, the job has
+changed, the job is cancelling) appears in the panel with the daemon's
+message. While the current object is an excluded one the panel says it is
+being skipped now. Nothing is shown without a job or without labels.
+"Zoom to the objects" enlarges the view for a small object on a large bed.
+Where shapes overlap the smaller one is on top and takes the click;
+excluded shapes take no clicks; the list always works. An object outside
+the bed limits is still drawn. Escape cancels the confirm; focus moves to
+Cancel when it opens and back to where you were when it closes. Exclude
+is available while the job runs, pauses or is paused; the panel says why
+when it is not (disconnected, cancelling, a request in flight, last
+object). If another client excludes the object you picked, the pick is
+dropped with a note. When a new job starts the panel clears until its list
+arrives, so a pick is never carried over to the next job.
+
 ## Scripts
 
 The API is one JSON message per line on the socket (types in

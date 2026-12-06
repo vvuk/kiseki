@@ -178,7 +178,8 @@ run on hardware.
 | firmware retraction: `G10`/`G11` from the extruder's `retraction` settings, optional z-hop, as extrude-only and Z-only moves through the queue (hardware test 276) | 9 | `docs/config.md` "Firmware retraction" |
 | live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
 | exclude object, slice 1 (G-code layer): `EXCLUDE_OBJECT_DEFINE`/`_START`/`_END` built-ins, `EXCLUDE_OBJECT` from the console, files and macros, skipped moves with the file's position, E and retraction tracked, rejoin with the retraction balance (`exclude-object { retraction-correction #false }` turns the replay off, ksk-iro8); checked against OrcaSlicer output (simulator only) | 9 | `docs/exclude-object-proposal.md` section 14 |
-| exclude object, slice 2: `job.objects`, `job.exclude_object`, `current_object`/`excluded_objects`/`object_count` in the job and `last_job`, event lines, `kiseki-cli objects`/`exclude NAME`, job identifier `id`/`job` binding an exclusion to its job (ksk-6b6k) (simulator only; no web view yet; hwtest 282) | 9 | `docs/exclude-object-proposal.md` section 15 |
+| exclude object, slice 2: `job.objects`, `job.exclude_object`, `current_object`/`excluded_objects`/`object_count` in the job and `last_job`, event lines, `kiseki-cli objects`/`exclude NAME`, job identifier `id`/`job` binding an exclusion to its job (ksk-6b6k) (simulator only; hwtest 282) | 9 | `docs/exclude-object-proposal.md` section 15 |
+| exclude object, slice 3: Objects panel on `#/control` (plate in bed coordinates, outlines or centre dots, current and excluded states, list fallback, select and confirm, one `job.exclude_object` with the job identifier); component tests only, not viewed in a browser (simulator only; hwtest 282) | 9 | `docs/exclude-object-proposal.md` section 16 |
 | `kiseki-cli console` with its own line editor (history, completion, output above the prompt) and the full-screen `kiseki-cli tui` | 9 | `docs/binaries-proposal.md` section 25 |
 | printer diagnostics in the state document (clock figures, driver release, heater control and ADC resolution, forced fans, motor-frame position, mesh correction, microsteps, link counters, simulated toolhead and CAN bus; never a push by themselves) and the heater hold summary in batch statistics and job ends; `kiseki-cli status/temps --verbose` (hardware tests 038, 065, 145, 146, 180) | 9 | `docs/daemon-proposal.md` section 17 |
 
@@ -192,7 +193,6 @@ run on hardware.
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |
 | config overlays, conditionals | `docs/config.md` |
 | extensions slices 2 to 5 (Python, sessions) | `docs/extensions-proposal.md` |
-| exclude object slice 3 (web plate view) | `docs/exclude-object-proposal.md` |
 
 ## In progress
 

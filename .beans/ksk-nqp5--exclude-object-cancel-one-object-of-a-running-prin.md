@@ -14,9 +14,9 @@ Design from the slicers' documented output only (clean-room: no other firmware's
 
 - [x] design: which G-code markers are accepted, state kept across pause/resume, interaction with the lookahead queue and pressure advance at the dropped stretch
 - [x] G-code layer: object definitions, start/end, exclude command
-- [ ] API (object list with outlines, excluded set), kiseki-cli, web control page (pick an object on a plate view)
+- [x] API (object list with outlines, excluded set), kiseki-cli, web control page (pick an object on a plate view)
 - [x] simulator tests: excluded object produces no extrusion, positions exact afterwards
-- [ ] docs
+- [x] docs
 
 
 ## Design (2026-12-06)

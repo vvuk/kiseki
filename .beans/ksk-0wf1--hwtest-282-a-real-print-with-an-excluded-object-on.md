@@ -21,5 +21,6 @@ Implementation: ksk-nqp5 (slices ksk-zdij, ksk-wt1c; docs/exclude-object-proposa
 2. Repeat on the by-object file, excluding an object not yet started, and then in another run the one printing now.
 3. Exclude the last two of three objects in turn: the second must be refused.
 4. Pause, `exclude`, resume.
+5. In a browser, open `#/control` during the print: the Objects panel (ksk-td3j) draws the plate with the right orientation (Y up); exclude an object through it (select, confirm); it is hatched; the daemon's refusal for the last object is shown. Check a phone-sized window too.
 
 **Expected:** the excluded object stops growing within about 3 s of queued motion and is skipped afterwards; the others finish like a print without the exclusion (no blob, no missing deretraction, no drag across the cancelled object, Z rises before travels); the filament is not pulled out of the extruder; refusals name the reason; the job ends done with `excluded objects: ...` in its output. Record the result and photos under bench-results.
