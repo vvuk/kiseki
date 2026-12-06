@@ -211,8 +211,8 @@ give the reason.
 ## The firmware size budget
 
 The firmware link fails when an image uses more than 85 % of its flash
-region (90 % on the EBB36 without the probe; the EBB36 with the eddy probe
-is a listed exception, bean ksk-01vg), so growth shows when it happens (chapter 11).
+region (the EBB36 included since ksk-npum; the EBB36 with the eddy probe
+is a listed exception, bean ksk-k1u0), so growth shows when it happens (chapter 11).
 
 ## The hardware test queue
 

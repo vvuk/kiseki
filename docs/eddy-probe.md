@@ -338,7 +338,10 @@ probe bus, 0 otherwise.
   the first one's window; the window is not reset on reconfiguration or
   a new link session). Shape confirmed by the user 2026-12-01 (a general extra-stats feature is future work, ksk-13jx). Only images with the eddy probe have the
   endpoint (fw-core `EddyProbes::EDDY_PROBE`); the others answer it as an
-  unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing. The standalone `kiseki-cli --config ... machine`
+  unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing.
+  Since ksk-npum the same holds for `kiseki/eddy-probe/cfg` and `/stream`
+  (an image without the probe bus answers them `UnknownKey`, no longer
+  `NoSuchEddyProbe`; about 1.4 KB on the EBB36). The standalone `kiseki-cli --config ... machine`
   command `eddy-probe` printed it after the reading; since that path was
   removed (slice 6 of `docs/binaries-proposal.md`) nothing shows it (an
   open point of that slice). A poll with DATA is three 47-bit

@@ -603,8 +603,8 @@ fn an_image_without_the_eddy_probe_answers_config_and_stream_as_unknown_keys() {
 }
 
 /// A HAL without raw sensors (`Sensors::SENSORS` false) has no
-/// `kiseki/sensor` handler: `ConfigureSensor` is an unknown key, and the
-/// sensor chore produces no batches.
+/// `kiseki/sensor` handler: `ConfigureSensor` is an unknown key (the
+/// sensor chore returns at once there; nothing can configure a sensor).
 #[test]
 fn an_image_without_sensors_answers_as_an_unknown_key() {
     let mut d = dev_at(0);

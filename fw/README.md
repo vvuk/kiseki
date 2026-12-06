@@ -276,9 +276,12 @@ in the hwtest beans (`beans list -S hwtest`).
 * Pins (`kiseki/pin/toggle`): only spare header pins named at build time
   with `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used
   on-board; not covered by the board hash), in that order from index 0. **A
-  default image has no pins** (`pins: 0`; every toggle is `NoSuchPin`). The
+  default image has no pins** (`pins: 0`, `pin_schedule_depth: 0`;
+  `kiseki/pin/toggle` is compiled out and answered as an unknown key,
+  `WireError::UnknownKey`; with spare pins a pin index past them is
+  `NoSuchPin`). The
   status LED (and any other `led`), heaters, PWM outputs and `output`s (PS-ON) are
-  never exposed. 8 schedule slots. A toggle fires at the first motion tick at or
+  never exposed. No schedule slots without spare pins, 8 with. A toggle fires at the first motion tick at or
   after its tick, so 0..one motion tick late (100 us G0 burst, 200 us G0 timed, 50 us H723; compare-channel timing: bean blt-ek1u).
 * Power outputs: every `heater` and `pwm-output` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
   FAN1 PC7, FAN2 PB15) is driven to its inactive level as the first thing
@@ -331,7 +334,8 @@ in the hwtest beans (`beans list -S hwtest`).
 * There is no enable-to-first-step delay in the firmware: the host waits
   its settle time (`kiseki_host::tmc2209::ENABLE_SETTLE`) after the enable
   before the first step (hardware test 26).
-* Sensors: none yet (`NoSuchSensor`). The TMC2209s must be configured by the
+* Sensors: none yet; `kiseki/sensor/cfg` is compiled out and answered as an
+  unknown key (`UnknownKey`). The TMC2209s must be configured by the
   host (`kiseki-device driver setup <motor> --current A`) before a motor moves
   properly: VREF is unconnected on the SKR, so the power-up default current
   is undefined.
@@ -366,9 +370,10 @@ in the hwtest beans (`beans list -S hwtest`).
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
 KISEKI_BOARD=configs/boards/other.board.kdl cargo build --release   # another board (path from repo root)
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small   # EBB36 on its USB-C port (bench)
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build-small
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small   # EBB36 on its USB-C port (bench)
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build-small
+KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 with logging (debug image, "Logging on or off")
 KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
@@ -387,11 +392,11 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
 cargo build --release                                              # SKR Mini E3 V3.0, USB
 KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
 KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release                   # the user's Ender 3 (100 kHz, internal pull-ups set at run time)
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
-cargo clippy --release && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
+cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7            # one clippy per family and profile
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
@@ -411,6 +416,7 @@ read by `build.rs`:
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
 | `KISEKI_WATCHDOG` | `on` (every bootloader) | `on`/`off`: independent watchdog (see Status); `off` is for bench work and does not heat |
+| `KISEKI_LOG` | `off` at 128 KiB flash or less, `on` above | `on`/`off`: defmt logging over RTT; `DEFMT_LOG` must match (`off`, or a level for `on`; the build fails naming the command otherwise). See "Logging on or off" |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
@@ -474,8 +480,8 @@ config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent chec
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
 byte-identical to the direct builds with the equivalent variables (same checkout path and
 target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"). The
-EBB36 CAN image with a baked id is 104 040 bytes text (104 144 without an id) and builds
-inside the EBB36's 90 % budget.
+EBB36 CAN image of `trident-octopus-ebb36.kdl` `tool` (baked id, logging off) is 88 524
+bytes of flash (72.0 % of its region; 2026-12-05).
 
 **For a board** (board mode, `docs/board-mode-config-proposal.md`): a printer config
 made in memory (one device `main` on the board, its first link) plus the
@@ -535,9 +541,14 @@ chip feature with the default features whenever it fits the part (the EBB36's
 STM32G0B1CB builds the default `stm32g0b1re`, as `cargo build-small`
 does), `--no-default-features --features stm32h723ze` for the H723.
 
-Measured (slice 2): each image built by `cargo build-fw` and by the direct
-command from `fw/` (a clean environment, the same checkout path, the same
-`fw/target`), whole ELF compared with `cmp`:
+Measured (slice 2, before ksk-npum): each image built by `cargo build-fw`
+and by the direct command from `fw/` (a clean environment, the same
+checkout path, the same `fw/target`), whole ELF compared with `cmp`. Since
+ksk-npum the tool always writes `log` into the build options, so a plain
+direct command no longer has the tool's build hash: a direct build matches
+the tool only with every variable `cargo build-fw ... --print` shows
+(`KISEKI_LOG` and `DEFMT_LOG` among them). Only the EBB36 CAN row was
+re-measured that way; the other rows are the slice 2 result:
 
 | image | direct command | tool | result |
 |---|---|---|---|
@@ -545,7 +556,7 @@ command from `fw/` (a clean environment, the same checkout path, the same
 | SKR, probe on EXP1.4/EXP1.5 | `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release` | `--eddy-probe EXP1.4,EXP1.5` | identical |
 | SKR, probe on EXP1.8/EXP1.6 (100 kHz, internal pull-ups; measured before ksk-i5di, which took the clock and pull-ups out of the image) | three variables | `--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal` | identical |
 | SKR timed bench | `KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream` | `--step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream` | identical |
-| EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | identical |
+| EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | slice 2: identical. Since ksk-npum the plain `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` differs; `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off KISEKI_LOG=off cargo build-small` is identical (flash image and ELF, measured 2026-12-05) |
 | EBB36 USB | `... KISEKI_LINK=usb cargo build-small` | `--link usb` | identical |
 | EBB36 CAN, probe on I2C.3/I2C.4 | `... KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small` | `--eddy-probe I2C.3,I2C.4` | identical |
 | Octopus H723 | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `btt-octopus-v1.1-h723 --board` | identical |
@@ -556,7 +567,7 @@ Two measured pitfalls, now handled: building the default chip feature with
 hash, so a different ELF (debug sections); and the exact-part feature
 `stm32g0b1cb` for the EBB36 changes the code (1865 bytes of the flash image
 differ, same size), so the tool does not use it. An exact-part build is by
-hand: `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small --no-default-features --features stm32g0b1cb`.
+hand: `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small --no-default-features --features stm32g0b1cb`.
 Byte identity was measured at one checkout path with an in-tree target
 directory (ksk-1v7v).
 
@@ -620,10 +631,13 @@ load; their tick code is unchanged).
 
 **Size budget.** The link fails when an image uses more than 85 % of its
 FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
-generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
-exceptions (`SIZE_BUDGET_EXCEPTIONS`): the EBB36 (`btt-ebb36-v1.2`) without
-the probe has 90 % (user decision 2026-12-01; the other boards stay at 85 %).
-Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
+generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`), on every board
+the EBB36 included (user decision 2026-12-05, which replaced the EBB36's
+90 % of 2026-12-01: its images build without logging by default). An image
+built with logging asked for on a board that does not log by default
+(`KISEKI_LOG=on` at 128 KiB or less: a debug image) is not held to the
+budget, only to the FLASH region (PROPOSED in ksk-npum, not a user
+decision yet). Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
 after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg).
@@ -642,7 +656,29 @@ bytes, 80 bytes (0.08 %) under the 85 % budget after ksk-dphk
 time; 104 156 and 292 bytes before); 104 416, **32 bytes**, after the
 shared LDC1612 task (2026-12-01; the eddy probe stats endpoint is
 compiled out of images without the probe, `EddyProbes::EDDY_PROBE`): a very
-small margin, to be handled with bean ksk-01vg.
+small margin, to be handled with bean ksk-01vg. Since ksk-npum
+(2026-12-05: logging off by default at 128 KiB, unserved endpoints
+compiled out) the EBB36 CAN default image is 88 668 bytes: 15 780 bytes
+(12.8 %) under the 85 % budget.
+
+Sizes 2026-12-05 (ksk-npum; flash = vector table + `.kiseki_ramtext` +
+`.text` + `.rodata` + `.data`, bytes; before = main before ksk-npum, the
+EBB36 then logging):
+
+| image | before | logging off | logging on | region | off / on |
+|---|---|---|---|---|---|
+| EBB36 CAN | 107 312 | 88 668 | 104 848 | 122 880 | 72.2 % / 85.3 % |
+| EBB36 USB | 105 188 | 85 880 | 102 692 | 122 880 | 69.9 % / 83.6 % |
+| EBB36 CAN, probe bus I2C.3/I2C.4 | 122 940 (does not link) | 104 192 | 121 700 | 122 880 | 84.8 % / 99.0 % |
+| EBB36 CAN, timed step output | 106 884 | 93 652 | not measured | 122 880 | 76.2 % |
+| SKR Mini E3 V3.0 (default) | 160 388 | 138 480 | 158 784 | 516 096 | 26.8 % / 30.8 % |
+| Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on) |
+
+The SKR and H723 log by default (the "logging on" column); their gain is
+Part 1 of ksk-npum (the eddy-probe config and stream endpoints of a
+no-probe image, the sensor endpoint and chore, the pin schedule without
+host pins). The probe image fits the 85 % budget with logging off by 256
+bytes; it still runs under its listed exception (bean ksk-k1u0).
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
 text + data):
@@ -728,6 +764,40 @@ then nests between them).
 **Debugging.** TIM2 is frozen in a debug halt, so halting or
 single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
+
+**Logging on or off (ksk-npum; user decision 2026-12-05).** Boards with
+128 KiB flash or less (`kiseki_board::build_options::SMALL_FLASH_KIB`; the
+EBB36) build without defmt logging by default; the others log at `info`
+as before. The printer config's `firmware { log #true }` (or
+`KISEKI_LOG=on` by hand) turns logging on for a debug session with a
+probe; `log #false` / `KISEKI_LOG=off` turns it off on a large board. The
+option enters the build hash and `cargo build-fw` always states it, so a
+logging image never passes as the default one. defmt reads `DEFMT_LOG` in
+every crate when its macros expand, and a build script cannot set it for
+the dependencies: `cargo build-fw` sets `DEFMT_LOG` itself (`off` or
+`info`), `fw/.cargo/config.toml` sets `info` for direct builds (a
+variable in the environment wins), and both build scripts fail when it
+does not fit (`off` needs `DEFMT_LOG=off`; `on` any level but `off`:
+`debug`, `trace` or a per-crate filter give other images under the same
+build hash as the tool's `info` one, a known property of logging-on
+(debug and bench) builds),
+naming the command that fits:
+`DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small`. With
+logging off (`cfg(log)` unset) `src/logger.rs` is not compiled (no RTT
+control block, ring, drop report or global logger), nor the 10 s
+statistics lines; every log line's write is compiled out (defmt still
+evaluates its arguments, which the optimiser removes when they have no
+effect; nothing with an effect is written inside one all the same). What still
+links of defmt: its default timestamp (6 bytes) and its default panic
+hook (12 bytes, unreachable). The panic, HardFault and default handlers
+keep their order (interrupts off, outputs safe, status LED on, then `udf`
+or halt); only the message is gone. Every check and latch stays (boot
+checks, priority check, tick overrun guard, watchdog, host-loss watch,
+segment validation, CAN twin check); only their log lines go. The panic
+locations' file paths drop out too (the handler no longer reads them; no
+path is left in `.rodata`, checked with `strings`). The status LED is the only local sign of a fault then. A
+debug rebuild with logging on uses SWD: move `KISEKI_STATUS_PIN` off PA13
+on the EBB36 (hardware test 265).
 
 **Logging (ksk-z0tu).** The firmware has its own defmt global logger
 (`src/logger.rs`; rules in `kiseki-fw-support/src/log_ring.rs`, host
@@ -955,7 +1025,7 @@ cd fw
 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream        # SKR Mini E3 V3.0, opt-level 2
 KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s \
     cargo build --release --features bench-stream                                  # the same at opt-level "s"
-KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream   # EBB36 (CAN), level s
+KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream   # EBB36 (CAN), level s, logging on
 ```
 
 ELFs: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
@@ -1325,8 +1395,9 @@ only, with no motor driven (hwtest 172,
 * the step lead (1 us) is shorter than Embassy's interrupt-masked
   sections, so about 5 % of steps come out late by fixed amounts (about
   2.7 to 4.3 us);
-* the EBB36 timed image (106 884 bytes) is over the 85 % of the other boards but inside
-  the EBB36's 90 % budget (no check builds it).
+* the EBB36 timed image was 106 884 bytes with logging (over the 85 %
+  budget; no check builds it); 93 652 bytes (76.2 %) with logging off
+  since ksk-npum (2026-12-05).
 
 Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
 per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
@@ -1337,7 +1408,7 @@ both).
 
 ```sh
 KISEKI_STEP_OUTPUT=timed cargo build --release            # SKR, normal image
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed cargo build-small   # 87 % of flash: inside the EBB36's 90 %, see Size below
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed cargo build-small   # 76 % of flash (logging off), see Size below
 ```
 
 `KISEKI_STEP_OUTPUT=burst|timed` (default `burst`). `timed` is refused for
@@ -1466,7 +1537,9 @@ CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release -
 slot table): SKR normal burst 147 772 (147 168; +604: segment staging and
 bounded catch-up in fw-core), timed 152 932 (157 980). EBB36 (no probe)
 burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
-122 880; 87.0 %) but inside the EBB36's 90 % budget since 2026-12-01.
+122 880; 87.0 %) but inside the EBB36's 90 % budget of 2026-12-01 (both
+logging; since ksk-npum, 2026-12-05, the EBB36 builds without logging by
+default and is back at 85 %: the timed image is 93 652 bytes).
 
 ## Eddy probe (LDC1612 coil board)
 
@@ -1478,7 +1551,7 @@ The probe bus is chosen at build time with `KISEKI_EDDY_PROBE`:
 | `KISEKI_EDDY_PROBE` | bus |
 |---|---|
 | unset | the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7, the EEPROM pads; EBB36: none, so no probe) |
-| `off` | no probe (`eddy_probe_count` 0, every probe request `NoSuchEddyProbe`) |
+| `off` | no probe (`eddy_probe_count` 0; the probe cfg, stream and stats endpoints are compiled out and answered as an unknown key, `UnknownKey`) |
 | `<name>` | the board's `i2c-bus` of that name |
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise) |
 
@@ -1549,7 +1622,7 @@ flow over CAN is bean ksk-b255.
 
 ## CAN link (EBB36 CAN V1.2)
 
-`KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` builds the CAN image
+`DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` builds the CAN image
 (the board's first link; USB is not compiled in). What it does
 (`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
 hwtest 75-87):
@@ -1629,7 +1702,7 @@ instructions. Katapult's `scripts/flashtool.py` on the host. Then:
 
 ```sh
 cd fw
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small
 arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
 cd ..
 # Kiseki running: reboot it into Katapult (refused while a motor moves)
@@ -1660,7 +1733,7 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
 
   ```sh
   cd fw
-  KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build-small
+  DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build-small
   arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
   dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D kiseki-ebb36.bin
   ```
@@ -2106,8 +2179,9 @@ charge-only one). The board can be powered from USB alone for this.
    cargo run -p kiseki-device -- --serial /dev/ttyACM0 call kiseki/pin/toggle '{"pin":0,"tick":0}'
    ```
 
-   Expected: `{"tick":<number>}` and `{"Err":"NoSuchPin"}` on a default
-   image (no host pins), `{"Err":"InPast"}` on one built with
+   Expected: `{"tick":<number>}`, and for the toggle a wire error
+   `UnknownKey` on a default image (no host pins: the endpoint is compiled
+   out), `{"Err":"InPast"}` on one built with
    `KISEKI_SPARE_PINS=IO.1` (tick 0 is in the past). Scheduled-toggle and step tests:
    the hwtest beans.
 

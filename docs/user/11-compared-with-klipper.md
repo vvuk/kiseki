@@ -141,7 +141,7 @@ What a change has to pass. Kiseki's gates are listed in `AGENTS.md`
 | undefined behaviour | Miri over every module that contains or supports `unsafe` |
 | no `std`, no heap on a board | the device crates are built for `thumbv6m-none-eabi` without `std` in every check run |
 | tick cost | a script disassembles the image and fails if a function of the motion tick calls a wide-arithmetic helper or grows past its instruction bound |
-| image size | the link fails above a share of the flash region (85 %, 90 % on the EBB36) |
+| image size | the link fails above a share of the flash region (85 %) |
 | every image | each board, link and option combination is built and linted in the check block |
 | protocol | key uniqueness and message sizes are compile-time and unit checks; the schema hash follows any type change |
 | process | each change in its own branch, an independent review that tries to break it, then one full run of all tests and Miri on the rebased result before `main` moves |

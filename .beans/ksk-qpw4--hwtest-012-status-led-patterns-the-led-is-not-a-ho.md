@@ -28,8 +28,9 @@ Implementation: ksk-b1jt
      `clear-fault`.
   4. `$DEVICE --serial $DEV call kiseki/pin/toggle '{"pin":0,"tick":<3 s ahead>}'`
      toggles PD5 (analyser), the LED pattern is unaffected; `"pin":1` gives
-     `{"Err":"NoSuchPin"}`. A default image (no spare pins) answers
-     `NoSuchPin` for pin 0 and reports `pins: 0`.
+     `{"Err":"NoSuchPin"}`. A default image (no spare pins) reports
+     `pins: 0` and `pin_schedule_depth: 0` and answers the toggle with a
+     wire error `UnknownKey` (the endpoint is compiled out since ksk-npum).
   5. Panic (`panic-test`, test 22): LED **steady on** for ~0.5 s, then the
      watchdog reset restarts the slow blink.
 

@@ -121,6 +121,7 @@ list.
 | `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
 | `KISEKI_HARDWARE_PWM` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (every PWM output on software PWM); `KISEKI_FAN_PWM` is refused with the new name |
 | `KISEKI_NEOPIXEL` | the board's addressable-LED chain on or off |
+| `KISEKI_LOG` | defmt logging `on`/`off` (default off at 128 KiB flash or less, on above; `DEFMT_LOG` must match, the build scripts check; ksk-npum) |
 | `KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BOOT_MARKER` | bench pins: test PWM outputs (`KISEKI_TEST_FANS` is refused with the new name), a test LED chain, a boot-stage marker |
 | `KISEKI_BURST_LIMIT` | the advertised steps per tick, bench images only |
 | `KISEKI_ALLOW_PLACEHOLDER` | build from a board file with placeholders (test images only) |
@@ -155,7 +156,7 @@ On 128 KiB boards the device state lives in a zero-initialised static
 
 ## Size budget
 
-The link fails when an image uses more than 85 % of its flash region (90 % on the EBB36 without the probe)
+The link fails when an image uses more than 85 % of its flash region (the EBB36 included since ksk-npum)
 (`SIZE_BUDGET_PCT`; an `ASSERT` in the generated `size_budget.x`). The point
 is that growth is noticed when it happens and not when the image stops
 fitting.

@@ -31,7 +31,7 @@ the CAN bit rate, the eddy probe bus (only when the `eddy-probe` is on this
 device), the addressable-LED driver (only when a `neopixel` is on it),
 `heat-without-watchdog`, and the device's `firmware { }` node (`watchdog`,
 `tick-in-ram`, `step-output`, `status-pin`, `spare-pins`, `unused-motors`,
-`hardware-pwm`). `--print` lists each option with the config line it came from.
+`hardware-pwm`, `log`). `--print` lists each option with the config line it came from.
 `--device` may be left out when the config has one device.
 
 The image reports a build hash over the board, the link, these options and
@@ -76,7 +76,7 @@ name; any other node is top level (same type and name replaces;
 | bootloader, flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` (or `from="main:I2C1"`) and `'eddy-probe "p" bus="b" {}'` |
 | heating without watchdog | `'heat-without-watchdog #true'` |
-| firmware options | `'firmware { watchdog #false; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; hardware-pwm #false }'` |
+| firmware options | `'firmware { watchdog #false; tick-in-ram #true; step-output "timed"; status-pin "PB9"; spare-pins "IO.1"; unused-motors "MOTOR7"; hardware-pwm #false; log #true }'` |
 | LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
 
 The pin, motor and connector names are the ones in your board file; a
@@ -108,7 +108,23 @@ arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-s
 ```
 
 The link fails when an image exceeds its size budget (85 % of the
-application region, 90 % on the EBB36); `fw/README.md` "Size".
+application region on every board); `fw/README.md` "Size".
+
+Boards with 128 KiB of flash or less (the EBB36) build without logging:
+the image writes no defmt log lines over a debug probe, and a fault shows
+only on the status LED and over the protocol. To debug such a board with a
+probe, rebuild with `firmware { log #true }` in its device node (or
+`--config-node 'firmware { log #true }'` in board mode) and move the
+status LED off an SWD pin (`status-pin`); such a debug image is not held to
+the size budget (PROPOSED, not yet confirmed). The other boards log by
+default; `log #false` turns it off. The setting is part of the image's
+build hash, and since ksk-npum every build hash includes it: an image built
+before that is refused by its printer config until it is rebuilt and
+reflashed (SKR and Eddy USB included). A logging-on image built by hand in
+`fw/` may use any `DEFMT_LOG` level but `off` (`debug`, `trace`, a
+per-crate filter); all of them report the same build hash as the `info`
+image `cargo build-fw` makes, so the hash does not tell such debug images
+apart.
 
 Every image has the hardware watchdog on. `firmware { watchdog #false }`
 turns it off for bench work; the build warns, and such an image does not
@@ -121,18 +137,24 @@ The same images come from `fw/` with `KISEKI_*` variables:
 | board | command |
 |---|---|
 | SKR Mini E3 V3.0 | `cargo build --release` |
-| EBB36, CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` |
-| EBB36, USB | `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small` |
+| EBB36, CAN | `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` |
+| EBB36, USB | `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small` |
+| EBB36 with logging | `KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` |
 | Octopus H723 | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` |
 | Eddy USB | `cargo build-rp`, then `cargo run -p kiseki-uf2 -- IN.elf OUT.uf2` from the root |
 
 The build checks target, chip feature and profile against the board file
-and stops with the right command. The variables (`KISEKI_BOARD`,
+and stops with the right command, and so does a `DEFMT_LOG` that does not
+fit the logging setting (defmt reads it in every crate; `fw/.cargo/config.toml`
+sets `info`, so a board that builds without logging needs `DEFMT_LOG=off`
+on the command line). The variables (`KISEKI_BOARD`,
 `KISEKI_LINK`, `KISEKI_BOOTLOADER`, `KISEKI_DEVICE_ID`, `KISEKI_EDDY_PROBE`,
-`KISEKI_WATCHDOG`, ...) and the measurement features (`bench-stream`,
+`KISEKI_WATCHDOG`, `KISEKI_LOG`, ...) and the measurement features (`bench-stream`,
 `tick-profile`, and the fault-injection images such as `panic-test`) are
 listed in [`fw/README.md`](../../fw/README.md). A direct build without the
-config's options does not match the config's build hash.
+config's options does not match the config's build hash; `cargo build-fw
+... --print` shows the variables a direct build needs (`KISEKI_LOG` among
+them: the tool always states it).
 
 ## Checking a board file
 

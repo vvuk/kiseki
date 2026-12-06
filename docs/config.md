@@ -52,6 +52,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert
         hardware-pwm #true             // hardware PWM where a pwm-output names a timer channel (default); #false: all software
+        log #true                      // defmt logging over RTT (default: off on boards of 128 KiB flash or less, on above)
     }
 }
 kinematics "corexy" {

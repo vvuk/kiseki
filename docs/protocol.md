@@ -40,6 +40,23 @@ Source of truth is the code; this doc explains it and records why.
 - Unknown key or undecodable body: device replies with the postcard-rpc
   standard error body under `ERROR_KEY` (`0x00`; `WireError::UnknownKey` /
   `DeserFailed`).
+- Endpoints an image cannot serve are compiled out of it and answer
+  `UnknownKey` like any unknown key (ksk-npum; user decision 2026-12-05:
+  no special error for them): `kiseki/eddy-probe/cfg`, `/stream` and
+  `/stats` in an image without a probe bus (fw-core
+  `EddyProbes::EDDY_PROBE`), `kiseki/sensor/cfg` in an image whose HAL
+  has no raw sensors (`Sensors::SENSORS`, false on every real board; the
+  sensor chore does nothing there), `kiseki/pin/toggle` in an image
+  without schedule slots (`P` = 0: an STM32 image without
+  `KISEKI_SPARE_PINS`, and the RP2040). The simulator serves them all.
+  The schema and `SCHEMA_HASH` are unchanged. A host sees `UnknownKey`
+  there only for a request the image was not built for: an eddy probe
+  configured on a device whose image has no probe bus (bring-up warns
+  `eddy probe ...: device wire error: UnknownKey; Z homing with the eddy
+  probe is refused`; `cargo build-fw` from the config builds the bus, and
+  the build-hash check refuses a mismatched image first), or
+  `kiseki-device sync-toggle` on an image without spare pins. No host
+  code sends `kiseki/sensor/cfg`.
 - The host uses its own synchronous client (`kiseki_host::Client`), not
   postcard-rpc's tokio `HostClient`: a synchronous, link-generic client
   (no async runtime) usable over any datagram link, from tests and the

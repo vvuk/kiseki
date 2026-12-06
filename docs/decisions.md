@@ -125,9 +125,13 @@ history at revision `d90c92ab`.
   rather than resetting itself (user, 2026-11-28).
 - Firmware log lines are dropped and counted, never blocking.
 - Release profile opt-level 2; boards with 128 KiB flash or less build
-  `release-small`. The link fails above the flash budget: 85 %, EBB36 90 %
-  (user, 2026-11-28 and 2026-12-01). The motion tick runs from SRAM by
+  `release-small`. The link fails above the flash budget: 85 % on every
+  board (user, 2026-11-28; the EBB36 is back at 85 % since 2026-12-05,
+  replacing its 90 % of 2026-12-01). The motion tick runs from SRAM by
   default on the G0 (`tick-in-ram`, user, 2026-11-29).
+- Boards with 128 KiB flash or less build without defmt logging by
+  default; a rebuild with logging on is the way to debug such a board with
+  a probe (user, 2026-12-05).
 - The firmware keeps the status LED; the host and the printer config cannot
   bind it (user, 2026-11-26).
 
