@@ -53,6 +53,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "G90",
     "G91",
     "G92",
+    "G10",
+    "G11",
     "M17",
     "M18",
     "M82",

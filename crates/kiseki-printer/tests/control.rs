@@ -574,6 +574,39 @@ fn abort_of_a_batch_dwell_drops_what_follows() {
     assert_eq!(homed(&c), [true; 3]);
 }
 
+/// ksk-gbh4 review finding 1, through the daemon: a console `G10` queued
+/// behind a dwell that `machine.abort` ends is dropped with it; the
+/// console forgets it, so the next `G11` neither lowers Z by the hop nor
+/// pushes filament that was never pulled back.
+#[test]
+fn abort_of_a_dwell_forgets_a_dropped_g10() {
+    let mut cfg = config();
+    let x = cfg.extruder.as_mut().unwrap();
+    x.retraction.as_mut().unwrap().z_hop = 0.4;
+    let ei = x.stepper;
+    let r = Rig::with(45, Ok(cfg), &[]);
+    let c = r.client();
+    wait(&c, 30, |d| d.summary == Summary::Idle);
+    home(&c);
+    gcode(&c, "M109 S200").unwrap();
+    gcode(&c, "G1 Z5 F600").unwrap();
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    gcode(&c, "M400").unwrap();
+    let steps = || r.sim.lock().unwrap().as_ref().unwrap().motor_steps()[ei];
+    let (e0, z0) = (steps(), r.toolhead()[2]);
+    let b = batch(&c, &["G4 S600", "G10"]);
+    r.sleep(1000);
+    abort(&c).unwrap();
+    let res: BatchResult = serde_json::from_value(answer(&c, b, 5).unwrap()).unwrap();
+    assert!(res.failed.is_some(), "{res:?}");
+    assert_eq!((steps(), r.toolhead()[2]), (e0, z0), "the G10 ran");
+    gcode(&c, "G11").unwrap();
+    gcode(&c, "M400").unwrap();
+    let z = r.toolhead()[2];
+    assert!(z >= z0 - 1e-9, "G11 lowered Z from {z0} to {z}");
+    assert!(steps() <= e0, "G11 pushed filament: {e0} -> {}", steps());
+}
+
 /// Review finding 6: a `machine.abort` that lands after the daemon's look
 /// at its mark and before the dwell's operation start (which clears the
 /// machine's abort flag) is not lost: the dwell ends at once, cancelled.

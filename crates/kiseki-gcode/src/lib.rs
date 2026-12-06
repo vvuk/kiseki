@@ -19,6 +19,7 @@
 //! | `G21` | millimetres (the only unit) | none |
 //! | `G28 [X] [Y] [Z]` | home the named axes (none: all); flushes the queue; resets X/Y/Z offsets | `home` |
 //! | `G90` / `G91` | absolute / relative X, Y, Z (G91 also makes E relative; G90 never cancels M83) | modal state |
+//! | `G10` / `G11` | firmware retract / unretract (the extruder's `retraction` in the config; idempotent; optional z-hop); the G-code E and Z are unchanged | `queue_move` |
 //! | `G92 [X] [Y] [Z] [E]` | set the current logical position (X/Y/Z offsets; E sets the G-code E; no motion) | modal state |
 //! | `M82` / `M83` | absolute / relative E (E is absolute only under G90 and M82) | modal state |
 //! | `M17` | enable motors | `enable` |
@@ -60,6 +61,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod arc;
+#[cfg(test)]
+mod arc_hop_tests;
 pub mod job;
 pub mod macros;
 pub mod offset;
@@ -110,6 +113,10 @@ pub enum Command {
     Absolute,
     /// G91.
     Relative,
+    /// G10 without parameters: firmware retract.
+    Retract,
+    /// G11 without parameters: firmware unretract.
+    Unretract,
     /// G92 (absent words keep their position).
     SetPosition {
         /// X, Y, Z.
@@ -354,7 +361,7 @@ pub fn format_ztilt_report(r: &kiseki_machine::ZTiltReport) -> String {
 /// object labels (markers only: cancelling objects, M486 and EXCLUDE_OBJECT,
 /// would change motion and is not on the list). Never on it: heater, fan,
 /// limit and motion commands (M104/M109/M140/M190/M106/M107, M201-M205,
-/// G2/G3, G10/G11, M600, T<n>, ...). User decision 2026-11-27.
+/// G2/G3, M600, T<n>, ...). User decision 2026-11-27.
 pub const HARMLESS: &[&str] = &[
     "M73",
     "M117",
@@ -1279,6 +1286,21 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             only("")?;
             Command::Relative
         }
+        "G10" | "G11" => {
+            // Only the bare forms: G10 P.. L.. (tool offsets) and the like
+            // are not supported and must never retract by accident.
+            if let Some((l, _)) = rest.first() {
+                return Err(format!(
+                    "{cmd}: unsupported word `{l}` (only a bare {cmd}, firmware {}, is supported)",
+                    if cmd == "G10" { "retract" } else { "unretract" }
+                ));
+            }
+            if cmd == "G10" {
+                Command::Retract
+            } else {
+                Command::Unretract
+            }
+        }
         "G92" => {
             only("XYZE")?;
             let (xyz, e, _) = axes4(rest)?;
@@ -1426,6 +1448,17 @@ pub struct Interpreter {
     /// A print job runs this interpreter: `SET_GCODE_OFFSET MOVE=1` is
     /// refused.
     pub in_job: bool,
+    /// G10 is in effect (the filament is pulled back by the config's
+    /// retraction `length`; G11 pushes it again).
+    pub retracted: bool,
+    /// The z-hop G10 raised Z by and G11 lowers it by, mm (0: none). It is
+    /// outside the logical Z: absolute Z moves keep it, M114 and G92 leave
+    /// it out.
+    pub hop: f64,
+    /// [`Machine::motion_drops`] as last seen by [`Interpreter::execute`]
+    /// (`None`: not yet). When it moves, queued motion was dropped and
+    /// the retraction state is forgotten.
+    pub motion_drops: Option<u64>,
     /// Asked between the steps of a macro run by [`Interpreter::run_line`]:
     /// an error (an abort, an emergency stop) ends the macro with it.
     pub macro_check: Option<MacroCheck>,
@@ -1476,12 +1509,44 @@ impl Default for Interpreter {
             gcode_offset: GcodeOffset::default(),
             offset_applied: [0.0; 3],
             in_job: false,
+            retracted: false,
+            hop: 0.0,
+            motion_drops: None,
             macro_check: None,
         }
     }
 }
 
 impl Interpreter {
+    /// The logical (G-code) position of axis `i` (0..3) from the queued
+    /// machine pose `q`: without the G92 offset, the applied G-code offset
+    /// and, for Z, the z-hop.
+    pub fn logical(&self, q: &[f64; 4], i: usize) -> f64 {
+        let hop = if i == 2 { self.hop } else { 0.0 };
+        q[i] - self.offset[i] - self.offset_applied[i] - hop
+    }
+
+    /// Forget firmware retraction and the z-hop (job end, M999, motors
+    /// released).
+    pub fn clear_retraction(&mut self) {
+        self.retracted = false;
+        self.hop = 0.0;
+    }
+
+    /// Forget the retraction state if queued motion was dropped since the
+    /// last look (a fault, an abort during a dwell, a motion stop): a
+    /// queued G10 or G11 may never have run. Forgetting is the safe side
+    /// whichever it was: the nozzle is then at or above the logical Z and
+    /// the next G11 does nothing, so nothing lowers Z by a hop that never
+    /// ran or pushes filament that was never pulled back.
+    fn forget_dropped_retraction(&mut self, m: &Machine) {
+        let n = m.motion_drops();
+        if self.motion_drops.is_some_and(|seen| seen != n) {
+            self.clear_retraction();
+        }
+        self.motion_drops = Some(n);
+    }
+
     /// `X:.. Y:.. Z:.. E:..` as M114 reports it: the queued logical position.
     pub fn format_position(&self, m: &Machine) -> String {
         let Ok(q) = m.queued_pose() else {
@@ -1492,7 +1557,7 @@ impl Interpreter {
             if i == 3 {
                 format!("{:.4}", self.e)
             } else if homed[i] {
-                format!("{:.4}", q[i] - self.offset[i] - self.offset_applied[i])
+                format!("{:.4}", self.logical(&q, i))
             } else {
                 "?".to_string()
             }
@@ -1606,6 +1671,17 @@ pub(crate) struct ArcRun {
 impl Interpreter {
     /// Execute one command; returns text to print (M114, warnings).
     pub fn execute(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
+        // Queued motion dropped before this command (the error may have
+        // gone to another caller) or while it ran (whatever it queued, or
+        // what was queued before it, may not run): see
+        // `forget_dropped_retraction`.
+        self.forget_dropped_retraction(m);
+        let r = self.execute_inner(m, c);
+        self.forget_dropped_retraction(m);
+        r
+    }
+
+    fn execute_inner(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
         match c {
             Command::Move { xyz, e, feed } => {
                 if let Some(f) = feed {
@@ -1629,8 +1705,17 @@ impl Interpreter {
                 let mut run = self.arc_begin(m, xyz, e, feed, centre, clockwise)?;
                 while self.arc_step(m, &mut run)? {}
             }
+            Command::Retract => return self.retract(m),
+            Command::Unretract => return self.unretract(m),
             Command::Dwell(d) => m.queue_dwell(d)?,
             Command::Home(axes) => {
+                if axes.is_empty() || axes.contains(&Axis::Z) {
+                    // Z gets a new frame: the hop is forgotten. Also when
+                    // homing fails, even before Z moved: the safe side (the
+                    // nozzle is then above the logical Z, G11 does not
+                    // lower).
+                    self.hop = 0.0;
+                }
                 let reps = m.home(&axes)?;
                 // Homing defines the machine frame: X/Y/Z offsets reset.
                 for i in 0..3 {
@@ -1660,6 +1745,11 @@ impl Interpreter {
                 // mid-move: its G92 offset no longer applies. A refusal
                 // that never started leaves the axis homed, offset kept.
                 let homed = m.homed();
+                // Z moved or may have: the hop is forgotten, also after a
+                // refusal that never started (the safe side, as for G28).
+                if d[2].is_some_and(|v| v != 0.0) {
+                    self.hop = 0.0;
+                }
                 for (i, (v, h)) in d.iter().zip(homed).enumerate() {
                     if v.is_some_and(|v| v != 0.0) && !h {
                         self.offset[i] = 0.0;
@@ -1685,8 +1775,9 @@ impl Interpreter {
                     out.push(l);
                 });
                 // Z was re-homed (or is unhomed after a failure): the
-                // Z offset of G92 no longer applies.
+                // Z offset of G92 and the z-hop no longer apply.
                 self.offset[2] = 0.0;
+                self.hop = 0.0;
                 self.offset_applied[2] = 0.0;
                 let r = r?;
                 out.push(format_ztilt_report(&r));
@@ -1694,6 +1785,8 @@ impl Interpreter {
             }
             Command::BedMeshCalibrate => {
                 m.wait_idle()?;
+                // Probing moves Z: the z-hop is gone.
+                self.hop = 0.0;
                 let mut out = Vec::new();
                 // An error names the failing point.
                 let sink = self.progress.clone();
@@ -1834,7 +1927,8 @@ impl Interpreter {
                 let q = m.queued_pose()?;
                 for i in 0..3 {
                     if let Some(v) = xyz[i] {
-                        self.offset[i] = q[i] - self.offset_applied[i] - v;
+                        let hop = if i == 2 { self.hop } else { 0.0 };
+                        self.offset[i] = q[i] - self.offset_applied[i] - hop - v;
                     }
                 }
                 if let Some(v) = e {
@@ -1842,7 +1936,11 @@ impl Interpreter {
                 }
             }
             Command::Enable => m.enable()?,
-            Command::Disable => m.disable()?,
+            Command::Disable => {
+                // Motors released: retraction and hop start over.
+                self.clear_retraction();
+                m.disable()?;
+            }
             Command::ReportPosition => {
                 let mut s = self.format_position(m);
                 let u = self.gcode_offset.get();
@@ -1884,6 +1982,9 @@ impl Interpreter {
             Command::FlowFactor(p) => self.flow_factor = p / 100.0,
             Command::WaitIdle => m.wait_idle()?,
             Command::Recover => {
+                // Queued motion was dropped: whether a G10/G11 ran is
+                // unknown; start over unretracted.
+                self.clear_retraction();
                 m.recover()?;
             }
             Command::SetTemp { bed, target, wait } => {
@@ -2009,7 +2110,10 @@ impl Interpreter {
             let du = u[i] - self.offset_applied[i];
             if let Some(v) = xyz[i] {
                 if absolute {
-                    target[i] = Some(v + self.offset[i] + u[i]);
+                    // The z-hop stays on until G11 (G1 and every arc
+                    // chord: the hop is added here and nowhere else).
+                    let hop = if i == 2 { self.hop } else { 0.0 };
+                    target[i] = Some(v + self.offset[i] + u[i] + hop);
                     applied[i] = u[i];
                 } else if homed[i] {
                     target[i] = Some(q[i] + v + du);
@@ -2039,7 +2143,8 @@ impl Interpreter {
         });
         if target.iter().any(Option::is_some) || e_target.is_some() {
             let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
-            m.queue_move(target, e_target, speed)?;
+            m.queue_move(target, e_target, speed)
+                .map_err(|err| self.name_the_hop(err, xyz[2], absolute))?;
             self.moves += 1;
             self.offset_applied = applied;
         }
@@ -2067,6 +2172,10 @@ impl Interpreter {
         centre: arc::Centre,
         clockwise: bool,
     ) -> Result<ArcRun, MachineError> {
+        // The job runner calls this directly, not through `execute`: a
+        // drop since the last command forgets the retraction state here
+        // too, so no chord is computed from a stale hop.
+        self.forget_dropped_retraction(m);
         let name = if clockwise { "G2" } else { "G3" };
         let homed = m.homed();
         let mut unhomed = String::new();
@@ -2080,8 +2189,9 @@ impl Interpreter {
             return Err(MachineError::NotHomed { axes: unhomed });
         }
         let q = m.queued_pose()?;
-        let start: [f64; 3] =
-            std::array::from_fn(|i| q[i] - self.offset[i] - self.offset_applied[i]);
+        // The logical start: without the z-hop, which `linear` adds to
+        // every chord's Z.
+        let start: [f64; 3] = std::array::from_fn(|i| self.logical(&q, i));
         let end: [f64; 3] = std::array::from_fn(|i| match xyz[i] {
             Some(v) if self.absolute => v,
             Some(v) => start[i] + v,
@@ -2103,6 +2213,22 @@ impl Interpreter {
         // chords are straight, so the whole path is).
         let cfg = m.config();
         let u = self.gcode_offset.get();
+        if self.hop > 0.0 && xyz[2].is_some() {
+            // While hopped, the end Z first (Z is linear along the sweep,
+            // so the end is the extreme), so the refusal names the hop
+            // and the commanded Z.
+            let ac = cfg.axis(Axis::Z);
+            let t = end[2] + self.offset[2] + u[2] + self.hop;
+            if !t.is_finite() || t < ac.min || t > ac.max {
+                let err = MachineError::OutOfLimits {
+                    axis: Axis::Z,
+                    value: t,
+                    min: ac.min,
+                    max: ac.max,
+                };
+                return Err(self.name_the_hop(err, xyz[2], self.absolute));
+            }
+        }
         for (k, p) in chords.points.iter().enumerate() {
             for (i, v) in [Some(p[0]), Some(p[1]), z_at(k + 1)]
                 .into_iter()
@@ -2111,7 +2237,8 @@ impl Interpreter {
                 let Some(v) = v else { continue };
                 let a = Axis::ALL[i];
                 let ac = cfg.axis(a);
-                let t = v + self.offset[i] + u[i];
+                let hop = if i == 2 { self.hop } else { 0.0 };
+                let t = v + self.offset[i] + u[i] + hop;
                 if !t.is_finite() || t < ac.min || t > ac.max {
                     return Err(MachineError::OutOfLimits {
                         axis: a,
@@ -2180,7 +2307,13 @@ impl Interpreter {
         let Some(&(target, share)) = run.chords.get(run.next) else {
             return Ok(false);
         };
-        if let Err(err) = self.linear(m, target, share, true, true, run.offset) {
+        // As in `arc_begin`: a drop between chords (the job runner serves
+        // console lines there) forgets the retraction state before the
+        // next chord adds the hop.
+        self.forget_dropped_retraction(m);
+        let r = self.linear(m, target, share, true, true, run.offset);
+        self.forget_dropped_retraction(m);
+        if let Err(err) = r {
             if run.next == 0 {
                 self.feed = run.old_feed;
             }
@@ -2194,6 +2327,99 @@ impl Interpreter {
             self.e = v;
         }
         Ok(false)
+    }
+
+    /// A Z limit refusal of a move made while hopped names the hop: the
+    /// Z in the error is not the one in the G-code. `z`: the move's Z word,
+    /// `absolute`: whether that word is absolute.
+    fn name_the_hop(&self, e: MachineError, z: Option<f64>, absolute: bool) -> MachineError {
+        match e {
+            MachineError::OutOfLimits {
+                axis: kiseki_config::Axis::Z,
+                value,
+                min,
+                max,
+            } if self.hop > 0.0 => {
+                let hop = self.hop;
+                let what = match z {
+                    Some(v) if absolute => {
+                        format!("Z {v} plus the {hop} mm z-hop of G10 is machine Z {value:.3}")
+                    }
+                    _ => format!(
+                        "the move ends at machine Z {value:.3} with the {hop} mm z-hop of G10"
+                    ),
+                };
+                MachineError::Refused(format!(
+                    "{what}, outside the axis limits {min}..{max} (the hop stays until G11)"
+                ))
+            }
+            e => e,
+        }
+    }
+
+    /// The extruder's firmware retraction settings, or why there are none.
+    fn retraction(m: &Machine, cmd: &str) -> Result<kiseki_config::RetractionConfig, MachineError> {
+        let cfg = m.config();
+        let Some(x) = cfg.extruder.as_ref() else {
+            return Err(MachineError::Refused(format!(
+                "{cmd}: no extruder in the printer config"
+            )));
+        };
+        x.retraction.ok_or_else(|| {
+            MachineError::Refused(format!(
+                "{cmd}: firmware retraction is not configured: add `retraction {{ length <mm>; speed <mm/s>; }}` to `extruder` in the printer config, or turn firmware retraction off in the slicer (`--unknown` and `ignore=` do not skip G10/G11)"
+            ))
+        })
+    }
+
+    /// G10: retract by the config's `length` (an extrude-only move), then
+    /// raise Z by `z-hop`. A no-op while retracted. A hop needs Z homed
+    /// (checked before anything is queued).
+    fn retract(&mut self, m: &Machine) -> Result<Option<String>, MachineError> {
+        let r = Self::retraction(m, "G10")?;
+        if self.retracted {
+            return Ok(None);
+        }
+        if r.z_hop > 0.0 && !m.homed()[2] {
+            return Err(MachineError::NotHomed { axes: "Z".into() });
+        }
+        let q = m.queued_pose()?;
+        m.queue_move([None; 3], Some(q[3] - r.length), r.speed)?;
+        self.moves += 1;
+        self.retracted = true;
+        if r.z_hop > 0.0 {
+            let speed = m.config().axes[2].max_velocity;
+            m.queue_move([None, None, Some(q[2] + r.z_hop)], None, speed)?;
+            self.moves += 1;
+            self.hop = r.z_hop;
+        }
+        Ok(None)
+    }
+
+    /// G11: lower Z by the hop, then push `length` plus
+    /// `unretract-extra-length` back (an extrude-only move). A no-op when
+    /// not retracted.
+    fn unretract(&mut self, m: &Machine) -> Result<Option<String>, MachineError> {
+        let r = Self::retraction(m, "G11")?;
+        if !self.retracted {
+            return Ok(None);
+        }
+        if self.hop > 0.0 {
+            let q = m.queued_pose()?;
+            let speed = m.config().axes[2].max_velocity;
+            m.queue_move([None, None, Some(q[2] - self.hop)], None, speed)?;
+            self.moves += 1;
+            self.hop = 0.0;
+        }
+        let q = m.queued_pose()?;
+        m.queue_move(
+            [None; 3],
+            Some(q[3] + r.length + r.unretract_extra_length),
+            r.unretract_speed,
+        )?;
+        self.moves += 1;
+        self.retracted = false;
+        Ok(None)
     }
 
     /// `SET_GCODE_OFFSET MOVE=1`: queue a move of just the offset change
@@ -2796,6 +3022,27 @@ mod tests {
             assert!(parse_line(bad).is_err(), "{bad}");
         }
         assert!(!HARMLESS.contains(&"SET_VELOCITY_LIMIT"));
+    }
+
+    #[test]
+    fn parses_firmware_retraction() {
+        assert_eq!(parse_line("G10").unwrap(), Some(Command::Retract));
+        assert_eq!(parse_line("g10 ; retract").unwrap(), Some(Command::Retract));
+        assert_eq!(parse_line("N5 G11*12").unwrap(), Some(Command::Unretract));
+        assert_eq!(parse_line("G011").unwrap(), Some(Command::Unretract));
+        // The forms with parameters never retract: an error, whatever
+        // the unknown-command policy.
+        for bad in [
+            "G10 P1 L2 X0",
+            "G10 S1",
+            "G10 L20 P0 Z0",
+            "G11 S1",
+            "G10 E1",
+        ] {
+            let e = parse_line(bad).unwrap_err();
+            assert!(e.contains("unsupported word"), "{bad}: {e}");
+        }
+        assert!(!HARMLESS.contains(&"G10") && !HARMLESS.contains(&"G11"));
     }
 
     #[test]

@@ -2873,3 +2873,122 @@ fn gcode_offset_node() {
         assert!(has(&e, msg), "{t}: {e:?}");
     }
 }
+
+/// `retraction` in the extruder (`docs/config.md`, "Firmware retraction").
+#[test]
+fn firmware_retraction() {
+    use kiseki_config::RetractionConfig;
+    let with_e = |extruder: &str| -> String {
+        MIN.replace(
+            "    z \"stepper-z\"\n}",
+            "    z \"stepper-z\"\n    e \"e\"\n}",
+        ) + &format!(
+            "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
+                 extruder {{ max-extrude-only-velocity 40; {extruder} }}\n"
+        )
+    };
+    // Not configured by default.
+    let c = load("rtr0", &[("p.kdl", &with_e(""))]).unwrap();
+    assert_eq!(c.extruder.unwrap().retraction, None);
+    // Defaults: unretract speed = speed, no extra, no hop.
+    let c = load(
+        "rtr1",
+        &[("p.kdl", &with_e("retraction { length 0.8; speed 40; }"))],
+    )
+    .unwrap();
+    assert_eq!(
+        c.extruder.unwrap().retraction,
+        Some(RetractionConfig {
+            length: 0.8,
+            speed: 40.0,
+            unretract_speed: 40.0,
+            unretract_extra_length: 0.0,
+            z_hop: 0.0,
+        })
+    );
+    let c = load(
+        "rtr2",
+        &[(
+            "p.kdl",
+            &with_e(
+                "retraction { length 6; speed 30; unretract-speed 20; unretract-extra-length 0.1; z-hop 0.4; }",
+            ),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.extruder.unwrap().retraction,
+        Some(RetractionConfig {
+            length: 6.0,
+            speed: 30.0,
+            unretract_speed: 20.0,
+            unretract_extra_length: 0.1,
+            z_hop: 0.4,
+        })
+    );
+    for (n, body, msg) in [
+        (3, "retraction { speed 30; }", "`retraction` needs `length`"),
+        (4, "retraction { length 1; }", "`retraction` needs `speed`"),
+        (
+            5,
+            "retraction { length 0; speed 30; }",
+            "`length` must be above 0 to 50 mm, not 0",
+        ),
+        (
+            6,
+            "retraction { length 51; speed 30; }",
+            "`length` must be above 0 to 50 mm",
+        ),
+        (7, "retraction { length -1; speed 30; }", "`length` must be"),
+        (
+            8,
+            "retraction { length 1; speed 0; }",
+            "`speed` must be above 0",
+        ),
+        (
+            9,
+            "retraction { length 1; speed 41; }",
+            "retraction `speed` 41 mm/s is above the extruder's extrude-only velocity limit 40",
+        ),
+        (
+            10,
+            "retraction { length 1; speed 30; unretract-speed 50; }",
+            "retraction `unretract-speed` 50 mm/s is above",
+        ),
+        (
+            11,
+            "retraction { length 1; speed 30; unretract-extra-length -0.1; }",
+            "`unretract-extra-length` must be 0 to 10 mm",
+        ),
+        (
+            12,
+            "retraction { length 1; speed 30; z-hop 11; }",
+            "`z-hop` must be 0 to 10 mm",
+        ),
+        (
+            13,
+            "retraction { length 1; speed 30; zhop 1; }",
+            "unknown node `zhop` in `retraction`",
+        ),
+        (
+            14,
+            "retraction { length 1; length 2; speed 30; }",
+            "duplicate `length`",
+        ),
+        (15, "retraction { length \"1\"; speed 30; }", "number"),
+        (
+            16,
+            "retraction 1 { length 1; speed 30; }",
+            "takes 0 arguments",
+        ),
+    ] {
+        let e = errors(&format!("rtr{n}"), &[("p.kdl", &with_e(body))]);
+        assert!(has(&e, msg), "{n} {msg}: {e:?}");
+    }
+    // Unknown-node help names the new child.
+    let e = errors(
+        "rtr17",
+        &[("p.kdl", &with_e("retracton { length 1; speed 30; }"))],
+    );
+    assert!(has(&e, "retraction"), "{e:?}");
+}

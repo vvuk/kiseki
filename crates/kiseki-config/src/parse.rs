@@ -114,7 +114,8 @@ const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, pressure-advance, \
      pressure-advance-smooth-time, filament-diameter, nozzle-diameter, \
-     max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp";
+     max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp, retraction";
+const RETRACTION_CHILDREN: &str = "length, speed, unretract-speed, unretract-extra-length, z-hop";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset, input-shaper";
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
@@ -1314,6 +1315,11 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
                 }
                 None => ok = false,
             },
+            "retraction" => {
+                shape(ctx, c, 0, &[], true);
+                x.retraction = retraction(ctx, c);
+                ok &= x.retraction.is_some();
+            }
             "max-velocity"
             | "max-accel"
             | "max-extrude-only-velocity"
@@ -1342,6 +1348,77 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
     }
     x.origin = Some(ctx.origin(node.span().offset()));
     ok.then_some(x)
+}
+
+/// `retraction { length ..; speed ..; ... }` in `extruder`.
+fn retraction(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::RawRetraction> {
+    let (mut length, mut speed, mut unretract_speed) = (None, None, None);
+    let (mut extra, mut hop) = (0.0, 0.0);
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        let n = c.name().value();
+        // (lower bound inclusive?, lower, upper) per setting.
+        let (incl, lo, hi) = match n {
+            "length" => (false, 0.0, crate::RETRACT_LENGTH_MAX),
+            "speed" | "unretract-speed" => (false, 0.0, 10_000.0),
+            "unretract-extra-length" => (true, 0.0, crate::RETRACT_EXTRA_MAX),
+            "z-hop" => (true, 0.0, crate::Z_HOP_MAX),
+            _ => {
+                unknown_child(ctx, "retraction", c, RETRACTION_CHILDREN);
+                ok = false;
+                continue;
+            }
+        };
+        let Some(v) = child_f64(ctx, c) else {
+            ok = false;
+            continue;
+        };
+        if v > hi || v < lo || (!incl && v == lo) {
+            let unit = if n.ends_with("speed") { "mm/s" } else { "mm" };
+            let low = if incl { "0" } else { "above 0" };
+            ctx.err(
+                c.span().offset(),
+                format!(
+                    "retraction `{n}` must be {low} to {hi} {unit}, not {}",
+                    show(v)
+                ),
+            );
+            ok = false;
+            continue;
+        }
+        match n {
+            "length" => length = Some(v),
+            "speed" => speed = Some(v),
+            "unretract-speed" => unretract_speed = Some(v),
+            "unretract-extra-length" => extra = v,
+            _ => hop = v,
+        }
+    }
+    for need in ["length", "speed"] {
+        if !seen.iter().any(|n| n == need) {
+            ctx.err_help(
+                node.span().offset(),
+                format!("`retraction` needs `{need}`"),
+                Some("e.g. `retraction { length 0.8; speed 35; }`"),
+            );
+            ok = false;
+        }
+    }
+    if !ok {
+        return None;
+    }
+    Some(crate::RawRetraction {
+        length: length?,
+        speed: speed?,
+        unretract_speed,
+        unretract_extra_length: extra,
+        z_hop: hop,
+        origin: ctx.origin(node.span().offset()),
+    })
 }
 
 fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {

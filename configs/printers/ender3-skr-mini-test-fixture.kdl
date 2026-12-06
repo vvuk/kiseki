@@ -88,6 +88,16 @@ extruder {
     // bowden tube. Also at run time: SET_PRESSURE_ADVANCE ADVANCE=0.04.
     // pressure-advance 0.04
     // pressure-advance-smooth-time 0.04   // s, the default
+    // Firmware retraction: what G10 / G11 do (docs/config.md "Firmware
+    // retraction"). Only used when the slicer sends G10/G11; without this
+    // block they are refused. Speeds at most max-extrude-only-velocity.
+    retraction {
+        length 5                    // mm of filament (a bowden tube)
+        speed 35                    // mm/s
+        // unretract-speed 35       // mm/s, default: speed
+        // unretract-extra-length 0 // mm pushed on top of length
+        // z-hop 0.4                // mm, default 0 = no hop
+    }
 }
 
 axis "x" {

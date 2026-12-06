@@ -2239,6 +2239,15 @@ impl Machine {
         self.push(Item::Action(lead, f), g0, None).map(|_| ())
     }
 
+    /// How many times queued motion was dropped (every fault, every clean
+    /// queue stop: an abort during a dwell, [`Machine::stop_motion`], a
+    /// cold-extrusion stop) since start. A caller that keeps state about
+    /// what it queued (firmware retraction) compares it to know that some
+    /// of it may never have run, whoever got the error.
+    pub fn motion_drops(&self) -> u64 {
+        self.queue.lock().fault_gen
+    }
+
     /// Wait until everything queued has run and the toolhead is at rest
     /// (M400; also the flush before homing and single moves). Errors when
     /// queued motion was dropped by a fault meanwhile.

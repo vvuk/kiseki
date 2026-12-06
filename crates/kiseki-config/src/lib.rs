@@ -156,6 +156,18 @@ pub(crate) struct RawExtruder {
     pub allow_cold: Option<bool>,
     pub heater: Option<String>,
     pub min_extrude_temp: Option<f64>,
+    pub retraction: Option<RawRetraction>,
+}
+
+/// `retraction { ... }` in `extruder`, as written.
+#[derive(Clone, Debug)]
+pub(crate) struct RawRetraction {
+    pub length: f64,
+    pub speed: f64,
+    pub unretract_speed: Option<f64>,
+    pub unretract_extra_length: f64,
+    pub z_hop: f64,
+    pub origin: Origin,
 }
 
 /// `x "stepper" ...` in `kinematics`.
@@ -936,7 +948,42 @@ pub struct ExtruderConfig {
     /// default the heater's own `min-extrude-temp`, else
     /// [`MIN_EXTRUDE_TEMP_DEFAULT`]).
     pub min_extrude_temp: f64,
+    /// Firmware retraction for `G10`/`G11` (`retraction { ... }`; `None`:
+    /// not configured, `G10`/`G11` are refused).
+    pub retraction: Option<RetractionConfig>,
 }
+
+/// Firmware retraction (`retraction { ... }` in `extruder`): what `G10`
+/// and `G11` do. Both are extrude-only moves (and a Z-only move for the
+/// hop) through the print-time queue (`docs/config.md`, "Firmware
+/// retraction").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RetractionConfig {
+    /// Filament pulled back by `G10`, mm (`length`, required, at most
+    /// [`RETRACT_LENGTH_MAX`]).
+    pub length: f64,
+    /// Filament speed of the retract, mm/s (`speed`, required, at most the
+    /// extruder's `max-extrude-only-velocity`).
+    pub speed: f64,
+    /// Filament speed of the unretract, mm/s (`unretract-speed`, default
+    /// `speed`; at most `max-extrude-only-velocity`).
+    pub unretract_speed: f64,
+    /// Filament pushed by `G11` on top of `length`, mm
+    /// (`unretract-extra-length`, default 0, at most
+    /// [`RETRACT_EXTRA_MAX`]).
+    pub unretract_extra_length: f64,
+    /// Z raised after the retract and lowered before the unretract, mm
+    /// (`z-hop`, default 0 = no hop, at most [`Z_HOP_MAX`]); moved at the
+    /// Z axis `max-velocity`.
+    pub z_hop: f64,
+}
+
+/// Largest retraction `length`, mm (PROPOSED).
+pub const RETRACT_LENGTH_MAX: f64 = 50.0;
+/// Largest `unretract-extra-length`, mm (PROPOSED).
+pub const RETRACT_EXTRA_MAX: f64 = 10.0;
+/// Largest `z-hop`, mm (PROPOSED).
+pub const Z_HOP_MAX: f64 = 10.0;
 
 /// Default minimum extrusion temperature, °C (user decision 2026-11-27).
 pub const MIN_EXTRUDE_TEMP_DEFAULT: f64 = 170.0;
@@ -3059,6 +3106,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         ]));
     }
     let mut x_heater_err = None;
+    let raw_retraction_origin = raw_extruder
+        .as_ref()
+        .and_then(|x| x.retraction.as_ref())
+        .map(|r| r.origin.clone());
     let extruder = e_stepper.map(|stepper| {
         let x = raw_extruder.unwrap_or_default();
         let heater = match &x.heater {
@@ -3111,10 +3162,35 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             allow_cold: x.allow_cold.unwrap_or(false),
             heater,
             min_extrude_temp,
+            retraction: x.retraction.as_ref().map(|r| RetractionConfig {
+                length: r.length,
+                speed: r.speed,
+                unretract_speed: r.unretract_speed.unwrap_or(r.speed),
+                unretract_extra_length: r.unretract_extra_length,
+                z_hop: r.z_hop,
+            }),
         }
     });
     if let Some(d) = x_heater_err {
         return Err(Error(vec![d]));
+    }
+    if let Some(e) = &extruder
+        && let Some(r) = e.retraction
+    {
+        let o = raw_retraction_origin.clone().unwrap_or(file_origin.clone());
+        for (key, v) in [("speed", r.speed), ("unretract-speed", r.unretract_speed)] {
+            if v > e.max_only_velocity {
+                return Err(Error(vec![o.diag(
+                    format!(
+                        "retraction `{key}` {v} mm/s is above the extruder's extrude-only velocity limit {} mm/s",
+                        e.max_only_velocity
+                    ),
+                    Some(
+                        "lower it, or raise `max-extrude-only-velocity` in `extruder`".into(),
+                    ),
+                )]));
+            }
+        }
     }
     let mut cfg = PrinterConfig {
         machine,

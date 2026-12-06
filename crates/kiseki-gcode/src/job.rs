@@ -595,6 +595,9 @@ impl Job {
             r.output.push(crate::format_offset(u));
         }
         r.it.in_job = false;
+        // Firmware retraction is forgotten with the job: the console
+        // starts unretracted, without a hop.
+        r.it.clear_retraction();
         r.set_state(state);
         // A panicking callback cannot undo the stop above.
         let _ = catch(|| r.refresh(&mut on_status, true));
@@ -1348,8 +1351,10 @@ impl Runner<'_> {
             return;
         }
         let Ok(q) = self.m.queued_pose() else { return };
-        if self.layer_z.is_none_or(|z| q[2] > z + 1e-6) {
-            self.layer_z = Some(q[2]);
+        // A z-hop of G10 is not a layer.
+        let z = q[2] - self.it.hop;
+        if self.layer_z.is_none_or(|l| z > l + 1e-6) {
+            self.layer_z = Some(z);
             self.read.layer = Some(self.read.layer.unwrap_or(0) + 1);
             self.mark();
         }
@@ -1441,6 +1446,8 @@ fn command_name(c: &Command) -> String {
         Command::Absolute => "G90".into(),
         Command::Relative => "G91".into(),
         Command::SetPosition { .. } => "G92".into(),
+        Command::Retract => "G10".into(),
+        Command::Unretract => "G11".into(),
         Command::AbsoluteE => "M82".into(),
         Command::RelativeE => "M83".into(),
         Command::Enable => "M17".into(),

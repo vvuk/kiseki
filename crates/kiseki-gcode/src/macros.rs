@@ -104,7 +104,7 @@ impl StateView<'_> {
                     return Err(format!("printer.position.{}: the axis is not homed", AX[i]));
                 }
                 let q = self.m.queued_pose().map_err(|e| e.to_string())?;
-                num(q[i] - self.it.offset[i] - self.it.offset_applied[i])
+                num(self.it.logical(&q, i))
             }
             StateRef::NowPosition(i) => {
                 let i = (*i).min(2);
