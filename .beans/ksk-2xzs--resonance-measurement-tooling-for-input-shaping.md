@@ -21,7 +21,7 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [ ] user decision 9 (section 10)
 - [x] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
 - [x] slice 1b: tower macros and doc (ksk-di85)
-- [ ] slice 2: analysis library (ksk-uxk2)
+- [x] slice 2: analysis library (ksk-uxk2)
 - [ ] slice 3: wire, fw-core, simulator (ksk-qrcv)
 - [ ] slice 4: excitation generator, measurement run, daemon, CLI (bean when started)
 - [ ] slice 5: firmware SPI (G0B1) and ADXL345 task (bean when started)

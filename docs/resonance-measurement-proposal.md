@@ -1,11 +1,13 @@
-# Resonance measurement for input shaping (accepted, slices 1a and 1b built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a, 1b and 2 built; ksk-2xzs)
 
 Status: **ACCEPTED; slices 1a (2.5) and 1b (2.6) built, the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
 other choice below is PROPOSED unless marked OPEN. Decision 9, new in fix
-round 1, is DECIDED (a) by the user on 2026-12-06.
+round 1, is DECIDED (a) by the user on 2026-12-06. Slice 2 (the
+analysis library, section 12) is built; decision 10 is DECIDED (a), with the
+±5 % tolerance PROPOSED.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -612,9 +614,13 @@ hardware question (hwtest, slice 4).
    of the nearest mode. For each type the frequency is searched from 0.6
    to 1.5 times the main mode in 0.1 Hz steps, `damping` = the main mode's
    `ζ` clamped to 0.02 to 0.5, keeping the frequency of least `V`.
+   **Superseded by decision 10** (section 10): the score as built is the
+   predicted remaining vibration from the fitted modes and its worst case
+   within a frequency tolerance; see section 12, item 1.
 5. **Suggestion** (DECIDED, decision 7): for each axis, the shortest
    shaper (`zv` < `mzv` < `zvd`) whose `V` is at most 10 %; if none
-   reaches it, the one with the least `V`, flagged.
+   reaches it, the one with the least `V`, flagged. (As built, with
+   decision 10's target: section 12, item 1.)
 6. **Garbage data** (review F20): a stuck, saturated or random signal
    fails step 1 (`g0` near 0, or the residual off `d` too large) and ends
    with "accelerometer data do not follow the motion (gain g0, residual
@@ -766,6 +772,12 @@ The hwtests (section 7) cover the method on real frames.
 | fw-support | `adxl345_task` against a mock SPI device: configure, wrong DEVID, FIFO drain with `left`, overflow, bus error recovery, timeouts |
 | R1 (slice 1a/1b) | listed in 2.3; each macro runs in `--sim print` on the Ender 3 and Trident configs within bed and limits |
 
+The slice 4 end-to-end tests also cover what slice 2 could not: the
+chirp's Welch coherence and used-bin coverage with noise that is not
+white (a fan line, driver chopping noise), the tick regression's
+timestamps against section 12's item 8, and the modal-sum plants of
+section 12's item 2 through the queue.
+
 Duration: a 62.5 s sweep per axis in virtual time, about 100 k samples and
 1.25 M motion ticks; if an end-to-end test exceeds 10 s it goes on the slow
 list (`docs/development.md`, area "resonance") and a shortened sweep (20 to
@@ -814,7 +826,7 @@ is built):
 | 5 | EBB36 over CAN: measured sample rate against nominal, no FIFO overflow and no lost batch for 120 s at 1600 and 3200 Hz, CAN load, tick cost with the SPI task (motion tick unaffected) |
 | 5 | EBB36 image with the accelerometer: size and boot at the 85 % budget |
 | 4 | Trident: the excitation runs (motor noise and travel as computed at 10, 40, 100, 130 Hz), no underrun, queued time ≥ 100 ms on the Manta during the sweep (`motion_stats`) |
-| 4 | Trident X and Y measured three times: frequencies repeat within 2 %, agree with the ringing tower within 5 %; one-microstep excitation at the top of the band is visible above noise |
+| 4 | Trident X and Y measured three times: frequencies repeat within 2 %, agree with the ringing tower within 5 %; one-microstep excitation at the top of the band is visible above noise; used-bin coverage and coherence reported (the chirp's Welch coherence with real noise from fans and drivers is untested: only 2 or 3 segments carry signal at each bin while every segment adds noise) |
 | 4 | Trident: a print with the suggested shapers shows less ringing than without (photographs), corner rounding acceptable |
 | 4 | estop, `machine.abort` and an unplugged sensor cable mid-sweep: motion stops as specified (≤ 0.55 s), shapers untouched |
 | 7 | H723 SPI: only when a sensor is fitted to a P6 header (not verified on hardware until then) |
@@ -912,6 +924,18 @@ fix round 1; the user took option (a), the recommendation, on 2026-12-06:
    discarding an "apply now" value before a test print, which (b) would do
    at job start; (c) cannot restore on a cancel or a fault.
 
+10. **(DECIDED, user, 2026-12-06; asked after the slice 2 review, finding
+    3) What the 10 % of decision 7 measures.** (a) The predicted ringing
+    a shaper leaves on the fitted modes, as a fraction of the unshaped
+    ringing, required to hold within a frequency tolerance (the modes'
+    frequencies moved together by up to the tolerance, worst case also at
+    most 10 %); (b) the ±30 % band average of slice 2 as first built (the
+    residual averaged over each mode's flanks, a robustness measure that
+    rejects shorter shapers which really leave less). **DECIDED (a).** The
+    tolerance: **±5 %, PROPOSED** (the coordinator's recommendation; the
+    user chose the direction and did not name a value). As built: section
+    12, item 1.
+
 Notes on the wording (fix round 1):
 
 * Decision 3: `max-accel` is a kinematics (toolhead) value, not a per-axis
@@ -936,3 +960,267 @@ Notes on the wording (fix round 1):
 Maximum acceleration suggestions, belt-tension comparison of the two
 CoreXY belts, Z resonances, continuous vibration logging, chips other
 than the ADXL345.
+
+## 12. As built: slice 2 (analysis library, ksk-uxk2)
+
+`crates/kiseki-machine/src/resonance/` (pure: no I/O, clock, threads,
+device or wire types). Nothing drives it yet: the sensor, the excitation
+generator and the daemon method are slices 3 to 6. Tested on synthetic
+plants only (`resonance/tests.rs`).
+
+**Surface.** `analyse(axis, &Recording { times, accel, commanded },
+&Options::new(f_min, f_max)) -> Result<AxisResult, Refusal>`. `times` are
+the sample instants (s), `accel` the sensor's three channels (mm/s²,
+gravity included), `commanded` the commanded acceleration of the axis at
+the same instants (mm/s², the analytic waveform of 3.5 evaluated by the
+caller). `AxisResult` carries the orientation (`direction`, `g0`,
+residual, `g1`), the modes strongest first (`f_n`, ζ, peak gain,
+half-power ζ, "poorly resolved", `damping_unresolved()` for ζ < 0.02), the
+three candidates (`ShaperConfig` at the precision of the config text,
+`remaining` (nominal predicted vibration), `worst` (within the tolerance),
+`passes`, length, `corner_cut(square_corner_velocity)`), the suggestion
+(index, copy, `flagged`, `unresolved`), `tolerance` (0.05), the plot arrays per bin of the band
+(frequency, `|H|`, coherence, used, `|H| R` per candidate; 160 points at
+1600 Hz) and `config_line()` / `config_text(note)`. `Options::new` holds
+the values of 3.6; only the band is the caller's (the other fields are
+private, so no caller can pass a limit the checks do not expect; review
+finding 7). The scoring helpers and constants are crate-internal.
+
+**FFT:** an own iterative radix-2 (`resonance/fft.rs`, about 100 lines
+with its test against the direct DFT); no new dependency.
+
+**Where it differs from 3.6:**
+
+1. **Score: predicted remaining vibration, robust within ±5 %**
+   (steps 4 and 5; decision 10, the tolerance PROPOSED; `score.rs`).
+   * **Nominal.** The position ringing a shaper leaves after a corner
+     (one acceleration edge) on the fitted modes, as a fraction of the
+     unshaped ringing: `V = sqrt(Σ w_i R_i² / Σ w_i)`, `R_i =
+     shaping::residual(impulses, f_i, ζ_i)` (the shaper as applied, at the
+     rounded frequency and damping of the config text), `w_i =
+     (c_i / ω_i²)² / (ζ_i ω_i)`: an acceleration edge leaves mode `i`
+     ringing in position with amplitude `c_i a / ω_i²`, decaying at
+     `ζ_i ω_i`, so `w_i` is its share of the unshaped ringing's energy
+     (`c_i` the participation of the joint fit; modes at different
+     frequencies do not interfere in the energy). For one mode `V = R`.
+   * **Worst case.** `V` with every mode's frequency times a common factor
+     `s`, the maximum over `|s - 1| ≤ 0.05`. A common factor scales every
+     `w_i` alike, so the weights stay the fit's. Evaluated on an even grid
+     with a bound between points: each term of `residual` has magnitude at
+     most its impulse's share (all positive, summing to 1) and its
+     derivative in `ω` is at most `t_n (ζ + sqrt(1 - ζ²))` times that, so
+     `|dV/ds| ≤ L = max_i 2π f_i 1.05 t_n (ζ_i + sqrt(1 - ζ_i²))` (`V` is a
+     weighted rms of the `R_i`, no faster than the fastest); the grid
+     spacing `h` is chosen so `L h / 2 ≤ 0.001`, and that bound is added
+     to the grid's maximum, so the reported worst case is never below the
+     true one and at most 0.001 above (test against 20 001 points).
+   * **Passes** when both the nominal and the worst case are at most 10 %.
+     **Suggestion** (decision 7): the shortest shaper (by length) that
+     passes; if none does, the one of least worst case, flagged.
+   * **Frequency of each type**: searched over 0.6 to 1.5 times the main
+     mode in 0.1 Hz steps, minimising the worst case within the tolerance
+     on a 21-point grid (ties to the lower nominal value): the worst case
+     is what a shaper must pass, and minimising it centres the shaper's
+     low-residual band on the modes. Damping: the main mode's, clamped to
+     0.02 to 0.5 and rounded to 0.01 (unchanged).
+   * **Reference** for "real ringing": the position error rms over 1 s
+     after one acceleration edge of 3000 mm/s² on the plant (steady
+     deflection removed), shaped over unshaped, with the shaper applied
+     by `shaping::impulses`. Averaging over the durations of the
+     accelerations between corners gives the same weights. On a single
+     mode the reference equals `residual` at the true mode (within 3.5 %
+     of it).
+   * **What other moves show** (review finding 3's metrics, reported, not
+     asserted). The ratio for a move made of two edges (10 to 100 ms
+     acceleration steps released again) depends on the move's timing:
+     when a step lasts about one period of the main mode, the main mode's
+     own unshaped ringing cancels and the ratio rises towards the weaker
+     modes' residuals (antiresonance plant, suggested `zv`: 0.051 to 0.297
+     over the four steps against a score of 0.053, worst 0.090; 40+56 Hz
+     `mzv`: up to 0.098; 38/55/85 `mzv`: up to 0.095). The acceleration
+     after a 30 ms doublet weights higher modes by `ω⁴` against position
+     and reads much higher on modal sums (35+90 Hz `zv`: 0.49; 38/55/85
+     `mzv`: 0.31), though those modes barely move the nozzle. The score
+     predicts the corner, in position.
+   * **The ±30 % band average** of slice 2 as first built is gone (the
+     plot's `|H| R` curves stay; nothing user-visible is a band average).
+     It was a flank average, a robustness measure that rejected shorter
+     shapers which really left less (48 Hz, ζ 0.08: `zv` band average
+     0.141, real 0.012; `mzv` suggested) and could under-predict (38/50/62
+     Hz: 0.092 against a real 0.133 in the review's worst move).
+   * **Results on the test plants** (4 mg noise; "real" is the reference
+     above, nominal plant):
+
+     | plant | before (band average) | after | nominal | worst ±5 % | real | real at -5 % / +5 % | length |
+     |---|---|---|---|---|---|---|---|
+     | 48 Hz ζ 0.08 | `mzv` 45.5, 0.080, real 0.042, 16.5 ms | `zv` 48.0 | 0.002 | 0.070 | 0.001 | 0.067 / 0.069 | 10.5 ms |
+     | 37 Hz ζ 0.12 | `mzv` 33.9, 0.079, real 0.059, 22.3 ms | `zv` 37.0 | 0.002 | 0.066 | 0.000 | 0.063 / 0.062 | 13.6 ms |
+     | 25 Hz ζ 0.1 | `mzv` 23.2, 0.081, real 0.054, 32.5 ms | `zv` 25.0 | 0.005 | 0.069 | 0.000 | 0.065 / 0.066 | 20.1 ms |
+     | 15 Hz ζ 0.1 | `mzv` 13.9, 0.081, real 0.055, 54.3 ms | `zv` 15.0 | 0.003 | 0.070 | 0.013 | 0.067 / 0.065 | 33.5 ms |
+     | 112 Hz ζ 0.05 | `mzv` 108.2, 0.071, real 0.030, 6.9 ms | `zv` 112.0 | 0.001 | 0.074 | 0.004 | 0.075 / 0.068 | 4.5 ms |
+     | 48 Hz ζ 0.03 | `mzv` 47.1, 0.064, real 0.018, 15.9 ms | `zv` 48.0 | 0.004 | 0.076 | 0.002 | 0.076 / 0.073 | 10.4 ms |
+     | series two-mass | `mzv` 46.0, 0.092, real 0.012, 16.3 ms | `zv` 45.7 | 0.031 | 0.081 | 0.032 | 0.074 / 0.084 | 11.0 ms |
+     | 40 + 56 Hz | `mzv` 36.2, 0.082, real 0.073, 20.8 ms | `mzv` 39.7 | 0.037 | 0.055 | 0.035 | 0.054 / 0.049 | 18.9 ms |
+     | 35 + 90 Hz | `zvd` 30.4, 0.069, real 0.043, 33.0 ms | `zv` 34.9 | 0.032 | 0.079 | 0.030 | 0.078 / 0.077 | 14.4 ms |
+     | 38/55/85 Hz | `mzv` 43.1, 0.203 flagged, real 0.119, 17.4 ms | `mzv` 37.8 | 0.045 | 0.061 | 0.049 | 0.063 / 0.063 | 19.9 ms |
+     | 38/50/62 Hz | `mzv` 35.1, 0.092, real 0.066, 21.4 ms | `mzv` 37.9 | 0.038 | 0.056 | 0.037 | 0.056 / 0.051 | 19.8 ms |
+     | antiresonance 40/60 | `mzv` 38.8, 0.080, real 0.028, 19.4 ms | `zv` 40.1 | 0.053 | 0.090 | 0.053 | 0.085 / 0.095 | 12.5 ms |
+
+     The real ringing exceeds the nominal score by at most 0.010 (15 Hz:
+     fitted ζ 0.109 for 0.1) and the worst case by at most 0.005 (the
+     antiresonance plant at +5 %); the tests allow 0.02 (a damping error
+     of 0.01 leaves about 0.016 of a `zv`). `zv` now passes on every
+     single mode: at the mode it leaves almost nothing, and within ±5 %
+     at most 7 to 8 %.
+2. **Modes fitted jointly with the composite modal model on the complex
+   H1** (step 3; review finding 1). The model is modal superposition,
+   `H = e^{-j2πfτ} (a0 + Σ c_i (H_i - 1))`, `H_i` the single-mode
+   transmissibility, `c_i` real participations, `a0` the sensor's scale
+   (free; the scale check judges it), `τ` a delay between the commanded
+   and the sensed signal (sensor filter, timestamp offset; free within
+   ±10 ms: the phase is used, so a delay must be modelled). For given
+   frequencies, dampings and delay, `a0` and `c_i` are solved exactly
+   (separable least squares); the rest by Levenberg-Marquardt with a
+   finite-difference Jacobian, bounded (each `f_n` within ±30 % of its
+   peak, ζ 0.002 to 0.5) and capped at 100 iterations; a step is taken
+   only if it lowers the cost, so the result is never worse than its
+   start, the single-mode fits. The fit runs over the usable bins of the
+   union of the modes' windows and the orientation band (which pins
+   `a0`). It replaces the divide-out refit as first built, which assumed
+   the sensor sees the product of the modes (a series chain) and on
+   modal-sum plants pulled the fits further off than no deflation (three
+   modes 38/55/85 Hz: 35.1 Hz ζ 0.39 and an unflagged `mzv` 25.6 Hz
+   "remaining 10 %" that really left 26 to 56 %). Now, with 4 mg noise:
+
+   | plant (truth) | fitted |
+   |---|---|
+   | series two-mass (45.77/0.049, 89.67/0.075) | 45.75/0.051, 89.91/0.076 |
+   | 40/0.06 (0.6) + 56/0.06 (0.4) | 39.98/0.062, 56.00/0.061 |
+   | 40/0.06 (0.6) + 50/0.06 (0.4) | 39.98/0.063, 50.00/0.061 |
+   | 35/0.06 (0.6) + 90/0.06 (0.4) | 34.98/0.063, 90.00/0.060 |
+   | 38/0.06 (0.5) + 55/0.05 (0.3) + 85/0.05 (0.2) | 37.98/0.062, 54.99/0.051, 85.00/0.050 |
+   | 38/0.06 (0.6) + 50/0.05 (0.3) + 62/0.05 (0.1) | 37.98/0.062, 49.99/0.051, 62.00/0.050 |
+   | antiresonance 40/0.05 (1.3) + 60/0.05 (-0.3) | 40.00/0.053, 60.01/0.052 (`c` negative) |
+   | single 48/0.3, 48/0.45 | 47.98/0.301, 47.94/0.452 |
+
+   The additive model fits the series chain within section 5's 3 % (its
+   damping is not proportional, so the model is close rather than
+   exact), so no product model is offered. The three-mode plant's
+   suggestion: item 1's table.
+
+   Each mode starts from its single-mode fit of `|H|` when that lies
+   within 5 % + ζ² of its peak (a broad mode peaks below `f_n`), else from
+   the peak (a strong neighbour pulls a weak mode's fit onto itself).
+   When the first joint fit is poor, it is repeated from those
+   frequencies and from the peaks with every damping at 0.03, 0.1 and 0.3
+   (at most seven starts) and the lowest misfit is kept. A mode the fit
+   puts on a bound is dropped and the rest refitted; so is the weaker of
+   two modes whose half-power bands overlap (collapsed onto one; review
+   finding 6).
+3. **Poorly resolved, unresolved, flagged** (review finding 2). A mode is
+   poorly resolved when the half-power damping of its isolated response
+   (the data with the delay, `a0` and the other modes removed, divided by
+   its `c_i`) disagrees with the fitted ζ by over 30 %, or when the joint
+   fit is poor: residual rms over the fitted bins above 6 % of the data's
+   rms (the test plants fit to 1.5 to 3 %; the misfits of the review's
+   failed cases were 10 to 40 %). The result is **unresolved** when a mode
+   is poorly resolved, two modes collapsed, or a peak merged into a
+   stronger one (within its ±30 %, so not started from) is still not
+   explained by the model (`|H|` over 1.1 times the model there; such a
+   peak is first tried as an added mode and kept if the fit keeps it and
+   improves). An unresolved result is `flagged`, and its config text gives
+   no remaining vibration: `// measured; the resonances are poorly
+   resolved, the remaining vibration is not known: check with a test
+   print`. Two modes 10 % apart with overlapping peaks, and a sensor
+   clipping at the peak, are unresolved (tests).
+4. **Orientation band** `[f_min, f_min + 3 Hz]`: 5 to 8 Hz for the
+   default sweep, as 3.6; a run narrowed to a higher `f_min` (3.8) is
+   still measured. Changed in review finding 4: as first built, the
+   direction came from the in-phase part of `S_uy` only, so the phase lag
+   near a mode counted as "not following" (`f_min` 20 with a 24 Hz mode:
+   refused, residual 42 %, with a perfect sensor). Now the direction is
+   the principal eigenvector of the explained matrix
+   `C = Σ Re(S_uy^* S_uy^T) / S_uu` over the band (phase-free; its sign
+   set in phase with `u`), `g0 = sqrt(dᵀ C d / Σ S_uu)` (the
+   energy-weighted rms `|H|` along `d`), and the residual
+   `1 - dᵀ C d / tr S_yy` (energy off the direction or not explained by
+   `u`, so a still or noise-only sensor stays near 100 %). `g1 = g0 /
+   g_model`, `g_model` the same rms gain of the fitted composite model at
+   unit scale. `f_min` 20 with a 24 Hz mode: residual 1.5 %, `g1` 1.03;
+   a 9 Hz mode with the default sweep: residual 7 % (as first built 23 %).
+5. **Peaks:** a local maximum is the highest usable bin within ±2 bins,
+   not the first or last usable bin; a peak within ±30 % of a stronger
+   accepted one is not started from (but see 3); at most four modes.
+6. **Refusals** (each a `Refusal` with an actionable message; nothing
+   panics): axis Z; band not `0 < f_min < f_max`, narrower than the
+   orientation band, or `f_max` above a quarter of the sample rate;
+   lengths differ; fewer than 2.5 segments of samples; a non-finite time,
+   sample or commanded value (with its index); timestamps not increasing
+   or closer than half the median interval; more than 1 % lost (an
+   interval over 1.5 nominal is a gap); fewer than 4 gap-free segments;
+   **lost samples left no gap-free stretch where the sweep covers the
+   orientation band** (review finding 5: the commanded motion over the
+   whole recording, gaps ignored, reaches the band, but no kept segment
+   does; as first built this read "the sweep must start at the lowest
+   frequency"); no commanded energy in the orientation band; "do not
+   follow the motion" (residual over 30 %, or nothing left after the
+   segment means: stuck, saturated, overflowing); **low gain** (`g0 <
+   0.5` with a clear direction: split from the attachment message, it
+   names the range setting and the mounting); "no usable response above
+   f" also when no mode is found and the usable bins end more than 10 %
+   of the band below `f_max`; **scale** also when no mode is found and
+   `g0` is outside 0.8 to 1.25 (a range error of 8 leaves a response no
+   mode fits, and "no resonance found" would mislead); "no resonance
+   found" otherwise. Every limit compares so that NaN refuses.
+7. **Config text:** `axis "x" { input-shaper "zv" frequency=48.0
+   damping=0.08 }   // measured, remaining vibration under 1 %, at most
+   7 % if the resonances are up to 5 % off`; when nothing passes, `;
+   above the 10 % target` is appended; unresolved: see 3. The
+   date comes from the caller (`config_text(Some(date))`), there being no
+   clock here. The candidates are scored at the printed precision (0.1 Hz,
+   0.01), so the pasted line is what was scored; the line loads with
+   `kiseki-config` and gives the same `ShaperConfig` (test).
+8. **Timing:** the rate is the median sample interval and the analysis
+   trusts the timestamps; the sensor's rate error is the tick regression's
+   business (slice 3/4). Wrong timestamps do not shift the result by
+   their error, they refuse it (review note 10): stamps 1 % off, with the
+   commanded acceleration evaluated at them, give "no usable response
+   above 33.3 Hz" (the commanded and the measured chirp drift apart and
+   coherence is lost); raw batch stamps (8 samples per tick, not fitted)
+   give "too many lost samples (60 %)". Slice 4's tick regression test
+   should check against these. Segments touching a gap are skipped as
+   written; with a chirp each gap costs about two segments, about 2.5 Hz of
+   the sweep. **"Up to 1 % tolerated" (section 4) holds for a few long
+   bursts, not for scattered losses:** 0.5 % in four bursts leaves the
+   mode within 1 %; random lost CAN batches of 8 samples on the 48 Hz plant
+   leave 66 segments at 0.2 %, 38 at 0.5 % (147 of 160 bins used, mode
+   within 1 %), and at 0.9 % no stretch covering 5 to 8 Hz (refused, with
+   the lost-samples message). Bean ksk-mmgc (gap handling).
+
+**Tests** (`cargo nextest run -p kiseki-machine -E 'test(/resonance::/)'`,
+42 tests, about 3.5 s together): the FFT against the direct DFT; timing
+and Welch on a scaled copy; the single-mode fit on exact model data; the
+joint fit on exact composite data (two modes, scale 1.1, 2 ms delay) and
+on bad input; the predicted vibration equal to `shaping::residual` for one
+mode and the weighted rms for two; the worst case never below a
+20 001-point maximum and at most 0.001 above; the suggestion rule at its
+boundaries (exactly 10 % passes, a nominal pass with a failing worst case
+does not, the shortest passing wins over a longer one that leaves less,
+none passing gives the least worst case flagged); X 48 Hz ζ 0.08 and Y
+37 Hz ζ 0.12; H1 against the analytic response (within 6 %); the series
+two-mass plant (truth from the roots of `det(M s² + C s + K)`); the
+modal-sum plants of 2 (`f_n` within 1 %, ζ within 0.01: errors seen at
+most 0.05 % and 0.003); broad modes; ζ 0.03; a 25 Hz mode (`g0` 1.08,
+`g1` 1.00); modes at 9, 12, 15 Hz and 24 Hz with `f_min` 20; the sensor
+rotated 30° about Z and upside down with gravity; a 1.9 ms sensor delay;
+scale 8, 1/8 and 1.1; 0.5 % and 3 % lost in bursts, 0.5 % and 0.9 % in
+random batches; every refusal, NaN limits included; the half-power flag;
+collapsed modes; unresolved results and their config text; nothing
+passing flagged; on the 48 Hz plant `zv` suggested over the longer shapers
+that leave less, with both numbers in the config comment; the suggested
+shaper applied with `shaping::impulses` to a corner on every plant (the
+real ringing at most the nominal score + 0.02, and with the plant's
+frequencies moved by -5 % and +5 % at most the worst case + 0.02; at most
+0.2 of unshaped; on a single mode equal to `residual` at the true mode
+within 0.002 + 5 %); the config line through the loader. All with 4 mg
+rms noise and 3.9 mg quantisation, seeded.
