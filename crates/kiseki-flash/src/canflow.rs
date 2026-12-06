@@ -215,7 +215,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
 /// Recovery for a board left waiting in Katapult on CAN.
 fn recover(iface: &str, uuid: &Uuid) -> String {
     format!(
-        "Recover: run the flash again with --katapult-uuid {} (on {iface}) while it waits (after a reset or power cycle \
+        "Recover: run the same command again with --katapult-uuid {} --yes (on {iface}) while it waits (after a reset or power cycle \
          reach Katapult by its double reset or button); if that fails the same way, flash it by hand with a debug probe \
          (fw/README.md), which does not depend on Katapult's replies",
         uuid_hex(uuid)

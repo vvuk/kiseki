@@ -17,6 +17,14 @@
 //! its own reply id that it did not send (another node with the same id)
 //! makes it drop its id. GET_CANBUS_ID answers its UUID. After COMPLETE the
 //! node is gone (the application starts).
+//!
+//! Erase stalls ([`SimKatapult::erase_stall`], with [`CanKatapult::clock`]
+//! set): while the node erases it loses every stream frame sent to it (its
+//! receive buffer is a few frames at most; losing all is the stricter
+//! case) and holds the reply of the command that stalled. The hook only
+//! runs when a frame arrives, so the held reply goes out with the node's
+//! answer to the first stream frame after the stall (the client's next
+//! resend), later than a real node would send it.
 
 use super::can::{
     ADMIN_ID, ADMIN_REPLY_ID, CMD_CLEAR, CMD_QUERY, CMD_SET_ID, KATAPULT_SET_ID, REPLY_NEED_ID,
@@ -62,6 +70,13 @@ pub struct CanKatapult {
     pub queries_answered: u32,
     /// Clear commands seen.
     pub clears_seen: u32,
+    /// The bus's clock: needed for erase stalls (without it they are
+    /// ignored).
+    pub clock: Option<kiseki_time::Clock>,
+    /// Stream frames lost while it was busy erasing.
+    pub lost_while_busy: u32,
+    busy_until: Option<std::time::Instant>,
+    held: Vec<CanFrame>,
     host_frames: u32,
     reply_frames: u32,
     /// Frames it sent itself on its reply id (not foreign when they come
@@ -82,6 +97,10 @@ impl CanKatapult {
             dropped_for_foreign: 0,
             queries_answered: 0,
             clears_seen: 0,
+            clock: None,
+            lost_while_busy: 0,
+            busy_until: None,
+            held: Vec::new(),
             host_frames: 0,
             reply_frames: 0,
             own_sent: 0,
@@ -101,7 +120,10 @@ impl CanKatapult {
         fresh.flash = std::mem::take(&mut self.dev.flash);
         fresh.canbus_id = Some(self.uuid);
         fresh.layout = self.dev.layout.clone();
+        fresh.erase_stall = self.dev.erase_stall;
         self.dev = fresh;
+        self.busy_until = None;
+        self.held.clear();
     }
 
     /// One frame seen on the bus; the frames the node sends in answer.
@@ -149,6 +171,17 @@ impl CanKatapult {
         if f.id != rx {
             return Vec::new();
         }
+        let now = self.clock.as_ref().map(kiseki_time::Clock::now);
+        // Released replies of a stall that is over go out first.
+        let mut frames = Vec::new();
+        if let (Some(t), Some(free)) = (now, self.busy_until) {
+            if t < free {
+                self.lost_while_busy += 1;
+                return Vec::new();
+            }
+            self.busy_until = None;
+            frames = std::mem::take(&mut self.held);
+        }
         let k = self.host_frames;
         self.host_frames += 1;
         let cut = self
@@ -156,7 +189,7 @@ impl CanKatapult {
             .iter()
             .any(|x| matches!(x, CanFault::CutOff(c) if k >= *c));
         if cut || self.faults.contains(&CanFault::DropHostFrame(k)) {
-            return Vec::new();
+            return frames;
         }
         let mut bytes = d.to_vec();
         if self.faults.contains(&CanFault::CorruptHostFrame(k))
@@ -165,7 +198,8 @@ impl CanKatapult {
             *b ^= 0xFF;
         }
         let out = self.dev.feed(&bytes);
-        let mut frames = Vec::new();
+        let stall = self.dev.take_stall();
+        let mut replies = Vec::new();
         for c in out.chunks(8) {
             let r = self.reply_frames;
             self.reply_frames += 1;
@@ -174,8 +208,15 @@ impl CanKatapult {
             }
             if let Some(fr) = CanFrame::new(tx, c) {
                 self.own_sent += 1;
-                frames.push(fr);
+                replies.push(fr);
             }
+        }
+        match now {
+            Some(t) if !stall.is_zero() => {
+                self.busy_until = Some(t + stall);
+                self.held = replies;
+            }
+            _ => frames.extend(replies),
         }
         if self.dev.completed {
             // The application starts: the node leaves the bus.

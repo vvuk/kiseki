@@ -12,11 +12,17 @@
 //! first bad frame is answered with one NACK, further bad frames get no
 //! reply until a valid frame has arrived; a corrupted length makes it wait
 //! for that many bytes. Flash: the application area is never erased as a
-//! whole; blocks are gathered into a page buffer, and a page is erased just
-//! before it is written (when a block of another page arrives, or at EOF).
-//! The first block must be at the application start.
+//! whole; an erase unit is erased when its first block arrives and it is not
+//! blank. The first block must be at the application start.
+//!
+//! Erase stalls (optional, [`SimKatapult::erase_stall`]): as Katapult on
+//! STM32 does (`docs/katapult-interface.md` "Flash erase and resends"), the
+//! first SEND_BLOCK of an erase unit whose flash is not blank (or one
+//! arriving after later blocks of its unit were written) erases it and
+//! makes the bootloader busy for the erase time; [`SimPort`] then holds or blocks
+//! the host's bytes and delays the reply until the stall ends.
 
-use super::client::Port;
+use super::client::{Port, SendError};
 use super::proto::{self, ConnectInfo, Scan, Scanner};
 use kiseki_time::Clock;
 use std::collections::BTreeSet;
@@ -51,8 +57,8 @@ pub struct SimKatapult {
     ram: std::collections::BTreeMap<u32, Vec<u8>>,
     scanner: Scanner,
     nack_armed: bool,
-    /// The page being gathered: (page index, its bytes).
-    page_buf: Option<(usize, Vec<u8>)>,
+    /// The page the last block went to (a change counts a page written).
+    last_page: Option<usize>,
     /// Pages erased (and written) in this session.
     pub erased: BTreeSet<usize>,
     /// Pages written in this session.
@@ -69,6 +75,18 @@ pub struct SimKatapult {
     /// GET_CANBUS_ID's UUID (Katapult on CAN); `None`: the command gets
     /// the error reply (a USB build).
     pub canbus_id: Option<[u8; 6]>,
+    /// Erase stalls: (erase unit in bytes, aligned on absolute addresses;
+    /// stall time). The first SEND_BLOCK at a unit's start whose unit is
+    /// not blank stalls the bootloader that long (an H723: 128 KiB, up to
+    /// 4 s). A resend of that block does not stall again.
+    pub erase_stall: Option<(u32, Duration)>,
+    /// Erase stalls taken.
+    pub stalls: u32,
+    /// Erases that destroyed blocks written earlier in this session (a
+    /// unit's first block arriving after later blocks of the unit). A
+    /// correct client keeps this at 0.
+    pub reerased: u32,
+    stall_owed: Duration,
 }
 
 impl SimKatapult {
@@ -91,7 +109,7 @@ impl SimKatapult {
             ram: std::collections::BTreeMap::new(),
             scanner: Scanner::new(),
             nack_armed: true,
-            page_buf: None,
+            last_page: None,
             erased: BTreeSet::new(),
             pages_written: 0,
             started: false,
@@ -100,7 +118,36 @@ impl SimKatapult {
             bad_frames: 0,
             nacks: 0,
             canbus_id: None,
+            erase_stall: None,
+            stalls: 0,
+            reerased: 0,
+            stall_owed: Duration::ZERO,
         }
+    }
+
+    /// The Manta M8P V2.0's Katapult as assumed here: STM32H723,
+    /// application at `0x0802_0000`, 64-byte blocks, 384 KiB of
+    /// application, erase stalls of `stall` at every 128 KiB sector.
+    pub fn h723(old: &[u8], stall: Duration) -> Self {
+        let mut k = Self::new(
+            ConnectInfo {
+                protocol: 0x0001_0000,
+                app_start: 0x0802_0000,
+                block_size: 64,
+                mcu: "stm32h723xx".into(),
+                version: "sim".into(),
+            },
+            384 * 1024,
+            2048,
+            old,
+        );
+        k.erase_stall = Some((128 * 1024, stall));
+        k
+    }
+
+    /// The stall the last [`SimKatapult::feed`] caused (taken once).
+    pub fn take_stall(&mut self) -> Duration {
+        std::mem::take(&mut self.stall_owed)
     }
 
     /// The SKR's Katapult as assumed here: G0B1, application at
@@ -124,17 +171,6 @@ impl SimKatapult {
     /// [`Scanner::discarding`]).
     pub fn discard_swallowed(&mut self) {
         self.scanner = Scanner::discarding();
-    }
-
-    fn flush(&mut self) {
-        if let Some((p, data)) = self.page_buf.take() {
-            // Erase just before writing, then program.
-            let at = p * self.page;
-            self.flash[at..at + self.page].fill(0xFF);
-            self.erased.insert(p);
-            self.flash[at..at + self.page].copy_from_slice(&data);
-            self.pages_written += 1;
-        }
     }
 
     fn ack(cmd: u8, results: &[u8]) -> Vec<u8> {
@@ -180,24 +216,54 @@ impl SimKatapult {
                 if !self.received.insert(addr) && self.refuse_rewrite {
                     return Self::error();
                 }
+                // Katapult's rule (docs/katapult-interface.md "Flash erase
+                // and resends"). A block at an erase unit's start: a blank
+                // unit is written; a block identical to the flash with the
+                // rest of the unit blank is acknowledged and ignored;
+                // otherwise the unit is erased (the stall) and written. Any
+                // other block: over blank flash it is written, identical it
+                // is acknowledged, different it gets the error reply.
+                let unit = match self.erase_stall {
+                    Some((u, _)) if u > 0 => u as usize,
+                    _ => self.page,
+                };
+                let at = o - o % unit;
+                let end = (at + unit).min(self.flash.len());
+                let blank = |f: &[u8]| f.iter().all(|&b| b == 0xFF);
+                let same = self.flash[o..o + bs] == *data;
+                let unit_start = o == at;
+                if unit_start {
+                    let rest_blank = blank(&self.flash[o + bs..end]);
+                    let ignore = same && rest_blank;
+                    if !ignore && !(blank(&self.flash[at..end])) {
+                        let base = start + at as u32;
+                        if self
+                            .received
+                            .range(base..base + (end - at) as u32)
+                            .any(|&a| a != addr)
+                        {
+                            // Blocks of this session are lost: the client
+                            // sent a unit start after later blocks of it.
+                            self.reerased += 1;
+                        }
+                        self.flash[at..end].fill(0xFF);
+                        if let Some((_, d)) = self.erase_stall {
+                            self.stalls += 1;
+                            self.stall_owed += d;
+                        }
+                    }
+                } else if !same && !blank(&self.flash[o..o + bs]) {
+                    return Self::error();
+                }
                 self.ram.insert(addr, data.to_vec());
                 self.started = true;
                 let p = o / self.page;
-                if self.page_buf.as_ref().is_some_and(|(q, _)| *q != p) {
-                    self.flush();
+                if self.last_page != Some(p) {
+                    self.last_page = Some(p);
+                    self.pages_written += 1;
                 }
-                let page = self.page;
-                let at = p * page;
-                let (_, buf) = self.page_buf.get_or_insert_with(|| {
-                    // A page written in this session keeps what it has;
-                    // an untouched one starts erased.
-                    let mut b = vec![0xFF; page];
-                    if self.erased.contains(&p) {
-                        b.copy_from_slice(&self.flash[at..at + page]);
-                    }
-                    (p, b)
-                });
-                buf[o - at..o - at + bs].copy_from_slice(data);
+                self.erased.insert(p);
+                self.flash[o..o + bs].copy_from_slice(data);
                 if self.layout.send_ack_addr {
                     Self::ack(proto::SEND_BLOCK, &addr.to_le_bytes())
                 } else {
@@ -205,7 +271,6 @@ impl SimKatapult {
                 }
             }
             proto::EOF => {
-                self.flush();
                 if self.layout.eof_count {
                     Self::ack(proto::EOF, &self.pages_written.to_le_bytes())
                 } else {
@@ -245,7 +310,6 @@ impl SimKatapult {
                 None => Self::error(),
             },
             proto::COMPLETE => {
-                self.flush();
                 self.completed = true;
                 Self::ack(proto::COMPLETE, &[])
             }
@@ -351,6 +415,15 @@ pub struct SimPort {
     inbox: Vec<(Instant, Vec<u8>)>,
     /// Latency of every reply.
     pub latency: Duration,
+    /// The bootloader is busy (erasing) until then and reads nothing.
+    busy_until: Option<Instant>,
+    /// Bytes sent while it was busy (frame index, bytes), read when it is
+    /// free again.
+    held: Vec<(u32, Vec<u8>)>,
+    /// While the bootloader is busy a send blocks (a USB write the device
+    /// NAKs) instead of being buffered: up to its wait, then
+    /// [`SendError::Timeout`].
+    pub blocking_writes: bool,
 }
 
 impl SimPort {
@@ -363,6 +436,58 @@ impl SimPort {
             sends: 0,
             inbox: Vec::new(),
             latency: Duration::from_millis(1),
+            busy_until: None,
+            held: Vec::new(),
+            blocking_writes: false,
+        }
+    }
+
+    /// The bootloader reads `b` (the host's frame `n`) at `t`: its reply
+    /// is scheduled, after any erase stall it causes.
+    fn deliver(&mut self, n: u32, b: &[u8], t: Instant) {
+        let mut reply = self.dev.feed(b);
+        let stall = self.dev.take_stall();
+        let t = if stall.is_zero() {
+            t
+        } else {
+            self.busy_until = Some(t + stall);
+            t + stall
+        };
+        if reply.is_empty() || self.has(&Fault::DropReply(n)) {
+            return;
+        }
+        if self.has(&Fault::CorruptReply(n)) {
+            let i = reply.len() - 4;
+            reply[i] ^= 0xFF;
+        }
+        let delay = self
+            .faults
+            .iter()
+            .find_map(|f| match f {
+                Fault::DelayReply(k, d) if *k == n => Some(*d),
+                _ => None,
+            })
+            .unwrap_or(Duration::ZERO);
+        let at = t + self.latency + delay;
+        if self.has(&Fault::DuplicateReply(n)) {
+            self.inbox.push((at + self.latency, reply.clone()));
+        }
+        self.inbox.push((at, reply));
+    }
+
+    /// Let the bootloader read what it held, for every stall over by `t`.
+    fn catch_up(&mut self, t: Instant) {
+        while let Some(free) = self.busy_until.filter(|&b| b <= t) {
+            self.busy_until = None;
+            let held = std::mem::take(&mut self.held);
+            let mut it = held.into_iter();
+            for (n, b) in it.by_ref() {
+                self.deliver(n, &b, free);
+                if self.busy_until.is_some() {
+                    break;
+                }
+            }
+            self.held.extend(it);
         }
     }
 
@@ -377,7 +502,7 @@ impl SimPort {
 }
 
 impl Port for SimPort {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn send(&mut self, bytes: &[u8], wait: Duration) -> Result<(), SendError> {
         let n = self.sends;
         self.sends += 1;
         let cut = self
@@ -398,54 +523,61 @@ impl Port for SimPort {
         if self.has(&Fault::TruncateSend(n)) {
             b.truncate(b.len() / 2);
         }
-        let mut reply = self.dev.feed(&b);
-        if reply.is_empty() || self.has(&Fault::DropReply(n)) {
-            return Ok(());
+        let now = self.clock.now();
+        self.catch_up(now);
+        if let Some(free) = self.busy_until {
+            if !self.blocking_writes {
+                self.held.push((n, b));
+                return Ok(());
+            }
+            let until = free.min(now + wait);
+            self.clock.sleep_until(until);
+            if until < free {
+                return Err(SendError::Timeout);
+            }
+            self.catch_up(until);
         }
-        if self.has(&Fault::CorruptReply(n)) {
-            let i = reply.len() - 4;
-            reply[i] ^= 0xFF;
-        }
-        let delay = self
-            .faults
-            .iter()
-            .find_map(|f| match f {
-                Fault::DelayReply(k, d) if *k == n => Some(*d),
-                _ => None,
-            })
-            .unwrap_or(Duration::ZERO);
-        let at = self.clock.now() + self.latency + delay;
-        if self.has(&Fault::DuplicateReply(n)) {
-            self.inbox.push((at + self.latency, reply.clone()));
-        }
-        self.inbox.push((at, reply));
+        let now = self.clock.now();
+        self.deliver(n, &b, now);
         Ok(())
     }
 
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
         let end = self.clock.now() + wait;
-        let first = self
-            .inbox
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, (t, _))| *t)
-            .map(|(i, (t, _))| (i, *t));
-        match first {
-            Some((i, t)) if t <= end => {
-                self.clock.sleep_until(t);
-                let (_, mut bytes) = self.inbox.remove(i);
-                let n = bytes.len().min(buf.len());
-                buf[..n].copy_from_slice(&bytes[..n]);
-                if n < bytes.len() {
-                    let rest = bytes.split_off(n);
-                    self.inbox.push((t, rest));
+        loop {
+            let first = self
+                .inbox
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(i, (t, _))| (i, *t));
+            // A stall that ends before the next reply: the bootloader reads
+            // what it held then.
+            if let Some(free) = self.busy_until
+                && free <= end
+                && first.is_none_or(|(_, t)| free < t)
+            {
+                self.clock.sleep_until(free);
+                self.catch_up(free);
+                continue;
+            }
+            return match first {
+                Some((i, t)) if t <= end => {
+                    self.clock.sleep_until(t);
+                    let (_, mut bytes) = self.inbox.remove(i);
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    if n < bytes.len() {
+                        let rest = bytes.split_off(n);
+                        self.inbox.push((t, rest));
+                    }
+                    Ok(n)
                 }
-                Ok(n)
-            }
-            _ => {
-                self.clock.sleep_until(end);
-                Ok(0)
-            }
+                _ => {
+                    self.clock.sleep_until(end);
+                    Ok(0)
+                }
+            };
         }
     }
 }

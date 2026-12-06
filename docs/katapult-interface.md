@@ -227,7 +227,7 @@ depends on. None is verified on hardware yet (hardware tests 231, 232).
 | COMPLETE in a session with nothing written (after a CONNECT mismatch, a failed read-back check or an interrupt before the first block) is accepted and starts the old application | **assumption**; the messages say "should start" | no |
 | REQUEST_BLOCK returns the flash's contents (not a buffer of what was sent) | **assumption** (question 4); the read-back is an early diagnostic only, the come-back check proves the write | no |
 | bytes that are not `0x01` outside a frame are dropped without a reply (the filler before a resend relies on it) | our reading of "drop bytes up to the next `0x01`" | no |
-| no whole-area erase; each page erased just before it is written | user statement 2026-12-01 | no |
+| no whole-area erase; each page or sector erased inside the SEND_BLOCK of its first block, unless already blank; the reply comes after the erase, and nothing is served meanwhile (up to 4 s on the H723) | user statement 2026-12-01; `src/stm32/flash.c` (section "Flash erase and resends") | no; hwtest 271 failed on it before ksk-n7vv |
 | USB id `1d50:6177` (default; configurable at Katapult build time), CDC-ACM | `src/Kconfig`, README (section "USB enumeration") | no |
 | the USB device appears on the same port path after the reset, within 10 s | assumption (same physical port) | no |
 | the MCU string contains the chip name to its line (`stm32g0b1`) | **not in the recorded facts**: guess, question to the user | no |
@@ -258,7 +258,7 @@ hardware test 229), which does not depend on any of these assumptions.
 | 2 | CONNECT takes no payload; its reply is [echo][version][application start][block size][MCU NUL version] | `assumed::CONNECT_*`, `proto::ConnectInfo::parse` | no ACK, an error reply, or misparsed facts: the CONNECT checks refuse, COMPLETE, nothing written: **safe** (unless a shifted word happens to equal the application start and a valid block size) | 231 |
 | 3 | REQUEST_BLOCK's reply is [echo][address][exactly one block]; SEND_BLOCK's is [echo][address]; EOF's is [echo] with or without a page count | `assumed::BLOCK_ADDR_WORD`, `REQUEST_DATA_AT`, `EOF_PAGES_WORD`; `client::match_ack`, `request_block`, `eof` | REQUEST_BLOCK: found by the read-back check before any write, COMPLETE, nothing written: **safe**. EOF: any layout is accepted. SEND_BLOCK: found at the first block, at once (an acknowledgement carrying an address never sent): the first page is already erased, so the board has **no runnable application** and waits in Katapult, bootloader intact, COMPLETE not sent; `--port` fails the same way; recover with the debug probe | 231 (by its first lines) |
 | 4 | REQUEST_BLOCK reads the flash, not a buffer, and is answered before EOF as well as after it | `assumed::READ_BACK_AFTER_EOF`; the read-back check before writing; the read-back after EOF | a buffer: the read-back after the write proves nothing (the come-back check, which requires the new image to boot and report the build hash just built, is what proves the write and still catches a write that did not take); REQUEST_BLOCK refused before EOF: the read-back check fails, nothing written, **safe** | 231 step "first block" (the read-back check describes the first block: the old image's vector table means it reads flash) |
-| 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
+| 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted. **Answered by the source** (2026-12-05, "Flash erase and resends"): on STM32 an identical resend is acknowledged without writing; a different block where one is written gets the error reply | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
 | 6 | Katapult rejects an address past its flash; it reports no flash size | `kiseki_board::model::Mcu::window_end_kib` (the chip's flash end: Kiseki assumes a Katapult built for the whole flash, "STM32H723" above; the one source of the writable window, used by the firmware's flash budget and memory.x, the `--print` plan and the flash step); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written). A Katapult built for less than the chip's flash (a default H723 one) is sent such an address: if it rejects it, the write fails part-way and the board waits in Katapult with no runnable application (rebuild Katapult for the whole flash); if it does not, the result is unknown | — |
 
 Four more for Katapult on CAN (flash slice 4, ksk-z91r; questions 7 to
@@ -300,6 +300,46 @@ not shown). Documentation only, no source.
 | ACK `0xA0` (payload begins with the 4-byte command echo); NACK `0xF1` (malformed, retry); error `0xF2`; busy `0xF3`; the last three carry no payload | protocol.md | doc |
 | CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | **unknown**; to read from the README (or minimal source) before a CAN client is built |
 | Katapult does not erase the application area; it wipes one page/sector just before it writes it | user statement 2026-12-01 | user-stated, **not verified by us** |
+
+### Flash erase and resends (2026-12-05, ksk-n7vv)
+
+Read 2026-12-05 from `github.com/Arksine/katapult` (default branch,
+commit `3b973a48`): `protocol.md` (silent on erasing and timing), then,
+where it is silent, the minimum of the source: `src/flashcmd.c` (the
+SEND_BLOCK and EOF handlers) and `src/stm32/flash.c` (the STM32 block
+write). For interface facts only, as the exception allows; no code,
+structure or comments copied. Prompted by hardware test 271: the Manta M8P
+V2.0 (STM32H723) failed at the first block with a USB write timeout.
+
+| fact | source | basis |
+|---|---|---|
+| A SEND_BLOCK is handled to the end before anything else is read: the reply is sent after the block (and any erase) is done | `src/flashcmd.c` (the handler calls the flash write, then replies) | src |
+| Erase unit ("page") per STM32 family: H7 128 KiB (every sector); F2/F4 16 KiB below `0x0801_0000`, 64 KiB to `0x0802_0000`, 128 KiB above; G0/G4 2 KiB; F0/F1 1 or 2 KiB | `src/stm32/flash.c` (page size by address and family) | src |
+| A page is erased only when a SEND_BLOCK arrives for the page's first block and the page is not already blank (all `0xFF`); then that block is written. Other blocks are written into the erased page without erasing. No whole-area erase. So the H723 stalls at the first block of every 128 KiB sector that held data (the Manta's window `0x0802_0000..0x0808_0000`: up to three stalls), not once | `src/stm32/flash.c` (erase check in the block write) | src |
+| The erase is a busy wait on the flash controller inside the command handler; on the H7 the controller's sector erase. While it runs Katapult serves no command (USB OUT transfers are not taken, so the host's writes back up; CAN frames beyond the controller's buffer are lost) | `src/stm32/flash.c` (waits on the busy flags) | src; that USB and CAN go unserved follows from the single command loop, **not observed** |
+| H723 sector erase time: 128 KiB, x8 parallelism 2 s typical, 4 s maximum; x16 1.8/3.6 s; x32 1.1/2.2 s | DS13313 Rev 5 (STM32H723xE/G datasheet), Table 44 "Flash memory programming", p. 122 | datasheet |
+| A resend of the page's first block, identical to what was written, with the rest of the page still blank: acknowledged, not written again (no second erase) | `src/stm32/flash.c` ("retransmitted request" case) | src |
+| A resend of any other block identical to what is written: acknowledged, not written again | `src/stm32/flash.c` | src |
+| A block written in the page that differs from the one sent: the error reply (an out-of-order write); a page-start block that differs where the page holds data: the page is erased again | `src/stm32/flash.c` | src: so a resend must be the same bytes for the same address, and a page-start block must never be resent after later blocks of its page were written (the client never does: a block is resent only until it is acknowledged, before the next is sent, and the stream keeps order) |
+| A SEND_BLOCK address not aligned to the block size, or below the application start: the error reply | `src/flashcmd.c`, `src/stm32/flash.c` | src |
+| EOF erases and writes nothing on STM32 (it reports the count of pages started); COMPLETE replies, then starts the application 100 ms later | `src/flashcmd.c` | src |
+| REQUEST_BLOCK reads the flash itself (open question 4) | `src/flashcmd.c` (reads from the application flash) | src; the client still treats the read-back as a diagnostic only |
+
+What the client does with this (`katapult/client.rs`, ksk-n7vv): a command
+is given up only when nothing acceptable came back for 10 s since its first
+send (`Retry::stall_bound`, more than twice the H723's 4 s maximum, the
+slowest erase of any supported chip); resends after a timeout are spaced
+0.5 s, 1 s, then 2 s (at most 8 sends), each the same frame for the same
+address, so Katapult acknowledges the duplicates; a send that blocks (the
+USB write backed up while Katapult erases) is waited on up to the same
+bound (the serial port is non-blocking and every write has its own
+timeout) and is not a link failure. On CAN a busy node does not hold the
+host's sends back; what it loses is resent. Past the bound the run fails
+with "no reply from Katapult to SEND_BLOCK for 10.0 s", the block and its
+address, and the board waits in Katapult (run the same command again with
+`--port <node> --yes`, or `--katapult-uuid <uuid> --yes` on CAN). Tested
+on the simulated Katapult (`SimKatapult::erase_stall`, buffered and
+blocking writes, CAN); not yet on hardware (hardware test 271 again).
 
 ### Frame and CRC: user-provided description (2026-12-01)
 

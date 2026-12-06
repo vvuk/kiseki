@@ -31,18 +31,31 @@ use kiseki_time::Clock;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+/// Why a send did not complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// Not every byte was taken within the wait: the bootloader is not
+    /// reading (busy, as during a flash erase, or gone). Not a link
+    /// failure by itself; some of the bytes may have gone out.
+    Timeout,
+    /// The link failed.
+    Link(String),
+}
+
 /// A byte link to the bootloader (a raw serial port, or a simulated one).
 pub trait Port {
-    /// Send bytes.
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
+    /// Send bytes, waiting at most `wait` for the link to take them all
+    /// (a bootloader busy erasing flash stops reading, and a USB write
+    /// then blocks: [`SendError::Timeout`]).
+    fn send(&mut self, bytes: &[u8], wait: Duration) -> Result<(), SendError>;
     /// Bytes that arrive within `wait` (0: none arrived). Returns as soon as
     /// any arrive.
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String>;
 }
 
 impl<P: Port + ?Sized> Port for Box<P> {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        (**self).send(bytes)
+    fn send(&mut self, bytes: &[u8], wait: Duration) -> Result<(), SendError> {
+        (**self).send(bytes, wait)
     }
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
         (**self).recv(buf, wait)
@@ -50,17 +63,32 @@ impl<P: Port + ?Sized> Port for Box<P> {
 }
 
 /// Retry limits (PROPOSED values).
+///
+/// A command is given up only when nothing acceptable came back for
+/// [`Retry::stall_bound`] since it was first sent (or when NACK, busy and
+/// error replies used up [`Retry::attempts`]). Katapult on STM32 erases a
+/// flash page or sector inside the SEND_BLOCK of its first block and does
+/// not serve the link meanwhile: up to 4 s for a 128 KiB H723 sector
+/// (`docs/katapult-interface.md` "Flash erase and resends"), so a missing
+/// reply is resent but never ends the command before the bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retry {
-    /// How long one attempt waits for its reply.
+    /// How long the first attempt waits for its reply; each later wait
+    /// after a timeout doubles, up to four times this.
     pub reply_timeout: Duration,
-    /// Sends of one frame before the command fails (the first and the
-    /// resends). A corrupted length costs one timeout: the filler before
-    /// the resend completes the frame that waits, so the resend is read on
-    /// its own. 8 leaves room for several faults.
+    /// Sends of one frame (the first and the resends) at most. A corrupted
+    /// length costs one timeout: the filler before the resend completes
+    /// the frame that waits, so the resend is read on its own. 8 leaves
+    /// room for several faults.
     pub attempts: u32,
     /// Pause before resending after a busy reply.
     pub busy_pause: Duration,
+    /// The longest a command may go without an acceptable reply, and the
+    /// longest a send may block, before the bootloader counts as gone:
+    /// covers the slowest flash erase of any supported chip (H723 128 KiB
+    /// sector, 4 s max at x8 parallelism, DS13313 Rev 5 Table 44) with
+    /// more than twice that as margin.
+    pub stall_bound: Duration,
 }
 
 impl Default for Retry {
@@ -69,9 +97,13 @@ impl Default for Retry {
             reply_timeout: Duration::from_millis(500),
             attempts: 8,
             busy_pause: Duration::from_millis(50),
+            stall_bound: STALL_BOUND,
         }
     }
 }
+
+/// [`Retry::stall_bound`]'s default.
+pub const STALL_BOUND: Duration = Duration::from_secs(10);
 
 /// Why a command failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +123,18 @@ pub enum KError {
     Refused {
         /// The command.
         command: u8,
+    },
+    /// Nothing acceptable came back (and no send got through) for the
+    /// whole [`Retry::stall_bound`]: longer than any flash erase.
+    Silent {
+        /// The command.
+        command: u8,
+        /// How long it went without a reply.
+        waited: Duration,
+        /// Sends made.
+        sends: u32,
+        /// What was seen (timeouts, a blocked send).
+        seen: String,
     },
     /// The link failed.
     Link(String),
@@ -128,6 +172,18 @@ impl std::fmt::Display for KError {
                     command_name(*command)
                 )
             }
+            KError::Silent {
+                command,
+                waited,
+                sends,
+                seen,
+            } => write!(
+                f,
+                "no reply from Katapult to {} for {:.1} s, longer than any flash erase \
+                 ({sends} sends: {seen})",
+                command_name(*command),
+                waited.as_secs_f64()
+            ),
             KError::Link(e) => write!(f, "link: {e}"),
             KError::Bad(e) => write!(f, "bad reply: {e}"),
             KError::Layout {
@@ -174,6 +230,9 @@ pub struct Stats {
     pub errors: u32,
     /// Fillers sent before a resend after a timeout.
     pub fillers: u32,
+    /// Sends still blocked when the stall bound ran out (the bootloader
+    /// not reading).
+    pub blocked_sends: u32,
 }
 
 /// A session with one bootloader.
@@ -238,21 +297,50 @@ impl<P: Port> Client<P> {
         let mut error_seen = false;
         let mut resent_after_error = false;
         let mut filler = false;
-        for attempt in 0..self.retry.attempts {
-            if attempt > 0 {
-                self.stats.resends += 1;
-                resent_after_error |= error_seen;
+        let first = self.clock.now();
+        let deadline = first + self.retry.stall_bound;
+        let mut sends = 0u32;
+        let mut timeouts = 0u32;
+        let silent = |c: &Self, sends: u32, seen: &[&str]| KError::Silent {
+            command: cmd,
+            waited: c.clock.now().saturating_duration_since(first),
+            sends,
+            seen: seen.join(", "),
+        };
+        loop {
+            if sends < self.retry.attempts {
+                if sends > 0 {
+                    self.stats.resends += 1;
+                    resent_after_error |= error_seen;
+                }
+                if filler {
+                    // After a timeout: a frame of ours whose length byte was
+                    // corrupted may still be waiting for its bytes in the
+                    // bootloader; the filler completes it (assumed::FILLER).
+                    if !self.send_by(&assumed::FILLER, deadline)? {
+                        seen.push("send blocked");
+                        return Err(silent(self, sends, &seen));
+                    }
+                    self.stats.fillers += 1;
+                }
+                // A send that blocks (the bootloader erasing, not reading)
+                // waits up to the same bound as a missing reply.
+                if !self.send_by(&frame, deadline)? {
+                    seen.push("send blocked");
+                    return Err(silent(self, sends, &seen));
+                }
+                sends += 1;
+                self.stats.sent += 1;
             }
-            if filler {
-                // After a timeout: a frame of ours whose length byte was
-                // corrupted may still be waiting for its bytes in the
-                // bootloader; the filler completes it (assumed::FILLER).
-                self.port.send(&assumed::FILLER).map_err(KError::Link)?;
-                self.stats.fillers += 1;
-            }
-            self.port.send(&frame).map_err(KError::Link)?;
-            self.stats.sent += 1;
-            let end = self.clock.now() + self.retry.reply_timeout;
+            // Resends are spaced out (0.5 s, 1 s, then 2 s): a bootloader
+            // busy erasing gets few duplicates; once every send is used,
+            // wait for the rest of the bound.
+            let wait = if sends < self.retry.attempts {
+                self.retry.reply_timeout * (1u32 << timeouts.min(2))
+            } else {
+                self.retry.stall_bound
+            };
+            let end = (self.clock.now() + wait).min(deadline);
             let outcome = 'wait: loop {
                 while let Some(s) = self.scanner.next_frame() {
                     let Scan::Frame(f) = s else { continue };
@@ -297,14 +385,37 @@ impl<P: Port> Client<P> {
                 let n = self.port.recv(&mut buf, left).map_err(KError::Link)?;
                 self.scanner.push(&buf[..n]);
             };
-            filler = outcome == "timeout" || outcome == "error reply";
             seen.push(outcome);
+            let timed_out = outcome == "timeout" || outcome == "error reply";
+            filler = timed_out;
+            if timed_out {
+                timeouts += 1;
+                if self.clock.now() >= deadline {
+                    return Err(silent(self, sends, &seen));
+                }
+            } else if sends >= self.retry.attempts {
+                return Err(KError::NoReply {
+                    command: cmd,
+                    attempts: sends,
+                    seen: seen.join(", "),
+                });
+            }
         }
-        Err(KError::NoReply {
-            command: cmd,
-            attempts: self.retry.attempts,
-            seen: seen.join(", "),
-        })
+    }
+
+    /// Send `bytes`, waiting until `deadline` at most for the link to take
+    /// them (`Ok(false)`: still not all taken then). A blocked send is the
+    /// bootloader not reading, not a link failure.
+    fn send_by(&mut self, bytes: &[u8], deadline: std::time::Instant) -> Result<bool, KError> {
+        let wait = deadline.saturating_duration_since(self.clock.now());
+        match self.port.send(bytes, wait) {
+            Ok(()) => Ok(true),
+            Err(SendError::Link(e)) => Err(KError::Link(e)),
+            Err(SendError::Timeout) => {
+                self.stats.blocked_sends += 1;
+                Ok(false)
+            }
+        }
     }
 
     /// Whether an acknowledgement of `cmd` with `results` answers the

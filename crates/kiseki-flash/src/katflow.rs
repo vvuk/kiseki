@@ -374,7 +374,7 @@ fn wait_for_katapult(
 /// assumption about Katapult's replies.
 fn recover(node: &Path) -> String {
     format!(
-        "Recover: run the flash again with --port {} while it waits (after a reset or power cycle reach Katapult by its \
+        "Recover: run the same command again with --port {} --yes while it waits (after a reset or power cycle reach Katapult by its \
          double reset or button); if that fails the same way, flash with the debug probe: the same `cargo build-fw ... --flash` \
          command with `--flash-method probe-rs --dead-board` (hardware test 229), which does not depend on Katapult's replies",
         node.display()
@@ -560,9 +560,11 @@ pub(crate) fn write_session(
                     ))
                 }
                 Stage::Writing { done, total } => in_bootloader(format!(
-                    "{head} at block {} of {total} ({}): {name} holds a PARTIAL image and waits in Katapult on {at}; \
-                     the bootloader itself is intact. It will not run a usable image until flashed again.{note} {again}",
+                    "{head} at block {} of {total}, address {:#010x} ({}): {name} holds a PARTIAL image and waits in \
+                     Katapult on {at}; the bootloader itself is intact. It will not run a usable image until flashed \
+                     again.{note} {again}",
                     done + 1,
+                    info.app_start as usize + done * block,
                     e.why
                 )),
                 Stage::Verifying => in_bootloader(format!(

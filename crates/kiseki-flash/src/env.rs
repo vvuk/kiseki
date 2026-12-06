@@ -612,6 +612,7 @@ impl Env for SystemEnv {
             .timeout(Duration::from_millis(10))
             .open_native()
             .map_err(|e| format!("{shown}: {e}"))?;
+        set_nonblocking(&port).map_err(|e| format!("{shown}: {e}"))?;
         Ok(Box::new(RawPort { port, _own: own }))
     }
 
@@ -662,8 +663,12 @@ struct RawPort {
 }
 
 impl crate::katapult::client::Port for RawPort {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.port.write_all(bytes).map_err(|e| e.to_string())
+    fn send(
+        &mut self,
+        bytes: &[u8],
+        wait: Duration,
+    ) -> Result<(), crate::katapult::client::SendError> {
+        send_bounded(&mut self.port, bytes, wait)
     }
 
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
@@ -671,12 +676,80 @@ impl crate::katapult::client::Port for RawPort {
         self.port
             .set_timeout(wait.max(Duration::from_millis(1)))
             .map_err(|e| e.to_string())?;
-        match self.port.read(buf) {
-            Ok(n) => Ok(n),
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
-            Err(e) => Err(e.to_string()),
+        read_result(self.port.read(buf))
+    }
+}
+
+/// A read's result for [`Port::recv`]: a timeout or an interrupted read (a
+/// signal, so Ctrl-C) is "nothing arrived" (the caller's wait loop
+/// recomputes the time left), not a link failure.
+fn read_result(r: std::io::Result<usize>) -> Result<usize, String> {
+    match r {
+        Ok(n) => Ok(n),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(0)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Switch `port` to non-blocking mode: a write then takes what fits and
+/// returns instead of blocking (without it a `write` that has begun waits
+/// for the whole buffer however long the device does not read, past any
+/// timeout); reads still wait in poll for serialport's timeout.
+fn set_nonblocking(port: &serialport::TTYPort) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let fd = port.as_raw_fd();
+    let fl = nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL).map_err(std::io::Error::from)?;
+    let fl = nix::fcntl::OFlag::from_bits_truncate(fl) | nix::fcntl::OFlag::O_NONBLOCK;
+    nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFL(fl)).map_err(std::io::Error::from)?;
+    Ok(())
+}
+
+/// Write all of `bytes` to `port` (non-blocking, [`set_nonblocking`])
+/// within `wait`, with the port's timeout
+/// set explicitly for every write (a `recv` leaves it as low as 1 ms). A
+/// write still blocked at the end is [`SendError::Timeout`]: Katapult busy
+/// erasing flash does not read, the USB OUT transfer is NAKed and the
+/// kernel's buffer fills; that is not a link failure.
+///
+/// [`SendError::Timeout`]: crate::katapult::client::SendError::Timeout
+fn send_bounded(
+    port: &mut serialport::TTYPort,
+    bytes: &[u8],
+    wait: Duration,
+) -> Result<(), crate::katapult::client::SendError> {
+    use crate::katapult::client::SendError;
+    use serialport::SerialPort as _;
+    let clock = kiseki_time::current();
+    let end = clock.now() + wait;
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let left = end.saturating_duration_since(clock.now());
+        if left.is_zero() {
+            return Err(SendError::Timeout);
+        }
+        port.set_timeout(left.max(Duration::from_millis(1)))
+            .map_err(|e| SendError::Link(e.to_string()))?;
+        match port.write(rest) {
+            Ok(0) => return Err(SendError::Link("the port took no bytes".into())),
+            Ok(n) => rest = &rest[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(SendError::Link(e.to_string())),
         }
     }
+    Ok(())
 }
 
 /// A SocketCAN socket as a [`crate::katapult::can::CanPort`].
@@ -834,5 +907,57 @@ where
             }
             return Ok(st);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{send_bounded, set_nonblocking};
+    use crate::katapult::client::SendError;
+    use std::time::Duration;
+
+    /// A reader that does not read (Katapult erasing): the write blocks
+    /// once the pty's buffer is full and ends as a timeout after its wait,
+    /// not as a link failure. A reader that drains lets a large write
+    /// through.
+    #[test]
+    fn a_blocked_write_is_a_timeout_not_a_link_failure() {
+        use std::io::Read;
+        let (mut master, mut slave) = serialport::TTYPort::pair().unwrap();
+        set_nonblocking(&slave).unwrap();
+        let big = vec![0x55u8; 1 << 20];
+        let r = send_bounded(&mut slave, &big, Duration::from_millis(100));
+        assert_eq!(r, Err(SendError::Timeout));
+        // Drain on another thread: the next write completes.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let j = kiseki_time::Clock::real()
+            .spawn("drain", move || {
+                use serialport::SerialPort as _;
+                master.set_timeout(Duration::from_millis(10)).unwrap();
+                let mut buf = [0u8; 4096];
+                while !s2.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = master.read(&mut buf);
+                }
+            })
+            .unwrap();
+        let r = send_bounded(&mut slave, &big[..64 * 1024], Duration::from_secs(20));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        j.join().unwrap();
+        assert_eq!(r, Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod read_result_tests {
+    use super::read_result;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn an_interrupted_read_is_not_a_link_failure() {
+        assert_eq!(read_result(Ok(5)), Ok(5));
+        assert_eq!(read_result(Err(ErrorKind::Interrupted.into())), Ok(0));
+        assert_eq!(read_result(Err(ErrorKind::TimedOut.into())), Ok(0));
+        assert!(read_result(Err(Error::other("gone"))).is_err());
     }
 }

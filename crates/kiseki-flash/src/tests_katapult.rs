@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::env::{BoardState, Env, ExtCommand, Session};
-use crate::katapult::client::Port;
+use crate::katapult::client::{Port, SendError};
 use crate::katapult::sim::{Fault, SimKatapult, SimPort};
 use crate::usb::TtyDevice;
 use kiseki_proto::identity::Identity;
@@ -161,9 +161,9 @@ struct FPort {
 }
 
 impl Port for FPort {
-    fn send(&mut self, b: &[u8]) -> Result<(), String> {
+    fn send(&mut self, b: &[u8], wait: Duration) -> Result<(), SendError> {
         let p = self.port.as_mut().unwrap();
-        p.send(b)?;
+        p.send(b, wait)?;
         let n = p.sends();
         let done = p.dev.completed;
         let mut s = self.s.borrow_mut();
@@ -1047,4 +1047,50 @@ fn prebuilt_image_with_a_far_segment_is_refused_without_a_large_allocation() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("past the end of flash"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
+}
+
+/// hwtest 271 through the whole flow: Katapult stalls 4 s on the first
+/// SEND_BLOCK of each erase unit (here every 2 KiB page holding the old
+/// image, standing in for the H723's 128 KiB sectors); the flash succeeds.
+#[test]
+fn erase_stalls_are_waited_out_by_the_flow() {
+    for blocking in [false, true] {
+        let mut f = KFake::new();
+        {
+            let mut s = f.s.borrow_mut();
+            let p = s.port.as_mut().unwrap();
+            p.dev.erase_stall = Some((2048, Duration::from_secs(4)));
+            p.blocking_writes = blocking;
+        }
+        run(&mut f).unwrap_or_else(|e| panic!("blocking {blocking}: {e}"));
+        let dev = f.dev();
+        assert_eq!(dev.image(3000), image().as_slice());
+        assert!(dev.stalls >= 1, "blocking {blocking}");
+        assert_eq!(dev.reerased, 0, "blocking {blocking}");
+    }
+}
+
+/// A Katapult silent past the bound mid-flash: the message names the
+/// block, its address, the time waited, that the board waits in Katapult,
+/// and the command to run again.
+#[test]
+fn a_stall_past_the_bound_says_where_and_how_to_retry() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.erase_stall = Some((2048, Duration::from_secs(30)));
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    let m = &e.message;
+    assert!(
+        m.starts_with("flash failed at block 1 of 47, address 0x08002000 (no reply from Katapult to SEND_BLOCK for 10.0 s"),
+        "{m}"
+    );
+    assert!(
+        m.contains("PARTIAL image") && m.contains("waits in Katapult"),
+        "{m}"
+    );
+    assert!(
+        m.contains("run the same command again with --port /dev/ttyACM1 --yes"),
+        "{m}"
+    );
+    assert!(!f.dev().completed);
 }

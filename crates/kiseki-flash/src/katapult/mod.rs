@@ -17,11 +17,13 @@ pub mod sim;
 
 #[cfg(test)]
 mod tests {
-    use super::client::{Client, Stage, transfer};
+    use super::client::{Client, KError, Stage, transfer};
     use super::sim::{Fault, SimKatapult, SimPort};
     use kiseki_time::World;
+    use std::time::Duration;
 
     const START: u32 = 0x0800_2000;
+    const H7_START: u32 = 0x0802_0000;
 
     fn image(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
@@ -152,25 +154,169 @@ mod tests {
         let (c, r) = run(&img, vec![Fault::CutOff(20)], |_| {});
         let e = r.unwrap_err();
         assert!(matches!(e.stage, Stage::Writing { done: 19, .. }), "{e:?}");
-        assert!(e.why.contains("after 8 attempts"), "{}", e.why);
-        // bounded: the failing command was sent exactly `attempts` times
-        assert_eq!(c.stats.sent, 20 + 8);
+        assert!(
+            e.why
+                .contains("no reply from Katapult to SEND_BLOCK for 10.0 s"),
+            "{}",
+            e.why
+        );
+        assert!(
+            matches!(e.error, Some(KError::Silent { sends: 7, .. })),
+            "{e:?}"
+        );
+        // bounded: the resends are spaced 0.5, 1, 2, 2, 2, 2 s inside the
+        // 10 s bound: 7 sends of the failing block
+        assert_eq!(c.stats.sent, 20 + 7);
         let (got, dev) = written(c, img.len());
         assert_ne!(got, img, "partial image, reported as a failure");
         assert!(!dev.completed);
     }
 
     #[test]
-    fn every_frame_lost_fails_with_the_budget() {
+    fn every_frame_lost_fails_at_the_stall_bound() {
         let clock = World::new(1);
         let mut port = SimPort::new(SimKatapult::skr(&[]), clock.clone());
         port.faults = vec![Fault::CutOff(0)];
         let mut c = Client::new(port, clock.clone());
         let t0 = clock.now();
         let e = c.connect().unwrap_err();
-        assert!(e.to_string().contains("8 attempts"));
-        // 8 attempts of 500 ms
-        assert_eq!(clock.now() - t0, std::time::Duration::from_millis(4000));
+        assert!(e.to_string().contains("for 10.0 s"), "{e}");
+        assert_eq!(clock.now() - t0, Duration::from_secs(10));
+        assert_eq!(c.stats.sent, 7);
+    }
+
+    /// Replies that answer but refuse to serve (busy, as NACKs would) use
+    /// up the attempts at once: a live bootloader that never takes the
+    /// command fails without waiting for the stall bound.
+    #[test]
+    fn busy_replies_use_up_the_attempts() {
+        let clock = World::new(1);
+        let mut dev = SimKatapult::skr(&[]);
+        dev.busy = 100;
+        let mut c = Client::new(SimPort::new(dev, clock.clone()), clock.clone());
+        let t0 = clock.now();
+        let e = c.connect().unwrap_err();
+        assert!(matches!(e, KError::NoReply { attempts: 8, .. }), "{e:?}");
+        assert!(
+            clock.now() - t0 < Duration::from_secs(5),
+            "{:?}",
+            clock.now() - t0
+        );
+    }
+
+    /// Image across all three 128 KiB sectors of the Manta's application
+    /// area (old image everywhere, so every sector is erased).
+    fn h723_run(
+        stall: Duration,
+        blocking: bool,
+        tweak: impl FnOnce(&mut SimPort),
+    ) -> (
+        Client<SimPort>,
+        Vec<u8>,
+        Result<(), super::client::TransferError>,
+    ) {
+        let clock = World::new(5);
+        let dev = SimKatapult::h723(&vec![0x11; 384 * 1024], stall);
+        let mut port = SimPort::new(dev, clock.clone());
+        port.blocking_writes = blocking;
+        tweak(&mut port);
+        let mut c = Client::new(port, clock);
+        let info = c.connect().unwrap();
+        assert_eq!(info.app_start, H7_START);
+        let img = image(2 * 128 * 1024 + 5000);
+        let r = transfer(&mut c, H7_START, 64, &img, &mut || false, &mut |_, _| {});
+        (c, img, r)
+    }
+
+    /// hwtest 271: the first SEND_BLOCK of each H723 sector stalls the
+    /// bootloader 4 s (the datasheet's maximum). With the bytes buffered
+    /// (the host's write does not block) and with a write that blocks while
+    /// the device erases, the image is written, verified and completed,
+    /// every block in order, each resend for the block being waited on.
+    #[test]
+    fn erase_stalls_of_4_s_at_every_sector_are_waited_out() {
+        for blocking in [false, true] {
+            let (c, img, r) = h723_run(Duration::from_secs(4), blocking, |_| {});
+            r.unwrap_or_else(|e| panic!("blocking {blocking}: {e:?}"));
+            let st = c.stats;
+            let dev = c.into_port().dev;
+            assert_eq!(dev.stalls, 3, "blocking {blocking}");
+            assert_eq!(dev.reerased, 0, "blocking {blocking}");
+            assert!(dev.completed);
+            assert_eq!(dev.image(img.len()), img.as_slice());
+            assert!(st.resends >= 3, "blocking {blocking}: {st:?}");
+            assert_eq!(st.blocked_sends, 0);
+            // in order: each address appears first after its predecessor,
+            // and a repeat is always of the block just sent
+            let mut last = None;
+            for a in &dev.block_addrs {
+                match last {
+                    Some(l) if *a == l => {}
+                    Some(l) => assert_eq!(*a, l + 64, "blocking {blocking}"),
+                    None => assert_eq!(*a, H7_START),
+                }
+                last = Some(*a);
+            }
+        }
+    }
+
+    /// The simulated Katapult's resend rules (`docs/katapult-interface.md`
+    /// "Flash erase and resends"), on the H723 with an old image.
+    #[test]
+    fn the_sim_models_the_resend_rules() {
+        let sock = |d: &mut SimKatapult, a: u32, fill: u8| {
+            let mut p = a.to_le_bytes().to_vec();
+            p.extend([fill; 64]);
+            let out = d.feed(&super::proto::encode(super::proto::SEND_BLOCK, &p).unwrap());
+            // the reply kind: ACK or ERROR
+            out[2] == super::proto::ACK
+        };
+        let mut d = SimKatapult::h723(&vec![0x11; 384 * 1024], Duration::from_secs(4));
+        let _ = d.take_stall();
+        assert!(sock(&mut d, H7_START, 0x22));
+        assert_eq!(d.stalls, 1);
+        // identical resend: acked, no second erase
+        assert!(sock(&mut d, H7_START, 0x22));
+        assert_eq!(d.stalls, 1);
+        assert!(sock(&mut d, H7_START + 64, 0x33));
+        // identical resend of a later block: acked; different bytes: error
+        assert!(sock(&mut d, H7_START + 64, 0x33));
+        assert!(!sock(&mut d, H7_START + 64, 0x44));
+        assert_eq!(d.image(128)[64..], [0x33; 64]);
+        // the sector start again after a later block: erased again, the
+        // later block is gone
+        assert!(sock(&mut d, H7_START, 0x22));
+        assert_eq!((d.stalls, d.reerased), (2, 1));
+        assert_eq!(d.image(128)[64..], [0xFF; 64]);
+    }
+
+    /// A bootloader that stays busy past the 10 s bound fails, with the
+    /// time and the stage, and without COMPLETE.
+    #[test]
+    fn a_stall_past_the_bound_fails_with_the_message() {
+        for blocking in [false, true] {
+            let (c, _, r) = h723_run(Duration::from_secs(12), blocking, |_| {});
+            let e = r.unwrap_err();
+            assert_eq!(
+                e.stage,
+                Stage::Writing {
+                    done: 0,
+                    total: 4175
+                },
+                "{blocking}"
+            );
+            assert!(
+                e.why
+                    .starts_with("no reply from Katapult to SEND_BLOCK for 10.0 s"),
+                "{blocking}: {}",
+                e.why
+            );
+            if blocking {
+                assert!(e.why.contains("send blocked"), "{}", e.why);
+                assert_eq!(c.stats.blocked_sends, 1);
+            }
+            assert!(!c.into_port().dev.completed);
+        }
     }
 
     #[test]

@@ -440,6 +440,27 @@ fn stream_faults_are_resent() {
     assert!(e.said("resends"), "{:#?}", e.log);
 }
 
+/// Erase stalls on CAN: the node loses what is sent while it erases and
+/// answers late; the client's resends carry the session through 4 s
+/// stalls (here at every 2 KiB page holding the old image).
+#[test]
+fn erase_stalls_on_can_are_waited_out() {
+    let b = bench(&UID, true, Some(NEW));
+    {
+        let mut n = b.node.lock().unwrap();
+        n.clock = Some(b.clock.clone());
+        n.dev.erase_stall = Some((2048, Duration::from_secs(4)));
+    }
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test9", Request::default());
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert!(written(&e));
+    let n = e.b.node.lock().unwrap();
+    assert_eq!(n.dev.stalls, 2, "both pages of the old image");
+    assert_eq!(n.dev.reerased, 0);
+    assert!(n.lost_while_busy > 0);
+}
+
 /// The board's Katapult has another UUID than its chip id gives: nothing
 /// answers under the computed one, nothing is written anywhere.
 #[test]

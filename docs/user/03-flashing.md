@@ -132,6 +132,16 @@ USB port**, writes every block, reads it back, and checks the come-back.
 A board already waiting in Katapult (double reset, empty application) is
 written only when named: `--port /dev/serial/by-path/... --yes`.
 
+Katapult erases each flash page or sector when its first block arrives and
+answers nothing meanwhile: on an STM32H723 a 128 KiB sector takes up to
+4 s, so the write pauses at each 128 KiB sector that held data (an erased
+sector does not stall). The client waits up to 10 s for each reply (USB and
+CAN); the limit is per command, not for the whole run. A board that stays
+silent longer fails the run with "no reply from Katapult to SEND_BLOCK for
+10.0 s", the block and its address; the board then waits in Katapult with a
+partial image, and the same command with `--port <node> --yes` (over CAN:
+`--katapult-uuid <uuid> --yes`) writes it again.
+
 The image may fill the chip's flash behind the bootloader offset (on an
 STM32H723ZE behind Katapult: `0x0802_0000..0x0808_0000`, 384 KiB); the
 flash budget, the end `--flash --print` shows and the check before writing

@@ -19,7 +19,7 @@
 //! to 10).
 
 use super::assumed;
-use super::client::Port;
+use super::client::{Port, SendError};
 use kiseki_link::can::CanFrame;
 use kiseki_link::can_discovery as kd;
 use kiseki_time::Clock;
@@ -197,13 +197,17 @@ impl NodePort {
 }
 
 impl Port for NodePort {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+    /// `wait` is not used: on CAN a node busy erasing does not hold the
+    /// host back (its controller still acknowledges frames; what it cannot
+    /// buffer is lost and resent), and a transmit queue that stays full is
+    /// already bounded by the CAN port's own send timeout.
+    fn send(&mut self, bytes: &[u8], _wait: Duration) -> Result<(), SendError> {
         for (i, c) in bytes.chunks(8).enumerate() {
             if i > 0 && !self.gap.is_zero() {
                 self.clock.sleep(self.gap);
             }
-            let f = CanFrame::new(self.tx, c).ok_or("frame")?;
-            self.bus.send(&f)?;
+            let f = CanFrame::new(self.tx, c).ok_or(SendError::Link("frame".into()))?;
+            self.bus.send(&f).map_err(SendError::Link)?;
         }
         Ok(())
     }
