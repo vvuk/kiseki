@@ -1,10 +1,11 @@
 ---
 # ksk-uxk2
 title: 'Resonance slice 2: analysis library (H1 response, orientation and scale, mode fit, shaper scoring)'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-06T20:46:28Z
-updated_at: 2026-12-06T20:46:28Z
+updated_at: 2026-12-06T21:26:16Z
 parent: ksk-2xzs
 ---
 

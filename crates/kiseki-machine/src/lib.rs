@@ -45,6 +45,7 @@ pub use heater::{HeaterRun, HeaterStatus, HoldStats};
 pub use neopixel::{NeopixelStatus, PixelRange};
 pub use peripherals::{FanStatus, LedStatus, SensorStatus};
 mod queue;
+pub mod resonance;
 pub mod shaping;
 pub use shaping::Shaping;
 #[cfg(feature = "sim")]

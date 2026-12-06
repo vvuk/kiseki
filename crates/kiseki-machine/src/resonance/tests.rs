@@ -1,0 +1,1588 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Synthetic plants driven by the section 3.5 excitation, sampled like
+//! the section 5 accelerometer (rotation, gravity, 4 mg rms noise, 3.9 mg
+//! quantisation), and the analysis run on them. Deterministic: seeded
+//! noise, no clock.
+//!
+//! The plants are integrated in the time domain (RK4 at five times the
+//! sample rate) with the commanded acceleration evaluated exactly; their
+//! truth is set (single mode) or computed from the eigenvalues of their
+//! matrices (two masses), never from the analysis' fitted model.
+
+use super::fft::Complex;
+use super::*;
+use crate::shaping::residual;
+
+const G: f64 = 9806.65; // mm/s² per g
+const FS: f64 = 1600.0;
+
+/// splitmix64 with a Box-Muller normal.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn uniform(&mut self) -> f64 {
+        ((self.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+    fn normal(&mut self) -> f64 {
+        let (a, b) = (self.uniform(), self.uniform());
+        (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()
+    }
+}
+
+/// The section 3.5 waveform: a chirped triangle wave of acceleration,
+/// knots at the half periods, `a(f) = min(max(75 f, 1000), a_cap)`,
+/// ramped over the first and last three periods.
+struct Chirp {
+    knots: Vec<(f64, f64)>,
+}
+
+impl Chirp {
+    fn new(f0: f64, f1: f64, rate: f64, a_cap: f64) -> Self {
+        let a_lo = a_cap.min(1000.0);
+        let law = |f: f64| (75.0 * f).max(a_lo).min(a_cap);
+        let end = (f1 - f0) / rate;
+        let mut t = 0.0;
+        let mut raw = Vec::new();
+        while t < end {
+            let f = f0 + rate * t;
+            raw.push((t, law(f)));
+            t += 1.0 / (2.0 * f);
+        }
+        let n = raw.len();
+        let knots = raw
+            .iter()
+            .enumerate()
+            .map(|(k, &(t, m))| {
+                let ramp = (k.min(n - 1 - k) as f64 / 6.0).min(1.0);
+                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                (t, sign * m * ramp)
+            })
+            .collect();
+        Self { knots }
+    }
+
+    fn default_sweep() -> Self {
+        Self::new(5.0, 130.0, 2.0, 6000.0)
+    }
+
+    fn end(&self) -> f64 {
+        self.knots.last().map_or(0.0, |k| k.0)
+    }
+
+    fn at(&self, t: f64) -> f64 {
+        let i = self.knots.partition_point(|k| k.0 <= t);
+        if i == 0 || i >= self.knots.len() {
+            return 0.0;
+        }
+        let (t0, a0) = self.knots[i - 1];
+        let (t1, a1) = self.knots[i];
+        a0 + (a1 - a0) * (t - t0) / (t1 - t0)
+    }
+}
+
+/// A base-excited plant: the input is the commanded acceleration `u`,
+/// the state is relative to the commanded position, the output the
+/// absolute acceleration where the sensor sits.
+#[derive(Clone, Copy)]
+enum Plant {
+    /// `x'' = ω² (x_c - x) + 2ζω (x_c' - x')`.
+    Single { f: f64, zeta: f64 },
+    /// Base -(k1, c1)- carriage m1 -(k2, c2)- toolhead m2 (sensor).
+    TwoMass {
+        m1: f64,
+        m2: f64,
+        k1: f64,
+        k2: f64,
+        c1: f64,
+        c2: f64,
+    },
+    /// The sensor follows the command exactly.
+    Rigid,
+    /// Modes in parallel at the sensor (modal superposition of a
+    /// proportionally damped structure seen at one point): the sensed
+    /// acceleration is `u + Σ c_i a_rel,i`, each mode `(f, ζ, c)` a
+    /// base-excited single mode; the first `n` entries are used. Its
+    /// truth is set, and it is not the series chain [`Plant::TwoMass`].
+    Modal {
+        modes: [(f64, f64, f64); 3],
+        n: usize,
+    },
+}
+
+type State = [f64; 6];
+
+impl Plant {
+    /// The section 5 two-mass plant: modes near 45.8 and 89.7 Hz.
+    fn two_mass() -> Self {
+        let w = 2.0 * std::f64::consts::PI;
+        let (m1, m2) = (1.0, 0.25);
+        let k1 = (54.0 * w).powi(2) * m1;
+        let k2 = (76.0 * w).powi(2) * m2;
+        let c1 = 2.0 * 0.06 * (k1 * m1).sqrt();
+        let c2 = 2.0 * 0.06 * (k2 * m2).sqrt();
+        Plant::TwoMass {
+            m1,
+            m2,
+            k1,
+            k2,
+            c1,
+            c2,
+        }
+    }
+
+    /// A modal plant from up to three `(f, ζ, c)`.
+    fn modal(m: &[(f64, f64, f64)]) -> Self {
+        let mut modes = [(1.0, 0.1, 0.0); 3];
+        modes[..m.len()].copy_from_slice(m);
+        Plant::Modal { modes, n: m.len() }
+    }
+
+    /// The same plant with every natural frequency times `s` and every
+    /// damping ratio kept (the two-mass chain: stiffnesses times `s²`,
+    /// dampers times `s`).
+    fn scaled(&self, s: f64) -> Self {
+        match *self {
+            Plant::Single { f, zeta } => Plant::Single { f: f * s, zeta },
+            Plant::Modal { mut modes, n } => {
+                for m in modes.iter_mut() {
+                    m.0 *= s;
+                }
+                Plant::Modal { modes, n }
+            }
+            Plant::TwoMass {
+                m1,
+                m2,
+                k1,
+                k2,
+                c1,
+                c2,
+            } => Plant::TwoMass {
+                m1,
+                m2,
+                k1: k1 * s * s,
+                k2: k2 * s * s,
+                c1: c1 * s,
+                c2: c2 * s,
+            },
+            Plant::Rigid => Plant::Rigid,
+        }
+    }
+
+    /// The position of the sensor's point relative to the commanded
+    /// position (what a print shows), from the state.
+    fn position(&self, s: &State) -> f64 {
+        match *self {
+            Plant::Single { .. } => s[0],
+            Plant::TwoMass { .. } => s[1],
+            Plant::Rigid => 0.0,
+            Plant::Modal { modes, n } => (0..n).map(|i| modes[i].2 * s[2 * i]).sum(),
+        }
+    }
+
+    /// `(state', absolute acceleration)` for input `u`.
+    fn deriv(&self, s: &State, u: f64) -> (State, f64) {
+        match *self {
+            Plant::Single { f, zeta } => {
+                let w = 2.0 * std::f64::consts::PI * f;
+                let acc = -w * w * s[0] - 2.0 * zeta * w * s[1];
+                ([s[1], acc - u, 0.0, 0.0, 0.0, 0.0], acc)
+            }
+            Plant::Modal { modes, n } => {
+                let mut d = [0.0; 6];
+                let mut y = u;
+                for (i, &(f, zeta, c)) in modes.iter().enumerate().take(n) {
+                    let w = 2.0 * std::f64::consts::PI * f;
+                    let rel = -w * w * s[2 * i] - 2.0 * zeta * w * s[2 * i + 1] - u;
+                    d[2 * i] = s[2 * i + 1];
+                    d[2 * i + 1] = rel;
+                    y += c * rel;
+                }
+                (d, y)
+            }
+            Plant::TwoMass {
+                m1,
+                m2,
+                k1,
+                k2,
+                c1,
+                c2,
+            } => {
+                let (z1, z2, v1, v2) = (s[0], s[1], s[2], s[3]);
+                let f2 = k2 * (z2 - z1) + c2 * (v2 - v1);
+                let a1 = (-k1 * z1 - c1 * v1 + f2) / m1;
+                let a2 = -f2 / m2;
+                ([v1, v2, a1 - u, a2 - u, 0.0, 0.0], a2)
+            }
+            Plant::Rigid => ([0.0; 6], u),
+        }
+    }
+
+    /// The true modes `(f_n, ζ)`, lowest first: set, or from the
+    /// eigenvalues (roots of `det(M s² + C s + K)`, Durand-Kerner).
+    fn modes(&self) -> Vec<(f64, f64)> {
+        match *self {
+            Plant::Single { f, zeta } => vec![(f, zeta)],
+            Plant::Rigid => vec![],
+            Plant::Modal { modes, n } => {
+                let mut m: Vec<(f64, f64)> = modes[..n].iter().map(|m| (m.0, m.1)).collect();
+                m.sort_by(|a, b| a.0.total_cmp(&b.0));
+                m
+            }
+            Plant::TwoMass {
+                m1,
+                m2,
+                k1,
+                k2,
+                c1,
+                c2,
+            } => {
+                let a = [
+                    k1 * k2,
+                    (c1 + c2) * k2 + (k1 + k2) * c2 - 2.0 * c2 * k2,
+                    m1 * k2 + (c1 + c2) * c2 + (k1 + k2) * m2 - c2 * c2,
+                    m1 * c2 + (c1 + c2) * m2,
+                    m1 * m2,
+                ];
+                let p = |s: Complex| {
+                    let mut v = Complex::new(a[4], 0.0);
+                    for c in a[..4].iter().rev() {
+                        v = v * s + Complex::new(*c, 0.0);
+                    }
+                    v.scale(1.0 / a[4])
+                };
+                let mut r: Vec<Complex> = (0..4)
+                    .map(|i| {
+                        let b = Complex::new(0.4, 0.9);
+                        let mut z = Complex::new(300.0, 0.0);
+                        for _ in 0..i {
+                            z = z * b;
+                        }
+                        z
+                    })
+                    .collect();
+                for _ in 0..2000 {
+                    for i in 0..4 {
+                        let mut den = Complex::new(1.0, 0.0);
+                        for j in 0..4 {
+                            if j != i {
+                                den = den * (r[i] - r[j]);
+                            }
+                        }
+                        r[i] = r[i] - p(r[i]).div(den);
+                    }
+                }
+                let mut m: Vec<(f64, f64)> = r
+                    .iter()
+                    .filter(|z| z.im > 0.0)
+                    .map(|z| {
+                        let w = z.abs();
+                        (w / (2.0 * std::f64::consts::PI), -z.re / w)
+                    })
+                    .collect();
+                for z in &r {
+                    assert!(p(*z).abs() < 1e-6 * a[0] / a[4], "root {z:?}");
+                }
+                m.sort_by(|a, b| a.0.total_cmp(&b.0));
+                m
+            }
+        }
+    }
+}
+
+/// Integrate `plant` under the input `u(t)` from rest, RK4 with `sub`
+/// steps per output interval `1/rate`; returns the output at
+/// `t = i / rate` for `i < count`.
+fn simulate(plant: Plant, u: &dyn Fn(f64) -> f64, rate: f64, sub: usize, count: usize) -> Vec<f64> {
+    simulate_out(plant, u, rate, sub, count, false)
+}
+
+/// [`simulate`], with the output the acceleration or (`position`) the
+/// position error of [`Plant::position`].
+fn simulate_out(
+    plant: Plant,
+    u: &dyn Fn(f64) -> f64,
+    rate: f64,
+    sub: usize,
+    count: usize,
+    position: bool,
+) -> Vec<f64> {
+    let h = 1.0 / (rate * sub as f64);
+    let mut s: State = [0.0; 6];
+    let add = |a: &State, b: &State, k: f64| -> State {
+        let mut r = *a;
+        for (ri, bi) in r.iter_mut().zip(b) {
+            *ri += k * bi;
+        }
+        r
+    };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let t0 = i as f64 / rate;
+        out.push(if position {
+            plant.position(&s)
+        } else {
+            plant.deriv(&s, u(t0)).1
+        });
+        for j in 0..sub {
+            let t = t0 + j as f64 * h;
+            let (k1, _) = plant.deriv(&s, u(t));
+            let (k2, _) = plant.deriv(&add(&s, &k1, h / 2.0), u(t + h / 2.0));
+            let (k3, _) = plant.deriv(&add(&s, &k2, h / 2.0), u(t + h / 2.0));
+            let (k4, _) = plant.deriv(&add(&s, &k3, h), u(t + h));
+            for n in 0..6 {
+                s[n] += h / 6.0 * (k1[n] + 2.0 * k2[n] + 2.0 * k3[n] + k4[n]);
+            }
+        }
+    }
+    out
+}
+
+/// How the sensor sees the axis.
+#[derive(Clone, Copy)]
+struct Sensor {
+    /// Sensor frame from the axis frame (columns: the axis, the other
+    /// horizontal axis, up).
+    rot: [[f64; 3]; 3],
+    /// Gravity on (in the printer's -Z).
+    gravity: bool,
+    /// rms noise per channel, g.
+    noise: f64,
+    /// Quantisation step, g (0: none).
+    quant: f64,
+    /// Scale error.
+    scale: f64,
+    seed: u64,
+}
+
+impl Default for Sensor {
+    fn default() -> Self {
+        Self {
+            rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            gravity: true,
+            noise: 0.004,
+            quant: 0.0039,
+            scale: 1.0,
+            seed: 1,
+        }
+    }
+}
+
+struct Rec {
+    times: Vec<f64>,
+    accel: Vec<[f64; 3]>,
+    commanded: Vec<f64>,
+}
+
+impl Rec {
+    fn rec(&self) -> Recording<'_> {
+        Recording {
+            times: &self.times,
+            accel: &self.accel,
+            commanded: &self.commanded,
+        }
+    }
+
+    /// Remove `len` samples at each of `at`.
+    fn drop_bursts(&mut self, at: &[usize], len: usize) {
+        let mut keep = vec![true; self.times.len()];
+        for &a in at {
+            for k in keep.iter_mut().skip(a).take(len) {
+                *k = false;
+            }
+        }
+        let mut i = 0;
+        self.times.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        let mut i = 0;
+        self.accel.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        let mut i = 0;
+        self.commanded.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+    }
+}
+
+/// The plant's sensed acceleration along the axis through the sensor.
+fn sense(axis_acc: &[f64], sensor: &Sensor) -> Vec<[f64; 3]> {
+    let mut rng = Rng(sensor.seed);
+    axis_acc
+        .iter()
+        .map(|a| {
+            let world = [*a, 0.0, if sensor.gravity { G } else { 0.0 }];
+            let mut v = [0.0; 3];
+            for (i, vi) in v.iter_mut().enumerate() {
+                *vi = (0..3).map(|j| sensor.rot[i][j] * world[j]).sum::<f64>() * sensor.scale;
+                *vi += sensor.noise * G * rng.normal();
+                if sensor.quant > 0.0 {
+                    let q = sensor.quant * G;
+                    *vi = (*vi / q).round() * q;
+                }
+            }
+            v
+        })
+        .collect()
+}
+
+/// A sweep recorded through `sensor` on `plant` (0.5 s of rest after it).
+fn record(plant: Plant, chirp: &Chirp, sensor: &Sensor) -> Rec {
+    let count = ((chirp.end() + 0.5) * FS) as usize;
+    let u = |t: f64| chirp.at(t);
+    let y = simulate(plant, &u, FS, 5, count);
+    let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
+    let commanded = times.iter().map(|t| chirp.at(*t)).collect();
+    Rec {
+        accel: sense(&y, sensor),
+        times,
+        commanded,
+    }
+}
+
+fn opts() -> Options {
+    Options::new(5.0, 130.0)
+}
+
+fn run(axis: Axis, plant: Plant, sensor: &Sensor) -> Result<AxisResult, Refusal> {
+    let r = record(plant, &Chirp::default_sweep(), sensor);
+    analyse(axis, &r.rec(), &opts())
+}
+
+fn show(r: &AxisResult) {
+    println!(
+        "g0 {:.3} residual {:.4} g1 {:.3} dir {:?}",
+        r.orientation.gain, r.orientation.residual, r.orientation.scale, r.orientation.direction
+    );
+    for m in &r.modes {
+        println!(
+            "mode {:.2} Hz zeta {:.4} peak {:.2} hp {:?} poor {}",
+            m.frequency, m.damping, m.peak_gain, m.damping_half_power, m.poorly_resolved
+        );
+    }
+    for c in &r.candidates {
+        println!(
+            "{} {:.1} Hz z {:.2} V {:.4} len {:.4}",
+            c.shaper.kind.name(),
+            c.shaper.frequency,
+            c.shaper.damping,
+            c.remaining,
+            c.length
+        );
+    }
+    println!("{}", r.config_text(None));
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a / b - 1.0).abs()
+}
+
+// ---------------------------------------------------------------- recovery
+
+/// Section 5 `measure_finds_two_axis_modes` on synthetic data: X 48 Hz
+/// ζ 0.08 and Y 37 Hz ζ 0.12, with gravity, 4 mg noise and 3.9 mg
+/// quantisation. Tolerances are section 5's: `f_n` within 2 % (2.6
+/// bins at 48 Hz: the Hann smear moves the peak far less), ζ within
+/// 0.03 absolute (the smear widens a peak of half-power width 7.7 Hz
+/// by under a bin), `g1` within 0.95 to 1.05 (the scale check's margin
+/// for a correct sensor; review F6).
+#[test]
+fn finds_single_modes_on_x_and_y() {
+    for (axis, f, zeta) in [(Axis::X, 48.0, 0.08), (Axis::Y, 37.0, 0.12)] {
+        let r = run(axis, Plant::Single { f, zeta }, &Sensor::default()).unwrap();
+        show(&r);
+        let m = r.modes[0];
+        assert!(rel(m.frequency, f) < 0.02, "{axis:?}: f_n {}", m.frequency);
+        assert!(
+            (m.damping - zeta).abs() < 0.03,
+            "{axis:?}: zeta {}",
+            m.damping
+        );
+        assert!(
+            (0.95..=1.05).contains(&r.orientation.scale),
+            "{}",
+            r.orientation.scale
+        );
+        assert_eq!(r.modes.len(), 1, "one mode only: {:?}", r.modes);
+        assert!(!r.flagged);
+        assert!(
+            r.config_text(None)
+                .starts_with(&format!("axis \"{}\" {{ input-shaper", axis.name()))
+        );
+    }
+}
+
+/// H1 against the analytic response of the plant: at every used bin from
+/// 10 to 120 Hz, `|H|` within 6 % of the model (the Hann window smears
+/// the 48 Hz, ζ 0.08 peak, of half-power width 7.7 Hz, by about 2.5 % at
+/// its top; the rest is noise averaged over about 95 segments), and the
+/// used bins cover at least 90 % of that range.
+#[test]
+fn h1_matches_the_analytic_response() {
+    let (f, zeta) = (48.0, 0.08);
+    let r = run(Axis::X, Plant::Single { f, zeta }, &Sensor::default()).unwrap();
+    let p = &r.plot;
+    let mut worst: f64 = 0.0;
+    let (mut used, mut total) = (0, 0);
+    for i in 0..p.frequency.len() {
+        let fi = p.frequency[i];
+        if !(10.0..=120.0).contains(&fi) {
+            continue;
+        }
+        total += 1;
+        if p.used[i] {
+            used += 1;
+            let truth = fit::model_sqr(fi, f, zeta).sqrt();
+            worst = worst.max(rel(p.gain[i], truth));
+        }
+    }
+    println!("worst H1 error {worst:.4}, used {used}/{total}");
+    assert!(worst < 0.06, "{worst}");
+    assert!(used * 10 >= total * 9, "{used}/{total}");
+}
+
+/// Section 5 `measure_two_mass_plant`: a two-mass plant (not of the fit's
+/// family; review F19) whose true modes come from its eigenvalues: both
+/// found within 3 % of `f_n` (section 5), the stronger (lower) first.
+/// The additive modal model fits the series chain too (its damping is not
+/// proportional, so the model is close rather than exact): `f_n` errors
+/// seen 0.04 % and 0.27 %, damping within 0.01 absolute (tighter than
+/// section 5's 0.03 for single modes, five times the error seen, 0.0021),
+/// neither flagged as poorly resolved.
+#[test]
+fn finds_both_modes_of_a_two_mass_plant() {
+    let plant = Plant::two_mass();
+    let truth = plant.modes();
+    println!("truth {truth:?}");
+    assert_eq!(truth.len(), 2);
+    assert!(rel(truth[0].0, 45.8) < 0.01 && rel(truth[1].0, 89.7) < 0.01);
+    let r = run(Axis::X, plant, &Sensor::default()).unwrap();
+    show(&r);
+    assert!(r.modes.len() >= 2, "{:?}", r.modes);
+    assert!(rel(r.modes[0].frequency, truth[0].0) < 0.03);
+    assert!(rel(r.modes[1].frequency, truth[1].0) < 0.03);
+    assert!(r.modes[0].peak_gain > r.modes[1].peak_gain);
+    for (m, t) in r.modes.iter().zip(&truth) {
+        assert!((m.damping - t.1).abs() < 0.01, "{m:?} vs {t:?}");
+        assert!(!m.poorly_resolved);
+    }
+    assert!(
+        (0.95..=1.05).contains(&r.orientation.scale),
+        "{}",
+        r.orientation.scale
+    );
+}
+
+/// Section 5 `measure_low_damping`: 48 Hz, ζ 0.03: `f_n` within 1 %, ζ
+/// within +0.02 / -0.01 of the truth (the window and the sweep can only
+/// widen a sharp peak, so the error is allowed to be larger upward).
+#[test]
+fn low_damping() {
+    let (f, zeta) = (48.0, 0.03);
+    let r = run(Axis::X, Plant::Single { f, zeta }, &Sensor::default()).unwrap();
+    show(&r);
+    let m = r.modes[0];
+    assert!(rel(m.frequency, f) < 0.01, "{}", m.frequency);
+    assert!(
+        m.damping - zeta < 0.02 && zeta - m.damping < 0.01,
+        "{}",
+        m.damping
+    );
+}
+
+/// Section 5 `measure_low_mode` and review F6: a 25 Hz, ζ 0.1 mode found
+/// within 2 % and the attachment and scale checks pass (`g0` is about
+/// 1.07 over 5 to 8 Hz, `g1` within 0.95 to 1.05).
+#[test]
+fn low_mode_passes_the_gain_checks() {
+    let (f, zeta) = (25.0, 0.1);
+    let r = run(Axis::X, Plant::Single { f, zeta }, &Sensor::default()).unwrap();
+    show(&r);
+    assert!(rel(r.modes[0].frequency, f) < 0.02);
+    assert!(
+        (r.orientation.gain - 1.074).abs() < 0.03,
+        "{}",
+        r.orientation.gain
+    );
+    assert!((0.95..=1.05).contains(&r.orientation.scale));
+}
+
+/// Sensor rotated 30° about Z and upside down (180° about X), gravity
+/// on: the direction is found (within 0.01 of each component: the noise
+/// over the orientation band is about 0.1 % of the signal there) and the
+/// mode within 2 %.
+#[test]
+fn rotated_sensor_with_gravity() {
+    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    // R = Rx(180°) · Rz(30°)
+    let rz = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+    let rx = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+    let mut rot = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            rot[i][j] = (0..3).map(|k| rx[i][k] * rz[k][j]).sum();
+        }
+    }
+    let sensor = Sensor {
+        rot,
+        seed: 7,
+        ..Sensor::default()
+    };
+    let r = run(
+        Axis::X,
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &sensor,
+    )
+    .unwrap();
+    show(&r);
+    let d = r.orientation.direction;
+    for i in 0..3 {
+        assert!(
+            (d[i] - rot[i][0]).abs() < 0.01,
+            "{d:?} vs column {:?}",
+            [rot[0][0], rot[1][0], rot[2][0]]
+        );
+    }
+    assert!(rel(r.modes[0].frequency, 48.0) < 0.02);
+}
+
+/// A scale error of 8 (a wrong range setting) is refused by the scale
+/// check, 1/8 by the attachment gain; 1.1 (inside the accepted range) is
+/// accepted.
+#[test]
+fn scale_errors_are_refused() {
+    let plant = Plant::Single {
+        f: 48.0,
+        zeta: 0.08,
+    };
+    let big = run(
+        Axis::X,
+        plant,
+        &Sensor {
+            scale: 8.0,
+            ..Sensor::default()
+        },
+    )
+    .unwrap_err();
+    println!("{big}");
+    assert!(
+        matches!(big, Refusal::Scale { scale, .. } if scale > 7.0 && scale < 9.0),
+        "{big:?}"
+    );
+    let small = run(
+        Axis::X,
+        plant,
+        &Sensor {
+            scale: 0.125,
+            ..Sensor::default()
+        },
+    )
+    .unwrap_err();
+    println!("{small}");
+    assert!(
+        matches!(small, Refusal::LowGain { gain, .. } if gain < 0.15),
+        "{small:?}"
+    );
+    let ok = run(
+        Axis::X,
+        plant,
+        &Sensor {
+            scale: 1.1,
+            ..Sensor::default()
+        },
+    )
+    .unwrap();
+    assert!((ok.orientation.scale - 1.1).abs() < 0.05);
+}
+
+/// Lost samples: 0.5 % in four bursts (a FIFO overflow each) changes the
+/// mode by under 1 %; 3 % is refused with the count.
+#[test]
+fn lost_samples() {
+    let plant = Plant::Single {
+        f: 48.0,
+        zeta: 0.08,
+    };
+    let mut r = record(plant, &Chirp::default_sweep(), &Sensor::default());
+    let n = r.times.len();
+    let burst = n / 200 / 4;
+    r.drop_bursts(&[n / 5, 2 * n / 5, 3 * n / 5, 4 * n / 5], burst);
+    let a = analyse(Axis::X, &r.rec(), &opts()).unwrap();
+    show(&a);
+    assert!(a.lost > 0.004 && a.lost < 0.006, "{}", a.lost);
+    assert!(rel(a.modes[0].frequency, 48.0) < 0.01);
+    let mut r = record(plant, &Chirp::default_sweep(), &Sensor::default());
+    let at: Vec<usize> = (1..30).map(|i| i * n / 31).collect();
+    r.drop_bursts(&at, n * 3 / 100 / 29 + 1);
+    let e = analyse(Axis::X, &r.rec(), &opts()).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, Refusal::Lost { percent, .. } if (2.9..3.2).contains(&percent)),
+        "{e:?}"
+    );
+}
+
+// ---------------------------------------------------------------- refusals
+
+fn assert_refused(e: Result<AxisResult, Refusal>, check: impl Fn(&Refusal) -> bool) {
+    match e {
+        Ok(r) => panic!("not refused: {:?}", r.modes),
+        Err(e) => {
+            println!("{e}");
+            assert!(check(&e), "{e:?}");
+            assert!(!e.to_string().is_empty());
+        }
+    }
+}
+
+/// Every malformed input gives its refusal, never a panic.
+#[test]
+fn malformed_inputs_are_refused() {
+    let o = opts();
+    let empty = Recording {
+        times: &[],
+        accel: &[],
+        commanded: &[],
+    };
+    assert_refused(analyse(Axis::X, &empty, &o), |e| {
+        matches!(e, Refusal::TooShort { samples: 0, .. })
+    });
+    let good = record(
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &Chirp::new(5.0, 20.0, 4.0, 6000.0),
+        &Sensor::default(),
+    );
+    let short = Recording {
+        times: &good.times[..1000],
+        accel: &good.accel[..1000],
+        commanded: &good.commanded[..1000],
+    };
+    assert_refused(analyse(Axis::X, &short, &o), |e| {
+        matches!(
+            e,
+            Refusal::TooShort {
+                samples: 1000,
+                needed: 5120
+            }
+        )
+    });
+    let mism = Recording {
+        accel: &good.accel[..good.accel.len() - 1],
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &mism, &o), |e| {
+        matches!(e, Refusal::Lengths { .. })
+    });
+    assert_refused(analyse(Axis::Z, &good.rec(), &o), |e| {
+        matches!(e, Refusal::Axis("Z"))
+    });
+    for (lo, hi) in [
+        (130.0, 5.0),
+        (f64::NAN, 130.0),
+        (0.0, 130.0),
+        (5.0, 7.0),
+        (5.0, 500.0),
+    ] {
+        assert_refused(analyse(Axis::X, &good.rec(), &Options::new(lo, hi)), |e| {
+            matches!(e, Refusal::Band { .. })
+        });
+    }
+    let mut bad_seg = o;
+    bad_seg.segment = 1000;
+    assert_refused(analyse(Axis::X, &good.rec(), &bad_seg), |e| {
+        matches!(e, Refusal::Band { .. })
+    });
+
+    for (what, v) in [
+        ("nan", f64::NAN),
+        ("inf", f64::INFINITY),
+        ("-inf", f64::NEG_INFINITY),
+    ] {
+        let mut t = good.times.clone();
+        t[100] = v;
+        let r = Recording {
+            times: &t,
+            ..good.rec()
+        };
+        assert_refused(analyse(Axis::X, &r, &o), |e| {
+            matches!(
+                e,
+                Refusal::NotFinite {
+                    what: "time",
+                    index: 100
+                }
+            )
+        });
+        let mut a = good.accel.clone();
+        a[200][1] = v;
+        let r = Recording {
+            accel: &a,
+            ..good.rec()
+        };
+        assert_refused(analyse(Axis::X, &r, &o), |e| {
+            matches!(
+                e,
+                Refusal::NotFinite {
+                    what: "accelerometer value",
+                    index: 200
+                }
+            )
+        });
+        let mut c = good.commanded.clone();
+        c[300] = v;
+        let r = Recording {
+            commanded: &c,
+            ..good.rec()
+        };
+        assert_refused(analyse(Axis::X, &r, &o), |e| {
+            matches!(
+                e,
+                Refusal::NotFinite {
+                    what: "commanded value",
+                    index: 300
+                }
+            )
+        });
+        let _ = what;
+    }
+    // timestamps going back, repeating, or bunching
+    for (i, v) in [(500usize, -1.0), (500, 0.0), (500, 0.2)] {
+        let mut t = good.times.clone();
+        t[500] = t[499] + v / FS;
+        let r = Recording {
+            times: &t,
+            ..good.rec()
+        };
+        assert_refused(
+            analyse(Axis::X, &r, &o),
+            |e| matches!(e, Refusal::Timestamps { index } if *index == i),
+        );
+    }
+    // finite but overflowing values, and everything zero
+    let huge: Vec<[f64; 3]> = good
+        .accel
+        .iter()
+        .map(|v| [v[0] * 1e300, v[1] * 1e300, v[2]])
+        .collect();
+    let r = Recording {
+        accel: &huge,
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &r, &o), |e| {
+        matches!(e, Refusal::NotFollowing { .. })
+    });
+    let hugec: Vec<f64> = good.commanded.iter().map(|v| v * 1e300).collect();
+    let r = Recording {
+        commanded: &hugec,
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &r, &o), |_| true);
+    let zeros = vec![[0.0; 3]; good.times.len()];
+    let zc = vec![0.0; good.times.len()];
+    let r = Recording {
+        accel: &zeros,
+        commanded: &zc,
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &r, &o), |e| {
+        matches!(e, Refusal::NoExcitation { .. })
+    });
+    // nonsense options never panic
+    let mut odd = o;
+    odd.coherence_min = f64::NAN;
+    odd.peak_min = f64::NAN;
+    odd.max_modes = 0;
+    odd.segment = 1 << 40;
+    assert_refused(analyse(Axis::X, &good.rec(), &odd), |e| {
+        matches!(e, Refusal::TooShort { .. })
+    });
+    odd.segment = 2048;
+    assert_refused(analyse(Axis::X, &good.rec(), &odd), |_| true);
+    // NaN limits fail closed (review finding 7; `Options` fields are
+    // private, so only a test can set them)
+    let mut nan = o;
+    nan.lost_max = f64::NAN;
+    nan.gain_min = f64::NAN;
+    nan.residual_max = f64::NAN;
+    let mut lossy = Rec {
+        times: good.times.clone(),
+        accel: good.accel.clone(),
+        commanded: good.commanded.clone(),
+    };
+    let len = lossy.times.len();
+    lossy.drop_bursts(&[len / 3], len / 10);
+    assert_refused(analyse(Axis::X, &lossy.rec(), &nan), |e| {
+        matches!(e, Refusal::Lost { .. })
+    });
+    let small: Vec<[f64; 3]> = good
+        .accel
+        .iter()
+        .map(|v| [v[0] / 8.0, v[1] / 8.0, v[2]])
+        .collect();
+    let mut nan = o;
+    nan.gain_min = f64::NAN;
+    assert_refused(
+        analyse(
+            Axis::X,
+            &Recording {
+                accel: &small,
+                ..good.rec()
+            },
+            &nan,
+        ),
+        |e| matches!(e, Refusal::LowGain { .. }),
+    );
+    let mut nan = o;
+    nan.residual_max = f64::NAN;
+    assert_refused(analyse(Axis::X, &good.rec(), &nan), |e| {
+        matches!(e, Refusal::NotFollowing { .. })
+    });
+    // gaps that leave too few whole segments (each under the 1 % budget
+    // in total, but every 1500 samples)
+    let mut g = record(
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &Chirp::new(5.0, 20.0, 4.0, 6000.0),
+        &Sensor::default(),
+    );
+    let n = g.times.len();
+    let at: Vec<usize> = (1..n / 1500).map(|i| i * 1500).collect();
+    g.drop_bursts(&at, 1);
+    assert_refused(analyse(Axis::X, &g.rec(), &Options::new(5.0, 20.0)), |e| {
+        matches!(e, Refusal::Segments { .. })
+    });
+}
+
+/// Garbage data (section 3.6.6, review F20): a message, not a wrong
+/// answer.
+#[test]
+fn garbage_data_gives_a_message() {
+    let chirp = Chirp::default_sweep();
+    let good = record(
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &chirp,
+        &Sensor::default(),
+    );
+    let o = opts();
+    // commanded all zero
+    let zero = vec![0.0; good.times.len()];
+    let r = Recording {
+        commanded: &zero,
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &r, &o), |e| {
+        matches!(e, Refusal::NoExcitation { .. })
+    });
+    // stuck sensor (and a saturated one: stuck at full scale)
+    for v in [[12.0, -3.0, G], [16.0 * G, 16.0 * G, 16.0 * G]] {
+        let stuck = vec![v; good.times.len()];
+        let r = Recording {
+            accel: &stuck,
+            ..good.rec()
+        };
+        assert_refused(analyse(Axis::X, &r, &o), |e| {
+            matches!(e, Refusal::NotFollowing { .. })
+        });
+    }
+    // random data, and the bed-slinger case: Y asked from a toolhead
+    // sensor that does not move in Y (gravity and noise only)
+    let mut rng = Rng(99);
+    let random: Vec<[f64; 3]> = (0..good.times.len())
+        .map(|_| {
+            [
+                rng.normal() * 2.0 * G,
+                rng.normal() * 2.0 * G,
+                rng.normal() * 2.0 * G,
+            ]
+        })
+        .collect();
+    let r = Recording {
+        accel: &random,
+        ..good.rec()
+    };
+    assert_refused(analyse(Axis::X, &r, &o), |e| {
+        matches!(e, Refusal::NotFollowing { .. })
+    });
+    let still = sense(&vec![0.0; good.times.len()], &Sensor::default());
+    let r = Recording {
+        accel: &still,
+        ..good.rec()
+    };
+    assert_refused(
+        analyse(Axis::Y, &r, &o),
+        |e| matches!(e, Refusal::NotFollowing { residual_percent, .. } if *residual_percent > 90.0),
+    );
+    // follows at low frequency, then the sensor stops (noise only after
+    // 3 s, about 11 Hz into the sweep)
+    let mut dies = good.accel.clone();
+    let mut rng = Rng(5);
+    for (i, v) in dies.iter_mut().enumerate() {
+        if good.times[i] > 3.0 {
+            *v = [
+                rng.normal() * 0.004 * G,
+                rng.normal() * 0.004 * G,
+                G + rng.normal() * 0.004 * G,
+            ];
+        }
+    }
+    let r = Recording {
+        accel: &dies,
+        ..good.rec()
+    };
+    assert_refused(
+        analyse(Axis::X, &r, &o),
+        |e| matches!(e, Refusal::NoUsableResponse { above } if *above < 20.0),
+    );
+    // a rigid axis: clean, no peak
+    assert_refused(run(Axis::X, Plant::Rigid, &Sensor::default()), |e| {
+        matches!(e, Refusal::NoResonance { .. })
+    });
+    // a mode above the band
+    assert_refused(
+        run(
+            Axis::X,
+            Plant::Single {
+                f: 200.0,
+                zeta: 0.08,
+            },
+            &Sensor::default(),
+        ),
+        |e| matches!(e, Refusal::NoResonance { .. }),
+    );
+}
+
+// ---------------------------------------------------------------- scoring
+
+/// The suggested shaper, applied with the shaping code's impulses to a
+/// corner on the plant (one acceleration edge; position error rms over
+/// 1 s, shaped from its last impulse: the reference of
+/// `shaping::residual`'s normalisation), cuts the ringing to at most 0.2
+/// of unshaped (section 5: at least 5 times lower) and is backed by the
+/// score ([`assert_ringing_backed`]). On a single mode the measured ratio
+/// is `residual` at the true mode, also 5 % off (within 0.002 + 5 %: the
+/// 50 µs integration step quantises the impulse times, seen 0.0011 where
+/// `residual` is 0, and the rms of a decaying sinusoid over a finite
+/// window depends a little on its starting phase, seen 3.5 %), so the time-domain reference and the score agree by
+/// construction there; the two-mass chain is not of the fit's family.
+#[test]
+fn suggestion_reduces_ringing() {
+    for plant in [
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        Plant::Single {
+            f: 37.0,
+            zeta: 0.12,
+        },
+        Plant::two_mass(),
+    ] {
+        let r = analysed(plant);
+        show(&r);
+        let c = r.suggestion;
+        let ratio = ringing(plant, &c.shaper, Move::Edge);
+        println!("ringing ratio {ratio:.4}, predicted {:.4}", c.remaining);
+        assert!(ratio <= 0.2, "ratio {ratio}");
+        assert_ringing_backed(&r, plant);
+        if let Plant::Single { f, zeta } = plant {
+            for s in [0.95, 1.0, 1.05] {
+                let exact = residual(&crate::shaping::impulses(&c.shaper), f * s, zeta);
+                let real = ringing(plant.scaled(s), &c.shaper, Move::Edge);
+                assert!(
+                    (real - exact).abs() < 0.002 + 0.05 * exact,
+                    "{s}: {real} vs {exact}"
+                );
+            }
+        }
+    }
+}
+
+/// The suggestion follows decision 7 with decision 10's target on real
+/// results, and prefers a shorter shaper that passes to a longer one that
+/// leaves less (review finding 3: on the 48 Hz, ζ 0.08 plant `zv` really
+/// leaves 0.1 %, and at most 7 % with the mode 5 % off, so it passes and
+/// is suggested; as built before, the band average gave it 14 % and
+/// `mzv` was suggested). Every candidate's text is in the config's
+/// ranges; the config comment gives both numbers and the tolerance.
+#[test]
+fn suggestion_is_the_shortest_that_passes() {
+    let r = run(
+        Axis::X,
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &Sensor::default(),
+    )
+    .unwrap();
+    let shortest = (0..3)
+        .filter(|i| r.candidates[*i].passes)
+        .min_by(|a, b| r.candidates[*a].length.total_cmp(&r.candidates[*b].length));
+    assert_eq!(Some(r.suggested), shortest);
+    let c = r.suggestion;
+    assert_eq!(c.shaper.kind, ShaperKind::Zv);
+    assert!(c.passes && !r.flagged && c.worst > c.remaining);
+    let zvd = r.candidates[2];
+    assert!(zvd.worst < c.worst && zvd.length > c.length);
+    let text = r.config_text(None);
+    println!("{text}");
+    assert!(
+        text.ends_with(&format!(
+            "remaining vibration under 1 %, at most {:.0} % if the resonances are up to 5 % off",
+            c.worst * 100.0
+        )),
+        "{text}"
+    );
+    for c in &r.candidates {
+        assert_eq!(c.passes, c.remaining <= 0.1 && c.worst <= 0.1);
+        c.shaper.check().unwrap();
+        assert!(c.corner_cut(5.0) > 0.0);
+    }
+    assert_eq!(r.plot.shaped.len(), 3);
+    assert!(r.plot.frequency.len() > 150 && r.plot.frequency.len() < 170);
+}
+
+/// The suggested line pasted into the axis block of a real printer config
+/// loads with `kiseki-config` and gives the same shaper bit for bit.
+#[test]
+fn config_text_round_trips_through_the_loader() {
+    let r = run(
+        Axis::X,
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &Sensor::default(),
+    )
+    .unwrap();
+    let line = r.config_line();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src =
+        std::fs::read_to_string(root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let marker = "    // input-shaper \"mzv\" frequency=40 damping=0.1\n";
+    assert!(src.contains(marker));
+    let text = src.replacen(marker, &format!("    {line}\n"), 1);
+    let dir = std::env::temp_dir().join(format!("kiseki-resonance-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("printer.kdl");
+    std::fs::write(&file, text).unwrap();
+    let opts = kiseki_config::LoadOptions {
+        board_dirs: vec![root.join("configs/boards")],
+        include_dirs: vec![],
+    };
+    let cfg = kiseki_config::PrinterConfig::load(&file, &opts);
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = cfg.unwrap();
+    assert_eq!(cfg.axes[0].input_shaper, Some(r.suggestion.shaper));
+    println!("{line}");
+}
+
+/// The half-power cross-check: an exact single-mode response is not
+/// flagged; the same response with its top flattened (as two close modes
+/// or a peak smeared by the sweep would look) is "poorly resolved".
+#[test]
+fn half_power_cross_check_flags_a_bad_peak() {
+    let (f, zeta) = (48.0, 0.05);
+    let df = 1600.0 / 2048.0;
+    let mk = |flatten: bool| -> Vec<Point> {
+        (7..=166)
+            .map(|k| {
+                let fk = k as f64 * df;
+                let mut h = fit::model(fk, f, zeta);
+                if flatten && h.abs() > 5.0 {
+                    h = h.scale(5.0 / h.abs());
+                }
+                Point {
+                    k,
+                    f: fk,
+                    gain: h.abs(),
+                    h,
+                }
+            })
+            .collect()
+    };
+    let o = opts();
+    let clean = find_modes(&mk(false), &o, 8.0);
+    println!("{clean:?}");
+    assert_eq!(clean.modes.len(), 1);
+    assert!(!clean.modes[0].poorly_resolved && !clean.unresolved);
+    let flat = find_modes(&mk(true), &o, 8.0);
+    println!("{flat:?}");
+    assert!(
+        flat.modes.len() == 1 && flat.modes[0].poorly_resolved && flat.unresolved,
+        "{flat:?}"
+    );
+}
+
+// ---------------------------------------------------------------- ringing
+
+/// The reference move for the ringing a shaper leaves.
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    /// One acceleration edge (3000 mm/s² from then on): a corner, the
+    /// reference of the score (decision 10). The ringing is the position
+    /// error's rms over 1 s with the steady deflection removed.
+    Edge,
+}
+
+/// Ringing ratio of `s` on `plant` for `mv`: shaped over unshaped rms
+/// (the shaped one from its last impulse, the reference of
+/// `shaping::residual`'s normalisation). The review's other moves (30 ms
+/// acceleration doublets measured in acceleration, 10 to 100 ms steps
+/// released again) are discussed in proposal section 12: their ratio
+/// depends on the move's timing and on the metric, not only on the shaper.
+fn ringing(plant: Plant, s: &ShaperConfig, mv: Move) -> f64 {
+    let Move::Edge = mv;
+    let imp = crate::shaping::impulses(s);
+    let len = imp.iter().map(|i| i.1).fold(0.0, f64::max);
+    let a = 3000.0;
+    let base = move |t: f64| if t >= 0.0 { a } else { 0.0 };
+    let shaped = |t: f64| imp.iter().map(|(ai, ti)| ai * base(t - ti)).sum::<f64>();
+    let rate = 20_000.0;
+    let count = (rate * (len + 2.5)) as usize;
+    let y0 = simulate_out(plant, &base, rate, 1, count, true);
+    let y1 = simulate_out(plant, &shaped, rate, 1, count, true);
+    // the steady deflection of the held acceleration (decayed by the end)
+    let rms = |y: &[f64], from: f64| {
+        let y_inf = y.last().copied().unwrap_or(0.0);
+        let i0 = (from * rate) as usize;
+        let i1 = i0 + rate as usize;
+        (y[i0..i1].iter().map(|v| (v - y_inf).powi(2)).sum::<f64>() / (i1 - i0) as f64).sqrt()
+    };
+    rms(&y1, len) / rms(&y0, 0.0)
+}
+
+/// The suggestion's real ringing exceeds its predicted value by at most
+/// this (review finding 9). The score uses the fitted modes, whose ζ is
+/// off by up to 0.01 on these plants: a mistuned damping of 0.01 leaves
+/// about `π/2 · 0.01 ≈ 0.016` of a `zv` at its mode. Seen at most 0.010
+/// nominal (15 Hz, fitted ζ 0.109 for 0.1) and 0.005 at ±5 %.
+const MARGIN: f64 = 0.02;
+
+/// Record `plant` with the default sweep and sensor and analyse it.
+fn analysed(plant: Plant) -> AxisResult {
+    run(Axis::X, plant, &Sensor::default()).unwrap()
+}
+
+/// Every true mode found: the count, `f_n` within `f_tol` relative and
+/// ζ within `z_tol`; the result not unresolved.
+fn assert_modes(r: &AxisResult, plant: Plant, f_tol: f64, z_tol: f64) {
+    show(r);
+    let truth = plant.modes();
+    assert_eq!(r.modes.len(), truth.len(), "{:?}", r.modes);
+    let mut found: Vec<Mode> = r.modes.clone();
+    found.sort_by(|a, b| a.frequency.total_cmp(&b.frequency));
+    for (m, t) in found.iter().zip(&truth) {
+        assert!(rel(m.frequency, t.0) < f_tol, "{m:?} vs {t:?}");
+        assert!((m.damping - t.1).abs() < z_tol, "{m:?} vs {t:?}");
+        assert!(!m.poorly_resolved, "{m:?}");
+    }
+    assert!(!r.unresolved);
+}
+
+/// The suggestion's real ringing after a corner (review finding 9,
+/// decision 10): on the plant at most the predicted value plus [`MARGIN`],
+/// and with every plant frequency moved by -5 % and +5 % at most the
+/// worst case plus [`MARGIN`]. For a resolved suggestion that passes, the
+/// real ringing is then within 10 % + [`MARGIN`].
+fn assert_ringing_backed(r: &AxisResult, plant: Plant) {
+    let c = r.suggestion;
+    let real = ringing(plant, &c.shaper, Move::Edge);
+    println!("real ringing {real:.4}, predicted {:.4}", c.remaining);
+    assert!(
+        real <= c.remaining + MARGIN,
+        "real {real} vs {}",
+        c.remaining
+    );
+    for s in [1.0 - r.tolerance, 1.0 + r.tolerance] {
+        let moved = ringing(plant.scaled(s), &c.shaper, Move::Edge);
+        println!("  plant x{s}: {moved:.4}, worst {:.4}", c.worst);
+        assert!(moved <= c.worst + MARGIN, "x{s}: {moved} vs {}", c.worst);
+    }
+}
+
+// ------------------------------------------------------- modal-sum plants
+//
+// Review finding 1: plants whose modes add at the sensor (`Plant::Modal`),
+// the general response of a proportionally damped structure at one
+// point. The joint fit finds every mode with `f_n` within 1 % (section 5
+// asks 3 %; the errors seen are at most 0.05 %: the fit on the complex H1
+// interpolates between the 0.78 Hz bins) and ζ within 0.01 (seen at most
+// 0.003: the Hann window widens a peak slightly; tighter than section 5's
+// 0.03 for single modes, as the two-mass test).
+
+/// Two close modes, 40 (0.6) and 56 Hz (0.4), ζ 0.06 (as built before:
+/// 38.89 ζ 0.222 and 61.83 ζ 0.179).
+#[test]
+fn modal_close_modes() {
+    let plant = Plant::modal(&[(40.0, 0.06, 0.6), (56.0, 0.06, 0.4)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert_ringing_backed(&r, plant);
+}
+
+/// 40 (0.6) and 50 Hz (0.4): the 50 Hz peak lies within ±30 % of the
+/// stronger one, so it is not started from; the model does not explain
+/// it, so it is tried as an added mode and kept.
+#[test]
+fn modal_merged_peak_is_added() {
+    let plant = Plant::modal(&[(40.0, 0.06, 0.6), (50.0, 0.06, 0.4)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert_ringing_backed(&r, plant);
+}
+
+/// Two far modes, 35 (0.6) and 90 Hz (0.4) (as built before: 90 Hz at
+/// ζ 0.027).
+#[test]
+fn modal_far_modes() {
+    let plant = Plant::modal(&[(35.0, 0.06, 0.6), (90.0, 0.06, 0.4)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert_ringing_backed(&r, plant);
+}
+
+/// Three modes, 38 (0.5), 55 (0.3), 85 Hz (0.2). As built first: 35.1 Hz
+/// ζ 0.39, an unflagged `mzv` at 25.6 Hz with "remaining 10 %" that really
+/// leaves 26 to 56 %. Now every mode is found and the suggestion (`mzv`
+/// at the main mode: the upper modes carry little of the position
+/// ringing) passes, backed by the plant.
+#[test]
+fn modal_three_modes() {
+    let plant = Plant::modal(&[(38.0, 0.06, 0.5), (55.0, 0.05, 0.3), (85.0, 0.05, 0.2)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert_ringing_backed(&r, plant);
+    assert!(!r.flagged && r.suggestion.passes);
+}
+
+/// When no shaper passes, the suggestion is the one of least worst case,
+/// flagged, with its numbers and "above the 10 % target": the three-mode
+/// plant against a 2 % target (set in the test; no candidate holds it).
+#[test]
+fn nothing_passes_is_flagged() {
+    let plant = Plant::modal(&[(38.0, 0.06, 0.5), (55.0, 0.05, 0.3), (85.0, 0.05, 0.2)]);
+    let rec = record(plant, &Chirp::default_sweep(), &Sensor::default());
+    let mut o = opts();
+    o.suggest_limit = 0.02;
+    let r = analyse(Axis::X, &rec.rec(), &o).unwrap();
+    show(&r);
+    assert!(r.flagged && !r.unresolved && !r.suggestion.passes);
+    let least = (0..3)
+        .min_by(|a, b| r.candidates[*a].worst.total_cmp(&r.candidates[*b].worst))
+        .unwrap();
+    assert_eq!(r.suggested, least);
+    assert!(r.config_text(None).ends_with("; above the 10 % target"));
+}
+
+/// An antiresonance: 40 (1.3) and 60 Hz (-0.3), ζ 0.05 (as built before:
+/// 58.94 ζ 0.196 for the second).
+#[test]
+fn modal_antiresonance() {
+    let plant = Plant::modal(&[(40.0, 0.05, 1.3), (60.0, 0.05, -0.3)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert!(r.modes[1].participation < 0.0, "{:?}", r.modes);
+    assert_ringing_backed(&r, plant);
+}
+
+/// Three close modes, 38 (0.6), 50 (0.3), 62 Hz (0.1): all found, and
+/// the suggestion backed (as built before, the band average gave 0.092
+/// against a real 0.133).
+#[test]
+fn modal_three_close_modes() {
+    let plant = Plant::modal(&[(38.0, 0.06, 0.6), (50.0, 0.05, 0.3), (62.0, 0.05, 0.1)]);
+    let r = analysed(plant);
+    assert_modes(&r, plant, 0.01, 0.01);
+    assert_ringing_backed(&r, plant);
+}
+
+/// Broad single modes, 48 Hz at ζ 0.3 and 0.45 (the peak lies well below
+/// `f_n` and the window holds no half-power point): `f_n` within 1 %, ζ
+/// within 0.02 (seen 0.0015).
+#[test]
+fn broad_modes() {
+    for zeta in [0.3, 0.45] {
+        let plant = Plant::Single { f: 48.0, zeta };
+        let r = analysed(plant);
+        assert_modes(&r, plant, 0.01, 0.02);
+        assert_ringing_backed(&r, plant);
+    }
+}
+
+/// Review finding 2: what the model cannot resolve is said, not given a
+/// number: two modes 10 % apart (40 and 44 Hz, ζ 0.05, half-power bands
+/// overlapping) and a sensor clipped at 1.2 g (a flattened peak) are
+/// unresolved, the suggestion flagged, and the config text names no
+/// remaining vibration.
+#[test]
+fn unresolved_results_say_so() {
+    let overlap = Plant::modal(&[(40.0, 0.05, 0.5), (44.0, 0.05, 0.5)]);
+    let mut clipped = record(
+        Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        },
+        &Chirp::default_sweep(),
+        &Sensor::default(),
+    );
+    for a in clipped.accel.iter_mut() {
+        a[0] = a[0].clamp(-1.2 * G, 1.2 * G);
+    }
+    for r in [
+        analysed(overlap),
+        analyse(Axis::X, &clipped.rec(), &opts()).unwrap(),
+    ] {
+        show(&r);
+        assert!(r.unresolved && r.flagged);
+        let text = r.config_text(Some("2026-12-06"));
+        assert!(!text.contains('%'), "{text}");
+        assert!(
+            text.contains("poorly resolved") && text.contains("test print"),
+            "{text}"
+        );
+        assert!(text.contains("measured 2026-12-06;"), "{text}");
+    }
+}
+
+/// The phase is used, so a delay between the commanded and the sensed
+/// signal (sensor filter, timestamp offset) is part of the model: the
+/// sensor 3 samples late (1.9 ms, 32° at 48 Hz) gives the same mode
+/// (`f_n` within 0.5 %, ζ within 0.005 of the undelayed result), resolved.
+#[test]
+fn sensor_delay_is_modelled() {
+    let plant = Plant::Single {
+        f: 48.0,
+        zeta: 0.08,
+    };
+    let mut rec = record(plant, &Chirp::default_sweep(), &Sensor::default());
+    let first = rec.accel[0];
+    rec.accel.rotate_right(3);
+    rec.accel[..3].fill(first);
+    let r = analyse(Axis::X, &rec.rec(), &opts()).unwrap();
+    show(&r);
+    let base = analysed(plant);
+    assert!(rel(r.modes[0].frequency, base.modes[0].frequency) < 0.005);
+    assert!((r.modes[0].damping - base.modes[0].damping).abs() < 0.005);
+    assert!(!r.unresolved && r.modes.len() == 1);
+}
+
+/// Review finding 6: two starts on one mode collapse onto it; the weaker
+/// is dropped and the result says so (exact single-mode data).
+#[test]
+fn collapsed_modes_are_merged() {
+    let df = 1600.0 / 2048.0;
+    let used: Vec<Point> = (7..=166)
+        .map(|k| {
+            let f = k as f64 * df;
+            let h = fit::model(f, 48.0, 0.08);
+            Point {
+                k,
+                f,
+                gain: h.abs(),
+                h,
+            }
+        })
+        .collect();
+    let init = |i: usize, f: f64| {
+        (
+            i,
+            modal::Init {
+                f,
+                zeta: 0.08,
+                lo: 0.7 * f,
+                hi: 1.3 * f,
+            },
+        )
+    };
+    let peak = (48.0 / df) as usize - 7;
+    let a = attempt(&used, 8.0, vec![init(peak, 47.0), init(peak + 3, 50.0)]).unwrap();
+    println!("{:?}", a.joint);
+    assert_eq!(a.joint.modes.len(), 1);
+    assert!(a.collapsed);
+    assert!(rel(a.joint.modes[0].f, 48.0) < 1e-4);
+}
+
+/// Review finding 4: a mode near the orientation band no longer reads as
+/// "not following": `f_min` 20 with a 24 Hz mode (as built before:
+/// refused, residual 42 %), and 9, 12 and 15 Hz modes with the default
+/// sweep. Each found within 2 % (section 5), `g1` within 0.95 to 1.05,
+/// the residual under 10 % (seen 0.074 at 9 Hz, under 0.02 for the rest;
+/// as built before 0.232 at 9 Hz).
+#[test]
+fn orientation_band_near_a_mode() {
+    for (f, f_min) in [(24.0, 20.0), (9.0, 5.0), (12.0, 5.0), (15.0, 5.0)] {
+        let plant = Plant::Single { f, zeta: 0.1 };
+        let rec = record(plant, &Chirp::default_sweep(), &Sensor::default());
+        let r = analyse(Axis::X, &rec.rec(), &Options::new(f_min, 130.0)).unwrap();
+        show(&r);
+        assert!(rel(r.modes[0].frequency, f) < 0.02, "{f}");
+        assert!((0.95..=1.05).contains(&r.orientation.scale), "{f}");
+        assert!(r.orientation.residual < 0.1, "{f}");
+        assert!(r.orientation.direction[0] > 0.999, "{f}");
+    }
+}
+
+/// Review finding 5: lost CAN batches (8 samples each, at random over the
+/// sweep). 0.5 % lost still gives the mode within 1 %; at 0.9 % every
+/// stretch covering 5 to 8 Hz is gone, and the refusal names the losses,
+/// not the sweep.
+#[test]
+fn lost_batches_name_the_losses() {
+    let plant = Plant::Single {
+        f: 48.0,
+        zeta: 0.08,
+    };
+    let base = record(plant, &Chirp::default_sweep(), &Sensor::default());
+    for (frac, ok) in [(0.005, true), (0.009, false)] {
+        let mut r = Rec {
+            times: base.times.clone(),
+            accel: base.accel.clone(),
+            commanded: base.commanded.clone(),
+        };
+        let n = r.times.len();
+        let batches = ((n as f64 * frac) / 8.0).round() as usize;
+        let mut rng = Rng(42);
+        let at: Vec<usize> = (0..batches)
+            .map(|_| (rng.uniform() * (n - 16) as f64) as usize)
+            .collect();
+        r.drop_bursts(&at, 8);
+        let a = analyse(Axis::X, &r.rec(), &opts());
+        match a {
+            Ok(a) if ok => {
+                println!("{frac}: {} segments", a.segments);
+                assert!(rel(a.modes[0].frequency, 48.0) < 0.01);
+            }
+            Err(e) if !ok => {
+                println!("{e}");
+                assert!(matches!(e, Refusal::LostBand { .. }), "{e:?}");
+                assert!(e.to_string().contains("lost samples"));
+            }
+            other => panic!("{frac}: {other:?}"),
+        }
+    }
+}
