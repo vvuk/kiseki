@@ -22,3 +22,20 @@ The H723 first power-up tests (107 Katapult and first flash, 108 boot log and cl
 
 **Result 2026-12-05 (bench agent, h7-adc12 7fbd67e5, image trident-manta-ebb36-main.elf, build hash 0xa01fda16e08d4444, log on, 138,036 bytes = 35 % of Katapult's 384 KiB window 0x08020000..0x08080000): NOT RUN past the flash.**
 The flash through Katapult over USB from bigfoot (`--flash --elf ... --port /dev/serial/by-path/platform-1000480000.usb-usb-0:1.4:1.0 --yes`) got through CONNECT (stm32h723xx, app 0x08020000, block 64, Katapult `v0.0.1-96-gbc1ecea`) and the read-back check. It then failed at block 1 of 2157 with `link: Operation timed out` after 1.8 s. Probable cause: the client's 500 ms reply timeout and its short write timeout, against the H723's 128 KiB sector erase of 1.1 to 4 s (bug ksk-n7vv). The Manta waits in Katapult with a partly erased application area; the bootloader is intact. Per the user's decision there was no retry. Not done: enumeration, identify, system info (reset cause, boot checks), IWDG, LED. Raw outputs: `~/proj/kiseki-docs/bench-results/RESULTS-hwtest-271.md`. Rerun the same flash command after ksk-n7vv is fixed.
+
+**Result 2026-12-05 21:12, retry (bench agent, katapult-erase 5b1cd80a on h7-adc12 7fbd67e5, image trident-manta-ebb36-main.elf, build hash 0xa01fda16e08d4444, log on, 138,036 bytes = 35 % of 0x08020000..0x08080000): first boot PASS; ran only in part.**
+- Flash from bigfoot through the waiting Katapult (`--flash --elf ... --port /dev/serial/by-path/platform-1000480000.usb-usb-0:1.4:1.0 --yes`): 2157 blocks of 64 written and read back, 2 resends, 1 NACK, 5.2 s in all, came back as trident-manta, exit 0. **ksk-n7vv is verified on hardware** (the same setup failed at block 1 before the fix).
+- Enumerates as full-speed 1209:0001 "Kiseki device", serial trident-manta, under the board's FE1.1S hub (1a40:0101, port 4) on the CM5.
+- identify: build hash a01fda16e08d4444, schema 89ea81567768662c, protocol 12, tick 8 MHz, motors 8 (the board's capability; the bean's "0 motors" was wrong), 4 heaters, 4 PWM outputs, 4 ADC channels (thermal/info).
+- **No fault**, so no BootCheck (crystal checks, clocks, VDD33USB) and no InterruptPriority.
+- System info: bootloader Katapult, reset cause power+software after Katapult, watchdog true.
+- `clock`: 7,999,917 Hz, -10.3 ppm against the CM5. That fits the 25 MHz HSE behind PLL1.
+
+**Not done:**
+- The boot-log numbers (crystal-check counts, PLL lines) need SWD/RTT, which was not allowed.
+- The LED was not observed.
+- The IWDG check (110) was not run.
+
+**Failed:** the second flash through the normal path. The bootloader request reset the board, but it came straight back as Kiseki, not Katapult: bug ksk-rjfh. Afterwards the board runs the new image with no fault.
+
+Raw outputs: `~/proj/kiseki-docs/bench-results/RESULTS-hwtest-271.md` ("Retry"). This bean stays todo for the boot log, LED and IWDG checks, which need a probe or eyes on the board.
