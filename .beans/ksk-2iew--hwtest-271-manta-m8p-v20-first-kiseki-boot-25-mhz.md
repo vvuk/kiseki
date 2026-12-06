@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T03:42:49Z
-updated_at: 2026-12-06T04:14:19Z
+updated_at: 2026-12-06T04:34:55Z
 parent: ksk-ucrl
 blocked_by:
     - ksk-eipv
-    - ksk-quf1
 ---
 
 Hardware test 271 (Trident printer). Implementation: ksk-jszm (board file); the image needs ksk-eipv (H723 thermistors on ADC1/ADC2) first.

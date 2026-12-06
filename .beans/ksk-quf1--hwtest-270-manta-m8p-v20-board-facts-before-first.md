@@ -1,11 +1,11 @@
 ---
 # ksk-quf1
 title: 'hwtest 270: Manta M8P V2.0: board facts before first Kiseki power-up'
-status: todo
+status: scrapped
 type: task
 priority: normal
 created_at: 2026-12-06T03:42:35Z
-updated_at: 2026-12-06T04:14:19Z
+updated_at: 2026-12-06T04:34:55Z
 parent: ksk-ucrl
 ---
 
@@ -24,3 +24,6 @@ Closes the UNVERIFIED items and the safety-relevant pin facts of configs/boards/
 - [ ] **Do (IND-DET jumper JP1):** with JP1 open and fitted, measure from P10 pin 3 (signal) to VCool: 4.7K expected with JP1 fitted ([SCH p. 5] labels JP1 "NPN"; [MAN p. 17-18] says NPN needs no jumper). Record which; not needed by the Trident.
 - [ ] **Do (labels):** read the silkscreen of the two Motor3 connectors (M3A/M3B in the schematic) and the Probe header pin order against the board file (1 PD13, 2 GND, 3 PD12, 4 5V, 5 GND).
 - [ ] **Expected:** chip and crystal as in the board file; every heater and fan output off with its gate pin undriven; every EN high at reset on both sides; PS-ON and 5V-DET float; LED active-low. Record the PC14 low level. DIAG continuity on M1/M2 through the jumpers; JP1 as measured. Any difference from the board file: fix the board file (and its hash) before the first Kiseki flash.
+
+## Reasons for Scrapping
+User decision 2026-12-05: no meter checks before the first Kiseki flash of the Manta. The board facts come from BTT's schematic and the owner's working printer config; the first boot (hwtest 271) proceeds without this test.

@@ -37,4 +37,4 @@ Update (user, 2026-12-05): budgets and the window are against the chip's flash a
 ## Remaining
 
 - [x] rebase onto `h723-window` (ksk-b7tb) when it lands (window derivation and log default; no Katapult setting is needed in the config)
-- [ ] the Manta image (ksk-eipv), then hwtests 270 and 271
+- [ ] the Manta image (ksk-eipv), then hwtest 271 (hwtest 270 scrapped: user decision 2026-12-05, no meter checks)
