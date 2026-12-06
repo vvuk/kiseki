@@ -664,7 +664,11 @@ PROPOSED 2026-11-27): DIAG must read inactive at standstill (else refused
 before motion); a SpreadCycle DIAG stepper is switched to StealthChop
 (released alone, re-setup, enabled, settle) before the approach and back
 after the retract and on every failure path (a failure once the motor is
-released faults the machine; a faulted machine never re-enables it); one
+released faults the machine; a faulted machine never re-enables it); with
+`current=A` every motor of the axis is set up the same way at that run
+current and restored with the chopper (a failed restore also sets
+`drivers_stale`, so `recover` leaves the machine Connected and the drivers
+are set up again before any motor is energised); one
 approach at the homing speed with the stop group over every motor of the
 axis; after the trigger the DIAG stepper's driver status is read and any
 driver error faults instead of homing; a stall within the

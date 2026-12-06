@@ -1407,8 +1407,28 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
             "endstop" if prop(c, "stall").is_some() => {
                 // `endstop stall="<stepper>" threshold=N`: sensorless homing
                 // on that stepper's TMC2209 DIAG output.
-                shape(ctx, c, 0, &["stall", "threshold"], false);
+                // `current=A`: optional run current of the axis's motors
+                // for the homing (the threshold is tuned at it).
+                shape(ctx, c, 0, &["stall", "threshold", "current"], false);
                 let st = prop(c, "stall").and_then(|e| v_str(ctx, e));
+                let cur = match prop(c, "current") {
+                    None => Some(None),
+                    Some(e) => match v_finite(ctx, e) {
+                        Some(v) if v > 0.0 && v <= range("run-current").1 => Some(Some(v)),
+                        Some(v) => {
+                            ctx.err(
+                                e.span().offset(),
+                                format!(
+                                    "homing `current` must be a positive number of amps up to {}, not {}",
+                                    range("run-current").1,
+                                    show(v)
+                                ),
+                            );
+                            None
+                        }
+                        None => None,
+                    },
+                };
                 let th = match req(ctx, c, "threshold") {
                     Some(e) => match v_int::<u32>(ctx, e) {
                         Some(v) if (1..=255).contains(&v) => Some(v as u8),
@@ -1423,11 +1443,12 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                     },
                     None => None,
                 };
-                match (st, th) {
-                    (Some(stepper), Some(threshold)) => {
+                match (st, th, cur) {
+                    (Some(stepper), Some(threshold), Some(current)) => {
                         a.stall = Some(crate::RawStall {
                             stepper,
                             threshold,
+                            current,
                             origin: ctx.origin(c.span().offset()),
                         })
                     }

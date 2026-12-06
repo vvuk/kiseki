@@ -19,8 +19,8 @@ Implementation: ksk-7dhw
   a real Manta M8P V2.0 (H723) over USB: the simulator showed 64 queued segments
   covering only 76 ms without it.
 - **Equipment:** the Trident with `configs/printers/trident-manta-ebb36.kdl`
-  (A/B at 32 microsteps; the config as committed has 128, set 32
-  for this test), heaters disconnected, no filament
+  (A/B at 32 microsteps, as committed since ksk-9dz8), heaters
+  disconnected, no filament
   (`allow-cold-extrusion` or no E moves); a G-code file of small circles
   made of 0.2 mm segments (or the slicer's arcs) at 50 to 150 mm/s.
 - **Do:** `kiseki-printer --config configs/printers/trident-manta-ebb36.kdl

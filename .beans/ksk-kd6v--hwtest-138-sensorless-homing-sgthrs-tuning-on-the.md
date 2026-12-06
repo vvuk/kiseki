@@ -11,19 +11,33 @@ parent: ksk-2l99
 
 Hardware test 138 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 138" or "#138" mean this bean).
 
-Implementation: none named by a bean id (see "Closes" below)
+Implementation: ksk-mted (sensorless homing), ksk-9dz8 (homing current)
 
-- [ ] **Closes:** the `threshold=80` VERIFY placeholders and the 50 mm/s
-  homing speed of the Trident example; TCOOLTHRS at half the homing speed.
-- **Equipment:** the Trident, head in the middle, hand on the power switch;
-  start with a LOW threshold (e.g. 40: less sensitive) so a missed stall
-  is the failure mode, not a false one.
+- [ ] **Closes:** the `threshold=100 current=0.4` VERIFY of the Trident
+  example (X and Y), its 40 mm/s homing speed; TCOOLTHRS at half the
+  homing speed.
+- **Tune at the homing current** (ksk-9dz8): the motor current changes the
+  StallGuard reading (TMC2209 datasheet Rev. 1.09, 11.4, p. 59), so tune
+  with `current=0.4` on the `endstop stall=` lines as committed, and
+  change neither current nor speed after tuning (a different `current=`
+  needs a new tuning). Both belt motors home at 0.4 A and return to
+  `run-current` 0.85 A afterwards (hwtest 275 checks that on the chips).
+- **Equipment:** the Trident, head in the middle, hand on the power switch.
+  Start from the owner's value, `threshold=100` at 0.4 A (their previous
+  setup's pair), not from a low value; if the first homing at 100 does not
+  stop on contact, lower it (less sensitive) only after checking DIAG
+  (hwtest 137).
+- **Knock check:** at 0.4 A the stop at the end should be a short soft
+  contact, not a loud knock; a loud knock with a correct stop means the
+  stall is detected late (threshold too low for this current): raise it.
 - **Do:** the daemon `kiseki-printer --config
   configs/printers/trident-manta-ebb36.kdl` running, from a second
   terminal `kiseki-cli enable` and `kiseki-cli home x` (after each
   `threshold` edit `kiseki-cli reload`, which brings the session up again
-  with the motors released, then `kiseki-cli enable`); raise `threshold` in steps of 10 until X stops at the
-  end on the first contact without a loud knock; note the value; then raise
+  with the motors released, then `kiseki-cli enable`); starting from 100,
+  find the lowest value that stops X at the end on the first contact
+  without a loud knock (steps of 10 down from 100 until it fails to stop,
+  then back up); note the value; then raise
   it until homing fails with "before the move reached its speed" or stops
   mid-travel (too sensitive); set the final value between the two
   (datasheet 11.2: check 75 % to 150 % of the speed). Repeat for Y. Then

@@ -123,6 +123,12 @@ second approach, retract. Unhomed axes refuse moves. Switches, sensorless
 (stall) and the eddy probe are simulated; `--sim-start` sets where the
 toolhead really is.
 
+Sensorless (stall) homing is one approach and the retract, both at the
+homing `current=` when the config sets one (the axis's motors are briefly
+released and re-energised before and after, to change their driver
+settings); the run current is restored afterwards, also when the homing
+fails or is cancelled.
+
 Z homing by eddy probe starts from any height: Z moves down in one
 continuous move until the probe reads about 4 mm, then in checked 1 mm
 steps, and faults if the reading does not show the bed coming closer. A

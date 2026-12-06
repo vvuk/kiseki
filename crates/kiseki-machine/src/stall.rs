@@ -15,7 +15,9 @@
 //!    or polarity): otherwise a homing error, nothing moves.
 //! 2. Stepper in `driver-mode "spreadcycle"`: release that one motor,
 //!    re-run the driver setup in StealthChop (StallGuard4 works only in
-//!    StealthChop), mark it configured, enable, wait the settle time.
+//!    StealthChop), mark it configured, enable, wait the settle time. With
+//!    `current=A` the same for every motor of the axis (CoreXY: A and B),
+//!    at that run current; the threshold is tuned at it.
 //! 3. One approach at the homing speed toward the end, the stop group
 //!    covering every motor of the axis (CoreXY: A and B). DIAG is gated
 //!    off by TCOOLTHRS until half the homing speed. A stall reported
@@ -27,10 +29,14 @@
 //! 4. Overshoot past the trigger must stay below two full steps of the
 //!    stall motor (beyond that the rotor may have slipped a whole
 //!    electrical cycle and the reference is not trustworthy) -> error.
-//! 5. Retract to `position - retract`, then step 2 in reverse (restore
-//!    SpreadCycle). The restore runs on every exit after step 2. A failure
-//!    of the switch or the restore once the motor was released faults the
-//!    machine; a faulted machine never re-enables the motor.
+//! 5. Retract to `position - retract` (still at the homing current: the
+//!    early-stall back-off and the retract run before the restore), then
+//!    step 2 in reverse (SpreadCycle, run current). The restore runs on
+//!    every exit after step 2, for every driver set up there. A failure of
+//!    the setup or the restore once a motor was released faults the
+//!    machine; a faulted machine never re-enables the motor, and after a
+//!    failed restore recovery leaves it Connected (drivers set up again
+//!    before any motor is energised).
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
@@ -68,37 +74,96 @@ impl Inner {
                 es.name
             )));
         }
-        let switch = cfg.steppers[st.stepper]
-            .driver
-            .as_ref()
-            .is_some_and(|d| d.chopper == Chopper::SpreadCycle);
-        if switch && let Err(e) = self.set_stall_chopper(st.stepper, Chopper::StealthChop) {
-            let msg = format!(
-                "homing {axis}: switching stepper `{sname}` to StealthChop for StallGuard: {}",
-                e.msg
+        // The drivers to set up for the homing: the DIAG stepper switched
+        // to StealthChop if it prints in SpreadCycle, and with `current=`
+        // every motor of the axis (CoreXY: A and B both drive the move and
+        // both hit the end) at the homing current.
+        let plan: Vec<(usize, bool)> = cfg
+            .steppers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.role.moves(axis))
+            .map(|(si, s)| {
+                let switch = si == st.stepper
+                    && s.driver
+                        .as_ref()
+                        .is_some_and(|d| d.chopper == Chopper::SpreadCycle);
+                (si, switch)
+            })
+            .filter(|&(_, switch)| switch || st.current.is_some())
+            .collect();
+        let mut applied: Vec<(usize, bool)> = Vec::new();
+        let mut setup_err = None;
+        for &(si, switch) in &plan {
+            let what = homing_what(
+                switch.then_some("StealthChop"),
+                st.current.map(|i| format!("the homing current {i} A")),
             );
-            if !e.touched {
-                return Err(MachineError::Refused(msg));
+            match self.set_homing_drive(si, switch.then_some(Chopper::StealthChop), st.current) {
+                Ok(()) => applied.push((si, switch)),
+                Err(e) => {
+                    let msg = format!(
+                        "homing {axis}: setting stepper `{}` to {what} for StallGuard: {}",
+                        cfg.steppers[si].name, e.msg
+                    );
+                    setup_err = Some((msg, e.touched));
+                    break;
+                }
             }
-            // The motor was released (or its registers partly rewritten):
-            // the machine must not stay Ready with it off or half set up,
-            // the other axis still marked homed.
-            self.fault(msg.clone());
-            return Err(MachineError::Faulted(msg));
         }
-        let r = self.home_stall_inner(axis, &st, &h, es.device, es.index, moved);
-        if switch && let Err(e) = self.set_stall_chopper(st.stepper, Chopper::SpreadCycle) {
-            let msg = format!(
-                "homing {axis}: restoring SpreadCycle on stepper `{sname}` failed: {}",
-                e.msg
+        let r = match setup_err {
+            None => self.home_stall_inner(axis, &st, &h, es.device, es.index, moved),
+            Some((msg, false)) => Err(MachineError::Refused(msg)),
+            Some((msg, true)) => {
+                // The motor was released (or its registers partly
+                // rewritten): the machine must not stay Ready with it off
+                // or half set up, the other axis still marked homed.
+                self.drivers_stale = true;
+                self.fault(msg.clone());
+                Err(MachineError::Faulted(msg))
+            }
+        };
+        // Restore every driver set up above, on every exit (success, homing
+        // error, cancel, fault, link loss): run current and chopper back.
+        let mut failed = Vec::new();
+        for &(si, switch) in applied.iter().rev() {
+            let s = &cfg.steppers[si];
+            let run = s.driver.as_ref().map(|d| d.run_current).unwrap_or(0.0);
+            let what = homing_what(
+                switch.then_some("SpreadCycle"),
+                st.current.map(|_| format!("run current {run} A")),
             );
-            self.fault(msg.clone());
-            return Err(MachineError::Faulted(match r {
-                Ok(_) => msg,
-                Err(first) => format!("{first}; then {msg}"),
-            }));
+            if let Err(e) = self.set_homing_drive(si, switch.then_some(Chopper::SpreadCycle), None)
+            {
+                failed.push(format!(
+                    "restoring {what} on stepper `{}` failed: {}",
+                    s.name, e.msg
+                ));
+            }
         }
-        r
+        if failed.is_empty() {
+            // A halt or abort raised while the restore ran (it does not
+            // look at the flag; the halt takes the lock once it is done):
+            // the homing was cut into, so never report success. The
+            // drivers are already back at their config.
+            if r.is_ok() {
+                self.abort_point(axis)?;
+            }
+            return r;
+        }
+        // A driver may be left at the homing current (or in StealthChop):
+        // fault, and make recovery set every driver up again before any
+        // motor is energised.
+        self.drivers_stale = true;
+        let msg = format!(
+            "homing {axis}: {}; the drivers are set up again before the motors can be enabled (recover, then reload)",
+            failed.join("; ")
+        );
+        self.fault(msg.clone());
+        Err(MachineError::Faulted(match r {
+            Ok(_) => msg,
+            Err(first) => format!("{first}; then {msg}"),
+        }))
     }
 
     fn home_stall_inner(
@@ -321,17 +386,22 @@ impl Inner {
         }
     }
 
-    /// Re-run the driver setup of stepper `si` with `chopper` (StallGuard
-    /// settings included). The device refuses register writes on an
-    /// enabled motor, so the motor is released for the writes and enabled
-    /// again (with the settle time) if it was enabled. Only this one motor
-    /// is released; its microstep counter is kept by the driver, so the
-    /// rotor returns to the same microstep on enable (VERIFY on hardware,
-    /// docs/hardware-test-queue.md). Nothing is armed or moving here.
-    pub(crate) fn set_stall_chopper(
+    /// Re-run the driver setup of stepper `si` with `chopper` and
+    /// `run_current` overriding the config's (`None`: the config's;
+    /// StallGuard settings included). [`kiseki_host::tmc2209::setup`]
+    /// verifies the writes (IFCNT counts every one, IHOLD_IRUN included,
+    /// which is write-only; GCONF and CHOPCONF read back). The device
+    /// refuses register writes on an enabled motor, so the motor is
+    /// released for the writes and enabled again (with the settle time) if
+    /// it was enabled. Only this one motor is released; its microstep
+    /// counter is kept by the driver, so the rotor returns to the same
+    /// microstep on enable (VERIFY on hardware, hardware test 139).
+    /// Nothing is armed or moving here.
+    pub(crate) fn set_homing_drive(
         &mut self,
         si: usize,
-        chopper: Chopper,
+        chopper: Option<Chopper>,
+        run_current: Option<f64>,
     ) -> Result<(), SwitchErr> {
         let early = |msg: String| SwitchErr {
             touched: false,
@@ -341,7 +411,7 @@ impl Inner {
         let cfg = self.cfg.clone();
         let s = &cfg.steppers[si];
         let (d, m) = (s.motor.device, s.motor.index);
-        let settings = driver_settings(&cfg, si, Some(chopper))
+        let settings = driver_settings(&cfg, si, chopper, run_current)
             .ok_or_else(|| early("no TMC2209 register bus".into()))?;
         self.service(&[]).map_err(|_| early("device lost".into()))?;
         let faulted = matches!(self.state, crate::State::Faulted(_));
@@ -375,7 +445,18 @@ impl Inner {
     }
 }
 
-/// A failed [`Inner::set_stall_chopper`].
+/// "StealthChop and the homing current 0.4 A" for a message: the chopper
+/// and the current, whichever are set.
+fn homing_what(chopper: Option<&str>, current: Option<String>) -> String {
+    match (chopper, current) {
+        (Some(c), Some(i)) => format!("{c} and {i}"),
+        (Some(c), None) => c.to_string(),
+        (None, Some(i)) => i,
+        (None, None) => "its settings".to_string(),
+    }
+}
+
+/// A failed [`Inner::set_homing_drive`].
 pub(crate) struct SwitchErr {
     /// The motor had been released or its driver written to: the failure
     /// leaves it off or half configured (a fault, not a refusal).

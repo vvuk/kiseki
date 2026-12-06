@@ -2008,6 +2008,139 @@ fn sensorless_homing() {
     assert!(c.warnings.is_empty(), "{:?}", c.warnings);
 }
 
+/// `endstop stall=... current=A`: the homing current, validated like
+/// `run-current` against every motor of the axis.
+#[test]
+fn sensorless_homing_current() {
+    let stall = |s: &str| {
+        MIN.replace("jumper \"X-DIAG\" off", "jumper \"X-DIAG\" on")
+            .replacen("endstop \"main:X-STOP\" trigger=\"high\"", s, 1)
+            .replacen("speed 20; }", "speed 40; }", 1)
+    };
+    let c = load(
+        "stall-cur-ok",
+        &[(
+            "p.kdl",
+            &stall("endstop stall=\"stepper-x\" threshold=70 current=0.3"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).stall.as_ref().unwrap().current, Some(0.3));
+    assert!(
+        c.summary().contains("at 0.3 A while homing"),
+        "{}",
+        c.summary()
+    );
+    // Absent: homes at the run current.
+    let c = load(
+        "stall-cur-none",
+        &[("p.kdl", &stall("endstop stall=\"stepper-x\" threshold=70"))],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).stall.as_ref().unwrap().current, None);
+    // The Trident example: 0.4 A on X and Y (both belt motors).
+    let c = load("stall-cur-trident", &[("p.kdl", &trident_text())]).unwrap();
+    for ax in [Axis::X, Axis::Y] {
+        assert_eq!(c.axis(ax).stall.as_ref().unwrap().current, Some(0.4));
+    }
+    for (name, src, msg) in [
+        (
+            "stall-cur-zero",
+            stall("endstop stall=\"stepper-x\" threshold=70 current=0"),
+            "homing `current` must be a positive number",
+        ),
+        (
+            "stall-cur-neg",
+            stall("endstop stall=\"stepper-x\" threshold=70 current=-0.4"),
+            "homing `current` must be a positive number",
+        ),
+        (
+            "stall-cur-hw",
+            stall("endstop stall=\"stepper-x\" threshold=70 current=5"),
+            "is above the TMC2209's",
+        ),
+        (
+            "stall-cur-max",
+            stall("endstop stall=\"stepper-x\" threshold=70 current=0.7").replacen(
+                "    run-current 0.5\n",
+                "    run-current 0.5\n    max-current 0.6\n",
+                1,
+            ),
+            "above stepper `stepper-x`'s max-current 0.6 A",
+        ),
+        (
+            // Above the run current (0.5 A), within every limit: refused.
+            "stall-cur-above-run",
+            stall("endstop stall=\"stepper-x\" threshold=70 current=0.55"),
+            "is above stepper `stepper-x`'s run-current 0.5 A",
+        ),
+        (
+            // A switch endstop takes no homing current.
+            "stall-cur-switch",
+            MIN.replacen(
+                "endstop \"main:X-STOP\" trigger=\"high\"",
+                "endstop \"main:X-STOP\" trigger=\"high\" current=0.4",
+                1,
+            ),
+            "current",
+        ),
+    ] {
+        let e = errors(name, &[("p.kdl", &src)]);
+        assert!(has(&e, msg), "{name}: {e:?}");
+    }
+    // A CoreXY motor of the axis without a UART driver: its current cannot
+    // be set (belt-a as a plain STEP/DIR socket driver).
+    let t = trident_text();
+    let i = t.find("stepper \"belt-a\"").unwrap();
+    let j = i + t[i..].find("\n}\n").unwrap();
+    let plain = format!(
+        "{}stepper \"belt-a\" motor=\"main:M2\" {{\n    rotation-distance 40\n    microsteps 32\n{}",
+        &t[..i],
+        &t[j + 1..]
+    );
+    let e = errors("stall-cur-nouart", &[("p.kdl", &plain)]);
+    assert!(
+        has(&e, "stepper `belt-a` moves axis X but has no TMC2209"),
+        "{e:?}"
+    );
+    // Exactly the run current is accepted (Trident X/Y: 0.85 A).
+    let t = trident_text().replace("threshold=100 current=0.4", "threshold=100 current=0.85");
+    let c = load("stall-cur-at-run", &[("p.kdl", &t)]).unwrap();
+    assert_eq!(c.axis(Axis::X).stall.as_ref().unwrap().current, Some(0.85));
+}
+
+/// `current=` on a Z stall axis is refused (every Z motor would be
+/// released for the current change, after Z is marked homed too: the bed
+/// or gantry may drop; ksk-cibe). Z sensorless without `current=` is not
+/// refused by this check.
+#[test]
+fn sensorless_homing_current_on_z_is_refused() {
+    let z = |endstop: &str| {
+        trident_text()
+            .replace("jumper \"M4-DIAG\" off", "jumper \"M4-DIAG\" on")
+            .replace("endstop \"tool:ENDSTOP-PB6\" trigger=\"high\"", endstop)
+            .replace(
+                "speed 5\n        second-speed 2\n        retract 3",
+                "speed 12\n        retract 3",
+            )
+    };
+    let src = z("endstop stall=\"z-rear\" threshold=50 current=0.3");
+    assert!(src.contains("current=0.3"), "the Z endstop was replaced");
+    let e = errors("stall-cur-z", &[("p.kdl", &src)]);
+    assert!(
+        has(
+            &e,
+            "homing `current=0.3` on a Z stall axis is not supported"
+        ),
+        "{e:?}"
+    );
+    let e = errors(
+        "stall-z-no-cur",
+        &[("p.kdl", &z("endstop stall=\"z-rear\" threshold=50"))],
+    );
+    assert!(!has(&e, "on a Z stall axis"), "{e:?}");
+}
+
 fn trident_text() -> String {
     std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap()
 }

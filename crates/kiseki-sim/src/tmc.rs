@@ -235,6 +235,14 @@ impl SimTmc2209 {
         self.regs.get(usize::from(r)).copied().unwrap_or(0)
     }
 
+    /// Set register `r` behind the host's back (no IFCNT count, no write
+    /// record): models a register the host did not restore.
+    pub fn set_raw(&mut self, r: u8, v: u32) {
+        if let Some(x) = self.regs.get_mut(usize::from(r)) {
+            *x = v;
+        }
+    }
+
     /// IFCNT.
     pub fn ifcnt(&self) -> u8 {
         self.ifcnt
@@ -301,6 +309,13 @@ impl SimTmc2209 {
             self.fault = f;
         }
         stall
+    }
+
+    /// `DRV_STATUS.CS_ACTUAL` as a read would report it: IRUN while the
+    /// driver is enabled, 0 when not. A current scale, not a current: the
+    /// current also depends on `CHOPCONF.vsense` and the sense resistor.
+    pub fn cs_actual(&self) -> u8 {
+        ((self.read(reg::DRV_STATUS) >> 16) & 0x1F) as u8
     }
 
     fn read(&self, r: u8) -> u32 {

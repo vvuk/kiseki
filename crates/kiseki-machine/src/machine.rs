@@ -659,6 +659,12 @@ pub(crate) struct Inner {
     pub zt_skew: Option<Vec<f64>>,
     pub state: State,
     pub homed: [bool; 3],
+    /// A sensorless homing could not restore a driver's run settings (run
+    /// current, chopper; `crate::stall`): its registers are not the
+    /// config's. [`Machine::recover`] then goes to Connected, so the drivers
+    /// are configured again ([`Machine::configure`] clears it)
+    /// before any motor is energised.
+    pub drivers_stale: bool,
     pub seq: u8,
     pub last_sample: Vec<Instant>,
     pub clock_samples: u64,
@@ -1407,6 +1413,7 @@ impl Machine {
                 motors,
                 state: State::Connected,
                 homed: [false; 3],
+                drivers_stale: false,
                 seq: 0,
                 last_sample: vec![clock.now(); n],
                 clock_samples: 0,
@@ -1631,7 +1638,7 @@ impl Machine {
                 .iter()
                 .position(|x| x.name == s.name)
                 .unwrap_or(0);
-            let Some(settings) = driver_settings(&cfg, si, None) else {
+            let Some(settings) = driver_settings(&cfg, si, None, None) else {
                 continue;
             };
             kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map_err(|e| {
@@ -1644,6 +1651,7 @@ impl Machine {
                 }
             })?;
         }
+        g.drivers_stale = false;
         g.state = State::Configured;
         Ok(())
     }
@@ -3345,12 +3353,15 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool, health: &crate::health::
 pub(crate) use kiseki_config::STALL_ENABLE_FRACTION;
 
 /// The TMC2209 settings of stepper `si` (`None` without a register bus):
-/// the config's values, with `chopper` overriding the driver mode, and
-/// StallGuard (SGTHRS, TCOOLTHRS) when an axis homes on its DIAG.
+/// the config's values, with `chopper` overriding the driver mode and
+/// `run_current` the run current (the hold current follows as the same
+/// fraction; a sensorless homing's `current=`), and StallGuard (SGTHRS,
+/// TCOOLTHRS) when an axis homes on its DIAG.
 pub(crate) fn driver_settings(
     cfg: &PrinterConfig,
     si: usize,
     chopper: Option<kiseki_config::Chopper>,
+    run_current: Option<f64>,
 ) -> Option<kiseki_host::tmc2209::Settings> {
     use kiseki_host::tmc2209;
     let s = cfg.steppers.get(si)?;
@@ -3365,9 +3376,10 @@ pub(crate) fn driver_settings(
             tcoolthrs: tmc2209::tstep(rps, s.full_steps),
         })
     });
+    let run_current = run_current.unwrap_or(d.run_current);
     Some(tmc2209::Settings {
         sense_ohm: d.sense_ohm,
-        run_current: d.run_current,
+        run_current,
         hold_fraction: d.hold_fraction,
         microsteps: s.microsteps,
         interpolate: d.interpolate,
@@ -3392,7 +3404,7 @@ pub(crate) fn driver_settings(
             (Some(_), kiseki_config::Chopper::SpreadCycle, None) => None,
         },
         stall,
-        ..tmc2209::Settings::new(d.sense_ohm, d.run_current)
+        ..tmc2209::Settings::new(d.sense_ohm, run_current)
     })
 }
 
@@ -4620,7 +4632,15 @@ impl Inner {
             peripherals, devs, ..
         } = &mut *self;
         peripherals.rearm(devs, &names)?;
-        self.state = if !configured {
+        // A driver left at its homing settings (failed restore) counts as
+        // unconfigured: released, set up again before it is energised.
+        self.state = if !configured || self.drivers_stale {
+            if self.drivers_stale {
+                self.release_all().map_err(|(d, e)| MachineError::Device {
+                    device: d,
+                    source: e,
+                })?;
+            }
             State::Connected
         } else if enabled == self.motors.len() {
             State::Ready

@@ -179,11 +179,12 @@ pub(crate) struct RawHoming {
     pub origin: Origin,
 }
 
-/// `endstop stall="<stepper>" threshold=N` as written.
+/// `endstop stall="<stepper>" threshold=N [current=A]` as written.
 #[derive(Clone, Debug)]
 pub(crate) struct RawStall {
     pub stepper: String,
     pub threshold: u8,
+    pub current: Option<f64>,
     pub origin: Origin,
 }
 
@@ -1215,9 +1216,12 @@ impl PrinterConfig {
             if let Some(st) = &a.stall {
                 let _ = writeln!(
                     s,
-                    "    sensorless: DIAG of stepper {} (SGTHRS {}, StealthChop while homing){}",
+                    "    sensorless: DIAG of stepper {} (SGTHRS {}, StealthChop while homing{}){}",
                     self.steppers[st.stepper].name,
                     st.threshold,
+                    st.current.map_or(String::new(), |i| format!(
+                        ", every motor of the axis at {i} A while homing"
+                    )),
                     st.jumper.as_ref().map_or(String::new(), |j| format!(
                         "; jumper {j} must be fitted on the board"
                     ))

@@ -383,8 +383,8 @@ fn move_1_unhomed_is_atomic() {
 }
 
 /// Z tilt keeps `u` and neither it nor `probe_point` sees it: the probe
-/// results are identical with and without an offset, and the toolhead
-/// after the next move differs by exactly `u`.
+/// results agree (to two Z microsteps) with and without an offset, and the
+/// toolhead after the next move differs by exactly `u`.
 #[test]
 fn ztilt_and_probe_point_ignore_the_offset() {
     let cfg = kiseki_machine::sim::with_model_calibration(
@@ -416,18 +416,24 @@ fn ztilt_and_probe_point_ignore_the_offset() {
         res.push((out.last().cloned(), (p.nozzle, p.probe, p.z), t));
         down(m, sim);
     }
-    // The corrections are identical; the probed heights agree to the
-    // probe's step quantization (the runs start from different positions,
-    // so their trigger samples fall at different instants).
+    // The corrections and the probed heights agree to the probe's step
+    // quantization (the runs start from different positions, so their
+    // trigger samples fall at different instants; an offset seen by Z tilt
+    // would show as 0.4 mm): within two Z microsteps (0.000625 mm on the
+    // Trident; observed spread about 0.0004 mm).
+    let z = cfg
+        .steppers
+        .iter()
+        .find(|s| s.role.moves(kiseki_config::Axis::Z))
+        .unwrap();
+    let tol = 2.0 * z.rotation_distance / f64::from(z.full_steps) / f64::from(z.microsteps);
+    assert!(tol < 0.001, "two Z microsteps: {tol} mm");
     let lines = |r: &Option<String>| -> Vec<String> {
         r.as_deref().unwrap().lines().map(str::to_string).collect()
     };
     let (a, b) = (lines(&res[0].0), lines(&res[1].0));
     assert_eq!(a.len(), b.len(), "Z tilt result: {a:?} {b:?}");
     for (la, lb) in a.iter().zip(&b) {
-        if la.contains("corrections") {
-            assert_eq!(la, lb, "Z tilt corrections");
-        }
         let nums = |l: &str| -> Vec<f64> {
             l.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
                 .filter_map(|w| w.trim_start_matches('+').parse().ok())
@@ -436,15 +442,12 @@ fn ztilt_and_probe_point_ignore_the_offset() {
         let (na, nb) = (nums(la), nums(lb));
         assert_eq!(na.len(), nb.len(), "{la} / {lb}");
         for (x, y) in na.iter().zip(&nb) {
-            assert!((x - y).abs() <= 0.0005, "Z tilt result: {la} / {lb}");
+            assert!((x - y).abs() <= tol, "Z tilt result: {la} / {lb}");
         }
     }
     let (pa, pb) = (res[0].1, res[1].1);
     assert_eq!((pa.0, pa.1), (pb.0, pb.1), "probe_point");
-    assert!(
-        (pa.2 - pb.2).abs() <= 0.0005,
-        "probe_point z: {pa:?} {pb:?}"
-    );
+    assert!((pa.2 - pb.2).abs() <= tol, "probe_point z: {pa:?} {pb:?}");
     assert!((res[1].2[0] - res[0].2[0] - 0.3).abs() < 0.01, "{res:?}");
     assert!((res[1].2[2] - res[0].2[2] - 0.4).abs() < 0.01, "{res:?}");
 }

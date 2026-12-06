@@ -357,6 +357,27 @@ DIAG sees an X or a Y stall). Drivers in `driver-mode "spreadcycle"` switch
 to StealthChop for the homing move and back. Details:
 [tmc2209.md](tmc2209.md) "Sensorless homing".
 
+`current=A` (optional, bean ksk-9dz8): RMS run current, in amps, of
+**every motor of the axis** for the homing (CoreXY: A and B, since both
+drive the move and both hit the end), restored to each motor's
+`run-current` afterwards; the hold current follows at the same
+`hold-fraction`. Without it the axis homes at the run current. The motor
+current changes the StallGuard reading (TMC2209 datasheet Rev. 1.09, 11.4,
+p. 59), so `threshold` is only valid at the current it was tuned at: tune
+it with `current=` set, and change neither afterwards. It sits on the
+`endstop stall=` line because it belongs to the threshold; a switch
+endstop takes none (unknown property). Validated like `run-current`:
+above 0 (and at most 10), at most each axis motor's `max-current` and the
+TMC2209's limit for its sense resistor, and every motor of the axis needs
+a TMC2209 on UART. It may not be above any axis motor's `run-current`:
+StallGuard needs no more current to see the stall, and a higher current
+only makes the axis hit its end harder (equal is accepted). It is refused
+on a Z stall axis: every motor of the axis is released for the current
+change and again for the restore after the axis is marked homed, and a Z
+axis carries the bed or gantry, which can drop while its motors are
+unpowered (open question, bean ksk-cibe). X and Y carry no load when
+released and take it.
+
 Errors:
 
 * no such stepper (did-you-mean), or a stepper that does not move the
@@ -372,12 +393,15 @@ Errors:
   least 1 rev/s (40 mm/s on 40 mm pulleys);
 * an acceleration distance of the homing move (`speed^2 / (2 accel)`) not
   below `2 x retract` (the early-stall back-off).
+* `current=` not above 0, above an axis motor's `run-current`,
+  `max-current` or its TMC2209's limit, with a motor of the axis that has
+  no TMC2209 on UART, or on the Z axis.
 
 ```kdl
 device "main" board="btt-octopus-v1.1-h723" { link "usb" id="..."; jumper "MOTOR0-DIAG" on; }
 axis "x" {
     position-min 0; position-max 300
-    endstop stall="belt-a" threshold=80     // VERIFY: tune on the machine
+    endstop stall="belt-a" threshold=80 current=0.4   // VERIFY: tune on the machine
     homing { direction "max"; speed 50; retract 5; }
 }
 ```

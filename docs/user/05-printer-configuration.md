@@ -167,7 +167,7 @@ axis "x" {
 | endstop | homes against |
 |---|---|
 | `endstop "main:X-STOP" trigger="high" [pull="up"]` | a switch on any free input (a board `input`, a header pin `main:EXP1.8`, a raw pin `main:@PC14`) |
-| `endstop stall="stepper-x" threshold=80` | sensorless: the stepper's TMC2209 stall output |
+| `endstop stall="stepper-x" threshold=80 [current=0.4]` | sensorless: the stepper's TMC2209 stall output; `current` (amps, optional) is the run current of every motor of the axis while homing |
 | `endstop eddy-probe="eddy"` | the eddy probe |
 
 `trigger` is the level that means triggered. **Check it before the first
@@ -176,6 +176,16 @@ polarity drives the axis into its end. `homing` also takes
 `second-approach #false` and, for Z, `xy-position`. With an eddy probe and
 no `xy-position`, Z homes where the toolhead is (the coil must be over the
 bed); a bed mesh needs `xy-position`.
+
+Sensorless homing: the stall `threshold` depends on the motor current, so
+tune it at the current you home with. `current=` lowers the current of all
+the axis's motors (both belt motors on CoreXY) for the homing, which also
+softens the knock at the end. It must not be above the motors'
+`run-current` and is not accepted on Z (the Z motors would be switched off
+briefly for the change, and the bed or gantry could drop). Every exit of
+the homing (done, failed, cancelled) restores `run-current`. If the restore fails the machine
+faults, and after `recover` it needs a `reload` (the drivers are set up
+again) before the motors can be enabled.
 
 `input-shaper` (X and Y): `zv`, `mzv` (a good default) or `zvd`, at the
 axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Homing and

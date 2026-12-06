@@ -17,6 +17,12 @@ pub struct StallConfig {
     /// SGTHRS` (datasheet Rev. 1.09 section 5.3, p. 29). Higher = more
     /// sensitive. Must be tuned on the machine.
     pub threshold: u8,
+    /// `current=A`: RMS run current of every motor of the axis (CoreXY: A
+    /// and B) for the homing, restored to each motor's `run-current`
+    /// afterwards; `None` homes at the run current. The current changes the
+    /// StallGuard reading (datasheet Rev. 1.09 section 11.4, p. 59), so the
+    /// threshold is tuned at this current.
+    pub current: Option<f64>,
     /// The board jumper that joins DIAG to the input, if the board has one
     /// (must be fitted).
     pub jumper: Option<String>,
@@ -173,6 +179,26 @@ pub(crate) fn resolve_stall(
         );
         return None;
     }
+    if let Some(i) = rs.current {
+        if ax == Axis::Z {
+            // Every motor of the axis is released for the current change
+            // (the device refuses register writes on an enabled motor), the
+            // restore after Z is marked homed included: a Z axis carries
+            // the bed or gantry and may drop while released. Refused until
+            // that is decided (bean ksk-cibe).
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}` on a Z stall axis is not supported: each Z motor would be released for the current change and the axis can drop while unpowered"
+                ),
+                Some("remove `current=` from the Z endstop (Z homes at the run current)".into()),
+            );
+            return None;
+        }
+        if !homing_current_ok(e, o, steppers, ax, i) {
+            return None;
+        }
+    }
     let slot = &table[index];
     claim(
         e,
@@ -196,7 +222,79 @@ pub(crate) fn resolve_stall(
         StallConfig {
             stepper: si,
             threshold: rs.threshold,
+            current: rs.current,
             jumper: diag.jumper.clone(),
         },
     ))
+}
+
+/// `current=A` of axis `ax`: every motor of the axis gets it for the homing,
+/// so each needs a TMC2209 on UART and `A` at most its `run-current`, its
+/// `max-current` and the driver's limit for its sense resistor. False
+/// (errors reported) if not.
+fn homing_current_ok(
+    e: &mut Errs,
+    o: &Origin,
+    steppers: &[StepperConfig],
+    ax: Axis,
+    i: f64,
+) -> bool {
+    let mut ok = true;
+    for s in steppers.iter().filter(|s| s.role.moves(ax)) {
+        let Some(d) = &s.driver else {
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}`: stepper `{}` moves axis {ax} but has no TMC2209 configured over UART, so its current cannot be set for the homing",
+                    s.name
+                ),
+                Some("remove `current=`, or give every motor of the axis a UART driver".into()),
+            );
+            ok = false;
+            continue;
+        };
+        // Above the run current a homing gains nothing (StallGuard needs
+        // no more current to see the stall) and the axis only hits its end
+        // harder.
+        if i > d.run_current {
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}` is above stepper `{}`'s run-current {} A: a homing current is for homing gentler than printing, never harder",
+                    s.name, d.run_current
+                ),
+                Some(format!(
+                    "use at most {} A (or remove `current=` to home at the run current)",
+                    d.run_current
+                )),
+            );
+            ok = false;
+        }
+        let hw = crate::tmc2209_max_current(d.sense_ohm);
+        if i > hw {
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}` is above the TMC2209's {hw:.3} A with stepper `{}`'s {} Ohm sense resistor",
+                    s.name, d.sense_ohm
+                ),
+                None,
+            );
+            ok = false;
+        }
+        if let Some(m) = d.max_current
+            && i > m
+        {
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}` is above stepper `{}`'s max-current {m} A",
+                    s.name
+                ),
+                None,
+            );
+            ok = false;
+        }
+    }
+    ok
 }

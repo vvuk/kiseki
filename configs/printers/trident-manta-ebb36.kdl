@@ -79,11 +79,11 @@ kinematics "corexy" {
 }
 
 // A/B: MOONS' MS17HD6P4201 (1.8 degree, 2 A), GT2 belt on 20-tooth pulleys
-// (40 mm per rotation), 128 microsteps (640 per mm).
+// (40 mm per rotation), 32 microsteps (160 per mm).
 stepper "belt-a" motor="main:M2" {
     rotation-distance 40
     full-steps-per-rotation 200
-    microsteps 128
+    microsteps 32
     driver "tmc2209" sense-ohm=0.11
     run-current 0.85
     max-current 2.0
@@ -94,7 +94,7 @@ stepper "belt-a" motor="main:M2" {
 stepper "belt-b" motor="main:M1" {
     rotation-distance 40
     full-steps-per-rotation 200
-    microsteps 128
+    microsteps 32
     driver "tmc2209" sense-ohm=0.11
     run-current 0.85
     max-current 2.0
@@ -161,12 +161,16 @@ extruder {
 // The drivers run SpreadCycle for printing and are switched to StealthChop
 // (StallGuard4 needs it) for the homing move. `threshold` is SGTHRS
 // (1..255, higher = more sensitive): VERIFY by tuning on the machine
-// (hardware test 138). The speed gives the motor 1 rev/s; keep it constant
-// once the threshold is tuned. After homing the axis backs off 60 mm.
+// (hardware test 138). `current` is the run current of both belt motors
+// for the homing (restored to run-current afterwards): the motor current
+// changes the StallGuard reading, so the threshold is only valid at this
+// current. 100 at 0.4 A is the owner's pair from the previous setup. The
+// speed gives the motor 1 rev/s; keep speed and current constant once the
+// threshold is tuned. After homing the axis backs off 60 mm.
 axis "x" {
     position-min 0
     position-max 300
-    endstop stall="belt-b" threshold=100   // VERIFY: tune on the machine
+    endstop stall="belt-b" threshold=100 current=0.4   // VERIFY: tune on the machine
     homing {
         direction "max"
         speed 40
@@ -177,7 +181,7 @@ axis "x" {
 axis "y" {
     position-min -65
     position-max 300
-    endstop stall="belt-a" threshold=100   // VERIFY: tune on the machine
+    endstop stall="belt-a" threshold=100 current=0.4   // VERIFY: tune on the machine
     homing {
         direction "max"
         speed 40

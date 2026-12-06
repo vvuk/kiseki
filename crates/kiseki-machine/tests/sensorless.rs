@@ -23,6 +23,124 @@ fn trident() -> kiseki_config::PrinterConfig {
     config("trident-manta-ebb36.kdl")
 }
 
+const IHOLD_IRUN: u8 = 0x10;
+
+/// IRUN (current scale) of `amps` with the Trident's 0.11 Ohm modules.
+fn cs(amps: f64) -> u8 {
+    kiseki_host::tmc2209::current_setting(amps, 0.11)
+        .unwrap()
+        .cs
+}
+
+/// IRUN of each IHOLD_IRUN write to `motor`'s simulated TMC2209.
+fn irun_writes(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> Vec<u8> {
+    let t = sim.device(0).tmc();
+    let t = t.lock().unwrap();
+    t.chips[motor]
+        .writes
+        .iter()
+        .filter(|w| w.0 == IHOLD_IRUN)
+        .map(|w| ((w.1 >> 8) & 0x1F) as u8)
+        .collect()
+}
+
+const CHOPCONF: u8 = 0x6C;
+const VSENSE: u32 = 1 << 17;
+/// Sense resistor of the Trident's TMC2209 modules, Ohm.
+const SENSE: f64 = 0.11;
+
+/// RMS current of current scale `cs` at `motor`'s CHOPCONF.vsense now
+/// (datasheet Rev. 1.09 section 9, p. 53). A scale alone is not a current:
+/// on 0.11 Ohm, 0.85 A is CS 14 at vsense 0 and 0.4 A CS 12 at vsense 1.
+fn decode(t: &kiseki_sim::SimTmc2209, cs: u8) -> f64 {
+    kiseki_host::tmc2209::CurrentSetting {
+        vsense: t.raw(CHOPCONF) & VSENSE != 0,
+        cs,
+    }
+    .irms(SENSE)
+}
+
+/// The run current `motor`'s simulated TMC2209 is set to now, in amps:
+/// IRUN with CHOPCONF.vsense.
+fn amps(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> f64 {
+    let t = sim.device(0).tmc();
+    let t = t.lock().unwrap();
+    let c = &t.chips[motor];
+    decode(c, ((c.raw(IHOLD_IRUN) >> 8) & 0x1F) as u8)
+}
+
+/// The current the driver of `motor` reports driving now, in amps
+/// (DRV_STATUS.CS_ACTUAL with vsense); 0 when the motor is released.
+fn actual_amps(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> f64 {
+    let t = sim.device(0).tmc();
+    let t = t.lock().unwrap();
+    let c = &t.chips[motor];
+    if !c.enabled {
+        return 0.0;
+    }
+    decode(c, c.cs_actual())
+}
+
+/// `got` is the setting for `want` amps: at most `want` and within one
+/// current-scale step of it (a vsense left at the other value is about a
+/// factor two off).
+#[track_caller]
+fn assert_amps(got: f64, want: f64, what: &str) {
+    let s = kiseki_host::tmc2209::current_setting(want, SENSE).unwrap();
+    let step =
+        s.vfs() / 32.0 / (SENSE + kiseki_host::tmc2209::R_INTERNAL) / std::f64::consts::SQRT_2;
+    assert!(
+        got <= want + 1e-9 && want - got < step,
+        "{what}: {got:.3} A, want {want} A (setting {s:?}, step {step:.3} A)"
+    );
+}
+
+/// The decoded current rejects a restore that wrote IRUN back but left
+/// vsense at the homing value (the check every test below relies on).
+#[test]
+fn a_run_irun_with_the_homing_vsense_is_not_the_run_current() {
+    let (run, home) = (
+        kiseki_host::tmc2209::current_setting(0.85, SENSE).unwrap(),
+        kiseki_host::tmc2209::current_setting(0.4, SENSE).unwrap(),
+    );
+    assert_eq!((run.cs, run.vsense), (14, false));
+    assert_eq!((home.cs, home.vsense), (12, true));
+    let mixed = kiseki_host::tmc2209::CurrentSetting {
+        vsense: home.vsense,
+        cs: run.cs,
+    }
+    .irms(SENSE);
+    let r = std::panic::catch_unwind(|| assert_amps(mixed, 0.85, "mixed"));
+    assert!(
+        r.is_err(),
+        "IRUN 14 at vsense 1 ({mixed:.3} A) passed as 0.85 A"
+    );
+    assert_amps(run.irms(SENSE), 0.85, "run");
+    assert_amps(home.irms(SENSE), 0.4, "home");
+}
+
+/// The same on the simulated chip: after a homing, force vsense back to 1
+/// on one motor (IRUN untouched): its decoded current is no longer the
+/// run current.
+#[test]
+fn the_decoded_current_sees_a_stale_vsense_on_the_chip() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::X]).unwrap();
+    assert_amps(amps(&sim, 1), 0.85, "restored");
+    {
+        let t = sim.device(0).tmc();
+        let mut t = t.lock().unwrap();
+        let v = t.chips[1].raw(CHOPCONF) | VSENSE;
+        t.chips[1].set_raw(CHOPCONF, v);
+    }
+    let a = amps(&sim, 1);
+    assert!((a - 0.459).abs() < 0.01, "IRUN 14 at vsense 1: {a}");
+    assert!(std::panic::catch_unwind(|| assert_amps(a, 0.85, "stale")).is_err());
+    drop(m);
+    sim.stop();
+}
+
 /// Motor indices of belt-b, belt-a on the Manta (M1, M2).
 const AB: [usize; 2] = [0, 1];
 
@@ -70,18 +188,31 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
     let truths = sim.truths();
     assert!(truths.iter().any(|t| t.axis == Axis::X));
     assert!(truths.iter().any(|t| t.axis == Axis::Y));
-    // Each homing switched its DIAG motor to StealthChop and back; the
-    // other belt motor was not rewritten.
-    for (i, motor) in AB.iter().enumerate() {
-        let g = gconf_writes(&sim, *motor);
+    // Each homing switched its DIAG motor to StealthChop and back; with
+    // `current=0.4` both belt motors were set up at the homing current for
+    // each axis and back (the other motor stays in SpreadCycle).
+    let (home, run) = (cs(0.4), cs(0.85));
+    let st = |g: &[u32]| g.iter().map(|v| v & SPREAD == 0).collect::<Vec<_>>();
+    // Motor 0 (B, X's DIAG): setup, X StealthChop, X restore, Y, Y restore.
+    let g = gconf_writes(&sim, 0);
+    assert_eq!(st(&g), [false, true, false, false, false], "{g:x?}");
+    let g = gconf_writes(&sim, 1);
+    assert_eq!(st(&g), [false, false, false, true, false], "{g:x?}");
+    for motor in AB {
         assert_eq!(
-            g.len(),
-            3,
-            "motor {motor}: setup, StealthChop, SpreadCycle: {g:x?}"
+            irun_writes(&sim, motor),
+            [run, home, run, home, run],
+            "motor {motor}"
         );
-        assert!(
-            g[0] & SPREAD != 0 && g[1] & SPREAD == 0 && g[2] & SPREAD != 0,
-            "{i}: {g:x?}"
+        assert_amps(
+            amps(&sim, motor),
+            0.85,
+            &format!("motor {motor} back at run current"),
+        );
+        assert_amps(
+            actual_amps(&sim, motor),
+            0.85,
+            &format!("motor {motor} driven at"),
         );
     }
     assert!(sim.device(0).outputs().enabled[0] && sim.device(0).outputs().enabled[1]);
@@ -107,6 +238,13 @@ fn a_stall_never_detected_ends_at_the_travel_bound_and_restores() {
     let g = gconf_writes(&sim, 0);
     assert_eq!(g.len(), 3, "restored after the failure: {g:x?}");
     assert!(g[2] & SPREAD != 0);
+    for motor in AB {
+        assert_eq!(
+            irun_writes(&sim, motor),
+            [cs(0.85), cs(0.4), cs(0.85)],
+            "motor {motor}: run current restored after the missed stall"
+        );
+    }
     // At most travel + 2 x retract (420 mm) from 150 mm.
     assert!(sim.toolhead()[0] <= 150.0 + 420.0 + 0.1);
     assert_eq!(m.state(), State::Ready);
@@ -123,6 +261,15 @@ fn a_stall_during_acceleration_twice_is_an_error() {
     assert!(e.contains("before the move reached its speed"), "{e}");
     let g = gconf_writes(&sim, 1);
     assert!(g.last().unwrap() & SPREAD != 0, "restored: {g:x?}");
+    // The back-off and the second approach ran at the homing current; one
+    // set-up and one restore per motor, not one per approach.
+    for motor in AB {
+        assert_eq!(
+            irun_writes(&sim, motor),
+            [cs(0.85), cs(0.4), cs(0.85)],
+            "motor {motor}"
+        );
+    }
     drop(m);
     sim.stop();
 }
@@ -139,6 +286,13 @@ fn diag_active_at_standstill_is_refused_before_any_motion() {
     assert!(e.contains("reads active at standstill"), "{e}");
     assert_eq!(sim.motor_steps(), before, "nothing moved");
     assert_eq!(gconf_writes(&sim, 0).len(), 1, "no chopper switch");
+    for motor in AB {
+        assert_eq!(
+            irun_writes(&sim, motor),
+            [cs(0.85)],
+            "motor {motor}: the current never changed"
+        );
+    }
     drop(m);
     sim.stop();
 }
@@ -248,6 +402,75 @@ fn a_failed_chopper_switch_faults_the_machine() {
         "the DIAG motor stays released"
     );
     assert_eq!(sim.motor_steps(), before, "nothing moved");
+    // belt-a (motor 1) was set up first, at the homing current, before
+    // belt-b's setup failed: restored to the run current, left released
+    // (a faulted machine never re-enables a motor).
+    assert_eq!(
+        irun_writes(&sim, 1),
+        [cs(0.85), cs(0.4), cs(0.85), cs(0.4), cs(0.85)],
+        "A: bring-up, Y homing and back, X set-up and restore"
+    );
+    assert_amps(amps(&sim, 1), 0.85, "A restored");
+    assert!(!sim.device(0).outputs().enabled[1], "A stays released");
+    // B was touched: recovery stops at Connected, enable waits for a new
+    // driver setup.
+    sim.device(0).tmc().lock().unwrap().chips[0].fault = kiseki_sim::TmcFault::None;
+    assert_eq!(m.recover().unwrap(), State::Connected);
+    assert!(m.enable().is_err(), "no enable with a stale driver");
+    m.configure().unwrap();
+    m.enable().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    for motor in AB {
+        assert_amps(
+            amps(&sim, motor),
+            0.85,
+            &format!("motor {motor} set up again"),
+        );
+        assert_amps(
+            actual_amps(&sim, motor),
+            0.85,
+            &format!("motor {motor} driven at"),
+        );
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// A halt that lands while the drivers are restored after a successful
+/// approach: the restore completes (run current), but `home` reports the
+/// halt, never success on a Faulted machine.
+#[test]
+fn a_halt_during_the_final_restore_is_an_error() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let clk = m.clock();
+    let (r, halted) = std::thread::scope(|s| {
+        let h = clk.spawn_scoped(s, "home", || m.home(&[Axis::X])).unwrap();
+        // The restore runs in reverse order: B (motor 0) first, then A.
+        // Halt once B's run current is back and A's restore is still to
+        // come (bring-up, homing, restore = three IRUN writes on B; two on
+        // A).
+        let mut halted = false;
+        for _ in 0..20_000 {
+            if irun_writes(&sim, 0).len() >= 3 {
+                halted = irun_writes(&sim, 1).len() == 2;
+                m.halt("test halt in the restore");
+                break;
+            }
+            clk.sleep(std::time::Duration::from_millis(2));
+        }
+        (h.join().unwrap(), halted)
+    });
+    assert!(halted, "the halt landed between B's and A's restore");
+    let e = r.unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
+    assert_eq!(m.homed(), [false; 3]);
+    for motor in AB {
+        assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor} restored"));
+    }
+    // Restores succeeded: recovery does not demand a new driver setup.
+    assert_ne!(m.recover().unwrap(), State::Connected);
     drop(m);
     sim.stop();
 }
@@ -308,6 +531,158 @@ fn a_failed_spreadcycle_restore_faults_and_leaves_the_motor_off() {
         2,
         "setup and StealthChop; the restore was lost: {g:x?}"
     );
+    // B is left at the homing current; A, restored independently, is back
+    // at the run current.
+    assert_amps(amps(&sim, 0), 0.4, "B: the lost restore");
+    assert_amps(amps(&sim, 1), 0.85, "A: restored");
+    // Recovery must not lead to motion at the wrong current: Connected,
+    // every motor released, enable refused until the drivers are set up
+    // again.
+    sim.device(0).tmc().lock().unwrap().chips[0].fault = kiseki_sim::TmcFault::None;
+    assert_eq!(m.recover().unwrap(), State::Connected);
+    assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
+    assert!(m.enable().is_err(), "no enable with a stale driver");
+    m.configure().unwrap();
+    assert_amps(amps(&sim, 0), 0.85, "set up again at the run current");
+    assert!(gconf_writes(&sim, 0).last().unwrap() & SPREAD != 0);
+    m.enable().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// The homing current (`current=0.4`): both belt motors run at it during
+/// the approach (IRUN and the driver's CS_ACTUAL, each with vsense, as
+/// amps), the DIAG motor in
+/// StealthChop, and both are back at the run current after the homing.
+#[test]
+fn homing_current_is_applied_to_both_belt_motors_during_the_move() {
+    let cfg = trident();
+    let st = cfg.axis(Axis::X).stall.clone().unwrap();
+    assert_eq!(st.current, Some(0.4));
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    for motor in AB {
+        assert_amps(actual_amps(&sim, motor), 0.85, "prints at run current");
+    }
+    let (r, during) = home_and(&m, Axis::X, std::time::Duration::from_millis(1000), || {
+        let at = sim.toolhead()[0];
+        let c: Vec<(f64, f64)> = AB
+            .iter()
+            .map(|&i| (amps(&sim, i), actual_amps(&sim, i)))
+            .collect();
+        (at, c)
+    });
+    r.unwrap();
+    let (at, c) = during;
+    assert!(at > 150.5 && at < 290.0, "sampled mid-approach at {at}");
+    for (motor, (i, a)) in AB.iter().zip(c) {
+        assert_amps(i, 0.4, &format!("motor {motor} set during the approach"));
+        assert_amps(a, 0.4, &format!("motor {motor} driven during the approach"));
+    }
+    for motor in AB {
+        assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor} restored"));
+        assert_amps(
+            actual_amps(&sim, motor),
+            0.85,
+            &format!("motor {motor} driven at"),
+        );
+    }
+    assert!(m.homed()[0]);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// Without `current=` nothing but the DIAG motor's chopper changes: the
+/// other belt motor is not rewritten and no current changes.
+#[test]
+fn without_a_homing_current_only_the_chopper_switches() {
+    let t = trident_text().replace(" current=0.4", "");
+    let cfg = config_text("sensorless-no-current", &t);
+    assert_eq!(cfg.axis(Axis::X).stall.as_ref().unwrap().current, None);
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::X]).unwrap();
+    assert_eq!(gconf_writes(&sim, 0).len(), 3, "B: setup, switch, restore");
+    assert_eq!(gconf_writes(&sim, 1).len(), 1, "A: not rewritten");
+    assert_eq!(irun_writes(&sim, 0), [cs(0.85); 3]);
+    drop(m);
+    sim.stop();
+}
+
+/// A halt (emergency stop) during the approach: the homing ends, the
+/// machine is Faulted and both drivers are back at the run current.
+#[test]
+fn halt_during_the_approach_restores_the_run_current() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let (r, ()) = home_and(&m, Axis::Y, std::time::Duration::from_millis(1000), || {
+        m.halt("test halt");
+    });
+    assert!(r.is_err());
+    assert!(matches!(m.state(), State::Faulted(_)));
+    for motor in AB {
+        assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor} restored"));
+    }
+    // Restores succeeded: recovery does not demand a new driver setup.
+    assert_ne!(m.recover().unwrap(), State::Connected);
+    drop(m);
+    sim.stop();
+}
+
+/// The restore of the motor that only had its current changed (A, while X
+/// homes on B's DIAG) fails: Faulted naming the run current, and recovery
+/// leaves the machine Connected until the drivers are set up again.
+#[test]
+fn a_failed_run_current_restore_faults_and_forces_a_new_driver_setup() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let (r, ()) = home_and(&m, Axis::X, std::time::Duration::from_millis(1000), || {
+        sim.device(0).tmc().lock().unwrap().chips[1].fault = kiseki_sim::TmcFault::DropWrites;
+    });
+    let e = r.unwrap_err();
+    let t = e.to_string();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(
+        t.contains("restoring run current 0.85 A on stepper `belt-a`"),
+        "{t}"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert_amps(amps(&sim, 1), 0.4, "A left at the homing current");
+    assert_amps(amps(&sim, 0), 0.85, "B restored");
+    sim.device(0).tmc().lock().unwrap().chips[1].fault = kiseki_sim::TmcFault::None;
+    assert_eq!(m.recover().unwrap(), State::Connected);
+    assert!(m.enable().is_err());
+    m.configure().unwrap();
+    assert_amps(amps(&sim, 1), 0.85, "A set up again");
+    drop(m);
+    sim.stop();
+}
+
+/// The Manta's link is cut mid-approach: Faulted; the restore cannot reach
+/// the drivers, which the message says; recovery refuses (link lost: the
+/// session restarts, which sets every driver up again).
+#[test]
+fn a_link_loss_during_the_approach_faults_and_names_the_failed_restore() {
+    use kiseki_machine::sim::{Reattach, SimPrinter};
+    let cfg = trident();
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 100.0])).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).unwrap())
+        .collect();
+    let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let (r, ()) = home_and(&m, Axis::X, std::time::Duration::from_millis(1000), || {
+        ports[0].sever();
+    });
+    let e = r.unwrap_err();
+    let t = e.to_string();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(t.contains("restoring"), "the failed restore is named: {t}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(m.recover().is_err(), "link lost: no recovery");
+    assert!(matches!(m.state(), State::Faulted(_)));
     drop(m);
     sim.stop();
 }
@@ -330,10 +705,20 @@ fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
     assert!(matches!(m.state(), State::Faulted(_)));
     assert_eq!(m.homed(), [false; 3]);
     assert!(sim.truths().iter().all(|t| t.axis != Axis::X));
+    // Y's homing set motor 0 up twice (homing current, restore), then X:
+    // StealthChop and the restore.
     let g = gconf_writes(&sim, 0);
-    assert_eq!(g.len(), 3, "setup, StealthChop, restore: {g:x?}");
-    assert!(g[2] & SPREAD != 0, "{g:x?}");
+    assert_eq!(
+        g.len(),
+        5,
+        "setup, Y, Y restore, StealthChop, restore: {g:x?}"
+    );
+    assert!(g[3] & SPREAD == 0 && g[4] & SPREAD != 0, "{g:x?}");
     assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    // Both belt motors back at the run current.
+    for motor in AB {
+        assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor}"));
+    }
     drop(m);
     sim.stop();
 }
@@ -359,6 +744,9 @@ fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
     assert!(g[1] & SPREAD == 0 && g[2] & SPREAD != 0, "{g:x?}");
     println!("GCONF writes after the device fault: {g:x?}; error: {e}");
     assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    for motor in AB {
+        assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor} restored"));
+    }
     drop(m);
     sim.stop();
 }
