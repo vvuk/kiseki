@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-01T05:43:26Z
-updated_at: 2026-12-06T21:46:26Z
+updated_at: 2026-12-06T23:35:53Z
 ---
 
 kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (real time over ptys) failed once in a full run while other agents' test runs loaded the machine (burstlimit review, 2026-11-30); alone it passed (14 s). Real-time, load-sensitive; not chased. If it recurs: find the wait or timeout that a loaded machine overruns and give it a margin or move the test to virtual time.
@@ -37,3 +37,5 @@ kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (
   triggered_links latency tests above under heavy load.
 
 2026-12-06 (exclude-object landing gate, load average 16-20 from other workspaces): kiseki-printer::real_device the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return failed once in the full cargo test-gate run (failure output not captured); passed alone twice (22.5 s) and in a second full gate run (1948/1948) on the same commit.
+
+2026-12-06 (job-identifier landing gate, load average about 55): kiseki-host relay::tests::a_blocked_link_does_not_delay_the_stop_to_another failed once in the full cargo test-gate run (relay.rs:1272, "healthy link waited 5.996673ms"), 1988 of 1989 otherwise passed; passed alone. Seen once before the same day in a review run at load 61-74. A real-time latency bound; the test is not in the nextest realtime group. Branch landed: it does not touch kiseki-host.
