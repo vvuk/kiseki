@@ -34,3 +34,6 @@ Image/tree: main 14349656, deployed with `scripts/deploy.sh bigfoot configs/prin
 ## Summary of Changes
 
 Ran on the Trident CM5. Cross-built host binaries, the deploy script and the cargo runner all work on glibc 2.36. Both foreign-firmware boards are handled cleanly: USB listing and CAN passive scan report 0 Kiseki devices, and identify times out with a clear error. The CAN error counters did not change.
+
+## Correction (user, 2026-12-05)
+The Trident's main board is a BTT Manta M8P V2.0 (STM32H723ZET6, CM5 on board), not an Octopus V1.1 H723: every "Octopus" above means that board. The config still names the Octopus board file until the Manta board file lands; the Octopus image must not be flashed onto it.

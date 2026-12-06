@@ -29,3 +29,6 @@ Implementation: ksk-uxyw
 - After: `kiseki-device devices --can can0` shows trident-ebb36-t1 only. `kiseki-printer --config ... check` exits 0. `kiseki-device call` fails without schema-out on the host: **ksk-er11**.
 - Still owed: the Octopus flash and come-back (after ksk-b7tb); the `tool` image on toolhead 0 under the config's id, and two distinct devices on can0. Note: the printer config declares only one toolhead.
 - Raw data and full tables: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-268.md.
+
+## Correction (user, 2026-12-05)
+The Trident's main board is a BTT Manta M8P V2.0 (STM32H723ZET6, CM5 on board), not an Octopus V1.1 H723: every "Octopus" above means that board. The config still names the Octopus board file until the Manta board file lands; the Octopus image must not be flashed onto it.

@@ -31,4 +31,4 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
 
 
 ## Observation 2026-12-05 (hwtest 268, ksk-yods)
-Katapult is installed on the Octopus H723 and enumerates as 1d50:6177 'stm32h723xx' (by-id usb-katapult_stm32h723xx_31003E000651323235363233-if00). Kiseki's own flash of the config's main image was refused before CONNECT: the image (136,608 bytes, log on) is larger than Katapult's 128 KiB window (ksk-b7tb). The first flash, the application start reported by CONNECT and the 10/10 bootloader request are not yet done.
+**Correction (user, 2026-12-05): the board measured was the Trident's BTT Manta M8P V2.0 (STM32H723), not an Octopus; nothing here is an Octopus result.** Katapult is installed on that H723 board and enumerates as 1d50:6177 'stm32h723xx' (by-id usb-katapult_stm32h723xx_31003E000651323235363233-if00). Kiseki's own flash of the config's main image was refused before CONNECT: the image (136,608 bytes, log on) is larger than Katapult's 128 KiB window (ksk-b7tb). The first flash, the application start reported by CONNECT and the 10/10 bootloader request are not yet done.

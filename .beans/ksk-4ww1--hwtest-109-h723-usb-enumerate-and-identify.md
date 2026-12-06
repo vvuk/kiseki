@@ -30,4 +30,4 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
 
 
 ## Observation 2026-12-05 (hwtest 268)
-Not reached: the H723 image could not be flashed (ksk-b7tb). The Octopus is still on its previous firmware.
+Not reached: the H723 image could not be flashed (ksk-b7tb). (Correction, user 2026-12-05: the board was the Trident's Manta M8P V2.0, not an Octopus; it is still on its previous firmware.)
