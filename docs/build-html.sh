@@ -8,7 +8,7 @@
 #   docs/build-html.sh [--out DIR] [--repo-url URL] [SET ...]
 #
 # SET: a directory under docs/ with a README.md and chapter files (default:
-# dev user). Needs Node 22; the first run installs the pinned dependencies
+# user dev). Needs Node 22; the first run installs the pinned dependencies
 # of docs/tools (the only step that uses the network). The result opens
 # from the file system: docs/_site/index.html.
 set -eu

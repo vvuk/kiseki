@@ -7,7 +7,7 @@
 //   node build.mjs [--out DIR] [--repo-url URL] [SET ...]
 //
 // A SET is a directory under docs/ that holds a README.md (its contents
-// page) and chapter files; the default sets are `dev` and `user`. The
+// page) and chapter files; the default sets are `user` and `dev`. The
 // Markdown stays the source of truth: nothing here needs anything in the
 // .md files beyond standard Markdown and fenced `mermaid` blocks.
 //
@@ -45,12 +45,12 @@ for (let i = 0; i < args.length; i++) {
   else setDirs.push(args[i]);
 }
 if (repoUrl && /^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(repoUrl)) repoUrl += '/blob/main';
-if (setDirs.length === 0) setDirs.push('dev', 'user');
+if (setDirs.length === 0) setDirs.push('user', 'dev');
 
 // Names shown for known sets; any other directory is titled by its README.
 const SET_BLURB = {
-  dev: 'How the code is structured, where the pieces are, how data flows.',
   user: 'Building, flashing and running Kiseki as it is today.',
+  dev: 'How the code is structured, where the pieces are, how data flows.',
 };
 
 // ------------------------------------------------------------ highlighting

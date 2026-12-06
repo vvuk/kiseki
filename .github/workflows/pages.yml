@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Builds the HTML site of the guides (docs/dev, docs/user) and deploys it to
+# Builds the HTML site of the guides (docs/user, docs/dev) and deploys it to
 # GitHub Pages. Needs the repository's Pages source set to "GitHub Actions".
 name: guides site
 

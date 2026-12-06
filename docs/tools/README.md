@@ -1,6 +1,6 @@
 # HTML site of the Markdown guides
 
-The guides in `docs/dev/` and `docs/user/` are plain Markdown and are meant
+The guides in `docs/user/` and `docs/dev/` are plain Markdown and are meant
 to read well as such. This directory turns them into a static HTML site for
 comfortable reading, with rendered diagrams, navigation and a dark theme.
 The Markdown stays the source of truth; nothing in the `.md` files is
@@ -9,9 +9,9 @@ specific to the site.
 ## Build
 
 ```sh
-docs/build-html.sh                 # docs/dev and docs/user -> docs/_site/
+docs/build-html.sh                 # docs/user and docs/dev -> docs/_site/
 docs/build-html.sh --out /tmp/site # another output directory
-docs/build-html.sh dev user agent  # name the sets (directories under docs/)
+docs/build-html.sh user dev agent  # name the sets (directories under docs/)
 docs/build-html.sh --out DIR --repo-url https://HOST/OWNER/REPO/blob/main  # a site to publish
 ```
 
