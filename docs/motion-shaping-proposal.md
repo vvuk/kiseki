@@ -183,5 +183,8 @@ budget.
   built, 2026-11-30: no separate budget; the cubic fit uses the merge
   tolerance.)
 
+Measuring the resonance the shapers need (not built):
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md), bean ksk-2xzs.
+
 Follow-up beans: input shaping ksk-jwq2, pressure advance ksk-l9rq,
 cubic refit of dense stretches ksk-g79n, host stall margin and device queues ksk-rnol.

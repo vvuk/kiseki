@@ -1,0 +1,818 @@
+# Resonance measurement for input shaping (accepted, not built; ksk-2xzs)
+
+Status: **ACCEPTED, nothing built.** The user took the recommended option
+(a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
+Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
+mechanics and the R2 excitation; everything it added is PROPOSED. Every
+other choice below is PROPOSED unless marked OPEN; decision 9 is OPEN.
+Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
+(unresolved).
+
+Builds on [motion-shaping-proposal.md](motion-shaping-proposal.md) and
+[host-architecture.md](host-architecture.md) "Input shaping and pressure
+advance" (the shapers as built: `zv`, `mzv`, `zvd`, per axis X and Y,
+`frequency` 5 to 500 Hz, `damping` 0 to 0.5), and on the precedents of the
+eddy probe ([eddy-probe.md](eddy-probe.md): a bus sensor with a streamed
+sample path) and the daemon calibration flows
+([eddy-calibration-daemon-proposal.md](eddy-calibration-daemon-proposal.md),
+`heater.calibrate`).
+
+Clean-room: designed from our own docs and code, the STM32 datasheets, the
+ADXL345 datasheet (facts marked VERIFY, section 3.1) and textbook theory
+(Singer and Seering 1990 for shapers; Welch 1967 and Bendat and Piersol,
+*Random Data*, for spectral and frequency-response estimation). No other
+firmware's tooling was consulted.
+
+## 1. What it is and is not
+
+**Is:** two ways to find each axis' resonance and turn it into an
+`input-shaper` line:
+
+| route | needs | gives | effort to build |
+|---|---|---|---|
+| **R1 ringing tower** (guided test print and a ruler formula) | filament, calipers; nothing new in firmware or on the wire | frequency per axis (about 2 to 5 %); type chosen by eye from a second tower; damping not measured (default 0.1) | a small host slice (macro-readable limits and shapers, the shaper restore at job end) and the macros with their doc (section 2.3) |
+| **R2 accelerometer** (excitation sweep, sensor stream, spectrum analysis) | an accelerometer on the toolhead (and on the bed of a bed-slinger for Y) | frequency and damping of every mode per axis, a scored suggestion for every shaper type, a plot | firmware SPI and a chip driver, wire types, a dedicated excitation generator, analysis, daemon method, web section |
+
+**Build both, R1 first** (DECIDED, decision 1). R1 is small, needs no
+sensor and works on the Ender 3 today (which carries no accelerometer).
+R2 is the real tool; the Trident's EBB36 has one on board. R1 stays useful
+afterwards as the independent check of R2 on a print.
+
+**Is not:** automatic tuning applied without the user (the result is
+config text, DECIDED decision 6); a vibration monitor during prints;
+input shaping on Z or E; belt-tension analysis; a maximum-acceleration
+recommendation (OPEN, section 9); support for accelerometer chips other
+than the ADXL345 in the first build (`kind=` keeps room for them);
+compensation of the corner rounding a shaper causes (unchanged from
+ksk-flk6).
+
+## 2. Route R1: ringing tower and ruler formula
+
+### 2.1 Which wall shows which axis, and where to measure
+
+The ripple seen on a wall is the toolhead's displacement **perpendicular**
+to that wall. At a corner from a wall along Y into a wall along X, the Y
+axis decelerates to the corner speed and stops; its mode rings, and the
+ringing is drawn into the wall along X. So:
+
+* **the wall parallel to X shows Y's frequency; the wall parallel to Y
+  shows X's.** (X ringing on the X-parallel wall is along the wall: it
+  only modulates the line's density, which is not readable.)
+* After the corner the toolhead accelerates over `d_acc = (V² - v_j²) /
+  (2 A)`; ripples there are spaced by a changing speed, so `f = V N / D`
+  would come out low. **Counting starts at the first crest past `d_acc`**
+  from the corner (the tower prints a small notch on the wall at that
+  distance) and ends before the deceleration zone of the next corner.
+* Ringing decays by `e^{-2πζ}` per cycle (0.53 at ζ 0.1), so the readable
+  crests are the first few past the notch; higher acceleration moves the
+  notch towards the corner and makes the ringing larger (amplitude about
+  the velocity step over `2π f`).
+
+What the tower needs from the planner (PROPOSED):
+
+| quantity | value | where it comes from |
+|---|---|---|
+| acceleration `A` | `min(ACCEL, printer.toolhead.accel)`; a warning when below 2000 mm/s² (little ringing) | `SET_VELOCITY_LIMIT ACCEL=` in the macro; capped at the config's kinematics `max-accel` by `Machine::set_toolhead_limits` (`crates/kiseki-machine/src/machine.rs:2436-2440`) |
+| corner speed `v_j` | `square-corner-velocity × sqrt(A / max-accel)` at a 90° corner | `lookahead::junction_speed` (`lookahead.rs:221-230`: `v = sqrt(acc r)`, `r` from the deviation the config's `square-corner-velocity` gives at its `max-accel`) |
+| band speed `V_i` | evenly from `V_MIN` to `V_MAX` over `BANDS`; refused at the start when `V_MAX` exceeds `printer.toolhead.velocity` | macro parameters |
+| side `S` | at least `V_MAX² / A + 20 mm` (acceleration and deceleration zones plus a 15 mm measuring stretch and margin); refused when the given `SIZE` is smaller | macro arithmetic |
+
+Example, Ender 3 at its config limits (`max-velocity` 50, `max-accel`
+500): bands 30/40/50 mm/s, `d_acc` up to 2.5 mm, `S` ≥ 25 mm (default
+40). At 40 Hz and 50 mm/s the ripple spacing is 1.25 mm: count 10 crests
+over 12.5 mm. The ringing at 500 mm/s² is small (OPEN, section 2.4).
+
+### 2.2 What the user does
+
+1. `print --run RINGING_TOWER` (only as a job: the macro refuses outside
+   one, `printer.job.state`, so the job's restore of section 2.3 always
+   applies). A single-wall square tower, no shaper, one speed `V_i` per
+   band. After the first wall of each band the macro reads
+   `printer.last_move.cruise` (the cruise speed the planner gave that
+   move, after every per-move cap: velocity, extruder and segment-rate
+   limits) and **aborts** with "band 2: the planner allows only 47.3 mm/s
+   on this wall; lower V_MAX" when it is below `V_i` by more than 0.5 %.
+   So every printed band ran at exactly its `V_i`. The macro ECHOes the
+   band table (Z range, `V_i`, notch distance).
+2. On each wall, from the notch, the user measures the length `D`
+   covering `N` whole ripples (crest to crest).
+3. `RINGING_RESULT AXIS=Y BAND=2 N=5 D=12.5` (with the same `V_MIN`,
+   `V_MAX`, `BANDS` as the tower, defaults identical) computes `V_i` from
+   the band index with the tower's own formula, never from a typed speed,
+   and echoes **`f = V_i N / D`** and the `input-shaper` line. `AXIS=Y`
+   means "measured on the wall parallel to X"; the doc and the echo say so.
+   Example: 50 mm/s, 10 ripples over 12.5 mm: 40 Hz; a 0.2 mm error on a
+   10 to 15 mm span is 1.5 to 2 %. Several bands must agree (they ran at
+   different, known speeds): a consistency check that a wrong speed can
+   no longer defeat.
+4. Optional refinement: `print --run SHAPER_TOWER FREQ_X=40 FREQ_Y=35`
+   prints the tower with shaping on, the shaper frequency stepping from 0.7
+   to 1.3 times the given value over 7 bands (one `SET_INPUT_SHAPER` per
+   band; it waits for queued motion, so the toolhead stops once per band
+   boundary, harmless on a test print), first `mzv`, optionally `zv` and
+   `zvd`. The user picks the cleanest band per wall.
+
+The ripple seen is the damped frequency `f_d = f_n √(1-ζ²)`, 0.5 % below
+`f_n` at ζ 0.1, inside the ruler's error. Damping would need the decay
+ratio of successive ripple heights, which a ruler cannot read; R1 leaves
+`damping` at its default 0.1.
+
+### 2.3 What it needs (new Rust, slice 1a)
+
+The first design said "no new Rust"; that was wrong (review F1). A macro
+can read only the axis limits and two extruder values from the config
+(`docs/user/12-macros.md`, "Printer state"), nothing of the limits in
+force, the planned speeds or the shapers; and nothing resets a shaper a
+job changed (the job resets only the toolhead limits:
+`crates/kiseki-gcode/src/job.rs:551,595`, `Machine::reset_toolhead_limits`).
+
+| piece | what | crates |
+|---|---|---|
+| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/12-macros.md` |
+| shaper restore at job end (decision 9, OPEN; recommended (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
+| `Machine::restore_shaping(saved)` | sets the shaping settings directly under the machine and queue locks when the queue is idle and empty (always true after a cancel, a halt or a fault, and after a finished job's drain), in any machine state, Faulted included; otherwise waits for rest like `set_input_shaper`. It does not go through `begin_drain`, which refuses a Faulted machine and returns a stop left from an abort (`machine.rs:2278-2287`) | `kiseki-machine` |
+| tests | a cancelled, an aborted and a faulted `SHAPER_TOWER` job leave the shapers that were in force before it; a band capped by the planner aborts with the message; `RINGING_RESULT` echoes the line for a known band | `kiseki-gcode` tests, sim |
+
+About 350 lines; **landed first as its own slice (1a)**, because it
+changes what users see (a shaper set inside a job no longer outlives the
+job) and the macros depend on it.
+
+### 2.4 Acceleration of the tower
+
+User decision 3 covers the **accelerometer sweep only**. The tower runs
+through the ordinary planner and cannot exceed the config's kinematics
+`max-accel` (`SET_VELOCITY_LIMIT` is capped by the code,
+`machine.rs:2436-2440`). On the Ender 3 configs (500 mm/s²) the ringing is
+small. Whether the tower may ever exceed `max-accel` stays **OPEN**; this
+proposal does not change it. The user doc says to raise `max-accel` in the
+config for the test when the macro warns.
+
+## 3. Route R2: accelerometer measurement
+
+### 3.1 Hardware
+
+| printer | accelerometer | bus | firmware support today |
+|---|---|---|---|
+| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK, PB2 MISO, PB11 MOSI) | SPI on the G0B1 | **none**: no SPI code anywhere in `fw/` |
+| Trident (Manta M8P V2.0) | none on board; header P6 "SPI" (SPI3 PC10/PC11/PC12, CS PA15) meant for an external ADXL345 | SPI on the H723 | none |
+| Ender 3 (SKR Mini E3 V3.0, Eddy USB) | **none** (DECIDED, decision 2: the Ender uses R1 for now). Later options: a breakout on the SKR's `SPI1` header (shares SCK/MISO/MOSI with the SD socket; its own CS on PD9), or a USB accelerometer board with its own RP2040 | SPI on the G0B1, or a new board + RP2040 SPI | none |
+| Octopus H723 | none; "SPI" header on SPI3 | SPI on the H723 | none |
+
+On a bed-slinger Y moves the bed: Y must be measured with the sensor on
+the bed, X with it on the toolhead. The config may name several
+accelerometers; the measurement names the one to use per axis.
+
+**ADXL345 facts used** (datasheet Rev. G, Analog Devices; **not yet in
+`~/proj/kiseki-docs/`**: the download failed during the design round;
+every value below is VERIFY with page numbers before slice 5):
+DEVID register 0x00 reads 0xE5; BW_RATE 0x2C (rate codes 0xD/0xE/0xF =
+800/1600/3200 Hz output data rate, bandwidth half the rate); POWER_CTL 0x2D
+(Measure bit); DATA_FORMAT 0x31 (FULL_RES, ±16 g range: 3.9 mg/LSB, 13 bit);
+DATAX0..DATAZ1 0x32..0x37 (little-endian i16 per axis); FIFO_CTL 0x38
+(stream mode), FIFO_STATUS 0x39 (entries 0..32 in bits 5:0); a 32-entry
+FIFO where one 6-byte data read pops one entry; 4-wire SPI up to 5 MHz,
+mode 3, bit 7 read, bit 6 multi-byte. The output data rate comes from the
+chip's own oscillator: the host never trusts the nominal rate (3.4).
+
+### 3.2 Structure and data flow
+
+```
+web #/calibration "Resonance"      kiseki-cli resonance ...
+            \                         /
+          daemon: resonance.measure (queued, long) -> result + config_text
+                         |
+  kiseki-machine: Machine::resonance_measure(axis, accel, opts)
+    1 checks: homed, idle, the schedule's pre-flight (3.5)
+    2 accelerometer: configure, start stream (kiseki-host client)
+    3 excitation: kiseki-machine::excite emits the sweep's segments
+      straight into the print-time queue's device generators
+      (lookahead and shaping are not involved)
+    4 samples: device ticks -> print time (clock model), orientation fit
+    5 analysis (pure, kiseki-machine::resonance): H(f), modes, scores
+    6 stop stream, release the queue, report
+                         |
+  wire: kiseki/accel/cfg, kiseki/accel/stream, topic kiseki/accel/batch
+                         |
+  fw-core accel module (job hand-off, batch, drop count)
+                         |
+  board code: SPI driver + ADXL345 task (kiseki-fw-support, generic over
+  embedded_hal_async::spi::SpiDevice)
+```
+
+### 3.3 Device and firmware
+
+**fw-core** (`kiseki-fw-core`, new module `accel`, modelled on
+`eddy_probe`): `kiseki/accel/cfg` queues a configuration job (rate, range)
+that board code takes, runs on the bus outside the device lock and
+finishes (reply `AccelChipId { devid }` or `AccelError::{NoChip, WrongChip,
+Bus, Busy}`); `kiseki/accel/stream { accel, on }` turns the stream on or
+off (boots off; off again on halt, fault clear, host-session end and host
+loss). Board code pushes raw FIFO entries with the device tick of the read
+and the FIFO entries left after it; fw-core packs them into batches
+flushed from the housekeeping rotation, drops and counts what does not
+fit. No fault code: the accelerometer has no safety role; a bus error
+arrives in the batch and the host ends the measurement (section 4).
+
+**Firmware task** (`kiseki-fw-support`, feature `adxl345-task`,
+host-tested against a mock SPI device on embassy-time's mock driver, as
+`ldc1612_task`): configure (DEVID, BW_RATE, DATA_FORMAT, FIFO stream mode,
+Measure), then every poll period (5 ms at 1600 Hz: about 8 entries, a
+quarter of the FIFO, so a poll may be 15 ms late before the FIFO
+overflows) read FIFO_STATUS and every entry (one 7-byte transaction per
+entry). The FIFO's overflow flag is reported in `dropped`. The INT pins
+are not used.
+
+**Bus work per chip (PROPOSED: slice 5 builds the G0B1 only):**
+
+| chip | needed | notes |
+|---|---|---|
+| STM32G0B1 (EBB36; SKR later) | embassy-stm32 async SPI with DMA, CS as a GPIO; `SpiDevice` wrapper | DMA1 CH1/CH2 are the eddy probe's I2C (`i2c_bus.rs:31-44`), CH3 the neopixel (`neopixel.rs:73`); SPI takes CH4/CH5. SPI2 alternate functions for PB10/PB2/PB11 from the DS13560 Rev 6 pin table: VERIFY in slice 5 |
+| STM32H723 (Manta, Octopus) | the same task over the H7 SPI peripheral | **left out of slice 5**: no sensor is fitted to any H7 board, so the code would ship unverified on hardware; added with a hwtest when one is fitted to P6 |
+| RP2040 | embassy-rp SPI | only if a USB accelerometer board is chosen later (decision 2) |
+
+**Build option** (DECIDED, decision 5): `KISEKI_ACCELEROMETER=<board
+resource>` (or `spi-bus`/`cs` pins), derived by `cargo build-fw` from the
+config's `accelerometer` node on that device, in the build hash like the
+eddy probe bus. Images without it compile the module and endpoints out
+(answer unknown key), as ksk-npum does for the eddy probe.
+
+### 3.4 Wire
+
+New endpoints and topic (keys hand-assigned by the builder, checked free
+against `kiseki-proto`; PROPOSED names):
+
+| message | kind | body |
+|---|---|---|
+| `kiseki/accel/cfg` | request -> `Result<AccelChipId, AccelError>` | `AccelConfig { accel, kind, rate_code, range_code }` |
+| `kiseki/accel/stream` | request -> `Result<(), AccelError>` | `AccelStream { accel, on }` |
+| `kiseki/accel/batch` | topic device -> host | `AccelBatch { accel: u8, first: u16, dropped: u8, left: u8, status: AccelStatus, tick: u32, count: u8, data: [u8; 48] }` |
+
+* `data`: 8 samples of X, Y, Z as little-endian i16, raw as the chip gives
+  them. Raw bytes, not `[[i16; 3]; 8]`: postcard writes an `i16` as a
+  zigzag varint of up to 3 bytes (72 B of data in the worst case).
+* `first`: wrapping index of the batch's first sample since the stream
+  started, so the host sees every gap.
+* `tick` and `left` (review F18): `tick` is the device tick at which the
+  read of the batch's last sample started; `left` is the number of FIFO
+  entries still in the FIFO after that read (0 to 32). A poll drains about
+  8 entries and a batch holds 8, so the batch's last sample is often not
+  the newest in the FIFO; with `left` the host knows which sample index
+  was newest at that read, and fits only on reads that emptied the FIFO
+  (`left == 0`), whose lag from sample to read is under one sample period
+  plus the read time.
+* `status`: a field-less enum (`Ok`, `Bus`, `Overflow`, `NotConfigured`),
+  one byte.
+* Worst encoding: 3 B header + 1 + 3 (`first`) + 1 + 1 + 1 + 5 (`tick`) +
+  1 + 48 = **64 B**, exactly `MIN_LINK_MESSAGE`; about 62 B typical. The
+  builder confirms it with a `max_messages_fit` case and drops to 7
+  samples per batch (42 B of data) if any field grows.
+* Batches are retried like probe batches (not dropped while the outbox
+  keeps its reply reserve). A topic has no reply (`docs/protocol.md`,
+  "Addressable LED chains": "A topic has no reply and nothing counts it"),
+  so no acknowledgement frames go back on the bus (review F17, rejected
+  in part: the per-segment CAN model's ack frame is the enqueue reply of a
+  host request, `queue.rs:49-51`).
+
+**Timestamps.** The host fits `tick = t0 + k T` over the run (least
+squares on the `left == 0` reads, the residual cut one-sided against late
+polls) and converts ticks to print time with that device's clock model
+(`kiseki-host`). That gives the real sample period, so a sensor 1 % off
+its nominal rate does not shift the frequency 1 %. An offset between
+sensor time and motion time only rotates the phase of `H(f)`; the analysis
+uses its magnitude and coherence, which an offset constant over one Welch
+segment does not change. Sizes of that offset (review F17, corrected): the
+clock models' uncertainty figure ran 0.65 to 1.1 ms on the Trident, the
+measured actual error of the EBB36 model median 92 µs, max 176 µs, round
+trips up to 2.2 ms (bean ksk-23tv, 2026-12-06); the model's re-fits make
+the offset wander by much less than that over a 1.28 s segment.
+
+**Comparison with the eddy probe.** The eddy stream is 4 samples per
+batch, at most one batch per 15 ms (266 samples/s, about 3.5 kB/s). An
+accelerometer needs over a thousand samples per second for a minute at a
+time, so it gets its own topic with 8 samples per batch and a rate bound
+of one batch per 2.5 ms (the 3200 Hz case).
+
+| rate | batches/s | bytes/s (62 B per batch) | CAN frames/s (10 per batch: a START frame carries 5 bytes, each further frame 7) | share of 1 Mbit/s CAN (125 bit per frame, `queue.rs:48`) | USB full speed |
+|---|---|---|---|---|---|
+| 800 Hz | 100 | 6.2 kB | 1000 | 13 % | < 1 % |
+| 1600 Hz (DECIDED default, decision 4) | 200 | 12.4 kB | 2000 | 25 % | 1 % |
+| 3200 Hz | 400 | 24.8 kB | 4000 | 50 % | 2 % |
+
+On the Trident the EBB36 carries only the extruder; during a measurement
+the X/Y motors stream on the Manta (USB), so the CAN bus carries the
+accelerometer and keepalives only. The pre-flight (3.5) adds the stream to
+the link model when an X/Y motor shares the sensor's CAN bus.
+
+**`SCHEMA_HASH` changes** (new endpoints, topic, types and error enum):
+every image needs one reflash, as for any wire change. `PROTOCOL_VERSION`
+is not bumped.
+
+### 3.5 Excitation (fix round 1: a dedicated generator, PROPOSED)
+
+**Why not ordinary moves** (review F3, confirmed against the code). The
+first design used back-and-forth moves through the planner. Every motor
+the planner turns is budgeted `CORNER_SEGMENTS` = 5 segments per move
+(`queue.rs:70`), and a device's segment rate is capped at
+`QUEUE_FILL × depth / min_queue_time` = 0.6 × 64 / 0.1 s = **384
+segments/s** (`queue.rs:62`, `QueueOptions::min_queue_time` 100 ms
+`queue.rs:311`, `QUEUE_DEPTH` 64 `fw/kiseki-fw-stm32/src/motion.rs:92`).
+So the planner slows short reversing moves (`Inner::link_limit`,
+`machine.rs:4077`); the reviewer's experiment saturates near 37 Hz. Every
+board that drives X/Y (SKR G0B1, Manta and Octopus H723; the EBB36 drives
+E) runs the STM32 image with depth 64, as does the simulator's default;
+the RP2040 image has depth 2 and drives no motor. **384 segments/s per
+motor is the binding figure.** The standing decision that the planner
+slows down rather than underruns (`docs/decisions.md`, Motion) is kept:
+the generator below stays inside it by construction and needs no
+exemption.
+
+**Waveform: a chirped triangle wave of acceleration, one cubic per half
+period.** The commanded acceleration of the measured axis is piecewise
+linear with knots at the half-period boundaries `t_k`, alternating in
+sign: `a(t_k) = (-1)^k M_k`, linear in between. Within half period `k`
+(length `τ_k = 1 / (2 f_k)`) the acceleration is linear, so the position
+is **exactly one cubic**; a half period longer than 20 ms is split into
+pieces of at most 20 ms (the same cubic restricted to sub-intervals: the
+waveform is unchanged). For a steady part (`M` constant):
+
+* velocity is 0 at every knot and peaks at `M τ / 4 = M / (8 f)`;
+* each half period moves the axis by `M τ² / 6`, alternately forward and
+  back: **peak-to-peak travel `M / (24 f²)`**;
+* the fundamental of the acceleration is `8 / π² ≈ 0.81` of `M`, with
+  harmonics at 3f (1/9) and 5f (1/25) of it (a cleaner spectrum than the
+  first design's square wave). (Numbers checked numerically: velocity
+  coefficient 0.1250, travel 1/24 = 0.04167, fundamental 0.8106.)
+
+The frequency `f_k` follows a linear chirp from `f_min` to `f_max` at
+2 Hz/s (5 to 130 Hz: 62.5 s per axis); `M_k = a(f_k)` (law below). Over
+the first and the last 3 periods `M` ramps from and to 0. When `M` changes
+between knots, the velocity at the knots changes by
+`±(M_k - M_{k+1}) τ_k / 2`, with alternating sign, and the position offset
+likewise: the alternating terms telescope, so the drift stays within
+about one lobe instead of accumulating (the generator computes the exact
+positions of every knot anyway and checks them, below).
+The end is closed to rest with the existing rest-closing step of the
+segment generator (`MotorGen::close_at_rest`), then the axis returns to
+its start with an ordinary `move_to`.
+
+**Segment rate and queued time.**
+
+| f | `a(f)` (a_cap 6000) | travel p-p | peak speed | segments/s per motor |
+|---|---|---|---|---|
+| 5 Hz | 1000 mm/s² | 1.67 mm | 25 mm/s | 50 (20 ms pieces) |
+| 10 Hz | 1000 | 0.42 mm | 12.5 mm/s | 50 |
+| 40 Hz | 3000 | 0.078 mm | 9.4 mm/s | 80 |
+| 100 Hz | 6000 | 0.025 mm | 7.5 mm/s | 200 |
+| 130 Hz | 6000 | 0.015 mm | 5.8 mm/s | **260** |
+| 150 Hz (upper bound of `f_max`) | 6000 | 0.011 mm | 5.0 mm/s | 300 |
+
+Every motor the axis moves (on CoreXY both belts for X or Y) gets the same
+piece boundaries, so the rate per motor is `max(2 f, 50)`. At the top of
+the default sweep that is **260 segments/s against the 384 the queue can
+carry**; with the host keeping 0.6 × 64 = 38.4 segments queued, that is
+38.4 / 260 = **148 ms queued** (≥ the 100 ms guarantee); at the 150 Hz
+bound, 128 ms. The guarantee would fail only above 192 Hz, which
+`f_max ≤ 150 Hz` excludes. The pre-flight also checks the link model of
+`Inner::link_limit` (`model::CAN_*`, `USB_USABLE_BYTES_PER_S`) for every
+device the axis' motors are on, plus the accelerometer stream where it
+shares a CAN bus.
+
+**Where it sits.** `kiseki-machine::excite` is a second source of
+committed motion for the print-time queue, beside the lookahead window:
+
+* it runs only with the machine Ready, homed and the queue idle and empty,
+  and holds the queue for itself (`queue_move` and other queue users are
+  refused with "resonance measurement running");
+* **it bypasses lookahead and the shaping stage**: the shapers in force
+  are neither applied nor changed (the measured motion is unshaped by
+  construction; nothing is saved or restored);
+* its cubic pieces go to the existing per-motor generators (`MotorGen`),
+  through a new `MotorGen::add_cubic` with merging and the cubic fit
+  off (each piece becomes one segment, or several where the wire's
+  per-segment limits need a split); the generator commits at most the
+  queue's commit horizon (250 ms) ahead, as the window does;
+* streaming, credit, the queued-time accounting, the bit-exact mirror and
+  its position checks, halt and the queue stop are the existing ones.
+
+This is new motion code (the first design's "no new motion code" claim is
+withdrawn): about 400 lines in `kiseki-machine` (`excite.rs`,
+`MotorGen::add_cubic`, the queue's exclusive source), in slice 4.
+
+**Bit-exactness and the analysis input.** `MotorGen` turns each cubic
+into integer segment coefficients with its existing anchoring; the device
+evaluators and the host mirror run the same integers. The analysis input
+`u(t)` is the analytic triangle wave above, mapped through the kinematics.
+Its distance from what the devices run is the coefficient rounding:
+below 2·10⁻⁴ µstep for pieces up to 2^12 motion ticks and below
+8.3·10⁻⁴ µstep up to 2^16 (`kiseki-motion-eval` format table; a 20 ms
+piece is 400 ticks at 20 kHz). The motor itself moves in whole microsteps:
+that quantisation (±½ µstep) is the physical command's error, treated as
+output disturbance by H1; the minimum-amplitude rule below keeps the
+lobes at least one microstep.
+
+**Acceleration law** (review F8, fixed):
+`a(f) = min(max(k f, a_lo), a_cap)` with `a_lo = min(1000 mm/s², a_cap)`,
+`k = 75 mm/s² per Hz` (PROPOSED), `a_cap` = the config's
+`resonance-test max-accel`. Defined for every `a_cap > 0` (no `clamp`
+with min above max).
+
+**Bounds and what enforces them.** The run's own pre-flight computes the
+whole schedule (a finite list of knots) before any motion and refuses with
+a message naming the frequency at which a bound is first reached. Every
+bound is the generator's own, enforced there; `MotorGen`'s wire checks
+stay as a defence (a refusal there ends the run through the queue stop).
+
+| bound | value |
+|---|---|
+| acceleration | `|a(t)| ≤ M_k ≤ a_cap` by construction (linear interpolation never exceeds the knots); `a_cap` = `resonance-test max-accel`, which **replaces the kinematics `max-accel` for this generator only** (DECIDED, decision 3); the default is the kinematics `max-accel`. A stepper's own `max-accel` still applies to that motor (`|c_m| a_cap`) |
+| velocity | peak `≤ M / (8 f) + knot drift`; checked against `max-velocity` and every motor's step rate (less 5 %, as the planner) |
+| travel | exact positions of all knots within the axis limits from the start point (the centre of the axis by default) |
+| segment rate | `max(2 f, 50)` per motor `≤` the device's `0.6 × depth / 0.1 s` and the link model |
+| minimum amplitude | the lobe `a(f) / (24 f²)` at least one microstep of the coarsest motor the axis moves, at every `f` of the band; else refused (below) |
+| frequency range | `5 Hz ≤ f_min < f_max ≤ min(150 Hz, sample-rate / 4)` |
+
+Worked numbers for the minimum amplitude (review F8):
+
+* **Ender 3 defaults** (`resonance-test max-accel` unset, so 500; 80
+  microsteps/mm, 12.5 µm): `a(f) = 500` everywhere; the lobe is
+  `500 / (24 f²) ≥ 0.0125 mm` up to `f = sqrt(500 / 0.3) = 40.8 Hz`. With
+  the default `f_max` 130 the run is **refused before moving**: "X would
+  move less than one microstep above 40 Hz at resonance-test max-accel
+  500: set it to at least 5070 mm/s² to reach 130 Hz (`0.0125 × 24 ×
+  130²`), or ask f_max ≤ 40". That is the behaviour decision 3 asked for:
+  the config value is raised on purpose. With 6000 the lobe at 130 Hz is
+  14.8 µm (1.2 microsteps): accepted.
+* **Trident defaults** (`max-accel` 3000, 160 microsteps/mm, 6.25 µm): the
+  lobe at 130 Hz is `3000 / (24 × 130²) = 7.4 µm` (1.2 microsteps):
+  accepted without a change.
+
+Whether one microstep of excitation is enough on real drivers is a
+hardware question (hwtest, slice 4).
+
+### 3.6 Analysis (`kiseki-machine::resonance`, pure, PROPOSED)
+
+1. **Orientation, attachment and scale** (review F6, fixed). The sweep
+   starts at 5 Hz, so the band 5 to 8 Hz is far below any printer mode
+   the shapers can target. There the measured vector `y(t)` is the
+   commanded `u(t)` along an unknown direction `d` plus gravity and noise.
+   Least squares of the band-passed `y` on `u` over 5 to 8 Hz gives `d`
+   and a gain `g0`, the gain left free in the fit.
+   * **Attachment:** refused when `g0 < 0.5` or the residual off `d`
+     exceeds 30 % of the band's energy ("the sensor does not follow the
+     axis": the bed-slinger case of a toolhead sensor asked for Y gives
+     `g0` near 0).
+   * **Scale:** after the mode fit (step 3), `g1 = g0 / g_model`, with
+     `g_model` the same least-squares gain of the fitted model over the
+     same band; refused outside 0.8 to 1.25 (a wrong range setting gives
+     8 or 1/8).
+   * Arithmetic, single-mode plants, `a(f)` with `a_cap` 6000: `g0` over
+     5 to 8 Hz is 1.019 (48 Hz, ζ 0.08), 1.032 (37 Hz, ζ 0.12), 1.050
+     (30 Hz), 1.074 (25 Hz), 1.121 (20 Hz), 1.238 (15 Hz); `g1` = 1.00
+     for all. The proposal's own test plants pass; the first design's
+     10 to 20 Hz band gave 1.235 for the 37 Hz plant (review experiment).
+2. **Frequency response.** `y_d(t) = d · y(t)`, `u(t)` sampled at the same
+   print times. Welch's method: segments of 2048 samples (1.28 s at
+   1600 Hz, 0.78 Hz bins), Hann window, 50 % overlap; `S_uu`, `S_yy`,
+   `S_uy`; `H(f) = S_uy / S_uu` (H1) and coherence
+   `γ²(f) = |S_uy|² / (S_uu S_yy)`. Bins with `γ² < 0.6` are not used.
+   Segments touching a sample gap are skipped.
+3. **Modes.** Local maxima of `|H|` above 1.5 in the band, each fitted
+   (least squares over the bins within ±30 % of the peak with good
+   coherence) to the single-mode model
+   `|H(f)|² = (1 + (2ζr)²) / ((1 - r²)² + (2ζr)²)`, `r = f / f_n`, giving
+   `f_n` and `ζ`; the half-power bandwidth `ζ ≈ (f_2 - f_1) / 2 f_n` is the
+   cross-check, a disagreement over 30 % reported as "poorly resolved".
+   Resolution limit: a mode with ζ below about 0.02 has a half-power width
+   under 2 bins at 50 Hz; its ζ is reported as "≤ 0.02".
+4. **Scoring each shaper.** `R(f, ζ) = shaping::residual(impulses, f, ζ)`
+   (the code that runs the shaper, `shaping.rs:115-127`; it includes the
+   normalisation `e^{-ζ ω_n t_n}` by the last impulse time, so `R ≤ 1`
+   near the design frequency; review F10). The **remaining vibration** of
+   a candidate is
+   `V = sqrt( Σ_f w(f) R(f, ζ_f)² / Σ_f w(f) )`, `w(f) = max(|H(f)|² - 1, 0)`,
+   the resonant excess energy left after shaping, `ζ_f` the fitted damping
+   of the nearest mode. For each type the frequency is searched from 0.6
+   to 1.5 times the main mode in 0.1 Hz steps, `damping` = the main mode's
+   `ζ` clamped to 0.02 to 0.5, keeping the frequency of least `V`.
+5. **Suggestion** (DECIDED, decision 7): for each axis, the shortest
+   shaper (`zv` < `mzv` < `zvd`) whose `V` is at most 10 %; if none
+   reaches it, the one with the least `V`, flagged.
+6. **Garbage data** (review F20): a stuck, saturated or random signal
+   fails step 1 (`g0` near 0, or the residual off `d` too large) and ends
+   with "accelerometer data do not follow the motion (gain g0, residual
+   r %): check the mounting and wiring"; a signal that follows at low
+   frequency but has no bin with coherence in the band ends with "no
+   usable response above f Hz"; a clean response without a peak above 1.5
+   ends with "no resonance found between f_min and f_max". None of these
+   gives a suggestion.
+
+**What the user sees** (CLI and web): per axis the modes (`f_n`, `ζ`,
+peak gain), a table of the three types with frequency, damping, remaining
+vibration, shaper length and the corner cut (review F12: the 90° junction
+speed at the config accel, which is `square-corner-velocity`, times the
+shaper length; `docs/host-architecture.md` "Planner interaction"), the
+suggested line marked, the band measured, and the plot data (`|H(f)|`,
+coherence, `|H(f)| R(f)` per candidate; about 160 points per curve). Then
+the config text:
+
+```kdl
+axis "x" { input-shaper "mzv" frequency=48.6 damping=0.07 }   // measured 2026-..., remaining 4 %
+```
+
+It reaches the config only by the user (DECIDED, decision 6): paste the
+text; the web page also offers "apply now" through `SET_INPUT_SHAPER` for
+a test print without editing the file. When the machine-written overlay
+files of `docs/config.md` "Ownership" exist, this result belongs in one
+(section 10, note to decision 6).
+
+### 3.7 Config (PROPOSED syntax)
+
+```kdl
+accelerometer "toolhead" from="tool:ADXL345"            // a board accelerometer by name
+// accelerometer "bed" kind="adxl345" spi-bus="main:SPI1-BUS" cs="main:PD9"   // a breakout on the SKR's SPI1 header
+resonance-test {
+    accel "toolhead" axes="x y"      // which sensor measures which axis (bed-slinger: "x" here, "y" on the bed's)
+    max-accel 6000                   // a_cap, mm/s^2 (DECIDED, decision 3); default: the kinematics max-accel
+    frequency-range 5 130            // Hz; 5 <= min < max <= min(150, sample-rate / 4)
+    sample-rate 1600                 // 800, 1600 or 3200
+}
+```
+
+`accelerometer` resolves against the board file like other bus devices
+and drives the firmware build option of its device. Several
+`accelerometer` nodes are allowed; at most one per device in the first
+build. The parser refuses a `frequency-range` outside the bounds and a
+`max-accel` that is not positive, with a message; it never panics.
+
+### 3.8 API, CLI, G-code, web
+
+| surface | form |
+|---|---|
+| daemon | `resonance.measure {axis, accel?, f_min?, f_max?, max_accel?}` (queued, long; progress events with the current frequency; ends with `{axis, band, modes[], candidates[], suggestion, plot, config_text, output}`). The per-run values **only narrow the config** (review F7): `max_accel` at most `resonance-test max-accel`, `f_min`/`f_max` inside `frequency-range` and the bounds of 3.5; anything else is refused with a message. `resonance.check {accel?}` (queued, short: configure, stream 1 s at rest, report chip id, measured rate, noise in mg, gravity vector). `resonance.last` (read): the last result |
+| CLI | `kiseki-cli resonance check [ACCEL]`, `kiseki-cli resonance measure X|Y [...]` |
+| G-code | none (DECIDED, decision 8) |
+| web | a "Resonance" section on `#/calibration`: check, measure X, measure Y, the plot (uPlot), the candidate table, copy config text, "apply now" |
+
+`machine.abort` and the emergency stop end a measurement (section 4): the
+emergency stop sets the abort flag before taking any lock, and the
+generator checks it before each commit (at most every 20 ms).
+
+## 4. Behaviour on fault, stop, host loss and restart (rewritten, fix round 1)
+
+Shaping: **R2 never changes the shapers** (3.5), so no R2 exit path has
+anything to restore; the run-scoped state is the queue's exclusive flag,
+released on every exit by the run's guard (drop), and the generator.
+R1's restore is the job's (2.3).
+
+The generator's stop (PROPOSED): from the next knot (at most half a
+period away: 100 ms at 5 Hz, 4 ms at 130 Hz), `M` falls to 0 over one
+period, then the closing to rest. Motion left after a stop request is
+therefore at most the committed lead (250 ms horizon) plus half a period
+plus one period: **550 ms at 5 Hz, 262 ms at 130 Hz**, under the 1 s of
+the standing rule. (The first design's "at most the lookahead window,
+under 1 s" was wrong: the window holds up to `MAX_PLANNED_AHEAD` = 2 s,
+`queue.rs:229`, review F9; the generator does not use the window.)
+
+| event during a measurement | devices | host / result |
+|---|---|---|
+| emergency stop | halted at once as for any motion (the halt discards device queues) | run ends `aborted`, no result; the exclusive flag released; position as after any emergency stop (recover) |
+| `machine.abort` | the generator's stop (above), ≤ 550 ms of motion, ends at rest | run ends `aborted`, no result; the axis returns to its start |
+| device fault (any) | the machine faults as today (devices halt) | run ends with the fault; no shaper was touched; flag released; `recover` as usual |
+| accelerometer bus error, chip gone | batch `status`; fw-core stops the stream | the generator's stop (≤ 550 ms, ends at rest at reduced amplitude); "accelerometer: bus error at 63 Hz"; no machine fault |
+| garbage data (stuck, saturated, random) | none | detected after the sweep by the analysis (3.6.6); no result |
+| samples dropped (link or FIFO) | counted in `dropped` / `first` gaps | up to 1 % tolerated (Welch segments touching a gap skipped); above that "too many lost samples (n %)", advising a lower `sample-rate` |
+| client disconnects | none | the run continues (daemon-owned); result kept for `resonance.last` |
+| host loss (daemon killed, link down) | the device host-loss timeout halts motion (5 s default) as today; the stream stops with the host session or on host loss | nothing to resume; shapers were never changed |
+| daemon restart | none | no measurement resumes; the log says it was interrupted |
+| skipped steps from too high `a_cap` | not detectable on the device | the attachment and scale checks catch a gross loss of following at low frequency; the user doc says to re-home after the first run at a new `a_cap` |
+
+The movement is small (at most 1.7 mm peak-to-peak at 5 Hz, 25 mm/s), so
+a stop of up to 0.55 s is not a hazard.
+
+## 5. Testing on the simulator in virtual time
+
+**Plant** (`kiseki-machine::sim`, PROPOSED). Today the simulated toolhead
+is where the emitted microsteps put it (`Phys::toolhead`, computed on
+demand from all devices' step counts through the kinematics,
+`crates/kiseki-machine/src/sim.rs:340-344`). Added: a **plant event
+handler** of the virtual-time `World`, owned by `SimPrinter`, at a fixed
+20 kHz of world time. Each event reads every device's step counts from
+their shared `SimOutputs` (so CoreXY belts on different devices with
+different drifting clocks are combined in physical time), computes the
+commanded toolhead `x_c`, and advances the plant one step with each
+mode's exact discrete solution. The plant only exists in virtual time
+(the tests); a config without modes behaves exactly as now. Plant models:
+
+* **single mode** per axis: `x_t'' = ω² (x_c - x_t) + 2 ζ ω (x_c' - x_t')`;
+* **two coupled masses** (review F19): motor-belt spring to a carriage,
+  a second spring and damper from the carriage to the toolhead (where the
+  sensor sits); its two modes and its response are not of the fit's
+  single-mode family, and its modal frequencies and damping are computed
+  from the eigenvalues of its matrices, not from the fit's model;
+* **cross-axis term** on CoreXY: a fraction of X motion appears at the
+  sensor in Y (frame skew), so the projection onto `d` is exercised.
+
+**Simulated accelerometer** (`kiseki-sim::accel`, like `SimEddyProbe`):
+reads the plant acceleration of its attachment (toolhead or bed) through
+a mounting rotation, adds gravity, Gaussian noise (4 mg rms) and 3.9 mg
+quantisation, samples at its own rate with an error (default +0.7 %),
+fills a 32-entry FIFO, and hands entries to fw-core with the poll's tick
+and `left`; faults: missing, bus error mid-run, stuck, FIFO overflow from
+late polls.
+
+**What is independent of the analysis' own model** (review F19): the
+two-mass plant (truth from eigenvalues, not from the fitted family), the
+cross-axis term, and above all `suggestion_reduces_ringing`, which judges
+the result by the plant's state in the time domain on an ordinary print
+through the queue with the suggested shapers, not by the analysis' `V`.
+The hwtests (section 7) cover the method on real frames.
+
+**Tests (virtual time, end to end through the daemon core):**
+
+| test | asserts |
+|---|---|
+| `measure_finds_two_axis_modes` | single modes X 48 Hz ζ 0.08, Y 37 Hz ζ 0.12: `f_n` within 2 %, `ζ` within 0.03; the scale check passes (`g1` within 0.95 to 1.05) |
+| `measure_two_mass_plant` | two-mass X plant (modes from its eigenvalues, about 45 and 90 Hz): both found within 3 %, the stronger one first |
+| `measure_low_damping` | 48 Hz, ζ 0.03: `f_n` within 1 %, `ζ` reported within +0.02 / -0.01 of the truth |
+| `measure_low_mode` | 25 Hz ζ 0.1: found within 2 %; attachment and scale checks pass |
+| `suggestion_reduces_ringing` | with the suggested shapers, the ordinary corner test (the hwtest 064 path) gives a plant residual vibration after corners at least 5 times lower than unshaped, and `V` predicted within a factor 2 of it |
+| `rotated_sensor_and_rate_error` | sensor at 30° about Z and upside down, rate 1 % off: frequencies within 2 % |
+| `bed_slinger_y_on_the_toolhead_is_refused` | the attachment check refuses Y from a toolhead sensor on a bed-slinger |
+| `excitation_runs_at_its_frequency` (review F3) | the commanded acceleration, read back from the host mirror's segments, has its zero crossings at the chirp's planned instants within one motion tick at 10, 40, 100 and 130 Hz into the sweep; its local frequency at those instants within 0.5 %; peak `|a|` ≤ `a_cap`; no device below 100 ms queued during the sweep (`motion_stats`) |
+| `excitation_limits_checked_before_moving` | Ender defaults refused with the 40.8 Hz / 5070 mm/s² message before any move; a too-high `a_cap` for a motor's step rate, a too-short axis and `f_max` above 150 refused likewise |
+| `measurement_leaves_shapers_untouched` | shapers before = after on success, abort, bus error, device fault and estop; the queue accepts moves again afterwards |
+| `stop_mid_sweep` | abort and sensor bus error at 5 Hz and at 130 Hz: motion ends at rest within 0.55 s and 0.27 s of virtual time |
+| `estop_and_host_loss_mid_sweep` | halt within the existing bounds; stream off; no result |
+| `dropped_samples`, `garbage_data` | 0.5 % loss: result unchanged within tolerance; 3 % loss refused; stuck and random data refused with the 3.6.6 messages |
+| unit (pure) | H1 and coherence against analytic plants with noise; the mode fit; scoring against `shaping::residual`; the tick regression with `left` and late polls; the triangle-wave cubic pieces (continuity of position and velocity, travel `M/(24 f²)`) |
+| fw-support | `adxl345_task` against a mock SPI device: configure, wrong DEVID, FIFO drain with `left`, overflow, bus error recovery, timeouts |
+| R1 (slice 1a/1b) | listed in 2.3; each macro runs in `--sim print` on the Ender 3 and Trident configs within bed and limits |
+
+Duration: a 62.5 s sweep per axis in virtual time, about 100 k samples and
+1.25 M motion ticks; if an end-to-end test exceeds 10 s it goes on the slow
+list (`docs/development.md`, area "resonance") and a shortened sweep (20 to
+70 Hz, 4 Hz/s) runs in `test-quick`.
+
+## 6. Costs
+
+| cost | figure | basis |
+|---|---|---|
+| EBB36 CAN flash | **unmeasured; estimate 6 to 10 KiB.** Default CAN image: 88 668 of 104 448 bytes (85 % budget), 15 780 left. Timed-step CAN image: 93 652, **10 796 left** (tight for the upper estimate) | `fw/README.md` sizes 2026-12-05. The eddy probe costs 15 524 bytes on the same image (104 192 − 88 668); SPI has no bus recovery and the ADXL345 task is simpler. The probe image fits the budget with logging off by 256 bytes and runs under its listed exception (bean ksk-k1u0); an EBB36 with both the probe and the accelerometer would not fit |
+| device RAM | about 300 B (two batch buffers, DMA buffers, task and fw-core state) | estimate |
+| device CPU | 1600 entries/s × one 7-byte SPI transaction: about 3 to 6 % of thread-mode time on the 64 MHz G0B1; the motion tick is an interrupt and unaffected | unmeasured (hwtest) |
+| wire, sensor | 12.4 kB/s at 1600 Hz, 25 % of a 1 Mbit/s CAN bus (3.4) | computed |
+| wire, excitation | at most 260 segments/s per motor at 130 Hz (300 at the 150 Hz bound) against 384 | computed (3.5) |
+| host RAM | 62.5 s × 1600 × 16 B ≈ 1.6 MB per axis, freed after the analysis | computed |
+| host CPU | about 95 Welch segments of 2048 points × 4 channels per axis: tens of ms on a Pi-class host | estimate |
+| host code | excitation about 400 lines, analysis about 800, run and surfaces about 700, sim plant and sensor about 600 | estimate |
+| FFT | `rustfft` (MIT/Apache) or an own radix-2; OPEN, builder's choice with the reviewer | |
+
+## 7. Build plan (revised, fix round 1)
+
+Each slice lands on its own.
+
+| # | slice | crates / files | size | depends on | bean |
+|---|---|---|---|---|---|
+| 1a | **R1 host support**: macro names for the limits in force, the config's kinematics limits, the last move's cruise speed and the shapers; job-scoped shaper restore (decision 9) with `Machine::restore_shaping`; tests | `kiseki-gcode`, `kiseki-machine`, `docs/user/12-macros.md` | about 350 | decision 9 | ksk-w4zz |
+| 1b | **R1 towers**: `RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT` macros in the Ender 3 and Trident configs (section 2.1 geometry, speed check, band formula); user doc; sim runs | `configs/printers/`, `docs/user/12-macros.md`, `kiseki-gcode` tests, `docs/config.md` | about 350 | 1a | new |
+| 2 | **Analysis library**: H1, coherence, orientation and scale, mode fit, shaper scoring, suggestion, config text; synthetic-data unit tests | `kiseki-machine` (`resonance.rs`, pure) | about 800 | none | ksk-uxk2 |
+| 3 | **Wire, device core, simulator**: proto types and keys (`SCHEMA_HASH` changes), fw-core `accel`, `kiseki-host` client, the sim plant event handler (single, two-mass, cross-axis), `kiseki-sim::accel`, config `accelerometer` and `resonance-test` nodes | `kiseki-proto`, `kiseki-fw-core`, `kiseki-host`, `kiseki-sim`, `kiseki-machine::sim`, `kiseki-config` | about 1300 | none | ksk-qrcv |
+| 4 | **Excitation generator and measurement run**: `excite.rs` (chirped triangle, pre-flight, stop), `MotorGen::add_cubic`, the queue's exclusive source; `Machine::resonance_measure`; `resonance.check` / `.measure` / `.last`, CLI; end-to-end virtual-time tests of section 5 | `kiseki-machine`, `kiseki-api`, `kiseki-printer`, `kiseki-cli` | about 1500 | 2, 3 | later |
+| 5 | **Firmware (G0B1)**: async SPI, `adxl345_task` with mock tests, `KISEKI_ACCELEROMETER` and its `cargo build-fw` derivation, EBB36 image sizes | `fw/kiseki-fw-stm32`, `fw/kiseki-fw-support`, `kiseki-board`, `kiseki-config::firmware_options`, `fw/README.md` | about 800 | 3 | later |
+| 6 | **Web section** on `#/calibration` | `web/` | about 600 | 4 | later |
+| 7 | (only if decided later) H723 SPI with a sensor on the Manta's P6; an Ender 3 sensor (SKR `SPI1` breakout or an RP2040 USB board) | `fw/*`, `configs/boards/` | about 400 each | 5 | later |
+
+Slices 2 and 3 can run in parallel; 5 can start once 3's wire types are
+on `main`; 1a and 1b need nothing from R2.
+
+**hwtest beans the slices will need** (listed only; created when a slice
+is built):
+
+| slice | hwtest |
+|---|---|
+| 1b | ringing tower on the Ender 3: the speed check passes or aborts as designed; frequencies from several bands agree within 5 %; shaper tower picks a band; compared with hwtest 177; the shapers after the job (finished and cancelled) are those before it |
+| 1b | the same on the Trident |
+| 5 | EBB36: ADXL345 DEVID over SPI2, gravity vector at rest, noise at 1600 and 3200 Hz |
+| 5 | EBB36 over CAN: measured sample rate against nominal, no FIFO overflow and no lost batch for 120 s at 1600 and 3200 Hz, CAN load, tick cost with the SPI task (motion tick unaffected) |
+| 5 | EBB36 image with the accelerometer: size and boot at the 85 % budget |
+| 4 | Trident: the excitation runs (motor noise and travel as computed at 10, 40, 100, 130 Hz), no underrun, queued time ≥ 100 ms on the Manta during the sweep (`motion_stats`) |
+| 4 | Trident X and Y measured three times: frequencies repeat within 2 %, agree with the ringing tower within 5 %; one-microstep excitation at the top of the band is visible above noise |
+| 4 | Trident: a print with the suggested shapers shows less ringing than without (photographs), corner rounding acceptable |
+| 4 | estop, `machine.abort` and an unplugged sensor cable mid-sweep: motion stops as specified (≤ 0.55 s), shapers untouched |
+| 7 | H723 SPI: only when a sensor is fitted to a P6 header (not verified on hardware until then) |
+
+## 8. Where this differs from older text
+
+* `docs/config.md` "Input shaping" says "There is no measurement tool
+  yet: the frequency comes from a ringing test print (hwtest 177)". True
+  until slice 1b lands; 1b updates it. A pointer to this proposal is there.
+* hwtest 177 (ksk-mdbh) reads the frequency from one spacing after a
+  corner with `f = v / d` on "the X faces and the Y faces"; R1 measures `N`
+  ripples over `D` past the acceleration zone, maps each wall to the axis
+  perpendicular to it, and checks several speeds. The bean is left as it
+  is; slice 1b's hwtest supersedes its first step.
+* Today a `SET_INPUT_SHAPER` inside a job outlives the job; with decision
+  9 (a) it would not (slice 1a).
+* `docs/protocol.md` lists `kiseki/sensor/batch` (8 samples, dummy
+  sensors) as the generic sensor topic; the accelerometer does not reuse
+  it (fixed 3-axis layout, sample index, `left`, own rate bound).
+
+## 9. OPEN points (not user decisions unless raised)
+
+* ADXL345 datasheet facts (3.1) and page citations: fetch the PDF into
+  `~/proj/kiseki-docs/adxl345_datasheet_revG.pdf` before slice 5.
+* EBB36 INT1/INT2 wiring (not in the board file; polling needs neither).
+* Whether the tower may ever exceed the kinematics `max-accel` (2.4).
+* Whether one microstep of excitation is enough on real drivers (3.5;
+  hwtest).
+* Coherence bias with a chirp, where each 0.78 Hz bin is swept in about
+  0.4 s, less than one Welch segment: coherence is a quality flag only;
+  a slower sweep (1 Hz/s) is the fallback if hardware shows it noisy.
+* FFT implementation (6).
+* Whether pressure advance set inside a job should follow the same
+  job-scoped restore as the shapers (`PA_TOWER` leaves its last value);
+  not part of decision 9.
+* A maximum-acceleration recommendation from the measured smoothing: not
+  designed.
+* Sovol Zero: which accelerometer it carries is not established.
+
+## 10. Decisions (user, 2026-12-06)
+
+DECIDED: option (a), the recommendation, on items 1 to 8. The options and
+reasons are kept as they were put to the user; notes after the list
+correct their wording where the review found it wrong. Item 9 is new in
+fix round 1 and **OPEN**.
+
+1. **Routes and order.** (a) Both, ringing tower first, accelerometer
+   second; (b) accelerometer only; (c) ringing tower only for now.
+   **Recommend (a):** the tower is about 300 lines and helps the Ender 3
+   now; the accelerometer is the real tool and the Trident has one.
+2. **Accelerometer for the Ender 3.** (a) None for now: the Ender uses the
+   ringing tower; (b) an ADXL345 breakout on the SKR's `SPI1` header;
+   (c) a USB accelerometer board with its own RP2040 (new board file, RP2040
+   SPI). **Recommend (a) until you say what hardware you have:** (b) and
+   (c) are each a slice 7 of their own, and only you know what you own.
+3. **Excitation acceleration above the config's `max-accel`.** (a) A
+   separate `resonance-test max-accel` in the config, default the axis
+   limit, which you raise on purpose; (b) never above `max-accel`;
+   (c) a per-run parameter only. **Recommend (a):** the Ender's 500 mm/s²
+   gives a 3 µm excitation at 100 Hz, useless, and a config value is a
+   deliberate, reviewable choice.
+4. **Sample rate.** (a) 1600 Hz default, 3200 available; (b) 3200 always;
+   (c) 800. **Recommend (a):** 800 Hz bandwidth covers every printer mode
+   with margin at 25 % of the CAN bus; 3200 doubles the load for nothing
+   below 400 Hz.
+5. **Accelerometer code in the firmware image.** (a) Built into a device's
+   image whenever the config declares an accelerometer on it; (b) only in
+   a separate measurement image flashed for tuning; (c) in every image of
+   a board that has one. **Recommend (a):** the EBB36 has room (estimate
+   6 to 10 KiB of 15.7 KiB), and reflashing a CAN toolhead to tune is
+   friction; (c) would spend the room on printers that never measure.
+6. **How the result reaches the config.** (a) Config text to paste, plus
+   "apply now" at run time; (b) the daemon writes it into the printer
+   config or an include file; (c) run time only. **Recommend (a):** as
+   `heater.calibrate` does; the config stays the user's file
+   (`docs/config.md` "Ownership").
+7. **Which shaper is suggested.** (a) The shortest shaper whose predicted
+   remaining vibration is at most 10 %; (b) always the least remaining
+   vibration; (c) show all three, suggest none. **Recommend (a):** a
+   longer shaper rounds corners more; (b) picks `zvd` nearly every time.
+8. **A G-code command for the measurement.** (a) No: daemon method, CLI
+   and web only, as eddy calibration; (b) also a G-code command usable in
+   macros and the console. **Recommend (a):** a 60 s unattended sweep at
+   raised acceleration is not something a print file or macro should start;
+   it can be added later.
+9. **(OPEN, new in fix round 1) What happens to shapers a job changes.**
+   (a) The job records the shapers in force at its start and restores them
+   when it ends, on every path (done, cancel, abort, fault); a shaper set
+   outside a job (console, "apply now") is untouched; (b) shapers reset to
+   the config at job start and end, as `SET_VELOCITY_LIMIT` overrides do;
+   (c) no change, the tower macros restore what they changed themselves.
+   **Recommend (a):** it undoes the towers' changes on every path without
+   discarding an "apply now" value before a test print, which (b) would do
+   at job start; (c) cannot restore on a cancel or a fault.
+
+Notes on the wording (fix round 1):
+
+* Decision 3: `max-accel` is a kinematics (toolhead) value, not a per-axis
+  one (review F11; `docs/config.md` "Kinematics and steppers"). "Default
+  the axis limit" reads "default the kinematics `max-accel`". It governs
+  the accelerometer sweep's generator only (3.5); the tower stays under
+  `max-accel` (2.4).
+* Decision 6: the "Ownership" rule (`docs/config.md`, "Ownership: user
+  files vs overlays", design, not built) says in full: the host never
+  rewrites user config files; machine-written overlay files hold
+  calibration results, runtime changes and front-end changes; overlays win
+  over user files and each entry records the base value it was made
+  against; a later edit of that base warns and the user deletes or updates
+  the entry; every effective value carries provenance. So the rule plans
+  exactly an overlay for a result like this one. Decision 6 (a) is
+  consistent with its first clause and is the interim while overlays are
+  not built; when they are, the result moves to an overlay entry (review
+  F14). The decision stands.
+
+## 11. Not designed here
+
+Maximum acceleration suggestions, belt-tension comparison of the two
+CoreXY belts, Z resonances, continuous vibration logging, chips other
+than the ADXL345.

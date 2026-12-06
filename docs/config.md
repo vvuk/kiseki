@@ -819,7 +819,9 @@ resonance of that axis, `damping` its damping ratio (0 to 0.5, default
 0.1). Without the node the axis is not shaped. The axis is the toolhead
 axis, whatever the kinematics: on CoreXY both belt motors get both axes'
 shapers. There is no measurement tool yet: the frequency comes from a
-ringing test print (hwtest 177). A top-level `input-shaper`
+ringing test print (hwtest 177). Proposed tooling (a ringing tower and an
+accelerometer measurement, not built):
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md). A top-level `input-shaper`
 node is refused with a hint.
 
 ### Pressure advance

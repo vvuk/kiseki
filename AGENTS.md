@@ -105,6 +105,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/hardware-test-queue.md` | board notes, common setup, how hwtest beans work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing |
 | `docs/*-proposal.md` | accepted designs with "as built" sections: daemon, binaries, firmware build, flash, board mode, step timing, firmware contexts, eddy calibration, G-code offset, motion shaping |
+| `docs/resonance-measurement-proposal.md` | measuring axis resonances for input shaping: ringing tower and ruler formula, accelerometer (ADXL345 over SPI) sweep and analysis: proposal, not built |
 | `docs/extensions-proposal.md` | extensions (Python host process, `printer` object, lockstep virtual time) and extended G-code macros: proposal, not built |
 | `docs/extensions-and-api.md`, `docs/prior-art.md` | extension and API design (not built); Prunt and printhor compared |
 

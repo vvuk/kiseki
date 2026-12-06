@@ -96,6 +96,16 @@ history at revision `d90c92ab`.
 - Force-move accepts any relative X/Y/Z distance, homed or not, with no
   limit or direction check; every moved axis becomes unhomed. It replaced
   the budgeted eddy jog (user, 2026-12-02).
+- Resonance measurement for input shaping is built both ways: a ringing
+  tower with a ruler formula first, then an accelerometer sweep
+  (`docs/resonance-measurement-proposal.md`). The sweep may exceed the
+  kinematics `max-accel` only up to a separate `resonance-test max-accel`
+  in the config, which defaults to the kinematics `max-accel`. It is
+  started from the daemon method, the CLI or the web page, never from
+  G-code. The suggested shaper is config text the user pastes, plus an
+  apply at run time; the daemon does not write the config. Accelerometer
+  code is in a device's image only when the config declares an
+  accelerometer on it (user, 2026-12-06).
 
 ## Firmware and step output
 
