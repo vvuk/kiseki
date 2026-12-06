@@ -524,6 +524,15 @@ pub struct Stretch {
     /// [`Interpreter::retraction_depth`] when the stretch opened: the
     /// rejoin replays the change since (the retraction balance).
     depth0: f64,
+    /// Retraction depth change (positive: pushed forward) made outside the
+    /// excluded objects' markers: the lines absorbed between an object's
+    /// end and the next X/Y move or excluded object. Only used with
+    /// `retraction-correction #false`, which replays this and drops the
+    /// rest.
+    kept: f64,
+    /// The retraction depth when the current excluded object ended (the
+    /// stretch stays open for the absorbed lines); `None` while dropping.
+    out_since: Option<f64>,
     /// The file's G10/G11 state.
     file_retracted: bool,
     /// F (mm/min) of the last move without E.
@@ -676,6 +685,10 @@ impl Interpreter {
     /// end of a print: the retract side of the balance, the file's G10,
     /// Z up to the file's Z; no X/Y travel, no push.
     pub fn end_stretch(&mut self, m: &Machine) -> Result<(), MachineError> {
+        if let Some(cell) = self.objects.clone() {
+            let dropping = cell.lock().dropping().0;
+            self.track_outside(dropping);
+        }
         self.rejoin(m, None, Leave::End).map(|_| ())
     }
 
@@ -701,6 +714,7 @@ impl Interpreter {
             return Ok(Gate::Run);
         }
         let (dropping, note) = cell.lock().dropping();
+        self.track_outside(dropping);
         if !dropping && self.stretch.is_none() {
             return Ok(Gate::Run);
         }
@@ -785,6 +799,25 @@ impl Interpreter {
         }
     }
 
+    /// With a stretch open, note where the excluded object's markers end
+    /// and begin again, for the part of the retraction balance made
+    /// outside them (`kept`). Called before each motion command (the
+    /// retraction depth only changes there) and before a stretch is left.
+    fn track_outside(&mut self, dropping: bool) {
+        let depth = self.retraction_depth;
+        let Some(s) = self.stretch.as_mut() else {
+            return;
+        };
+        match (dropping, s.out_since) {
+            (true, Some(d)) => {
+                s.kept += d - depth;
+                s.out_since = None;
+            }
+            (false, None) => s.out_since = Some(depth),
+            _ => {}
+        }
+    }
+
     /// Open a stretch at the real position if none is open.
     fn begin_stretch(&mut self, m: &Machine) -> Result<(), MachineError> {
         if self.stretch.is_none() {
@@ -792,6 +825,8 @@ impl Interpreter {
             self.stretch = Some(Stretch {
                 v: std::array::from_fn(|i| self.logical(&q, i)),
                 depth0: self.retraction_depth,
+                kept: 0.0,
+                out_since: None,
                 file_retracted: self.retracted,
                 f_travel: None,
                 f_eonly: None,
@@ -878,7 +913,16 @@ impl Interpreter {
         let f_travel = s.f_travel.unwrap_or(self.feed);
         let f_e = s.f_eonly.unwrap_or(self.feed);
         // Positive: the file pushed the filament forward over the stretch.
-        let b = s.depth0 - self.retraction_depth;
+        // With `exclude-object { retraction-correction #false }` only the
+        // change made inside the excluded objects' markers is dropped: the
+        // part outside them (absorbed lines after an object's end) is still
+        // replayed. The firmware-retraction state below is modal state and
+        // is reconciled either way.
+        let b = if m.config().exclude_object.retraction_correction {
+            s.depth0 - self.retraction_depth
+        } else {
+            s.kept + s.out_since.map_or(0.0, |d| d - self.retraction_depth)
+        };
         // 1. Retract side.
         if b < -EPS {
             self.raw_e(m, b, f_e)?;

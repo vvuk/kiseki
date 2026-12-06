@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod eddy_probe;
+pub mod exclude_object;
 pub mod firmware_options;
 pub mod gcode_offset;
 pub(crate) mod i2c_bus;
@@ -1049,6 +1050,8 @@ pub struct PrinterConfig {
     pub bed_mesh: Option<mesh::BedMeshConfig>,
     /// Limits of the live G-code offset (`gcode-offset`; defaults when absent).
     pub gcode_offset: gcode_offset::GcodeOffsetConfig,
+    /// Exclude-object settings (`exclude-object`; defaults when absent).
+    pub exclude_object: exclude_object::ExcludeObjectConfig,
     /// Extended G-code macros (`gcode-macro` nodes), compiled.
     pub macros: macros::Macros,
     /// Problems that do not stop the config from working.
@@ -2108,6 +2111,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_ztilt = None;
     let mut raw_probing = None;
     let mut raw_gcode_offset = None;
+    let mut raw_exclude_object = None;
     let mut raw_mesh = None;
     let mut raw_macros = Vec::new();
     for it in items {
@@ -2135,6 +2139,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::ZTilt(z) => raw_ztilt = Some(z),
             Top::Probing(p) => raw_probing = Some(p),
             Top::GcodeOffset(g) => raw_gcode_offset = Some(g),
+            Top::ExcludeObject(g) => raw_exclude_object = Some(g),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
             Top::Skipped => {}
@@ -3210,6 +3215,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         probing,
         bed_mesh,
         gcode_offset: raw_gcode_offset.unwrap_or_default(),
+        exclude_object: raw_exclude_object.unwrap_or_default(),
         macros: macros::Macros::default(),
         warnings,
     };

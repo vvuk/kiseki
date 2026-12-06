@@ -34,6 +34,7 @@ pub(crate) enum Top {
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::ProbingConfig),
     GcodeOffset(crate::gcode_offset::GcodeOffsetConfig),
+    ExcludeObject(crate::exclude_object::ExcludeObjectConfig),
     BedMesh(crate::mesh::RawMesh),
     Macro(crate::macros::RawMacro),
     /// A named node a firmware build does not read: kept by name only, so the
@@ -86,7 +87,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     crate::macros::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, gcode-macro";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, gcode-macro";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -335,6 +336,14 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 "gcode-offset",
                 None,
                 Top::GcodeOffset(crate::gcode_offset::gcode_offset(ctx, node)?),
+            )
+        }
+        "exclude-object" => {
+            shape(ctx, node, 0, &[], true);
+            (
+                "exclude-object",
+                None,
+                Top::ExcludeObject(crate::exclude_object::exclude_object(ctx, node)?),
             )
         }
         "bed-mesh" => {

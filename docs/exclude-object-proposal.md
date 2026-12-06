@@ -577,6 +577,39 @@ object".
    objects at their START the rule is stricter early on. A look-ahead
    would be slice 2 material at the earliest.
 
+11. *Config: `exclude-object { retraction-correction #false }`*
+   (user request 2026-12-06, ksk-iro8). Default `#true`, today's
+   behaviour. With `#false` the E-only replay of `B = D0 - D` is not
+   queued, in either direction, at any form of leaving a stretch (travel,
+   park, arc, end, `M84`) for what the lines *inside the excluded
+   object's markers* did. The stretch stays open past `EXCLUDE_OBJECT_END`
+   for the absorbed Z-only / E-only / bare-F lines (departure 1); their
+   retraction changes are outside the object and still replay.
+   `Stretch::kept` sums the depth change made outside the markers
+   (recorded by `track_outside` where the object ends and where an excluded
+   object begins again, and at the exit), and `rejoin` replays
+   `b = kept` instead of `D0 - D` (the object ends before the exit; if the
+   exit comes while still inside the object, nothing of that part
+   replays). Unchanged:
+   the G-code E position in both E modes and `G92`, X/Y/Z, the Z rise,
+   the folded or separate travel and Z down, and the `G10`/`G11`
+   reconciliation (`file_retracted` against `retracted`). The split:
+   the E-only replay is a correction of the filament (the retraction
+   depth the file has reached), the `G10`/`G11` state is modal state of
+   the interpreter like a position, and keeping it right is what lets a
+   later `G11` in the file do what the file means. Cost of `#false`: a
+   missing deretraction under-extrudes the next object's start, a missing
+   retraction oozes on the travel, and a mismatch every layer can creep
+   the filament. The interpreter reads the flag from the machine's config
+   (no hand-over from the daemon). Tests: `off_*` in
+   `crates/kiseki-gcode/tests/exclude_object.rs` (retract inside and
+   deretract outside in both E modes, the reverse, the end of the file,
+   `M84`, `G10` inside with `G11` outside and back, a balanced stretch
+   identical to the default, a retraction/prime after END, a mid-object
+   exclusion to the end of the file, back-to-back excluded objects with a
+   retraction between, the full `G28` and arc exits) and `exclude_object_node` in
+   `crates/kiseki-config/tests/config.rs`.
+
 Not built in slice 1: the event-log lines, the state-document fields,
 `job.objects`, `job.exclude_object`, `last_job` fields, `kiseki-cli`,
 the web view (slices 2 and 3).

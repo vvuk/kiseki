@@ -310,6 +310,31 @@ gcode-offset { max-change 0.5; }
 The largest change one `SET_GCODE_OFFSET` (or `kiseki-cli offset`) may
 make to one axis, mm. Without the node: 0.5 mm.
 
+### Exclude object
+
+```kdl
+exclude-object { retraction-correction #true; }
+```
+
+Without the node, or with `#true`, a print that skips an object
+(`EXCLUDE_OBJECT`) replays the file's retraction around the skipped part,
+so the filament ends retracted or not as the file expects. `#false` turns
+that replay off: whatever the file's retraction moves *inside the skipped
+object's markers* pulled back or pushed forward is not done. A retraction
+or deretraction after the object's end marker (before the next line that
+moves X or Y) is not part of the object and still runs. The positions, the file's own E counting and
+the firmware retraction (`G10`/`G11`) state are still followed. Turning it
+off is a risk, not a tuning: a missing deretraction under-extrudes the
+start of the next object, a missing retraction oozes on the travel, and a
+mismatch repeated every layer can creep the filament back (or push it
+forward) until the print fails. With OrcaSlicer output, skipping a whole
+object changes nothing either way (its retraction pairs are balanced); the
+setting matters mostly when an object is skipped part way through, after
+its deretraction, so that the retraction it would have ended with is
+dropped. Leave it on unless the replay itself
+misbehaves with your slicer's output. Details:
+[page 7](07-supported-gcode.md#object-labels-and-excluding-an-object).
+
 ## A second device: the BTT Eddy USB
 
 The Eddy USB is an RP2040 board with an LDC1612 and a coil thermistor, on

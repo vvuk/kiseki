@@ -2993,6 +2993,62 @@ fn gcode_offset_node() {
     }
 }
 
+#[test]
+fn exclude_object_node() {
+    let c = load("eo-none", &[("p.kdl", &with(""))]).unwrap();
+    assert!(c.exclude_object.retraction_correction);
+    assert!(c.exclude_object.origin.is_none());
+    for (t, src, want) in [
+        ("eo-empty", "exclude-object { }", true),
+        (
+            "eo-true",
+            "exclude-object { retraction-correction #true }",
+            true,
+        ),
+        (
+            "eo-false",
+            "exclude-object { retraction-correction #false }",
+            false,
+        ),
+    ] {
+        let c = load(t, &[("p.kdl", &with(src))]).unwrap();
+        assert_eq!(c.exclude_object.retraction_correction, want, "{t}");
+        assert!(c.exclude_object.origin.is_some());
+    }
+    for (t, bad, msg) in [
+        ("eo-unk", "exclude-object { replay #false }", "replay"),
+        (
+            "eo-str",
+            "exclude-object { retraction-correction \"no\" }",
+            "#true or #false",
+        ),
+        (
+            "eo-num",
+            "exclude-object { retraction-correction 0 }",
+            "#true or #false",
+        ),
+        (
+            "eo-noarg",
+            "exclude-object { retraction-correction }",
+            "retraction-correction",
+        ),
+        (
+            "eo-twice",
+            "exclude-object { retraction-correction #true; retraction-correction #false }",
+            "retraction-correction",
+        ),
+        (
+            "eo-node-twice",
+            "exclude-object { }\nexclude-object { }",
+            "exclude-object",
+        ),
+        ("eo-arg", "exclude-object #false", "exclude-object"),
+    ] {
+        let e = errors(t, &[("p.kdl", &with(bad))]);
+        assert!(has(&e, msg), "{t}: {e:?}");
+    }
+}
+
 /// `retraction` in the extruder (`docs/config.md`, "Firmware retraction").
 #[test]
 fn firmware_retraction() {

@@ -744,6 +744,39 @@ gcode-offset {
 No bound on the total offset (user decision); axis travel limits still
 apply to every move.
 
+### Exclude object
+
+Added 2026-12-06 (ksk-iro8).
+
+How a skipped object of a print file is left
+([exclude-object-proposal.md](exclude-object-proposal.md), section 14).
+Code: `crates/kiseki-config/src/exclude_object.rs`; the G-code layer reads
+it from the machine's config (`Interpreter`, `objects.rs`).
+
+```kdl
+exclude-object {
+    retraction-correction #true    // default #true; #false turns the filament replay off
+}
+```
+
+With `#true` (also with the node or the child absent) the rejoin after a
+skipped stretch replays the change in the file's retraction depth as one
+E-only move. With `#false` the part of it that comes from lines inside the excluded
+object's markers (up to its `EXCLUDE_OBJECT_END`, or the `START` of
+another object) is not queued, at the rejoin, at the park before `G28` of
+every axis, before an arc, at the end of the file and before `M18`/`M84`.
+Retraction changes made after the end marker (the E-only or Z-only lines
+that join the open stretch up to the next X/Y move) and between two
+excluded objects still replay. Everything else
+is unchanged: the file's G-code E in both E modes and `G92` (the next
+real move's E delta is right), X/Y/Z tracking, the Z rise and the folded
+travel, and the firmware retraction (`G10`/`G11`) reconciliation. That
+last one is modal state like a position, not a correction: a `G10` or
+`G11` that ran inside the stretch is made real at the rejoin (with its hop
+and its E), so a later `G11` in the file still does what the file means.
+Strict KDL: an unknown child, a value that is not `#true`/`#false`, a
+repeated child or a repeated node is a load error.
+
 ### Bed mesh
 
 Vocabulary PROPOSED 2026-11-28 (ksk-lddy).

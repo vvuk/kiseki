@@ -309,6 +309,14 @@ What happens to the moves of an excluded object:
   filament ends up retracted or not as the file expects, wherever the
   slicer put its retraction around the labels; that move is never more
   than one retraction, however many travels the skipped stretch had.
+  `exclude-object { retraction-correction #false }` in the printer config
+  (`docs/config.md`) turns off the part of that extruder move that comes from lines inside
+  the skipped object's markers, at every place it would run (the rejoin,
+  before a full `G28`, the end of the file, `M18`/`M84`); a retraction or
+  deretraction after the object's end marker still runs; the file's E counting, the positions and the
+  `G10`/`G11` state are followed as before, so a later `G11` still does
+  what the file means. The risks of turning it off are on
+  [page 5](05-printer-configuration.md#exclude-object).
 * Resuming: the first line after the object that moves X or Y (Z-only
   moves, E-only retractions and feed-rate lines in between are taken
   into account first) ends the stretch. The toolhead first rises to the

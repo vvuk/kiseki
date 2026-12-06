@@ -1398,3 +1398,314 @@ fn full_homing_in_a_stretch_does_not_travel_first() {
     );
     assert!(x.moves.iter().all(|p| p[3].abs() < 1e-12));
 }
+
+// ------------------------------------------------- retraction-correction off
+
+/// The config with `exclude-object { retraction-correction #false }`.
+fn no_correction(mut cfg: PrinterConfig) -> PrinterConfig {
+    cfg.exclude_object.retraction_correction = false;
+    cfg
+}
+
+/// Moves with no X/Y/Z change from the one before: the E-only moves
+/// (retractions, deretractions and the rejoin's replay).
+fn e_only(moves: &[[f64; 4]]) -> usize {
+    moves
+        .windows(2)
+        .filter(|w| (0..3).all(|a| (w[0][a] - w[1][a]).abs() < 1e-9) && w[0][3] != w[1][3])
+        .count()
+}
+
+/// Run `text` plain, excluded with the replay (the default) and excluded
+/// with it off. With it off: every line leaves the same G-code E, X/Y/Z
+/// and retraction state as the plain run (X/Y/Z as the replaying run),
+/// the same stretches open, the same end pose in X/Y/Z, the machine E
+/// ends `delta` mm ahead of the replaying run, and exactly the replay
+/// moves are missing (`delta == 0`: none).
+fn off_vs_on(cfg: &PrinterConfig, text: &str, plan: &[(usize, &str)], delta: f64) {
+    let r = trace(cfg, text, &[]);
+    let on = trace(cfg, text, plan);
+    let off = trace(&no_correction(cfg.clone()), text, plan);
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        assert!((off.e[i] - r.e[i]).abs() < 1e-9, "line {}: E", i + 1);
+        assert_eq!(off.open[i], on.open[i], "line {}", i + 1);
+        // `M84` leaves the toolhead beside a skipped object (no travel);
+        // the end check below covers what follows.
+        if line.trim() == "M84" {
+            break;
+        }
+        if off.open[i] {
+            continue;
+        }
+        for a in 0..3 {
+            assert!(
+                (off.pose[i][a] - r.pose[i][a]).abs() < 1e-6,
+                "line {} `{}`: axis {a}: {:?} vs {:?}",
+                i + 1,
+                line,
+                off.pose[i],
+                r.pose[i]
+            );
+        }
+        assert_eq!(off.retracted[i].0, r.retracted[i].0, "line {}", i + 1);
+        assert!(
+            (off.retracted[i].1 - r.retracted[i].1).abs() < 1e-12,
+            "line {}",
+            i + 1
+        );
+    }
+    assert_eq!((off.it.retracted, off.it.hop), (r.it.retracted, r.it.hop));
+    assert!((off.it.e - r.it.e).abs() < 1e-9);
+    for a in 0..3 {
+        assert!(
+            (off.end_pose[a] - on.end_pose[a]).abs() < 1e-6,
+            "end axis {a}: {:?} vs {:?}",
+            off.end_pose,
+            on.end_pose
+        );
+    }
+    assert!(
+        (off.end_pose[3] - on.end_pose[3] - delta).abs() < 1e-6,
+        "machine E {} vs {} + {delta}",
+        off.end_pose[3],
+        on.end_pose[3]
+    );
+    if delta == 0.0 {
+        assert_eq!(e_only(&off.moves), e_only(&on.moves));
+        assert_eq!(off.moves, on.moves);
+    } else {
+        assert!(
+            e_only(&off.moves) < e_only(&on.moves),
+            "{} vs {}",
+            e_only(&off.moves),
+            e_only(&on.moves)
+        );
+    }
+}
+
+/// A retraction inside the excluded object and the deretraction outside
+/// (before its START), in either E mode: no replayed retraction; the next
+/// deretraction pushes one retraction too many, once per layer. When the
+/// retraction is after END (its wipe moves X, so it runs for real) the
+/// stretch is balanced and nothing is missing.
+#[test]
+fn off_retract_inside_deretract_outside() {
+    for (abs_e, retract_outside, delta) in [
+        (false, false, 3.0),
+        (true, false, 3.0),
+        (false, true, 0.0),
+        (true, true, 0.0),
+    ] {
+        let text = synth(Synth {
+            abs_e,
+            unretract_outside: true,
+            retract_outside,
+            ..Synth::default()
+        });
+        off_vs_on(&config(None), &text, &[(after_defines(&text), "b")], delta);
+    }
+}
+
+/// The reverse: the retraction outside (before START) and the
+/// deretraction inside. The push is not replayed; the machine stays
+/// retracted by one mm.
+#[test]
+fn off_retract_outside_deretract_inside() {
+    let text = "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+                EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[40,0],[60,0],[60,20],[40,20]]\n\
+                EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=[[85,75],[95,75],[95,85],[85,85]]\n\
+                G1 E-1 F2400\nEXCLUDE_OBJECT_START NAME=a\nG1 E1 F2400\nG1 X55 Y10 E1 F1800\n\
+                EXCLUDE_OBJECT_END NAME=a\n\
+                G1 X80 Y80 F9000\nEXCLUDE_OBJECT_START NAME=b\nG1 X90 Y80 E1\nEXCLUDE_OBJECT_END NAME=b\n";
+    off_vs_on(&config(None), text, &[(7, "a")], -1.0);
+}
+
+/// A balanced stretch has nothing to replay: the run is identical.
+#[test]
+fn off_balanced_stretch_is_identical() {
+    let text = synth(Synth::default());
+    off_vs_on(&config(None), &text, &[(after_defines(&text), "b")], 0.0);
+}
+
+/// The end of the file (an E-only retraction after the last END) and
+/// `M84` straight after it: the retract side is not replayed there
+/// either.
+#[test]
+fn off_end_of_file_and_motor_release() {
+    let text = synth(Synth {
+        end_retract: true,
+        ..Synth::default()
+    });
+    // Layers 0 and 1: balanced; the end: the 2 mm retraction is after the
+    // last END, outside the object's markers: it still runs.
+    off_vs_on(&config(None), &text, &[(after_defines(&text), "c")], 0.0);
+    let text = synth(Synth {
+        unretract_outside: true,
+        ..Synth::default()
+    });
+    off_vs_on(&config(None), &text, &[(after_defines(&text), "c")], 3.0);
+    let text = synth(Synth {
+        unretract_outside: true,
+        ..Synth::default()
+    })
+    .replace("G1 Z10 F600\n", "M84\n");
+    off_vs_on(&config(None), &text, &[(after_defines(&text), "c")], 3.0);
+}
+
+/// `G10` inside the stretch and `G11` outside (and the reverse, and a
+/// z-hop): the firmware-retraction state is modal state, reconciled with
+/// the correction off; its E and hop moves run.
+#[test]
+fn off_firmware_retraction_still_reconciles() {
+    for (unretract_outside, retract_outside) in
+        [(false, false), (true, true), (true, false), (false, true)]
+    {
+        let text = synth(Synth {
+            firmware: true,
+            unretract_outside,
+            retract_outside,
+            ..Synth::default()
+        });
+        off_vs_on(
+            &config(firmware()),
+            &text,
+            &[(after_defines(&text), "b")],
+            0.0,
+        );
+    }
+    let text = "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+                EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[40,0],[60,0],[60,20],[40,20]]\n\
+                EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=[[85,75],[95,75],[95,85],[85,85]]\n\
+                G11\nEXCLUDE_OBJECT_START NAME=a\nG10\nG1 X55 Y10 F1800\nEXCLUDE_OBJECT_END NAME=a\n\
+                G1 X80 Y80 F9000\nEXCLUDE_OBJECT_START NAME=b\nG1 X90 Y80 E1\nEXCLUDE_OBJECT_END NAME=b\n";
+    off_vs_on(&config(firmware()), text, &[(7, "a")], 0.0);
+    // The file's G11 after the stretch still unretracts.
+    let x = trace(
+        &no_correction(config(firmware())),
+        &format!("{text}G11\n"),
+        &[(7, "a")],
+    );
+    assert!(!x.it.retracted && x.it.hop == 0.0);
+}
+
+/// The layout of the S2 "brackets outside the markers" without a wipe: the
+/// retraction is an E-only move after END (absorbed into the open stretch),
+/// the deretraction before the next START. With the correction off only
+/// the excluded object's own E is dropped, so this retraction still
+/// replays and the run equals the default: machine E 2.2 = plain 5.2 less
+/// the 3 mm of `a`'s plastic (review finding 1).
+#[test]
+fn off_retraction_after_end_still_replays() {
+    let mut t = String::from(
+        "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+         EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\nG1 E-0.8 F2400\n",
+    );
+    for _ in 0..3 {
+        t += "G1 X50 Y40 F9000\nG1 E0.8 F2400\nEXCLUDE_OBJECT_START NAME=a\nG1 X60 Y40 E1 F1800\n\
+              EXCLUDE_OBJECT_END NAME=a\nG1 E-0.8 F2400\n\
+              G1 X80 Y80 F9000\nG1 E0.8 F2400\nEXCLUDE_OBJECT_START NAME=b\nG1 X90 Y80 E1 F1800\n\
+              EXCLUDE_OBJECT_END NAME=b\nG1 E-0.8 F2400\n";
+    }
+    let r = trace(&config(None), &t, &[]);
+    let on = trace(&config(None), &t, &[(7, "a")]);
+    let off = trace(&no_correction(config(None)), &t, &[(7, "a")]);
+    assert!((r.end_pose[3] - 5.2).abs() < 1e-9, "{:?}", r.end_pose);
+    assert!((on.end_pose[3] - 2.2).abs() < 1e-9, "{:?}", on.end_pose);
+    assert!((off.end_pose[3] - 2.2).abs() < 1e-9, "{:?}", off.end_pose);
+    assert_eq!(off.moves, on.moves);
+    off_vs_on(&config(None), &t, &[(7, "a")], 0.0);
+}
+
+/// An E-only prime after END (the deretraction outside, absorbed) also
+/// replays; the retraction inside the object does not.
+#[test]
+fn off_prime_after_end_still_replays() {
+    let text = "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+                EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\n\
+                EXCLUDE_OBJECT_START NAME=a\nG1 X55 Y10 E1 F1800\nG1 E-1 F2400\n\
+                EXCLUDE_OBJECT_END NAME=a\nG1 E1 F2400\n\
+                G1 X80 Y80 F9000\nEXCLUDE_OBJECT_START NAME=b\nG1 X90 Y80 E1\nEXCLUDE_OBJECT_END NAME=b\n";
+    // Inside: -1 (dropped, 1 mm ahead of the default); after END: +1
+    // replayed. Net machine E: default pushes 0, off pushes +1.
+    let on = trace(&config(None), text, &[(7, "a")]);
+    let off = trace(&no_correction(config(None)), text, &[(7, "a")]);
+    assert!((off.end_pose[3] - on.end_pose[3] - 1.0).abs() < 1e-9);
+    // The replayed prime is a real queued E move.
+    assert!(e_only(&off.moves) > 0);
+}
+
+/// Exclusion in the middle of the object, the file ends before the object
+/// does: everything the object did after the exclusion is dropped.
+#[test]
+fn off_mid_object_to_end_of_file() {
+    let text = "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+                EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\n\
+                EXCLUDE_OBJECT_START NAME=a\nG1 X55 Y10 E1 F1800\nG1 E-0.8 F2400\n";
+    off_vs_on(&config(None), text, &[(9, "a")], 0.8);
+}
+
+/// Two excluded objects back to back, a retraction between them (after the
+/// first END, before the second START): the one inside the second object
+/// is dropped, the one between them replays. Two layers.
+#[test]
+fn off_back_to_back_with_retraction_between() {
+    let mut t = String::from(
+        "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+         EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\nEXCLUDE_OBJECT_DEFINE NAME=c\n",
+    );
+    for _ in 0..2 {
+        t += "G1 X50 Y40 F9000\nEXCLUDE_OBJECT_START NAME=a\nG1 X60 Y40 E1 F1800\nEXCLUDE_OBJECT_END NAME=a\n\
+              G1 E-0.8 F2400\n\
+              EXCLUDE_OBJECT_START NAME=b\nG1 X70 Y40 E1 F1800\nG1 E-0.5 F2400\nEXCLUDE_OBJECT_END NAME=b\n\
+              G1 X80 Y80 F9000\nG1 E0.8 F2400\nEXCLUDE_OBJECT_START NAME=c\nG1 X90 Y80 E1\nEXCLUDE_OBJECT_END NAME=c\n";
+    }
+    let on = trace(&config(None), &t, &[(8, "a"), (8, "b")]);
+    let off = trace(&no_correction(config(None)), &t, &[(8, "a"), (8, "b")]);
+    // Inside b: the 0.8 mm refill of the retraction made between the
+    // objects (which replays: -0.8 there) and its own 0.5 mm pull-back,
+    // net 0.3 mm less pushed, per layer, are dropped.
+    assert!(
+        (off.end_pose[3] - on.end_pose[3] + 0.6).abs() < 1e-9,
+        "{:?} {:?}",
+        off.end_pose,
+        on.end_pose
+    );
+}
+
+/// `G28` of every axis inside a stretch, the retraction inside the object.
+#[test]
+fn off_park_exit() {
+    let text = "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+                EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\n\
+                EXCLUDE_OBJECT_START NAME=a\nG1 X50 Y40 E1 F1800\nG1 E-1.5 F2400\nG28\nEXCLUDE_OBJECT_END NAME=a\n";
+    let on = trace(&config(None), text, &[(7, "a")]);
+    let off = trace(&no_correction(config(None)), text, &[(7, "a")]);
+    assert!(e_only(&off.moves) < e_only(&on.moves));
+    assert!((on.it.e - off.it.e).abs() < 1e-12);
+}
+
+/// An arc ends the stretch (both directions of the dropped E).
+#[test]
+fn off_arc_exit() {
+    for (pre, inside, delta) in [
+        ("", "G1 E-0.8 F2400\n", 0.8),
+        ("G1 E-0.8 F2400\n", "G1 E0.8 F2400\n", -0.8),
+    ] {
+        let text = format!(
+            "G28\nG90\nM83\nG1 Z1 F600\nG1 X10 Y10 F6000\n\
+             EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\n\
+             {pre}EXCLUDE_OBJECT_START NAME=a\nG1 X50 Y40 E1 F1800\n{inside}EXCLUDE_OBJECT_END NAME=a\n\
+             G2 X60 Y40 I5 J0 E0.5 F1800\nG1 E0.8 F2400\nG1 X70 Y40 E1\n"
+        );
+        let k = if pre.is_empty() { 7 } else { 8 };
+        let r = trace(&config(None), &text, &[]);
+        let on = trace(&config(None), &text, &[(k, "a")]);
+        let off = trace(&no_correction(config(None)), &text, &[(k, "a")]);
+        assert!(
+            (off.end_pose[3] - on.end_pose[3] - delta).abs() < 1e-9,
+            "{delta}"
+        );
+        assert!((off.it.e - r.it.e).abs() < 1e-12);
+    }
+}
