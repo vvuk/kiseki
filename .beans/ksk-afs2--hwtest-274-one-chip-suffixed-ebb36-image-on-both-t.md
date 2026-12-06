@@ -56,3 +56,16 @@ Raw: `~/proj/kiseki-docs/bench-results/RESULTS-hwtest-274.md` and `hwtest-274/`.
   Bring-up was not run (not approved for this run).
 
 Still open: steps 3 and 6 for toolhead 0 (two devices, one hash), and step 7 bring-up.
+
+## Result 2026-12-05 session 2 (bench, deploy 6b2e07c7, beans on main f0c759bc): toolhead 0 still NOT FLASHED
+
+After a full power cycle of the printer. Same deployed image (sha256 916d7716...fe41 confirmed on bigfoot, hash 0xdff0651322b01d1d).
+Raw: RESULTS-hwtest-274.md "Session 2", hwtest-274/11-b..14-b.
+
+- State before: can0 ERROR-ACTIVE, all error counters 0; devices --can can0 lists only trident-ebb36-7572.
+- Find (no UUID, stdin closed) before and after one user double-tap of toolhead 0's reset: both exit 2, "no Kiseki device with id
+  trident-ebb36-1c5d on can0 (found: trident-ebb36-7572) ... (no Katapult node waits without a node id)".
+- Stopped per brief (one double-tap). No flash, no two-device identify, no check run this session.
+- End: can0 ERROR-ACTIVE, error counters all 0, RX 236 / TX 108; toolhead 1 untouched as trident-ebb36-7572; Manta untouched.
+
+Still open: steps 3 and 6 for toolhead 0, step 7 bring-up. Blocked on ksk-d16t.
