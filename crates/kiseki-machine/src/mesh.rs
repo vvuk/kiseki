@@ -57,6 +57,42 @@
 //! `z + M F` (plus pieces shorter than [`MIN_PIECE`] are not split off:
 //! a kink inside such a stretch adds at most `MIN_PIECE` times the slope
 //! change, below 1e-4 mm for any sane mesh).
+//!
+//! # Region of a run (bean ksk-213c)
+//!
+//! A run may measure only part of the configured region (an area: the
+//! print's extents, or a rectangle given on the command):
+//! [`mesh_region`] clamps the area to the configured region and, per
+//! axis, takes as many cells of the configured spacing `h` as cover it
+//! (`ceil(width / h)`, at least one, at most the configured number),
+//! centred on the area and shifted back inside the configured region where
+//! it would stick out. So the spacing is exactly the configured one, a
+//! tiny area (one small object) gets one cell (2 x 2 points), and an area
+//! wholly outside on an axis gets the cell at that edge.
+//!
+//! Everything the config check proves for the configured region holds for
+//! such a grid without new checks: every point lies inside the configured
+//! rectangle, which the check found reachable by the probe (the reachable
+//! set is a rectangle, so it holds every point of a rectangle whose
+//! corners it holds); the lift, eddy-range and fade checks do not depend
+//! on the region. The measured mesh is checked as before (`max-range`,
+//! `below-min`) and, being bilinear with clamped edges, never leaves the
+//! range of its own grid values anywhere, inside or outside the grid, so
+//! both checks bound every compensation applied. Outside the grid the
+//! clamped edge values apply, as outside the configured region; the
+//! subdivision breaks at the grid's own edges and its bound covers the
+//! clamped strips (see above), whatever the region.
+//!
+//! The zero: with the switch probe, when the nozzle's homing point lies
+//! outside the measured grid (inside it the grid is interpolated there as
+//! before), the bed at that point is probed directly after the grid, as
+//! the eddy probe always does; if the probe cannot reach it, the grid
+//! grows toward it. Interpolating a grid that does not contain the zero
+//! would take a clamped edge value as the zero and shift the whole mesh by
+//! the difference. The probe can always reach a homing point inside the
+//! configured region; for one outside it that the probe cannot reach the
+//! grid grows up to the configured region's edge and the zero is the
+//! clamped value there, as it is for the whole configured region.
 
 use crate::MachineError;
 use crate::machine::Inner;
@@ -66,6 +102,90 @@ use std::time::Duration;
 
 /// Shortest piece a move is split into, mm of path.
 pub const MIN_PIECE: f64 = 0.01;
+
+/// An area asked of a run: lower and upper corner, bed X/Y, mm.
+pub type MeshArea = ((f64, f64), (f64, f64));
+
+/// The grid one run measures ([`mesh_region`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshRegion {
+    /// Lower corner, bed X/Y.
+    pub min: (f64, f64),
+    /// Upper corner.
+    pub max: (f64, f64),
+    /// Points along X and Y.
+    pub count: (usize, usize),
+    /// The whole configured region.
+    pub full: bool,
+    /// Part of the area asked for lies outside the configured region
+    /// (that part is compensated with the clamped edge values).
+    pub clipped: bool,
+}
+
+/// The whole configured region as a [`MeshRegion`].
+pub fn full_region(cfg: &kiseki_config::mesh::BedMeshConfig) -> MeshRegion {
+    MeshRegion {
+        min: cfg.min,
+        max: cfg.max,
+        count: cfg.count,
+        full: true,
+        clipped: false,
+    }
+}
+
+/// The grid for `area` (see the module docs, "Region of a run"): clamped
+/// to the configured region, per axis `ceil(width / h)` cells of the
+/// configured spacing `h` (at least one, at most the configured number)
+/// centred on the area and shifted inside the configured region. `Err`
+/// for corners that are not finite or not lower/upper.
+pub fn mesh_region(
+    cfg: &kiseki_config::mesh::BedMeshConfig,
+    area: MeshArea,
+) -> Result<MeshRegion, String> {
+    let (lo, hi) = area;
+    if ![lo.0, lo.1, hi.0, hi.1].iter().all(|v| v.is_finite()) {
+        return Err(format!(
+            "the area X{}..{} Y{}..{} is not finite",
+            lo.0, hi.0, lo.1, hi.1
+        ));
+    }
+    if lo.0 > hi.0 || lo.1 > hi.1 {
+        return Err(format!(
+            "the area's lower corner X{} Y{} is above its upper corner X{} Y{}",
+            lo.0, lo.1, hi.0, hi.1
+        ));
+    }
+    let axis = |a: f64, b: f64, cmin: f64, cmax: f64, n: usize| -> (f64, f64, usize, bool) {
+        let clipped = a < cmin - 1e-9 || b > cmax + 1e-9;
+        let (a, b) = (a.clamp(cmin, cmax), b.clamp(cmin, cmax));
+        let cells = n - 1;
+        let h = (cmax - cmin) / cells as f64;
+        // A hair of slack so an area exactly k cells wide is k cells.
+        let k = ((b - a) / h - 1e-6).ceil().clamp(1.0, cells as f64) as usize;
+        if k == cells {
+            return (cmin, cmax, n, clipped);
+        }
+        let w = h * k as f64;
+        let start = (0.5 * (a + b) - 0.5 * w).clamp(cmin, cmax - w);
+        (start, start + w, k + 1, clipped)
+    };
+    let (x0, x1, nx, cx) = axis(lo.0, hi.0, cfg.min.0, cfg.max.0, cfg.count.0);
+    let (y0, y1, ny, cy) = axis(lo.1, hi.1, cfg.min.1, cfg.max.1, cfg.count.1);
+    Ok(MeshRegion {
+        min: (x0, y0),
+        max: (x1, y1),
+        count: (nx, ny),
+        full: (nx, ny) == cfg.count,
+        clipped: cx || cy,
+    })
+}
+
+impl MeshRegion {
+    fn contains(&self, p: (f64, f64)) -> bool {
+        (self.min.0 - 1e-9..=self.max.0 + 1e-9).contains(&p.0)
+            && (self.min.1 - 1e-9..=self.max.1 + 1e-9).contains(&p.1)
+    }
+}
 
 /// Mesh statistics (of the zero-shifted grid).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -481,8 +601,9 @@ pub enum MeshEvent {
         /// Spread of the point's samples, mm.
         spread: f64,
     },
-    /// The eddy probe's extra reading at the nozzle's homing point (the
-    /// mesh's zero).
+    /// The extra reading at the nozzle's homing point (the mesh's zero):
+    /// always with the eddy probe; with the switch probe when the grid
+    /// does not contain that point.
     Reference {
         /// Bed X/Y under the coil.
         bed: (f64, f64),
@@ -585,11 +706,76 @@ impl Inner {
         Ok(())
     }
 
+    /// The grid a run measures and whether the switch probe's zero is read
+    /// directly: [`mesh_region`] of the area, grown toward the homing point
+    /// `reference` (bed X/Y) when a switch probe cannot reach it. The one
+    /// place this is decided: the run and the G-code layer's "measuring"
+    /// note ([`crate::Machine::bed_mesh_region`]) both use it.
+    fn mesh_plan_region(
+        &self,
+        mc: &kiseki_config::mesh::BedMeshConfig,
+        area: Option<MeshArea>,
+        eddy: bool,
+        off: (f64, f64),
+        reference: (f64, f64),
+    ) -> Result<(MeshRegion, bool), MachineError> {
+        let (xa, ya) = (self.cfg.axis(Axis::X), self.cfg.axis(Axis::Y));
+        let reachable = |b: (f64, f64)| {
+            let (nx, ny) = (b.0 - off.0, b.1 - off.1);
+            (xa.min - 1e-9..=xa.max + 1e-9).contains(&nx)
+                && (ya.min - 1e-9..=ya.max + 1e-9).contains(&ny)
+        };
+        let mut region = match area {
+            None => full_region(mc),
+            Some(a) => {
+                mesh_region(mc, a).map_err(|e| MachineError::Refused(format!("bed-mesh: {e}")))?
+            }
+        };
+        // The switch probe's zero (module docs, "Region of a run"): probed
+        // directly when the grid does not contain it.
+        let mut switch_zero = !eddy && !region.contains(reference);
+        if switch_zero && !reachable(reference) {
+            if let Some(a) = area {
+                let grown = (
+                    (a.0.0.min(reference.0), a.0.1.min(reference.1)),
+                    (a.1.0.max(reference.0), a.1.1.max(reference.1)),
+                );
+                let clipped = region.clipped;
+                region = mesh_region(mc, grown)
+                    .map_err(|e| MachineError::Refused(format!("bed-mesh: {e}")))?;
+                region.clipped = clipped;
+            }
+            switch_zero = false;
+        }
+        Ok((region, switch_zero))
+    }
+
+    /// The grid a run for `area` would measure (grown toward the homing
+    /// point for a switch probe that cannot reach it), for the G-code
+    /// layer's note. `None` when the config has no bed mesh or no Z homing
+    /// point, or the area is refused (the run then says why).
+    pub(crate) fn mesh_run_region(&self, area: MeshArea) -> Option<MeshRegion> {
+        let mc = self.cfg.bed_mesh.as_ref()?;
+        let zc = self.cfg.axis(Axis::Z);
+        let hxy = zc.homing.as_ref()?.xy?;
+        let eddy = zc.eddy_probe.is_some();
+        let off = self.cfg.probe_xy_offset();
+        let reference = if eddy {
+            (hxy.0 - off.0, hxy.1 - off.1)
+        } else {
+            hxy
+        };
+        self.mesh_plan_region(mc, Some(area), eddy, off, reference)
+            .ok()
+            .map(|r| r.0)
+    }
+
     /// Measure the mesh and put it in force (see the module docs).
     /// Requires X, Y, Z homed. Nothing changes on failure: the mesh in
     /// force before (if any) stays.
     pub(crate) fn mesh_calibrate(
         &mut self,
+        area: Option<MeshArea>,
         progress: &mut dyn FnMut(&MeshEvent),
     ) -> Result<BedMesh, MachineError> {
         let mc = self.cfg.bed_mesh.clone().ok_or_else(|| {
@@ -647,20 +833,24 @@ impl Inner {
                 ));
             }
         }
-        let n = mc.count;
-        let order = serpentine(n);
-        let total = order.len();
-        let mut measured = vec![f64::NAN; total];
         let (xa, ya) = (
             self.cfg.axis(Axis::X).clone(),
             self.cfg.axis(Axis::Y).clone(),
         );
+        let reachable = |b: (f64, f64)| {
+            let (nx, ny) = (b.0 - off.0, b.1 - off.1);
+            (xa.min - 1e-9..=xa.max + 1e-9).contains(&nx)
+                && (ya.min - 1e-9..=ya.max + 1e-9).contains(&ny)
+        };
+        let (region, switch_zero) = self.mesh_plan_region(&mc, area, eddy, off, reference)?;
+        let n = region.count;
+        let order = serpentine(n);
+        let total = order.len();
+        let mut measured = vec![f64::NAN; total];
         for (k, &(i, j)) in order.iter().enumerate() {
-            let bed = grid_xy(mc.min, mc.max, n, i, j);
+            let bed = grid_xy(region.min, region.max, n, i, j);
             let (nx, ny) = (bed.0 - off.0, bed.1 - off.1);
-            if !(xa.min - 1e-9..=xa.max + 1e-9).contains(&nx)
-                || !(ya.min - 1e-9..=ya.max + 1e-9).contains(&ny)
-            {
+            if !reachable(bed) {
                 return Err(Self::mesh_err(format!(
                     "point X{} Y{} needs the nozzle at X{nx} Y{ny}, outside the X/Y limits (bug: the config check)",
                     bed.0, bed.1
@@ -669,19 +859,7 @@ impl Inner {
             let (z, spread) = if eddy {
                 self.mesh_eddy_point(&pr, nx, ny)?
             } else {
-                match self.probe_point(nx, ny, mc.max_range) {
-                    Ok(p) => (p.z - h.position, p.spread),
-                    Err(e @ MachineError::Faulted(_)) => {
-                        return Err(MachineError::Faulted(format!("{e}; no mesh applied")));
-                    }
-                    Err(e) => {
-                        let m = e.to_string();
-                        return Err(Self::mesh_err(format!(
-                            "{}; no mesh applied",
-                            m.trim_start_matches("z-tilt: ")
-                        )));
-                    }
-                }
+                self.mesh_switch_point(nx, ny, mc.max_range, h.position)?
             };
             if z.abs() > mc.max_range {
                 let tail = self.mesh_safe_lift(pr.lift);
@@ -704,16 +882,19 @@ impl Inner {
         // homing point) is generally not a grid point: put the coil over
         // it and read the bed there directly, so the mesh's zero is
         // physical rather than interpolated.
-        let zero = if eddy {
+        // The switch probe's likewise when the grid does not contain it.
+        let zero = if eddy || switch_zero {
             let (nx, ny) = (reference.0 - off.0, reference.1 - off.1);
-            if !(xa.min - 1e-9..=xa.max + 1e-9).contains(&nx)
-                || !(ya.min - 1e-9..=ya.max + 1e-9).contains(&ny)
-            {
+            if !reachable(reference) {
                 return Err(Self::mesh_err(format!(
                     "the zero reading needs the nozzle at X{nx} Y{ny}, outside the X/Y limits; no mesh applied"
                 )));
             }
-            let (z, spread) = self.mesh_eddy_point(&pr, nx, ny)?;
+            let (z, spread) = if eddy {
+                self.mesh_eddy_point(&pr, nx, ny)?
+            } else {
+                self.mesh_switch_point(nx, ny, mc.max_range, h.position)?
+            };
             if z.abs() > mc.max_range {
                 let tail = self.mesh_safe_lift(pr.lift);
                 return Err(Self::mesh_err(format!(
@@ -731,8 +912,8 @@ impl Inner {
             None
         };
         let mesh = BedMesh::with_zero(
-            mc.min,
-            mc.max,
+            region.min,
+            region.max,
             n,
             measured,
             reference,
@@ -802,6 +983,31 @@ impl Inner {
             mesh: m.at(p[0], p[1]),
             fade: m.fade_at(l[2]),
         })
+    }
+
+    /// One switch-probe point with the nozzle at `nx`, `ny`: the bed's
+    /// height there from the homing trigger position and the samples'
+    /// spread.
+    fn mesh_switch_point(
+        &mut self,
+        nx: f64,
+        ny: f64,
+        depth: f64,
+        trigger: f64,
+    ) -> Result<(f64, f64), MachineError> {
+        match self.probe_point(nx, ny, depth) {
+            Ok(p) => Ok((p.z - trigger, p.spread)),
+            Err(e @ MachineError::Faulted(_)) => {
+                Err(MachineError::Faulted(format!("{e}; no mesh applied")))
+            }
+            Err(e) => {
+                let m = e.to_string();
+                Err(Self::mesh_err(format!(
+                    "{}; no mesh applied",
+                    m.trim_start_matches("z-tilt: ")
+                )))
+            }
+        }
     }
 
     /// Best effort after a failure: Z back up to the lift height.
@@ -998,6 +1204,104 @@ mod tests {
         ] {
             let worst = chord_error(&m, a, b);
             assert!(worst <= 0.005 + 1e-9, "{a:?} -> {b:?}: worst {worst}");
+        }
+    }
+
+    fn mcfg(
+        min: (f64, f64),
+        max: (f64, f64),
+        count: (usize, usize),
+    ) -> kiseki_config::mesh::BedMeshConfig {
+        kiseki_config::mesh::BedMeshConfig {
+            min,
+            max,
+            count,
+            max_range: 1.0,
+            fade_start: 1.0,
+            fade_end: 10.0,
+            tolerance: 0.005,
+            below_min: 1.0,
+            origin: kiseki_config::Origin::default(),
+        }
+    }
+
+    #[test]
+    fn region_keeps_the_spacing_and_stays_inside() {
+        // 30..270 with 5 points: spacing 60 on both axes.
+        let c = mcfg((30.0, 30.0), (270.0, 270.0), (5, 5));
+        let r = |a: MeshArea| mesh_region(&c, a).unwrap();
+        // 100 mm wide: two cells (120 mm), centred on the area.
+        let g = r(((100.0, 140.0), (200.0, 160.0)));
+        assert_eq!(g.count, (3, 2));
+        assert!(
+            (g.min.0 - 90.0).abs() < 1e-9 && (g.max.0 - 210.0).abs() < 1e-9,
+            "{g:?}"
+        );
+        // 20 mm high: one cell (the minimum), centred: 120..180.
+        assert!(
+            (g.min.1 - 120.0).abs() < 1e-9 && (g.max.1 - 180.0).abs() < 1e-9,
+            "{g:?}"
+        );
+        assert!(!g.full && !g.clipped);
+        // Exactly two cells wide: two cells, not three.
+        let g = r(((60.0, 60.0), (180.0, 180.0)));
+        assert_eq!(g.count, (3, 3));
+        // A point: one cell each way.
+        let g = r(((150.0, 150.0), (150.0, 150.0)));
+        assert_eq!(g.count, (2, 2));
+        assert!((g.max.0 - g.min.0 - 60.0).abs() < 1e-9);
+        // Near an edge: shifted back inside, spacing kept.
+        let g = r(((31.0, 31.0), (40.0, 40.0)));
+        assert_eq!((g.min, g.max), ((30.0, 30.0), (90.0, 90.0)));
+        let g = r(((260.0, 30.0), (269.0, 100.0)));
+        assert!(
+            (g.max.0 - 270.0).abs() < 1e-9 && (g.min.0 - 210.0).abs() < 1e-9,
+            "{g:?}"
+        );
+        // Partly outside: clipped to the region, flagged.
+        let g = r(((0.0, 100.0), (100.0, 300.0)));
+        assert!(g.clipped);
+        assert_eq!(g.min.0, 30.0);
+        assert_eq!((g.min.1, g.max.1, g.count.1), (90.0, 270.0, 4));
+        // Wholly outside on X: the edge cell.
+        let g = r(((280.0, 100.0), (300.0, 120.0)));
+        assert!(g.clipped && g.count.0 == 2 && (g.max.0 - 270.0).abs() < 1e-9);
+        // Covering everything: the configured grid exactly.
+        let g = r(((0.0, 0.0), (400.0, 400.0)));
+        assert!(g.full && g.clipped);
+        assert_eq!((g.min, g.max, g.count), (c.min, c.max, c.count));
+        let g = r(((30.0, 30.0), (270.0, 270.0)));
+        assert!(g.full && !g.clipped);
+        // Bad areas.
+        assert!(mesh_region(&c, ((10.0, 0.0), (5.0, 1.0))).is_err());
+        assert!(mesh_region(&c, ((f64::NAN, 0.0), (5.0, 1.0))).is_err());
+        // Never more points than configured, never a finer spacing, every
+        // point inside the configured region (a sweep of areas).
+        let c = mcfg((10.0, 40.0), (290.0, 240.0), (7, 4));
+        for a in 0..40 {
+            for w in 0..40 {
+                let x0 = -20.0 + 8.0 * a as f64;
+                let x1 = x0 + 9.0 * w as f64;
+                let (y0, y1) = (x0 * 0.5, x0 * 0.5 + w as f64 * 6.0);
+                let g = mesh_region(&c, ((x0, y0), (x1, y1))).unwrap();
+                for (lo, hi, n, cl, ch, cn, a, b) in [
+                    (
+                        g.min.0, g.max.0, g.count.0, c.min.0, c.max.0, c.count.0, x0, x1,
+                    ),
+                    (
+                        g.min.1, g.max.1, g.count.1, c.min.1, c.max.1, c.count.1, y0, y1,
+                    ),
+                ] {
+                    assert!((2..=cn).contains(&n), "{g:?}");
+                    assert!(lo >= cl - 1e-9 && hi <= ch + 1e-9, "{g:?}");
+                    // The part of the area inside the configured region
+                    // is covered.
+                    let (a, b) = (a.clamp(cl, ch), b.clamp(cl, ch));
+                    assert!(lo <= a + 1e-9 && hi >= b - 1e-9, "{g:?} {a} {b}");
+                    let h = (ch - cl) / (cn - 1) as f64;
+                    assert!(((hi - lo) / (n - 1) as f64 - h).abs() < 1e-9, "{g:?}");
+                }
+            }
         }
     }
 

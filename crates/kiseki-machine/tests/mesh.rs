@@ -790,3 +790,176 @@ fn clearing_is_refused_while_moving_and_when_logical_z_would_leave_the_limits() 
     m.shutdown().unwrap();
     sim.stop();
 }
+
+fn calibrate_area(m: &Machine, area: MeshArea) -> (Result<BedMesh, MachineError>, Vec<MeshEvent>) {
+    let mut ev = Vec::new();
+    let r = m.bed_mesh_calibrate_area(Some(area), &mut |e| {
+        println!("{e:?}");
+        ev.push(e.clone());
+    });
+    (r, ev)
+}
+
+/// The bed points the run measured, in order.
+fn measured_points(ev: &[MeshEvent]) -> Vec<(f64, f64)> {
+    ev.iter()
+        .filter_map(|e| match e {
+            MeshEvent::Point { bed, .. } => Some(*bed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A part of the region (bean ksk-213c): only its grid is probed, at the
+/// configured spacing; the switch probe's zero, outside that grid, is
+/// read directly and is physical; outside the grid the clamped edge
+/// values apply.
+#[test]
+fn switch_probe_sub_region_probes_only_its_grid() {
+    let (cfg, o, m, sim) = trident_up("sub", trident_surface(), 0.0);
+    // 70 x 60 mm at spacing 60: two cells by one, X shifted inside.
+    let (r, ev) = calibrate_area(&m, ((40.0, 190.0), (110.0, 250.0)));
+    let mesh = r.unwrap();
+    println!("{}", mesh.dump());
+    assert_eq!(
+        (mesh.min, mesh.max, mesh.count),
+        ((30.0, 190.0), (150.0, 250.0), (3, 2))
+    );
+    assert_eq!(
+        measured_points(&ev),
+        vec![
+            (30.0, 190.0),
+            (90.0, 190.0),
+            (150.0, 190.0),
+            (150.0, 250.0),
+            (90.0, 250.0),
+            (30.0, 250.0)
+        ]
+    );
+    // Then the zero, at the homing point (150, 150), outside the grid.
+    assert_eq!(ev.len(), 7);
+    let MeshEvent::Reference { bed, .. } = ev[6] else {
+        panic!("{:?}", ev[6]);
+    };
+    assert_eq!(bed, (150.0, 150.0));
+    let us = 1.0 / spm(&cfg, Axis::Z);
+    let err = shape_error(&mesh, &o);
+    assert!(err <= 2.0 * us, "{err}");
+    // Outside the grid: the clamped edge value (here the corner
+    // (150, 190) for a point at X250 Y60).
+    m.move_to([Some(250.0), Some(60.0), Some(0.2)], 100.0)
+        .unwrap();
+    let c = frame(&m, &cfg, &sim);
+    let t = sim.toolhead();
+    assert_eq!(mesh.at(250.0, 60.0), mesh.at(150.0, 190.0));
+    assert!(
+        (t[2] + c - (0.2 + mesh.at(150.0, 190.0))).abs() <= us + 1e-9,
+        "{t:?} {c}"
+    );
+    // The zero is physical: the nozzle's gap at the grid points equals
+    // the gap at the homing point without the mesh.
+    let pts: Vec<(f64, f64)> = [(0, 0), (2, 0), (1, 1), (2, 1)]
+        .iter()
+        .map(|&(i, j)| mesh.point(i, j))
+        .collect();
+    let (w, _) = physical_zero(&m, &sim, &o, mesh.reference, &pts);
+    assert!(w <= 3.0 * us, "{w}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// The same part measured as a sub-region and inside the whole mesh:
+/// the same values at the same points (both zeroed at the homing point).
+#[test]
+fn sub_region_values_match_the_whole_mesh() {
+    let (cfg, _o, m, sim) = trident_up("sub-match", trident_surface(), 0.0);
+    let full = calibrate(&m).0.unwrap();
+    m.move_to([None, None, Some(10.0)], 100.0).unwrap();
+    let (r, ev) = calibrate_area(&m, ((215.0, 30.0), (265.0, 90.0)));
+    let sub = r.unwrap();
+    assert_eq!(
+        (sub.min, sub.max, sub.count),
+        ((210.0, 30.0), (270.0, 90.0), (2, 2))
+    );
+    assert_eq!(ev.len(), 5, "4 points and the zero");
+    let us = 1.0 / spm(&cfg, Axis::Z);
+    for j in 0..2 {
+        for i in 0..2 {
+            let (x, y) = sub.point(i, j);
+            let d = sub.z[j * 2 + i] - full.at(x, y);
+            // Grid points of both (spacing kept, aligned here).
+            println!(
+                "X{x} Y{y}: sub {:+.5} full {:+.5}",
+                sub.z[j * 2 + i],
+                full.at(x, y)
+            );
+            assert!(d.abs() <= 3.0 * us, "X{x} Y{y}: {d}");
+        }
+    }
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn eddy_probe_sub_region() {
+    let cfg = ender("eddy-sub", |t| t);
+    let s = surface((117.5, 117.5), 117.5, 0.3, 0.1, 0.03);
+    let o = so([30.0, 25.0, 12.0], s, 0.0);
+    let (m, sim) = bring_up(&cfg, &o);
+    m.home(&[]).unwrap();
+    // 20..215 with 5 points: spacing 48.75; a 50 mm square is two cells.
+    let (r, ev) = calibrate_area(&m, ((150.0, 150.0), (200.0, 200.0)));
+    let mesh = r.unwrap();
+    println!("{}", mesh.dump());
+    assert_eq!(mesh.count, (3, 3));
+    assert!((mesh.max.0 - mesh.min.0 - 97.5).abs() < 1e-9);
+    assert!(mesh.max.0 <= 215.0 + 1e-9 && mesh.min.0 <= 150.0 && mesh.max.1 >= 200.0);
+    assert_eq!(ev.len(), 10);
+    assert!(matches!(ev[9], MeshEvent::Reference { .. }));
+    let err = shape_error(&mesh, &o);
+    assert!(err <= 0.01, "{err}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// A switch-probe homing point the probe cannot reach (outside the
+/// configured region): the grid grows toward it to the region's edge
+/// and the zero is interpolated (clamped) as for the whole region.
+#[test]
+fn unreachable_switch_zero_grows_the_grid() {
+    let cfg = trident("sub-grow", |t| {
+        t.replace(
+            "        xy-position 150 150\n",
+            "        xy-position 150 -50\n",
+        )
+    });
+    let o = so([150.0, 150.0, 50.0], trident_surface(), 0.0);
+    let (m, sim) = bring_up(&cfg, &o);
+    m.home(&[]).unwrap();
+    // The grid the G-code layer's note describes is the one probed.
+    let planned = m.bed_mesh_region(((200.0, 200.0), (250.0, 250.0))).unwrap();
+    let (r, ev) = calibrate_area(&m, ((200.0, 200.0), (250.0, 250.0)));
+    let mesh = r.unwrap();
+    assert_eq!(planned.count, mesh.count);
+    assert_eq!((planned.min, planned.max), (mesh.min, mesh.max));
+    assert_eq!((mesh.min.1, mesh.max.1, mesh.count.1), (30.0, 270.0, 5));
+    // X grows too: from 150 (the homing point) to 250, two cells.
+    assert_eq!(mesh.count.0, 3);
+    assert!(ev.iter().all(|e| matches!(e, MeshEvent::Point { .. })));
+    assert_eq!(ev.len(), 15);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn bad_area_is_refused() {
+    let (_cfg, _o, m, sim) = trident_up("sub-bad", trident_surface(), 0.0);
+    let (r, ev) = calibrate_area(&m, ((100.0, 100.0), (50.0, 150.0)));
+    assert!(
+        matches!(&r, Err(MachineError::Refused(s)) if s.contains("lower corner")),
+        "{r:?}"
+    );
+    assert!(ev.is_empty() && m.bed_mesh().is_none());
+    m.shutdown().unwrap();
+    sim.stop();
+}

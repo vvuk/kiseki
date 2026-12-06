@@ -158,6 +158,35 @@ to later moves; `BED_MESH_CLEAR` drops it. A switch probe touches at each
 point; an eddy probe takes static readings. Compensation fades out between
 `fade-start` and `fade-end`.
 
+To probe only where the print goes, put `BED_MESH_CALIBRATE ADAPTIVE=1`
+in the slicer's start G-code after `G28`. Before the first line runs, the
+job reads the whole file and takes the box around every move that
+extrudes (arcs included, by their real path); the mesh then covers that
+box at the spacing of the config's grid, at least 2 x 2 points one
+spacing apart. Purge lines, skirts and brims extrude, so they count:
+a purge line along the front edge stretches the box to it.
+`ADAPTIVE_MARGIN=5` grows the box by 5 mm on every side. The command says
+what it measures:
+
+```text
+bed-mesh: print area X200.0..240.0 Y140.0..195.0 (the file's extruding moves, margin 0 mm)
+bed-mesh: measuring X185.0..255.0 Y117.5..217.5, 2 x 3 points (configured 5 x 5 over X10..290 Y40..240)
+```
+
+Outside the measured box, moves get the values at its edge. With no print
+area to use (typed on the console, a file without extruding moves, a
+macro job) it measures the whole region and says why; it never stops the
+print. `BED_MESH_CALIBRATE MESH_MIN=120,80 MESH_MAX=180,120` measures a
+rectangle you choose. Moves inside macros that the file calls (a purge
+line in a start macro) are not part of the print area, and slicer object
+labels are not read. The read-ahead follows the modes the file sets
+itself (G90/G91, M82/M83, G92, G28), not those a called macro sets: put
+M82/M83 and G90/G91 in the slicer's start G-code, not only in the macro.
+A `G92 X`/`G92 Y` right after `G28` makes the area unknown, and the whole
+region is measured (the note says so). The grid named in `measuring ...` is
+the grid probed: with a switch probe that cannot reach the homing point it
+is grown toward that point.
+
 ## Telemetry and the monitor
 
 `--telemetry` opens a tap of live statistics (Unix socket in the runtime

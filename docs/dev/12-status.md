@@ -103,7 +103,7 @@ Everything else. In particular:
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
-| two-device printers, sensorless homing (with its homing current: 275), Z tilt, bed mesh | not run | 132 to 147, 275 |
+| two-device printers, sensorless homing (with its homing current: 275), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
 | host daemon against real devices: a pulled cable and the retry after plugging in, reload, a daemon killed mid-print, eddy calibration session rules, `heater calibrate` | not run | 220, 221, 225, 241 to 244, 252 |
@@ -149,7 +149,7 @@ run on hardware.
 | cartesian and CoreXY kinematics | 4 | `kinematics.rs` |
 | triggered stops, local and relayed; homing; sensorless homing | 8 | `docs/triggered-stops.md` |
 | eddy probe: mesh by static readings (calibration and Z homing have run on hardware, 96 and 216, see above) | 8 | `docs/eddy-probe.md` |
-| Z tilt, bed mesh | 8 | `docs/host-architecture.md` |
+| Z tilt, bed mesh; mesh over part of the region (`MESH_MIN`/`MESH_MAX`, `ADAPTIVE=1` from the job file's extents read ahead; hardware tests 278, 279) | 8 | `docs/host-architecture.md` "Region of a run" |
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |

@@ -35,6 +35,7 @@
 //! shortest stop along the queued path), then turns every heater and fan
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
+use crate::extents::{ExtentsScan, PrintArea};
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
 use kiseki_machine::{
     Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
@@ -413,40 +414,47 @@ enum Flow {
 pub struct Job {
     input: Box<dyn BufRead + Send>,
     opts: JobOptions,
+    /// The print's X/Y extents, read ahead from the file
+    /// ([`crate::extents`]).
+    print_area: PrintArea,
     handle: JobHandle,
     /// The layer the executed markers carry.
     shared_done: Arc<Mutex<FilePoint>>,
 }
 
 impl Job {
-    /// A job over a file (sizes it and counts its lines first).
+    /// A job over a file (sizes it, counts its lines and finds the
+    /// print's X/Y extents first, [`crate::extents`]).
     pub fn open(path: impl AsRef<std::path::Path>, opts: JobOptions) -> std::io::Result<Self> {
         let path = path.as_ref();
         let bytes = std::fs::metadata(path)?.len();
         let mut lines = 0usize;
-        let mut last = b'\n';
-        for b in std::io::BufReader::new(std::fs::File::open(path)?).bytes() {
-            let b = b?;
-            if b == b'\n' {
-                lines += 1;
+        let mut scan = ExtentsScan::default();
+        let mut r = std::io::BufReader::new(std::fs::File::open(path)?);
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            // Every chunk is a line (the last one may lack its newline).
+            if r.read_until(b'\n', &mut raw)? == 0 {
+                break;
             }
-            last = b;
-        }
-        if last != b'\n' {
             lines += 1;
+            scan.line(&String::from_utf8_lossy(&raw));
         }
         let f = std::fs::File::open(path)?;
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into(),
         );
-        Ok(Self::from_reader(
+        let mut job = Self::from_reader(
             name,
             Box::new(std::io::BufReader::new(f)),
             Some(bytes),
             Some(lines),
             opts,
-        ))
+        );
+        job.print_area = scan.finish();
+        Ok(job)
     }
 
     /// A job over any line source (sizes if known).
@@ -475,6 +483,7 @@ impl Job {
         Self {
             input,
             opts,
+            print_area: PrintArea::NotScanned,
             handle: JobHandle {
                 flags: Arc::default(),
                 status: Arc::new(Mutex::new(status)),
@@ -487,13 +496,16 @@ impl Job {
     /// A job over G-code text in memory.
     pub fn from_text(name: impl Into<String>, text: String, opts: JobOptions) -> Self {
         let (b, l) = (text.len() as u64, text.lines().count());
-        Self::from_reader(
+        let area = crate::extents::scan_text(&text);
+        let mut job = Self::from_reader(
             name,
             Box::new(std::io::Cursor::new(text)),
             Some(b),
             Some(l),
             opts,
-        )
+        );
+        job.print_area = area;
+        job
     }
 
     /// A job that is one macro call (`PA_TOWER START=0 END=0.06`): the
@@ -503,7 +515,15 @@ impl Job {
     pub fn macro_call(line: impl Into<String>, mut opts: JobOptions) -> Self {
         let line = line.into();
         opts.macro_job = true;
-        Self::from_text(line.clone(), line, opts)
+        let mut job = Self::from_text(line.clone(), line, opts);
+        // The call line itself has no moves: the macro's are not known.
+        job.print_area = PrintArea::NotScanned;
+        job
+    }
+
+    /// The print's X/Y extents as read ahead ([`crate::extents`]).
+    pub fn print_area(&self) -> PrintArea {
+        self.print_area
     }
 
     /// The control handle.
@@ -536,6 +556,7 @@ impl Job {
                 gcode_offset: self.opts.gcode_offset.clone(),
                 offset_applied: self.opts.offset_applied,
                 in_job: true,
+                print_area: self.print_area,
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),
@@ -595,6 +616,7 @@ impl Job {
             r.output.push(crate::format_offset(u));
         }
         r.it.in_job = false;
+        r.it.print_area = PrintArea::NoJob;
         // Firmware retraction is forgotten with the job: the console
         // starts unretracted, without a hop.
         r.it.clear_retraction();
@@ -1456,7 +1478,7 @@ fn command_name(c: &Command) -> String {
         Command::Recover => "M999".into(),
         Command::ForceMove(..) => "FORCE_MOVE".into(),
         Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
-        Command::BedMeshCalibrate => "BED_MESH_CALIBRATE".into(),
+        Command::BedMeshCalibrate(_) => "BED_MESH_CALIBRATE".into(),
         Command::BedMeshClear => "BED_MESH_CLEAR".into(),
         Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),
         Command::InputShaper { .. } => "SET_INPUT_SHAPER".into(),

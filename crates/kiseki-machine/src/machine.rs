@@ -2864,6 +2864,20 @@ impl Machine {
         &self,
         progress: &mut dyn FnMut(&crate::MeshEvent),
     ) -> Result<crate::BedMesh, MachineError> {
+        self.bed_mesh_calibrate_area(None, progress)
+    }
+
+    /// [`Machine::bed_mesh_calibrate`] over a part of the configured
+    /// region: `area` (lower and upper corner, bed X/Y) is turned into a
+    /// grid by [`crate::mesh_region`] (clamped to the configured region,
+    /// the configured point spacing, at least one cell per axis); `None`
+    /// measures the whole configured region. The mesh then covers only
+    /// that grid (outside it, the clamped edge values apply).
+    pub fn bed_mesh_calibrate_area(
+        &self,
+        area: Option<crate::MeshArea>,
+        progress: &mut dyn FnMut(&crate::MeshEvent),
+    ) -> Result<crate::BedMesh, MachineError> {
         self.refuse_if_moving("measure the bed mesh")?;
         let mut g = lock(&self.inner);
         self.refuse_if_moving("measure the bed mesh")?;
@@ -2872,7 +2886,15 @@ impl Machine {
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
-        g.mesh_calibrate(progress)
+        g.mesh_calibrate(area, progress)
+    }
+
+    /// The grid [`Machine::bed_mesh_calibrate_area`] would measure for
+    /// `area`, including the growth toward the homing point of a switch
+    /// probe that cannot reach it; `None` when there is no bed mesh or the
+    /// area is refused.
+    pub fn bed_mesh_region(&self, area: crate::MeshArea) -> Option<crate::MeshRegion> {
+        lock(&self.inner).mesh_run_region(area)
     }
 
     /// Drop the bed mesh (G-code `BED_MESH_CLEAR`): later moves are not

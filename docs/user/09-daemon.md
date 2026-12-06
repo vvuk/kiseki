@@ -113,7 +113,7 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `batch FILE\|- [--stats]` | the lines as console G-code with lookahead across them, no job; stops at the first failure. At most 1 MiB (larger: `upload` and `print`, or `kiseki-printer exec --file`) |
 | `home [x] [y] [z]`, `enable`, `disable`, `recover` | `G28`, `M17`, `M84`, recover from a fault or emergency stop |
 | `force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` | relative move, homed or not, no limit; moved axes become unhomed |
-| `mesh [show\|calibrate\|clear]` | the bed mesh |
+| `mesh [show\|calibrate\|clear]` | the bed mesh (`calibrate`: the whole region; a part of it: `gcode BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`; `show` gives the measured part's corners and points) |
 | `probe-at X Y` | one switch-probe measurement at X Y |
 | `heater calibrate HEATER TARGET [FAN]` | identify a heater's model (several minutes, progress live); prints the `control "model" { ... }` text for the config. Start cold; `abort` ends it with the heater off |
 | `eddy status\|start\|accept\|abort` | eddy probe calibration (below) |

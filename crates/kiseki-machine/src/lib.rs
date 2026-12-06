@@ -36,7 +36,7 @@ pub mod lookahead;
 mod machine;
 pub mod mesh;
 pub mod neopixel;
-pub use mesh::{BedMesh, MeshEvent, MeshReadout, MeshStats};
+pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};
 pub mod eddy_probe;
 pub mod heater;
 pub mod peripherals;

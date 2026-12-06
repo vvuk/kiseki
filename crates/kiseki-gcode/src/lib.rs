@@ -40,7 +40,7 @@
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
-//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
+//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area ([`extents`]) | `bed_mesh_calibrate_area` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
@@ -63,6 +63,7 @@
 pub mod arc;
 #[cfg(test)]
 mod arc_hop_tests;
+pub mod extents;
 pub mod job;
 pub mod macros;
 pub mod offset;
@@ -208,8 +209,8 @@ pub enum Command {
     ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
     ZTiltAdjust,
-    /// BED_MESH_CALIBRATE, G29.
-    BedMeshCalibrate,
+    /// BED_MESH_CALIBRATE, G29: over what.
+    BedMeshCalibrate(MeshRequest),
     /// BED_MESH_CLEAR.
     BedMeshClear,
     /// SET_PRESSURE_ADVANCE / M900 (absent values are kept; none: report).
@@ -256,6 +257,105 @@ pub enum Command {
     Nothing,
     /// A command this layer does not know (its name, upper case).
     Unknown(String),
+}
+
+/// What a `BED_MESH_CALIBRATE` measures (`docs/host-architecture.md`,
+/// "Bed mesh", "Region of a run").
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum MeshRequest {
+    /// The whole configured region (no parameters, `G29`, `ADAPTIVE=0`).
+    #[default]
+    Full,
+    /// `MESH_MIN=x,y MESH_MAX=x,y`: this rectangle, bed X/Y.
+    Area(kiseki_machine::MeshArea),
+    /// `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: the running job's print area
+    /// grown by the margin.
+    Adaptive {
+        /// `ADAPTIVE_MARGIN=`, mm (default 0).
+        margin: f64,
+    },
+}
+
+/// Largest `ADAPTIVE_MARGIN`, mm. PROPOSED.
+pub const MAX_ADAPTIVE_MARGIN: f64 = 100.0;
+
+fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
+    const CMD: &str = "BED_MESH_CALIBRATE";
+    const USAGE: &str = "BED_MESH_CALIBRATE [MESH_MIN=<x>,<y> MESH_MAX=<x>,<y> | ADAPTIVE=1 [ADAPTIVE_MARGIN=<mm>]]; its other settings are the config's `bed-mesh`";
+    let (mut lo, mut hi, mut adaptive, mut margin) = (None, None, None, None);
+    let point = |k: &str, v: &str| -> Result<(f64, f64), String> {
+        let bad = || format!("{CMD}: {k} must be <x>,<y> in mm, got `{v}`");
+        let (x, y) = v.split_once(',').ok_or_else(bad)?;
+        Ok((finite(x.trim(), bad)?, finite(y.trim(), bad)?))
+    };
+    for (k, v) in kv(CMD, args, &[], USAGE)? {
+        let slot_twice = |set: bool| {
+            if set {
+                Err(format!("{CMD}: `{k}` given twice"))
+            } else {
+                Ok(())
+            }
+        };
+        match k.to_ascii_uppercase().as_str() {
+            "MESH_MIN" => {
+                slot_twice(lo.is_some())?;
+                lo = Some(point(&k, &v)?);
+            }
+            "MESH_MAX" => {
+                slot_twice(hi.is_some())?;
+                hi = Some(point(&k, &v)?);
+            }
+            "ADAPTIVE" => {
+                slot_twice(adaptive.is_some())?;
+                adaptive = Some(match v.trim() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return Err(format!("{CMD}: ADAPTIVE must be 0 or 1, got `{v}`")),
+                });
+            }
+            "ADAPTIVE_MARGIN" => {
+                slot_twice(margin.is_some())?;
+                let bad = || {
+                    format!(
+                        "{CMD}: ADAPTIVE_MARGIN must be a distance 0..{MAX_ADAPTIVE_MARGIN} mm, got `{v}`"
+                    )
+                };
+                let m = finite(&v, bad)?;
+                if !(0.0..=MAX_ADAPTIVE_MARGIN).contains(&m) {
+                    return Err(bad());
+                }
+                margin = Some(m);
+            }
+            _ => return Err(format!("{CMD}: unexpected `{k}={v}` ({USAGE})")),
+        }
+    }
+    let req = match (lo, hi, adaptive) {
+        (None, None, Some(true)) => MeshRequest::Adaptive {
+            margin: margin.unwrap_or(0.0),
+        },
+        (Some(_), Some(_), Some(true)) => {
+            return Err(format!(
+                "{CMD}: MESH_MIN/MESH_MAX and ADAPTIVE=1 exclude each other"
+            ));
+        }
+        (Some(a), Some(b), _) => {
+            if a.0 > b.0 || a.1 > b.1 {
+                return Err(format!(
+                    "{CMD}: MESH_MIN {},{} must not be above MESH_MAX {},{}",
+                    a.0, a.1, b.0, b.1
+                ));
+            }
+            MeshRequest::Area((a, b))
+        }
+        (Some(_), None, _) | (None, Some(_), _) => {
+            return Err(format!("{CMD}: MESH_MIN and MESH_MAX go together"));
+        }
+        (None, None, _) => MeshRequest::Full,
+    };
+    if margin.is_some() && !matches!(req, MeshRequest::Adaptive { .. }) {
+        return Err(format!("{CMD}: ADAPTIVE_MARGIN needs ADAPTIVE=1"));
+    }
+    Ok(Command::BedMeshCalibrate(req))
 }
 
 /// One line of Z tilt progress.
@@ -1102,10 +1202,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         }
     };
     match name {
-        "BED_MESH_CALIBRATE" => none(
-            Command::BedMeshCalibrate,
-            "; its settings are the config's `bed-mesh`",
-        ),
+        "BED_MESH_CALIBRATE" => parse_bed_mesh_calibrate(args),
         "BED_MESH_CLEAR" => none(
             Command::BedMeshClear,
             "; its settings are the config's `bed-mesh`",
@@ -1158,10 +1255,10 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
         let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
         if !args.is_empty() {
             return Err(format!(
-                "G29: takes no parameters (found `{args}`); its settings are the config's `bed-mesh`"
+                "G29: takes no parameters (found `{args}`); its settings are the config's `bed-mesh` (a region: BED_MESH_CALIBRATE MESH_MIN= MESH_MAX= or ADAPTIVE=1)"
             ));
         }
-        return Ok(Some(Command::BedMeshCalibrate));
+        return Ok(Some(Command::BedMeshCalibrate(MeshRequest::Full)));
     }
     let w = words(body)?;
     let rest = &w[1..];
@@ -1448,6 +1545,10 @@ pub struct Interpreter {
     /// A print job runs this interpreter: `SET_GCODE_OFFSET MOVE=1` is
     /// refused.
     pub in_job: bool,
+    /// The running job's print extents, for `BED_MESH_CALIBRATE
+    /// ADAPTIVE=1` (set by the job runner; [`extents::PrintArea::NoJob`]
+    /// outside a job).
+    pub print_area: extents::PrintArea,
     /// G10 is in effect (the filament is pulled back by the config's
     /// retraction `length`; G11 pushes it again).
     pub retracted: bool,
@@ -1509,6 +1610,7 @@ impl Default for Interpreter {
             gcode_offset: GcodeOffset::default(),
             offset_applied: [0.0; 3],
             in_job: false,
+            print_area: extents::PrintArea::NoJob,
             retracted: false,
             hop: 0.0,
             motion_drops: None,
@@ -1783,14 +1885,21 @@ impl Interpreter {
                 out.push(format_ztilt_report(&r));
                 return Ok(Some(out.join("\n")));
             }
-            Command::BedMeshCalibrate => {
+            Command::BedMeshCalibrate(req) => {
                 m.wait_idle()?;
                 // Probing moves Z: the z-hop is gone.
                 self.hop = 0.0;
                 let mut out = Vec::new();
                 // An error names the failing point.
                 let sink = self.progress.clone();
-                let mesh = m.bed_mesh_calibrate(&mut |ev| {
+                let (area, notes) = self.mesh_area(m, req);
+                for l in notes {
+                    if let Some(p) = &sink {
+                        (p.0)("bed-mesh", &l);
+                    }
+                    out.push(l);
+                }
+                let mesh = m.bed_mesh_calibrate_area(area, &mut |ev| {
                     let l = format_mesh_event(ev);
                     if let Some(p) = &sink {
                         (p.0)("bed-mesh", &l);
@@ -2079,6 +2188,91 @@ impl Interpreter {
             }
         }
         Ok(None)
+    }
+
+    /// The area a `BED_MESH_CALIBRATE` asks the machine for (`None`: the
+    /// whole configured region) and the lines that say what is measured
+    /// and why. `ADAPTIVE=1` without a known print area falls back to the
+    /// whole region with a line saying so (never an error: it is meant
+    /// for the start G-code of any file).
+    fn mesh_area(
+        &self,
+        m: &Machine,
+        req: MeshRequest,
+    ) -> (Option<kiseki_machine::MeshArea>, Vec<String>) {
+        use extents::PrintArea;
+        let mut notes = Vec::new();
+        let area = match req {
+            MeshRequest::Full => return (None, notes),
+            MeshRequest::Area(a) => a,
+            MeshRequest::Adaptive { margin } => {
+                let why = match self.print_area {
+                    PrintArea::Area(a) => {
+                        // Machine X/Y of the file plus the live offset.
+                        let u = self.gcode_offset.get();
+                        let a = (
+                            (a.0.0 + u[0] - margin, a.0.1 + u[1] - margin),
+                            (a.1.0 + u[0] + margin, a.1.1 + u[1] + margin),
+                        );
+                        notes.push(format!(
+                            "bed-mesh: print area X{:.1}..{:.1} Y{:.1}..{:.1} (the file's extruding moves, margin {margin} mm)",
+                            a.0.0, a.1.0, a.0.1, a.1.1
+                        ));
+                        Ok(a)
+                    }
+                    PrintArea::NoJob => Err("outside a print job"),
+                    PrintArea::NotScanned => {
+                        Err("the job's print area is unknown (not a file read ahead)")
+                    }
+                    PrintArea::NoExtrusion => Err("the job's file has no extruding move"),
+                    PrintArea::Incomplete => Err(
+                        "the file sets G92 X/Y on a position the read-ahead does not know (after G28), so its print area is not known",
+                    ),
+                };
+                match why {
+                    Ok(a) => a,
+                    Err(why) => {
+                        notes.push(format!(
+                            "bed-mesh: ADAPTIVE=1: {why}; measuring the whole configured region"
+                        ));
+                        return (None, notes);
+                    }
+                }
+            }
+        };
+        if let Some(mc) = &m.config().bed_mesh
+            && let Some(r) = m.bed_mesh_region(area)
+        {
+            if r.full {
+                notes.push(format!(
+                    "bed-mesh: measuring the whole configured region ({} x {} points)",
+                    r.count.0, r.count.1
+                ));
+            } else {
+                notes.push(format!(
+                    "bed-mesh: measuring X{:.1}..{:.1} Y{:.1}..{:.1}, {} x {} points (configured {} x {} over X{}..{} Y{}..{})",
+                    r.min.0,
+                    r.max.0,
+                    r.min.1,
+                    r.max.1,
+                    r.count.0,
+                    r.count.1,
+                    mc.count.0,
+                    mc.count.1,
+                    mc.min.0,
+                    mc.max.0,
+                    mc.min.1,
+                    mc.max.1
+                ));
+            }
+            if r.clipped {
+                notes.push(format!(
+                    "bed-mesh: part of the area lies outside the configured region X{}..{} Y{}..{}: moves there get the mesh's edge values",
+                    mc.min.0, mc.max.0, mc.min.1, mc.max.1
+                ));
+            }
+        }
+        (Some(area), notes)
     }
 
     /// One straight move at the current feed (G1, and each chord of an

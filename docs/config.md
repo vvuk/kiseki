@@ -784,6 +784,12 @@ Rules:
   height }`), so every reading of an acceptable mesh lies inside the
   calibration.
 
+`min`, `max` and `count` also set the point spacing for a run that
+measures only part of the region (`BED_MESH_CALIBRATE MESH_MIN= MESH_MAX=`
+or `ADAPTIVE=1`): its grid lies inside this region at exactly this
+spacing, so the checks above cover it too (host-architecture.md, "Region
+of a run").
+
 When a measured mesh is applied: a mesh whose lowest point would take the
 Z motors more than `below-min` below `position-min` (at the lowest logical
 Z) is refused, nothing applied. Applying keeps the logical position (Z

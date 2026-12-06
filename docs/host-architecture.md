@@ -801,7 +801,9 @@ one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 
 `crates/kiseki-machine/src/mesh.rs`; config [config.md](config.md) "Bed
 mesh" and "Probing". `Machine::bed_mesh_calibrate(progress)` (G-code
-`BED_MESH_CALIBRATE`, alias `G29`), `Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`),
+`BED_MESH_CALIBRATE`, alias `G29`), `Machine::bed_mesh_calibrate_area`
+(a part of the region: "Region of a run" below),
+`Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`),
 `Machine::bed_mesh()` (the grid and statistics; API `mesh.get`,
 `kiseki-cli mesh`).
 
@@ -840,8 +842,11 @@ from a paper test with the nozzle at that point; the eddy calibration's
 paper test is at `calibration-xy`, which defaults to the homing point),
 so a first layer at Z0.2 is 0.2 above the bed at the homing point with
 or without the mesh, and elsewhere follows the measured bed relative to
-it. No mean or plane removal. The switch probe's reference is a grid
-point (the config check), so the shift is that grid value. The eddy
+it. No mean or plane removal. With the switch probe, a reference inside
+the measured grid gives the shift as the grid's (bilinear) value there; a
+reference outside it (a region of a run, below, or a configured region
+that does not contain it) is probed directly after the grid, like the eddy
+probe's extra reading, when the probe can reach it. The eddy
 probe's reference bed point (under the nozzle at its homing point) is
 generally not a grid point: the run takes one extra averaged reading there
 (the same point measurement as the grid, after it; the progress callback
@@ -857,6 +862,86 @@ mesh). Trident sequence: G28, Z_TILT_ADJUST (which homes Z again after
 correcting), BED_MESH_CALIBRATE: the mesh is measured against the fresh
 reference of that last homing, so the Z tilt's re-homing is what the mesh
 is relative to.
+
+**Region of a run (implemented, PROPOSED vocabulary, 2026-12-06,
+ksk-213c).** `Machine::bed_mesh_calibrate_area(area, progress)` measures
+only part of the configured region; `mesh_region(cfg, area)` makes the
+grid. The area (lower and upper corner, bed X/Y) is clamped to the
+configured region; per axis the grid takes `ceil(width / h)` cells of the
+configured spacing `h = (max - min) / (count - 1)` (at least one, at most
+the configured number), centred on the area and shifted back inside the
+configured region where it would stick out. So the point spacing is
+exactly the configured one, never finer; a tiny area (one small object)
+gets one cell, 2 x 2 points, one spacing wide; an area wholly outside the
+configured region on an axis gets the edge cell on that axis; an area that
+needs every cell is the configured grid itself. *No new checks are
+needed:* every grid point lies inside the configured rectangle, which the
+config check found reachable by the probe (the reachable set is a
+rectangle, so it holds every point of a rectangle whose corners it holds);
+the lift, eddy-range and fade checks do not depend on the region. The
+measured values are checked as before (`max-range` per point and over the
+grid, `below-min` from the grid's lowest value); bilinear with clamped
+edges, the mesh never leaves the range of its own grid values anywhere, so
+both checks bound every compensation applied, inside or outside the grid.
+*Outside the grid* moves get the clamped edge values, as outside the
+configured region; the subdivision breaks at the grid's own lines and
+edges and its curvature bound covers the clamped strips, whatever the
+region (tests: `clamped_strips_through_the_fade_stay_within_the_tolerance`
+and the region tests below). The stored mesh (`Machine::bed_mesh`, API
+`mesh.get`, `mesh show`, the status report) carries its own corners and
+counts, so every report describes the measured region. *The zero:* the
+switch probe's homing point outside the grid is probed directly (see
+above): interpolating a grid that does not contain it would take a
+clamped edge value as the zero and shift the whole mesh by the difference.
+A homing point the probe cannot reach (only possible outside the
+configured region) makes the grid grow toward it up to the configured
+region's edge, and the zero is then the clamped value there, as for the
+whole configured region.
+
+G-code (`crates/kiseki-gcode/src/lib.rs`, `MeshRequest`):
+`BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y` measures the grid for that
+rectangle (console, file or macro alike); `BED_MESH_CALIBRATE ADAPTIVE=1
+[ADAPTIVE_MARGIN=mm]` (margin 0..100, default 0) the grid for the running
+job's print area grown by the margin; `ADAPTIVE=0`, no parameters and `G29`
+the whole configured region. Before probing the command prints the print
+area, the grid it measures (or "the whole configured region") and, when
+the area reaches outside the configured region, that moves there get the
+mesh's edge values. `ADAPTIVE=1` with no print area known falls back to
+the whole configured region with a line saying why, never an error (it is
+meant for start G-code shared by every file): outside a job (the console,
+`exec`), in a job whose file was not read ahead (a stream, a macro job),
+or a file without an extruding move.
+
+**Print extents (`crates/kiseki-gcode/src/extents.rs`).** `Job::open` and
+`Job::from_text` read the whole file once before the first line runs (the
+same pass that counts its lines) and keep the bounding box of its
+extruding moves; the job's interpreter carries it (`print_area`), and the
+live G-code offset's X/Y is added when the mesh is measured. An extruding
+move is a G0/G1 with an X or Y word and a net-positive E, or a G2/G3 arc
+with a net-positive E; an arc counts its start and every chord end exactly
+as the job will cut it (`arc::plan`, within 0.01 mm of the true arc), so a
+half circle bulging past its end points is bounded by the bulge. The modal
+state follows the interpreter's rules for the lines the file itself holds:
+G90/G91 (G91 makes E relative too), M82/M83, G92 X/Y/E, G28 (any G28 resets
+every G92 offset, `G28 Z` too; the homed X/Y positions are unknown until the
+next absolute move), and a `(...)` comment before the word is dropped. The
+scan keeps its own small copy of these rules (the interpreter's parser,
+`parse_line`, is shared; its state is not), pinned by tests of the cases
+where they could differ. A `G92 X` or `G92 Y` on a position the scan does
+not know (right after `G28`, where the interpreter knows the home position
+and the scan does not) makes the area unknown, not partial: the run
+measures the whole region and says so (`PrintArea::Incomplete`). Not counted:
+travel, retractions, moves with E but no X/Y word (an unretract, a blob at
+one point), moves from or to an unknown position (one to a known point
+counts its end), lines that do not parse, lines inside macros the file
+calls (a start macro's own purge line), `SET_GCODE_OFFSET` lines in the
+file. Purge lines, skirts and brims extrude, so they are part of the print
+area: a purge line along the bed's front edge makes the area reach it.
+Modes set inside a macro the file calls are not followed either: a start
+macro that ends with `M83` or `G91`, with a file that relies on it, is read
+in the wrong mode (set M82/M83 and G90/G91 in the file's own start G-code).
+Slicer object labels are not read (bean ksk-wkve). Half a million lines scan
+in under a second in a debug build.
 
 **Representation and interpolation (impl).** The grid values, row-major;
 bilinear inside each cell, clamped to the edge value outside the region.

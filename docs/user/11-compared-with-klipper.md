@@ -123,7 +123,7 @@ latency does not move the reference and the board keeps no step history.
 | pressure advance | extruder position plus `K` times its velocity, smoothed over a time window | the same linear model written as three impulses on E (the speed averaged over a centred window), computed on the shaper's delayed time base so extrusion stays in step with shaped X/Y |
 | clock model | a linear fit of board clock against host time | least squares over the lower-latency half of the last 64 exchanges, with an uncertainty bound; homing and moves are refused while it is above the device's limit |
 | heater control | PID (`PID_CALIBRATE`) or watermark | bang-bang, or a first-order model with dead time fitted to a recorded step response |
-| bed mesh | Lagrange or bicubic interpolation | bilinear, with bounded subdivision of long moves and a fade height |
+| bed mesh | Lagrange or bicubic interpolation | bilinear, with bounded subdivision of long moves and a fade height; an adaptive run measures the print area from the file's extruding moves (not from object labels) at the configured spacing |
 
 ## Quality gates
 
