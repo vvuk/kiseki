@@ -20,3 +20,5 @@ Facts from BTT's published schematic and pin diagram (saved in ~/proj/kiseki-doc
 
 ## Fact (user, 2026-12-05)
 Katapult on the Trident's Manta M8P V2.0 was rebuilt and reflashed with CONFIG_FLASH_SIZE=0x80000 (H723ZE, 512 KiB), 128 KiB application offset kept: it writes 0x08020000..0x08080000 (384 KiB). The Trident config sets the Katapult window setting added by ksk-b7tb accordingly once that lands.
+
+Update (user, 2026-12-05): budgets and the window are against the chip's flash after the offset; Katapult's FLASH_SIZE is not modelled, so the config needs no window setting.
