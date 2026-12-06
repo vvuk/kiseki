@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T03:17:12Z
-updated_at: 2026-12-06T03:47:06Z
+updated_at: 2026-12-06T04:34:31Z
 parent: ksk-r7oy
 ---
 
@@ -22,3 +22,9 @@ Implementation: ksk-azro
 ## 2026-12-05 run attempt (not run)
 
 Image built from main dfff8148 (ELF sha256 3584fe9c...7daa) and copied to bigfoot, but bigfoot has no can0 (USB device on 1-1.1 went to DFU ~19:17 and did not return). No board step ran; stays todo. Raw: bench-results/RESULTS-hwtest-269.md.
+
+
+
+## 2026-12-05 run (bench, main b195b3cc, ELF sha256 3584fe9c...7daa, hash 0xdff0651322b01d1d)
+
+Flashed over CAN (--elf, no refusal), observed ~30 s plus final identify/system info call: no fault latched (no InterruptPriority; it latched at 1.005 s in hwtest 268), can0 error counters all 0. NOT done: refused-command step (needs an enable/heater command, not allowed), power-cycle start, probe read-back line. Left todo for those. Raw: bench-results/RESULTS-hwtest-269.md.
