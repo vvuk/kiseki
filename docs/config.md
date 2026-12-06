@@ -379,6 +379,15 @@ axis carries the bed or gantry, which can drop while its motors are
 unpowered (open question, bean ksk-cibe). X and Y carry no load when
 released and take it.
 
+For the same reason `stall=` on Z is refused when its stepper prints in
+`driver-mode "spreadcycle"`, with or without `current=` (bean ksk-cibe,
+2026-12-06): that one motor is released for the switch to StealthChop and
+again for the switch back after Z is homed. A Z stall stepper in
+`driver-mode "stealthchop"` without `current=` is accepted: its StallGuard
+settings are part of the bring-up setup, so the homing releases nothing.
+Whether either refusal can go once the current or the chopper can change
+on an enabled motor is open (bean blt-esok).
+
 Errors:
 
 * no such stepper (did-you-mean), or a stepper that does not move the
@@ -396,7 +405,9 @@ Errors:
   below `2 x retract` (the early-stall back-off).
 * `current=` not above 0, above an axis motor's `run-current`,
   `max-current` or its TMC2209's limit, with a motor of the axis that has
-  no TMC2209 on UART, or on the Z axis.
+  no TMC2209 on UART, or on the Z axis;
+* `stall=` on the Z axis with a stepper in `driver-mode "spreadcycle"`
+  (it would be released for the chopper switch).
 
 ```kdl
 device "main" board="btt-octopus-v1.1-h723" { link "usb" id="..."; jumper "MOTOR0-DIAG" on; }

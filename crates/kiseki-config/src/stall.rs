@@ -179,6 +179,30 @@ pub(crate) fn resolve_stall(
         );
         return None;
     }
+    // A Z axis carries the bed or gantry and may drop while a motor is
+    // released (bean ksk-cibe). Without `current=` the homing releases only
+    // the DIAG stepper, and only to switch it from SpreadCycle to
+    // StealthChop and back (a StealthChop one keeps its bring-up setup,
+    // StallGuard settings included, and is not released): refused.
+    if ax == Axis::Z
+        && rs.current.is_none()
+        && s.driver
+            .as_ref()
+            .is_some_and(|d| d.chopper == crate::Chopper::SpreadCycle)
+    {
+        e.at(
+            o,
+            format!(
+                "axis {ax}: sensorless homing on stepper `{}` is not supported: it prints in SpreadCycle and would be released for the switch to StealthChop (StallGuard works only there) and again for the switch back after Z is homed, and the axis can drop while unpowered",
+                s.name
+            ),
+            Some(format!(
+                "home Z on a switch or probe, or run stepper `{}` in `driver-mode \"stealthchop\"` (then nothing is released)",
+                s.name
+            )),
+        );
+        return None;
+    }
     if let Some(i) = rs.current {
         if ax == Axis::Z {
             // Every motor of the axis is released for the current change

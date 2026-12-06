@@ -2180,10 +2180,12 @@ fn sensorless_homing_current() {
     assert_eq!(c.axis(Axis::X).stall.as_ref().unwrap().current, Some(0.85));
 }
 
-/// `current=` on a Z stall axis is refused (every Z motor would be
-/// released for the current change, after Z is marked homed too: the bed
-/// or gantry may drop; ksk-cibe). Z sensorless without `current=` is not
-/// refused by this check.
+/// A Z stall axis whose homing would release a Z motor is refused (the
+/// bed or gantry may drop while it is unpowered; ksk-cibe): `current=`
+/// (every Z motor released for the current change, and again for the
+/// restore after Z is marked homed), or a DIAG stepper in SpreadCycle
+/// (released for the switch to StealthChop and back). A StealthChop DIAG
+/// stepper without `current=` releases nothing and is accepted.
 #[test]
 fn sensorless_homing_current_on_z_is_refused() {
     let z = |endstop: &str| {
@@ -2205,11 +2207,57 @@ fn sensorless_homing_current_on_z_is_refused() {
         ),
         "{e:?}"
     );
+    // Without `current=` a SpreadCycle DIAG stepper is still released for
+    // the switch to StealthChop (and back after Z is marked homed): refused
+    // too (ksk-cibe).
     let e = errors(
         "stall-z-no-cur",
         &[("p.kdl", &z("endstop stall=\"z-rear\" threshold=50"))],
     );
-    assert!(!has(&e, "on a Z stall axis"), "{e:?}");
+    assert!(
+        has(
+            &e,
+            "sensorless homing on stepper `z-rear` is not supported: it prints in SpreadCycle and would be released"
+        ),
+        "{e:?}"
+    );
+    assert!(!has(&e, "homing `current="), "{e:?}");
+    // A StealthChop DIAG stepper without `current=` releases nothing (its
+    // StallGuard settings are written at bring-up): accepted.
+    // (Without the Z probe, z-tilt and bed-mesh need: drop them.)
+    let mut src =
+        z("endstop stall=\"z-rear\" threshold=50").replace("    probe-offset x=0 y=0\n", "");
+    for block in ["\nz-tilt {", "\nbed-mesh {"] {
+        let i = src.find(block).unwrap();
+        let j = i + src[i..].find("\n}\n").unwrap() + 2;
+        src.replace_range(i..j, "");
+    }
+    let i = src.find("stepper \"z-rear\"").unwrap();
+    let j = i + src[i..].find("driver-mode \"spreadcycle\"").unwrap();
+    let quiet = format!(
+        "{}driver-mode \"stealthchop\"{}",
+        &src[..j],
+        &src[j + "driver-mode \"spreadcycle\"".len()..]
+    );
+    let c = load("stall-z-stealth", &[("p.kdl", &quiet)]).unwrap();
+    let st = c.axis(Axis::Z).stall.as_ref().unwrap();
+    assert_eq!(c.steppers[st.stepper].name, "z-rear");
+    assert_eq!(st.current, None);
+    // Still refused with `current=` (every Z motor would be released).
+    let e = errors(
+        "stall-z-stealth-cur",
+        &[(
+            "p.kdl",
+            &quiet.replace("threshold=50", "threshold=50 current=0.3"),
+        )],
+    );
+    assert!(
+        has(
+            &e,
+            "homing `current=0.3` on a Z stall axis is not supported"
+        ),
+        "{e:?}"
+    );
 }
 
 fn trident_text() -> String {

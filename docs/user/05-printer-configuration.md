@@ -201,7 +201,10 @@ tune it at the current you home with. `current=` lowers the current of all
 the axis's motors (both belt motors on CoreXY) for the homing, which also
 softens the knock at the end. It must not be above the motors'
 `run-current` and is not accepted on Z (the Z motors would be switched off
-briefly for the change, and the bed or gantry could drop). Every exit of
+briefly for the change, and the bed or gantry could drop). For the same
+reason sensorless homing on Z needs its stepper in
+`driver-mode "stealthchop"`: a SpreadCycle stepper is switched off briefly
+to switch it to StealthChop for the homing. Every exit of
 the homing (done, failed, cancelled) restores `run-current`. If the restore fails the machine
 faults, and after `recover` it needs a `reload` (the drivers are set up
 again) before the motors can be enabled.
