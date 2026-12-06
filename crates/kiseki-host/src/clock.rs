@@ -13,6 +13,9 @@
 use kiseki_proto::{Tick, extend_tick};
 use std::time::{Duration, Instant};
 
+/// Exchanges [`ClockModel::recent_rtt`] takes its median over.
+pub const RECENT_RTT_SAMPLES: usize = 5;
+
 /// Extends wrapping 32-bit ticks to monotonic 64-bit ticks. Correct as long
 /// as consecutive observations are less than 2^31 ticks apart.
 #[derive(Debug, Clone, Copy, Default)]
@@ -136,6 +139,22 @@ impl ClockModel {
     /// Least round-trip time in the model's window.
     pub fn min_rtt(&self) -> Option<Duration> {
         self.obs.iter().map(|o| o.rtt).min()
+    }
+
+    /// Round trip a request is expected to take now: the median of the
+    /// newest [`RECENT_RTT_SAMPLES`] exchanges, never below
+    /// [`Self::min_rtt`]. Follows a link that slowed after the least round
+    /// trip was seen within a few samples, and one outlier does not move it
+    /// (start leads count it per segment request, review of ksk-6kxy).
+    pub fn recent_rtt(&self) -> Option<Duration> {
+        let n = self.obs.len().min(RECENT_RTT_SAMPLES);
+        let mut v: Vec<Duration> = self.obs[self.obs.len() - n..]
+            .iter()
+            .map(|o| o.rtt)
+            .collect();
+        v.sort();
+        let med = *v.get(v.len() / 2)?;
+        Some(self.min_rtt().map_or(med, |m| med.max(m)))
     }
 
     /// Number of observations.
@@ -388,6 +407,34 @@ mod tests {
             check(&m, t + 0.5, &mut worst);
         }
         println!("worst error / stated bound: {worst:.3}");
+    }
+
+    /// `recent_rtt` follows a link that slowed within a few samples (the
+    /// least round trip stays at the old value for the whole window), and
+    /// one slow outlier does not move it.
+    #[test]
+    fn recent_rtt_follows_a_slower_link_and_ignores_one_outlier() {
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(1_000_000, &c);
+        assert_eq!(m.recent_rtt(), None);
+        let t0 = c.now();
+        let mut k = 0u32;
+        let mut add = |m: &mut ClockModel, rtt_ms: u64| {
+            let sent = t0 + Duration::from_millis(100 * u64::from(k));
+            m.add(sent, k * 100_000, sent + Duration::from_millis(rtt_ms));
+            k += 1;
+        };
+        for _ in 0..20 {
+            add(&mut m, 1);
+        }
+        add(&mut m, 200);
+        assert_eq!(m.recent_rtt(), Some(Duration::from_millis(1)));
+        for n in 1..=5 {
+            add(&mut m, 40);
+            let want = if n >= 2 { 40 } else { 1 };
+            assert_eq!(m.recent_rtt(), Some(Duration::from_millis(want)), "{n}");
+        }
+        assert_eq!(m.min_rtt(), Some(Duration::from_millis(1)));
     }
 
     #[test]

@@ -183,6 +183,7 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-config/tests/config.rs` | printer config: both examples, include/replace/remove, error messages with locations and suggestions |
 | `crates/kiseki-machine/tests/planner.rs` | trapezoid -> order-2 segments exactly (cartesian, CoreXY) within the rounding bound, ends at rest, wire limit |
 | `crates/kiseki-machine/tests/bringup.rs` | board-hash mismatch, missing device, driver not answering, state machine, background clock service |
+| `crates/kiseki-machine/tests/slow_uplink.rs` | enable, homing and a move with 20 and 40 ms up-links on one or both devices, and with an up-link that slows after enable (the start lead counts each device's recent round trip per request) |
 | `crates/kiseki-machine/tests/machine.rs` | both example printers end to end on the sim: home, square, diagonal; sim motors == host == kinematic targets |
 | `crates/kiseki-machine/tests/motion.rs` | cross-device start/end skew vs stated bound, device vanishing mid-move, homing outcomes, relayed 4-Z reference accuracy |
 | `crates/kiseki-gcode` (`src/lib.rs`, `tests/gcode.rs`) | G-code parsing (slicer lines, unknown commands); `configs/printers/square.gcode` and `configs/printers/small-print.gcode` (extrusion, G92, M83, policies) on the sim |

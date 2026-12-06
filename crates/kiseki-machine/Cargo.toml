@@ -158,5 +158,9 @@ name = "liveness"
 required-features = ["sim"]
 
 [[test]]
+name = "slow_uplink"
+required-features = ["sim"]
+
+[[test]]
 name = "planner_golden"
 required-features = ["sim"]

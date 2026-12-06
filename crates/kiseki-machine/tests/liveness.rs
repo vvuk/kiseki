@@ -115,8 +115,8 @@ fn idle_usb_and_can_session_holds_ten_minutes() {
     let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
     let mut so = sim_opts([100.0, 150.0, 10.0]);
     slow(&mut so);
-    // A 40 ms up-link from this toolhead fails the bring-up's enable
-    // with the default timeout as well: 6 ms here.
+    // 6 ms here (a 40 ms up-link failed the enable before ksk-6kxy;
+    // `slow_uplink.rs` covers that).
     so.delay_up = vec![Duration::from_millis(6)];
     idle_ten_minutes("liveness-corexy-p2p", &text, so);
     let mut so = sim_opts([100.0, 150.0, 10.0]);

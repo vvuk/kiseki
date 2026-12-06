@@ -1480,8 +1480,11 @@ impl Inner {
             }
         }
         let clk = self.clock();
-        let n_streams = self.motors.len();
-        let need = self.req_cost.saturating_mul(3 * n_streams as u32) + Duration::from_millis(20);
+        // One start request per motor before the epoch. The round-trip
+        // floor in `start_lead` is defensive here: after enable has measured
+        // `req_cost` no test fails without it (review of ksk-6kxy, note 9:
+        // 40 and 60 ms up-links on the Ender and the CoreXY).
+        let need = self.start_lead(self.motors.iter().map(|m| (m.device, 1)));
         let lead = self.opts.lead.max(need);
         let epoch = clk.now() + lead;
         let mut rdevs = Vec::new();

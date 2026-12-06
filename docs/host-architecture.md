@@ -522,8 +522,28 @@ a 1 s timeout; device-side expiry, off, disconnect, reconnect).
   clock rate; speed capped by each moving motor's device step limit,
   `Capabilities::max_steps_per_tick`), and sends them with one host start
   instant converted to each device's tick through its clock model.
-* The lead is `lead` (100 ms) or more: 3 x the measured cost per request x
-  the requests sent up front + 20 ms. Every motor's start goes out first;
+* The lead is `lead` (100 ms) or more: 3 x the cost per request x the
+  requests sent up front + 20 ms. A request costs the measured host time
+  per request (an average learned from earlier moves, 2 ms before the
+  first), but at least the device's recent round trip (its clock model's
+  `recent_rtt`: the median of the newest 5 clock samples, 0.5 s at the
+  100 ms clock interval, never below the least in the 64-sample window):
+  the requests are sequential and each waits for its reply, so a slow
+  up-link costs its round trip per request from the first move on
+  (ksk-6kxy: with the 2 ms start value a 20 ms up-link underran the
+  enable's first move, the microstep alignment, on one board or two). The
+  print-time queue's runs (one start per motor) and the triggered moves
+  (every member's segments, `kiseki-host` `trigger.rs`) take the same
+  round-trip floor. Limits: a link that slows **within the last half
+  second** before a move is not yet in the figure, and while slow and fast
+  samples mix in the window the clock model's quality check may refuse a
+  homing ("clock model too poor"); both end safe (a refusal, or a
+  "segments reached the devices after the start time" fault). **With a
+  heater on**, the up-front send phase (requests x round trip) runs
+  without heater service: above about 80 ms up-link on two boards or
+  150 ms on one, enable ends in a device `HeaterDeadline` fault (heaters
+  off) instead of a "link too slow" refusal; up to 60 ms (two boards) and
+  100 ms (one board) it reaches Ready (bean ksk-tsah). Every motor's start goes out first;
   if the very first start is already in the past (nothing runs yet) the
   move is retried with twice the lead (3 times); a later start or segment
   arriving late faults.

@@ -4916,6 +4916,31 @@ impl Inner {
         })
     }
 
+    /// The lead a move needs to send `(device, requests)` before its start:
+    /// three times the requests' cost plus 20 ms. A request costs the
+    /// measured host time per segment request (`req_cost`, an average
+    /// learned from earlier moves), but at least that device's recent
+    /// round trip (its clock model's [`kiseki_host::clock::ClockModel::recent_rtt`],
+    /// the median of the newest samples, so a link that slowed after
+    /// bring-up counts too): the requests are sequential,
+    /// each waits for its reply, so a slow up-link (a CAN adapter, a relay
+    /// device) costs its round trip per request even before any move has
+    /// taught `req_cost` (ksk-6kxy: a 20 ms up-link underran the enable's
+    /// first move with the initial 2 ms).
+    pub(crate) fn start_lead(&self, requests: impl Iterator<Item = (usize, usize)>) -> Duration {
+        let mut need = Duration::ZERO;
+        for (d, n) in requests {
+            let rtt = self
+                .devs
+                .get(d)
+                .and_then(|dv| dv.clock.recent_rtt())
+                .unwrap_or_default();
+            let per = self.req_cost.max(rtt);
+            need = need.saturating_add(per.saturating_mul(3 * n as u32));
+        }
+        need + Duration::from_millis(20)
+    }
+
     /// Send one segment of stream `k`; `Ok(false)` if the queue was full.
     fn send_next(&mut self, st: &mut Stream) -> Result<bool, Lost> {
         let (d, motor) = (self.motors[st.motor].device, self.motors[st.motor].index);
@@ -4975,8 +5000,11 @@ impl Inner {
         } = p;
         // Lead: the configured one, or longer when this many requests need
         // it at the measured cost per request.
-        let up_front: usize = streams.iter().map(|s| s.segs.len().min(s.depth)).sum();
-        let need = self.req_cost.saturating_mul(3 * up_front as u32) + Duration::from_millis(20);
+        let need = self.start_lead(
+            streams
+                .iter()
+                .map(|s| (self.motors[s.motor].device, s.segs.len().min(s.depth))),
+        );
         let mut lead = self.opts.lead.max(need);
         let mut start_at;
         let mut tries = 0;

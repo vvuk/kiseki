@@ -189,6 +189,10 @@ pub struct TriggeredMove {
     /// Keepalive (used only when the group spans devices).
     pub keepalive: Keepalive,
     /// Time from arming to the stream start (covers queuing the move).
+    /// [`run`] lengthens it to three times the members' segment requests
+    /// at each device's least measured round trip plus 20 ms when that is
+    /// more (the requests are sequential: a slow up-link costs its round
+    /// trip per segment, ksk-6kxy).
     pub lead: Duration,
     /// How long to wait after the planned end for a late trigger or stop
     /// report before disarming.
@@ -830,7 +834,16 @@ where
         .get(sensor)
         .map(|d| d.client.clock().clone())
         .unwrap_or_default();
-    let start_at = clk.now() + mv.lead;
+    // The segment requests go one after the other, each waiting for its
+    // reply: at least a round trip each (ksk-6kxy).
+    let need = mv
+        .motors
+        .iter()
+        .fold(Duration::from_millis(20), |acc, spec| {
+            let rtt = devs[spec.device].clock.recent_rtt().unwrap_or_default();
+            acc.saturating_add(rtt.saturating_mul(3 * spec.segments.len() as u32))
+        });
+    let start_at = clk.now() + mv.lead.max(need);
     let mut end_at = start_at;
     for (m, spec) in members.iter_mut().zip(&mv.motors) {
         mv.aborted()?;
