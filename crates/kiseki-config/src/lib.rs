@@ -3086,7 +3086,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         );
     }
     let probing = raw_probing.unwrap_or_default();
-    let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &probing, &mut e);
+    let z_tilt = ztilt::resolve(
+        raw_ztilt,
+        &steppers,
+        &axes,
+        &probing,
+        eddy_probe.as_ref(),
+        &mut e,
+    );
     let has_mesh = raw_mesh.is_some();
     let bed_mesh = mesh::resolve(raw_mesh, &axes, eddy_probe.as_ref(), &probing, &mut e);
     // `probe.at` with the eddy probe as the Z endstop reads at the

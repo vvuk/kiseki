@@ -53,6 +53,7 @@ every motor and input exists, and that each driver answers.
 | `configs/printers/ender3-skr-mini-eddy.kdl` | A real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device that homes Z. |
 | `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: Manta M8P V2.0 on USB, three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless X and Y. |
 | `configs/sim/trident-manta-extras.kdl` | The Trident plus simulator-only fans, sensors and a case light. |
+| `configs/sim/trident-eddy.kdl` | The Trident with an eddy probe on the EBB36's I2C header as the Z endstop instead of its switch probe: Z tilt with the eddy probe on the simulator (a test fixture, not a hardware config). |
 | `configs/sim/corexy-4z-ebb36.kdl` | Simulator only: CoreXY, four Z motors, EBB36 toolhead. |
 | `configs/sim/sovol-zero-sim.kdl` | Simulator only: a fast CoreXY (1200 mm/s). |
 
@@ -354,6 +355,33 @@ bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-en
 `probing` holds the settings every probing procedure shares. `bed-mesh`
 defines the grid and the fade heights. `z-tilt` lists the pivot of each Z
 motor and the probe points; `trident-manta-ebb36.kdl` has an example.
+
+Z tilt works with a switch probe or with the eddy probe as the Z endstop
+(see `configs/sim/trident-eddy.kdl`). With the eddy probe the points are
+read without touching the bed, at `probing { lift }`, and the coil
+measures at point + the probe's `offset`. Z must home at an
+`xy-position` (where the coil goes), and the config checks that every
+reading of a bed tilted by up to `max-correction` stays inside the
+calibration (`lift` plus or minus a depth worked out from the pivots must
+stay within 0.5 mm .. `calibrate { height }`), and that `lift` clears a
+racked bed while travelling (`lift` at least `max-skew` + 1 mm). If it
+refuses, the message gives the `lift` range that fits. A small `lift`
+(3 mm on the simulated Trident) with a modest `max-correction` (1) is
+what fits a 5 mm calibration ([config reference](../config.md#z-tilt)).
+The real Trident's limits (`max-correction 2`, `max-total-correction 4`,
+`max-skew 4`) do not fit a 5 mm calibration: they need `lift 5` and a
+calibration to about 6.4 mm (7 mm without a `bed-mesh`). Either lower
+the limits (for example 1.5 / 3 / 3 with `lift 4` and a 5 mm
+calibration) or calibrate the coil higher, if it reads usefully that
+far.
+
+With the eddy probe, measure each Z stepper's `pivot` X/Y to within a few
+mm (move the coil over each screw and read the position). After the
+corrections Z tilt re-homes from a bed shift it predicts from the pivots;
+pivots 10 mm off cost about 0.1 mm (0.2 mm with the Trident's limits) of
+the 0.5 mm safety margin above the bed if the coil fails at that moment
+(more at a homing point outside the pivot triangle). A bed that flexes
+instead of tilting rigidly is not covered.
 
 ### Live G-code offset
 

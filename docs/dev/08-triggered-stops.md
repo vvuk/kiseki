@@ -158,7 +158,9 @@ switch probe's triggered descents, or the eddy probe's stationary readings
 at the lift height; one measurement, the bed surface Z, for `probe-at`,
 Z tilt and the bed mesh), **Z tilt** (`ztilt.rs`: measure three or more
 points, compute each Z motor's correction, move the motors individually,
-repeat, home Z again) and **bed mesh** (`mesh.rs`: measure a grid, then
+repeat, home Z again; with either probe kind, and with the eddy probe Z
+is unhomed before that homing so the approach is not bounded by the stale
+Z) and **bed mesh** (`mesh.rs`: measure a grid, then
 compensate Z bilinearly with fade).
 
 ## The eddy probe path

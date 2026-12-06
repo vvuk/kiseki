@@ -54,7 +54,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | extruder: direction, steps per mm, 100 mm of filament fed | Run. |
 | G-code motion | Run: moves from the console and printed files with extrusion. |
 | Z homing with the Eddy USB | Run, with an earlier stepped approach: 60 homings at 3 and 5 mm/s. The current continuous approach has not run on hardware. Overshoot and stop latency were not measured. |
-| sensorless homing, Z tilt, bed mesh, input shaping, pressure advance | **Never run.** |
+| sensorless homing, Z tilt (switch or eddy probe), bed mesh, input shaping, pressure advance | **Never run.** Eddy Z tilt: simulator only (hardware tests 290, 291). |
 | CoreXY | **Never run.** |
 
 ## Thermal

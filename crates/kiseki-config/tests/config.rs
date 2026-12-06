@@ -2373,6 +2373,132 @@ fn z_tilt_diagnostics() {
     assert!(has(&e, "at least three Z motors"));
 }
 
+/// The simulated eddy Trident (`configs/sim/trident-eddy.kdl`) with `edit`
+/// applied, next to the real Trident config it includes.
+fn eddy_trident(test: &str, edit: impl Fn(String) -> String) -> Result<PrinterConfig, Error> {
+    let t = std::fs::read_to_string(root().join("configs/sim/trident-eddy.kdl"))
+        .unwrap()
+        .replace("../printers/trident-manta-ebb36.kdl", "trident.kdl");
+    let e = edit(t.clone());
+    load(
+        test,
+        &[("printer.kdl", &e), ("trident.kdl", &trident_text())],
+    )
+}
+
+fn eddy_trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
+    match eddy_trident(test, edit) {
+        Ok(_) => panic!("{test}: expected errors"),
+        Err(e) => {
+            println!("{e}");
+            e.0
+        }
+    }
+}
+
+/// Z tilt with the eddy probe as the Z endstop (bed probing slice b): the
+/// fixture loads (coil offset, no descent-floor check), and each eddy rule
+/// refuses: no `xy-position`, a coil point outside the X/Y limits, the
+/// travel clearance above Z 0, the reading window (both ends), and the
+/// lift above position-max.
+#[test]
+fn z_tilt_with_the_eddy_probe() {
+    let c = eddy_trident("zte-ok", |t| t).unwrap();
+    let t = c.z_tilt.as_ref().unwrap();
+    assert_eq!(c.probe_xy_offset(), (0.0, 20.0));
+    assert_eq!(c.axis(Axis::Z).probe_offset, None);
+    let d = t.probe_depth((150.0, 100.0), (0.0, 20.0));
+    assert!(d > 0.5 && d < 1.0, "{d}");
+    // The switch descent floor is not an eddy rule: homing far from the
+    // pivots' centre (which the switch Trident refuses, `zt-floor`) only
+    // widens the window.
+    let c = eddy_trident("zte-far-home", |t| {
+        t.replace("xy-position 150 100", "xy-position 150 40")
+    })
+    .unwrap();
+    let t = c.z_tilt.as_ref().unwrap();
+    assert!(t.probe_depth((150.0, 40.0), (0.0, 20.0)) > d);
+    // Z homing in place: refused for Z tilt (and the mesh).
+    let e = eddy_trident_errors("zte-no-xy", |t| {
+        t.replace("        xy-position 150 100\n", "")
+    });
+    assert!(has(
+        &e,
+        "z-tilt with the eddy probe needs Z homing toward the bed on the probe at an `xy-position`"
+    ));
+    // A coil point outside the X/Y limits (nozzle Y 290, coil Y 310).
+    let e = eddy_trident_errors("zte-coil-out", |t| {
+        t.replace("point 150 240", "point 150 290")
+    });
+    assert!(has(
+        &e,
+        "for point X150 Y290 (nozzle) the eddy coil is at X150 Y310, outside the X/Y limits"
+    ));
+    // A nozzle point outside: the hint names the coil.
+    let e = eddy_trident_errors("zte-nozzle-out", |t| {
+        t.replace("point 290 40", "point 310 40")
+    });
+    assert!(has(&e, "point X310 Y40 (nozzle) is outside the X/Y limits"));
+    assert!(has(
+        &e,
+        "the eddy coil measures at point + the eddy-probe `offset` (here X310 Y60)"
+    ));
+    // Travel clearance: lift 3 needs max-skew at most 2.
+    let e = eddy_trident_errors("zte-clearance", |t| {
+        t.replace("max-skew 2\n", "max-skew 2.5\n")
+    });
+    assert!(has(
+        &e,
+        "z-tilt: probing lift 3 is only 3 mm above the bed at the homing point (Z 0), less than the largest racking 2.5"
+    ));
+    // The reading window, top: a lower calibration.
+    let e = eddy_trident_errors("zte-window-top", |t| {
+        t.replace("        height 5\n", "        height 3.5\n")
+    });
+    assert!(has(
+        &e,
+        "z-tilt: probing lift 3 (the eddy reading height) +- 0.69 mm"
+    ));
+    assert!(has(&e, "must stay within 0.5..3.5 mm"));
+    assert!(has(
+        &e,
+        "set `probing { lift }` between 1.2 and 2.8 mm, or raise `calibrate { height }` and recalibrate"
+    ));
+    // The reading window, bottom: homing far from the pivots' centre
+    // (coil at X10 Y-40) with max-correction 2 widens it to 3.08 mm, past
+    // the lift 3 (the clearance still holds: max-skew 2; a calibration up
+    // to 10 mm keeps the top inside).
+    let e = eddy_trident_errors("zte-window-bottom", |t| {
+        t.replace("xy-position 150 100", "xy-position 10 -40")
+            .replace("max-correction 1\n", "max-correction 2\n")
+            .replace("        height 5\n", "        height 10\n")
+    });
+    assert!(
+        has(
+            &e,
+            "z-tilt: probing lift 3 (the eddy reading height) +- 3.08 mm"
+        ),
+        "{e:?}"
+    );
+    assert!(
+        has(&e, "set `probing { lift }` between 3.59 and 6.91 mm"),
+        "{e:?}"
+    );
+    // The same with the calibration to 6 mm: no lift fits.
+    let e = eddy_trident_errors("zte-window-none", |t| {
+        t.replace("xy-position 150 100", "xy-position 10 -40")
+            .replace("max-correction 1\n", "max-correction 2\n")
+            .replace("        height 5\n", "        height 6\n")
+    });
+    assert!(
+        has(
+            &e,
+            "no lift fits: raise `calibrate { height }` to at least 6.67 mm"
+        ),
+        "{e:?}"
+    );
+}
+
 /// One `ranged` rule for every node: 0 is accepted only where it means
 /// something. The eddy probe already accepts `calibrate { settle-ms 0 }`
 /// (no wait after a step). Every other key, `probing { settle-ms }`

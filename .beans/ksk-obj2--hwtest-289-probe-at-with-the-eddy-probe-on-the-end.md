@@ -1,6 +1,6 @@
 ---
 # ksk-obj2
-title: 'hwtest 282: probe-at with the eddy probe on the Ender 3 (ksk-owpg)'
+title: 'hwtest 289: probe-at with the eddy probe on the Ender 3 (ksk-owpg)'
 status: todo
 type: task
 created_at: 2026-12-06T22:10:31Z

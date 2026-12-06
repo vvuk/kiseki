@@ -746,7 +746,7 @@ impl Inner {
 
     /// Set axis `axis`'s position to `value` where the motors stand
     /// (every motor of the axis moves only this axis: Z).
-    fn set_axis_here(&mut self, axis: Axis, value: f64) {
+    pub(crate) fn set_axis_here(&mut self, axis: Axis, value: f64) {
         for (i, m) in self.motors.iter_mut().enumerate() {
             let r = self.kin.row(i);
             if r[axis.index()] != 0.0 {

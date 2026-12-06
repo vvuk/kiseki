@@ -123,6 +123,18 @@ fn spread(v: &[f64]) -> f64 {
     max - min
 }
 
+/// In the message of an eddy reading outside the calibrated range: the bed
+/// there lies outside the reading window, beyond what the procedure can
+/// measure ([`out_of_window`]).
+pub(crate) const OUT_OF_WINDOW: &str = "outside the eddy reading window";
+
+/// Did a measurement fail because an eddy reading was outside the
+/// calibrated range (the bed too far from its height at the homing point),
+/// as opposed to a sensor error, a far reading or noise?
+pub(crate) fn out_of_window(e: &MachineError) -> bool {
+    matches!(e, MachineError::Probe(m) if m.contains(OUT_OF_WINDOW))
+}
+
 fn probe_err(msg: impl Into<String>) -> MachineError {
     MachineError::Probe(msg.into())
 }
@@ -510,7 +522,9 @@ impl Inner {
     /// `settle-ms`, then `samples` stationary readings of `dwell-ms` at
     /// the lift height: each the bed surface Z (toolhead Z - the
     /// calibrated height). Nothing moves. Refused on any error sample, any
-    /// far sample, a height outside the calibrated range, no samples.
+    /// far sample, a height outside the calibrated range (the message
+    /// contains [`OUT_OF_WINDOW`] and how far the bed at least lies from
+    /// its height at the homing point), no samples.
     fn eddy_samples(
         &mut self,
         op: &str,
@@ -518,6 +532,11 @@ impl Inner {
     ) -> Result<Vec<f64>, MachineError> {
         self.wait_serviced(Duration::from_secs_f64(t.settle_ms / 1000.0))?;
         let z = self.toolhead()[2];
+        let (h_lo, h_hi) = self
+            .eddy_probe
+            .as_ref()
+            .and_then(|p| p.map.as_ref())
+            .map_or((0.0, 0.0), |m| (m.h_lo, m.h_hi));
         let mut samples = Vec::new();
         for _ in 0..t.samples {
             let m = match self.eddy_probe_measure(Duration::from_secs_f64(t.dwell_ms / 1000.0)) {
@@ -541,12 +560,16 @@ impl Inner {
             match m.height {
                 Some(MapHeight::Height(v)) => samples.push(z - v),
                 Some(MapHeight::BelowRange) => {
-                    return Err(bad("below the calibrated range (the bed is very close)"));
+                    return Err(bad(&format!(
+                        "the bed is very close: the bed there is more than {:.2} mm higher than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
+                        z - h_lo
+                    )));
                 }
                 Some(MapHeight::AboveRange) => {
-                    return Err(bad(
-                        "above the calibrated range (no bed in reach, or far below)",
-                    ));
+                    return Err(bad(&format!(
+                        "no bed in reach, or the bed there is more than {:.2} mm lower than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
+                        h_hi - z
+                    )));
                 }
                 None => return Err(bad("not calibrated")),
             }

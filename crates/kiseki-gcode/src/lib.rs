@@ -380,7 +380,8 @@ pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
             points,
             spread,
         } => format!(
-            "z-tilt: probe pass {round}: {} -> spread {spread:.4} mm",
+            "z-tilt: probe pass {round} ({} probe): {} -> spread {spread:.4} mm",
+            points.first().map_or("no", |p| p.kind.as_str()),
             points
                 .iter()
                 .map(|p| format!("X{:.1} Y{:.1} z={:.4}", p.probe.0, p.probe.1, p.z))

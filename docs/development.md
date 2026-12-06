@@ -149,9 +149,10 @@ bound and has a recorded failure under parallel load.
 | **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
 | **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
 | **serial step:** `kiseki-host` unit test `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` (a few ms latency bound) | the same |
+| `kiseki-machine` `ztilt_eddy`: `noise_near_the_tolerance_never_reads_as_divergence`, `eddy_stream_stale_or_erroring_during_a_pass`, `no_path_after_a_correction_goes_below_the_homed_approach_floor` | Z tilt, probing at a point, the eddy probe readings |
 | `kiseki-gcode` `safety`: `motion_thread_panic_faults_and_turns_heaters_off`, `service_thread_panic_faults_and_turns_heaters_off`, `abort_during_m109_turns_heaters_off` | fault handling, panics in machine threads, halting, heater-off on abort (`kiseki-machine` supervision, the G-code heater waits) |
 | `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
-| `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example |
+| `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print`, `trident_eddy_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example and the simulated eddy Trident |
 | `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
 | `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |
 | **serial step:** `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |

@@ -808,7 +808,7 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/eddy_probe.rs`):
 | hazard | mechanism | bound |
 |---|---|---|
 | start reading implausible for the calibration | refused before any motion: a numeric reading must lie within one calibrated span (`f_hi - f_lo`) below the calibration's lowest or above its highest frequency (`plausible_start`); far (amplitude-high) is plausible; an error reading was already refused | no motion |
-| reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the far move runs to the end of the Z travel plus `2 x retract` (or `home-max-approach` when set) and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | **not bounded short of the Z travel** with Z unhomed (accepted trade-off above); the homed floor with Z homed |
+| reading never in range (always far, or numeric above the range: no metal, lifted coil, stuck far value) | with Z unhomed the far move runs to the end of the Z travel plus `2 x retract` (or `home-max-approach` when set) and the machine faults; with Z homed the existing floor (`trigger height - 1.5 mm` of the known Z, at least 0.3 mm) | **not bounded short of the Z travel** with Z unhomed (accepted trade-off above); the homed floor with Z homed (also the re-homing after Z tilt corrections, which keeps Z homed with its reference shifted by the predicted bed shift: "Z tilt with the eddy probe") |
 | reading enters the range during the far move, then does not follow the bed | the far move stops at the range entry height; the stationary reading after it must be inside the range (far or above the range: fault) | the entry stop's overshoot (about 0.05 mm at 5 mm/s), then the step checks below |
 | reading in range but not following the bed (frozen value, coil lifted mid-approach) | below the entry height the approach is a series of steps of at most 1 mm and at most half the trigger height, each with the device trigger armed, and of at most a **third of the trigger height once the last in-range height is within two steps of it** (`approach_step_at`, fix round); between steps a stationary 20 ms reading; once a height is in range, every step of `d` mm must lower it by at least `0.5 d` (and at most `2 d + 0.1 mm`, below), and it may not go back to far (`approach_progress`); else stop and fault | a freeze during a step can pass that step's check (the step really moved the height at least `0.5 d` before it froze) and let one more step run: the worst case is `trig - 0.5 d1 - d2` above the bed. With near-trigger steps of `trig / 3` that is at least **half the trigger height** (1.0 mm on the Ender 3; the review measured 0.60 mm with 1 mm steps before the fix) **minus the noise on the reading that sets `prev`**, which subtracts directly: there is no margin beyond that (an optional `trig / 4` near step would buy some, not built). Simulated, noise-free, over six start heights (the phase of the steps) x freeze points every 0.05 mm from 2.75 mm down to the trigger height: lowest stop 1.110 mm (the delta review's dense sweep; the earlier 1.33 mm was a coarse-sweep artefact) |
 | Z steps longer than the config believes (a wrong `rotation-distance` or microsteps) | once in range, a step of `d` mm may lower the height by at most `2 d + 0.1 mm` (`APPROACH_MAX_RATIO`), else stop and fault ("check the Z `rotation-distance`") | caught when two in-range readings exist below the entry height (steps up to about 3x too long); a far start is one move that the device stops at the entry height whatever the step length, and steps much longer jump from the entry to past the trigger in one step: the device trigger still stops Z at the trigger height (homing is then right), but **every millimetre bound here (the travel bound, 1 mm steps, the lifts) is in believed millimetres**. Precondition: rotation distance verified with a ruler (hardware test 191) |
@@ -1043,13 +1043,11 @@ it: `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl -
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
-> Built (ksk-owpg, [bed-probing-proposal.md](bed-probing-proposal.md)
-> slice a): these readings are the eddy side of the one bed measurement
-> (`crates/kiseki-machine/src/probe.rs`, `Inner::measure_bed`) that the
-> mesh and `probe-at` share; Z tilt with the eddy probe is slice b (not
-> built). The proposal also notes that "Simulator" below is out of date:
-> the coil's height follows the bed model (`Bed::gap`: tilt, surface, Z
-> motors at the pivots), not the toolhead Z.
+> Built ([bed-probing-proposal.md](bed-probing-proposal.md), slices a
+> and b, ksk-owpg and ksk-61mc): these readings are the eddy side of the
+> one bed measurement (`crates/kiseki-machine/src/probe.rs`,
+> `Inner::measure_bed`) that the mesh, `probe-at` and Z tilt share ("Z
+> tilt with the eddy probe" below).
 
 The bed mesh ([host-architecture.md](host-architecture.md), "Bed mesh";
 config `probing` and `bed-mesh`) with the eddy probe as the Z endstop
@@ -1094,6 +1092,30 @@ temperature. Simulator: the eddy probe sees `SimOptions::bed_tilt` and
 matches the injected surface within 1 µm (two 100 ms readings per point).
 Nothing of this has run on hardware (hardware test 146).
 
+## Z tilt with the eddy probe (implemented, PROPOSED, ksk-61mc)
+
+`Z_TILT_ADJUST` with the eddy probe as the Z endstop
+([host-architecture.md](host-architecture.md) "Z tilt", "With the eddy
+probe"; config [config.md](config.md) "Z tilt"): each point is the
+stationary reading above (no descent), at the coil (point + `offset`),
+relative to the bed under the coil at the Z homing `xy-position`. The
+config keeps every reading of a bed within one round's `max-correction`
+inside the calibration (`lift +- D` within 0.5..`calibrate { height }`,
+`D` from the pivot geometry); a reading outside the calibrated range at
+run time is refused ("level it by hand first") and undoes the run's
+corrections when there were any. After corrections Z stays homed, its
+reference shifted by the bed shift the corrections predict under the
+coil's homing point (the plane through the pivots' applied totals there),
+and is homed again by the procedure above ("Z homing") with Z homed: the
+approach floor (`home-trigger-height - 1.5 mm` of the shifted Z, at least
+0.3 mm, "Approach bounds") bounds every motion toward the bed, a coil
+that fails during the re-homing included (the first build unhomed Z
+first, and a far coil then ran the whole unhomed bound into the bed).
+Any re-homing failure leaves Z unhomed. Simulator: `configs/sim/trident-eddy.kdl` (the
+coil on the EBB36's I2C header, the Z motors on the Manta: the homing stop
+goes through the relay); measured numbers in host-architecture.md.
+Nothing has run on hardware (hwtests 290, 291).
+
 ## Simulator (implemented)
 
 `kiseki_sim::SimEddyProbe`: frequency `3.0 MHz + 0.3 MHz exp(-(h + 2.75 mm) /
@@ -1103,8 +1125,13 @@ clocks, amplitude-high above 8 mm nozzle height (`ahe_above_mm`: `Far`
 when tolerated, else a `Status` error), faults: missing chip, bus error,
 amplitude-low, stuck value, silent (stale). `SimConfig::probe` adds it as probe 0; `SimHandle::probe`
 gives the height source and fault hooks. The simulated printer
-(`kiseki_machine::sim`) gives the config's probe the toolhead Z minus
-`SimOptions::bed_z` as its height; `sim::model_calibration` /
+(`kiseki_machine::sim`) gives the config's probe the bed model's gap at
+the coil's X/Y (toolhead X/Y plus the probe `offset`) minus
+`SimOptions::bed_z` as its height: the plane through the Z motors' own
+positions at the `z-tilt` pivots (the toolhead Z when there is no
+`z-tilt`), plus `SimOptions::bed_tilt` and `bed_surface` (`Bed::gap`,
+the same gap a switch probe sees; `SimPrinter::bed_gap`), so a Z tilt
+correction moves what the coil reads; `sim::model_calibration` /
 `with_model_calibration` build a calibration from the model for tests and
 `--sim` only. Numbers (`crates/kiseki-machine/tests/probe.rs`, virtual
 time): a calibration run by the paper procedure fits 51 points with RMS

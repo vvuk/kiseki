@@ -873,10 +873,11 @@ tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`).
 Measuring the bed at a point is shared with the bed mesh and `probe.at`:
 `crates/kiseki-machine/src/probe.rs`, "Probe at a point" below.
 
-> [bed-probing-proposal.md](bed-probing-proposal.md): slice a (one
-> measurement for both probe kinds, `probe.at` with the eddy probe) is
-> built; Z tilt with the eddy probe (slice b) is not: the config still
-> refuses it.
+> [bed-probing-proposal.md](bed-probing-proposal.md): both slices are
+> built on the simulator: slice a (one measurement for both probe kinds,
+> `probe.at` with the eddy probe) and slice b (Z tilt with the eddy probe
+> as the Z endstop, "With the eddy probe" below). Nothing of slice b has
+> run on hardware (hwtests 290, 291).
 
 **Probe at a point** (`probe.rs`, bean ksk-owpg, PROPOSED; the one
 measurement Z tilt, the bed mesh and `Machine::probe_point` (`kiseki-cli
@@ -914,16 +915,21 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
 * **Eddy:** at `lift`, `settle-ms`, then `samples` stationary readings of
   `dwell-ms` (eddy-probe.md, "Bed mesh by static readings"); nothing
   moves while reading. Refused: a reading with errors, far, below or above
-  the calibrated range, no samples (stale stream). `depth` is ignored
-  during the readings. **Reading window**, the one rule for every eddy
+  the calibrated range, no samples (stale stream). A reading below or
+  above the calibrated range says how far the bed there at least lies
+  from its height at the homing point (`lift - h_lo`, `h_hi - lift` of the
+  calibration), that this is outside the eddy reading window, and "level
+  it by hand first" (`probe::OUT_OF_WINDOW`, which Z tilt uses to tell it
+  from a sensor error). `depth` does not change the readings. **Reading window**, the one rule for every eddy
   measurement (`kiseki_config::probing::eddy_window_problem`; checked at
   config load, for the mesh with `max-range`, for `probe-at` without a
   mesh with the probe-at depth when Z homes at an `xy-position`, and
   again by `bed_probe` before any motion): `lift - D >= 0.5` mm and
   `lift + D <= calibrate { height }`, `D` = the mesh's `max-range`, else
-  Z tilt's `max-correction`, else 1 mm. A bed up to `D` higher or lower
-  than at the homing point then reads inside the calibration, and X/Y
-  travel at `lift` keeps at least 0.5 mm over it.
+  Z tilt's `max-correction`, else 1 mm (Z tilt checks it once more with
+  its own `D`, "With the eddy probe" below). A bed up to `D` higher or
+  lower than at the homing point then reads inside the calibration, and
+  X/Y travel at `lift` keeps at least 0.5 mm over it.
 * **Switch** (the rest of this paragraph): the probe
   must read open (else "reads triggered at Z<lift> before the descent");
 then `samples` descents at `probe-speed`, each a homing-style triggered
@@ -1008,8 +1014,11 @@ when a release fails part way (the count resets only after a successful
 release). A fault after any correction, or one that left the count
 unknown, reports the corrections that stay applied. M84 in an end G-code
 makes the cap per print (config.md "Racking and headroom"). On success with any correction **Z is homed again**
-(ordinary Z homing at `xy-position`: the bed moved under the homing point);
-with nothing to correct nothing moves. On any failure after a correction
+(ordinary Z homing at `xy-position`: the bed moved under the homing point;
+with the eddy probe Z stays homed, its reference shifted by the predicted
+bed shift first, below); with nothing to correct nothing moves. If that
+homing fails, the error says the bed is levelled, which corrections stay
+applied, and Z is left unhomed (a fault during it stays a fault). On any failure after a correction
 Z is left unhomed and the message lists the corrections that stay
 applied; before any correction, Z stays homed. Refused while motion is
 queued (G-code flushes first); `Machine::abort` takes the fault path.
@@ -1017,6 +1026,83 @@ Simulator (`SimOptions::bed_tilt`, `probe_noise`): from a 1.3 mm spread
 one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 `crates/kiseki-machine/tests/ztilt.rs` and
 `crates/kiseki-gcode/tests/print.rs` (G28, Z_TILT_ADJUST, heated print).
+
+**With the eddy probe** (bed probing slice b, ksk-61mc, PROPOSED on the
+recommended options of [bed-probing-proposal.md](bed-probing-proposal.md),
+none confirmed by the user). Z tilt runs with `endstop eddy-probe=` as the
+Z endstop; everything above (rounds, plane fit, `max-correction`,
+`max-total-correction`, `max-skew`, divergence and undo, the unknown
+racking after a fault, the messages) is the same code, fed by
+`PointProbe::z` from stationary readings at `lift`. The differences:
+
+* *Measurement:* `measure_bed` with `BedProbe::Eddy`: no descent, no
+  device trigger, nothing moves toward the bed while measuring. The probe
+  X/Y is nozzle + the eddy probe's `offset` (the coil centre).
+* *Depth:* `Inner::zt_depth`: `D` = `ZTiltConfig::probe_depth(home coil
+  X/Y, offset)`, how far a probe point's bed can lie from the homing
+  point's for a first-round tilt within `max-correction` at every screw
+  (the switch config's descent-floor bound, symmetric). Before anything
+  moves the run checks `eddy_window_problem(lift, D, .., calibrate
+  height)` again (the config checks it at load) and refuses with nothing
+  corrected.
+* *A bed beyond the window:* a reading below or above the calibrated
+  range is refused at that point ("level it by hand first"). Before any
+  correction: nothing was corrected, Z stays homed. After a correction:
+  the run's corrections are undone (as a divergence) and the message
+  mentions mis-declared pivots, since a doubled tilt looks like this.
+  Any other reading failure after a correction (errors, far, stale,
+  spread) is undone too, without the pivot hint.
+* *Re-homing after corrections* (PROPOSED, `docs/bed-probing-proposal.md`
+  decision 3 (b)): Z stays homed. Its reference is first shifted by the
+  bed shift the corrections caused under the coil's homing point,
+  `ztilt::home_shift`: the plane through the pivots' applied totals (whole
+  microsteps moved; least squares with more than three pivots) at the Z
+  `xy-position`, `sum_i w_i(home) total_i` with `w` the barycentric
+  weights of the homing point among the pivots (+ = the gap there grew,
+  so logical Z rises by it). Then the ordinary eddy Z homing runs with Z
+  homed: its approach floor, `home-trigger-height - 1.5 mm` of the
+  shifted Z, at least 0.3 mm (eddy-probe.md "Approach bounds"), bounds
+  every motion toward the bed. On any path after a correction (success, a
+  coil that reads far, goes stale, errors, freezes or loses its bus at
+  any moment of the re-homing, abort, device fault) the coil comes no
+  closer to the bed than that floor (0.5 mm on the fixture) less the
+  error of the predicted shift and of the last homing (0.1 µm in the
+  simulator; on hardware the bed's departure from a rigid plane on the
+  pivots and the pivot coordinates' error times the corrections: at most
+  `max-total-correction x sum |delta w_i|`, for example 0.1 mm (fixture,
+  T 2) or 0.2 mm (real Trident, T 4) with pivots 10 mm off at X150 Y100,
+  about 1.6x that at a homing point outside the pivot triangle; table in
+  bed-probing-proposal.md; a rigid non-flat bed does not matter, a bed
+  that flexes is not bounded). The
+  shift is geometry, not `max-total-correction`: with the Trident's
+  pivots and totals within ±2 mm it is at most 0.057 mm at the fixture's
+  X150 Y100, 0.455 mm at X150 Y150, about 1.5 mm at a front corner and
+  2.4 mm at X0 Y300 (larger outside the pivot triangle). A bed off the
+  prediction by more than the floor stops at the floor and faults. Any
+  failure of the re-homing (for both probe kinds) leaves Z unhomed with
+  the corrections that stay applied listed. The switch Z homing has no
+  homed floor (its approach is the whole travel either way), so its
+  re-homing is unchanged.
+* *Faults and abort during a reading:* abort takes the fault path
+  (`z-tilt: aborted`); a device fault (any device) is seen by the service
+  in the reading loop and faults; after a correction both list the
+  corrections that stay applied and leave Z unhomed. An outside halt
+  (another client's `kiseki/halt`) during a reading discards nothing,
+  since nothing is queued then, and the run goes on.
+
+Simulator (`configs/sim/trident-eddy.kdl`, the Trident with the coil on
+the EBB36 20 mm behind the nozzle, `lift 3`, `max-correction 1`, window
+`3 +- 0.69` mm in 0.5..5): from a 0.75 mm spread one round reaches
+1.5 µm, the true gaps under the coil agree within 1.6 µm, a mesh
+afterwards spans 2.3 µm; with reading noise of ±150 Hz per conversion
+(a point's three readings spread up to 7.2 µm against `sample-tolerance`
+0.01) six runs over three tilts converge, none reads as divergence.
+Tests: `crates/kiseki-machine/tests/ztilt_eddy.rs` (every guard, the
+window before and after a correction, stale, bus and amplitude errors,
+abort, device fault and halt during a reading, the re-homing with the bed
+dropped 1.7 mm under the homing point, which a homed approach refuses at
+its floor) and `crates/kiseki-gcode/tests/mesh.rs`
+`trident_eddy_home_z_tilt_mesh_and_a_heated_print`.
 
 ### Bed mesh (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 

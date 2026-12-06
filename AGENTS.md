@@ -107,7 +107,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing |
 | `docs/*-proposal.md` | accepted designs with "as built" sections: daemon, binaries, firmware build, flash, board mode, step timing, firmware contexts, eddy calibration, G-code offset, motion shaping |
 | `docs/resonance-measurement-proposal.md` | measuring axis resonances for input shaping: ringing tower and ruler formula, accelerometer (ADXL345 over SPI) sweep and analysis: accepted; the ringing tower macros and their host support are built on the simulator (slices 1a, 1b), the analysis library is built (slice 2, tested on synthetic data; nothing drives it yet), the accelerometer sweep is not built |
-| `docs/bed-probing-proposal.md` | one "bed height at a point" measurement for both probe kinds (probe-at, bed mesh, Z tilt, later QGL) and Z tilt with the eddy probe: proposal, not built |
+| `docs/bed-probing-proposal.md` | one "bed height at a point" measurement for both probe kinds (probe-at, bed mesh, Z tilt, later QGL) and Z tilt with the eddy probe: both slices built on the simulator, not run on hardware |
 | `docs/extensions-proposal.md` | extensions (Python host process, `printer` object, lockstep virtual time) and extended G-code macros: proposal, not built |
 | `docs/extensions-and-api.md`, `docs/prior-art.md` | extension and API design (not built); Prunt and printhor compared |
 

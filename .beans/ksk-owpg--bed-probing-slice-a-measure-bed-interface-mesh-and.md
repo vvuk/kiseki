@@ -17,7 +17,7 @@ docs/bed-probing-proposal.md, slice a. New crates/kiseki-machine/src/probe.rs: B
 - [x] probe.at: kind, z meaning; kiseki-cli text; web types and fixture
 - [x] tests: existing green; switch and eddy agree on the same simulated bed; probe_point with the eddy probe (value, refusals, abort, never below lift)
 - [x] docs: host-architecture 'Probe at a point', eddy-probe 'Bed mesh by static readings', user guide probe-at
-- [x] hwtest 282 bean
+- [x] hwtest 289 bean
 
 ## Summary of Changes
 
@@ -31,6 +31,6 @@ docs/bed-probing-proposal.md, slice a. New crates/kiseki-machine/src/probe.rs: B
 
 ## Fix round (review findings)
 
-- Eddy reading window, one rule (`kiseki_config::probing::eddy_window_problem`, `probe_at_depth`, `EDDY_MIN_CLEARANCE` moved there): the mesh's config check uses it; without a mesh, an eddy Z endstop homing at an `xy-position` is checked at config load with the probe-at depth; `bed_probe` checks it again before motion. `configs/printers/ender3-skr-mini-eddy.kdl` gains `probing { speed 50; lift 2.5 }`; hwtest 282 compares against a feeler gauge instead of a mesh (no `bed-mesh` on the real printer).
+- Eddy reading window, one rule (`kiseki_config::probing::eddy_window_problem`, `probe_at_depth`, `EDDY_MIN_CLEARANCE` moved there): the mesh's config check uses it; without a mesh, an eddy Z endstop homing at an `xy-position` is checked at config load with the probe-at depth; `bed_probe` checks it again before motion. `configs/printers/ender3-skr-mini-eddy.kdl` gains `probing { speed 50; lift 2.5 }`; hwtest 289 compares against a feeler gauge instead of a mesh (no `bed-mesh` on the real printer).
 - Tests: the window refusal (config, both directions, not applied when homing in place; machine, no motion); the switch probe at Z homing `position` 0.8 and -0.4 (probe_point, Z tilt, mesh; slow list); the abort test proves the abort landed inside a reading.
 - Docs: host-architecture (eddy pump/link error is a refusal; Geometry in bed-surface Z; the window), config.md "Probing", user guide 06, proposal as-built. Follow-up ksk-mbvk (probe.at for in-place eddy homing, draft).

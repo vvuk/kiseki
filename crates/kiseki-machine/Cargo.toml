@@ -134,6 +134,10 @@ name = "ztilt"
 required-features = ["sim"]
 
 [[test]]
+name = "ztilt_eddy"
+required-features = ["sim"]
+
+[[test]]
 name = "mesh"
 required-features = ["sim"]
 

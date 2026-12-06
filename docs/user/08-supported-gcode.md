@@ -198,7 +198,7 @@ the first layer height while it prints ("babystepping").
 
 | command | parameters | behaviour |
 |---|---|---|
-| `Z_TILT_ADJUST` | | Level the bed with the Z motors, then home Z again. |
+| `Z_TILT_ADJUST` | | Level the bed with the Z motors using the Z probe (a switch probe or the eddy probe), then home Z again. With the eddy probe Z stays homed, shifted by the bed shift the corrections predict at the homing point, so the homing's approach floor still holds; if the homing fails, Z is left unhomed. |
 | `BED_MESH_CALIBRATE`, `G29` | | Probe the bed mesh and apply it. |
 | `BED_MESH_CALIBRATE` | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>` | Probe only that rectangle. |
 | `BED_MESH_CALIBRATE` | `ADAPTIVE=1`, `ADAPTIVE_MARGIN=<mm>` | Probe only the area of the running print. |

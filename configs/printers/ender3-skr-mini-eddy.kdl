@@ -187,7 +187,7 @@ eddy-probe "probe" from="eddy:LDC" {
     }
 }
 
-// Measuring the bed at a point (`kiseki-cli probe-at`, hwtest 282): the
+// Measuring the bed at a point (`kiseki-cli probe-at`, hwtest 289): the
 // toolhead travels with the coil at `lift` and takes stationary,
 // calibrated height readings there (no descent). The readings must lie
 // inside the calibration for a bed up to 1 mm higher or lower than at

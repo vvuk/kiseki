@@ -4,10 +4,10 @@
 
 //! Z tilt levelling (`z-tilt` in the config, bean ksk-o3tw,
 //! `docs/host-architecture.md`, "Z tilt"): measure the bed at a few points
-//! with the Z probe (`Inner::measure_bed`, `crate::probe`; the switch
-//! probe only: the config refuses the eddy probe for now), fit the bed plane, and move each Z motor
-//! alone by the plane's height at its pivot, until the probed heights
-//! agree.
+//! with the Z probe (`Inner::measure_bed`, `crate::probe`: switch descents
+//! or stationary eddy readings at the probing lift), fit the bed plane, and
+//! move each Z motor alone by the plane's height at its pivot, until the
+//! probed heights agree.
 //!
 //! Geometry. The bed (or gantry) rests on the Z motors' lead-screw nuts at
 //! the pivots `P_i`. Moving motor `i` by `d` (+ = the motor's +Z, nozzle
@@ -31,12 +31,16 @@
 //! microstep difference between them (the correction persists while the
 //! motors stay powered). The Z reference at the homing point is stale after
 //! a correction (the bed moved there too): on success Z is homed again
-//! (PROPOSED); on a failure after a correction Z is left unhomed and the
-//! message says which corrections stay applied.
+//! (PROPOSED; with the eddy probe Z stays homed and its reference is first
+//! shifted by the predicted bed shift at the homing point, [`home_shift`],
+//! so the re-homing's approach floor bounds it:
+//! `docs/bed-probing-proposal.md` decision 3 (b)); on a failure after a
+//! correction, the re-homing's included, Z is left unhomed and the message
+//! says which corrections stay applied.
 
 use crate::machine::Inner;
 use crate::planner;
-use crate::probe::{BedProbe, PointProbe};
+use crate::probe::{BedProbe, PointProbe, out_of_window};
 use crate::{MachineError, ProbeKind};
 use kiseki_config::Axis;
 
@@ -110,6 +114,21 @@ pub fn corrections(plane: [f64; 3], pivots: &[(f64, f64)]) -> Vec<f64> {
         .collect();
     let mean = h.iter().sum::<f64>() / h.len().max(1) as f64;
     h.iter().map(|v| v - mean).collect()
+}
+
+/// The bed shift at `at` (+ = the gap there grew) after each pivot moved
+/// by `total` (whole microsteps actually moved, + = away from the
+/// nozzle): the plane through the pivots' moves (least squares with more
+/// than three pivots), evaluated at `at`. `None` when the pivots do not
+/// define a plane.
+pub fn home_shift(pivots: &[(f64, f64)], total: &[f64], at: (f64, f64)) -> Option<f64> {
+    let pts: Vec<(f64, f64, f64)> = pivots
+        .iter()
+        .zip(total)
+        .map(|(&(x, y), &d)| (x, y, d))
+        .collect();
+    let p = fit_plane(&pts)?;
+    Some(p[0] + p[1] * at.0 + p[2] * at.1)
 }
 
 /// What resets the racking tracking (max-skew).
@@ -246,19 +265,16 @@ impl Inner {
             )));
         }
         let bp = self.bed_probe().map_err(|e| Self::zt_err(probe_msg(e)))?;
-        if bp.kind() == ProbeKind::Eddy {
-            // The config refuses this already (slice b of the bed probing
-            // proposal builds it); kept as a guard.
-            return Err(Self::zt_err(
-                "Z tilt with the eddy probe is not supported yet; nothing was corrected",
-            ));
-        }
+        let depth = self.zt_depth(&t, &bp)?;
         let mut total = vec![0.0f64; motors.len()];
         let mut spreads: Vec<f64> = Vec::new();
         let mut round = 0usize;
+        // Set when the error already says all there is (a faulted undo).
+        let mut complete = false;
         let r = self.z_tilt_rounds(
             &t,
             &bp,
+            depth,
             &motors,
             &names,
             &pivots,
@@ -266,11 +282,12 @@ impl Inner {
             &mut total,
             &mut spreads,
             &mut round,
+            &mut complete,
         );
         match r {
             Ok(()) => {}
             Err(MachineError::Faulted(m))
-                if total.iter().any(|d| *d != 0.0) || self.zt_skew.is_none() =>
+                if !complete && (total.iter().any(|d| *d != 0.0) || self.zt_skew.is_none()) =>
             {
                 let left = if self.zt_skew.is_none() {
                     "; the last motion stopped part way: what the Z motors kept is unknown, so Z tilt is refused until the motors are released"
@@ -286,17 +303,49 @@ impl Inner {
         }
         let rehome = if total.iter().any(|d| *d != 0.0) {
             // The bed moved under the homing point: Z again (PROPOSED).
+            let levelled = |total: &[f64]| {
+                format!(
+                    "levelled (spread {:.4} mm, corrections {} stay applied)",
+                    spreads.last().copied().unwrap_or(0.0),
+                    applied_list(&names, total)
+                )
+            };
+            if bp.kind() == ProbeKind::Eddy {
+                // Z stays homed, its reference shifted by what the
+                // corrections did to the bed under the coil's homing point
+                // (decision 3 (b) of docs/bed-probing-proposal.md), so the
+                // re-homing is an ordinary homed eddy homing whose approach
+                // floor bounds every motion toward the bed.
+                let Some(shift) = self.zt_home_shift(&pivots, &total) else {
+                    self.homed[2] = false;
+                    return Err(Self::zt_err(format!(
+                        "{}, but the bed shift at the homing point cannot be predicted (the pivots do not define a plane), so Z was not homed again; Z is not homed: home Z (G28 Z) before printing",
+                        levelled(&total)
+                    )));
+                };
+                let z = self.toolhead()[2];
+                self.set_axis_here(Axis::Z, z + shift);
+            }
             // Z tilt keeps its own failure handling (only Z unhomed, or
             // every axis after a fault): not the G28 rule of
             // `Machine::home`.
             match self.home_axis(Axis::Z, &mut false) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    return Err(Self::zt_err(format!(
-                        "levelled (spread {:.4} mm, corrections {} stay applied), but re-homing Z failed: {e}",
-                        spreads.last().copied().unwrap_or(0.0),
-                        applied_list(&names, &total)
-                    )));
+                    // Whatever stage failed (a refusal before any motion
+                    // leaves the shifted, never measured reference; a
+                    // failure in the final retract a measured one): Z is
+                    // not trusted afterwards.
+                    self.homed[2] = false;
+                    let m = format!(
+                        "{}, but re-homing Z failed: {e}; Z is not homed: check the eddy probe near the bed first (an unhomed approach is the long one), then home Z (G28 Z) before printing",
+                        levelled(&total)
+                    );
+                    return Err(if matches!(e, MachineError::Faulted(_)) {
+                        MachineError::Faulted(format!("z-tilt: {m}"))
+                    } else {
+                        Self::zt_err(m)
+                    });
                 }
             }
         } else {
@@ -310,15 +359,70 @@ impl Inner {
         })
     }
 
+    /// How far the run's corrections moved the bed under the Z homing
+    /// point (+ = away from the nozzle: the gap there grew by this), mm:
+    /// [`home_shift`] at the Z `xy-position` (for the eddy probe the
+    /// coil's own position).
+    fn zt_home_shift(&self, pivots: &[(f64, f64)], total: &[f64]) -> Option<f64> {
+        let home = self.cfg.axis(Axis::Z).homing.as_ref().and_then(|h| h.xy)?;
+        home_shift(pivots, total, home)
+    }
+
+    /// How far below and above the homing point's bed a probe point's bed
+    /// may lie for one measurement: the switch descent floor's depth
+    /// (`max-correction`, the config keeps it), or with the eddy probe the
+    /// half-width of the reading window for this geometry
+    /// ([`kiseki_config::ztilt::ZTiltConfig::probe_depth`]), checked
+    /// against the calibration before any motion (config load checks the
+    /// same; this keeps it for a config built in code).
+    fn zt_depth(
+        &self,
+        t: &kiseki_config::ztilt::ZTiltConfig,
+        bp: &BedProbe,
+    ) -> Result<f64, MachineError> {
+        let BedProbe::Eddy { offset } = *bp else {
+            return Ok(t.max_correction);
+        };
+        // `bed_probe` refused a Z homing without `xy-position`; it is the
+        // coil's own position.
+        let home = self
+            .cfg
+            .axis(Axis::Z)
+            .homing
+            .as_ref()
+            .and_then(|h| h.xy)
+            .unwrap_or_default();
+        let d = t.probe_depth(home, offset);
+        let height = self
+            .eddy_probe
+            .as_ref()
+            .map_or(0.0, |p| p.cfg.calibrate.height);
+        if let Some(m) = kiseki_config::probing::eddy_window_problem(
+            self.cfg.probing.lift,
+            d,
+            &format!(
+                "{d:.2} mm (max-correction {} at the screws)",
+                t.max_correction
+            ),
+            height,
+        ) {
+            return Err(Self::zt_err(format!(
+                "{m}; nothing was corrected, Z stays homed"
+            )));
+        }
+        Ok(d)
+    }
+
     /// Undo every correction this run made (exact: whole microsteps back,
     /// so the Z reference is valid again) and build the error for `why`.
     /// When the undo itself fails, say what stays applied and unhome Z.
     fn zt_undo_run(
         &mut self,
         motors: &[usize],
-        total: &mut [f64],
+        total: &[f64],
         speed: f64,
         why: String,
+        complete: &mut bool,
     ) -> MachineError {
         let names: Vec<String> = motors
             .iter()
@@ -346,9 +450,9 @@ impl Inner {
                     "the undo did not move: the corrections listed stay applied"
                 };
                 if let MachineError::Faulted(_) = e {
-                    // Keep the fault kind; the caller adds nothing (total
-                    // is cleared).
-                    total.iter_mut().for_each(|d| *d = 0.0);
+                    // Keep the fault kind; the message is complete: the
+                    // caller adds nothing.
+                    *complete = true;
                     MachineError::Faulted(format!("z-tilt: {m}; {state}; Z is no longer homed"))
                 } else {
                     Self::zt_err(format!(
@@ -367,6 +471,7 @@ impl Inner {
         &mut self,
         t: &kiseki_config::ztilt::ZTiltConfig,
         bp: &BedProbe,
+        depth: f64,
         motors: &[usize],
         names: &[String],
         pivots: &[(f64, f64)],
@@ -374,6 +479,7 @@ impl Inner {
         total: &mut [f64],
         spreads: &mut Vec<f64>,
         round: &mut usize,
+        complete: &mut bool,
     ) -> Result<(), MachineError> {
         let corr_speed = self.cfg.probing.probe_speed;
         let sample_tolerance = self.cfg.probing.sample_tolerance;
@@ -394,21 +500,35 @@ impl Inner {
         loop {
             let mut points = Vec::new();
             for &(x, y) in &t.points {
-                match self.measure_bed(bp, "z-tilt", (x, y), t.max_correction) {
+                match self.measure_bed(bp, "z-tilt", (x, y), depth) {
                     Ok(p) => points.push(p),
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
+                        // Switch: a descent that did not trigger; eddy: a
+                        // reading outside the calibrated range. Either can
+                        // be a tilt grown by mis-declared pivots (a sensor
+                        // error is a sensor error).
+                        let grown = match bp {
+                            BedProbe::Switch { .. } => true,
+                            BedProbe::Eddy { .. } => out_of_window(&e),
+                        };
                         let m = probe_msg(e);
                         if total.iter().any(|d| *d != 0.0) {
                             // Probing failed after a correction: with
                             // swapped or wrong pivots a big first tilt is
                             // doubled and the next point lies below the
-                            // descent floor. Undo the run's corrections the
-                            // way a detected divergence does.
-                            let why = format!(
-                                "{m}; after a correction this can also mean the pivots are mis-declared (order of the Z motors swapped, wrong coordinates) so the tilt grew"
-                            );
-                            return Err(self.zt_undo_run(motors, total, corr_speed, why));
+                            // descent floor or outside the eddy reading
+                            // window. Undo the run's corrections the way a
+                            // detected divergence does (for any failure:
+                            // the run cannot finish).
+                            let why = if grown {
+                                format!(
+                                    "{m}; after a correction this can also mean the pivots are mis-declared (order of the Z motors swapped, wrong coordinates) so the tilt grew"
+                                )
+                            } else {
+                                m
+                            };
+                            return Err(self.zt_undo_run(motors, total, corr_speed, why, complete));
                         }
                         return Err(fail(self, total, m));
                     }
@@ -436,7 +556,7 @@ impl Inner {
                 let why = format!(
                     "diverging: the spread grew from {best:.4} to {s:.4} mm after a correction, more than probe noise explains; the pivots are probably mis-declared (order of the Z motors swapped, wrong coordinates) or a motor runs the wrong way"
                 );
-                return Err(self.zt_undo_run(motors, total, corr_speed, why));
+                return Err(self.zt_undo_run(motors, total, corr_speed, why, complete));
             }
             if *round >= t.max_iterations as usize {
                 return Err(fail(
@@ -561,5 +681,39 @@ mod tests {
             .collect();
         assert!(spread(h.iter().copied()) < 1e-12);
         assert!(fit_plane(&[(0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (2.0, 2.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn home_shift_is_the_plane_through_the_pivot_moves() {
+        let piv = [(-52.12, -32.11), (150.66, 344.10), (351.20, -33.17)];
+        // At a pivot: that pivot's move; elsewhere linear (barycentric).
+        for (k, &p) in piv.iter().enumerate() {
+            let mut t = [0.0; 3];
+            t[k] = 1.0;
+            assert!((home_shift(&piv, &t, p).unwrap() - 1.0).abs() < 1e-9);
+            for &q in piv.iter().filter(|&&q| q != p) {
+                assert!(home_shift(&piv, &t, q).unwrap().abs() < 1e-9);
+            }
+        }
+        // The fixture's homing point: weights about a third each, so a
+        // zero-sum move barely shifts the bed there.
+        let w: Vec<f64> = (0..3)
+            .map(|k| {
+                let mut t = [0.0; 3];
+                t[k] = 1.0;
+                home_shift(&piv, &t, (150.0, 100.0)).unwrap()
+            })
+            .collect();
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(w.iter().all(|v| (v - 1.0 / 3.0).abs() < 0.03), "{w:?}");
+        // Collinear pivots: no plane.
+        assert!(
+            home_shift(
+                &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)],
+                &[1.0, 0.0, 0.0],
+                (0.0, 0.0)
+            )
+            .is_none()
+        );
     }
 }

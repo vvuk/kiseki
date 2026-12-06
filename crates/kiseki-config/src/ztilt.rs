@@ -4,7 +4,9 @@
 
 //! The `z-tilt` node: independent levelling of the several motors of the
 //! Z axis (a bed or gantry carried by three or more lead screws), and the
-//! Z switch probe's `probe-offset` (`docs/config.md`, "Z tilt").
+//! Z switch probe's `probe-offset` (`docs/config.md`, "Z tilt"). The Z
+//! probe is a switch-type probe or the eddy probe (`endstop eddy-probe=`,
+//! bed probing slice b, ksk-61mc).
 //!
 //! All PROPOSED vocabulary (bean ksk-o3tw).
 
@@ -55,7 +57,8 @@ pub struct ZTiltConfig {
     /// stepper has exactly one.
     pub pivots: Vec<(usize, f64, f64)>,
     /// Probe points: NOZZLE X/Y (the probe measures at point + the Z
-    /// axis's `probe-offset`).
+    /// axis's `probe-offset`, or + the eddy probe's `offset` when Z homes
+    /// on the eddy probe).
     pub points: Vec<(f64, f64)>,
     /// Done when the spread of the probed heights is at most this, mm.
     pub tolerance: f64,
@@ -73,6 +76,25 @@ pub struct ZTiltConfig {
     pub max_skew: f64,
     /// Where it is defined.
     pub origin: Origin,
+}
+
+impl ZTiltConfig {
+    /// How far the bed at a probe point can lie above or below the bed at
+    /// `home_probe` (the bed X/Y Z homing measured) for every first-round
+    /// tilt whose screw corrections are within `max-correction`, mm (the
+    /// bound is symmetric), with the probe at point + `offset`. Switch
+    /// probe: the config keeps the descent floor below it; eddy probe: the
+    /// half-width of the reading window
+    /// ([`crate::probing::eddy_window_problem`]).
+    pub fn probe_depth(&self, home_probe: (f64, f64), offset: (f64, f64)) -> f64 {
+        let pv: Vec<(f64, f64)> = self.pivots.iter().map(|p| (p.1, p.2)).collect();
+        let pts: Vec<(f64, f64)> = self
+            .points
+            .iter()
+            .map(|&(x, y)| (x + offset.0, y + offset.1))
+            .collect();
+        max_probe_depth(&pv, home_probe, &pts, self.max_correction)
+    }
 }
 
 pub(crate) fn int(ctx: &mut Ctx<'_>, c: &KdlNode, lo: u32, hi: u32) -> Option<u32> {
@@ -164,6 +186,7 @@ pub(crate) fn resolve(
     steppers: &[StepperConfig],
     axes: &[Option<AxisConfig>; 3],
     probing: &crate::probing::ProbingConfig,
+    eddy: Option<&crate::eddy_probe::EddyProbeConfig>,
     e: &mut Errs,
 ) -> Option<ZTiltConfig> {
     let r = raw?;
@@ -260,21 +283,29 @@ pub(crate) fn resolve(
             None,
         );
     }
-    let off = axes[2].as_ref().and_then(|z| z.probe_offset);
+    let is_eddy = axes[2].as_ref().is_some_and(|z| z.eddy_probe.is_some());
+    // The probe's X/Y offset from the nozzle: the eddy probe's own
+    // `offset` (the coil centre) when Z homes on it, else `probe-offset`.
+    let off = if is_eddy {
+        eddy.map_or((0.0, 0.0), |p| p.offset)
+    } else {
+        axes[2]
+            .as_ref()
+            .and_then(|z| z.probe_offset)
+            .unwrap_or((0.0, 0.0))
+    };
     let probe_xy: Vec<(f64, f64)> = r
         .points
         .iter()
-        .map(|&(x, y)| {
-            let (ox, oy) = off.unwrap_or((0.0, 0.0));
-            (x + ox, y + oy)
-        })
+        .map(|&(x, y)| (x + off.0, y + off.1))
         .collect();
+    let probe_word = if is_eddy { "coil" } else { "probe" };
     if r.points.len() >= 3 {
         let a = span_area(&probe_xy);
         if a < MIN_SPAN_AREA {
             e.at(
                 o,
-                format!("z-tilt: the probe points are (nearly) on one line (largest triangle {a:.1} mm², at least {MIN_SPAN_AREA} needed): the bed plane cannot be fitted"),
+                format!("z-tilt: the {probe_word} points are (nearly) on one line (largest triangle {a:.1} mm², at least {MIN_SPAN_AREA} needed): the bed plane cannot be fitted"),
                 None,
             );
         }
@@ -292,45 +323,77 @@ pub(crate) fn resolve(
         }
     }
     if let [Some(x), Some(y), Some(z)] = axes {
+        let inside =
+            |(px, py): (f64, f64)| (x.min..=x.max).contains(&px) && (y.min..=y.max).contains(&py);
         for (&(nx, ny), &(px, py)) in r.points.iter().zip(&probe_xy) {
-            if !(x.min..=x.max).contains(&nx) || !(y.min..=y.max).contains(&ny) {
+            if !inside((nx, ny)) {
                 e.at(
                     o,
                     format!(
                         "z-tilt: point X{nx} Y{ny} (nozzle) is outside the X/Y limits X{}..{} Y{}..{}",
                         x.min, x.max, y.min, y.max
                     ),
-                    Some(format!(
-                        "points are where the NOZZLE goes; the probe measures at point + probe-offset (here X{px} Y{py})"
-                    )),
+                    Some(if is_eddy {
+                        format!(
+                            "points are where the NOZZLE goes; the eddy coil measures at point + the eddy-probe `offset` (here X{px} Y{py})"
+                        )
+                    } else {
+                        format!(
+                            "points are where the NOZZLE goes; the probe measures at point + probe-offset (here X{px} Y{py})"
+                        )
+                    }),
+                );
+            }
+            if is_eddy && !inside((px, py)) {
+                // The X/Y limits are the only bed geometry known: a coil
+                // off the bed reads far and is refused, but not over a
+                // clip or an edge.
+                e.at(
+                    o,
+                    format!(
+                        "z-tilt: for point X{nx} Y{ny} (nozzle) the eddy coil is at X{px} Y{py}, outside the X/Y limits X{}..{} Y{}..{} (coil offset X{} Y{})",
+                        x.min, x.max, y.min, y.max, off.0, off.1
+                    ),
+                    Some("move the point so that point + the eddy-probe `offset` lies over the bed".into()),
                 );
             }
         }
-        if z.eddy_probe.is_some() {
-            e.at(
-                o,
-                "z-tilt with the eddy-current probe (`endstop eddy-probe=`) is not supported yet; it needs a switch-type Z probe as the Z endstop",
-                None,
-            );
+        if is_eddy {
+            match &z.homing {
+                Some(h) if h.direction == crate::Direction::Min && h.xy.is_some() => {}
+                _ => e.at(
+                    o,
+                    "z-tilt with the eddy probe needs Z homing toward the bed on the probe at an `xy-position` (`homing { direction \"min\"; xy-position X Y; ... }` on axis Z): the probed heights are relative to the bed there, and Z is homed there again after the corrections",
+                    None,
+                ),
+            }
         } else if z.stall.is_some() || z.endstop.is_none() {
             e.at(
                 o,
-                "z-tilt needs a switch-type Z probe as the Z endstop (`axis \"z\" { endstop \"<device>:<input>\" ... }`)",
+                "z-tilt needs a probe as the Z endstop: a switch-type probe (`axis \"z\" { endstop \"<device>:<input>\" ... }`) or the eddy probe (`endstop eddy-probe=`)",
                 None,
             );
+        } else {
+            crate::probing::check_switch(probing, z, "z-tilt", o, e);
         }
-        crate::probing::check_switch(probing, z, "z-tilt", o, e);
         match &z.homing {
             Some(h) if h.direction == crate::Direction::Min && h.xy.is_some() => {
                 let rack = skew.max(r.max_total_correction);
-                if lift - h.position < rack + LIFT_MARGIN {
+                // Z of the bed at the homing point: the switch probe's
+                // trigger `position`; with the eddy probe Z homing sets Z 0
+                // at the bed.
+                let (reference, what) = if is_eddy {
+                    (0.0, "the bed at the homing point (Z 0)".to_string())
+                } else {
+                    (h.position, format!("the trigger position {}", h.position))
+                };
+                if lift - reference < rack + LIFT_MARGIN {
                     e.at(
                         o,
                         format!(
-                            "z-tilt: probing lift {} is only {} mm above the trigger position {}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
+                            "z-tilt: probing lift {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
                             lift,
-                            lift - h.position,
-                            h.position,
+                            lift - reference,
                         ),
                         Some("raise `probing { lift }` or lower `max-skew` / `max-total-correction`".into()),
                     );
@@ -345,16 +408,40 @@ pub(crate) fn resolve(
                         Some("lower `probing { lift }` or `max-skew`".into()),
                     );
                 }
-                if let Some((hx, hy)) = h.xy
+                if let Some(home_xy) = h.xy
                     && pivots.len() >= 3
                     && span_area(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>())
                         >= MIN_SPAN_AREA
                 {
                     let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
-                    let (ox, oy) = off.unwrap_or((0.0, 0.0));
-                    let depth =
-                        max_probe_depth(&pv, (hx + ox, hy + oy), &probe_xy, r.max_correction);
-                    if depth >= r.max_correction + PROBE_DEPTH_MARGIN {
+                    // Where Z homing measured the bed: the eddy
+                    // `xy-position` is the coil's own position, the switch
+                    // one the nozzle's.
+                    let home_probe = if is_eddy {
+                        home_xy
+                    } else {
+                        (home_xy.0 + off.0, home_xy.1 + off.1)
+                    };
+                    let depth = max_probe_depth(&pv, home_probe, &probe_xy, r.max_correction);
+                    if is_eddy {
+                        if let Some(p) = eddy {
+                            crate::probing::check_eddy_window(
+                                probing,
+                                z,
+                                p.calibrate.height,
+                                (
+                                    depth,
+                                    &format!(
+                                        "{depth:.2} mm (how far a probe point's bed can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
+                                        r.max_correction
+                                    ),
+                                ),
+                                "z-tilt",
+                                o,
+                                e,
+                            );
+                        }
+                    } else if depth >= r.max_correction + PROBE_DEPTH_MARGIN {
                         e.at(
                             o,
                             format!(

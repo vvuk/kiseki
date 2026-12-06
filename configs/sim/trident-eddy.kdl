@@ -1,0 +1,79 @@
+// TEST FIXTURE, simulator only: the Trident printer config with an eddy
+// probe as the Z endstop instead of its switch probe, for Z tilt with the
+// eddy probe (docs/bed-probing-proposal.md, slice b). The real Trident has
+// no eddy coil: this is NOT a hardware config. The coil (an LDC1612) sits on
+// the EBB36's I2C header (I2C.3 = PB3 SCL, I2C.4 = PB4 SDA; the firmware
+// block builds that EBB36 image with `KISEKI_EDDY_PROBE=I2C.3,I2C.4`), on the
+// toolhead device, while the Z motors are on the Manta: eddy Z homing also
+// runs through the host's stop relay.
+//
+// Run it on the simulator (the simulator's model calibration stands in for
+// a measured one):
+//   kiseki-printer --config configs/sim/trident-eddy.kdl --sim
+format-version 1
+include "../printers/trident-manta-ebb36.kdl"
+
+axis "z" {
+    // Z 0 is the nozzle on the bed by the probe's calibration (not a
+    // trigger height as for the switch probe).
+    position-min 0
+    position-max 250
+    max-velocity 15
+    max-accel 350
+    // Z homes on the eddy probe: Z 0 is the bed under the coil at the
+    // homing point.
+    endstop eddy-probe="probe"
+    homing {
+        direction "min"
+        speed 5
+        retract 3
+        // Where the COIL goes for Z homing (the nozzle goes to this minus
+        // the probe `offset`); Z tilt and the mesh measure relative to the
+        // bed here, and Z tilt homes Z here again after its corrections.
+        xy-position 150 100
+    }
+}
+
+i2c-bus "probe-bus" scl="tool:I2C.3" sda="tool:I2C.4"
+eddy-probe "probe" bus="probe-bus" {
+    chip "ldc1612"
+    reference-clock "external" hz=12_000_000
+    // Coil centre minus nozzle, mm: 20 mm behind the nozzle.
+    offset x=0 y=20
+    home-trigger-height 2
+    calibrate {
+        height 5
+        step 0.1
+        speed 2
+    }
+}
+
+// Eddy readings are stationary at `lift` (no descent): the lift must keep
+// every Z tilt and mesh reading inside the calibrated heights (config.md
+// "Eddy reading window") and clear a racked bed while travelling (lift >=
+// max-skew + 1 mm).
+probing {
+    speed 200                       // travel between points, mm/s
+    lift 3                          // coil height of the readings and of travel, mm
+    samples 2
+    sample-tolerance 0.01           // spread of one point's readings, mm
+    settle-ms 50
+    dwell-ms 100
+}
+
+// The Trident's pivots and points; corrections sized for the reading window
+// (lift 3 +- the depth max-correction 1 allows must stay within 0.5..5).
+z-tilt {
+    pivot "z-front-left" -52.12 -32.11
+    pivot "z-rear" 150.66 344.10
+    pivot "z-front-right" 351.20 -33.17
+    // Nozzle points; the coil measures 20 mm further back (Y + 20).
+    point 10 40
+    point 150 240
+    point 290 40
+    tolerance 0.01
+    max-iterations 5
+    max-correction 1
+    max-total-correction 2
+    max-skew 2
+}

@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Bed mesh through G-code on the simulator, in virtual time: the full
-//! sequences (Trident: G28, Z_TILT_ADJUST, BED_MESH_CALIBRATE, a short
-//! heated print; Ender 3: G28, G29, the same print) and the commands'
-//! parsing.
+//! sequences (Trident with the switch probe and the simulated eddy
+//! Trident: G28, Z_TILT_ADJUST, BED_MESH_CALIBRATE, a short heated print;
+//! Ender 3: G28, G29, the same print) and the commands' parsing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -21,11 +21,16 @@ fn load(name: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
             root()
-                .join(if name.starts_with("corexy") || name.starts_with("sovol") {
-                    "configs/sim"
-                } else {
-                    "configs/printers"
-                })
+                .join(
+                    if name.starts_with("corexy")
+                        || name.starts_with("sovol")
+                        || name == "trident-eddy.kdl"
+                    {
+                        "configs/sim"
+                    } else {
+                        "configs/printers"
+                    },
+                )
                 .join(name),
             &LoadOptions {
                 board_dirs: Vec::new(),
@@ -84,6 +89,33 @@ fn trident_home_z_tilt_mesh_and_a_heated_print() {
     assert!(r.stats.error.is_none(), "{:?}", r.stats.error);
     let out = r.output.join("\n");
     assert!(out.contains("z-tilt: done"), "{out}");
+    assert!(out.contains("bed-mesh: point 25/25"), "{out}");
+    assert!(out.contains("bed-mesh: applied"), "{out}");
+    assert!(!r.state.contains("fault"), "{}", r.state);
+}
+
+/// The same on the simulated eddy Trident (`configs/sim/trident-eddy.kdl`:
+/// Z homes on the eddy probe, Z tilt and the mesh read it at the lift).
+#[test]
+fn trident_eddy_home_z_tilt_mesh_and_a_heated_print() {
+    let cfg = load("trident-eddy.kdl");
+    let r = print_with(
+        &cfg,
+        [150.0, 150.0, 30.0],
+        bed(150.0, 150.0),
+        "Z_TILT_ADJUST\nBED_MESH_CALIBRATE",
+    );
+    assert!(r.stats.error.is_none(), "{:?}", r.stats.error);
+    let out = r.output.join("\n");
+    assert!(
+        out.contains("z-tilt: probe pass 0 (eddy probe): X10.0 Y60.0 z="),
+        "{out}"
+    );
+    assert!(out.contains("z-tilt: round 1 corrections:"), "{out}");
+    assert!(
+        out.contains("z-tilt: done") && out.contains("Z homed again"),
+        "{out}"
+    );
     assert!(out.contains("bed-mesh: point 25/25"), "{out}");
     assert!(out.contains("bed-mesh: applied"), "{out}");
     assert!(!r.state.contains("fault"), "{}", r.state);

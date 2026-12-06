@@ -21,6 +21,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident (a tool changer; toolhead 0 only): Manta M8P V2.0 (H723, CM5 on the board) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless; pins, currents and positions are the printer's. Its header lists what it needs that format 1 cannot express yet (the second toolhead, neopixels on the H723, ksk-zp13, while the EBB36's needs `KISEKI_NEOPIXEL=board`; CAN through the Manta, ksk-no9u). Its Manta image builds (H723 thermistors on ADC1, ksk-eipv) and has never run |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
+| `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { lift 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors on a simulator-only 7-port mainboard (`configs/sim/kiseki-sim-mainboard`), Z probe on the EBB36's `Probe` header on CAN |
 | `configs/sim/sovol-zero-sim.kdl` | simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements |
 
@@ -608,8 +609,8 @@ device applies them at run time, user decision 2026-12-02) (see `docs/user/04-bu
 Vocabulary PROPOSED 2026-11-28 (ksk-o3tw).
 
 Levelling of a bed (or gantry) carried by three or more Z lead screws, each
-on its own Z stepper: probe with the switch-type Z probe, fit the bed
-plane, move each Z motor alone by the plane's height at its pivot, repeat
+on its own Z stepper: probe with the Z probe (a switch-type probe, or the
+eddy probe, below), fit the bed plane, move each Z motor alone by the plane's height at its pivot, repeat
 (procedure: [host-architecture.md](host-architecture.md), "Z tilt"). Code:
 `crates/kiseki-config/src/ztilt.rs`.
 
@@ -643,14 +644,23 @@ Rules:
   have one. At least three Z motors (two-motor Z is refused for now). The
   Z motors may be on any devices: the probe's stop is relayed to them like
   a homing stop.
+* **Pivot coordinates matter with the eddy probe.** The re-homing after
+  corrections starts from a predicted bed shift at the homing point, which
+  uses the pivots. A pivot error costs up to `max-total-correction x sum
+  |delta w_i|` of the 0.5 mm approach floor if the coil then fails (for
+  example 0.1 mm with pivots 10 mm off, T 2, homing at the middle; 0.2 mm
+  with the real Trident's T 4; more at a homing point outside the pivot
+  triangle; table in [bed-probing-proposal.md](bed-probing-proposal.md)).
+  Measure the pivot coordinates to within a few mm, for example by
+  moving the coil to each screw with the eddy probe. A bed that flexes
+  is not covered; a rigid non-flat bed is.
 * **Points.** At least max(3, Z motors) points, none twice, every point
   (nozzle) inside the X/Y limits. The pivots and the probe X/Y (point +
   offset) each span a triangle of at least 100 mm² (else "on one line").
-* **Probe.** The Z endstop is a switch input (not `stall=`, and not
-  `eddy-probe=`: the eddy probe is refused for now; proposed rules for it:
-  [bed-probing-proposal.md](bed-probing-proposal.md)), Z homes toward `min`
-  with an `xy-position`, and `probe-offset` is required (only on Z, only
-  with such an endstop).
+* **Probe.** The Z endstop is a switch input (not `stall=`) or the eddy
+  probe (`eddy-probe=`, "With the eddy probe" below). Z homes toward `min`
+  with an `xy-position`. With a switch input `probe-offset` is required
+  (only on Z, only with such an endstop).
 * **`lift`** (of `probing`) is inside the Z limits and at least the larger
   of `max-skew` and `max-total-correction` plus 1 mm above the homing
   `position`; the 1 mm covers the plane's extrapolation to probe points
@@ -663,10 +673,10 @@ Rules:
   samples agree within `sample-tolerance`, so its mean is known to about
   half that and a level bed can read a spread of up to `sample-tolerance`:
   a smaller tolerance might never be reached.
-* **Descent floor.** A probe descent goes at most to `position -
-  max-correction - 0.5` mm: a dead probe presses the bed into the nozzle
-  by at most `max-correction + 0.5` mm (a point that low would need more
-  than `max-correction` at a screw, refused anyway).
+* **Descent floor** (switch probe). A probe descent goes at most to
+  `position - max-correction - 0.5` mm: a dead probe presses the bed into
+  the nozzle by at most `max-correction + 0.5` mm (a point that low would
+  need more than `max-correction` at a screw, refused anyway).
 
 **Racking and headroom.** `max-skew` bounds how far apart the Z motors
 can be driven by every run together since the motors were last released
@@ -693,12 +703,70 @@ the first round's `max-correction` refusal of a bed far off level;
 repeated print and level cycles with a systematic error can still walk the
 screws apart over many prints, so check the bed by hand now and then.
 
-Config check: a first-round tilt of up to `max-correction` at every screw
-must not put a probe point deeper below the homing point than `max-correction`
-plus 0.5 mm (the descent floor), or a healthy probe would report "did not
-trigger"; the config computes the worst case over the allowed tilts and
-refuses it (home Z nearer the middle of the pivots or lower
-`max-correction`).
+Config check (switch probe): a first-round tilt of up to `max-correction`
+at every screw must not put a probe point deeper below the homing point
+than `max-correction` plus 0.5 mm (the descent floor), or a healthy probe
+would report "did not trigger"; the config computes the worst case over
+the allowed tilts and refuses it (home Z nearer the middle of the pivots or
+lower `max-correction`).
+
+**With the eddy probe** (bed probing slice b, ksk-61mc; rules PROPOSED,
+[bed-probing-proposal.md](bed-probing-proposal.md)). The probe measures
+with stationary readings at `lift`, so there is no descent and no descent
+floor; instead:
+
+```kdl
+axis "z" {
+    endstop eddy-probe="probe"
+    homing { direction "min"; speed 5; retract 3; xy-position 150 100; }   // COIL X/Y
+}
+eddy-probe "probe" bus="probe-bus" { ...; offset x=0 y=20; calibrate { height 5; } }
+probing { lift 3; samples 2; sample-tolerance 0.01; }
+z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-skew 2; }
+```
+
+* The probe X/Y of a point is point + the eddy probe's `offset` (the coil
+  centre); there is no `probe-offset`. Every coil point must lie inside
+  the X/Y limits too (the only bed geometry known; a coil off the bed
+  reads far and is refused, but not over a clip or an edge).
+* Z homes toward `min` on the eddy probe at an `xy-position` (required:
+  the heights are relative to the bed there, and Z is homed there again
+  after the corrections). Homing in place is refused for Z tilt.
+* **Clearance:** `lift` at least the larger of `max-skew` and
+  `max-total-correction` plus 1 mm above Z 0 (the bed at the homing
+  point), and `lift + max-skew` at most `position-max`, as for the switch
+  probe with Z 0 for the trigger position.
+* **Reading window:** `lift - D >= 0.5` and `lift + D <= calibrate {
+  height }`, with `D` the worst case of the descent-floor check above (how
+  far a probe point's bed can lie from the homing point's for a first-round
+  tilt of up to `max-correction` at every screw, measured from the coil's
+  homing point; the bound is symmetric). Every reading of such a bed then
+  lies inside the calibration; a bed beyond it is refused at run time
+  ("level it by hand first"). The message gives `D` and the `lift` range
+  that fits, or the calibration height needed when none does. The
+  simulated eddy Trident has `D` 0.69 mm (lift 3 in 0.5..5).
+* The eddy reading window of `probe-at` and the mesh ("Eddy reading
+  window" below) applies as well. Without a `bed-mesh` its `D` is
+  `max-correction`, which can be larger than Z tilt's own `D` (then it
+  sets the calibration height); with a mesh it is `max-range`.
+* **The real Trident's limits** (`max-correction 2`, `max-total-correction
+  4`, `max-skew 4`) with an eddy coil (numbers for the fixture's geometry,
+  coil 20 mm behind the nozzle, homing at X150 Y100): the clearance needs
+  `lift >= 5`; Z tilt's `D` is 1.39 mm, so `calibrate { height }` must be
+  at least 6.39 mm (lift 5 with height 6 is refused, 6.4 loads), and
+  without a `bed-mesh` the probe-at window (`D` = `max-correction` 2) needs
+  at least 7 mm (6 with a mesh of `max-range 1`). Two ways out: lower the
+  limits (`1.5 / 3 / 3`: lift 4, `D` 1.04, height at least 5.04, or 5 with
+  the mesh; the fixture's `1 / 2 / 2`: lift 3, height 4 with the mesh), or
+  calibrate the coil higher (to about 6.4..7 mm; whether a real coil reads
+  usefully that far is a hardware question: in the simulator's model the
+  sensitivity at 6.4 mm is about a fifth of that at 3 mm).
+* **Re-homing after the corrections:** Z stays homed and its reference is
+  shifted by the bed shift the corrections predict under the coil's homing
+  point (the plane through the pivots' applied corrections there); the
+  homing's approach floor (`home-trigger-height - 1.5 mm`, at least 0.3 mm)
+  then bounds it, a failing coil included. If it fails Z is left unhomed
+  and the message lists the corrections that stay applied.
 
 ### Probing
 
@@ -732,8 +800,9 @@ given; `lift` inside the Z limits above the trigger `position`;
 homing at an `xy-position` (so `probe-at` can run), the readings at
 `lift` must stay inside the calibration for a bed up to `D` mm higher or
 lower than at the homing point: `lift - D >= 0.5` and `lift + D <=
-calibrate { height }`, with `D` the bed mesh's `max-range`, else 1 mm
-(the mesh checks the same rule below). The default `lift 5` against
+calibrate { height }`, with `D` the bed mesh's `max-range`, else Z
+tilt's `max-correction`, else 1 mm (the mesh checks the same rule below;
+Z tilt checks it again with its own `D`, "Z tilt" above). The default `lift 5` against
 `calibrate { height 5 }` is refused: with `D` 1, `lift` lies in
 1.5..4 (e.g. `probing { lift 2.5 }`). The lower bound is also the
 clearance of X/Y travel, which happens at `lift`. A printer that homes Z

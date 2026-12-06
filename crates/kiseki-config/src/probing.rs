@@ -143,11 +143,19 @@ pub(crate) fn check_eddy_window(
         e.at(
             p.origin.as_ref().unwrap_or(o),
             format!("{who}: {m}"),
-            Some(format!(
-                "set `probing {{ lift }}` between {} and {} mm, or raise `calibrate {{ height }}` and recalibrate",
-                EDDY_MIN_CLEARANCE + depth,
-                height - depth
-            )),
+            Some(if EDDY_MIN_CLEARANCE + depth <= height - depth {
+                // Rounded inwards to 0.01 mm.
+                format!(
+                    "set `probing {{ lift }}` between {} and {} mm, or raise `calibrate {{ height }}` and recalibrate",
+                    ((EDDY_MIN_CLEARANCE + depth) * 100.0).ceil() / 100.0,
+                    ((height - depth) * 100.0).floor() / 100.0
+                )
+            } else {
+                format!(
+                    "no lift fits: raise `calibrate {{ height }}` to at least {} mm and recalibrate, or lower {depth_name}",
+                    ((EDDY_MIN_CLEARANCE + 2.0 * depth) * 100.0).ceil() / 100.0
+                )
+            }),
         );
     }
     if p.lift > z.max {

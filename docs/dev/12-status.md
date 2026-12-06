@@ -13,7 +13,7 @@ in the "queue entry" columns are hwtest numbers. Decisions are in
 * bring-up from a config, and homing with switches, sensorless and with
   the eddy probe,
 * continuous motion with lookahead, input shaping and pressure advance,
-* heated print jobs with pause and cancel, Z tilt and bed mesh,
+* heated print jobs with pause and cancel, Z tilt (switch or eddy probe) and bed mesh,
 * G-code macros, including the pressure-advance, ringing and shaper
   test towers, arcs, firmware retraction and excluding an object,
 * the daemon with its one-shot modes, `kiseki-cli`, the console, the TUI
@@ -100,7 +100,8 @@ Everything else. In particular:
 | EBB36: boot, CAN link, discovery, Katapult over CAN | not run | 75 to 89 |
 | chip-suffixed device ids (one image for identical boards, ksk-mxnz): both Trident EBB36 toolheads flashed with one image, each back as `trident-ebb36-<suffix>`; simulator only so far | not run | 274 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
-| `probe-at` with the eddy probe (one bed measurement for both probe kinds, ksk-owpg; simulator only) | not run | 282 |
+| `probe-at` with the eddy probe (one bed measurement for both probe kinds, ksk-owpg; simulator only) | not run | 289 |
+| Z tilt with the eddy probe as the Z endstop (stationary readings at the lift, re-homing with Z homed and its reference shifted by the predicted bed shift, ksk-61mc; simulator only, `configs/sim/trident-eddy.kdl`; no three-Z printer with an eddy coil on the bench) | not run | 290, 291 |
 | Octopus H723: everything (socket lines timed by DMA, reads during motion: 283, 284; 124, 129, 131 scrapped by that change) | not run | 74, 106 to 131, 283, 284 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
@@ -147,7 +148,7 @@ run on hardware.
 | TMC2209 socket lines (H723: Octopus, Manta) timed by DMA, no masked software UART: register reads during motion, homing and probing; the decoder host-tested against a simulated line and chip, the device rule in fw-core and the simulator (hardware tests 283 to 285) | 6 | `docs/tmc2209.md` "Socket lines" |
 | triggered stops, local and relayed; homing; sensorless homing; the `STALLGUARD_TUNE` helper on a shared UART and on socket lines (Trident, CoreXY X and Y; hardware tests 281, 286) | 8 | `docs/triggered-stops.md` |
 | eddy probe: mesh by static readings (calibration and Z homing have run on hardware, 96 and 216, see above) | 8 | `docs/eddy-probe.md` |
-| Z tilt, bed mesh; mesh over part of the region (`MESH_MIN`/`MESH_MAX`, `ADAPTIVE=1` from the job file's extents read ahead; hardware tests 278, 279) | 8 | `docs/host-architecture.md` "Region of a run" |
+| Z tilt (switch probe, eddy probe), bed mesh; mesh over part of the region (`MESH_MIN`/`MESH_MAX`, `ADAPTIVE=1` from the job file's extents read ahead; hardware tests 278, 279) | 8 | `docs/host-architecture.md` "Region of a run" |
 | input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |

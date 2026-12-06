@@ -383,14 +383,40 @@ continuously until the probe reads about 4 mm, then continues in checked
 until the spread is small enough, then homes Z again:
 
 ```text
-z-tilt: probe pass 0: X30.0 Y30.0 z=0.0475, X150.0 Y295.0 z=0.0625, X270.0 Y30.0 z=-0.1900 -> spread 0.2525 mm
-z-tilt: round 1 corrections: z-front-left +0.1025 mm, z-rear +0.1025 mm, z-front-right -0.2050 mm
-z-tilt: done after 1 round(s), spread 0.0000 mm; ...; Z homed again
+z-tilt: probe pass 0 (switch probe): X10.0 Y40.0 z=0.1095, X150.0 Y240.0 z=0.0698, X290.0 Y40.0 z=-0.1702 -> spread 0.2797 mm
+z-tilt: round 1 corrections: z-front-left +0.1391 mm, z-rear +0.1250 mm, z-front-right -0.2641 mm
+z-tilt: probe pass 1 (switch probe): X10.0 Y40.0 z=-0.0036, X150.0 Y240.0 z=-0.0040, X290.0 Y40.0 z=-0.0040 -> spread 0.0003 mm
+z-tilt: done after 1 round(s), spread 0.0003 mm; total ...; Z homed again
 ```
 
-Each `z` is the bed's height at that point relative to where Z homing
-measured it (+ = higher). With a Z homing `position` other than 0, it is
-the trigger height minus that `position`.
+Each `z` is the bed's height at that point (the X/Y printed is where the
+probe measured) relative to where Z homing measured it (+ = higher). With
+a Z homing `position` other than 0, it is the trigger height minus that
+`position`.
+
+The same with the eddy probe as the Z endstop (the simulated eddy
+Trident; the coil reads 20 mm behind the nozzle, without touching the
+bed):
+
+```sh
+kiseki-printer --config configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
+    --sim-bed-tilt 0.2,0.001,-0.0005 exec M17 G28 Z_TILT_ADJUST
+```
+
+```text
+z-tilt: probe pass 0 (eddy probe): X10.0 Y60.0 z=0.1179, X150.0 Y260.0 z=0.0780, X290.0 Y60.0 z=-0.1615 -> spread 0.2794 mm
+z-tilt: round 1 corrections: z-front-left +0.1391 mm, z-rear +0.1247 mm, z-front-right -0.2637 mm
+z-tilt: probe pass 1 (eddy probe): X10.0 Y60.0 z=-0.0051, X150.0 Y260.0 z=-0.0052, X290.0 Y60.0 z=-0.0057 -> spread 0.0006 mm
+z-tilt: done after 1 round(s), spread 0.0006 mm; total ...; Z homed again
+```
+
+With the eddy probe, a point whose bed lies outside what the calibration
+covers at `lift` is refused with "level it by hand first" (any
+corrections of the run are undone first). After the corrections Z is
+homed again at the homing point (the bed moved there too), with Z still
+homed and shifted by the predicted move, so the homing stops at its
+approach floor if the coil fails; if it fails, Z is left unhomed.
+Nothing of eddy Z tilt has run on hardware.
 
 `BED_MESH_CALIBRATE` (or `G29`, or `kiseki-cli mesh calibrate`) probes the
 grid of the config's `bed-mesh` node and applies the result to later
