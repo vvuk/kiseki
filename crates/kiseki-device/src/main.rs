@@ -1283,8 +1283,77 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+const HELP: &str = "\
+kiseki-device: talk to one Kiseki device (the device-level debug tool)
+
+USAGE:
+  kiseki-device [OPTIONS] [COMMAND]
+
+With no --serial or --can, a simulated device is started in-process.
+
+OPTIONS:
+  --serial PATH        USB CDC-ACM device (e.g. /dev/ttyACM0) or a kiseki-sim pty
+  --can IFNAME         SocketCAN interface (Linux); brings the bus up as a host does
+  --id ID              with --can: the device id (default: the only device on the bus)
+  --force-can-reset    override the guard against resetting node ids
+  --can-fixed-ids      debug, simulator only: fixed node-0 pair 0x100/0x101
+  --bitrate N          CAN bit rate
+  --schema-dir DIR     schema files for `call` (default schema-out)
+  --sim-bench          simulated bench device in virtual time (for `bench`)
+  -h, --help           print this help
+
+COMMANDS (default: identify):
+  identify                    identity, schema check, bootloader kind, reset cause
+  bootloader                  reboot into the bootloader and print the flash command
+  clock                       estimate clock offset and rate
+  stream                      stream a demo move on motor 0 and verify position
+  move <motor> <usteps> <s> [--poll-driver M]
+                              enable the motor and move <usteps> microsteps in <s> seconds
+  motor enable|disable <motor>
+  host-timeout [off|<seconds>]  query or set the host-loss timeout
+  driver info|read|write|status|unconfigure|attach|setup <motor> ...
+      info <motor>                    driver kind and bus address
+      attach <motor> [address]        TMC2209 module in a socket (Octopus)
+      read <motor> <reg>              read a register (name or number)
+      write <motor> <reg> <val>       write a register, checked by IFCNT
+      status <motor>                  GSTAT and DRV_STATUS decoded
+      unconfigure <motor>             mark unconfigured (releases the motor)
+      setup <motor> --current A [--hold F] [--microsteps N] [--spreadcycle]
+            [--no-interpolate] [--sense-ohm R | --board FILE]
+  halt                        stop all motion
+  clear-fault                 clear the latched fault and re-arm the device
+  led info | led <hex> [--repeat N] [--every MS]
+  pwm <index> <duty: 0..1 | N% | A/B> [--hold SECS]
+  bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE]
+            [--gcode FILE] [--motor M]
+  call <path> <json>          call an endpoint by name using the schema file
+
+COMMANDS THAT TAKE THEIR OWN OPTIONS (no --serial/--can):
+  board check <file>          load a board definition file and print a summary
+  devices [--by-id-dir DIR] [--usb-details] [--can IFNAME]... [--reset [--force]] [--sim-bus N]
+                              list Kiseki devices
+  home-sim [ms-delay]         triggered stop on two simulated devices
+  home --sensor-serial PATH | --sensor-can IFNAME [--sensor-id ID]
+       --motor-serial PATH --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
+       [--input N] [--level high|low] [--accel USTEPS_PER_S2]
+       [--keepalive-ms T] [--rt-priority P]
+                              triggered move on real devices
+  sync-toggle --a-serial PATH | --a-can IFNAME [--a-id ID]
+       --b-serial PATH | --b-can IFNAME [--b-id ID]
+       --pin-a N --pin-b M [--count K] [--period-ms T]
+                              toggle a pin on each of two devices at the same host instant
+";
+
 fn real_main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+        && args.first().is_none_or(|a| a != "call")
+    {
+        print!("{HELP}");
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("devices") {
         return devices_cmd::main(&args[1..]);
     }
