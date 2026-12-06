@@ -37,6 +37,8 @@ default-filter = """
           & test(=trident_home_z_tilt_mesh_and_a_heated_print))
     | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))
     | (package(kiseki-printer) & (binary(ownership) | binary(real_device)))
+    | (package(kiseki-printer) & binary(exclude_object)
+          & test(=the_api_request_prints_what_the_gcode_command_prints))
   )
 """
 # A bound on a hung test (a wait that cannot end): reported slow after

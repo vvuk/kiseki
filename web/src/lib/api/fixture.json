@@ -69,6 +69,8 @@
       "job.pause",
       "job.resume",
       "job.cancel",
+      "job.objects",
+      "job.exclude_object",
       "estop",
       "config.reload",
       "machine.abort",
@@ -124,10 +126,15 @@
     "job": {
       "data": {
         "bytes": 4096,
+        "current_object": "b",
         "elapsed_s": 30.5,
+        "excluded_objects": [
+          "a"
+        ],
         "layer": 2,
         "line": 120,
         "name": "benchy.gcode",
+        "object_count": 3,
         "paused_s": 1.5,
         "progress": 0.1,
         "read_line": 150,
@@ -284,10 +291,15 @@
         ],
         "job": {
           "bytes": 4096,
+          "current_object": "b",
           "elapsed_s": 30.5,
+          "excluded_objects": [
+            "a"
+          ],
           "layer": 2,
           "line": 120,
           "name": "benchy.gcode",
+          "object_count": 3,
           "paused_s": 1.5,
           "progress": 0.1,
           "read_line": 150,
@@ -319,10 +331,15 @@
           ],
           "status": {
             "bytes": 4096,
+            "current_object": "b",
             "elapsed_s": 30.5,
+            "excluded_objects": [
+              "a"
+            ],
             "layer": 2,
             "line": 120,
             "name": "benchy.gcode",
+            "object_count": 3,
             "paused_s": 1.5,
             "progress": 0.1,
             "read_line": 150,
@@ -396,39 +413,39 @@
   },
   "requests": {
     "config.reload": {
-      "id": 16,
+      "id": 18,
       "method": "config.reload",
       "params": {}
     },
     "eddy.abort": {
-      "id": 25,
+      "id": 27,
       "method": "eddy.abort",
       "params": {}
     },
     "eddy.accept": {
-      "id": 24,
+      "id": 26,
       "method": "eddy.accept",
       "params": {
         "session": 4503599627370495
       }
     },
     "eddy.start": {
-      "id": 23,
+      "id": 25,
       "method": "eddy.start",
       "params": {}
     },
     "eddy.status": {
-      "id": 22,
+      "id": 24,
       "method": "eddy.status",
       "params": {}
     },
     "estop": {
-      "id": 15,
+      "id": 17,
       "method": "estop",
       "params": {}
     },
     "files.delete": {
-      "id": 21,
+      "id": 23,
       "method": "files.delete",
       "params": {
         "name": "benchy.gcode"
@@ -440,7 +457,7 @@
       "params": {}
     },
     "gcode.batch": {
-      "id": 27,
+      "id": 29,
       "method": "gcode.batch",
       "params": {
         "lines": [
@@ -459,7 +476,7 @@
       }
     },
     "gcode_offset.adjust": {
-      "id": 34,
+      "id": 36,
       "method": "gcode_offset.adjust",
       "params": {
         "x": 0.01,
@@ -468,7 +485,7 @@
       }
     },
     "gcode_offset.set": {
-      "id": 33,
+      "id": 35,
       "method": "gcode_offset.set",
       "params": {
         "x": 0.1,
@@ -477,7 +494,7 @@
       }
     },
     "heater.calibrate": {
-      "id": 29,
+      "id": 31,
       "method": "heater.calibrate",
       "params": {
         "fan": "part",
@@ -488,6 +505,18 @@
     "job.cancel": {
       "id": 14,
       "method": "job.cancel",
+      "params": {}
+    },
+    "job.exclude_object": {
+      "id": 16,
+      "method": "job.exclude_object",
+      "params": {
+        "name": "left_cube.stl_id_0_copy_0"
+      }
+    },
+    "job.objects": {
+      "id": 15,
+      "method": "job.objects",
       "params": {}
     },
     "job.pause": {
@@ -509,7 +538,7 @@
       }
     },
     "log.get": {
-      "id": 20,
+      "id": 22,
       "method": "log.get",
       "params": {
         "after": 2,
@@ -517,7 +546,7 @@
       }
     },
     "machine.abort": {
-      "id": 17,
+      "id": 19,
       "method": "machine.abort",
       "params": {}
     },
@@ -532,12 +561,12 @@
       "params": {}
     },
     "machine.endstops": {
-      "id": 28,
+      "id": 30,
       "method": "machine.endstops",
       "params": {}
     },
     "machine.force_move": {
-      "id": 26,
+      "id": 28,
       "method": "machine.force_move",
       "params": {
         "speed": 2.5,
@@ -562,22 +591,22 @@
       "params": {}
     },
     "machine.skip_dwell": {
-      "id": 18,
+      "id": 20,
       "method": "machine.skip_dwell",
       "params": {}
     },
     "macros.list": {
-      "id": 32,
+      "id": 34,
       "method": "macros.list",
       "params": {}
     },
     "mesh.get": {
-      "id": 31,
+      "id": 33,
       "method": "mesh.get",
       "params": {}
     },
     "probe.at": {
-      "id": 30,
+      "id": 32,
       "method": "probe.at",
       "params": {
         "x": 100.0,
@@ -585,7 +614,7 @@
       }
     },
     "queue.clear": {
-      "id": 19,
+      "id": 21,
       "method": "queue.clear",
       "params": {}
     },
@@ -881,6 +910,71 @@
       "seconds": 420.0
     },
     "job.cancel": {},
+    "job.exclude_object": {},
+    "job.objects": {
+      "bed": {
+        "x": [
+          0.0,
+          235.0
+        ],
+        "y": [
+          0.0,
+          235.0
+        ]
+      },
+      "objects": [
+        {
+          "center": [
+            116.0,
+            116.0
+          ],
+          "current": false,
+          "excluded": true,
+          "name": "left_cube.stl_id_0_copy_0",
+          "polygon": [
+            [
+              111.0,
+              111.0
+            ],
+            [
+              121.0,
+              111.0
+            ],
+            [
+              121.0,
+              121.0
+            ],
+            [
+              111.0,
+              111.0
+            ]
+          ]
+        },
+        {
+          "center": [
+            104.0,
+            110.0
+          ],
+          "current": true,
+          "excluded": false,
+          "name": "right.stl_id_2_copy_0",
+          "polygon": [
+            [
+              99.0,
+              105.0
+            ],
+            [
+              109.0,
+              105.0
+            ],
+            [
+              109.0,
+              115.0
+            ]
+          ]
+        }
+      ]
+    },
     "job.pause": {},
     "job.resume": {},
     "job.start": {
@@ -1195,10 +1289,15 @@
       ],
       "job": {
         "bytes": 4096,
+        "current_object": "b",
         "elapsed_s": 30.5,
+        "excluded_objects": [
+          "a"
+        ],
         "layer": 2,
         "line": 120,
         "name": "benchy.gcode",
+        "object_count": 3,
         "paused_s": 1.5,
         "progress": 0.1,
         "read_line": 150,
@@ -1230,10 +1329,15 @@
         ],
         "status": {
           "bytes": 4096,
+          "current_object": "b",
           "elapsed_s": 30.5,
+          "excluded_objects": [
+            "a"
+          ],
           "layer": 2,
           "line": 120,
           "name": "benchy.gcode",
+          "object_count": 3,
           "paused_s": 1.5,
           "progress": 0.1,
           "read_line": 150,

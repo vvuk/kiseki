@@ -46,6 +46,9 @@ fn job_status() -> JobStatus {
         paused_s: 1.5,
         remaining_s: Some(270.5),
         waiting: Some("heating hotend".into()),
+        current_object: Some("b".into()),
+        excluded_objects: vec!["a".into()],
+        object_count: 3,
     }
 }
 
@@ -368,6 +371,10 @@ fn fixture() -> Value {
         Call::JobPause,
         Call::JobResume,
         Call::JobCancel,
+        Call::JobObjects,
+        Call::JobExcludeObject(ExcludeObjectParams {
+            name: "left_cube.stl_id_0_copy_0".into(),
+        }),
         Call::Estop,
         Call::ConfigReload,
         Call::MachineAbort,
@@ -448,7 +455,36 @@ fn fixture() -> Value {
                 total_bytes: Some(300_000),
                 total_lines: Some(9000),
             }),
-            Call::JobPause | Call::JobResume | Call::JobCancel => serde_json::to_value(Ack {}),
+            Call::JobPause | Call::JobResume | Call::JobCancel | Call::JobExcludeObject(_) => {
+                serde_json::to_value(Ack {})
+            }
+            Call::JobObjects => serde_json::to_value(JobObjectsResult {
+                objects: vec![
+                    ObjectState {
+                        name: "left_cube.stl_id_0_copy_0".into(),
+                        center: Some([116.0, 116.0]),
+                        polygon: vec![
+                            [111.0, 111.0],
+                            [121.0, 111.0],
+                            [121.0, 121.0],
+                            [111.0, 111.0],
+                        ],
+                        excluded: true,
+                        current: false,
+                    },
+                    ObjectState {
+                        name: "right.stl_id_2_copy_0".into(),
+                        center: Some([104.0, 110.0]),
+                        polygon: vec![[99.0, 105.0], [109.0, 105.0], [109.0, 115.0]],
+                        excluded: false,
+                        current: true,
+                    },
+                ],
+                bed: BedRange {
+                    x: [0.0, 235.0],
+                    y: [0.0, 235.0],
+                },
+            }),
             Call::Estop => serde_json::to_value(EstopResult {
                 halted: true,
                 pending: false,

@@ -425,6 +425,8 @@ struct Shared {
     config_ok: AtomicBool,
     /// `macros.list`: the macros of the config in use.
     macros: Mutex<Vec<kiseki_api::MacroInfo>>,
+    /// `job.objects`: the config's X and Y axis limits.
+    bed: Mutex<kiseki_api::BedRange>,
     gcode_dir: PathBuf,
     /// Job files given by path from inside the process
     /// ([`DaemonHandle::start_job_path`]), by (client, request id): taken
@@ -783,7 +785,9 @@ impl Shared {
             (
                 l.session,
                 self.summary_of(&l, snap.map(|s| &s.status.state)),
-                l.job.as_ref().map(JobHandle::status),
+                l.job
+                    .as_ref()
+                    .map(|h| convert::job_status_summary(&h.status(), &h.object_summary())),
                 l.last_job.clone(),
                 match (&l.last_error, &l.latch_file_error) {
                     (Some(a), Some(b)) => Some(format!("{a}; {b}")),
@@ -798,7 +802,6 @@ impl Shared {
                 pending: q.items.len() as u32,
             }
         };
-        let job = job.as_ref().map(convert::job_status);
         let diagnostics = snap.map(|s| convert::diagnostics(&s.status, s.sim));
         let (machine, heaters, fans, sensors, leds, machine_age_s) = match snap {
             Some(s) => (
@@ -1129,6 +1132,14 @@ impl Daemon {
             config: Mutex::new(config),
             config_ok: AtomicBool::new(config_ok),
             macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
+            bed: Mutex::new(
+                cfg.as_ref()
+                    .map(convert::bed)
+                    .unwrap_or(kiseki_api::BedRange {
+                        x: [0.0, 0.0],
+                        y: [0.0, 0.0],
+                    }),
+            ),
             gcode_dir,
             job_paths: Mutex::default(),
             unknown,
@@ -2514,6 +2525,67 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 ),
             }
         }
+        Call::JobObjects => {
+            let job = lock(&s.live).job.clone();
+            match job {
+                Some(j) => s.respond_ok(
+                    c,
+                    id,
+                    &kiseki_api::JobObjectsResult {
+                        objects: convert::object_states(&j.objects()),
+                        bed: lock(&s.bed).clone(),
+                    },
+                ),
+                None => s.respond(
+                    c,
+                    Some(id),
+                    Err(ApiError::state(s.quick_summary(), "job.objects: no job")),
+                ),
+            }
+        }
+        Call::JobExcludeObject(ref p) => {
+            // `job` and `cancelling` under one lock: the cancel is known
+            // here at once, the runner's status shows it up to one status
+            // interval later.
+            let (job, cancelling) = {
+                let l = lock(&s.live);
+                (l.job.clone(), l.cancelling)
+            };
+            let r = match job {
+                Some(_) if cancelling => Err("the job is cancelling".to_string()),
+                Some(j) => j.exclude_object(&p.name),
+                None => Err("no job".to_string()),
+            };
+            match r {
+                Ok(newly) => {
+                    if newly {
+                        s.event(
+                            Level::Info,
+                            format!("object excluded: {} (by client {})", p.name, c.0),
+                        );
+                        s.refresh(true);
+                    }
+                    s.respond_ok(c, id, &Ack {});
+                }
+                Err(what) => {
+                    s.event(
+                        Level::Warn,
+                        format!(
+                            "exclude object `{}` refused (by client {}): {what}",
+                            p.name, c.0
+                        ),
+                    );
+                    s.respond(
+                        c,
+                        Some(id),
+                        Err(ApiError::state(
+                            s.quick_summary(),
+                            format!("job.exclude_object: {what}"),
+                        )),
+                    );
+                }
+            }
+        }
         Call::Estop => {
             let r = estop(s, &format!("client {}", c.0), ESTOP_REASON);
             s.respond_ok(c, id, &r);
@@ -3892,6 +3964,7 @@ impl CommandThread {
         // (the retry in `no-device` then uses it).
         s.gcode_offset.set_max_change(new.gcode_offset.max_change);
         *lock(&s.macros) = convert::macros(&new);
+        *lock(&s.bed) = convert::bed(&new);
         self.cfg = Some(new);
         {
             let mut c = lock(&s.config);
@@ -4430,14 +4503,17 @@ impl CommandThread {
                 // The state document follows at once.
                 s.kick();
             }
-            s.notify(Notification::Job(convert::job_status(st)));
+            s.notify(Notification::Job(convert::job_status_summary(
+                st,
+                &h.object_summary(),
+            )));
         });
         if let Some(t) = &self.tap {
             t.set_job(None);
         }
         let from = report.output.len().saturating_sub(JOB_OUTPUT_KEPT);
         let last_job = JobReport {
-            status: convert::job_status(&report.status),
+            status: convert::job_status_objects(&report.status, &report.objects),
             output: report.output[from..].to_vec(),
             heaters: convert::holds(&m.heater_window()),
         };

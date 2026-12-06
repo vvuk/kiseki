@@ -53,6 +53,9 @@ pub fn job_line(s: &JobStatus, heaters: &[HeaterState]) -> String {
     if let Some(w) = &s.waiting {
         o += &format!(" ({w})");
     }
+    if let Some(n) = &s.current_object {
+        o += &format!(" [object {n}]");
+    }
     o
 }
 
@@ -290,6 +293,9 @@ pub fn job_summary(j: &JobStatus) -> String {
     if let Some(w) = &j.waiting {
         let _ = write!(s, ", {w}");
     }
+    if !j.excluded_objects.is_empty() {
+        let _ = write!(s, ", excluded: {}", j.excluded_objects.join(", "));
+    }
     if let Some(r) = &j.reason {
         let _ = write!(s, " ({r})");
     }
@@ -522,6 +528,9 @@ mod tests {
             paused_s: 0.0,
             remaining_s: Some(61.0),
             waiting: None,
+            current_object: None,
+            excluded_objects: Vec::new(),
+            object_count: 0,
         }
     }
 
@@ -553,6 +562,10 @@ mod tests {
         s.remaining_s = None;
         s.waiting = Some("heating bed".into());
         assert_eq!(job_line(&s, &[]), "running line 120 1:02:05 (heating bed)");
+        s.current_object = Some("cube_1".into());
+        s.excluded_objects = vec!["cube_0".into(), "cube_2".into()];
+        assert!(job_line(&s, &[]).ends_with("(heating bed) [object cube_1]"));
+        assert!(job_summary(&s).contains(", excluded: cube_0, cube_2"));
     }
 
     #[test]

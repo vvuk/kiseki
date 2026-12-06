@@ -613,6 +613,8 @@ socket).
 | `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
 | `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
 | `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; answered from what was asked of the job so far, not from the runner's status (which follows up to 100 ms later): a resume right after a pause is taken, a pause or resume after a cancel is refused "cancelling", a second cancel is accepted; refused `state` when there is nothing to act on |
+| `job.objects` | read | `{objects: [{name, center, polygon, excluded, current}], bed}` | the running job's labelled objects (`docs/exclude-object-proposal.md` section 15); refused `state` without a job |
+| `job.exclude_object` `{name}` | immediate | `{}` | `JobHandle::exclude_object`, the rules of the G-code `EXCLUDE_OBJECT`; refused `state` with the reason |
 | `estop` | immediate | `{halted, pending, dropped}` | the latch above; `halted` whenever a machine exists |
 
 Topics `state`, `event`, `console`, `job` as in section 4. Errors as in

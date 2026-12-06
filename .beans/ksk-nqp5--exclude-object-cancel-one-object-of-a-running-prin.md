@@ -27,3 +27,5 @@ Proposal: docs/exclude-object-proposal.md (PROPOSED; 8 decisions for the user in
 Decisions 2026-12-06: the user accepted all eight as recommended, and the macro-name behaviour change (proposal section 13). M486 follow-up: ksk-zcxx (draft). O1 marker syntax stays OPEN, pending sample files.
 
 Slice 1 (ksk-zdij) built 2026-12-06 on the simulator: proposal section 14 "As built"; O1 settled for OrcaSlicer (PrusaSlicer still open).
+
+Slice 2 (ksk-wt1c) built 2026-12-06 on the simulator: proposal section 15. Real print with an exclusion: hwtest 282 (ksk-0wf1).

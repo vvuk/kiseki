@@ -243,6 +243,9 @@ Z_TILT_ADJUST FOO=1: Z_TILT_ADJUST: takes no parameters (found `FOO=1`); its set
 
 ## Object labels and excluding an object
 
+From a client: `kiseki-cli objects` lists the running print's objects and
+`kiseki-cli exclude NAME` cancels one ([page 9](09-daemon.md#excluding-an-object-through-the-api)).
+
 A slicer that labels its objects lets you cancel one object of a running
 print while the rest of the plate prints. Turn it on in the slicer:
 OrcaSlicer "Exclude objects" with the Klipper G-code flavour, PrusaSlicer
@@ -347,7 +350,8 @@ in `'...'` quotes (inside single quotes a run of spaces is read as one
 space, with a note), and
 whitespace inside `CENTER` and `POLYGON` is allowed in a file (a macro
 body is checked when the config loads: there every parameter is one
-`KEY=VALUE` word). At most 1024 objects
+`KEY=VALUE` word). A name is at most 128 bytes: a label line with a longer
+name is skipped with a note. At most 1024 objects
 per job (later ones print but cannot be excluded), 512 outline points per
 object and 65 536 per job (beyond that the object has no outline). Outside
 a print job the three label lines are skipped with one note.

@@ -189,6 +189,8 @@ pub const CLIENT_WORDS: &[&str] = &[
     "pause",
     "resume",
     "cancel",
+    "objects",
+    "exclude",
     "heater",
     "offset",
     "eddy",

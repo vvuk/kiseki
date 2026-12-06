@@ -120,6 +120,7 @@ X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 | `offset [z+MM\|z-MM ... \| z=MM ...]` | the live G-code offset (`SET_GCODE_OFFSET`): `offset z-0.02` adds, `offset z=0.1 x=0.2` sets (one form per call); answered at once, also while a print runs; no argument shows it |
 | `files`, `upload LOCAL [NAME] [--http ADDR:PORT]`, `delete NAME` | the G-code directory |
 | `print NAME [--no-wait]`, `print --run MACRO [KEY=VALUE]...`, `pause`, `resume`, `cancel` | a print job (a file, or one macro call: [Macros](12-macros.md)); `print` follows it (interrupting the client leaves the job running) |
+| `objects`, `exclude NAME` | the running print's labelled objects (name, `[excluded]`, `[current]`, centre), and cancel one. `NAME` is picked in this order: an exact name; the one name equal to it apart from case; the one name it is a case-insensitive prefix of. An unknown or ambiguous prefix is refused, listing the objects or the matches (names that differ only by case are ambiguous unless the case matches one exactly). The rest of the line is the name, so a name with spaces needs no quotes (`exclude my part`; one pair of single quotes is accepted and stripped). Also while paused. `exclude` reads the list, then sends the name: if the print ends and the same file is printed again between the two, the exclusion lands in the new print (the API takes a name only, no job identifier yet: ksk-6b6k). [Page 7](07-supported-gcode.md#object-labels-and-excluding-an-object) |
 | `estop` | emergency stop |
 | `abort` | end the running console command (below) |
 | `skip-dwell` | end the `G4` being waited out; the next line runs |
@@ -329,6 +330,31 @@ kiseki-cli print small-print.gcode
 * The daemon journals the current job in `job.json` (`job-sim.json` with
   `--sim`). After a crash or power cut the next start shows that job as
   **`interrupted`** with the line it reached. It is never resumed.
+
+## Excluding an object through the API
+
+For a print whose file labels its objects ([page 7](07-supported-gcode.md#object-labels-and-excluding-an-object)):
+
+| method | answer |
+|---|---|
+| `job.objects` | `{objects: [{name, center, polygon, excluded, current}], bed: {x: [min, max], y: [min, max]}}`: the objects the job has read so far, in file order (an empty list for a file without labels); `bed` is the config's X and Y limits, for drawing. Refused `state` when no job runs |
+| `job.exclude_object {name}` | `{}`. Answered at once, also while the job is paused, with the rules of the G-code `EXCLUDE_OBJECT`: an exact name, the same name again is accepted (no change), an unknown name is refused with the known names, the last object not excluded is refused, a file without labels is refused. Refusals are `state` errors |
+
+The state document's `job` (and `last_job.status`) carries `current_object`
+(the object between its markers as the job has read them, a little ahead of
+the nozzle), `excluded_objects` and `object_count` (0: no labels; fetch
+`job.objects` when it changes). The outlines are not in the state document.
+An exclusion is not announced when it starts to apply: while
+`current_object` is in `excluded_objects`, that object is being skipped now
+(the state follows the job's read position, a little ahead of the nozzle;
+moves already handed to the machine still print). Object names in a file
+are at most 128 bytes, so the lists stay small.
+The event log gets `object excluded: NAME (by client N)` for each new
+exclusion and ``exclude object `NAME` refused (by client N): why`` for each
+refusal; the job's output (`last_job.output`) names the excluded objects at
+the end. Exclusions are not journalled: after a daemon restart the
+interrupted job is reported without them. `job.objects` is refused once the
+job has ended; `last_job` keeps the names.
 
 ## The console during a print
 

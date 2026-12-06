@@ -225,6 +225,25 @@ export interface JobStatus {
   paused_s: number;
   remaining_s: N;
   waiting: S;
+  /** The object between its start and end marker as read so far. */
+  current_object: S;
+  excluded_objects: string[];
+  /** Objects the file has named so far (0: no labels). Fetch job.objects when it changes. */
+  object_count: number;
+}
+
+export interface JobObject {
+  name: string;
+  center: [number, number] | null;
+  polygon: [number, number][];
+  excluded: boolean;
+  current: boolean;
+}
+
+export interface JobObjectsResult {
+  objects: JobObject[];
+  /** The config's X and Y axis limits, for drawing. */
+  bed: { x: [number, number]; y: [number, number] };
 }
 
 export interface JobReport {
@@ -607,6 +626,10 @@ export interface Methods {
   'job.pause': { params: Empty; result: Ack };
   'job.resume': { params: Empty; result: Ack };
   'job.cancel': { params: Empty; result: Ack };
+  /** The running job's labelled objects; refused without a job. */
+  'job.objects': { params: Empty; result: JobObjectsResult };
+  /** Exclude one object (exact name); the rules of the G-code EXCLUDE_OBJECT. */
+  'job.exclude_object': { params: { name: string }; result: Ack };
   estop: { params: Empty; result: EstopResult };
   'config.reload': { params: Empty; result: ReloadResult };
   'machine.abort': { params: Empty; result: AbortResult };

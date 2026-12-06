@@ -349,6 +349,12 @@ impl JobHandle {
         self.objects.views()
     }
 
+    /// Count, current name and excluded names only (no outlines copied):
+    /// what the state document and the `job` topic need.
+    pub fn object_summary(&self) -> crate::objects::ObjectSummary {
+        self.objects.summary()
+    }
+
     /// Exclude the object `name` (`docs/exclude-object-proposal.md`
     /// section 4.3): `Ok(true)` newly excluded, `Ok(false)` already
     /// excluded. Refused without a running job (not started, final), while

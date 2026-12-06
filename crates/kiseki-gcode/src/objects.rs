@@ -35,6 +35,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// Objects one job's table holds at most; later ones are printed but
 /// cannot be excluded (one note). PROPOSED.
 pub const MAX_OBJECTS: usize = 1024;
+
+/// Longest object name a label line may give, in bytes (OrcaSlicer's
+/// `<file>_id_N_copy_M` names are about 30). A longer name makes the line
+/// malformed: skipped with a note. It bounds the excluded names in every
+/// state document and `job` notification.
+pub const MAX_NAME_LEN: usize = 128;
 /// Points one outline keeps at most; a longer one is dropped (the object
 /// stays, without outline; one note). PROPOSED.
 pub const MAX_OUTLINE_POINTS: usize = 512;
@@ -229,6 +235,12 @@ pub fn parse(name: &str, args: &[Arg]) -> Result<ObjectCommand, String> {
         }
     }
     let obj = obj.filter(|n| !n.is_empty());
+    if let Some(n) = obj.as_ref().filter(|n| n.len() > MAX_NAME_LEN) {
+        return Ok(ObjectCommand::Malformed(format!(
+            "note: {name}: NAME of {} bytes is longer than {MAX_NAME_LEN}: skipped",
+            n.len()
+        )));
+    }
     if joined && let Some(n) = &obj {
         notes.push(format!(
             "note: {name}: NAME `{n}` read with single spaces between its words"
@@ -297,6 +309,17 @@ pub struct ObjectView {
     /// Between its START and END now (as read by the job, ahead of the
     /// motion).
     pub current: bool,
+}
+
+/// What a state document needs of a job's objects.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectSummary {
+    /// Objects in the table.
+    pub count: usize,
+    /// The current object's name.
+    pub current: Option<String>,
+    /// Names of the excluded objects, in file order.
+    pub excluded: Vec<String>,
 }
 
 /// A job's objects: the table, the current object, the excluded set.
@@ -464,6 +487,15 @@ impl ObjectTable {
             .collect()
     }
 
+    /// Count, current name and excluded names: no outlines copied.
+    pub fn summary(&self) -> ObjectSummary {
+        ObjectSummary {
+            count: self.objects.len(),
+            current: self.current.map(|c| self.objects[c].name.clone()),
+            excluded: self.excluded_names(),
+        }
+    }
+
     /// The `EXCLUDE_OBJECT` listing: one line per object.
     fn listing(&self) -> String {
         if self.objects.is_empty() {
@@ -502,6 +534,11 @@ impl ObjectCell {
     /// Every object, in file order.
     pub fn views(&self) -> Vec<ObjectView> {
         self.lock().views()
+    }
+
+    /// [`ObjectTable::summary`], under one short lock.
+    pub fn summary(&self) -> ObjectSummary {
+        self.lock().summary()
     }
 
     /// [`ObjectTable::exclude`].
@@ -1240,6 +1277,54 @@ mod tests {
         assert_eq!(n.len(), 1, "{n:?}");
         assert_eq!(t.excluded_names(), vec!["a".to_string(), "c".into()]);
         assert_eq!(t.listing(), "a [excluded]\nb\nc [excluded]");
+    }
+
+    #[test]
+    fn name_length_is_bounded() {
+        let ok = "n".repeat(MAX_NAME_LEN);
+        let long = "n".repeat(MAX_NAME_LEN + 1);
+        for m in ["DEFINE", "START", "END"] {
+            assert!(
+                !matches!(
+                    p(&format!("EXCLUDE_OBJECT_{m} NAME={ok}")),
+                    ObjectCommand::Malformed(_)
+                ),
+                "{m}"
+            );
+            let ObjectCommand::Malformed(n) = p(&format!("EXCLUDE_OBJECT_{m} NAME={long}")) else {
+                panic!("{m}")
+            };
+            assert!(n.contains("longer than 128"), "{n}");
+        }
+    }
+
+    #[test]
+    fn summary_matches_the_views() {
+        let mut t = ObjectTable::default();
+        assert_eq!(t.summary(), ObjectSummary::default());
+        let mut n = Vec::new();
+        t.define(
+            "a",
+            None,
+            Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+            &mut n,
+        );
+        t.define("b", None, None, &mut n);
+        t.start("b", &mut n);
+        assert_eq!(t.exclude("a"), Ok(true));
+        let v = t.views();
+        let want = ObjectSummary {
+            count: v.len(),
+            current: v.iter().find(|o| o.current).map(|o| o.info.name.clone()),
+            excluded: v
+                .iter()
+                .filter(|o| o.excluded)
+                .map(|o| o.info.name.clone())
+                .collect(),
+        };
+        assert_eq!(t.summary(), want);
+        assert_eq!(want.excluded, ["a"]);
+        assert_eq!(want.current.as_deref(), Some("b"));
     }
 
     #[test]

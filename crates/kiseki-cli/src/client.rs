@@ -28,6 +28,8 @@
 //!   reload                       load the config file again (exit 1: it does not load)
 //!   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
 //!   print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
+//!   objects | exclude NAME       the running job's labelled objects; cancel one
+//!                                (an exact name or a unique prefix of it)
 //!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
 //!   probe-at X Y                 one switch-probe measurement
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
@@ -42,12 +44,12 @@
 //! connect, or the connection was lost), 64 usage.
 
 use kiseki_api::{
-    AbortEffect, AbortResult, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
+    AbortEffect, AbortResult, Ack, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
     EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
-    FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams, GcodeBatchParams,
-    GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams,
-    HeaterCalibrateResult, Hello, HomeParams, JobStartParams, JobStartResult, JobStatus,
-    LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
+    ExcludeObjectParams, FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams,
+    GcodeBatchParams, GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams,
+    HeaterCalibrateResult, Hello, HomeParams, JobObjectsResult, JobStartParams, JobStartResult,
+    JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
     ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response, ServerMessage,
     SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
 };
@@ -396,7 +398,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 34] = [
+pub const COMMANDS: [&str; 36] = [
     "status",
     "temps",
     "endstops",
@@ -422,6 +424,8 @@ pub const COMMANDS: [&str; 34] = [
     "pause",
     "resume",
     "cancel",
+    "objects",
+    "exclude",
     "heater",
     "probe-at",
     "offset",
@@ -441,6 +445,7 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   enable | disable | recover | reconnect | estop | abort | skip-dwell | clear-queue | reload
   files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
   print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
+  objects | exclude NAME        the running job's labelled objects; cancel one (a unique prefix of its name)
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
   console                      interactive session (line editing on a terminal)
@@ -472,6 +477,50 @@ pub fn immediate_call(word: &str) -> Option<Call> {
         "cancel" => Call::JobCancel,
         _ => return None,
     })
+}
+
+/// The object `prefix` names, in this order: an exact name; the one name
+/// that equals it apart from case; the one name it is a case-insensitive
+/// prefix of. Unknown and ambiguous prefixes are refused with the
+/// candidates listed (at most 20); two names that differ only by case are
+/// ambiguous unless the case matches one exactly.
+pub fn resolve_object<'a>(names: &[&'a str], prefix: &str) -> Result<&'a str, String> {
+    if let Some(n) = names.iter().find(|n| **n == prefix) {
+        return Ok(n);
+    }
+    let low = prefix.to_lowercase();
+    let same: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.to_lowercase() == low)
+        .collect();
+    if let [one] = same.as_slice() {
+        return Ok(one);
+    }
+    let hits: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.to_lowercase().starts_with(&low))
+        .collect();
+    let list = |v: &[&str]| {
+        let more = v.len().saturating_sub(20);
+        let mut s = v.iter().take(20).copied().collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            s += &format!(" and {more} more");
+        }
+        s
+    };
+    match hits.as_slice() {
+        [one] => Ok(one),
+        [] if names.is_empty() => Err(format!(
+            "no object `{prefix}`: the job's file labels no objects"
+        )),
+        [] => Err(format!("no object `{prefix}` (objects: {})", list(names))),
+        _ => Err(format!(
+            "`{prefix}` is ambiguous (matches: {})",
+            list(&hits)
+        )),
+    }
 }
 
 /// The text of an immediate word's answer.
@@ -822,6 +871,53 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 Fail::usage("print NAME (a name in the daemon's G-code directory: `files`), or print --run MACRO [KEY=VALUE]...")
             })?;
             return print(c, file, None, wait, out);
+        }
+        "objects" => {
+            if !rest.is_empty() {
+                return Err(Fail::usage("objects"));
+            }
+            let r: JobObjectsResult = c.call(&Call::JobObjects, ignore)?;
+            if r.objects.is_empty() {
+                writeln!(out, "the job's file labels no objects")?;
+            }
+            for o in &r.objects {
+                let mut l = o.name.clone();
+                if o.excluded {
+                    l += " [excluded]";
+                }
+                if o.current {
+                    l += " [current]";
+                }
+                if let Some([x, y]) = o.center {
+                    l += &format!(" center X{x:.1} Y{y:.1}");
+                }
+                writeln!(out, "{l}")?;
+            }
+        }
+        "exclude" => {
+            // The rest of the line is the name (the console splits on
+            // whitespace and has no quoting): words joined by one space,
+            // one pair of single quotes stripped.
+            let joined = rest.join(" ");
+            let prefix = joined
+                .strip_prefix('\'')
+                .and_then(|t| t.strip_suffix('\''))
+                .unwrap_or(&joined);
+            if rest.is_empty() {
+                return Err(Fail::usage(
+                    "exclude NAME (an object of the running job, or a unique prefix of its name: `objects`)",
+                ));
+            }
+            let r: JobObjectsResult = c.call(&Call::JobObjects, ignore)?;
+            let names: Vec<&str> = r.objects.iter().map(|o| o.name.as_str()).collect();
+            let name = resolve_object(&names, prefix).map_err(Fail::failed)?;
+            let _: Ack = c.call(
+                &Call::JobExcludeObject(ExcludeObjectParams {
+                    name: name.to_string(),
+                }),
+                ignore,
+            )?;
+            writeln!(out, "excluded {name}")?;
         }
         w if immediate_call(w).is_some() => {
             let call = immediate_call(w).ok_or("immediate")?;

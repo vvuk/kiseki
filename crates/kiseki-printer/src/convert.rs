@@ -189,7 +189,57 @@ pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus) -> JobStatus {
         paused_s: s.paused.as_secs_f64(),
         remaining_s: s.remaining.map(|r| r.as_secs_f64()),
         waiting: s.waiting.clone(),
+        current_object: None,
+        excluded_objects: Vec::new(),
+        object_count: 0,
     }
+}
+
+/// [`job_status`] with the object fields filled from the job's objects.
+pub(crate) fn job_status_objects(
+    s: &kiseki_gcode::job::JobStatus,
+    objects: &[kiseki_gcode::objects::ObjectView],
+) -> JobStatus {
+    let mut j = job_status(s);
+    j.object_count = objects.len() as u32;
+    j.current_object = objects
+        .iter()
+        .find(|o| o.current)
+        .map(|o| o.info.name.clone());
+    j.excluded_objects = objects
+        .iter()
+        .filter(|o| o.excluded)
+        .map(|o| o.info.name.clone())
+        .collect();
+    j
+}
+
+/// The job status with the object fields from the cheap summary read.
+pub(crate) fn job_status_summary(
+    s: &kiseki_gcode::job::JobStatus,
+    o: &kiseki_gcode::objects::ObjectSummary,
+) -> JobStatus {
+    let mut j = job_status(s);
+    j.object_count = o.count as u32;
+    j.current_object = o.current.clone();
+    j.excluded_objects = o.excluded.clone();
+    j
+}
+
+/// `job.objects`: the views as wire objects.
+pub(crate) fn object_states(
+    objects: &[kiseki_gcode::objects::ObjectView],
+) -> Vec<kiseki_api::ObjectState> {
+    objects
+        .iter()
+        .map(|o| kiseki_api::ObjectState {
+            name: o.info.name.clone(),
+            center: o.info.center,
+            polygon: o.info.polygon.clone(),
+            excluded: o.excluded,
+            current: o.current,
+        })
+        .collect()
 }
 
 /// The job part of a telemetry snapshot (as the standalone `kiseki-cli print` filled it before slice 6).
@@ -369,6 +419,12 @@ pub(crate) fn gcode_offset(u: [f64; 3]) -> kiseki_api::GcodeOffsetState {
         y: u[1],
         z: u[2],
     }
+}
+
+/// The X and Y axis limits (`job.objects`).
+pub(crate) fn bed(c: &kiseki_config::PrinterConfig) -> kiseki_api::BedRange {
+    let a = |i: usize| c.axes.get(i).map_or([0.0, 0.0], |a| [a.min, a.max]);
+    kiseki_api::BedRange { x: a(0), y: a(1) }
 }
 
 /// `macros.list`: the config's macros, by name.

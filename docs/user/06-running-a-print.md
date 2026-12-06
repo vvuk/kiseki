@@ -116,6 +116,7 @@ of machine time. A virtual-time run is too fast for keys: add `--pace 1`.
 * `M104`, `M140`, `M106`, `M107` take effect at their point in the print;
   `M109` and `M190` wait. `G28` cannot be interrupted by pause or cancel.
 * **Excluding an object**: in a file whose slicer labelled its objects,
+  `kiseki-cli exclude NAME` (with `objects` to list them) or
   `EXCLUDE_OBJECT NAME=<name>` (a file or macro line here; the daemon
   console during a print, [page 9](09-daemon.md#the-console-during-a-print))
   skips that object for the rest of the print. The job's output names the
@@ -224,6 +225,6 @@ Reference: [`docs/monitor.md`](../monitor.md).
 * No rapid eddy scan for the mesh; no probe temperature compensation.
 * No calibration tool for input shaping. Pressure advance: the
   `PA_TOWER` macro ([Macros](12-macros.md)).
-* Excluding an object has no `kiseki-cli` command, API call or web view
-  yet: only the G-code line. No filament change or multiple tools.
+* Excluding an object has no web view yet (`kiseki-cli exclude`, the API
+  and the G-code line exist). No filament change or multiple tools.
 * A heater other than `hotend` and `bed` has no G-code to set it yet.

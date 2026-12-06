@@ -1,7 +1,7 @@
 # Exclude object: cancel one object of a running print (proposal)
 
-Status: **ACCEPTED; slice 1 (the G-code layer) built on the simulator**,
-slices 2 and 3 not built (feature ksk-nqp5; slices in "Beans" at the
+Status: **ACCEPTED; slices 1 (the G-code layer) and 2 (API, state
+document, `kiseki-cli`; section 15) built on the simulator**, slice 3 not built (feature ksk-nqp5; slices in "Beans" at the
 end; what slice 1 built, and where it departs from this design, is in
 section 14, "As built"). The eight decisions of section 13 were made by the user on
 2026-12-06, all as recommended, and are marked DECIDED where they apply.
@@ -92,7 +92,9 @@ that cannot be read (missing `NAME`, a bad `CENTER` or `POLYGON`) is
 skipped with a note, and the print goes on as if it were not there. A bad
 outline drops only the outline, and the object stays in the table.
 
-Limits (PROPOSED): at most 1024 objects per job, at most 512 points per
+Limits (PROPOSED): names of at most 128 bytes (a label line with a longer
+name is malformed: skipped with a note; added in the slice 2 fix round,
+section 15), at most 1024 objects per job, at most 512 points per
 outline and 65 536 outline points per job. Past a limit the object is
 still printed but gets no outline (the point limits), or is not entered
 and cannot be excluded (the object limit), with one note each. (As
@@ -612,7 +614,7 @@ object".
 
 Not built in slice 1: the event-log lines, the state-document fields,
 `job.objects`, `job.exclude_object`, `last_job` fields, `kiseki-cli`,
-the web view (slices 2 and 3).
+the web view (slices 2 and 3; slice 2 is section 15).
 
 **Tests** (`crates/kiseki-gcode/tests/exclude_object.rs`, simulator,
 virtual time). Each file runs plain and with an exclusion in identical
@@ -646,6 +648,93 @@ retract once after the opening travel, as a slicer does after its purge
 line. Unit tests in `objects.rs` cover the parser forms (also a second
 `NAME`, an unclosed single quote, a joined name), the table limits and
 the cap on label notes.
+
+## 15. As built (slice 2, ksk-wt1c, 2026-12-06)
+
+Built in `kiseki-api` (`lib.rs`, `text.rs`), `kiseki-printer` (`core.rs`,
+`convert.rs`, `journal.rs`) and `kiseki-cli` (`client.rs`). Simulator
+only. User-facing description: `docs/user/09-daemon.md` "Excluding an
+object through the API" and the `objects` / `exclude` rows of its command
+table. No `kiseki-proto`, evaluator or firmware change, and slice 1's code
+is untouched.
+
+- **Wire.** `Call::JobObjects` (`job.objects`, class read) answers
+  `JobObjectsResult { objects: [ObjectState { name, center, polygon,
+  excluded, current }], bed: BedRange { x, y } }`; `Call::JobExcludeObject`
+  (`job.exclude_object { name }`, class immediate) answers `Ack`. The
+  methods list in `hello` grows by two. `JobStatus` gets `current_object:
+  Option<String>`, `excluded_objects: Vec<String>` and `object_count: u32`
+  (all `serde(default)`, so an older journal still reads). They are filled
+  for the state document's `job`, the `job` topic and `last_job.status`
+  (`convert::job_status_objects`, from `JobHandle::objects()` and
+  `JobReport.objects`); every other `JobStatus` has them empty. The web
+  fixture (`web/src/lib/api/fixture.json`) and `web/src/lib/api/types.ts`
+  carry the new shapes; the plate view itself is slice 3.
+- **Daemon.** `job.objects` and `job.exclude_object` are answered on the
+  intake thread from the `JobHandle` in the live state; the exclusion is
+  `JobHandle::exclude_object`, the same path as the G-code `EXCLUDE_OBJECT`,
+  so the rules and messages are slice 1's, wrapped as a `state` error
+  `job.exclude_object: <why>`. A request with no job is `no job`. A new
+  exclusion refreshes the state document at once. `bed` is the config's X
+  and Y axis limits, kept in `Shared` and renewed by `config.reload`.
+- **Events.** `object excluded: <name> (by client N)` for a new exclusion
+  (none for a repeat); ``exclude object `<name>` refused (by client N):
+  <why>`` at warn level for each refusal (including "no job" and "no
+  labels").
+- **Journal.** `restore` clears the three fields of an interrupted job
+  (exclusions are not journalled, section 6).
+- **`kiseki-cli`.** `objects` prints one line per object (`name
+  [excluded] [current] center X.. Y..`; `the job's file labels no objects`
+  for an empty list). `exclude NAME` fetches `job.objects`, picks the
+  exact name, else the one name it is a case-insensitive prefix of
+  (`client::resolve_object`), and sends `job.exclude_object` with the full
+  name; unknown and ambiguous prefixes are refused on the client (exit 1)
+  listing the objects or the matches (at most 20). Both are in `COMMANDS`,
+  so the console and the tui accept them as typed commands; `status` shows
+  `excluded: a, b` in the job line and `[object X]` in the live job line.
+  Not in the `IMMEDIATE` list (they take one read plus one request).
+
+- **Fix round (review of slice 2).** `job.exclude_object` is refused
+  `the job is cancelling` while the daemon's own cancelling flag is set
+  (the runner's status shows a cancel up to one status interval late).
+  The state document and the `job` topic read `JobHandle::object_summary`
+  (`ObjectTable::summary`: count, current name, excluded names, one short
+  lock, no outline copy; 1024 objects of 64 points: 777 us for `views()`
+  against 1 us) instead of `objects()`; `job.objects` keeps the full read
+  (`convert::job_status_summary`). Object names are bounded at 128 bytes
+  (`objects::MAX_NAME_LEN`) where label lines are parsed, so excluded
+  names in every push are bounded: the one change to slice 1's parser.
+  `kiseki-cli exclude` joins the rest of the line with single spaces (the
+  console splits on whitespace and has no quoting), strips one pair of
+  single quotes, and picks exact, then the single case-insensitive exact
+  match, then the unique case-insensitive prefix. Known limits, as beans:
+  no "takes effect" event (ksk-4k3l; clients read `current_object` in
+  `excluded_objects` as "being skipped now"); a name-only request can land
+  in the next job of the same file between the cli's two calls (ksk-6b6k,
+  to settle before slice 3).
+
+**Departures from section 7.**
+
+1. *The "takes effect" event* (`dropping <name> from line N`) is not an
+   event. The job already writes `exclude-object: skipping <name> from
+   here` into its output, which ends in `last_job.output`; the runner has
+   no hook to the daemon's event log and slice 1's code stays as it is.
+2. *`job.objects` after the job ends* is refused (`no job`), as section 7
+   says. The names and the excluded set live on in `last_job.status`, not
+   the outlines.
+3. *Outlines in the `job` topic.* None, as in section 7.
+
+**Tests.** `crates/kiseki-printer/tests/exclude_object.rs` (daemon, virtual
+time, OrcaSlicer test file): no job, no labels, after the job; the list,
+rules, messages, state fields, events, `last_job` and the output line; a
+request while paused, then a cancel; an API exclusion in the heating wait
+leaves the same extruder and motor steps as the same exclusion written as
+a G-code line after the DEFINEs, and both differ from the plain run (the
+last one is on the slow list). `kiseki-cli` `tests_client.rs`:
+`objects_and_exclude_select_by_prefix` against a running daemon and
+`prefix_resolution`. `kiseki-api` `text.rs` and the web fixture test, and
+the journal test, cover the new fields.
+
 
 ## Beans
 

@@ -83,6 +83,11 @@ pub fn restore(path: &Path) -> Result<Option<JobReport>, String> {
         status.state = INTERRUPTED.into();
         status.waiting = None;
         status.remaining_s = None;
+        // Exclusions are not journalled (`docs/exclude-object-proposal.md`
+        // section 6): the report says which file was printing.
+        status.current_object = None;
+        status.excluded_objects.clear();
+        status.object_count = 0;
     }
     Ok(Some(JobReport {
         status,
@@ -112,6 +117,9 @@ mod tests {
             paused_s: 0.0,
             remaining_s: Some(200.0),
             waiting: Some("heating hotend".into()),
+            current_object: Some("b".into()),
+            excluded_objects: vec!["a".into()],
+            object_count: 3,
         }
     }
 
@@ -144,6 +152,15 @@ mod tests {
                 (120, 4096, Some(3), Some(0.6))
             );
             assert_eq!(r.status.waiting, None);
+            assert_eq!(
+                (
+                    r.status.current_object,
+                    r.status.excluded_objects,
+                    r.status.object_count
+                ),
+                (None, Vec::new(), 0),
+                "{st}"
+            );
         }
         write(
             &p,

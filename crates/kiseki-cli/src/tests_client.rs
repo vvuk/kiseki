@@ -643,3 +643,127 @@ fn tui_scrollback_follows_again_on_end_and_degrades_when_small() {
     assert!(rows[0].starts_with("idle"), "{}", shots[0]);
     assert!(rows[5].starts_with("kiseki> "), "{}", shots[0]);
 }
+
+#[test]
+fn objects_and_exclude_select_by_prefix() {
+    let r = Rig::up(21);
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/orca-exclude-object.gcode")).unwrap();
+    std::fs::write(r.dir.join("orca.gcode"), text).unwrap();
+    let mut c = r.conn();
+    // No job: refused with the daemon's error (exit 1).
+    for words in [&["objects"][..], &["exclude", "mid"]] {
+        let e = r.run(&mut c, words).0.unwrap_err();
+        assert_eq!(e.code, EXIT_FAILED, "{e}");
+        assert!(e.msg.contains("no job"), "{e}");
+    }
+    // Usage errors.
+    assert_eq!(
+        r.run(&mut c, &["exclude"]).0.unwrap_err().code,
+        client::EXIT_USAGE
+    );
+    assert_eq!(
+        r.run(&mut c, &["objects", "x"]).0.unwrap_err().code,
+        client::EXIT_USAGE
+    );
+    let (res, _) = r.run(&mut c, &["print", "orca.gcode", "--no-wait"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    // The labels come before the start code (heating).
+    let mut out = String::new();
+    for _ in 0..600 {
+        if let (Ok(_), o) = r.run(&mut c, &["objects"])
+            && o.lines().count() == 3
+        {
+            out = o;
+            break;
+        }
+        r.clock.sleep(Duration::from_millis(500));
+    }
+    assert!(
+        out.contains("middle.stl_id_1_copy_0 center X116.0 Y104.0"),
+        "{out}"
+    );
+    assert!(!out.contains("[excluded]"), "{out}");
+    // Unknown and ambiguous prefixes are refused on the client, listing
+    // the candidates; nothing is excluded.
+    let e = r.run(&mut c, &["exclude", "zzz"]).0.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(
+        e.msg.contains("no object `zzz` (objects: left_cube.stl_id_0_copy_0, middle.stl_id_1_copy_0, right.stl_id_2_copy_0)"),
+        "{e}"
+    );
+    // The rest of the line is the name: words are joined by one space, one
+    // pair of single quotes is stripped.
+    let e = r.run(&mut c, &["exclude", "mid", "dle"]).0.unwrap_err();
+    assert!(e.msg.contains("no object `mid dle`"), "{e}");
+    let e = r.run(&mut c, &["exclude", "'zzz'"]).0.unwrap_err();
+    assert!(e.msg.contains("no object `zzz`"), "{e}");
+    // The empty prefix matches every object.
+    let e = r.run(&mut c, &["exclude", ""]).0.unwrap_err();
+    assert!(e.msg.contains("is ambiguous (matches: left_cube"), "{e}");
+    let (_, o) = r.run(&mut c, &["objects"]);
+    assert!(!o.contains("[excluded]"), "{o}");
+    // A unique case-insensitive prefix selects.
+    let (res, out) = r.run(&mut c, &["exclude", "MIDD"]);
+    assert_eq!(
+        (res, out.as_str()),
+        (Ok(EXIT_OK), "excluded middle.stl_id_1_copy_0\n")
+    );
+    let (_, o) = r.run(&mut c, &["objects"]);
+    assert!(o.contains("middle.stl_id_1_copy_0 [excluded]"), "{o}");
+    assert!(!o.contains("left_cube.stl_id_0_copy_0 [excluded]"), "{o}");
+    // Again: idempotent. The last-object rule comes from the daemon.
+    assert_eq!(r.run(&mut c, &["exclude", "middle"]).0, Ok(EXIT_OK));
+    assert_eq!(r.run(&mut c, &["exclude", "left"]).0, Ok(EXIT_OK));
+    let e = r.run(&mut c, &["exclude", "right"]).0.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(e.msg.contains("is the last object still printing"), "{e}");
+    // `status` names what was excluded.
+    let (_, s) = r.run(&mut c, &["status"]);
+    assert!(
+        s.contains("excluded: left_cube.stl_id_0_copy_0, middle.stl_id_1_copy_0"),
+        "{s}"
+    );
+    let _ = r.run(&mut c, &["cancel"]);
+}
+
+#[test]
+fn prefix_resolution() {
+    let names = ["a_1", "a_10", "B_2", "bb"];
+    // Exact beats prefix (`a_1` is a prefix of `a_10`).
+    assert_eq!(client::resolve_object(&names, "a_1"), Ok("a_1"));
+    assert_eq!(client::resolve_object(&names, "a_10"), Ok("a_10"));
+    // Case-insensitive, unique.
+    assert_eq!(client::resolve_object(&names, "b_"), Ok("B_2"));
+    assert_eq!(client::resolve_object(&names, "BB"), Ok("bb"));
+    let e = client::resolve_object(&names, "a").unwrap_err();
+    assert_eq!(e, "`a` is ambiguous (matches: a_1, a_10)");
+    let e = client::resolve_object(&names, "c").unwrap_err();
+    assert_eq!(e, "no object `c` (objects: a_1, a_10, B_2, bb)");
+    let e = client::resolve_object(&[], "c").unwrap_err();
+    assert!(e.contains("labels no objects"), "{e}");
+}
+
+#[test]
+fn resolution_ladder() {
+    // Case-insensitive exact beats a longer prefix match.
+    let names = ["Cube", "cube_2"];
+    assert_eq!(client::resolve_object(&names, "cube"), Ok("Cube"));
+    assert_eq!(client::resolve_object(&names, "Cube"), Ok("Cube"));
+    assert_eq!(client::resolve_object(&names, "CUBE"), Ok("Cube"));
+    assert_eq!(client::resolve_object(&names, "cube_"), Ok("cube_2"));
+    // Case-sensitive exact beats case-insensitive.
+    let names = ["Cube", "cube", "cube_2"];
+    assert_eq!(client::resolve_object(&names, "cube"), Ok("cube"));
+    assert_eq!(client::resolve_object(&names, "Cube"), Ok("Cube"));
+    // Two names that differ only by case: ambiguous unless exact.
+    let e = client::resolve_object(&names, "CUBE").unwrap_err();
+    assert_eq!(e, "`CUBE` is ambiguous (matches: Cube, cube, cube_2)");
+    let names = ["Cube", "cube"];
+    let e = client::resolve_object(&names, "cUBE").unwrap_err();
+    assert!(e.contains("ambiguous"), "{e}");
+    // Names with spaces are exact matches too.
+    let names = ["my part", "my other"];
+    assert_eq!(client::resolve_object(&names, "my part"), Ok("my part"));
+    assert_eq!(client::resolve_object(&names, "my p"), Ok("my part"));
+}

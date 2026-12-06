@@ -402,6 +402,13 @@ pub enum Call {
     JobResume,
     /// `job.cancel` -> [`Ack`].
     JobCancel,
+    /// `job.objects` -> [`JobObjectsResult`]: the running job's labelled
+    /// objects (empty for a file without labels). Refused without a job.
+    JobObjects,
+    /// `job.exclude_object` -> [`Ack`]: exclude one object of the running
+    /// (or paused) job, by its exact name; the rules of the G-code
+    /// `EXCLUDE_OBJECT` (`docs/exclude-object-proposal.md` section 4.3).
+    JobExcludeObject(ExcludeObjectParams),
     /// `estop` -> [`EstopResult`].
     Estop,
     /// `config.reload` -> [`ReloadResult`]: load the config file again;
@@ -464,7 +471,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 34] = [
+pub const METHODS: [(&str, Class); 36] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -479,6 +486,8 @@ pub const METHODS: [(&str, Class); 34] = [
     ("job.pause", Class::Immediate),
     ("job.resume", Class::Immediate),
     ("job.cancel", Class::Immediate),
+    ("job.objects", Class::Read),
+    ("job.exclude_object", Class::Immediate),
     ("estop", Class::Immediate),
     ("config.reload", Class::Queued),
     ("machine.abort", Class::Immediate),
@@ -520,6 +529,8 @@ impl Call {
             Self::JobPause => "job.pause",
             Self::JobResume => "job.resume",
             Self::JobCancel => "job.cancel",
+            Self::JobObjects => "job.objects",
+            Self::JobExcludeObject(_) => "job.exclude_object",
             Self::Estop => "estop",
             Self::ConfigReload => "config.reload",
             Self::MachineAbort => "machine.abort",
@@ -559,6 +570,7 @@ impl Call {
             Self::GcodeBatch(p) => serde_json::to_value(p),
             Self::MachineHome(p) => serde_json::to_value(p),
             Self::JobStart(p) => serde_json::to_value(p),
+            Self::JobExcludeObject(p) => serde_json::to_value(p),
             Self::LogGet(p) => serde_json::to_value(p),
             Self::FilesDelete(p) => serde_json::to_value(p),
             Self::EddyAccept(p) => serde_json::to_value(p),
@@ -600,6 +612,8 @@ impl Call {
             "job.pause" => Self::JobPause,
             "job.resume" => Self::JobResume,
             "job.cancel" => Self::JobCancel,
+            "job.objects" => Self::JobObjects,
+            "job.exclude_object" => Self::JobExcludeObject(p(method, params)?),
             "estop" => Self::Estop,
             "config.reload" => Self::ConfigReload,
             "machine.abort" => Self::MachineAbort,
@@ -774,8 +788,48 @@ impl ServerMessage {
     }
 }
 
+/// `job.exclude_object` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExcludeObjectParams {
+    /// The object's name, exactly as `job.objects` lists it.
+    pub name: String,
+}
+
+/// One labelled object of the running job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectState {
+    /// Name as the file gives it.
+    pub name: String,
+    /// Centre `[x, y]`, mm, if the file gives one.
+    pub center: Option<[f64; 2]>,
+    /// Outline, mm (closes implicitly; empty: none).
+    pub polygon: Vec<[f64; 2]>,
+    /// In the excluded set.
+    pub excluded: bool,
+    /// Between its start and end marker as the job has read them.
+    pub current: bool,
+}
+
+/// The bed in the file's coordinates, from the X and Y axis limits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BedRange {
+    /// `[min, max]` of X, mm.
+    pub x: [f64; 2],
+    /// `[min, max]` of Y, mm.
+    pub y: [f64; 2],
+}
+
+/// Result of `job.objects`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobObjectsResult {
+    /// The objects in file order.
+    pub objects: Vec<ObjectState>,
+    /// For drawing them.
+    pub bed: BedRange,
+}
+
 /// Result of a method that only acknowledges (`job.pause`, `job.resume`,
-/// `job.cancel`).
+/// `job.cancel`, `job.exclude_object`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ack {}
 
@@ -1536,6 +1590,17 @@ pub struct JobStatus {
     /// M109/M190), `waiting for sensor chamber` or `waiting for heater
     /// bed` (a `TEMPERATURE_WAIT`).
     pub waiting: Option<String>,
+    /// The object being printed (between its start and end marker as read
+    /// so far).
+    #[serde(default)]
+    pub current_object: Option<String>,
+    /// Objects excluded, in file order.
+    #[serde(default)]
+    pub excluded_objects: Vec<String>,
+    /// Objects the file has named so far (0: no labels). Fetch
+    /// `job.objects` when it changes.
+    #[serde(default)]
+    pub object_count: u32,
 }
 
 /// What a finished job left (`last_job`).
@@ -1891,6 +1956,8 @@ mod tests {
             Call::JobPause,
             Call::JobResume,
             Call::JobCancel,
+            Call::JobObjects,
+            Call::JobExcludeObject(ExcludeObjectParams { name: "a".into() }),
             Call::Estop,
             Call::ConfigReload,
             Call::MachineAbort,
