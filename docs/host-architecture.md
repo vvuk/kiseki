@@ -1763,6 +1763,33 @@ when they are already in force (a slicer that repeats `M900 K<same>` does
 not stop the toolhead). `M900` takes `K` only; any other parameter is an
 error like any unknown parameter.
 
+*Shapers changed by a job last for that job* (user decision 9 of
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md),
+2026-12-06; ksk-w4zz). `Job::run` records `Machine::shapers()` (X and Y)
+at its start, beside the toolhead-limit reset, and gives them to
+`Machine::restore_shaping` at its single end point, which every end state
+passes (done, cancel, a G-code error, an abort or emergency stop, a
+fault, a panic, a job that fails before its first line). What comes back
+is what was in force at the start, a value set from the console before
+the job included, not the config's. `restore_shaping` sets the X and Y
+shapers directly under the machine and queue locks when nothing is
+queued or running, in any state, Faulted and Shutdown included: no
+motion, no state change, no fault cleared, and a stop left from an abort
+stays for the next queue call (it does not go through `begin_drain`).
+Every job end reaches it with an empty queue (done: drained; cancel and
+error: `stop_motion`; fault, abort, emergency stop: the queue dropped),
+so it does not wait there. With motion queued it asks for a flush and
+waits until the queue is empty, looking every 100 ms; queued motion ends
+by running out, by a clean stop or by a fault (which drops it; a queue
+that stops progressing is faulted by the stall watchdog), and the
+settings are replaced then. A failed restore (only possible with motion
+queued in a Shutdown machine, which shutdown's queue drop rules out) is
+a warning line in the job's output. Pressure advance and the
+toolhead-limit reset are not part of it; shapers set outside a job are
+untouched. A daemon restart in the middle of a job leaves nothing
+changed: every new `Machine` takes its shaping settings from the config
+(`Shaping::from_config`).
+
 *Pressure advance inside a run* (bean ksk-9ubx). Every move is tagged
 when it is queued with the advance in force (`MoveSpec::advance`, from
 `QueueState::advance`), like the toolhead limits: a change applies to the
@@ -1952,7 +1979,10 @@ and while paused.
   callback ends the job Failed, stopped as for a cancel, heaters and fans
   off. Job files are read as bytes and decoded lossily (odd bytes in
   comments never refuse a file); a line over 64 KiB ends the job. Exit codes: 0 done, 1 failed, 2 cancelled
-  (CLI: 130 when Ctrl-C cancelled).
+  (CLI: 130 when Ctrl-C cancelled). On every end the toolhead limits go
+  back to the config's and the input shapers to those in force at the
+  job's start ("Input shaping and pressure advance", *Shapers changed by
+  a job*).
 * **CLI** (the standalone `kiseki-cli --config FILE [--sim] print FILE`
   until slice 6 of `docs/binaries-proposal.md`; today `kiseki-printer
   --config FILE [--sim] run FILE`, section 15 there): a live progress

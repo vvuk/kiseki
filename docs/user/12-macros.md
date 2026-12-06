@@ -306,7 +306,12 @@ nothing is lost). A bool is written `true`/`false`.
 | `printer.sensors.<name>.temp` | number | a `temperature-sensor` |
 | `printer.job.state` | string | `printing` inside a job, `none` outside |
 | `printer.gcode_offset.x` `.y` `.z` | number | the live G-code offset |
+| `printer.toolhead.velocity` `.accel` `.square_corner_velocity` | number | the toolhead limits in force for moves queued from now on, mm/s, mm/s², mm/s: the config's, or lower ones set by `SET_VELOCITY_LIMIT` (a job starts and ends with the config's) |
+| `printer.last_move.cruise` | number | the cruise speed limit of the last move queued, mm/s: the move's feed rate after every per-move limit (toolhead, axes, shaping, extruder, pressure advance, step and segment rate), the speed it cruises at when it is long enough to reach it; a shorter move peaks lower, which this does not show. It includes the `M220` speed factor (25 after `M220 S50` and `G1 X80 F3000`), and a move that queues nothing (zero length) leaves the previous value. Error before any move, after a fault, homing or a single move, and in a job before the job's first move |
+| `printer.shaper.x` `.y` `.type` | string | the input shaper in force: `zv`, `mzv`, `zvd`, or `none` when off |
+| `printer.shaper.x` `.y` `.frequency` `.damping` | number | Hz, ratio; error when that axis has no shaper |
 | `printer.config.axes.<x|y|z>.min` `.max` | number | the axis limits of the config |
+| `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity` | number | the config's kinematics limits, mm/s, mm/s², mm/s |
 | `printer.config.extruder.filament_diameter` `.nozzle_diameter` | number | from the config |
 
 Machine values (positions, temperatures, duties) are 64-bit floats,
@@ -435,6 +440,10 @@ pauses, resumes and cancels like a file, and its progress is the layer
 count. Typed as a plain console line (`PA_TOWER START=0 END=1`) it runs
 as one console command instead (no job; `machine.abort` stops it). From
 the API: `job.start {"run": "PA_TOWER START=0 END=1"}`.
+
+A macro run as the job is a job like any other: a `SET_INPUT_SHAPER` in
+it is undone when it ends (the shapers in force at its start come back).
+To keep a value, run the macro as a console line.
 
 Reading it: find the height where the corners are sharpest, with neither
 a bulge after the corner nor a gap before it. The advance there is

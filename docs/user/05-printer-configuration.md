@@ -227,7 +227,9 @@ again) before the motors can be enabled.
 
 `input-shaper` (X and Y): `zv`, `mzv` (a good default) or `zvd`, at the
 axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Homing and
-probing are never shaped. Change it with `SET_INPUT_SHAPER`.
+probing are never shaped. Change it with `SET_INPUT_SHAPER` (a change
+made inside a print job, a macro run as the job (`print --run`) included,
+ends with the job).
 
 ### Probe, heaters, fans
 

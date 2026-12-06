@@ -580,6 +580,11 @@ impl Job {
     ///   every heater off and halted the devices), not recovered.
     /// - A panic in the runner or in `on_status` ends the job Failed, with
     ///   motion stopped and heaters and fans off as for an error.
+    ///
+    /// On every end the toolhead limits are the config's again and the
+    /// input shapers those in force when the job started
+    /// ([`Machine::restore_shaping`]; user decision 9 of
+    /// `docs/resonance-measurement-proposal.md`).
     pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
         // `SET_VELOCITY_LIMIT` lasts one job: the config's toolhead limits
         // at its start and again at its end (user decision 2026-12-02).

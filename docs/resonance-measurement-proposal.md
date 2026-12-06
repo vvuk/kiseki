@@ -1,6 +1,6 @@
-# Resonance measurement for input shaping (accepted, not built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slice 1a built; ksk-2xzs)
 
-Status: **ACCEPTED, nothing built.** The user took the recommended option
+Status: **ACCEPTED; slice 1a built (2.5), the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
@@ -129,7 +129,7 @@ job changed (the job resets only the toolhead limits:
 
 | piece | what | crates |
 |---|---|---|
-| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/12-macros.md` |
+| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`; as built: `last_queued_move`, 2.5); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/12-macros.md` |
 | shaper restore at job end (decision 9, DECIDED (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
 | `Machine::restore_shaping(saved)` | sets the shaping settings directly under the machine and queue locks when the queue is idle and empty (always true after a cancel, a halt or a fault, and after a finished job's drain), in any machine state, Faulted included; otherwise waits for rest like `set_input_shaper`. It does not go through `begin_drain`, which refuses a Faulted machine and returns a stop left from an abort (`machine.rs:2278-2287`) | `kiseki-machine` |
 | tests | a cancelled, an aborted and a faulted `SHAPER_TOWER` job leave the shapers that were in force before it; a band capped by the planner aborts with the message; `RINGING_RESULT` echoes the line for a known band | `kiseki-gcode` tests, sim |
@@ -147,6 +147,44 @@ through the ordinary planner and cannot exceed the config's kinematics
 small. Whether the tower may ever exceed `max-accel` stays **OPEN**; this
 proposal does not change it. The user doc says to raise `max-accel` in the
 config for the test when the macro warns.
+
+### 2.5 As built: slice 1a (ksk-w4zz, simulator only)
+
+* **Restore** (decision 9): `Job::run` records `Machine::shapers()` (X and
+  Y) at its start and calls `Machine::restore_shaping` at its one end
+  point, which every end passes: done (after the drain), cancel
+  (`stop_motion`), a G-code error (`stop_motion` when Ready), an abort or
+  emergency stop and a fault (queue dropped), a panic, and a job that
+  fails before its first line (nothing changed). `restore_shaping`
+  replaces the X and Y shapers under both locks when nothing is queued or
+  running, in any state, Faulted included, without moving, changing
+  state or taking a stop left from an abort; with motion queued it
+  flushes and waits (100 ms looks) until a drain, a stop or a fault
+  empties the queue. Pressure advance and the toolhead-limit reset are
+  unchanged. Details: [host-architecture.md](host-architecture.md),
+  "Input shaping and pressure advance".
+* **Macro names** ([user/12-macros.md](user/12-macros.md), "Printer
+  state"): `printer.toolhead.velocity` `.accel` `.square_corner_velocity`
+  (`Machine::toolhead_limits`); `printer.config.kinematics.max_velocity`
+  `.max_accel` `.square_corner_velocity` (constants from the config);
+  `printer.shaper.<x|y>.type` (`none` when off) `.frequency` `.damping`
+  (an error when off); `printer.last_move.cruise`
+  (`Machine::last_queued_move`): the cruise speed limit of the last move
+  queued, the feed after every per-move cap (toolhead, axis, shaping,
+  extruder, pressure advance, step and segment rate). Lookahead never
+  raises it; a move too short to reach it peaks lower and this does not
+  show that (the tower's walls are long enough by 2.1's side rule). It is
+  an error before any move, after a fault, homing or a single move (the
+  queue's tail is forgotten), and inside a job until the job has queued
+  a move of its own, so no value of an earlier job or the console is
+  read.
+* The names are resolved in `kiseki-config` (the macro compiler, as every
+  `printer.` name) and read in `kiseki-gcode`.
+* Tests: `crates/kiseki-gcode/tests/job_shaper_restore.rs` (done, no-op,
+  cancel, abort, emergency stop, fault, failed start; the names; cruise
+  scoped to the job), `crates/kiseki-machine/tests/shaping.rs`
+  (`restore_shaping_*`: Faulted and idle, motion queued, a fault ending
+  the wait).
 
 ## 3. Route R2: accelerometer measurement
 

@@ -15,3 +15,7 @@ Also seen (2026-12-04, landing gate of ksk-enc8, full parallel `cargo test-gate`
 Again 2026-12-05 (landing gate of ksk-azro, fw/-only branch): `pty_stalled_motor_link_does_not_delay_the_healthy_one` failed at 1.5 s in the full `cargo test-gate`, passed alone in 1.45 s. Also 2026-12-05 (h723-window everyday run): `a_first_sigint_cancels_with_130_a_second_halts_with_131` failed once under load, passed twice after.
 
 Again 2026-12-05 (landing gate of h723-window): `pty_stalled_motor_link_does_not_delay_the_healthy_one` failed in the full test-gate, passed alone.
+
+Again 2026-12-06 (landing gate of ksk-w4zz, a branch that does not touch kiseki-host): `pty_to_pty_clean_trigger` failed at 0.805 s in the full `cargo test-gate` (1960 of 1961 passed), passed alone in 0.688 s; failure output not captured; machine load average at the time not recorded.
+
+Again 2026-12-06 (third landing-gate run of ksk-w4zz, load average 54.5 before the run): `pty_to_pty_clean_trigger` failed at 0.775 s in the full `cargo test-gate` (1984 of 1985 passed) with `overshoot 7` panicking at crates/kiseki-host/tests/triggered_links.rs:477:9 (an overshoot assertion, so a timing bound exceeded under load); passed alone in 0.730 s. Output: kiseki-docs/reviews/ksk-w4zz-gate-failure.txt.

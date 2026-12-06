@@ -17,3 +17,7 @@ Slice 1b of docs/resonance-measurement-proposal.md (route R1, sections 2.1, 2.2,
 - [ ] user doc and config.md
 - [ ] sim tests (fits bed and limits, capped band aborts, result line)
 - [ ] hwtest beans (Ender 3, Trident)
+
+## Note from the ksk-w4zz review (for the band check)
+
+`printer.last_move.cruise` includes the `M220` speed factor: after `G1 X50 Y50 F3000`, `M220 S50`, `G1 X80 F3000` it reads 25 (50 without the factor); a zero-length `G1` queues nothing and leaves the previous value (50). A check of the form `cruise < V_i` ("the planner cut this band's speed") would therefore fire whenever `M220` is below 100 %, and console `M220` is allowed during a job. Decide between comparing with `V_i` times the factor and refusing to run under a factor. Do not change what the value is.

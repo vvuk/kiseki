@@ -44,7 +44,7 @@
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
-//! | `SET_INPUT_SHAPER [AXIS=<X\|Y>] [TYPE=<zv\|mzv\|zvd\|none>] [FREQUENCY=<Hz>] [DAMPING=<ratio>]` | input shaper of one axis (both without `AXIS`) for later moves; waits for queued motion to end; no parameters: report | `set_input_shaper` |
+//! | `SET_INPUT_SHAPER [AXIS=<X\|Y>] [TYPE=<zv\|mzv\|zvd\|none>] [FREQUENCY=<Hz>] [DAMPING=<ratio>]` | input shaper of one axis (both without `AXIS`) for later moves; waits for queued motion to end; in a job, until the job ends (`job`); no parameters: report | `set_input_shaper` |
 //! | `EXCLUDE_OBJECT_DEFINE NAME= [CENTER=] [POLYGON=]`, `EXCLUDE_OBJECT_START NAME=`, `EXCLUDE_OBJECT_END [NAME=]` | slicer object labels: fill the job's object table, name the current object (outside a job: skipped with a note; unreadable: skipped with a note) | none |
 //! | `EXCLUDE_OBJECT [NAME=<name>]` | exclude a labelled object of the running job: its moves are skipped from the next line read ([`objects`]); no parameters: list the objects | none |
 //!

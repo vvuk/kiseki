@@ -19,7 +19,7 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [x] user decisions 1-8 (section 10)
 - [x] design review fix round 1 (dedicated excitation generator, R1 host support)
 - [ ] user decision 9 (section 10)
-- [ ] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
+- [x] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
 - [ ] slice 1b: tower macros and doc (ksk-di85)
 - [ ] slice 2: analysis library (ksk-uxk2)
 - [ ] slice 3: wire, fw-core, simulator (ksk-qrcv)

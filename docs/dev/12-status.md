@@ -172,6 +172,7 @@ run on hardware.
 | eddy calibration through the daemon (`eddy.*`, `kiseki-cli eddy`, web `#/calibration`), force-move replacing the jog, probe homing from any height (hardware tests 239 to 244) | 8, 9 | `docs/eddy-calibration-daemon-proposal.md` |
 | builtin heater commands `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT` (passive range wait on a sensor or a heater's thermistor), `TURN_OFF_HEATERS` (every heater off, queued targets cut off) from the console and in jobs (hardware tests 259 to 261) | 7, 9 | `docs/std-heater-macros-proposal.md` |
 | `SET_VELOCITY_LIMIT`: toolhead limits for later moves, capped at the config, reset per job | 9 | `docs/host-architecture.md` |
+| resonance slice 1a: input shapers changed by a job restored at its end on every path; macro names for the toolhead and kinematics limits, the last move's cruise speed and the shapers (simulator only; host logic, no hardware test) | 9 | `docs/resonance-measurement-proposal.md` section 2.5 |
 | `G2`/`G3` arcs in the XY plane (I/J and R, full circles, helix), cut into chords within 0.01 mm and queued as `G1` moves (simulator only; host geometry, no hardware test) | 9 | `docs/user/07-supported-gcode.md` "Arcs" |
 | firmware retraction: `G10`/`G11` from the extruder's `retraction` settings, optional z-hop, as extrude-only and Z-only moves through the queue (hardware test 276) | 9 | `docs/config.md` "Firmware retraction" |
 | live G-code offset: `SET_GCODE_OFFSET`, `gcode_offset.set`/`adjust`, `kiseki-cli offset`, web Z buttons (hardware test 255) | 9 | `docs/gcode-offset-proposal.md` |
