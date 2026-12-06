@@ -158,8 +158,7 @@ leave room for it. Change it with `SET_PRESSURE_ADVANCE` or `M900`
 pull back `length` mm at `speed`, then raise Z by `z-hop`; `G11` lowers Z
 and pushes `length` plus `unretract-extra-length` back at
 `unretract-speed`. Both speeds must be at most `max-extrude-only-velocity`.
-`length` is up to 50 mm, `unretract-extra-length` and `z-hop` up to 10 mm
-(these limits and the defaults are proposed, not final).
+`length` is up to 50 mm, `unretract-extra-length` and `z-hop` up to 10 mm.
 Without the block `G10` and `G11` stop the job with an error: turn firmware
 retraction off in the slicer, or add the block. `--unknown warn` and
 `ignore=G10,G11` no longer skip them (they did before firmware retraction

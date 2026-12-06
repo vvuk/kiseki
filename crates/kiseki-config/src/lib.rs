@@ -978,11 +978,11 @@ pub struct RetractionConfig {
     pub z_hop: f64,
 }
 
-/// Largest retraction `length`, mm (PROPOSED).
+/// Largest retraction `length`, mm.
 pub const RETRACT_LENGTH_MAX: f64 = 50.0;
-/// Largest `unretract-extra-length`, mm (PROPOSED).
+/// Largest `unretract-extra-length`, mm.
 pub const RETRACT_EXTRA_MAX: f64 = 10.0;
-/// Largest `z-hop`, mm (PROPOSED).
+/// Largest `z-hop`, mm.
 pub const Z_HOP_MAX: f64 = 10.0;
 
 /// Default minimum extrusion temperature, °C (user decision 2026-11-27).

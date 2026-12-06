@@ -852,11 +852,12 @@ and an advance change the run cannot take, waits for queued motion to end
 ### Firmware retraction
 
 `G10` retracts and `G11` unretracts by the extruder's `retraction`
-settings (ksk-gbh4). PROPOSED (not yet decided by the user): the block
-syntax, the ranges and defaults below (`RETRACT_LENGTH_MAX`,
-`RETRACT_EXTRA_MAX` and `Z_HOP_MAX` in `crates/kiseki-config/src/lib.rs`),
-the hop speed (the Z axis `max-velocity`; there is no `z-hop-speed`) and
-the refusal without a block.
+settings (ksk-gbh4). Decided by the user 2026-12-06: the block syntax
+and the ranges and defaults below (`RETRACT_LENGTH_MAX`,
+`RETRACT_EXTRA_MAX` and `Z_HOP_MAX` in `crates/kiseki-config/src/lib.rs`).
+PROPOSED (not yet decided by the user): the hop speed (the Z axis
+`max-velocity`; there is no `z-hop-speed`) and the refusal without a
+block.
 
 ```kdl
 extruder {
