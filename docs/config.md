@@ -470,7 +470,8 @@ commands that can never affect motion, temperature or safety: `M73`
 (progress), `M117`, `M118` (display/host text), `M300` (beep), `M75`,
 `M77` (print timer), `M31` (print time), `M115` (firmware info), `M110`
 (line number), `EXCLUDE_OBJECT_DEFINE`, `EXCLUDE_OBJECT_START`,
-`EXCLUDE_OBJECT_END` (object labels), `SET_PRINT_STATS_INFO`. Any other
+`EXCLUDE_OBJECT_END` (object labels; `docs/exclude-object-proposal.md`
+proposes making these three built-in commands), `SET_PRINT_STATS_INFO`. Any other
 unknown command stops the job. Never on the list, until implemented:
 `M104`, `M109`, `M140`, `M190`, `M106`, `M107`, `M201`-`M205`, `G2`/`G3`,
 `M600`, `M486` (object cancel), `T<n>`. `G10` and `G11` are implemented
