@@ -17,6 +17,54 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// How long an open that follows a re-enumeration is retried (ksk-betq): the
+/// node exists a moment before udev gives it its group, so the first open
+/// can fail with `Permission denied` (or `No such file`, `busy`).
+pub(crate) const OPEN_RETRY: Duration = Duration::from_secs(3);
+/// The pause between two tries of such an open.
+const OPEN_RETRY_STEP: Duration = Duration::from_millis(100);
+
+/// Whether an open failure can be the node still being set up. A node that
+/// is missing ("No such file", "not found") counts only while `same_node`:
+/// once it has enumerated, a vanished node may be gone for good, and the
+/// name could soon be another board's.
+pub(crate) fn transient_open_error(e: &str, same_node: bool) -> bool {
+    let e = e.to_ascii_lowercase();
+    if e.contains("another kiseki process") {
+        return false;
+    }
+    e.contains("permission denied")
+        || e.contains("busy")
+        || (same_node && (e.contains("no such file") || e.contains("not found")))
+}
+
+/// Run `f` (an open of a node that has just appeared); on a failure that
+/// looks like udev not being done, try again every 100 ms for up to
+/// [`OPEN_RETRY`], on the env's clock. `same_node` says whether the node
+/// still belongs to the same USB device (asked after each failure); a
+/// missing node is retried only while it does. An interrupt ends the retry
+/// at once. The last error is returned.
+pub(crate) fn retry_open<T>(
+    env: &mut dyn Env,
+    same_node: impl Fn(&dyn Env) -> bool,
+    mut f: impl FnMut(&mut dyn Env) -> Result<T, String>,
+) -> Result<T, String> {
+    let clock = env.clock();
+    let end = clock.now() + OPEN_RETRY;
+    loop {
+        match f(env) {
+            Err(e)
+                if clock.now() < end
+                    && !env.interrupted()
+                    && transient_open_error(&e, same_node(env)) =>
+            {
+                clock.sleep(OPEN_RETRY_STEP);
+            }
+            r => return r,
+        }
+    }
+}
+
 /// An external command: program and arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtCommand {

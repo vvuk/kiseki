@@ -78,6 +78,9 @@ struct RFake {
     /// Another boot device (on this path).
     extra: Option<String>,
     accessible: bool,
+    /// The node becomes accessible at this scan (1-based; 0: never).
+    ok_from_scan: usize,
+    scans: std::cell::Cell<usize>,
     interactive: bool,
     answer: bool,
     /// `--uf2-dir` drive: (INFO_UF2.TXT, the mount's USB path).
@@ -115,6 +118,8 @@ impl RFake {
             boot_path: "3-2".into(),
             extra: None,
             accessible: true,
+            ok_from_scan: 0,
+            scans: std::cell::Cell::new(0),
             interactive: false,
             answer: true,
             drive: None,
@@ -283,11 +288,14 @@ impl Env for RFake {
         s.interrupt_after.is_some_and(|k| s.rom.commands.len() >= k)
     }
     fn rp_boot_devices(&self) -> Vec<BootDevice> {
+        let n = self.scans.get() + 1;
+        self.scans.set(n);
+        let acc = self.accessible || (self.ok_from_scan > 0 && n >= self.ok_from_scan);
         let dev = |p: &str| BootDevice {
             usb_path: p.into(),
             serial: "E6614C".into(),
             node: format!("/dev/bus/usb/003/{}", p.len()).into(),
-            accessible: self.accessible,
+            accessible: acc,
             bus: 3,
             address: self.address,
         };
@@ -304,7 +312,7 @@ impl Env for RFake {
         let usb_path = dev.usb_path.as_str();
         let mut s = self.s.borrow_mut();
         s.log.push(format!("open picoboot {usb_path}"));
-        if !self.accessible {
+        if !dev.accessible {
             return Err("permission denied opening the boot device".into());
         }
         if dev.address != self.address_at_open {
@@ -983,4 +991,29 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
     assert_eq!(f.reads.get(), 1);
     // Every page of the checked image is in flash.
     assert_eq!(f.running(), Some(HASH));
+}
+
+/// ksk-betq: the boot node is there before udev gives access; the scan is
+/// repeated for a moment before the rule is blamed.
+#[test]
+fn a_boot_node_that_becomes_accessible_is_used() {
+    let mut f = RFake::new();
+    f.accessible = false;
+    f.ok_from_scan = 6;
+    let ok = run(&mut f).unwrap();
+    assert!(ok.contains("came back as eddy"), "{ok}");
+}
+
+/// An interrupt ends the wait for the boot node to become accessible.
+#[test]
+fn an_interrupt_ends_the_boot_node_rescan() {
+    let mut f = RFake::new();
+    f.accessible = false;
+    f.s.borrow_mut().interrupt_after = Some(0);
+    let e = run(&mut f).unwrap_err();
+    assert!(
+        e.message.contains("permission") || e.message.contains("udev"),
+        "{e}"
+    );
+    assert!(f.scans.get() <= 3, "{} scans", f.scans.get());
 }

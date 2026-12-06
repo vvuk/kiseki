@@ -373,7 +373,7 @@ its link works: `identify` shows the fault and `bootloader` still works.
 | `schema hash mismatch` or `protocol version mismatch` | host and firmware from different trees: rebuild both and reflash |
 | `ERROR: device ... runs firmware that was not built for this config` | the image's build hash is not the config's. Run the command the message ends with (`cargo build-fw <config> --device D --flash`). For a deliberate test, `kiseki-printer --allow-firmware-mismatch` turns it into a warning |
 | `... is in use by another Kiseki process (pid N, kiseki-printer)` | the daemon owns the board, also while it retries in `no-device`. Stop it first |
-| flash fails with `Permission denied` on the Katapult or RP2040 node right after the reset | the node was opened before udev applied its access rule. Run again with `--port ... --yes` (Katapult) or `--usb-path ... --yes` (RP2040) |
+| flash fails with `Permission denied` on the Katapult or RP2040 node right after the reset | the flash retries the open for up to 3 s while udev applies the node's access rule (a node that leaves its USB path is not waited for; Ctrl-C ends the wait); if it still fails, the board waits in its bootloader (its old image is intact). Check the udev rule and that you are in the `dialout` group (below), and for `Device or resource busy` that no other program (ModemManager, for example) holds the port; then run again with `--port ... --yes` (Katapult) or `--usb-path ... --yes` (RP2040) |
 | three, four or five flashes | a lock-out (table above). Reset; if it returns the cause is real |
 | no `/dev/ttyACM*` | charge-only cable, or the image was built for another bootloader offset |
 | `Permission denied` on the serial device | join the `dialout` group (`uucp` on some distributions) |

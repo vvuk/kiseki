@@ -243,10 +243,16 @@ pub(crate) fn run(
             }
         }
         let node = wait_for_katapult(p, env, &name, &usb)?;
-        let port = env.open_katapult(&node).map_err(|e| {
+        let port = crate::env::retry_open(
+            env,
+            |env| node_on(env, &node, Some(&usb)),
+            |env| env.open_katapult(&node),
+        )
+        .map_err(|e| {
             in_bootloader(format!(
                 "{name} is in Katapult on {} (USB {usb}) but it cannot be opened ({e}); its old image is intact. \
-                 Power-cycle the board to start the old image. {}",
+                 It waits in Katapult (power-cycling it starts the old image instead). If the error is `Permission denied`, check the \
+                 udev rule and the `dialout` group (docs/user/03-flashing.md); if it is `busy`, another program (ModemManager, for example) holds the port. {}",
                 node.display(),
                 recover(&node)
             ))
@@ -298,15 +304,32 @@ pub(crate) fn already_in(
     )?;
     env.hold_interrupts(true);
     let r = (|| {
-        let kp = env
-            .open_katapult(&node)
-            .map_err(|e| Failure::refused(format!("{port}: {e}. Nothing was sent")))?;
+        let kp = crate::env::retry_open(
+            env,
+            |env| node_on(env, &node, usb.as_deref()),
+            |env| env.open_katapult(&node),
+        )
+        .map_err(|e| {
+            Failure::refused(format!(
+                "{port}: {e}. Nothing was sent; the board is still in Katapult. If it persists with `Permission denied`, check the udev rule and the `dialout` group (docs/user/03-flashing.md); with `busy`, another program (ModemManager, for example) holds the port"
+            ))
+        })?;
         let usb_shown = usb.clone().unwrap_or_else(|| "?".into());
         write(p, env, &name, kp, img, &node, &usb_shown)?;
         come_back(p, env, &name, &new_id, usb.as_deref(), None)
     })();
     env.hold_interrupts(false);
     r
+}
+
+/// Whether `node` is still a serial node of the USB device on `usb`
+/// (unknown `usb`: no).
+fn node_on(env: &dyn Env, node: &Path, usb: Option<&str>) -> bool {
+    usb.is_some_and(|u| {
+        env.usb_ttys()
+            .iter()
+            .any(|t| t.node == node && t.usb_path == u)
+    })
 }
 
 /// Poll for exactly one Katapult USB device on `usb`.

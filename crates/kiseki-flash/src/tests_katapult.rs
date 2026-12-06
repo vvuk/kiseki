@@ -53,6 +53,8 @@ struct Shared {
     /// Interrupt after this many host frames to Katapult.
     interrupt_after: Option<u32>,
     interrupted: bool,
+    /// The Katapult node has left the bus (sysfs shows nothing).
+    kat_gone: bool,
 }
 
 type S = Rc<RefCell<Shared>>;
@@ -87,6 +89,14 @@ struct KFake {
     touch: Result<Option<String>, String>,
     /// Whether the touch resets the board into Katapult.
     touch_resets: bool,
+    /// open_katapult fails this many times with Permission denied first.
+    kat_open_failures: usize,
+    /// The text of those failures.
+    kat_open_error: String,
+    /// The first failure also takes the node off the bus.
+    kat_open_vanishes: bool,
+    /// The first failure also raises an interrupt.
+    kat_open_interrupts: bool,
 }
 
 impl KFake {
@@ -101,6 +111,7 @@ impl KFake {
                 port: Some(SimPort::new(dev, clock)),
                 interrupt_after: None,
                 interrupted: false,
+                kat_gone: false,
             })),
             state: Ok(BoardState::default()),
             schema: SCHEMA_HASH,
@@ -117,6 +128,10 @@ impl KFake {
             back_id: "a".into(),
             touch: Ok(None),
             touch_resets: true,
+            kat_open_failures: 0,
+            kat_open_error: "Permission denied".into(),
+            kat_open_vanishes: false,
+            kat_open_interrupts: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -250,7 +265,7 @@ impl Env for KFake {
     }
     fn usb_ttys(&self) -> Vec<TtyDevice> {
         let mut v = vec![];
-        if self.s.borrow().phase == Phase::Boot {
+        if self.s.borrow().phase == Phase::Boot && !self.s.borrow().kat_gone {
             v.push(TtyDevice {
                 node: "/dev/ttyACM1".into(),
                 usb_path: self.kat_path.clone(),
@@ -277,6 +292,12 @@ impl Env for KFake {
     fn open_katapult(&mut self, node: &Path) -> Result<Box<dyn Port>, String> {
         let mut s = self.s.borrow_mut();
         s.log.push(format!("open katapult {}", node.display()));
+        if self.kat_open_failures > 0 {
+            self.kat_open_failures -= 1;
+            s.kat_gone |= self.kat_open_vanishes;
+            s.interrupted |= self.kat_open_interrupts;
+            return Err(format!("{}: {}", node.display(), self.kat_open_error));
+        }
         let port = s.port.take().ok_or("already open")?;
         Ok(Box::new(FPort {
             s: self.s.clone(),
@@ -1167,4 +1188,126 @@ fn a_stall_past_the_bound_says_where_and_how_to_retry() {
         "{m}"
     );
     assert!(!f.dev().completed);
+}
+
+/// ksk-betq: the node exists before udev gives its group; the open is
+/// retried (virtual time) and the flash goes through.
+#[test]
+fn katapult_open_retries_permission_denied_after_enumeration() {
+    let mut f = KFake::new();
+    f.kat_open_failures = 5;
+    let t0 = f.clock.now();
+    let ok = run(&mut f).unwrap();
+    assert!(ok.contains("came back as a"), "{ok}");
+    assert_eq!(
+        f.log()
+            .iter()
+            .filter(|l| l.starts_with("open katapult"))
+            .count(),
+        6
+    );
+    assert!(f.clock.now() - t0 >= Duration::from_millis(500));
+}
+
+#[test]
+fn katapult_open_retries_for_a_named_port_too() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.kat_open_failures = 2;
+    let ok = run_with(
+        &mut f,
+        Request {
+            port: Some("/dev/ttyACM1".into()),
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(ok.contains("came back as a"));
+}
+
+/// Past the bound the error is accurate: still in Katapult, how to recover.
+#[test]
+fn katapult_open_gives_up_after_the_bound_with_an_accurate_message() {
+    let mut f = KFake::new();
+    f.kat_open_failures = usize::MAX;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(e.message.contains("Permission denied"), "{e}");
+    assert!(e.message.contains("waits in Katapult"), "{e}");
+    assert!(e.message.contains("dialout"), "{e}");
+    assert!(e.message.contains("--port /dev/ttyACM1 --yes"), "{e}");
+    let n = f
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("open katapult"))
+        .count();
+    assert!((25..=40).contains(&n), "{n} tries");
+
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.kat_open_failures = usize::MAX;
+    let e = run_with(
+        &mut f,
+        Request {
+            port: Some("/dev/ttyACM1".into()),
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(e.message.contains("still in Katapult"), "{e}");
+    assert!(e.message.contains("dialout"), "{e}");
+}
+
+fn open_count(f: &KFake) -> usize {
+    f.log()
+        .iter()
+        .filter(|l| l.starts_with("open katapult"))
+        .count()
+}
+
+/// A node that enumerated and then left its USB path is not waited for
+/// (its name could soon be another board's).
+#[test]
+fn a_vanished_katapult_node_is_not_retried() {
+    let mut f = KFake::new();
+    f.kat_open_failures = usize::MAX;
+    f.kat_open_error = "No such file or directory".into();
+    f.kat_open_vanishes = true;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert_eq!(open_count(&f), 1, "{e}");
+}
+
+/// A missing node that is still on its USB path is still being set up.
+#[test]
+fn a_missing_katapult_node_still_on_its_path_is_retried() {
+    let mut f = KFake::new();
+    f.kat_open_failures = 3;
+    f.kat_open_error = "No such file or directory".into();
+    let ok = run(&mut f).unwrap();
+    assert!(ok.contains("came back as a"), "{ok}");
+    assert_eq!(open_count(&f), 4);
+}
+
+/// Busy (another program holds the node) is retried and named past the bound.
+#[test]
+fn a_busy_katapult_node_is_retried_and_the_message_names_other_programs() {
+    let mut f = KFake::new();
+    f.kat_open_failures = usize::MAX;
+    f.kat_open_error = "Device or resource busy".into();
+    let e = run(&mut f).unwrap_err();
+    assert!(open_count(&f) >= 25, "{}", open_count(&f));
+    assert!(e.message.contains("ModemManager"), "{e}");
+}
+
+/// An interrupt ends the retry at once.
+#[test]
+fn an_interrupt_ends_the_katapult_open_retry() {
+    let mut f = KFake::new();
+    f.kat_open_failures = usize::MAX;
+    f.kat_open_interrupts = true;
+    let _ = run(&mut f).unwrap_err();
+    assert_eq!(open_count(&f), 1);
 }

@@ -249,6 +249,28 @@ fn write_rom(
     img: &RpImage,
 ) -> Result<(), Failure> {
     let usb = dev.usb_path.as_str();
+    // The node can exist before udev has given this user access: look again
+    // for a moment before blaming the rule (ksk-betq).
+    let rescanned;
+    let dev = if dev.accessible {
+        dev
+    } else {
+        let clock = env.clock();
+        let end = clock.now() + crate::env::OPEN_RETRY;
+        loop {
+            let now = env.rp_boot_devices().into_iter().find(|d| {
+                d.usb_path == dev.usb_path && d.bus == dev.bus && d.address == dev.address
+            });
+            match now {
+                Some(d) if d.accessible => {
+                    rescanned = d;
+                    break &rescanned;
+                }
+                _ if clock.now() >= end || env.interrupted() => break dev,
+                _ => clock.sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+    };
     if !dev.accessible {
         return Err(in_bootloader(format!(
             "{name}: {}. Nothing was written; the board waits in its ROM bootloader (its old image is intact: unplug and \
@@ -256,7 +278,16 @@ fn write_rom(
             permission_help(dev)
         )));
     }
-    let port = env.open_picoboot(dev).map_err(|e| {
+    let port = crate::env::retry_open(
+        env,
+        |env| {
+            env.rp_boot_devices().iter().any(|d| {
+                d.usb_path == dev.usb_path && d.bus == dev.bus && d.address == dev.address
+            })
+        },
+        |env| env.open_picoboot(dev),
+    )
+    .map_err(|e| {
         let help = if e.contains("ermission denied") {
             format!(" {}", permission_help(dev))
         } else {
