@@ -2003,7 +2003,13 @@ and `boot-usb-supply-test` fake one failed check each (hardware test
 this board.
 Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
 128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its
-last 8 bytes (`0x2401_FFF8`).
+last 8 bytes (`0x2401_FFF8`). The request is written there as one 64-bit
+store (`STRD`, then `DSB`, then a dummy write to another word of the same
+SRAM, which must stay): the AXI SRAM's ECC word is 64 bits and a narrower
+write is held until the next write and lost across a reset (ST AN5342
+Rev 9 §2 p. 4, the general rule and the dummy-write remedy; RM0468 Rev 3
+p. 140, this part), which is why two 32-bit stores left the Manta in Kiseki (ksk-rjfh, `docs/katapult-interface.md`
+"STM32H723"; on the board: hwtest 273).
 
 ```sh
 cd fw

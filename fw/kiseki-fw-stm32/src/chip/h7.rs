@@ -366,6 +366,9 @@ pub fn after_init(
     crystal: bool,
 ) -> [Result<(), Fail>; 2] {
     let mut out = [Ok(()), Ok(())];
+    // Only the I-cache: the D-cache must stay off while
+    // `store_katapult_request` writes the Katapult request with plain
+    // stores (enable it only after cleaning that slot before the reset).
     cp.SCB.enable_icache();
     // TIM2 (the device tick) frozen while a debug probe halts the core, so
     // a halt inside the motion interrupt is not counted as its cost
@@ -583,6 +586,67 @@ pub fn start_watchdog() {
 /// Reload the IWDG counter.
 pub fn feed() {
     pac::IWDG1.kr().write(|w| w.set_key(Key::RESET));
+}
+
+/// A word in the AXI SRAM other than the request slot: written once after
+/// the request (see [`store_katapult_request`]).
+static AXI_FLUSH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Leave Katapult's request in its slot (`boot.rs`) just before the system
+/// reset, so that it survives the reset (ksk-rjfh).
+///
+/// The slot is in the AXI SRAM, whose ECC covers 64-bit words (RM0468
+/// Rev 3 §2.4 "Embedded SRAM", p. 140), on a 64-bit AXI port (§2.2.3,
+/// Table 4 "AMIB configuration", p. 113, TARG 7). The general rule is ST's
+/// AN5342 Rev 9 §2 "ECC overview", p. 4: a write narrower than the ECC word
+/// is held by the ECC until the next write and is lost if a reset comes
+/// first; the remedy is a dummy incomplete write after each regular one, to
+/// another address in the same memory. RM0468 p. 140 says it for the part
+/// (a half word "is not really written to the SRAM after reset"; the
+/// read-back it recommends is for DTCM and ITCM only). Two 32-bit stores
+/// are two such partial writes: on the Manta the request never reached
+/// Katapult (hwtest 271). So:
+///
+/// 1. one `STRD` of both words to the 8-byte aligned slot
+///    ([`crate::boot::RequestSlot`] is `align(8)`): a whole ECC word in
+///    one access (the D-cache is off, so it goes straight to the bus; if it
+///    is ever enabled, the slot's line and `AXI_FLUSH`'s must be cleaned
+///    before the reset, or the slot placed in a non-cacheable region: a
+///    dirty line is not written back by the reset and the request would be
+///    lost silently);
+/// 2. `DSB`: the store has left the core before anything else happens;
+/// 3. one store to another AXI SRAM word ([`AXI_FLUSH`]) and a `DSB`:
+///    ST's dummy incomplete write (AN5342 above): a write to a different
+///    address in the same SRAM completes a pending partial write. It is
+///    required, not optional: the `STRD` alone is correct only if it
+///    reaches the controller as one 64-bit write, which is inferred.
+///
+/// `SCB::sys_reset` then issues its own `DSB` before SYSRESETREQ.
+pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2]) {
+    use core::sync::atomic::Ordering;
+    let addr = slot.0[0].as_ptr();
+    // SAFETY: `addr` is the start of `slot`, a live `'static` 8-byte,
+    // 8-aligned array of two `AtomicU32` (atomics allow writes through a
+    // shared reference); STRD writes exactly those 8 bytes (low word at
+    // `addr`, high word at `addr + 4`), which is what two atomic stores
+    // would write. Interrupts are masked by the caller, so nothing else
+    // touches the slot. The asm block reads no other memory, leaves the
+    // stack and flags alone, and is a compiler barrier (no `nomem`).
+    #[allow(unsafe_code)]
+    unsafe {
+        core::arch::asm!(
+            "strd {lo}, {hi}, [{addr}]",
+            "dsb sy",
+            addr = in(reg) addr,
+            lo = in(reg) lo,
+            hi = in(reg) hi,
+            options(nostack, preserves_flags),
+        );
+    }
+    // `black_box`: nothing reads AXI_FLUSH, and without it the compiler
+    // drops the store (seen in the disassembly).
+    core::hint::black_box(&AXI_FLUSH).store(lo, Ordering::SeqCst);
+    cortex_m::asm::dsb();
 }
 
 /// Read and clear the reset flags (RCC_RSR; RMVF clears them). The H7

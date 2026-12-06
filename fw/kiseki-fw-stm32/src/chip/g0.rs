@@ -251,6 +251,17 @@ pub fn feed() {
     pac::IWDG.kr().write(|w| w.set_key(Key::RESET));
 }
 
+/// Leave Katapult's request in its slot (`boot.rs`) just before the system
+/// reset: two 32-bit stores, low word first. The G0B1's SRAM has at most
+/// a parity bit per byte, no ECC word (RM0444 Rev 6 §2.3, pp. 66-67), so
+/// a 32-bit store is complete on its own; works on the SKR (hwtest 231).
+pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2]) {
+    use core::sync::atomic::Ordering;
+    let [slot_lo, slot_hi] = &slot.0;
+    slot_lo.store(lo, Ordering::SeqCst);
+    slot_hi.store(hi, Ordering::SeqCst);
+}
+
 /// Read and clear the reset flags (RCC_CSR; RMVF clears them, so the next
 /// boot reports only its own cause).
 pub fn take_reset_cause() -> ResetCause {

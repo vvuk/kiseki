@@ -9,17 +9,29 @@
 //! written to [`KATAPULT_REQUEST_SLOT`], a plain static that the generated
 //! `memory.x` places in exactly those bytes (by symbol name, checked by
 //! linker ASSERTs; RAM and the stack end below it), followed by a system
-//! reset, which keeps RAM. No `unsafe` is involved.
+//! reset, which keeps RAM. How the request is stored is chip-specific
+//! (`chip::store_katapult_request`): two 32-bit stores on the G0, one
+//! 64-bit store on the H7, whose AXI SRAM loses a partial ECC-word write
+//! across a reset (ksk-rjfh; the one `unsafe` is there).
 
 use crate::{board, motion};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::AtomicU32;
 use kiseki_fw_support::boot::katapult_request_words;
 
-/// The Katapult request slot: low word first. Only placed at the top of RAM
-/// in a Katapult build; elsewhere it is an unused ordinary static. The name
-/// is matched by `memory.x` (`*KATAPULT_REQUEST_SLOT*`): keep it.
+/// The 8 bytes of the Katapult request, low word first; 8-aligned so that
+/// the H7 can write them as one 64-bit access (one AXI SRAM ECC word).
+#[repr(C, align(8))]
+pub struct RequestSlot(pub [AtomicU32; 2]);
+
+const _: () = assert!(
+    core::mem::size_of::<RequestSlot>() == kiseki_fw_support::boot::KATAPULT_SLOT_BYTES as usize
+);
+
+/// The Katapult request slot. Only placed at the top of RAM in a Katapult
+/// build; elsewhere it is an unused ordinary static. The name is matched by
+/// `memory.x` (`*KATAPULT_REQUEST_SLOT*`): keep it.
 #[used]
-static KATAPULT_REQUEST_SLOT: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static KATAPULT_REQUEST_SLOT: RequestSlot = RequestSlot([AtomicU32::new(0), AtomicU32::new(0)]);
 
 /// The host asked for the bootloader (1200-baud touch, or
 /// `kiseki/bootloader/enter` after its reply had time to leave, from
@@ -43,10 +55,7 @@ pub fn reboot_to_bootloader() {
         motion::all_off_masked(cs);
         crate::hal::force_safe_terminal();
         crate::hal::force_status_led_off();
-        let [lo, hi] = katapult_request_words();
-        let [slot_lo, slot_hi] = &KATAPULT_REQUEST_SLOT;
-        slot_lo.store(lo, Ordering::SeqCst);
-        slot_hi.store(hi, Ordering::SeqCst);
+        crate::chip::store_katapult_request(&KATAPULT_REQUEST_SLOT, katapult_request_words());
         cortex_m::peripheral::SCB::sys_reset()
     })
 }

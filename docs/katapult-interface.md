@@ -147,12 +147,64 @@ Read 2026-11-27 from `src/stm32/Kconfig` and `src/stm32/Makefile`
 | The same linker script (`src/generic/armcm_link.ld`) serves every STM32, so the slot rule "last 8 bytes of RAM" holds for the H7 too | `src/stm32/Makefile` | src |
 
 Kiseki's H723 image therefore links RAM as the AXI SRAM `0x2400_0000`,
-128 KiB, with the slot as its own region (as on the G0). STM32H7 fact (not
-Katapult's): the AXI SRAM has ECC and buffers partial (< 64-bit) writes;
-the slot is one aligned 64-bit word written by two 32-bit stores, which
-completes the word before the reset (`SCB::sys_reset` issues a DSB).
-Whether the word survives the system reset on hardware: test 107,
-**uncertain until tested**.
+128 KiB, with the slot as its own region (as on the G0).
+
+### The H7 entry path and the request write (ksk-rjfh)
+
+Read 2026-12-05 at commit `bc1ecea`, the commit of the Katapult the user
+built for the Manta (`v0.0.1-96-gbc1ecea`): `src/generic/armcm_canboot.c`,
+`src/bootentry.c`, `src/generic/armcm_link.lds.S`, `src/stm32/stm32h7.c`,
+`src/stm32/dfu_reboot.c`, `src/stm32/Kconfig`, `src/canboot.h`.
+
+| fact | source | basis |
+|---|---|---|
+| The slot is the linker symbol `_stack_end` = `RAM_START + RAM_SIZE - 8`; `.stack` and an 8-byte `.reserved` are both `NOLOAD`, so Katapult's own startup never writes the slot (its `.data` copy and `.bss` clear end below its stack) | `armcm_link.lds.S` | src |
+| H7 defaults unchanged at this commit: `RAM_START 0x24000000` ("Use AXI SRAM to persist reboot flag"), `RAM_SIZE 0x20000`: slot `0x2401_FFF8`, as in Kiseki's ELF (`nm`). A user who changed only `FLASH_SIZE` keeps this slot | `src/stm32/Kconfig` | src |
+| The first thing the reset handler does is read the slot as one `uint64` (for the "start application" value); the bootloader request (`0x5984E3FA6CA1589B`, native little-endian `uint64`, low word at the lower address) is compared later in `bootentry_check`, after `SystemInit` and the clock setup; neither touches the AXI SRAM. The reset cause is not read | `armcm_canboot.c` (`reset_handler_stage_two`), `bootentry.c`, `stm32h7.c` (`armcm_main`, `clock_setup`) | src |
+| On the H7 Katapult enables the I- and D-cache in its clock setup (`SCB_EnableDCache` invalidates, it does not clean, so the read sees RAM) and writes its own slot values as one `uint64` store followed by a D-cache clean (`__CORTEX_M == 7`) | `stm32h7.c` (`clock_setup`), `armcm_canboot.c` (`boot_set_bootup_code`) | src |
+| `dfu_reboot_check` is empty on the STM32 port (it reads nothing) | `src/stm32/dfu_reboot.c` | src |
+
+So this Katapult build does read the slot Kiseki writes, with the same value
+and byte order; nothing for the user to change in Katapult.
+
+STM32H7 facts (not Katapult's), RM0468 Rev 3:
+
+| fact | source |
+|---|---|
+| SRAM ECC: 7 bits per 32-bit word, but **8 bits per 64-bit word for the AXI SRAM** and ITCM | §2.4 "Embedded SRAM", p. 140 (also §3.2, p. 144) |
+| "When a half word is written to an internal SRAM (except DTCM and ITCM) and a reset occurs, this half word is not really written to the SRAM after reset. This due to the ECC behavior." The read-back it recommends is for DTCM and ITCM | §2.4, p. 140 |
+| The AXI SRAM is AXI target 7 with a 64-bit data bus; it accepts byte, half-word, word and double-word (64-bit) accesses | §2.2.3, Table 4 "AMIB configuration", p. 113; §2.4, p. 140 |
+| The first 128 KiB at `0x2400_0000` are AXI SRAM under every `TCM_AXI_SHARED` setting (the shared 192 KiB is mapped above them) | §2.4, Table 8, p. 140 |
+| A system reset "resets all registers"; the section says nothing about clearing SRAM (none of the reset sources is listed as clearing it) | §8.4.2, p. 311 |
+
+Cause of ksk-rjfh (inference from the above, consistent with hwtest 271):
+until 2026-12-05 the image wrote the slot as two 32-bit stores with a
+`DMB` between them (seen in the Manta ELF's disassembly), i.e. two writes
+narrower than the AXI SRAM's 64-bit ECC word. The general rule is ST's
+AN5342 Rev 9 §2 "ECC overview", p. 4 (Table 4: H72x/H73x AXI SRAM ECC is
+64 bits): a write smaller than the ECC word is a read-modify-write, the ECC
+"does not write the value immediately" but "waits for the next write
+access", and "a write operation is not completed in case of reset"; the
+remedy is "a dummy incomplete word write after each regular one", to an
+address "within the same memory". RM0468 Rev 3 §2.4 p. 140 is the part's
+own statement, for a half word: it "is not really written to the SRAM
+after reset". So Katapult read whatever the
+word held before and started the application. The G0B1 is unaffected: its
+SRAM has at most a parity bit per byte, no ECC word (RM0444 Rev 6 §2.3,
+pp. 66-67), and the request lands there (hwtest 231).
+
+Since ksk-rjfh the H7 image writes the slot with one `STRD` of both words
+to the 8-byte aligned slot (one whole ECC word in one access; the D-cache
+is off, so nothing needs cleaning), then `DSB`, then one store to another
+AXI SRAM word and a `DSB`: this is ST's dummy incomplete write (AN5342
+above), **required** (it completes a write the ECC still holds if the
+`STRD` did not reach the controller as one whole 64-bit write, which is
+inferred, not cited), so it must stay even if hwtest 273 passes. Then `SCB::sys_reset` (`chip::h7::store_katapult_request`).
+The D-cache must stay off, or the slot's line (and the dummy word's) be
+cleaned before the reset, or the slot be in a non-cacheable region: a dirty
+line is not written back by the reset (the code notes this at
+`enable_icache` and at the store). The G0 keeps its two 32-bit stores. Whether the request now lands on the
+Manta: hwtest 273, **uncertain until tested**.
 
 ## USB enumeration
 
