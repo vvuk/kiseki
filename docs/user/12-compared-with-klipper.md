@@ -1,15 +1,13 @@
-# 11. Kiseki compared with Klipper
+# 12. Kiseki compared with Klipper
 
-How Kiseki differs from Klipper (and Kalico) in design, implementation,
-algorithms and the checks its code has to pass. For someone who knows
-Klipper and wants to know what is different underneath.
+This chapter is for readers who know Klipper (or Kalico) and want to know
+how Kiseki differs underneath.
 
-What this page says about Klipper is general knowledge of how mainline
-Klipper works. Kiseki is written without reading Klipper's source or
-documentation, so the Klipper column is a summary, not a reference; check
-Klipper's own documentation where a detail matters. The Kiseki column is
-what is on `main`; the [developer guide](../dev/README.md) has the detail
-behind every row.
+Kiseki is written without reading Klipper's source or documentation. What
+this chapter says about Klipper is general knowledge and should be read as
+a summary; check Klipper's own documentation where a detail matters. The
+Kiseki side is described in detail in the
+[developer guide](../dev/README.md).
 
 ## Design
 
@@ -95,7 +93,7 @@ latency does not move the reference and the board keeps no step history.
 |---|---|---|
 | host process | a Python event loop with C code for step generation | Rust; a command thread and a motion thread split at the planner, with the daemon's intake, files and publisher threads around them |
 | API | Klipper's socket; Moonraker in front of it for web front ends | a typed JSON API in the daemon itself (Unix socket and WebSocket); every method is classed as queued, immediate or read, and G-code is one client of the same calls |
-| macros and extensions | G-code macros with templates; Python modules loaded into the host | not built; extensions are designed as clients of an API, not code inside the host |
+| macros and extensions | G-code macros with templates; Python modules loaded into the host | G-code macros defined in the config, with typed parameters and expressions. Extensions are not built; they are designed as clients of the API, not code inside the host |
 | one board, two programs | whoever opens the port | an exclusive lock per board, taken before any open |
 
 ## Implementation
@@ -125,30 +123,24 @@ latency does not move the reference and the board keeps no step history.
 | heater control | PID (`PID_CALIBRATE`) or watermark | bang-bang, or a first-order model with dead time fitted to a recorded step response |
 | bed mesh | Lagrange or bicubic interpolation | bilinear, with bounded subdivision of long moves and a fade height; an adaptive run measures the print area from the file's extruding moves (not from object labels) at the configured spacing |
 
-## Quality gates
+## Testing
 
-What a change has to pass. Kiseki's gates are listed in `AGENTS.md`
-("Checks") and explained in
-[chapter 10 of the developer guide](../dev/10-simulator-and-tests.md).
+Kiseki's device logic is one chip-independent crate. The firmware and the
+simulator both run it, so the logic that controls a board is tested
+without a board:
 
-| gate | Kiseki |
-|---|---|
-| the board logic without a board | the simulator runs the same `kiseki-fw-core` as the firmware behind simulated hardware (drifting clock, TMC2209 register files, thermal plant, LDC1612, CAN port, the firmware's bounded transmit queue), each with fault injection |
-| determinism | end-to-end tests run in virtual time: a whole printer from a real config, with bounds derived from the drift, delay and jitter the test injected. One scenario is run three times, once with random real delays at every thread hand-off, and must give bit-identical traces |
-| no real clock in host code | clippy rejects a direct clock read, sleep or blocking call outside the time crate |
-| evaluator | property tests of the sample loop against the closed form the host uses, error bounds, and a frozen reference copy |
-| concurrency | adversarial schedules: the cores run one at a time in hand-written and seeded orders, and the interrupt's work is run at chosen preemption points inside the link code |
-| undefined behaviour | Miri over every module that contains or supports `unsafe` |
-| no `std`, no heap on a board | the device crates are built for `thumbv6m-none-eabi` without `std` in every check run |
-| tick cost | a script disassembles the image and fails if a function of the motion tick calls a wide-arithmetic helper or grows past its instruction bound |
-| image size | the link fails above a share of the flash region (85 %) |
-| every image | each board, link and option combination is built and linted in the check block |
-| protocol | key uniqueness and message sizes are compile-time and unit checks; the schema hash follows any type change |
-| process | each change in its own branch, an independent review that tries to break it, then one full run of all tests and Miri on the rebased result before `main` moves |
-| hardware claims | a claim that needs a board is a recorded test (`hwtest NNN`) with equipment, commands and result; [page 10](11-hardware-status.md) is built from those |
+* End-to-end tests run a whole printer from a real config on the
+  simulator, in virtual time and with injected clock drift, delay and
+  jitter. The results are deterministic.
+* The motion evaluator is checked with property tests against the
+  host's closed-form computation.
+* The firmware's concurrent parts are run under adversarial schedules,
+  and Miri checks every module that contains `unsafe` code.
+* The build fails if the motion tick's code grows past its bound or an
+  image exceeds its share of the flash.
+* A claim that needs real hardware is a recorded hardware test;
+  [Hardware status](11-hardware-status.md) summarises them.
 
-Klipper's side, as far as general knowledge goes: a regression suite that
-runs G-code cases through the host in batch mode against the command
-dictionaries of firmware built for a set of chips, build checks for those
-chips, and review by its maintainers. The board code is exercised on
-hardware.
+The developer guide's
+[Simulator and tests](../dev/10-simulator-and-tests.md) chapter has the
+details.

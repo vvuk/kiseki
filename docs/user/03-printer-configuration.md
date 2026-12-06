@@ -1,9 +1,12 @@
-# 5. Printer configuration
+# 3. Printer configuration
 
-A printer is one KDL file. It names the devices, says which board each one
-is, and describes steppers, axes, heaters and the rest in terms of the
-names printed on those boards. Full reference: [`docs/config.md`](../config.md);
-board files: [`docs/board-definition.md`](../board-definition.md).
+A printer is described by one [KDL](https://kdl.dev) file. The file names
+the printer's devices, says which board each one is, and describes the
+steppers, axes, heaters and everything else using the names printed on
+those boards.
+
+This chapter walks through an example. The complete reference is
+[`docs/config.md`](../config.md).
 
 ## Checking a config
 
@@ -21,34 +24,46 @@ printer configs/printers/ender3-skr-mini-test-fixture.kdl: Cartesian kinematics,
   ...
 ```
 
-It loads the file, validates it against the board files and opens no
-device. Exit 0 when it loads, 1 with errors. The Ender 3 example warns
-before the summary that its sensor model is beta-only; that is expected.
+`check` loads the file, validates it against the board files and prints a
+summary. It opens no device. The exit code is 0 if the config loads and 1
+if it has errors.
 
-A board is named by its bare id (`board="btt-skr-mini-e3-v3.0"`). It is
-looked for in each `--board-dir DIR` (in order), then the config's own
-directory, then `boards/` and `../boards/` beside it (so the examples in
-`configs/printers/` find `configs/boards/`). A config kept elsewhere needs
-`--board-dir <repo>/configs/boards`. `include "file"` is resolved beside
-the including file, then in each `--include-dir DIR`.
+### Validation errors
 
-## The examples
+Unknown nodes and properties are errors. Every message gives the file,
+line and column, and a suggestion where one is possible:
+
+```text
+bad.kdl:43:5: error: unknown node `rotation-distanc` in `stepper`
+  help: did you mean `rotation-distance`? `stepper` children are: rotation-distance, full-steps-per-rotation, ...
+bad.kdl:88:13: error: endstop `main:HE0`: `HE0` is a heater, not an input
+  help: usable inputs on board `btt-skr-mini-e3-v3.0`: X-STOP, Y-STOP, Z-STOP, ...
+bad.kdl:195:1: error: heater `hotend`: max-target 290 must be strictly below max-temp 275
+```
+
+Warnings do not stop the load. A few things can be checked only when the
+printer is brought up: the device id, the firmware's build hash, that
+every motor and input exists, and that each driver answers.
+
+## The example configs
 
 | file | machine |
 |---|---|
-| `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture and example (not a real printer): Ender 3 style, SKR Mini E3 V3.0, eddy probe on the SKR's EXP1 homes Z |
-| `configs/printers/ender3-skr-mini-eddy.kdl` | the real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device, Z homed by it, both heaters (bang-bang, first-run limits), FAN0 bound to the hotend |
-| `configs/printers/trident-manta-ebb36.kdl` | the real Voron Trident (toolhead 0 of its two): Manta M8P V2.0 (H723) on USB, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, sensorless X/Y. Its `main` image builds and has never run |
-| `configs/sim/trident-manta-extras.kdl` | the Trident config plus simulator-only fans, sensors and a case light (test fixture) |
-| `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors, simulator-only mainboard, EBB36 toolhead |
-| `configs/sim/sovol-zero-sim.kdl` | simulator-only fast CoreXY (1200 mm/s) for host-speed measurements |
+| `configs/printers/ender3-skr-mini-test-fixture.kdl` | An example for the simulator, not a real printer: Ender 3 style, SKR Mini E3 V3.0, an eddy probe wired to the SKR. |
+| `configs/printers/ender3-skr-mini-eddy.kdl` | A real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device that homes Z. |
+| `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: Manta M8P V2.0 on USB, three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless X and Y. |
+| `configs/sim/trident-manta-extras.kdl` | The Trident plus simulator-only fans, sensors and a case light. |
+| `configs/sim/corexy-4z-ebb36.kdl` | Simulator only: CoreXY, four Z motors, EBB36 toolhead. |
+| `configs/sim/sovol-zero-sim.kdl` | Simulator only: a fast CoreXY (1200 mm/s). |
 
-Values to check on the real machine are marked `VERIFY` in the files.
+Values that you must check on the real machine are marked `VERIFY` in
+these files.
 
 ## A worked example
 
-`configs/printers/ender3-skr-mini-test-fixture.kdl`, shortened. Units are mm, mm/s,
-mm/s² and amperes unless a name says otherwise.
+The sections below go through
+`configs/printers/ender3-skr-mini-test-fixture.kdl`, shortened. Units are
+mm, mm/s, mm/s² and amperes unless a name says otherwise.
 
 ### Devices and links
 
@@ -61,40 +76,41 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 }
 ```
 
-`device` names a device (`main`) and its board; everything else refers to
-board resources as `main:<name>`.
+`device` gives a device a name (`main`) and says which board it is. The
+rest of the file refers to things on that board as `main:<name>`.
+
+`link` says how the host reaches the device:
 
 | link | meaning |
 |---|---|
-| `link "usb" id="<device id>"` | USB, found by device id (`kiseki-device devices` lists it) |
-| `link "usb" path="/dev/serial/by-id/..."` | a serial port by path |
-| `link "can" interface="can0" id="<device id>"` | CAN, found by discovery; Linux only (SocketCAN, always built in) |
+| `link "usb" id="<device id>"` | USB, found by its device id |
+| `link "usb" path="/dev/serial/by-id/..."` | a serial port, by path |
+| `link "can" interface="can0" id="<device id>"` | CAN (Linux SocketCAN), found by discovery |
 | `link "usb" sim=#true` | a simulated device |
 
-The `id=` is also baked into the firmware built for this device
-([page 2](04-building-firmware.md)). After renaming a board add
-`previous-id="<old id>"`: the host then reports that a board answering to
-the old id needs the new firmware, instead of "not found".
+The device id is your choice. It is built into the firmware for this
+device (see [Building firmware](04-building-firmware.md)), and
+`kiseki-device devices` lists the ids of connected boards. If you change
+an id, add `previous-id="<old id>"`. The host can then tell you that the
+board needs new firmware, instead of reporting it as not found.
 
-Identical boards can share one image with a chip-suffixed id:
-`link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"`. The
-image carries the prefix (`trident-ebb36`, at most 15 characters) and each
-board appends `-` and the first four hex digits of its Katapult CAN UUID
-(here `1c5d71fffcd7`); the config names the full id, which must end in `-`
-and four lowercase hex digits. Details and how to learn a board's suffix:
-[page 3](05-flashing.md#identical-boards-with-one-image-toolchangers),
-`docs/config.md` "Chip-suffixed ids".
+`jumper` states the position of a jumper that the board file declares.
+Here it says that the X endstop input is not connected to the driver's
+stall output.
 
-`jumper` states a jumper the board file declares (here: the endstop inputs
-share pins with the drivers' stall outputs).
+Other device settings:
 
-Other device settings: `host-loss-timeout` (seconds or `"off"`, default 5;
-`"off"` holds the drivers only until the next host connects),
-`heat-without-watchdog #true`, `merge-tolerance`,
-`max-clock-uncertainty-us` (default 350: homing and moves are refused with
-"try again" while the host's model of this board's clock is less certain),
-`bootloader`, `flash-kib`, and `firmware { }` with the image's options
-([page 2](04-building-firmware.md)).
+| setting | meaning |
+|---|---|
+| `host-loss-timeout` | Seconds without the host before the device stops and releases its motors. Default 5; `"off"` disables it. See [Safety and limits](02-safety-and-limits.md#host-loss). |
+| `max-clock-uncertainty-us` | Homing and moves are refused with "try again" while the host's estimate of this board's clock is less certain than this. Default 350. |
+| `heat-without-watchdog #true` | Allows heating with a firmware image built without the watchdog. |
+| `firmware { }` | Options of the firmware image. See [Building firmware](04-building-firmware.md). |
+| `bootloader`, `flash-kib`, `merge-tolerance` | See [`docs/config.md`](../config.md). |
+
+Several identical boards, such as the toolheads of a toolchanger, can
+share one firmware image. See
+[Identical boards with one image](05-flashing.md#identical-boards-with-one-image-toolchangers).
 
 ### Kinematics and steppers
 
@@ -117,12 +133,18 @@ stepper "stepper-x" motor="main:X" {
 }
 ```
 
-`kinematics` maps roles to steppers: cartesian `x`, `y`, `z`; CoreXY `a`,
-`b`, `z` (`a = x + y`, `b = x - y`); `e` the extruder. A role can take
-several steppers (`z "z-left" "z-right"`); every stepper is mapped exactly
-once. `rotation-distance` is mm of travel per motor turn. `run-current` is
-the TMC2209's RMS current, bounded by `max-current`. A socket board also
-names the module: `driver "tmc2209" sense-ohm=0.11`.
+`kinematics` assigns steppers to roles. Cartesian has `x`, `y` and `z`.
+CoreXY has `a`, `b` and `z`, where `a = x + y` and `b = x - y`. `e` is the
+extruder. A role can take several steppers (`z "z-left" "z-right"`), and
+every stepper must be assigned exactly once.
+
+In a `stepper`:
+
+* `rotation-distance` is the travel in mm for one turn of the motor.
+* `run-current` is the TMC2209's RMS current. It may not exceed
+  `max-current`.
+* On a board with driver sockets, also name the module:
+  `driver "tmc2209" sense-ohm=0.11`.
 
 ### The extruder
 
@@ -146,25 +168,26 @@ extruder {
 }
 ```
 
-Extrusion is refused below the hotend's `min-extrude-temp` (170 °C by
-default); `allow-cold-extrusion #true` turns that off for an unloaded
-extruder. Pressure advance moves the extruder ahead by `pressure-advance`
-times the filament speed (typical 0.02 to 0.08 direct drive, 0.3 to 1
-bowden); while it is on, moves run a little below the extruder's limits to
-leave room for it. Change it with `SET_PRESSURE_ADVANCE` or `M900`
-([page 7](08-supported-gcode.md)).
+**Cold extrusion.** Extrusion is refused while the hotend is below its
+`min-extrude-temp` (170 °C by default). `allow-cold-extrusion #true` turns
+the check off, for running an extruder with no filament loaded.
 
-`retraction` is what the slicer's firmware retraction (`G10`, `G11`) does:
-pull back `length` mm at `speed`, then raise Z by `z-hop`; `G11` lowers Z
-and pushes `length` plus `unretract-extra-length` back at
-`unretract-speed`. Both speeds must be at most `max-extrude-only-velocity`.
-`length` is up to 50 mm, `unretract-extra-length` and `z-hop` up to 10 mm.
-Without the block `G10` and `G11` stop the job with an error: turn firmware
-retraction off in the slicer, or add the block. `--unknown warn` and
-`ignore=G10,G11` no longer skip them (they did before firmware retraction
-was built). The values are fixed by the
-config (no `M207`); details in [config.md](../config.md), "Firmware
-retraction".
+**Pressure advance** moves the extruder ahead by `pressure-advance` times
+the filament speed. Typical values are 0.02 to 0.08 for direct drive and
+0.3 to 1 for a bowden tube. While it is on, moves run slightly below the
+extruder's limits to leave room for it. Change it at run time with
+`SET_PRESSURE_ADVANCE` or `M900`.
+
+**Firmware retraction.** The `retraction` block defines what `G10` and
+`G11` do. `G10` pulls back `length` mm at `speed`, then raises Z by
+`z-hop`. `G11` lowers Z and pushes back `length` plus
+`unretract-extra-length` at `unretract-speed`. Limits: both speeds may be
+at most `max-extrude-only-velocity`, `length` at most 50 mm, and
+`unretract-extra-length` and `z-hop` at most 10 mm. The values cannot be
+changed with G-code (there is no `M207`).
+
+Without the block, `G10` and `G11` stop the job with an error. Either add
+the block or turn firmware retraction off in the slicer.
 
 ### Axes, endstops and homing
 
@@ -183,60 +206,75 @@ axis "x" {
 }
 ```
 
+An axis homes against one of three kinds of endstop:
+
 | endstop | homes against |
 |---|---|
-| `endstop "main:X-STOP" trigger="high" [pull="up"]` | a switch on any free input (a board `input`, a header pin `main:EXP1.8`, a raw pin `main:@PC14`) |
-| `endstop stall="stepper-x" threshold=80 [current=0.4]` | sensorless: the stepper's TMC2209 stall output; `current` (amps, optional) is the run current of every motor of the axis while homing |
-| `endstop eddy-probe="eddy"` | the eddy probe |
+| `endstop "main:X-STOP" trigger="high" [pull="up"]` | A switch on any free input: a named board input, a header pin (`main:EXP1.8`) or a raw pin (`main:@PC14`). |
+| `endstop stall="stepper-x" threshold=80 [current=0.4]` | The stall output of the stepper's TMC2209 (sensorless homing). |
+| `endstop eddy-probe="eddy"` | The eddy probe. |
 
-`trigger` is the level that means triggered. **Check it before the first
-homing** with `endstops` (`open` released, `TRIGGERED` pressed); a wrong
-polarity drives the axis into its end. `homing` also takes
-`second-approach #false` and, for Z, `xy-position`. With an eddy probe and
-no `xy-position`, Z homes where the toolhead is (the coil must be over the
-bed); a bed mesh needs `xy-position`.
+`trigger` is the input level that means "triggered". **Check it before the
+first homing**: the `endstops` command shows `open` for a released switch
+and `TRIGGERED` for a pressed one. A wrong polarity drives the axis into
+its end.
 
-Sensorless homing: the stall `threshold` depends on the motor current, so
-tune it at the current you home with. `STALLGUARD_TUNE AXIS=X` helps: with
-the carriage away from the ends, it moves the axis (`DISTANCE=` signed
-mm; on a homed axis the default is half its length, away from the homing
-end; an unhomed axis needs `DISTANCE`) at the homing speed
-and current, reads the driver's StallGuard value during the move, and
-prints the lowest, highest and mean reading with a suggested `threshold`
-(a quarter of the lowest reading). Then home a few times at that value and
-adjust. The axis is unhomed afterwards. On an unhomed axis Kiseki does
-not know where the carriage is: only the configured `threshold` stops
-the move at an end. If DIAG fires running free and you lower the
-threshold to get readings, the move can run into the end and the motor
-grinds there; readings taken then are not valid, and the helper cannot
-tell. So on an unhomed axis the helper refuses to move without
-`DISTANCE`: position the carriage by hand and pass a short signed
-`DISTANCE` well inside the free travel. It works for soldered drivers
-and for driver modules on socket lines (Octopus, Manta) alike; on CoreXY
-`AXIS=X` and `AXIS=Y` each read their own `stall=` stepper while both
-belt motors turn. It needs every motor of the axis on the same board as
-the DIAG input. `current=` lowers the current of all
-the axis's motors (both belt motors on CoreXY) for the homing, which also
-softens the knock at the end. It must not be above the motors'
-`run-current` and is not accepted on Z (the Z motors would be switched off
-briefly for the change, and the bed or gantry could drop). For the same
-reason sensorless homing on Z needs its stepper in
-`driver-mode "stealthchop"`: a SpreadCycle stepper is switched off briefly
-to switch it to StealthChop for the homing. Every exit of
-the homing (done, failed, cancelled) restores `run-current`. If the restore fails the machine
-faults, and after `recover` it needs a `reload` (the drivers are set up
-again) before the motors can be enabled.
+`homing` also accepts `second-approach #false` and, for Z, `xy-position`,
+the point the toolhead moves to before Z homes. With an eddy probe and no
+`xy-position`, Z homes wherever the toolhead is, so the coil must already
+be over the bed. A bed mesh requires `xy-position`.
 
-`input-shaper` (X and Y): `zv`, `mzv` (a good default) or `zvd`, at the
-axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Find the
-frequency with the ringing tower (`print --run RINGING_TOWER`, then
-`RINGING_RESULT`, which prints this line: [09-macros.md](09-macros.md)
-"Ringing tower"; not yet printed on hardware). Homing and
-probing are never shaped. Change it with `SET_INPUT_SHAPER` (a change
-made inside a print job, a macro run as the job (`print --run`) included,
-ends with the job).
+`input-shaper` applies to X and Y. The types are `zv`, `mzv` (a good
+default) and `zvd`. `frequency` is the axis's resonance in Hz, and
+`damping` defaults to 0.1. Homing and probing moves are never shaped.
 
-### Probe, heaters, fans
+To find the frequency, print the
+[ringing tower](09-macros.md#ringing-tower): `RINGING_RESULT` prints this
+line for you. The tower has not been printed on hardware yet.
+
+Change the shaper at run time with `SET_INPUT_SHAPER`. A change made
+inside a print job ends with the job.
+
+### Sensorless homing
+
+The stall `threshold` depends on the motor current, so tune it at the
+current you home with.
+
+`current=` on the endstop lowers the current of every motor of the axis
+(both belt motors on CoreXY) while homing, which also softens the knock at
+the end. It may not exceed the motors' `run-current`. However homing ends,
+`run-current` is restored. If the restore fails the machine faults; after
+`recover` it then needs a `reload` before the motors can be enabled.
+
+Z has two restrictions, because changing either setting switches the
+motors off for a moment and the bed or gantry could drop:
+
+* `current=` is not accepted on Z.
+* The Z stepper must be in `driver-mode "stealthchop"`.
+
+**Finding a threshold.** `STALLGUARD_TUNE AXIS=X` moves the axis at the
+homing speed and current, reads the driver's StallGuard value during the
+move, and prints the lowest, highest and mean reading with a suggested
+`threshold` (a quarter of the lowest reading). Home a few times at that
+value and adjust. The axis is unhomed afterwards.
+
+`DISTANCE=` gives the move as a signed distance in mm. On a homed axis it
+is optional, and the default is half the axis length, away from the homing
+end.
+
+On an unhomed axis `DISTANCE` is required. Kiseki does not know where the
+carriage is, and only the configured `threshold` stops the move at an end.
+If you lowered the threshold to get readings, the move can run into the
+end, the motor grinds there, and the readings are not valid. So position
+the carriage by hand and pass a short `DISTANCE` that is well inside the
+free travel.
+
+The command works for soldered drivers and for driver modules in sockets
+(Octopus, Manta). Every motor of the axis must be on the same board as the
+DIAG input. On CoreXY, `AXIS=X` and `AXIS=Y` each read their own `stall=`
+stepper while both belt motors turn.
+
+### Eddy probe
 
 ```kdl
 i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
@@ -253,7 +291,15 @@ eddy-probe "eddy" bus="probe" {
     home-trigger-height 2
     calibrate { height 5; step 0.1; speed 2; }
 }
+```
 
+The probe's I2C pins must be the ones the firmware was built with; the
+device refuses any other bus. The bus speed and pull-ups are applied at
+run time and need no new firmware.
+
+### Heaters
+
+```kdl
 heater "hotend" output="main:HE0" sensor="main:TH0" {
     sensor-type "ntc-100k-3950"
     max-temp 275
@@ -261,6 +307,21 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
+```
+
+* `max-temp` is the temperature at which the device shuts the heater
+  down. `max-target` is the highest target that is accepted, and must be
+  below `max-temp`.
+* `sensor-type` is a built-in part name, or `"beta"`, `"steinhart-hart"`
+  or `"points"` with parameters. A beta-only model gives a warning.
+* `control` is `"bang-bang"` or `"model"`. The parameters of the model
+  come from `kiseki-cli heater calibrate`.
+* G-code expects fixed names: the tool heater is `hotend`, the bed is
+  `bed`, and the part-cooling fan is `part`.
+
+### Fans, sensors and LEDs
+
+```kdl
 fan "part" output="main:FAN0"
 fan "hotend-fan" output="main:FAN1" {
     heater "hotend"
@@ -268,34 +329,20 @@ fan "hotend-fan" output="main:FAN1" {
 }
 ```
 
-* The probe's I2C pins must be the ones the firmware was built with; the
-  device refuses another bus. Bus clock and pull-ups are applied by the
-  device at run time and need no new firmware.
-* `max-temp` is where the device shuts the heater down; `max-target`, the
-  highest target accepted, must be below it.
-* `sensor-type`: a built-in part name, or `"beta"`, `"steinhart-hart"` or
-  `"points"` with parameters (a beta-only model warns).
-* `control` is `"bang-bang"` or `"model"`; the model's parameters come from
-  `kiseki-cli heater calibrate` ([page 9](06-running-kiseki.md)).
-* The G-code layer's tool heater is the one named `hotend`, the bed `bed`,
-  the part fan `part`.
-
-Other outputs and sensors:
-
-| node | what |
+| node | what it is |
 |---|---|
-| `fan "f" output=... { heater "hotend"; on-above 50 }` | on while the heater is above 50 °C; the device enforces it on its own |
-| `fan "f" output=... { with-motors { duty 1.0; idle-duty 0; off-delay 30 } }` | on while the stepper drivers hold (optional `steppers "..."`); not settable by M106 |
-| `temperature-sensor "bay" sensor="main:T2" { sensor-type "..." }` | a thermistor with no heater |
-| `fan "f" output=... { cool "bay" { target 45; min-temp 35; min-duty 0.3 } }` | keeps a sensor below a target (off below `min-temp`, full at `target`); never faults for not cooling unless `max-temp` is given |
-| `led "case" output="main:FAN3" { default 0 }` | a single-colour LED on a PWM output; `SET_LED BRIGHTNESS=` |
-| `neopixel "strip" output="main:Neopixel1" { count 10; color-order "GRB"; max-brightness 0.5; default 0 0 0.2 }` | WS2812B/SK6812 chain (`GRB`, `RGB`, `GRBW`, `RGBW`; up to 85 RGB or 64 RGBW); `SET_LED RED= GREEN= BLUE=`. SKR Mini by default, EBB36 when the config puts one on it, not on the H723 |
+| `fan "f" output=...` | A fan set by `M106`. |
+| `fan "f" output=... { heater "hotend"; on-above 50 }` | On while the heater is above 50 °C. The device enforces this by itself. |
+| `fan "f" output=... { with-motors { duty 1.0; idle-duty 0; off-delay 30 } }` | On while the stepper drivers are enabled (optionally only `steppers "..."`). |
+| `fan "f" output=... { cool "bay" { target 45; min-temp 35; min-duty 0.3 } }` | Keeps a sensor below a target: off below `min-temp`, full speed at `target`. |
+| `temperature-sensor "bay" sensor="main:T2" { sensor-type "..." }` | A thermistor without a heater. |
+| `led "case" output="main:FAN3" { default 0 }` | A single-colour LED on a PWM output, set with `SET_LED BRIGHTNESS=`. |
+| `neopixel "strip" output="main:Neopixel1" { count 10; color-order "GRB"; max-brightness 0.5; default 0 0 0.2 }` | A WS2812B or SK6812 chain, set with `SET_LED RED= GREEN= BLUE=`. Orders: `GRB`, `RGB`, `GRBW`, `RGBW`. Up to 85 RGB or 64 RGBW pixels. Not available on the H723 boards. |
 
-Fans and LEDs are roles placed on a board's PWM outputs (`pwm-output` in the
-board file) and together use at most four per device. A PWM output whose
-board-file entry names a timer channel runs on hardware PWM
-(SKR Mini FAN0 to FAN2, Octopus H723 FAN0 to FAN3); others on 100 Hz
-software PWM. Heaters are always software PWM.
+Fans and LEDs together can use at most four PWM outputs per device. An
+output runs on hardware PWM if the board file gives it a timer channel
+(SKR Mini FAN0 to FAN2, Octopus H723 FAN0 to FAN3), and otherwise on 100 Hz
+software PWM. Heaters always use software PWM.
 
 ### Z tilt, probing and bed mesh
 
@@ -304,9 +351,9 @@ probing { speed 100; lift 2.5; samples 2; sample-tolerance 0.01; }
 bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-end 10; }
 ```
 
-`probing` holds what every probing procedure shares; `bed-mesh` the grid
-and fade. `z-tilt` (see `trident-manta-ebb36.kdl`) lists each Z motor's
-pivot and the probe points.
+`probing` holds the settings every probing procedure shares. `bed-mesh`
+defines the grid and the fade heights. `z-tilt` lists the pivot of each Z
+motor and the probe points; `trident-manta-ebb36.kdl` has an example.
 
 ### Live G-code offset
 
@@ -314,40 +361,34 @@ pivot and the probe points.
 gcode-offset { max-change 0.5; }
 ```
 
-The largest change one `SET_GCODE_OFFSET` (or `kiseki-cli offset`) may
-make to one axis, mm. Without the node: 0.5 mm.
+`max-change` is the largest change, in mm, that one `SET_GCODE_OFFSET` or
+`kiseki-cli offset` may make to one axis. The default is 0.5 mm.
 
-### Exclude object
+### Excluding an object
 
 ```kdl
 exclude-object { retraction-correction #true; }
 ```
 
-Without the node, or with `#true`, a print that skips an object
-(`EXCLUDE_OBJECT`) replays the file's retraction around the skipped part,
-so the filament ends retracted or not as the file expects. `#false` turns
-that replay off: whatever the file's retraction moves *inside the skipped
-object's markers* pulled back or pushed forward is not done. A retraction
-or deretraction after the object's end marker (before the next line that
-moves X or Y) is not part of the object and still runs. The positions, the file's own E counting and
-the firmware retraction (`G10`/`G11`) state are still followed. Turning it
-off is a risk, not a tuning: a missing deretraction under-extrudes the
+When a print skips an
+[excluded object](08-supported-gcode.md#object-labels-and-excluding-an-object),
+Kiseki replays the file's retraction around the skipped part, so the
+filament ends retracted or not as the file expects. This is the default,
+with or without the node.
+
+`#false` turns the replay off for the retraction moves inside the skipped
+object's markers. Leave it on unless the replay misbehaves with your
+slicer's output. With it off, a missing deretraction under-extrudes the
 start of the next object, a missing retraction oozes on the travel, and a
-mismatch repeated every layer can creep the filament back (or push it
-forward) until the print fails. With OrcaSlicer output, skipping a whole
-object changes nothing either way (its retraction pairs are balanced); the
-setting matters mostly when an object is skipped part way through, after
-its deretraction, so that the retraction it would have ended with is
-dropped. Leave it on unless the replay itself
-misbehaves with your slicer's output. Details:
-[page 7](08-supported-gcode.md#object-labels-and-excluding-an-object).
+mismatch repeated on every layer can move the filament a little further
+each time until the print fails.
 
 ## A second device: the BTT Eddy USB
 
-The Eddy USB is an RP2040 board with an LDC1612 and a coil thermistor, on
-its own USB cable. It runs Kiseki as a probe-only device (no motors), and
-Z homes through it with the host relaying the stop to the mainboard. From
-`configs/printers/ender3-skr-mini-eddy.kdl`:
+The Eddy USB is an RP2040 board with an LDC1612 sensor and a coil
+thermistor, on its own USB cable. It runs Kiseki firmware as a probe-only
+device. When Z homes, the host relays the probe's trigger to the
+mainboard. From `configs/printers/ender3-skr-mini-eddy.kdl`:
 
 ```kdl
 device "eddy" board="btt-eddy-usb" {
@@ -374,54 +415,52 @@ eddy-probe "probe" from="eddy:LDC" {
 temperature-sensor "coil" sensor="eddy:TH0" { sensor-type "ntc-100k-3950"; }
 ```
 
-The two dividers matter: with the board's 12 MHz clock and a coil near
-3.1 MHz, `fin-divider 1` is outside the chip's limit and the loader does
-not warn ([`docs/eddy-probe.md`](../eddy-probe.md), "Dividers with a 12 MHz
-CLKIN"). The example file also sets `sample-rate`, `deglitch "10mhz"` and
-`far-flags "amplitude-high"`: copy those from it.
+The board file already declares the probe (`LDC`) and its I2C bus
+(`LDC-I2C`). `from="eddy:LDC"` takes those settings, and any child node
+you write replaces the board's value. `from=` cannot be combined with
+`bus=`. To change the bus speed or pull-ups, override the bus the same
+way:
 
-The board file declares the probe (`eddy-probe "LDC"`, chip, 12 MHz
-reference clock) and its bus (`LDC-I2C`, 400 kHz, external pull-ups).
-`from="eddy:LDC"` takes them; any child you write replaces the board's.
-To change the bus clock or pull-ups, override the bus:
-`i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }`.
-`from=` cannot be combined with `bus=`.
-
-Build and flash its firmware with `--device eddy`
-([page 2](04-building-firmware.md), [page 3](05-flashing.md#rp2040-rom-bootloader-btt-eddy-usb)).
-Calibrate it as any eddy probe ([page 9](06-running-kiseki.md#calibrating-the-eddy-probe)).
-
-## Layering
-
-A config may start with `include "common.kdl"` lines and then `remove` or
-replace nodes, so a variant is a small file over a shared one
-(for example a `common.kdl` shared by two printers). Details: `docs/config.md`.
-
-## Validation errors
-
-Unknown nodes and properties are errors. Every message has file, line and
-column and, where it can, a suggestion:
-
-```text
-bad.kdl:43:5: error: unknown node `rotation-distanc` in `stepper`
-  help: did you mean `rotation-distance`? `stepper` children are: rotation-distance, full-steps-per-rotation, ...
-bad.kdl:88:13: error: endstop `main:HE0`: `HE0` is a heater, not an input
-  help: usable inputs on board `btt-skr-mini-e3-v3.0`: X-STOP, Y-STOP, Z-STOP, ...
-bad.kdl:195:1: error: heater `hotend`: max-target 290 must be strictly below max-temp 275
+```kdl
+i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }
 ```
 
-Warnings do not stop the load. Some checks happen only at bring-up: the
-device id, the build hash, that every motor and input exists, that each
-driver answers.
+**Keep both dividers as shown.** With this board's 12 MHz clock and a coil
+near 3.1 MHz, `fin-divider 1` is outside the sensor's limits, and the
+config loader does not warn about it. The example file also sets
+`sample-rate`, `deglitch` and `far-flags`; copy those too. The background
+is in [`docs/eddy-probe.md`](../eddy-probe.md).
+
+Next steps for this device:
+
+* build and flash its firmware with `--device eddy`; see
+  [Building firmware](04-building-firmware.md) and
+  [Flashing](05-flashing.md#rp2040-rom-bootloader-btt-eddy-usb),
+* calibrate the probe; see
+  [Calibrating the eddy probe](06-running-kiseki.md#calibrating-the-eddy-probe).
+
+## Sharing settings between configs
+
+A config can begin with `include "common.kdl"` lines and then `remove` or
+replace nodes. A variant of a printer is then a small file on top of a
+shared one. An included file is looked for beside the including file, then
+in each `--include-dir DIR`.
 
 ## Board files
 
-`configs/boards/<id>.board.kdl` describes one board: MCU, flash, bootloader,
-links, each stepper's pins and driver, heaters, fans, thermistors with
-pull-ups, inputs, headers, jumpers, I2C buses, and board-level probes. The
-id is the file name. `based-on` derives a variant. The same file serves the
-firmware build and the host.
+A board file, `configs/boards/<id>.board.kdl`, describes one board: its
+chip, links, stepper drivers, heater and fan outputs, thermistor inputs,
+headers and jumpers. The firmware build and the host both read it. The
+file name is the board's id, and a config names a board by that id
+(`board="btt-skr-mini-e3-v3.0"`). The format is described in
+[`docs/board-definition.md`](../board-definition.md).
 
-Boards: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`, `btt-eddy-usb`,
-`btt-octopus-v1.1` with `-h723`, `-f407`, `-f429`, `-f446` (the F4 variants
-have no firmware). Simulator-only boards are in `configs/sim/`.
+A board file is looked for in each `--board-dir DIR`, then in the config's
+own directory, then in `boards/` and `../boards/` beside it. The examples
+in `configs/printers/` therefore find `configs/boards/` by themselves. A
+config kept elsewhere needs `--board-dir <repo>/configs/boards`.
+
+Boards with firmware: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`,
+`btt-octopus-v1.1-h723`, `btt-manta-m8p-v2.0` and `btt-eddy-usb`. Board
+files also exist for the Octopus V1.1 with an F407, F429 or F446, but
+there is no firmware for those chips.
