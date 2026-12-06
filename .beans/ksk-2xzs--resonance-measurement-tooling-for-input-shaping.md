@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-30T21:16:43Z
-updated_at: 2026-12-06T20:46:40Z
+updated_at: 2026-12-06T23:48:23Z
 parent: ksk-ppoi
 ---
 
@@ -20,7 +20,7 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [x] design review fix round 1 (dedicated excitation generator, R1 host support)
 - [ ] user decision 9 (section 10)
 - [x] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
-- [ ] slice 1b: tower macros and doc (ksk-di85)
+- [x] slice 1b: tower macros and doc (ksk-di85)
 - [ ] slice 2: analysis library (ksk-uxk2)
 - [ ] slice 3: wire, fw-core, simulator (ksk-qrcv)
 - [ ] slice 4: excitation generator, measurement run, daemon, CLI (bean when started)

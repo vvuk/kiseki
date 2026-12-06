@@ -65,6 +65,7 @@ list when it takes 10 s or more in the full parallel run.
 | `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |
 | `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |
+| `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
 
 ### Test speed
 

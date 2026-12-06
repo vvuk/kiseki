@@ -855,11 +855,18 @@ advance", for what they are). `frequency` (Hz, required, 5 to 500) is the
 resonance of that axis, `damping` its damping ratio (0 to 0.5, default
 0.1). Without the node the axis is not shaped. The axis is the toolhead
 axis, whatever the kinematics: on CoreXY both belt motors get both axes'
-shapers. There is no measurement tool yet: the frequency comes from a
-ringing test print (hwtest 177). Proposed tooling (a ringing tower and an
-accelerometer measurement, not built):
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md). A top-level `input-shaper`
-node is refused with a hint.
+shapers. A top-level `input-shaper` node is refused with a hint.
+
+The frequency comes from a ringing tower: the Ender 3 and Trident configs
+ship `RINGING_TOWER`, which prints bands at known speeds with shaping
+off, and `RINGING_RESULT AXIS=X|Y BAND=n N=ripples D=mm V_MIN= V_MAX= BANDS=` (the
+tower prints the line with its own values), which turns the
+ripples measured on a wall (the back wall for Y, a side wall for X)
+into the frequency and this line; `SHAPER_TOWER` compares settings around
+it ([user/12-macros.md](user/12-macros.md) "Ringing tower"; simulator
+only, not yet printed: hwtests 287, 288). `damping` is not measured by
+the tower: leave 0.1. An accelerometer measurement is proposed, not
+built: [resonance-measurement-proposal.md](resonance-measurement-proposal.md).
 
 ### Pressure advance
 

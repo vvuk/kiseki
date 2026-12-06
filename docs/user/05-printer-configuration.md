@@ -228,7 +228,10 @@ faults, and after `recover` it needs a `reload` (the drivers are set up
 again) before the motors can be enabled.
 
 `input-shaper` (X and Y): `zv`, `mzv` (a good default) or `zvd`, at the
-axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Homing and
+axis's resonance `frequency` in Hz; `damping` defaults to 0.1. Find the
+frequency with the ringing tower (`print --run RINGING_TOWER`, then
+`RINGING_RESULT`, which prints this line: [12-macros.md](12-macros.md)
+"Ringing tower"; not yet printed on hardware). Homing and
 probing are never shaped. Change it with `SET_INPUT_SHAPER` (a change
 made inside a print job, a macro run as the job (`print --run`) included,
 ends with the job).

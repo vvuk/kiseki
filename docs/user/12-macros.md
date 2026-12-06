@@ -459,3 +459,281 @@ range). With the defaults (200 layers), `height / 39.8 - 0.005`, about
 one fortieth of the height in mm. Set it in the config (`extruder { pressure-advance ... }`)
 or with `SET_PRESSURE_ADVANCE ADVANCE=...`, then narrow the range and
 print again if the best band is wide.
+
+## Ringing tower
+
+Both printer configs (`ender3-skr-mini-eddy.kdl` and
+`trident-manta-ebb36.kdl`) ship three macros that find each axis's
+resonance with a test print and a ruler, for the `input-shaper` line of
+[config.md](../config.md) "Input shaping": `RINGING_TOWER`,
+`RINGING_RESULT` and `SHAPER_TOWER`. They are one block of the same text
+in both files (a test keeps the copies equal). Simulator only so far:
+nothing of this has been printed (hwtests 287 on the Ender 3, 288 on the
+Trident). Design: [resonance-measurement-proposal.md](../resonance-measurement-proposal.md)
+section 2.
+
+### What the tower is
+
+A single-wall square tower printed with input shaping off, in bands; each
+band's walls run at one speed, evenly spread from `V_MIN` to `V_MAX`. At
+each corner the axis that was moving stops and rings; the ringing is
+drawn into the next wall as ripples whose spacing is the wall's speed
+divided by the frequency. The ripple on a wall is the toolhead moving
+**across** that wall, so:
+
+* the walls **parallel to X** (front and back) show **Y**'s ringing;
+* the walls **parallel to Y** (left and right) show **X**'s.
+
+**Measure Y on the back wall, not the front one.** The ringing on a wall is
+excited by the axis stopping at the end of the wall before it. Before the
+front wall there is a pure Z move (the layer change) between that stop and
+the wall, about 0.09 s on the Ender 3 and 0.05 s on the Trident; at 40 Hz
+that is three or four cycles of decay, a factor of about 10 at damping 0.1,
+so the front wall's ripples are weak. The back wall follows the right
+wall's Y stop with no pause. X has no such pause on either side wall; use
+either. (The simulator shows the planned moves, not the ripples: whether
+the front wall is really weaker is for hwtests 287 and 288, which record
+both walls.)
+
+Each layer starts at the front-left corner and goes round
+counter-clockwise seen from above: front wall to the right, right wall to
+the back, back wall to the left, left wall to the front. After a corner
+the toolhead accelerates for `V² / (2 A)` (speed `V`, acceleration `A`);
+ripples there are squeezed and would give a low frequency. The first 2
+layers of every band carry a **notch**, a 1 mm gap in each wall at that
+distance from the corner the wall starts at, to show where to start
+counting. The deceleration into the next corner takes as long again, so
+counting ends `V² / (2 A)` before the wall's end. The side must be at
+least `V_MAX² / A + 20 mm`, which leaves at least 20 mm to count on.
+
+After every wall the macro reads `printer.last_move.cruise`, the speed the
+planner gave that wall after all its limits, and **aborts** the print
+when it differs from the band's speed by more than 0.5 %:
+
+```
+band 2: the planner gives this wall 45 mm/s, not 50 mm/s, so the band would not run at its speed: ...
+```
+
+So every band of a finished tower ran at exactly the speed the table
+gives. The tower sets `M220 S100` at its start (a G-code file may have set
+another factor before calling it); a speed factor typed on the console
+during the print (`M220` is allowed then) makes the next wall differ and
+aborts the print the same way, after the one wall that ran at the other
+speed.
+
+### Printing it
+
+```sh
+kiseki-cli console
+> G28
+> print --run RINGING_TOWER
+```
+
+It runs only as a print job (`print --run`, `job.start`, or a line of a
+G-code file; from the web control page, upload a G-code file whose one
+line is `RINGING_TOWER ...` and print it, as a console line is refused).
+The band table and the final line are in the job's output (the control
+page's job output, or the terminal of `kiseki-cli print --run`): typed as a plain console line it is refused with
+"RINGING_TOWER runs only as a print job", so the job's restore of the
+shapers always applies. It needs X, Y and Z homed (refused otherwise).
+It heats the bed (`BED`, 0 leaves the bed alone) and the hotend
+(`HOTEND`) itself and waits for both, turns input shaping off on X and Y,
+sets `M220 S100`, `G90` and `M83`, and asks `SET_VELOCITY_LIMIT
+ACCEL=<ACCEL>` (capped at the config's `max-accel`, with a note). Then:
+
+1. a prime line 5 mm in front of the brim;
+2. `BRIM` loops from the outside in and the tower's first layer, at
+   `FIRST_FEED`, part fan off;
+3. the bands, part fan at `FAN` from the second layer on, each layer
+   lifting Z at the front-left corner;
+4. the end: retract, lift 10 mm above the top (at most to the Z travel),
+   park at the rear-left corner of the bed (X 5, Y max − 5; the bed is
+   taken as 0 to the axis maximum, see below), part fan, hotend and bed off.
+
+The shapers come back to those in force before the job when it ends, on
+every path (finished, cancelled, aborted, faulted); the velocity limits
+too. `M220 S100` and the modes are the job's own and do not touch the
+console's.
+
+Before it heats or moves it refuses, with a message saying what to
+change: `V_MAX` above the velocity limit in force; `V_MIN` not below
+`V_MAX`; a side below `V_MAX² / A + 20` (with the minimum in mm); a tower
+whose brim, prime line (5 mm in front) and 5 mm of margin do not lie on
+the bed (below); a tower
+taller than the Z travel less 10 mm; fewer than 4 layers per band; `BANDS`
+or `BRIM` not whole.
+
+| parameter | default | meaning |
+|---|---|---|
+| `V_MIN`, `V_MAX` | 30, 50 mm/s | speed of band 1 and of the top band |
+| `BANDS` | 5 | bands, speeds evenly from `V_MIN` to `V_MAX`, rounded to 0.01 mm/s |
+| `BAND_HEIGHT` | 5 mm | height of each band (whole layers, at least 4) |
+| `SIZE` | 40 mm | side of the square |
+| `ACCEL` | 3000 mm/s² | acceleration asked for; the config's `max-accel` caps it |
+| `LAYER`, `WIDTH` | 0.2, 0.45 mm | layer height, line width (flow from the filament diameter) |
+| `FIRST_FEED` | 20 mm/s | prime line, brim and first layer |
+| `HOTEND`, `BED` | 200, 60 °C | temperatures (PLA); `BED=0` leaves the bed alone; `HOTEND` at least 180: the wait of `M109` ends once the hotend is within 2 °C of the target, so at 170 it may read 168 and the cold-extrusion guard (`min-extrude-temp` 170 in both configs) would stop the first extruding move. This minimum assumes that 170: with a larger `min-extrude-temp` in your config, give `HOTEND` 10 °C above it |
+| `FAN` | 1 | part fan from the second layer, 0 to 1 |
+| `BRIM` | 5 | brim loops |
+| `RETRACT` | 1 mm | retraction for the two travels (prime line to brim, end) |
+| `X`, `Y` | centre of the travel | tower centre; must keep the whole tower on the bed |
+
+**The bed.** No config says where the printable bed is, so the macros take
+it as 0 to the axis maximum on X and Y (the Trident's Y travel starts at
+−65 over the tool docks: in front of 0 is not bed). The brim, the first
+layer, the prime line 5 mm in front of the brim, the travels and the end
+park all stay 5 mm or more inside that area; a tower that does not fit is
+refused, naming `X=` and `Y=` as what to change (for example
+`RINGING_TOWER Y=-20` on the Trident). A real bed smaller than 0 to the
+axis maximum, or offset from it, is not known to the macro: check `X` and
+`Y` yourself. The default centre is the centre of the travel, not of the
+bed.
+
+The job output starts with the band table, for example (Ender 3 defaults):
+
+```
+ringing tower: 5 bands of 25 layers, side 40 mm, acceleration 500 mm/s^2, input shaping off
+warning: the tower runs at 500 mm/s^2, the acceleration limit in force. ...
+band 1: Z 0.4 to 5.2 mm, 30 mm/s, notch 0.9 mm from each corner on its first 2 layers, count crests from the notch to 39.1 mm
+...
+band 5: Z 20.4 to 25.2 mm, 50 mm/s, notch 2.5 mm from each corner on its first 2 layers, count crests from the notch to 37.5 mm
+```
+
+and, right after the table and again as its last line, prints the exact
+`RINGING_RESULT` command line for this tower:
+
+```
+to measure it, with these values: RINGING_RESULT AXIS=<X or Y> BAND=<band> N=<ripples> D=<mm> V_MIN=30 V_MAX=50 BANDS=5
+```
+
+**Copy that line**, then replace the four `<>` with what you measured. It
+carries the tower's own `V_MIN`, `V_MAX` and `BANDS`, which
+`RINGING_RESULT` cannot do without (below).
+
+**Acceleration.** The tower never exceeds the config's `max-accel`
+(whether it may is an open question of the proposal). Below 2000 mm/s²
+the walls ring little; the tower then prints, with the warning above,
+which says what to raise. On the Ender 3 as committed (`max-velocity` 50,
+`max-accel` 500) the ringing is small and may be unreadable: for this
+test you may raise `max-accel` to about 2000 to 3000 mm/s² and
+`max-velocity` to about 100 mm/s in your config, if your printer takes it
+(your choice; set them back afterwards), then print with `V_MAX` up to the
+new `max-velocity` and give `RINGING_RESULT` the same `V_MAX`. The
+committed configs are not changed.
+
+**The numbers for the two printers:**
+
+| | Ender 3, defaults | Trident, `V_MIN=60 V_MAX=120` |
+|---|---|---|
+| acceleration | 500 mm/s² (config) | 3000 mm/s² |
+| band speeds | 30, 35, 40, 45, 50 mm/s | 60, 75, 90, 105, 120 mm/s |
+| notch `V²/2A` | 0.9 to 2.5 mm | 0.6 to 2.4 mm |
+| least side `V_MAX²/A + 20` | 25 mm (40 used) | 24.8 mm (40 used) |
+| footprint with brim and prime line | 44.5 × 49.5 mm, X 95.3 to 139.8, Y 90.3 to 139.8 (travel 0 to 235) | X 127.8 to 172.3, Y 90.3 to 139.8 (travel X 0 to 300, Y −65 to 300; the bed is 0 to 300) |
+| height | 25.2 mm (126 layers) | 25.2 mm |
+| ripple spacing at 40 Hz | 0.75 to 1.25 mm | 1.5 to 3 mm |
+| flow at the top band | 4.5 mm³/s | 10.8 mm³/s |
+
+On the Trident the defaults (30 to 50 mm/s) also run, but at 3000 mm/s²
+their notch is under 0.5 mm and the ripples under 1.3 mm apart: use
+higher speeds, as above. The largest `V_MAX` a 40 mm side allows at
+3000 mm/s² is about 244 mm/s; mind the hotend's flow.
+
+### Measuring
+
+On each wall, on a layer of the band above its two notch layers:
+
+1. find the first crest past the notch;
+2. count `N` whole ripples from there, crest to crest, ending before the
+   counting limit of the table. Count the whole ripples you can see
+   clearly past the notch, even 2 or 3; a longer span is more accurate. The
+   ringing dies out within a few cycles (each keeps about half the
+   amplitude at damping 0.1) and starts small: roughly 8 µm at 500 mm/s²
+   and 47 µm at 3000 mm/s² (at 40 Hz). The simulator cannot show the
+   ripples, so how many are readable on a real print is not known until
+   hwtests 287 and 288 are run; on the Ender 3 as committed (500 mm/s²)
+   there may be none readable (the warning above). Record the number
+   countable on each band;
+3. measure the length `D` they span, in mm (calipers' depth bar or blade
+   along the wall, or a ruler and a loupe).
+
+The frequency is
+
+```
+f = V × N / D        (Hz = mm/s × ripples / mm)
+```
+
+with `V` the band's speed. `RINGING_RESULT` does the arithmetic, taking
+the band **number**, never a speed: it computes the band's speed by the
+tower's own formula from `V_MIN`, `V_MAX` and `BANDS`. These three have no
+defaults and are **required**: a line without one is refused, naming it.
+A tower printed at `V_MIN=60 V_MAX=120` read with the 30 to 50 defaults
+would give a frequency 2.25 times too low without a word, so copy the
+line the tower printed, which has them filled in. `AXIS=Y` is a wall parallel to
+X, `AXIS=X` a wall parallel to Y.
+
+```
+> RINGING_RESULT AXIS=Y BAND=5 N=10 D=12.5 V_MIN=30 V_MAX=50 BANDS=5
+Y, measured on a wall parallel to X: band 5 ran at 50 mm/s, 10 ripples over 12.5 mm, spacing 1.25 mm: 40 Hz
+config, inside axis "y" { }: input-shaper "mzv" frequency=40 damping=0.1
+to try it without editing the config: SET_INPUT_SHAPER AXIS=Y TYPE=mzv FREQUENCY=40 DAMPING=0.1
+```
+
+Worked example: band 5 of the default tower ran at 50 mm/s; 10 ripples
+span 12.5 mm, so `f = 50 × 10 / 12.5 = 40 Hz`. A 0.2 mm error on a 10 to
+15 mm span is 1.3 to 2 %. Do it on several bands: they ran at different,
+known speeds, so the frequencies should agree within a few percent; a
+band that disagrees was miscounted.
+
+Parameters: `AXIS` (X or Y), `BAND` (1 at the bottom), `N` (whole ripples,
+1 to 100), `D` (mm, 0.1 to 200), `V_MIN`, `V_MAX`, `BANDS` (required, as
+the tower), `TYPE` (`mzv`, `zv`, `zvd`; for the printed
+line), `DAMPING` (0.1: a ruler cannot measure damping). The frequency is
+rounded to 0.1 Hz. It runs anywhere (console, a batch, a job) and moves
+nothing. Refused: a band that does not exist (`band 6 does not exist: the
+tower has bands 1 to 5`) or is not whole, `N` not whole, `D` zero or
+negative (out of the parameter's range), a result outside 5 to 500 Hz
+(the range a shaper takes: "check N and D"), an `AXIS` or `TYPE` it does
+not know. Outside 15 to 150 Hz it adds "unusual for a printer frame:
+count again" and still gives the result. The ripple seen is the damped
+frequency, 0.5 % below the natural one at damping 0.1: inside the
+ruler's error.
+
+Put the line inside the axis node of your config:
+
+```kdl
+axis "y" {
+    ...
+    input-shaper "mzv" frequency=40 damping=0.1
+}
+```
+
+### Shaper tower
+
+`SHAPER_TOWER FREQ_X=<Hz> FREQ_Y=<Hz>` prints the same tower (no notch)
+with shaping on, one shaper setting per band: the frequency of each axis
+steps from `FROM` (0.7) to `TO` (1.3) times the given one over `BANDS`
+(7), all bands at `SPEED` (50 mm/s), type `TYPE` (`mzv`) and `DAMPING`
+(0.1). The table is printed first:
+
+```
+shaper tower: mzv, damping 0.1, 7 bands of 15 layers, 50 mm/s, acceleration 500 mm/s^2
+band 1: Z 0.4 to 3.2 mm, X 28 Hz, Y 24.5 Hz
+...
+```
+
+Each band starts with `SET_INPUT_SHAPER` for X and Y, which waits for the
+queued motion, so the toolhead stops once at each band's start (it may
+leave a small blob at the seam). Pick the band with the least ripple on
+the walls parallel to Y for X and parallel to X for Y, and read its
+frequency from the table; run it again with `TYPE=zv` or `TYPE=zvd` to compare types (a
+longer shaper rounds corners more). The other parameters, the job-only
+rule, the refusals (also a frequency band outside 5 to 500 Hz and an
+unknown `TYPE`) and the end are those of `RINGING_TOWER`; `BAND_HEIGHT`
+defaults to 3 mm (at least 2 layers). Every wall is checked against
+`SPEED` the same way. The shapers it set end with the job: those in force
+before it come back, also when it is cancelled.
+
+The helpers `RESONANCE_TOWER_BASE`, `RESONANCE_TOWER_LAYER` and
+`RESONANCE_TOWER_END` (hidden: `visible=#false`) print the first layer,
+one layer and the end; they are not meant to be called by hand.

@@ -813,7 +813,7 @@ fn shaper_tower(name: &str, args: &str, speed: f64, x: [f64; 3], y: [f64; 3]) {
     let mut bands_seen = [false; 3];
     for (z, s) in &seen {
         let n = (z / 0.25).round() as usize;
-        if n < 3 || n > 13 {
+        if !(3..=13).contains(&n) {
             continue;
         }
         // Its second and third layer: the first may start under the

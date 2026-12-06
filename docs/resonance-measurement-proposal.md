@@ -1,6 +1,6 @@
-# Resonance measurement for input shaping (accepted, slice 1a built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a and 1b built; ksk-2xzs)
 
-Status: **ACCEPTED; slice 1a built (2.5), the rest not built.** The user took the recommended option
+Status: **ACCEPTED; slices 1a (2.5) and 1b (2.6) built, the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
@@ -97,13 +97,14 @@ over 12.5 mm. The ringing at 500 mm/s² is small (OPEN, section 2.4).
    band table (Z range, `V_i`, notch distance).
 2. On each wall, from the notch, the user measures the length `D`
    covering `N` whole ripples (crest to crest).
-3. `RINGING_RESULT AXIS=Y BAND=2 N=5 D=12.5` (with the same `V_MIN`,
-   `V_MAX`, `BANDS` as the tower, defaults identical) computes `V_i` from
+3. `RINGING_RESULT AXIS=Y BAND=2 N=5 D=12.5 V_MIN=.. V_MAX=.. BANDS=..`
+   (the same three as the tower, required; the tower prints the line)
+   computes `V_i` from
    the band index with the tower's own formula, never from a typed speed,
    and echoes **`f = V_i N / D`** and the `input-shaper` line. `AXIS=Y`
    means "measured on the wall parallel to X"; the doc and the echo say so.
    Example: 50 mm/s, 10 ripples over 12.5 mm: 40 Hz; a 0.2 mm error on a
-   10 to 15 mm span is 1.5 to 2 %. Several bands must agree (they ran at
+   10 to 15 mm span is 1.3 to 2 %. Several bands must agree (they ran at
    different, known speeds): a consistency check that a wrong speed can
    no longer defeat.
 4. Optional refinement: `print --run SHAPER_TOWER FREQ_X=40 FREQ_Y=35`
@@ -185,6 +186,84 @@ config for the test when the macro warns.
   scoped to the job), `crates/kiseki-machine/tests/shaping.rs`
   (`restore_shaping_*`: Faulted and idle, motion queued, a fault ending
   the wait).
+
+### 2.6 As built: slice 1b (ksk-di85, simulator only, never printed)
+
+* **Where:** `RINGING_TOWER`, `RINGING_RESULT`, `SHAPER_TOWER` and three
+  hidden helpers (`RESONANCE_TOWER_BASE`, `_LAYER`, `_END`) as one block
+  of the same text at the end of `configs/printers/ender3-skr-mini-eddy.kdl`
+  and `trident-manta-ebb36.kdl` (a test keeps the two equal). Not in an
+  included file: many tests copy the Trident config's text to a
+  temporary directory, where an `include` beside it does not resolve. No
+  Rust changed; user doc [user/12-macros.md](user/12-macros.md) "Ringing
+  tower", with the numbers for both printers.
+* **Geometry as 2.1**, counter-clockwise from the front-left corner, Z
+  raised at that corner; side refused below `V_MAX²/A + 20`; band speeds
+  `round(V_MIN + (V_MAX − V_MIN)(i − 1)/(BANDS − 1), 2)`, the same text in
+  the tower and in `RINGING_RESULT` (tested). The tower has defaults 30/50/5;
+  `RINGING_RESULT` has **none**: `V_MIN`, `V_MAX` and `BANDS` are required
+  (a result typed without them for a tower at other values would be wrong
+  by a factor, silently). The tower prints the exact `RINGING_RESULT`
+  line for its values (placeholders for axis, band, ripples and length)
+  right after its band table and as its last line; the doc says to copy it.
+* **Notch** (deviation): a 1 mm gap in each wall on the first 2 layers of
+  each band only, at `V²/(2A)` from the wall's starting corner, that is
+  with `v_j` taken as 0 (the front wall's corner is a full stop for the Z
+  lift; the planned junction speeds are 5.00 mm/s at the other corners and
+  2.24 (Ender 3) or 1.71 (Trident) at the front one, so the notch lies at
+  most `v_j²/2A` (0.03 mm on the Ender, 0.004 mm on the Trident) after the
+  true end of the acceleration, always on the safe side). The other
+  layers of a band are unbroken walls to measure on.
+* **Speed check** (deviation): after **every** wall, two-sided:
+  `|cruise − V_i| ≤ 0.5 % V_i`, else `ABORT`. The tower sets `M220 S100`
+  at its start; `printer.last_move.cruise` includes the factor, so a
+  console `M220` during the tower aborts it at the next wall (one wall at
+  the other speed is printed). No macro name for the factor was added.
+* **Acceleration** as 2.4: `SET_VELOCITY_LIMIT ACCEL=` (default 3000,
+  capped), `A` read back from `printer.toolhead.accel`; below 2000 mm/s²
+  the tower prints with a warning saying what to raise (Ender 3 as
+  committed: 500).
+* **A real print:** heats bed and hotend itself (`BED` 60, `HOTEND` 200,
+  `BED=0` leaves the bed alone), needs X/Y/Z homed (refused, not homed by
+  the macro), prime line, `BRIM` 5 loops, first layer at `FIRST_FEED`,
+  part fan from layer 2, retraction for the two travels, end: retract,
+  lift 10 mm, park rear-left, heaters and fan off.
+* **The bed** (finding of the review): no config names the printable bed
+  to a macro (`printer.config.axes` has the travel only; the Ender 3 has no
+  `bed-mesh`, the Trident's is the probe's area), so both towers take the
+  bed as 0 to the axis maximum on X and Y. Brim, prime line (5 mm in
+  front), 5 mm of margin and the end park (X 5, Y max − 5) must lie on it;
+  otherwise the tower is refused, naming `X=` and `Y=`. The Trident's Y
+  travel starts at −65 over the tool docks, so `Y=-20` is refused. A
+  bed smaller than that is not known to the macro; a config name for the
+  printable area would replace the 0 (open choice).
+* **Where to measure:** Y on the **back** wall: before the front wall a Z
+  move (0.09 s on the Ender 3, 0.05 s on the Trident) lets the ringing
+  decay, about a factor of 10 at 40 Hz and damping 0.1. X on either side
+  wall. How many ripples remain readable past the notch is for the
+  hwtests (the doc says to count the whole ripples one can see, even 2 or
+  3).
+* **`HOTEND` at least 180:** `M109` returns within 2 °C of the target, and
+  the cold-extrusion guard wants the reading at `min-extrude-temp` (170 in
+  both configs) or more, so 170 may fail on hardware too; the macro
+  assumes 170 (stated on the parameter and in the user doc) because no
+  `printer.config` name gives `min-extrude-temp`.
+* **Job-only:** refused outside a job (`printer.job.state`).
+* **`RINGING_RESULT`** prints the frequency (`V_i N / D`, 0.1 Hz), the
+  child line for inside `axis "x"`/`"y"` (not a whole `axis` node, which
+  would be a second node of that name) and a `SET_INPUT_SHAPER` line;
+  refuses a missing or non-whole band, a non-whole `N`, `D` out of range,
+  a result outside 5 to 500 Hz.
+* **`SHAPER_TOWER`:** one `TYPE` per tower (default `mzv`; `zv`/`zvd` by
+  running again), factors `FROM` 0.7 to `TO` 1.3 over `BANDS` 7, one
+  `SPEED`; table first.
+* **Tests:** `crates/kiseki-gcode/tests/resonance_towers.rs` (both
+  printers, on the planned moves of the queue's capture hook): among them
+  the required layout of `RINGING_RESULT`, the echoed line run for a known
+  spacing, towers refused off the bed and every move on the bed at the four
+  extreme positions, and whole default towers with the constant-speed
+  window (every wall at its band's speed over `(V²/2A, SIZE − V²/2A)`).
+  The three whole-tower tests take 8 to 35 s and are on the slow list.
 
 ## 3. Route R2: accelerometer measurement
 
