@@ -409,8 +409,144 @@ Details: [thermal.md](thermal.md).
   (1 s, 350 µs; the uncertainty limit is per device, `max-clock-uncertainty-us`
   in the config) and the move check (same values) without
   explicit re-syncs; the re-sync in those checks remains as a backstop.
-* With the 64-sample window that is 6.4 s of history (lower-RTT half
-  used).
+* With the 128-sample window that is 12.8 s of history.
+* **What the model fits and what its uncertainty means (ksk-23tv).** Each
+  exchange gives (send, device tick, receive); the midpoint is the
+  reading's host time. A reply that waited on the way back has a late
+  midpoint, by half the wait. On a full-speed USB device behind a hub's
+  transaction translator (the Trident's Manta and its CAN adapter behind
+  the FE1.1S on the CM5) the reply waits for the host's next poll, up to
+  one 1 ms frame: round trips spread evenly over about 1 ms and the extra
+  part is one-sided (measured: the mean residual falls as minus half the
+  extra round trip). So the fit (`ClockModel`, least squares) uses only
+  the fastest samples: candidate fits over the 8, 12, 16 and 24
+  lowest-RTT samples of the window (newest first among equal round
+  trips), the one with the least figure 100 ms after the newest sample
+  kept. `uncertainty(at)` is
+  `sum |w_i(at)| * E_i + W/2 * min_a (|at - a| + sum |w_i(at)| * |x_i - a|)`
+  over the kept samples, `w_i` the fit's weights for a prediction at `at`
+  (so extrapolation grows it), with
+  `E_i = (rtt_i - rtt_min)/2 + max(3 s, gap) + 1 tick`:
+  * half the sample's extra round trip over the best kept one;
+  * the best sample's own unseen wait, which every kept midpoint shares:
+    the larger of three residual standard deviations of the kept samples
+    and an order-statistic estimate from the window's 24 lowest round
+    trips (near the least round trip the waits behave like a Poisson
+    process, so the best wait is exponential with the mean spacing; the
+    factor on the spacing is set for a 1e-4 chance per window that the
+    best wait exceeds it);
+  * the reading's quantisation;
+  * `W` = 3 ppm: a clock rate that wanders within a 3 ppm band across the
+    window (host clocks under NTP discipline change frequency at an
+    update) is covered exactly, whatever its shape (the anchor `a` may be
+    any instant; the least is at the weighted median of `at` and the
+    samples, so a tight burst extrapolated costs about `W * |at - burst|`).
+
+  With fewer than 10 samples each counts with half its round trip, a bound
+  whatever the split (the statistical terms are not trusted on so few).
+
+  Two consistency checks run on every new sample and restart the fit from
+  the recent samples when they fail (the window then grows back):
+  * a break test: the residuals of the whole window, corrected for the
+    part that goes with the round trip and clipped against heavy tails;
+    the newest 3, 6, 12 or 24 samples off the line the older ones follow
+    by more than 5 standard errors and by more than half the per-sample
+    floor keep only themselves (at least 16). A rate step shows as a ramp
+    in the newest residuals: a 20 ppm step on a narrow symmetric link is
+    caught in about 0.4 s, a link that turns noisy in under a second;
+  * every sample of the window must lie within its own allowance of the
+    line (half its extra round trip, the per-sample floor, the line's own
+    figure there); a violation halves the window (to at least 16; a
+    violation left at 16 widens every `E_i` by it).
+
+  What it rests on, and so what the figure is: a high-confidence bound,
+  not a certain one. It assumes the two directions have the same *base*
+  delay (a constant asymmetry is invisible, triggered-stops.md,
+  blt-yumy); that the sample instants are not locked to the link's poll
+  grid and the grid is at most one 1 ms frame (next item); that the waits
+  near the least round trip are spread enough for the order-statistic
+  term; that the rate wanders within 3 ppm or steps by enough for the
+  break test.
+  Measured (unit tests in `clock.rs`, the review's link models; truth
+  known): no prediction over its figure in 1.15 million checks per link
+  family (1000 seeds × 600 samples, at each sample and 100 ms later) on a
+  1 ms reply frame grid (two phases), a frame grid with request jitter,
+  one-sided exponential request waits and symmetric Pareto jitter (alpha
+  1.1 to 3); worst error/figure 0.78 (frame grid), 0.58 over 6000 seeds of
+  symmetric jitter with outliers. The break test fires falsely about once
+  per 60 000 samples on the heavy-tailed links (never on the frame grid);
+  the figure is then that of a 16-sample window for about a second (4.5 ms
+  at Pareto alpha 1.5, 10 ms at alpha 1.1). The figure is checked only at
+  a run start, where the move check's re-sync recovers it (in measurement
+  it never refused: 0 of 46); a false break during a run changes nothing.
+  Windows of 3 to 32 samples on the frame
+  grid: none over in 20000 seeds each except 1 seed at 28 samples (1.07).
+  Rate steps of 2, 5 and 20 ppm at a random point, on a symmetric narrow
+  link (100 µs plus 0 to 10 µs each way) and on the frame grid: covered at
+  every check on the frame grid (worst 0.78) and for 2 and 5 ppm on the
+  narrow link; at 20 ppm on the narrow link one seed in 100 reaches 1.04
+  in the first half second after the step; the real error on the narrow link at most 5,
+  8 and 13 µs (the rule before ksk-23tv: 3.6, 7.4 and 27 µs, figure
+  exceeded at 20 ppm). Not covered: steps of 50 ppm for their first
+  half second or so (1.6 to 1.9 times, frame grid and narrow link); a 20 ppm step on a narrow
+  heavy-tailed link (Pareto, alpha 3) for its first 0.6 s or so (up to
+  1.7 times, in 15 of 30 seeds); the same link turning noisy at the moment
+  of a 20 ppm step (4.7 times; 56 before the fix round); steps of 100 ppm
+  and more for their first second or so (2 to 9 times); a 50 ppm step
+  inside a 10 s gap without samples (2.9 times); a reply grid coarser than
+  1 ms (10 to 33 times).
+  It replaced a lower-half fit whose allowance of half the median extra
+  round trip put the figure at 600 to 1100 µs on the Trident (enable
+  refused) while its real error was under 200 µs.
+  Replayed on the Trident traces sample by sample (`clock.rs` test, our
+  own data in `crates/kiseki-host/testdata/`): figure at most 266 µs
+  (Manta) and 326 µs (EBB36) once 50 samples are in, never below the
+  error against the traces' own fast-sample line (worst error/figure
+  0.54; that line is checked against the samples under 250 µs, which are
+  within 125 µs of the truth whatever the asymmetry). Before 50 samples
+  (the first 5 s after a connect) the figure can be higher; the re-sync
+  in the move checks covers that. After `recover` (8 samples) the figure
+  counts each sample's half round trip, so the first move usually
+  re-syncs once more. That check's 3 re-syncs still run out in about
+  10 % of cases on a 1 ms frame link (46 % on wide symmetric jitter), and
+  on the queue path the refusal is a fault (bean for more tries or samples
+  after `recover`).
+* **Dithered sample instants.** A request sent at a fixed period meets
+  the same phase of the poll frame every time. If that phase is a slow
+  one every round trip is equally long, nothing shows the late midpoints,
+  and the figure understates the error (the Trident: 60 to 120 µs stated,
+  about 400 µs real, with samples 2 ms apart). Every clock sample therefore
+  goes out at a random 0 to 1 ms offset (`kiseki_host::clock::sample_dither`,
+  from `kiseki-time`, so seeded and deterministic in virtual time): the
+  background service's sample (a 0 to 1 ms sleep before it, under the
+  machine lock), every `Device::sync_clock` burst (connect, the move
+  checks' re-syncs, homing and probing; gaps are the requested gap minus
+  0.5 ms plus the dither, so a burst takes as long as before), the
+  queue's asynchronous samples during a run (each is due the lifeline
+  interval after the last reply less a random 0 to 1 ms, and the motion
+  thread wakes at that instant rather than at its next 1 ms pass, which
+  would put every request at the pass grid's phase), and the
+  `kiseki-device clock` command. The stop relay and the trigger
+  keepalives run on the hub threads and never wait for the machine lock,
+  so the background sample's sleep delays neither. The motion thread is
+  not exempt: during a print it samples the devices that are not in the
+  run (a sensor-only device, the Eddy USB) with the same 0 to 1 ms sleep
+  under the machine lock, so it stalls up to 1 ms per 100 ms, harmless at
+  the 100 ms lead.
+  The span assumes replies wait at most one 1 ms frame: full-speed USB
+  bulk endpoints are polled every frame, high-speed ones every 125 µs,
+  and the CAN adapters are full-speed bulk. A link whose replies sit on a
+  coarser grid (an interrupt endpoint with a longer interval, a bridge
+  that batches) would meet only part of the grid's phases and is not
+  covered; no supported board has one, and nothing detects it.
+  Simulator tests put the replies on a 1 ms frame grid
+  (`vlink::VirtualLink::frame_handle`, `SimOptions::frame_up`): idle, the
+  figure covers the error and the Trident config enables; during a
+  queued print the figure covers the error at every check (47 to 227 µs
+  stated, worst error/figure 0.35) (`kiseki-machine/tests/clock_frame.rs`);
+  with the dither off both idle checks fail (error 440 µs, figure 10 µs),
+  and with the asynchronous samples sent at the next pass the print check
+  fails (it said 0.3 µs against a real 440 µs before this was fixed).
 
 ### Host liveness and the device host-loss timeout (PROPOSED, 2026-11-27)
 

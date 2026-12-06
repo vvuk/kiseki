@@ -259,7 +259,11 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// ksk-qung fix round: the host-loss timeout request moved from the
 /// connect to the end of the bring-up (after the driver setup), same cause
 /// (with the old order the old digests still come out).
-const LEGACY_STREAM: (usize, u64) = (425, 0x5234_58e3_9cc9_b028);
+/// Again for ksk-23tv: every clock sample now waits a random 0 to 1 ms
+/// (seeded) and the clock model fits other samples, which moves the
+/// host's request timing, same cause (the request count moved from 425
+/// to 424; in the ksk-23tv fix round back to 425).
+const LEGACY_STREAM: (usize, u64) = (425, 0xb5fc_b111_af96_306a);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -274,8 +278,11 @@ const LEGACY_STREAM: (usize, u64) = (425, 0x5234_58e3_9cc9_b028);
 /// the trigger height (`approach_step_at`), same cause. Again in the
 /// ksk-qung fix round: the host-loss timeout request moved from the
 /// connect to the end of the bring-up (after the driver setup), same cause
-/// (with the old order the old digests still come out).
-const UNSHAPED_STREAM: (usize, u64) = (344, 0x1798_51f8_754f_d0dd);
+/// (with the old order the old digests still come out). Again for
+/// ksk-23tv: clock samples dithered by 0 to 1 ms and a new clock fit,
+/// same cause (the request count moved from 344 to 346; re-recorded in
+/// its fix round, same cause).
+const UNSHAPED_STREAM: (usize, u64) = (346, 0x51ff_b517_81b0_27c7);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -302,8 +309,10 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// (with the old order the old digests still come out). Again for
 /// ksk-k3gr: the far part of the probe approach is one continuous move to
 /// the range entry height, same cause (all three digests; the legacy
-/// stream's request count moved from 424 to 425 with it).
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x3395_26f2_669f_6333);
+/// stream's request count moved from 424 to 425 with it). Again for
+/// ksk-23tv: clock samples dithered by 0 to 1 ms and a new clock fit,
+/// same cause (re-recorded in its fix round, same cause).
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x3f3e_b5d0_7da7_9f03);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

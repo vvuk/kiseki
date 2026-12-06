@@ -865,10 +865,11 @@ fn a_poor_clock_on_the_stall_device_is_a_refusal_not_a_fault() {
     cfg.devices[0].max_clock_uncertainty_us = 100;
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
     // The Manta's link turns noisy after bring-up: its model cannot get
-    // under 100 us any more.
+    // under 100 us any more. (At 400 us the fastest of a window of noisy
+    // samples can pin it under 100 us since ksk-23tv, rightly.)
     let (jh, ju) = sim.jitter(0).unwrap();
-    jh.set(std::time::Duration::from_micros(400));
-    ju.set(std::time::Duration::from_micros(400));
+    jh.set(std::time::Duration::from_millis(3));
+    ju.set(std::time::Duration::from_millis(3));
     // Long enough for the clock service's re-syncs to take in the noise.
     sim.clock().sleep(std::time::Duration::from_secs(10));
     let e = m.home(&[Axis::X]).unwrap_err();

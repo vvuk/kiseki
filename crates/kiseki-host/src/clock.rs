@@ -7,8 +7,12 @@
 //! Each `GetClock` exchange gives (host send time, device tick, host receive
 //! time). We take the midpoint as the host time of the device reading,
 //! extend the 32-bit tick to 64 bits, and fit `tick = offset + rate * t` by
-//! least squares over a sliding window (preferring low-RTT samples).
-//! PROVISIONAL: no outlier rejection beyond RTT filtering.
+//! least squares over the lowest-round-trip samples of a sliding window
+//! (ksk-23tv): a reply that waited for the host's next USB poll (up to one
+//! 1 ms frame) has a late midpoint, by half its extra round trip, so only
+//! the fastest samples are fitted. The sample instants are dithered
+//! ([`sample_dither`]) so a fixed sampling period cannot lock onto one phase
+//! of that frame and hide the fast slot.
 
 use kiseki_proto::{Tick, extend_tick};
 use std::time::{Duration, Instant};
@@ -75,6 +79,254 @@ struct Quality {
     last_s: f64,
 }
 
+impl Quality {
+    /// `sum |w_i(t)| * E_i + W/2 * min_a (|t - a| + sum |w_i(t)| * |x_i - a|)`
+    /// at host time `t` (seconds since the epoch), `W` = [`WANDER_PPM`];
+    /// infinite without a usable fit.
+    ///
+    /// The second term covers a clock rate that wanders within a band `W`
+    /// wide over the window: with the truth `linear + d`, `|d'| <= W/2`
+    /// about the band's centre, the fit reproduces the linear part (its
+    /// weights sum to 1 and reproduce a line), so its error from `d` at `t`
+    /// is `(d(t) - d(a)) - sum w_i (d(x_i) - d(a))` for any anchor `a`, at
+    /// most `W/2 * (|t - a| + sum |w_i| |x_i - a|)`. The least over `a` is
+    /// at the weighted median of `t` (weight 1) and the `x_i` (weights
+    /// `|w_i|`): near `t` for a window spread up to it, near the samples
+    /// for a tight cluster far from `t` (a connect burst extrapolated).
+    fn bound(&self, t: f64) -> f64 {
+        if self.kept.len() < 2 || self.sxx <= 0.0 {
+            return f64::INFINITY;
+        }
+        let n = self.kept.len() as f64;
+        let mut e = 0.0;
+        let mut pts: Vec<(f64, f64)> = Vec::with_capacity(self.kept.len() + 1);
+        pts.push((t, 1.0));
+        for (x, ei) in &self.kept {
+            let w = (1.0 / n + (t - self.t_mean) * (x - self.t_mean) / self.sxx).abs();
+            e += w * ei;
+            pts.push((*x, w));
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = pts.iter().map(|p| p.1).sum();
+        let mut acc = 0.0;
+        let mut a = t;
+        for p in &pts {
+            acc += p.1;
+            if acc >= total / 2.0 {
+                a = p.0;
+                break;
+            }
+        }
+        let wander: f64 = pts.iter().map(|p| p.1 * (p.0 - a).abs()).sum();
+        e + WANDER_PPM * 1e-6 / 2.0 * wander
+    }
+}
+
+/// Samples kept in the model (the sliding window). At the background
+/// service's 100 ms that is 12.8 s of history: long enough that the fastest
+/// eighth of a round-trip spread over one USB frame is likely to include
+/// several samples spread in time (so the rate is pinned and the fit does
+/// not extrapolate from a cluster), short against crystal drift (a few ppm
+/// per minute while warming up moves the offset well under a microsecond
+/// over the window). Replayed on the Trident traces (ksk-23tv), 128 kept
+/// the figure under 260 µs where 64 reached 390 µs (with the 2-sd spread
+/// term of the first version; see the trace test for today's figures). A
+/// consistency failure shrinks the window ([`ClockModel::trend_break`],
+/// [`ClockModel::inconsistency`]); it grows back sample by sample.
+pub const WINDOW: usize = 128;
+
+/// Candidate numbers of lowest-RTT samples to fit ([`ClockModel::fit`]
+/// keeps the one with the least bound). 8 is about the fastest sixteenth of
+/// a full window: on a full-speed USB link whose replies wait up to one
+/// 1 ms frame, those samples sit within about 60 µs of the least round
+/// trip. Larger candidates help a link whose round trips are narrow but
+/// noisy (more samples average the noise down). The 8-sample candidate's
+/// residual term alone was too thin for the best sample's unseen wait
+/// (reviewed: 0.1 % of predictions over on a frame-grid link); the gap
+/// term ([`gap_term`]) is common to every candidate, so choosing the
+/// tightest candidate no longer picks an understated one.
+const KEEP: &[usize] = &[8, 12, 16, 24];
+
+/// Fewest samples for the statistical per-sample terms ([`Fit::new`]);
+/// with fewer, each sample is bounded by half its round trip, whatever
+/// the split (reviewed: fits over 3 to 7 samples with the statistical
+/// terms understated up to 13 times).
+const MIN_STAT: usize = 10;
+
+/// Lowest-RTT samples of the window whose spacing estimates the best
+/// sample's own unseen wait ([`gap_term`]).
+const GAP_SPAN: usize = 24;
+
+/// Accepted chance that the best sample's unseen wait exceeds the gap
+/// estimate ([`gap_term`]).
+const GAP_MISS: f64 = 1e-4;
+
+/// Width of the band, ppm, within which the bound covers a wander of the
+/// clock rate across the window ([`Quality::bound`]): host clocks under
+/// NTP discipline change frequency by a few ppm at an update. A larger
+/// step is caught by the break test ([`ClockModel::trend_break`]). On the
+/// Trident traces it costs 10 to 20 µs of figure.
+const WANDER_PPM: f64 = 3.0;
+
+/// Smallest window a consistency failure shrinks it to (1.6 s at 100 ms).
+const MIN_SHRINK: usize = 16;
+
+/// Newest-sample counts the break test compares with the older samples.
+const BREAK_SUFFIXES: [usize; 4] = [3, 6, 12, 24];
+
+/// Standard errors a suffix must sit off the older samples' line to count
+/// as a break.
+const BREAK_Z: f64 = 5.0;
+
+/// ... and the least shift that counts, as a fraction of the per-sample
+/// floor: a shift well inside what the figure already allows needs no
+/// restart (a slow ramp on a coarse link).
+const BREAK_FLOOR_FRACTION: f64 = 0.5;
+
+/// Least residual scatter the break test assumes (host timestamping).
+const BREAK_SD_MIN: f64 = 0.5e-6;
+
+/// Half the best sample's unseen wait, estimated from the spacing of the
+/// window's `m` lowest round trips, `rtt` sorted ascending (seconds).
+///
+/// Near the least round trip the waits behave like a Poisson process (an
+/// even spread over a USB frame, an exponential tail): the best wait is
+/// exponential with the mean spacing, and the spacing of the `m` lowest
+/// estimates that mean with `m - 1` degrees of freedom. With factor `c`
+/// the chance that the best wait exceeds `c` times the estimate is
+/// `(1 + c/(m-1))^-(m-1)`; `c` is chosen so that is [`GAP_MISS`].
+fn gap_term(rtt: &[f64]) -> f64 {
+    let m = GAP_SPAN.min(rtt.len());
+    if m < 2 {
+        return 0.0;
+    }
+    let dof = (m - 1) as f64;
+    let c = dof * (GAP_MISS.powf(-1.0 / dof) - 1.0);
+    c * (rtt[m - 1] - rtt[0]) / dof / 2.0
+}
+
+/// Residual standard deviations in the spread term of the per-sample bound
+/// ([`Fit::new`]). Two were not enough: over 6000 seeds of symmetric
+/// uniform jitter (0.5 ms each way, with outliers) one prediction came out
+/// 1.17 times its bound; with three the worst is 0.87 (0.58 with the gap
+/// and wander terms added since). On the Trident traces three cost about
+/// 40 µs of figure.
+const SPREAD_SDS: f64 = 3.0;
+
+/// Prediction horizon, seconds after the newest sample, at which the
+/// candidate fits are compared: the background service's sampling interval.
+const HORIZON_S: f64 = 0.1;
+
+/// Largest delay [`sample_dither`] adds before a clock sample: one
+/// full-speed USB frame.
+pub const SAMPLE_DITHER_MAX: Duration = Duration::from_millis(1);
+
+/// A random delay in `0..SAMPLE_DITHER_MAX` to wait before a clock sample,
+/// from `clock` (seeded and deterministic in virtual time).
+///
+/// A full-speed USB device behind a transaction translator answers at the
+/// host's next poll, once per 1 ms frame; a request sent at a fixed period
+/// (2 ms, 100 ms) meets the same phase of that frame every time, and if that
+/// phase is a slow one every round trip is equally long, so the round trips
+/// cannot show that every midpoint is late (on the Trident host, 400 µs late
+/// while the old estimate claimed 60 to 120 µs; ksk-23tv). Dithering every
+/// sample instant by up to one frame spreads the phases, so the window
+/// holds fast samples and the slow ones show their excess.
+///
+/// Assumption: the link's replies wait at most one 1 ms frame (full-speed
+/// USB bulk endpoints are polled every frame; high-speed ones every 125 µs
+/// microframe; the CAN adapters are full-speed bulk). A link whose replies
+/// sit on a coarser grid (an interrupt endpoint with a longer interval, a
+/// bridge that batches) is not covered: the dither then meets only part of
+/// the grid's phases, the fastest samples are all late by up to half the
+/// rest of the grid, and nothing in the round trips shows it (reviewed: a
+/// 2 ms grid understated 10 times, 4 ms 33 times).
+/// No such link is known among the supported boards.
+pub fn sample_dither(clock: &kiseki_time::Clock) -> Duration {
+    let max = SAMPLE_DITHER_MAX.as_nanos() as u64;
+    Duration::from_nanos(clock.random_u64() % max)
+}
+
+/// One candidate fit over a set of kept samples.
+struct Fit {
+    rate: f64,
+    offset: f64,
+    quality: Quality,
+    /// Its bound at the comparison horizon, seconds.
+    u: f64,
+}
+
+impl Fit {
+    /// Least-squares fit over `v` (sorted by RTT, best first). `None` when
+    /// the samples do not span any host time.
+    ///
+    /// The per-sample bound `E_i = (rtt_i - rtt_min)/2 + max(3 s, gap) +
+    /// 1 tick`: the first term is the midpoint's lateness if the sample's
+    /// extra round trip is all waiting in one direction. The second covers
+    /// the best sample's own unseen wait (every kept midpoint is late by at
+    /// least half of it): `s` is the residual standard deviation of the
+    /// kept samples (`n - 2` degrees of freedom), `gap` the window's
+    /// order-statistic estimate of that wait (`min_gap`, computed by the
+    /// caller from the whole window). One device tick covers the reading's
+    /// quantisation. With `hard`, `E_i = rtt_i/2 + 1 tick`: a bound
+    /// whatever the split of each round trip (used with too few samples
+    /// for the statistical terms, [`MIN_STAT`]).
+    fn new(v: &[ClockObs], nominal_hz: f64, min_gap: f64, hard: bool) -> Option<Self> {
+        let first = *v.first()?;
+        let n = v.len() as f64;
+        // Centre for numerical stability.
+        let t0 = v.iter().map(|o| o.host_s).sum::<f64>() / n;
+        let y = |o: &ClockObs| (o.tick as i64 - first.tick as i64) as f64;
+        let k0 = v.iter().map(y).sum::<f64>() / n;
+        let (mut sxy, mut sxx) = (0.0, 0.0);
+        for o in v {
+            let x = o.host_s - t0;
+            sxy += x * (y(o) - k0);
+            sxx += x * x;
+        }
+        if sxx <= 1e-12 {
+            return None;
+        }
+        let rate = sxy / sxx;
+        let offset = first.tick as f64 + k0 - rate * t0;
+        let tick_s = 1.0 / nominal_hz.max(1.0);
+        let kept: Vec<(f64, f64)> = if hard || v.len() < 3 {
+            v.iter()
+                .map(|o| (o.host_s, o.rtt.as_secs_f64() / 2.0 + tick_s))
+                .collect()
+        } else {
+            let rtt_min = first.rtt.as_secs_f64();
+            let ssr: f64 = v
+                .iter()
+                .map(|o| {
+                    let r = (y(o) - k0 - rate * (o.host_s - t0)) / rate.max(1.0);
+                    r * r
+                })
+                .sum();
+            let spread = (SPREAD_SDS * (ssr / (n - 2.0)).sqrt()).max(min_gap);
+            v.iter()
+                .map(|o| {
+                    (
+                        o.host_s,
+                        (o.rtt.as_secs_f64() - rtt_min) / 2.0 + spread + tick_s,
+                    )
+                })
+                .collect()
+        };
+        Some(Self {
+            rate,
+            offset,
+            quality: Quality {
+                kept,
+                t_mean: t0,
+                sxx,
+                last_s: 0.0,
+            },
+            u: f64::INFINITY,
+        })
+    }
+}
+
 impl ClockModel {
     /// New model with a nominal rate from the device's capabilities, on
     /// the host time source `clock` (the device client's,
@@ -85,7 +337,7 @@ impl ClockModel {
             epoch: clock.now(),
             ext: TickExtender::default(),
             obs: Vec::new(),
-            window: 64,
+            window: WINDOW,
             nominal_hz: f64::from(nominal_hz),
             rate: f64::from(nominal_hz),
             offset: 0.0,
@@ -168,65 +420,215 @@ impl ClockModel {
     }
 
     fn fit(&mut self) {
-        // Minimum-RTT filtering: keep the better (lower-RTT) half of the
-        // samples; their midpoints are the least disturbed by delay jitter.
-        let mut v: Vec<ClockObs> = self.obs.clone();
-        v.sort_by_key(|o| o.rtt);
-        let median_rtt = v.get(v.len() / 2).map_or(0.0, |o| o.rtt.as_secs_f64());
-        let keep = v.len().div_ceil(2).max(2.min(v.len()));
-        v.truncate(keep);
-        let Some(first) = v.first().copied() else {
-            return;
-        };
-        if v.len() < 2 {
-            self.rate = self.nominal_hz;
-            self.offset = first.tick as f64 - self.rate * first.host_s;
-            self.quality = Quality {
-                last_s: first.host_s,
-                ..Quality::default()
+        let last_s = self.obs.iter().map(|o| o.host_s).fold(0.0, f64::max);
+        loop {
+            let Some(best) = self.fit_window(last_s) else {
+                // Fewer than two samples, or every one at one host instant:
+                // no rate.
+                if let Some(first) = self.obs.iter().min_by_key(|o| o.rtt) {
+                    self.rate = self.nominal_hz;
+                    self.offset = first.tick as f64 - self.rate * first.host_s;
+                }
+                self.quality = Quality {
+                    last_s,
+                    ..Quality::default()
+                };
+                return;
             };
+            if self.obs.len() > MIN_SHRINK {
+                // The newest samples left the line the older ones follow
+                // (a rate step, a link that changed): start over from the
+                // samples after the break.
+                if let Some(keep) = self.trend_break(&best) {
+                    let keep = keep.max(MIN_SHRINK);
+                    if keep < self.obs.len() {
+                        let cut = self.obs.len() - keep;
+                        self.obs.drain(..cut);
+                        continue;
+                    }
+                }
+            }
+            let excess = self.inconsistency(&best);
+            if excess > 0.0 && self.obs.len() > MIN_SHRINK {
+                // A sample outside what the model allows for it: the line
+                // does not describe the window. Start over from the newer
+                // half and check again.
+                let cut = (self.obs.len() / 2).min(self.obs.len() - MIN_SHRINK);
+                self.obs.drain(..cut);
+                continue;
+            }
+            self.rate = best.rate;
+            self.offset = best.offset;
+            let mut quality = best.quality;
+            // Still inconsistent at the smallest window: widen every
+            // sample's bound by the largest violation.
+            for k in &mut quality.kept {
+                k.1 += excess;
+            }
+            self.quality = Quality { last_s, ..quality };
             return;
         }
-        // Centre for numerical stability.
-        let n = v.len() as f64;
-        let t0 = v.iter().map(|o| o.host_s).sum::<f64>() / n;
-        let k0 = v
-            .iter()
-            .map(|o| (o.tick as i64 - first.tick as i64) as f64)
-            .sum::<f64>()
-            / n;
-        let (mut sxy, mut sxx) = (0.0, 0.0);
-        for o in &v {
-            let x = o.host_s - t0;
-            let y = (o.tick as i64 - first.tick as i64) as f64 - k0;
-            sxy += x * y;
-            sxx += x * x;
+    }
+
+    /// The best candidate fit over the window, `None` without one.
+    fn fit_window(&self, last_s: f64) -> Option<Fit> {
+        // Fastest first; among equal round trips the newest first (a link
+        // with a constant round trip would otherwise keep the oldest
+        // samples and extrapolate from them).
+        let mut v: Vec<ClockObs> = self.obs.clone();
+        v.sort_by(|a, b| a.rtt.cmp(&b.rtt).then(b.host_s.total_cmp(&a.host_s)));
+        if v.len() < 2 {
+            return None;
         }
-        let rate = if sxx > 1e-12 {
-            sxy / sxx
-        } else {
-            self.nominal_hz
-        };
-        self.rate = rate;
-        self.offset = first.tick as f64 + k0 - rate * t0;
-        // Per-sample bound on the midpoint error for symmetric base delay:
-        // |e_i| <= (rtt_i - rtt_true_min) / 2, split as the excess over the
-        // best observed RTT plus an allowance for the best sample's own
-        // jitter (taken as half the median excess, a heuristic).
-        let rtt_min = v.first().map_or(0.0, |o| o.rtt.as_secs_f64());
-        let j_best = (median_rtt - rtt_min).max(0.0) / 2.0;
-        let kept: Vec<(f64, f64)> = v
+        let hard = v.len() < MIN_STAT;
+        let rtts: Vec<f64> = v.iter().map(|o| o.rtt.as_secs_f64()).collect();
+        let min_gap = gap_term(&rtts);
+        // Candidate fits over the K lowest-RTT samples, K from KEEP (all
+        // samples when there are fewer than the smallest K); the one whose
+        // bound is least `HORIZON_S` after the newest sample wins. Each
+        // candidate's bound covers its own prediction, so the least of them
+        // is a bound too.
+        let mut best: Option<Fit> = None;
+        let mut tried = 0;
+        for &k in KEEP {
+            let k = k.min(v.len());
+            if k <= tried {
+                break;
+            }
+            tried = k;
+            let Some(f) = Fit::new(&v[..k], self.nominal_hz, min_gap, hard) else {
+                continue;
+            };
+            let u = f.quality.bound(last_s + HORIZON_S);
+            if best.as_ref().is_none_or(|b| u < b.u) {
+                best = Some(Fit { u, ..f });
+            }
+        }
+        best
+    }
+
+    /// A break in the window's residuals: the newest samples sit off the
+    /// line the older ones follow, by more than their scatter explains.
+    /// Returns how many newest samples to keep.
+    ///
+    /// The residuals of every sample of the window (against fit `f`) are
+    /// first corrected for the part that goes with the round trip (a
+    /// regression on the extra round trip, slope within ±1/2: one-sided
+    /// waits make slow samples' midpoints late), clipped at four robust
+    /// standard deviations (heavy-tailed links). For each suffix of
+    /// [`BREAK_SUFFIXES`] newest samples, a line through the older samples'
+    /// corrected residuals is extrapolated to the suffix; a suffix mean off
+    /// it by more than [`BREAK_Z`] standard errors (from the older samples'
+    /// scatter, at least [`BREAK_SD_MIN`]) and by more than
+    /// [`BREAK_FLOOR_FRACTION`] of the per-sample floor is a break. A rate
+    /// step shows as a ramp in the newest residuals and is found in a
+    /// fraction of a second to a few seconds, depending on its size and the
+    /// link's scatter.
+    fn trend_break(&self, f: &Fit) -> Option<usize> {
+        let n = self.obs.len();
+        let rtt_min = self.min_rtt()?.as_secs_f64();
+        let floor = f.quality.kept.first()?.1;
+        let rate = f.rate.max(1.0);
+        let pts: Vec<(f64, f64, f64)> = self
+            .obs
             .iter()
-            .map(|o| (o.host_s, (o.rtt.as_secs_f64() - rtt_min) / 2.0 + j_best))
+            .map(|o| {
+                let r = (o.tick as f64 - (f.offset + f.rate * o.host_s)) / rate;
+                (o.host_s, r, o.rtt.as_secs_f64() - rtt_min)
+            })
             .collect();
-        let tm = kept.iter().map(|k| k.0).sum::<f64>() / kept.len() as f64;
-        let sxx = kept.iter().map(|k| (k.0 - tm) * (k.0 - tm)).sum::<f64>();
-        self.quality = Quality {
-            kept,
-            t_mean: tm,
-            sxx,
-            last_s: self.obs.iter().map(|o| o.host_s).fold(0.0, f64::max),
+        // Midpoint lateness that goes with the round trip (one-sided waits).
+        let nf = n as f64;
+        let em = pts.iter().map(|p| p.2).sum::<f64>() / nf;
+        let rm = pts.iter().map(|p| p.1).sum::<f64>() / nf;
+        let vxx: f64 = pts.iter().map(|p| (p.2 - em) * (p.2 - em)).sum();
+        let vxy: f64 = pts.iter().map(|p| (p.2 - em) * (p.1 - rm)).sum();
+        let beta = if vxx > 0.0 {
+            (vxy / vxx).clamp(-0.5, 0.5)
+        } else {
+            0.0
         };
+        let c: Vec<(f64, f64)> = pts.iter().map(|p| (p.0, p.1 - beta * p.2)).collect();
+        // Robust scale.
+        let mut v: Vec<f64> = c.iter().map(|p| p.1).collect();
+        v.sort_by(f64::total_cmp);
+        let med = v[n / 2];
+        let mut dev: Vec<f64> = v.iter().map(|x| (x - med).abs()).collect();
+        dev.sort_by(f64::total_cmp);
+        // At least the scatter floor the test assumes: on a link whose
+        // quiet samples are all alike a tick-sized clip would squash every
+        // new residual below what the test can see.
+        let sigma = (1.4826 * dev[n / 2]).max(BREAK_SD_MIN);
+        let clip = |x: f64| x.clamp(med - 4.0 * sigma, med + 4.0 * sigma);
+        for s in BREAK_SUFFIXES {
+            if 2 * s > n {
+                break;
+            }
+            let (rest, suf) = c.split_at(n - s);
+            let k = rest.len() as f64;
+            let xm = rest.iter().map(|p| p.0).sum::<f64>() / k;
+            let ym = rest.iter().map(|p| clip(p.1)).sum::<f64>() / k;
+            let sxx: f64 = rest.iter().map(|p| (p.0 - xm) * (p.0 - xm)).sum();
+            let b = if sxx > 0.0 {
+                rest.iter()
+                    .map(|p| (p.0 - xm) * (clip(p.1) - ym))
+                    .sum::<f64>()
+                    / sxx
+            } else {
+                0.0
+            };
+            // Scatter of the clipped values about the older samples' line.
+            let ssr: f64 = rest
+                .iter()
+                .map(|p| {
+                    let e = clip(p.1) - (ym + b * (p.0 - xm));
+                    e * e
+                })
+                .sum();
+            let sd = (ssr / (k - 2.0).max(1.0)).sqrt().max(BREAK_SD_MIN);
+            let sx = suf.iter().map(|p| p.0).sum::<f64>() / s as f64;
+            let sy = suf.iter().map(|p| clip(p.1)).sum::<f64>() / s as f64;
+            let d = sy - (ym + b * (sx - xm));
+            let se = sd
+                * (1.0 / s as f64
+                    + 1.0 / k
+                    + if sxx > 0.0 {
+                        (sx - xm) * (sx - xm) / sxx
+                    } else {
+                        0.0
+                    })
+                .sqrt();
+            if d.abs() > BREAK_Z * se && d.abs() > BREAK_FLOOR_FRACTION * floor {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    /// How far, seconds, the worst sample of the window lies outside what
+    /// fit `f` allows for it (0 when every sample is consistent). Under
+    /// the model's assumptions a sample's midpoint is within `(rtt -
+    /// rtt_min)/2` plus the fit's per-sample floor (the best kept sample's
+    /// `E`) of the true line, and the fitted line within its bound of the
+    /// true line, so `|residual|` is at most the sum of those.
+    fn inconsistency(&self, f: &Fit) -> f64 {
+        let Some(&(_, floor)) = f.quality.kept.first() else {
+            return 0.0;
+        };
+        let Some(rtt_min) = self.min_rtt() else {
+            return 0.0;
+        };
+        let rate = f.rate.max(1.0);
+        self.obs
+            .iter()
+            .map(|o| {
+                let r = (o.tick as f64 - (f.offset + f.rate * o.host_s)) / rate;
+                let allow = (o.rtt.saturating_sub(rtt_min)).as_secs_f64() / 2.0
+                    + floor
+                    + f.quality.bound(o.host_s);
+                r.abs() - allow
+            })
+            .fold(0.0, f64::max)
     }
 
     /// Time since the newest clock sample, at host instant `at`.
@@ -235,34 +637,42 @@ impl ClockModel {
         Duration::from_secs_f64(s.max(0.0))
     }
 
-    /// Bound on the error of [`ClockModel::tick_at`] at host instant `at`,
-    /// as host time, for links whose two directions have the same base
-    /// delay. The fit is a linear combination of the kept samples,
-    /// `tick(at) = sum w_i(at) * y_i`; with every sample's midpoint error
-    /// bounded by `E_i` (its RTT excess over the best sample, halved, plus
-    /// an allowance for the best sample's own jitter), the prediction error
-    /// is at most `sum |w_i(at)| * E_i`. This grows with the distance from
-    /// the sampled interval, so extrapolation is covered. Infinite with
-    /// fewer than two samples. It cannot see a *constant* asymmetry
-    /// between the two directions, which biases the offset by half the
-    /// asymmetry without showing in any RTT.
+    /// Error figure for [`ClockModel::tick_at`] at host instant `at`, as
+    /// host time: a high-confidence bound, not a certain one. The fit is a
+    /// linear combination of the kept samples, `tick(at) = sum w_i(at) *
+    /// y_i`; with every sample's midpoint error bounded by `E_i`, the
+    /// prediction error is at most `sum |w_i(at)| * E_i`. `E_i` is the
+    /// sample's RTT excess over the best kept sample, halved (the midpoint
+    /// of a reply that waited is late by half the wait), plus a term for
+    /// the best sample's own unseen wait (the larger of three residual
+    /// standard deviations and an order-statistic estimate, [`Fit::new`]),
+    /// plus one device tick; with fewer than [`MIN_STAT`] samples, half the
+    /// sample's round trip. A rate wander of up to [`WANDER_PPM`] across
+    /// the window is added ([`Quality::bound`]). The bound grows with the
+    /// distance from the sampled interval, so extrapolation is covered.
+    /// Infinite with fewer than two samples.
+    ///
+    /// What it rests on: the two directions have the same *base* delay (a
+    /// constant asymmetry biases the offset by half of it without showing
+    /// in any RTT); the waits near the least round trip are spread evenly
+    /// enough for the order-statistic term, which is set for a 1e-4 chance
+    /// per window of missing the best sample's wait ([`GAP_MISS`]); the
+    /// sample instants are not locked to the link's poll grid
+    /// ([`sample_dither`], one 1 ms frame); the clock rate wanders within
+    /// [`WANDER_PPM`] or steps by enough for the break test to catch
+    /// ([`ClockModel::trend_break`]).
     pub fn uncertainty(&self, at: Instant) -> Duration {
-        let q = &self.quality;
-        if q.kept.len() < 2 || q.sxx <= 0.0 {
-            return Duration::MAX;
-        }
         let t = if at >= self.epoch {
             at.duration_since(self.epoch).as_secs_f64()
         } else {
             -self.epoch.duration_since(at).as_secs_f64()
         };
-        let n = q.kept.len() as f64;
-        let u: f64 = q
-            .kept
-            .iter()
-            .map(|(x, e)| (1.0 / n + (t - q.t_mean) * (x - q.t_mean) / q.sxx).abs() * e)
-            .sum();
-        Duration::from_secs_f64(u.max(0.0))
+        let u = self.quality.bound(t);
+        if u.is_finite() {
+            Duration::from_secs_f64(u.max(0.0))
+        } else {
+            Duration::MAX
+        }
     }
 
     /// Estimated extended device tick at host instant `t`.
@@ -351,7 +761,7 @@ mod tests {
     #[test]
     fn uncertainty_bounds_error_for_symmetric_jitter() {
         let mut worst = 0.0f64;
-        for seed in 0..600u64 {
+        for seed in 0..6000u64 {
             let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let ppm = (g.f() - 0.5) * 400.0;
             let rate = 2.5e6 * (1.0 + ppm * 1e-6);
@@ -437,6 +847,244 @@ mod tests {
         assert_eq!(m.min_rtt(), Some(Duration::from_millis(1)));
     }
 
+    /// One exchange of a recorded trace: host send (s), tick, host receive (s).
+    fn trace(csv: &str) -> Vec<(f64, u32, f64)> {
+        csv.lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .filter_map(|l| {
+                let mut f = l.split(',');
+                let t0: f64 = f.next()?.parse().ok()?;
+                let tick: u32 = f.next()?.parse().ok()?;
+                let t1: f64 = f.next()?.parse().ok()?;
+                Some((t0 * 1e-6, tick, t1 * 1e-6))
+            })
+            .collect()
+    }
+
+    /// Least squares `tick = a + b * t` over `(t, tick)`.
+    fn line(p: &[(f64, f64)]) -> (f64, f64) {
+        let n = p.len() as f64;
+        let tm = p.iter().map(|x| x.0).sum::<f64>() / n;
+        let km = p.iter().map(|x| x.1).sum::<f64>() / n;
+        let sxx: f64 = p.iter().map(|x| (x.0 - tm) * (x.0 - tm)).sum();
+        let sxy: f64 = p.iter().map(|x| (x.0 - tm) * (x.1 - km)).sum();
+        let b = sxy / sxx;
+        (km - b * tm, b)
+    }
+
+    /// Replays a recorded trace sample by sample. Truth is the line
+    /// through the run's fastest tenth of round trips (the whole run, 45 s,
+    /// so its midpoints are good to about 20 µs; the diagnosis checked it
+    /// against the samples under 250 µs, which are good to 125 µs whatever
+    /// the link's asymmetry). At every sample from the 3rd on, at the
+    /// receive instant and 100 ms later (the background service's
+    /// interval), the figure must cover the error; from `settled` samples
+    /// on (index) it must also be under `limit_us`. Returns (worst figure after
+    /// settling, worst error / figure) in µs and as a ratio.
+    fn replay(csv: &str, settled: usize, limit_us: f64) -> (f64, f64) {
+        let tr = trace(csv);
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let mut ext = TickExtender::default();
+        let pts: Vec<(f64, f64, f64)> = tr
+            .iter()
+            .map(|&(t0, k, t1)| ((t0 + t1) / 2.0, ext.extend(k) as f64, t1 - t0))
+            .collect();
+        let mut rtts: Vec<f64> = pts.iter().map(|p| p.2).collect();
+        rtts.sort_by(f64::total_cmp);
+        let p10 = rtts[rtts.len() / 10];
+        let fast: Vec<(f64, f64)> = pts
+            .iter()
+            .filter(|p| p.2 <= p10)
+            .map(|p| (p.0, p.1))
+            .collect();
+        let (a, b) = line(&fast);
+        // The truth checked whatever the link's asymmetry: every sample
+        // under 250 µs round trip read the device within its round trip,
+        // so its midpoint is within 125 µs of the true line.
+        for p in pts.iter().filter(|p| p.2 < 250e-6) {
+            let off = (p.1 - (a + b * p.0)) / b;
+            assert!(
+                off.abs() <= 125e-6,
+                "truth line {:.1} us off a fast sample",
+                off * 1e6
+            );
+        }
+        let (mut worst_fig, mut worst_ratio) = (0.0f64, 0.0f64);
+        for (i, &(t0, k, t1)) in tr.iter().enumerate() {
+            m.add(at(t0), k, at(t1));
+            if i < 2 {
+                continue;
+            }
+            for q in [t1, t1 + 0.1] {
+                let err = (m.tick_at_f64(at(q)) - (a + b * q)) / b;
+                let u = m.uncertainty(at(q)).as_secs_f64();
+                worst_ratio = worst_ratio.max(err.abs() / u);
+                assert!(
+                    err.abs() <= u,
+                    "sample {i}: error {:.1} us > figure {:.1} us",
+                    err * 1e6,
+                    u * 1e6
+                );
+                if i >= settled {
+                    worst_fig = worst_fig.max(u * 1e6);
+                    assert!(
+                        u * 1e6 <= limit_us,
+                        "sample {i}: figure {:.1} us over {limit_us} us",
+                        u * 1e6
+                    );
+                }
+            }
+        }
+        (worst_fig, worst_ratio)
+    }
+
+    /// ksk-23tv: the Trident's Manta (USB behind the FE1.1S hub's
+    /// transaction translator on the CM5's dwc2) and EBB36 (CAN through a
+    /// gs_usb adapter on the same hub), sampled every 100 ms plus a random
+    /// 0 to 1 ms as the host now samples. The old estimator said 600 to
+    /// 950 µs here (enable refused at 350 µs) while its real error was
+    /// under 200 µs. The figure now stays under the 350 µs limit from the
+    /// 50th sample on (5 s of the background service; before that the
+    /// lowest 8 of fewer samples are not all fast ones), and above the real
+    /// error at every point. With the review's fixes (gap term, 3 ppm
+    /// wander, break test) the worst figure after the 50th sample is
+    /// 266 µs (Manta) and 326 µs (EBB36); worst error / figure 0.54 and
+    /// 0.35.
+    #[test]
+    fn trident_traces_fit_under_the_limit_and_cover_the_error() {
+        for (name, csv) in [
+            (
+                "manta",
+                include_str!("../testdata/clock-trident-manta-dither.csv"),
+            ),
+            (
+                "ebb36",
+                include_str!("../testdata/clock-trident-ebb-dither.csv"),
+            ),
+        ] {
+            let (fig, ratio) = replay(csv, 50, 350.0);
+            println!("{name}: worst figure {fig:.0} us, worst error / figure {ratio:.2}");
+        }
+    }
+
+    /// The estimator before ksk-23tv, for comparisons: the lower-RTT half
+    /// of the last 64 samples, each bounded by its RTT excess halved plus
+    /// half the median excess. Returns (prediction error at `t`, figure),
+    /// seconds, for truth `true_tick`.
+    fn old_rule(m: &ClockModel, t: f64, true_tick: &dyn Fn(f64) -> f64) -> (f64, f64) {
+        let mut v: Vec<ClockObs> = m.obs.iter().rev().take(64).copied().collect();
+        v.sort_by_key(|o| o.rtt);
+        let med = v[v.len() / 2].rtt.as_secs_f64();
+        v.truncate(v.len().div_ceil(2));
+        let pts: Vec<(f64, f64)> = v.iter().map(|o| (o.host_s, o.tick as f64)).collect();
+        let (a, b) = line(&pts);
+        let rmin = v[0].rtt.as_secs_f64();
+        let n = v.len() as f64;
+        let tm = pts.iter().map(|p| p.0).sum::<f64>() / n;
+        let sxx: f64 = pts.iter().map(|p| (p.0 - tm) * (p.0 - tm)).sum();
+        let u = v
+            .iter()
+            .map(|o| {
+                let w = (1.0 / n + (t - tm) * (o.host_s - tm) / sxx).abs();
+                w * ((o.rtt.as_secs_f64() - rmin) / 2.0 + (med - rmin) / 2.0)
+            })
+            .sum();
+        ((a + b * t - true_tick(t)) / b, u)
+    }
+
+    /// Symmetric low jitter (an SKR-like USB link: 100 µs each way plus
+    /// 0 to 20 µs, sampled every 100 ms plus the dither): the new figure is
+    /// no worse than the old rule's, and both cover the error.
+    #[test]
+    fn symmetric_low_jitter_no_worse_than_the_old_rule() {
+        let c = kiseki_time::World::new(11);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let rate = 8_000_000.0 * (1.0 - 37e-6);
+        let true_tick = |t: f64| 1.0e9 + rate * t;
+        let mut g = Lcg(99);
+        let (mut new_sum, mut old_sum, mut n) = (0.0, 0.0, 0);
+        let mut t = 0.0;
+        for i in 0..400 {
+            t += 0.1 + g.f() * 1e-3;
+            let read = t + 100e-6 + g.f() * 20e-6;
+            let back = read + 100e-6 + g.f() * 20e-6;
+            m.add(at(t), (true_tick(read) as u64) as u32, at(back));
+            if i < 64 {
+                continue;
+            }
+            let q = back + 0.1;
+            let err = (m.tick_at_f64(at(q)) - true_tick(q)) / rate;
+            let u = m.uncertainty(at(q)).as_secs_f64();
+            // `old_rule` takes the model's time (from its epoch, 1 ms before `at(0)`).
+            let off = at(0.0).duration_since(m.epoch).as_secs_f64();
+            let (old_err, old_u) = old_rule(&m, q + off, &|x| true_tick(x - off));
+            assert!(err.abs() <= u, "sample {i}: error {err:e} > figure {u:e}");
+            assert!(old_err.abs() <= old_u, "old rule, sample {i}");
+            new_sum += u;
+            old_sum += old_u;
+            n += 1;
+        }
+        let (new_mean, old_mean) = (new_sum / n as f64 * 1e6, old_sum / n as f64 * 1e6);
+        println!("symmetric 20 us jitter: mean figure new {new_mean:.1} us, old {old_mean:.1} us");
+        assert!(
+            new_mean <= old_mean,
+            "new {new_mean:.1} us > old {old_mean:.1} us"
+        );
+    }
+
+    /// The Trident traces through the old rule: it covered the error but
+    /// said 600 to 950 µs, the refusals of ksk-23tv.
+    #[test]
+    fn trident_traces_old_rule_was_far_over_the_limit() {
+        let tr = trace(include_str!("../testdata/clock-trident-manta-dither.csv"));
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let mut least = f64::INFINITY;
+        for (i, &(t0, k, t1)) in tr.iter().enumerate() {
+            m.add(at(t0), k, at(t1));
+            if i >= 64 {
+                let q = at(t1).duration_since(m.epoch).as_secs_f64();
+                least = least.min(old_rule(&m, q, &|_| 0.0).1);
+            }
+        }
+        println!("manta trace, old rule: least figure {:.0} us", least * 1e6);
+        assert!(least > 350e-6);
+    }
+
+    /// A link whose round trip never varies (the simulator without
+    /// jitter): every sample ties, and the fit must take the newest, not a
+    /// burst from long ago to extrapolate from (found in the printer
+    /// batch tests: 24 connect samples over 56 ms, then 35 s on, the
+    /// figure was 354 µs and refused an enable).
+    #[test]
+    fn equal_round_trips_fit_the_newest_samples() {
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(10_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let rate = 10_000_000.0 * (1.0 + 12e-6);
+        let sample = |m: &mut ClockModel, t: f64| {
+            m.add(at(t), ((rate * (t + 200e-6)) as u64) as u32, at(t + 400e-6));
+        };
+        for i in 0..24 {
+            sample(&mut m, f64::from(i) * 0.002);
+        }
+        let mut t = 35.0;
+        for _ in 0..30 {
+            sample(&mut m, t);
+            t += 0.1;
+        }
+        let u = m.uncertainty(at(t + 0.1)).as_secs_f64();
+        assert!(u < 5e-6, "figure {:.1} us", u * 1e6);
+    }
+
     #[test]
     fn inverse_and_extend_near() {
         let c = kiseki_time::World::new(0);
@@ -509,19 +1157,23 @@ mod tests {
 
     /// ksk-c539: what a restarted model (8 samples) can promise, by the
     /// spacing of those samples, with an RTT jittering between 300 and
-    /// 700 us. Prints the table; asserts that `recover`'s spacing
-    /// (50 ms) leaves the uncertainty 100 ms ahead under the 350 us limit of a
-    /// triggered move, which 2 ms spacing did not.
+    /// 700 us. Prints the table; asserts that `recover`'s spacing (50 ms)
+    /// does far better 100 ms ahead than 2 ms spacing. Eight samples are
+    /// under [`MIN_STAT`], so each counts with half its round trip (the
+    /// statistical terms are not trusted on so few, ksk-23tv review): the
+    /// figure is over a triggered move's 350 µs limit either way, and the
+    /// move checks' re-sync (8 more samples) or a second of the
+    /// background service brings it down.
     #[test]
     fn restarted_model_uncertainty_by_sample_spacing() {
-        let unc_100ms = |spacing: f64| {
+        let unc_100ms = |spacing: f64, n: u32| {
             let c = kiseki_time::World::new(0);
             let mut m = ClockModel::new(10_000_000, &c);
             let base = c.now() + Duration::from_millis(1);
             let at = |s: f64| base + Duration::from_secs_f64(s);
             let r = 10_000_000.0 * (1.0 - 60e-6);
             let mut t = 1000.0;
-            for j in 0..8 {
+            for j in 0..n {
                 let rtt = 300e-6 + f64::from(j % 3) * 200e-6;
                 m.add(at(t), ((r * (t + rtt / 2.0)) as u64) as u32, at(t + rtt));
                 t += spacing;
@@ -530,12 +1182,309 @@ mod tests {
         };
         for sp in [0.002, 0.01, 0.02, 0.05] {
             println!(
-                "spacing {sp}: uncertainty at +100 ms {:.0} us",
-                unc_100ms(sp)
+                "spacing {sp}: uncertainty at +100 ms {:.0} us (8 samples), {:.0} us (16)",
+                unc_100ms(sp, 8),
+                unc_100ms(sp, 16)
             );
         }
-        assert!(unc_100ms(0.002) > 350.0);
-        assert!(unc_100ms(0.05) < 350.0, "{}", unc_100ms(0.05));
+        assert!(unc_100ms(0.05, 8) * 4.0 < unc_100ms(0.002, 8));
+        // A second of the background service (10 samples more at 100 ms).
+        assert!(unc_100ms(0.1, 18) < 350.0, "{}", unc_100ms(0.1, 18));
+    }
+
+    /// Link models of the ksk-23tv review, sampled as the background
+    /// service does (every 100 ms plus the 0 to 1 ms dither).
+    #[derive(Clone, Copy)]
+    enum Link {
+        /// `base` each way; the reply waits for the next 1 ms frame
+        /// boundary (offset `phase`), plus uniform 0..`up` request jitter.
+        Frame { base: f64, phase: f64, up: f64 },
+        /// `base` each way plus symmetric Pareto jitter.
+        Pareto { base: f64, scale: f64, alpha: f64 },
+        /// `base` each way plus an exponential wait on the request only.
+        UpExp { base: f64, mean: f64 },
+        /// `base` each way plus uniform 0..`j` each way (SKR-like).
+        Uniform { base: f64, j: f64 },
+    }
+
+    /// One exchange at host send time `t0`: (device read time, receive time).
+    fn exchange(link: Link, t0: f64, g: &mut Lcg) -> (f64, f64) {
+        match link {
+            Link::Frame { base, phase, up } => {
+                let tr = t0 + base + g.f() * up;
+                let t1 = tr + base;
+                (tr, ((t1 - phase) / 1e-3).ceil() * 1e-3 + phase)
+            }
+            Link::Pareto { base, scale, alpha } => {
+                let mut p = || (scale * (g.f().max(1e-12).powf(-1.0 / alpha) - 1.0)).min(0.02);
+                let tr = t0 + base + p();
+                (tr, tr + base + p())
+            }
+            Link::UpExp { base, mean } => {
+                let tr = t0 + base - mean * g.f().max(1e-12).ln();
+                (tr, tr + base)
+            }
+            Link::Uniform { base, j } => {
+                let tr = t0 + base + g.f() * j;
+                (tr, tr + base + g.f() * j)
+            }
+        }
+    }
+
+    /// Runs `samples` exchanges on `link` against the device clock
+    /// `truth(t)` (ticks at 8 MHz); from sample `from` on, at the receive
+    /// instant and 100 ms later, calls `check(t, err, figure)` (seconds).
+    fn run_link(
+        seed: u64,
+        link: Link,
+        truth: &dyn Fn(f64) -> f64,
+        samples: usize,
+        from: usize,
+        check: &mut dyn FnMut(f64, f64, f64),
+    ) {
+        let c = kiseki_time::World::new(seed);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut grid = 1.0;
+        for i in 0..samples {
+            grid += 0.1;
+            let t0 = grid + g.f() * 1e-3;
+            let (tr, t1) = exchange(link, t0, &mut g);
+            m.add(at(t0), (truth(tr).round() as u64) as u32, at(t1));
+            if i < from {
+                continue;
+            }
+            for q in [t1, t1 + 0.1] {
+                let err = (m.tick_at_f64(at(q)) - truth(q)) / 8e6;
+                check(q, err, m.uncertainty(at(q)).as_secs_f64());
+            }
+        }
+    }
+
+    fn steady(t: f64) -> f64 {
+        1.0e9 + 8e6 * (1.0 + 37e-6) * t
+    }
+
+    /// ksk-23tv review finding 3: on a reply frame grid (two phases), with
+    /// request-side exponential waits, with frame plus request jitter and
+    /// with symmetric heavy tails, the figure covers the error at every
+    /// check (the first version failed about 0.1 % of them on the frame
+    /// grid, by up to 1.46 times, and 1.7 times with request waits).
+    #[test]
+    fn figure_covers_the_error_on_frame_one_sided_and_heavy_tailed_links() {
+        let links = [
+            (
+                "frame",
+                Link::Frame {
+                    base: 60e-6,
+                    phase: 0.0,
+                    up: 0.0,
+                },
+            ),
+            (
+                "frame phase 0.3 ms",
+                Link::Frame {
+                    base: 60e-6,
+                    phase: 0.3e-3,
+                    up: 0.0,
+                },
+            ),
+            (
+                "frame + 200 us request jitter",
+                Link::Frame {
+                    base: 60e-6,
+                    phase: 0.0,
+                    up: 200e-6,
+                },
+            ),
+            (
+                "request-side exp 300 us",
+                Link::UpExp {
+                    base: 100e-6,
+                    mean: 300e-6,
+                },
+            ),
+            (
+                "pareto 1.1",
+                Link::Pareto {
+                    base: 100e-6,
+                    scale: 20e-6,
+                    alpha: 1.1,
+                },
+            ),
+            (
+                "pareto 3",
+                Link::Pareto {
+                    base: 100e-6,
+                    scale: 200e-6,
+                    alpha: 3.0,
+                },
+            ),
+        ];
+        for (name, link) in links {
+            let mut worst = 0.0f64;
+            for seed in 0..12 {
+                run_link(seed, link, &steady, 300, 24, &mut |q, err, u| {
+                    worst = worst.max(err.abs() / u);
+                    assert!(
+                        err.abs() <= u,
+                        "{name}, seed {seed}, {q:.1} s: error {:.1} us > figure {:.1} us",
+                        err * 1e6,
+                        u * 1e6
+                    );
+                });
+            }
+            println!("{name}: worst error / figure {worst:.2}");
+        }
+    }
+
+    /// ksk-23tv review finding 4: fits over 3 to 9 samples (each counted
+    /// with half its round trip) cover the error at once.
+    #[test]
+    fn small_fits_cover_the_error() {
+        for n in 3..MIN_STAT + 2 {
+            for seed in 0..200 {
+                let link = Link::Frame {
+                    base: 60e-6,
+                    phase: 0.0,
+                    up: 0.0,
+                };
+                run_link(seed, link, &steady, n, n - 1, &mut |_, err, u| {
+                    assert!(err.abs() <= u, "{n} samples, seed {seed}: {err:e} > {u:e}");
+                });
+            }
+        }
+    }
+
+    /// ksk-23tv review finding 2: a step of the clock rate (an NTP
+    /// frequency update on the host) of 2, 5 and 20 ppm at 40 s, on an
+    /// SKR-like symmetric narrow link (100 µs plus 0 to 10 µs each way) and
+    /// on a frame-grid link: the figure covers the error at every check
+    /// from the step on (the first version understated 1.7 to 13 times on
+    /// the narrow link for up to 12.8 s), and on the narrow link the real
+    /// error stays under what the rule before ksk-23tv let through.
+    #[test]
+    fn rate_steps_are_covered() {
+        for (name, link) in [
+            (
+                "narrow",
+                Link::Uniform {
+                    base: 100e-6,
+                    j: 10e-6,
+                },
+            ),
+            (
+                "frame",
+                Link::Frame {
+                    base: 60e-6,
+                    phase: 0.0,
+                    up: 0.0,
+                },
+            ),
+        ] {
+            for ppm in [2.0, 5.0, 20.0] {
+                let truth = move |t: f64| {
+                    let b = 1.0e9 + 8e6 * t;
+                    if t > 40.0 {
+                        b + 8e6 * ppm * 1e-6 * (t - 40.0)
+                    } else {
+                        b
+                    }
+                };
+                let (mut worst, mut max_err) = (0.0f64, 0.0f64);
+                for seed in 0..10 {
+                    run_link(seed, link, &truth, 600, 24, &mut |q, err, u| {
+                        if q < 39.0 {
+                            return;
+                        }
+                        worst = worst.max(err.abs() / u);
+                        max_err = max_err.max(err.abs());
+                        assert!(
+                            err.abs() <= u,
+                            "{name}, {ppm} ppm, seed {seed}, {q:.1} s: error {:.1} us > figure {:.1} us",
+                            err * 1e6,
+                            u * 1e6
+                        );
+                    });
+                }
+                println!(
+                    "{name} step {ppm} ppm: worst error / figure {worst:.2}, max error {:.1} us",
+                    max_err * 1e6
+                );
+                if name == "narrow" {
+                    // The old rule's error on this link (reviewer's 30
+                    // seeds): 3.6, 7.4, 27 µs.
+                    let limit = if ppm < 3.0 {
+                        8e-6
+                    } else if ppm < 10.0 {
+                        12e-6
+                    } else {
+                        27e-6
+                    };
+                    assert!(max_err < limit, "{max_err:e}");
+                }
+            }
+        }
+    }
+
+    /// ksk-23tv review finding 6: a quiet link that turns noisy (0 to 2 ms
+    /// each way, base unchanged) is seen within seconds (the first version
+    /// kept the window's quiet samples and took 11.4 s to pass 350 µs).
+    #[test]
+    fn a_link_turning_noisy_is_seen_within_seconds() {
+        let c = kiseki_time::World::new(1);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let mut g = Lcg(77);
+        let mut t = 1.0;
+        let mut first = None;
+        for _ in 0..600 {
+            t += 0.1;
+            let t0 = t + g.f() * 1e-3;
+            let noisy = t > 30.0;
+            let mut j = || if noisy { g.f() * 2e-3 } else { g.f() * 20e-6 };
+            let tr = t0 + 100e-6 + j();
+            let t1 = tr + 100e-6 + j();
+            m.add(at(t0), (steady(tr) as u64) as u32, at(t1));
+            if noisy && first.is_none() && m.uncertainty(at(t1)) > Duration::from_micros(350) {
+                first = Some(t - 30.0);
+            }
+        }
+        println!("noisy from 30 s: figure over 350 us after {first:?} s");
+        assert!(first.is_some_and(|d| d < 3.0), "{first:?}");
+    }
+
+    /// The wander term on a tight cluster extrapolated (a connect burst of
+    /// 24 samples over 48 ms, then nothing fast: a link whose up delay grew
+    /// from 1 to 40 ms, ksk-6kxy's test): anchored at the samples it grows
+    /// with about `W * |t - cluster|` (9 µs here), not with the cluster's
+    /// huge extrapolation weights (the first form of the term said about
+    /// 470 µs 3 s on and refused homing). The rest of the figure is the
+    /// tick quantisation extrapolated (about 50 µs).
+    #[test]
+    fn wander_term_stays_small_extrapolating_a_burst() {
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(8_000_000, &c);
+        let base = c.now() + Duration::from_millis(1);
+        let at = |s: f64| base + Duration::from_secs_f64(s);
+        let mut t = 0.0;
+        let add = |m: &mut ClockModel, t: f64, up: f64| {
+            let tr = t + up;
+            m.add(at(t), (steady(tr) as u64) as u32, at(tr + 200e-6));
+        };
+        for _ in 0..24 {
+            add(&mut m, t, 1e-3);
+            t += 0.002;
+        }
+        for _ in 0..30 {
+            add(&mut m, t, 40e-3);
+            t += 0.1;
+        }
+        let u = m.uncertainty(at(t + 0.1)).as_secs_f64();
+        assert!(u < 100e-6, "figure {:.1} us", u * 1e6);
     }
 
     #[test]

@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-03T04:19:12Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T18:59:37Z
 ---
 
 Split from ksk-94fx (user 2026-12-02: file the investigation). Hardware, 2026-12-02, same hub: the host's clock model of the BTT Eddy USB settles near 190 us uncertainty and reaches 290 to 390 us, the SKR Mini E3 (G0B1) 75 us. The limit is now 350 us by default and per device (max-clock-uncertainty-us), which hides it but does not explain it.
@@ -22,3 +22,8 @@ Measure: round-trip times of the clock exchange per device (min, typical, max) w
 
 - hwtest 212 (ksk-6fr5, todo)
 - hwtest 214 (ksk-hk1z, completed)
+
+
+## Note 2026-12-06 (ksk-23tv)
+
+The old estimator added half the median extra round trip to every kept sample's bound, so any link with a wide round-trip spread (here possibly replies waiting behind LDC1612 polls or the sample stream, the first candidate above) got a large figure even when its fastest samples were tight; that is the ksk-23tv mechanism (Trident: figure 600-1100 µs, real error under 200 µs). ksk-23tv replaced it with a fit over the lowest-RTT samples, a measured spread term and dithered sample instants. Not closed: the Eddy USB's round trips were not measured and the figure was not re-read on hardware; hwtest 212 with the new host will show whether the 2-5x gap remains.

@@ -343,7 +343,7 @@ The first look emits the current machine and job state.
   length read) and the machine lock once for a copy: counters, the
   per-motor stream fill, the motors' live positions (the same evaluation
   `Machine::position` does), clock model numbers (`ClockModel::min_rtt`
-  scans the 64-sample window), heater and fan fields, hub counters. That
+  scans the 128-sample window), heater and fan fields, hub counters. That
   lock is the one the motion thread holds while it plans and feeds; the
   motion thread can wait for it for at most that copy. The copy is
   timed (real time, in virtual runs too) and reported in every snapshot as

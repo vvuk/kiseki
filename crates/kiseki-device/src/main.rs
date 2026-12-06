@@ -239,13 +239,18 @@ where
                 let t0 = c.clock().now();
                 let s = c.request::<GetClock>(&())?;
                 m.add(t0, s.tick, c.clock().now());
-                c.clock().sleep(Duration::from_millis(5));
+                // 4.5 to 5.5 ms apart: a fixed period would meet one phase
+                // of a USB link's 1 ms poll frame every time (ksk-23tv).
+                let dither = kiseki_host::clock::sample_dither(c.clock());
+                c.clock().sleep(Duration::from_micros(4500) + dither);
             }
+            let u = m.uncertainty(c.clock().now());
             println!(
-                "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks",
+                "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks (all samples), uncertainty {:.1} us",
                 m.rate,
                 m.ppm(),
-                m.max_residual()
+                m.max_residual(),
+                u.as_secs_f64() * 1e6
             );
         }
         Some("stream") => {

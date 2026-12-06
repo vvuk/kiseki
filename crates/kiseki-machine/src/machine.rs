@@ -4377,6 +4377,11 @@ impl Inner {
 
     fn sample(&mut self, i: usize) -> Result<(), Lost> {
         let d = &mut self.devs[i];
+        // A random wait of up to one USB frame first: the service passes
+        // run on a fixed grid, which would meet the same phase of the
+        // link's poll frame every time (ksk-23tv).
+        let dither = kiseki_host::clock::sample_dither(d.client.clock());
+        d.client.clock().sleep(dither);
         match d.client.clock_sample() {
             Ok((t0, tick, t1)) => {
                 d.clock.add(t0, tick, t1);
@@ -4632,7 +4637,9 @@ impl Inner {
             self.recover_halt_point()?;
             // 8 samples 50 ms apart (a 350 ms fit): after a long fault the
             // model starts over (ksk-c539) and a fit over a few ms has no
-            // useful uncertainty a second ahead (clock.rs test). One
+            // useful uncertainty a second ahead (clock.rs test). Eight
+            // samples count with half their round trip each (ksk-23tv),
+            // so the first move's check usually re-syncs once more. One
             // sample at a time with a halt point every 10 ms, so a halt stays
             // prompt.
             for k in 0..8 {

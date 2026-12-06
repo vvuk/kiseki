@@ -10,7 +10,11 @@
 //! sent ahead of it). A delivery is an event of the link's
 //! [`kiseki_time::World`]: no thread sleeps, virtual time jumps to it.
 //! Both delay parts can be changed while the link runs
-//! ([`VirtualLink::delay_handle`], [`VirtualLink::jitter_handle`]).
+//! ([`VirtualLink::delay_handle`], [`VirtualLink::jitter_handle`]). A
+//! direction can also deliver only on a frame grid
+//! ([`VirtualLink::frame_handle`]): the delivery waits for the next multiple
+//! of the frame period of virtual time, as a full-speed USB device's reply
+//! waits for the host's next poll.
 use crate::mem::{DelayHandle, MemError};
 use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use kiseki_time::{Clock, Monitor, World};
@@ -70,6 +74,7 @@ pub struct VirtualTx {
     peer_alive: Arc<AtomicBool>,
     delay: DelayHandle,
     jitter: DelayHandle,
+    frame: DelayHandle,
     rng: u64,
     last_due: u64,
     mtu: usize,
@@ -109,6 +114,7 @@ pub fn link_pair(clock: &Clock, mtu: usize, seed: u64) -> (VirtualLink, VirtualL
                 peer_alive: peer_alive.clone(),
                 delay: DelayHandle::default(),
                 jitter: DelayHandle::default(),
+                frame: DelayHandle::default(),
                 rng: s,
                 last_due: 0,
                 mtu,
@@ -155,6 +161,12 @@ impl VirtualLink {
     pub fn jitter_handle(&self) -> DelayHandle {
         self.tx.jitter.clone()
     }
+    /// Delivery grid of datagrams sent from this end: when non-zero, a
+    /// datagram due at `t` (base delay plus jitter) is delivered at the
+    /// next multiple of this period of virtual time at or after `t`.
+    pub fn frame_handle(&self) -> DelayHandle {
+        self.tx.frame.clone()
+    }
     /// Run `hook` after every datagram delivered to this end (and when the
     /// peer closed). Used by simulated devices.
     pub fn set_delivery_hook(&self, hook: DeliveryHook) {
@@ -195,8 +207,14 @@ impl LinkTx for VirtualTx {
             .world
             .now_ns()
             .saturating_add(ns(self.delay.get()))
-            .saturating_add(extra)
-            .max(self.last_due);
+            .saturating_add(extra);
+        let f = ns(self.frame.get());
+        let due = if f == 0 {
+            due
+        } else {
+            due.div_ceil(f).saturating_mul(f)
+        }
+        .max(self.last_due);
         self.last_due = due;
         let peer = self.peer.clone();
         let m = msg.to_vec();
@@ -475,5 +493,27 @@ mod tests {
             b.recv_timeout(&mut buf, Duration::from_secs(1)),
             Err(MemError::Disconnected)
         );
+    }
+
+    #[test]
+    fn frame_grid_delays_to_the_next_multiple() {
+        let c = World::new(1);
+        let w = c.world().cloned().unwrap();
+        let (mut a, mut b) = link_pair(&c, 64, 9);
+        a.delay_handle().set(Duration::from_micros(100));
+        a.frame_handle().set(Duration::from_millis(1));
+        let mut buf = [0u8; 64];
+        for (k, off_us) in [0u64, 250, 900, 1950].into_iter().enumerate() {
+            let start_us = 10_000 * (k as u64 + 1) + off_us;
+            c.sleep_until(w.instant(start_us * 1000));
+            a.send(&[1]).unwrap();
+            assert_eq!(
+                b.recv_timeout(&mut buf, Duration::from_secs(1)).unwrap(),
+                Some(1)
+            );
+            // Due at start + 100 us, delivered on the next whole ms.
+            let want_us = (start_us + 100).div_ceil(1000) * 1000;
+            assert_eq!(w.ns_of(c.now()), want_us * 1000, "start {start_us}");
+        }
     }
 }

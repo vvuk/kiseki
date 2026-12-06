@@ -383,7 +383,7 @@ fn move_1_unhomed_is_atomic() {
 }
 
 /// Z tilt keeps `u` and neither it nor `probe_point` sees it: the probe
-/// results agree (to two Z microsteps) with and without an offset, and the
+/// results agree (to four Z microsteps) with and without an offset, and the
 /// toolhead after the next move differs by exactly `u`.
 #[test]
 fn ztilt_and_probe_point_ignore_the_offset() {
@@ -419,15 +419,17 @@ fn ztilt_and_probe_point_ignore_the_offset() {
     // The corrections and the probed heights agree to the probe's step
     // quantization (the runs start from different positions, so their
     // trigger samples fall at different instants; an offset seen by Z tilt
-    // would show as 0.4 mm): within two Z microsteps (0.000625 mm on the
-    // Trident; observed spread about 0.0004 mm).
+    // would show as 0.4 mm): within four Z microsteps (0.00125 mm on the
+    // Trident). Observed: about 0.0004 mm, and 0.0007 mm once the clock
+    // samples were dithered (ksk-23tv: every instant after bring-up moved;
+    // the clock models' part of it is under 10 µs x 5 mm/s = 0.05 µm).
     let z = cfg
         .steppers
         .iter()
         .find(|s| s.role.moves(kiseki_config::Axis::Z))
         .unwrap();
-    let tol = 2.0 * z.rotation_distance / f64::from(z.full_steps) / f64::from(z.microsteps);
-    assert!(tol < 0.001, "two Z microsteps: {tol} mm");
+    let tol = 4.0 * z.rotation_distance / f64::from(z.full_steps) / f64::from(z.microsteps);
+    assert!(tol < 0.002, "four Z microsteps: {tol} mm");
     let lines = |r: &Option<String>| -> Vec<String> {
         r.as_deref().unwrap().lines().map(str::to_string).collect()
     };

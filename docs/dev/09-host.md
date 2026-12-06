@@ -263,10 +263,21 @@ Code: [`crates/kiseki-host/src/clock.rs`](../../crates/kiseki-host/src/clock.rs)
 Each `kiseki/clock` exchange gives a send time, the device's tick and a
 receive time. The midpoint is taken as the host time of the reading.
 `ClockModel` fits `tick = offset + rate * t` by least squares over the
-lower-latency half of the last 64 samples. `uncertainty(at)` bounds the
-error at a given instant; it grows with distance from the sampled interval,
-which is why triggered moves take extra samples afterwards. It does not
-cover a constant asymmetry between a link's two directions.
+fastest samples (8 to 24 lowest round trips) of the last 128; a reply that
+waited for a USB poll frame has a late midpoint, so slow samples are left
+out. `uncertainty(at)` is a high-confidence bound on the error at a given
+instant from the kept samples' extra round trips, an estimate of the best
+sample's own wait (residual spread or round-trip spacing, whichever is
+larger) and a 3 ppm rate wander; it grows with distance from the sampled
+interval, which is why triggered moves take extra samples afterwards.
+Below 10 samples each counts with half its round trip. A break test and a
+per-sample check restart the fit from the recent samples when the window
+stops following one line (a rate step, a link turning noisy). It does not
+cover a constant asymmetry between a link's two directions; the full list
+of what it rests on is in host-architecture.md "Clock maintenance". Every sample instant is dithered by 0 to 1 ms
+(`clock::sample_dither`) so a fixed sampling period cannot lock onto one
+phase of the poll frame (host-architecture.md "Clock maintenance",
+ksk-23tv).
 
 Device ticks are 32 bits on the wire and wrap (every 537 s at 8 MHz);
 `TickExtender` widens them to 64 bits. After a gap of more than a quarter

@@ -47,6 +47,11 @@ pub struct SimOptions {
     /// Largest extra random delay per datagram, each direction, per device
     /// (cycled; virtual time only, seeded by `seed`). Order is kept.
     pub jitter: Vec<Duration>,
+    /// Delivery grid of the device -> host direction per device (cycled;
+    /// virtual time only; zero or empty: none): a reply is delivered at the
+    /// next multiple of this period, as a full-speed USB device's reply
+    /// waits for the host's next 1 ms poll ([`kiseki_link::vlink`]).
+    pub frame_up: Vec<Duration>,
     /// Record every device's step samples with ticks
     /// (`SimOutputs::step_log`).
     pub record_steps: bool,
@@ -267,6 +272,7 @@ impl Default for SimOptions {
             delay: vec![Duration::from_micros(200)],
             delay_up: Vec::new(),
             jitter: Vec::new(),
+            frame_up: Vec::new(),
             record_steps: false,
             record_host_heard: false,
             record_segments: false,
@@ -618,6 +624,8 @@ impl SimPrinter {
                     let (jh, ju) = (h.jitter_handle(), dl.jitter_handle());
                     jh.set(j);
                     ju.set(j);
+                    dl.frame_handle()
+                        .set(cycle(&opts.frame_up).unwrap_or(Duration::ZERO));
                     jitters.push(Some((jh, ju)));
                     delays.push(Some((dh, du)));
                     sims.push(kiseki_sim::spawn_virtual(dl, sc));

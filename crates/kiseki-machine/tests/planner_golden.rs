@@ -33,7 +33,12 @@ use std::time::{Duration, Instant};
 /// unchanged base `1b8eb668` and bit-identical after the restructure.
 const MOVES_DIGEST: (u64, u64) = (3000, 0xb929_d3b1_3884_e57b);
 /// The wire segments sent, in order per motor: (segments, digest).
-const SEGMENTS_DIGEST: (usize, u64) = (169, 0xed03_4436_3500_06a0);
+/// Re-recorded for ksk-23tv (clock samples dithered by 0 to 1 ms, a new
+/// clock fit; again in its fix round: the queue's asynchronous samples at
+/// their dithered instants, the fit's gap, wander and break terms): the
+/// host's streaming instants moved, so the segment boundaries did; the
+/// trapezoids above are unchanged.
+const SEGMENTS_DIGEST: (usize, u64) = (169, 0xb3c5_5c0d_1e39_4c49);
 
 fn up_capture(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
@@ -111,8 +116,9 @@ fn run(test: &str) -> ((u64, u64), (usize, u64), u64) {
 
 /// The mixed job's committed trapezoids: (moves, digest).
 const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x427e_a02e_c488_0608);
-/// The mixed job's wire segments: (segments, digest).
-const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1503, 0x9f9d_2703_ab35_a312);
+/// The mixed job's wire segments: (segments, digest). Re-recorded for
+/// ksk-23tv, as [`SEGMENTS_DIGEST`].
+const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1503, 0xf941_8a57_dff0_5574);
 /// The mixed job's print actions in firing order, with their instants
 /// (`ActionContext::at`) as nanoseconds after the first action's: digest
 /// of the debug text of the log.

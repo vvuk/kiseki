@@ -619,6 +619,12 @@ struct RunDev {
     done: bool,
     /// Asynchronous clock sample in flight: (seq, sent at).
     sample: Option<(u8, Instant)>,
+    /// How much earlier than the lifeline interval the next asynchronous
+    /// sample goes out: random, up to one USB frame, drawn anew after each
+    /// (ksk-23tv: a fixed period meets one phase of the link's poll frame).
+    /// The engine wakes at that instant ([`Inner::sample_due`]), so the
+    /// request leaves then and not at the next pass of its 1 ms grid.
+    dither: Duration,
     /// Per motor slot: segments emitted when last counted (density).
     emitted_seen: Vec<u64>,
     /// Per motor slot: pieces merged when last counted (statistics).
@@ -1303,7 +1309,20 @@ impl Inner {
                 }
             }
         }
-        Ok(Some(clk.now() + wake))
+        let now = clk.now();
+        let mut at = now + wake;
+        // Wake exactly when an asynchronous clock sample is due: sent at the
+        // next pass instead, every request would meet the pass grid's phase
+        // of a USB link's 1 ms poll frame, whatever the dither (ksk-23tv).
+        if let Some(r) = &eng.run {
+            for rd in r.devs.iter().filter(|rd| rd.sample.is_none()) {
+                let due = self.sample_due(rd);
+                if due > now {
+                    at = at.min(due);
+                }
+            }
+        }
+        Ok(Some(at))
     }
 
     /// The sample grid of a run device referenced at sample 1.
@@ -1314,6 +1333,12 @@ impl Inner {
             k_ref: 1,
             period: rd.mt / c.rate.max(1.0),
         }
+    }
+
+    /// When run device `rd`'s next asynchronous clock sample is due: the
+    /// lifeline interval after the last sample, less its random dither.
+    fn sample_due(&self, rd: &RunDev) -> Instant {
+        self.last_sample[rd.dev] + self.lifeline_interval().saturating_sub(rd.dither)
     }
 
     /// Clock samples of the run's devices without waiting for the answer
@@ -1331,12 +1356,13 @@ impl Inner {
             if stale {
                 rd.sample = None;
             }
-            if rd.sample.is_some() || clk.elapsed(self.last_sample[d]) < self.lifeline_interval() {
+            if rd.sample.is_some() || clk.now() < self.sample_due(rd) {
                 continue;
             }
             let t0 = clk.now();
             if let Ok(seq) = self.devs[d].client.send_clock() {
                 rd.sample = Some((seq, t0));
+                rd.dither = kiseki_host::clock::sample_dither(&clk);
                 // The background pass does not sample this device meanwhile.
                 self.last_sample[d] = t0;
             }
@@ -1537,6 +1563,7 @@ impl Inner {
                 inflight: kiseki_host::inflight::InFlight::new(),
                 done: false,
                 sample: None,
+                dither: kiseki_host::clock::sample_dither(&self.clock()),
                 emitted_seen: vec![0; n_slots],
                 merged_seen: vec![0; n_slots],
             });

@@ -87,7 +87,7 @@ inside its own process:
 
 ```sh
 kiseki-device identify
-kiseki-device clock        # rate 10000638.2 Hz (+63.82 ppm), max residual 59 ticks
+kiseki-device clock        # e.g. rate 10000766.8 Hz (+76.68 ppm), max residual 268 ticks (all samples), uncertainty 13.0 us (simulated)
 ```
 
 A whole simulated printer from a config, homed and moved in virtual time:

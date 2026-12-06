@@ -69,14 +69,23 @@ where
         Ok(d)
     }
 
-    /// Add `n` clock samples, `gap` apart.
+    /// Add `n` clock samples, `gap` apart on average: each wait is
+    /// `gap` less half a USB frame plus a random 0 to 1 frame
+    /// ([`crate::clock::sample_dither`]), and the first sample waits a
+    /// random 0 to 1 frame, so the samples meet different phases of the
+    /// link's poll frame (ksk-23tv) and a burst takes as long as before.
     pub fn sync_clock(&mut self, n: usize, gap: Duration) -> Result<(), HostError> {
+        let half = crate::clock::SAMPLE_DITHER_MAX / 2;
         for i in 0..n {
+            let base = if i == 0 {
+                Duration::ZERO
+            } else {
+                gap.saturating_sub(half)
+            };
+            let wait = base + crate::clock::sample_dither(self.client.clock());
+            self.client.clock().sleep(wait);
             let (t0, tick, t1) = self.client.clock_sample()?;
             self.clock.add(t0, tick, t1);
-            if i + 1 < n {
-                self.client.clock().sleep(gap);
-            }
         }
         Ok(())
     }

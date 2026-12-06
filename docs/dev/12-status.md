@@ -104,6 +104,7 @@ Everything else. In particular:
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing (with its homing current: 275), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279 |
+| clock model on the Trident host (ksk-23tv): fit over the lowest-RTT samples, every sample instant dithered by 0 to 1 ms (also the queue's samples during a print), gap and wander terms, break test; the old model's 0.65 to 1.1 ms figure refused every enable there (blocking 137, 138, 275) | not run; replayed on traces recorded on the Trident (at most 266 / 326 µs, limit 350) and simulated on a 1 ms frame-locked link, idle and printing | 280 |
 | input shaping, pressure advance (also changed inside a run) | not run | 176 to 178, 257 |
 | Eddy USB: the remaining checks (probe-board `eddy-probe from=`, bus settings at run time, `--uf2-dir`) | not run | 190, 192, 194, 195, 235, 245, 246 |
 | host daemon against real devices: a pulled cable and the retry after plugging in, reload, a daemon killed mid-print, eddy calibration session rules, `heater calibrate` | not run | 220, 221, 225, 241 to 244, 252 |
@@ -207,11 +208,11 @@ defects.
 |---|---|
 | ksk-l9ro, ksk-ga4u | the G0 burst tick: a cheaper `emit` and a total step budget per tick remain open (the bench runs 188 and 189 ran clean but never exercised the two-burst path or the reversal-tick term) |
 | ksk-4h5c | the fast unshaped Sovol Zero simulation holds 77 ms instead of 100 ms of queued motion (the speed limiter's lag) |
-| ksk-l02j | clock-rate estimates on the SKR disagree between runs more than expected |
+| ksk-l02j | clock-rate estimates on the SKR disagree between runs more than expected (probably the fixed-period phase lock of ksk-23tv; the dither is built, not re-measured on the SKR) |
 | ksk-zp13 | no addressable-LED driver on the H723 |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
 | ksk-38qu | a trigger after a triggered move's wait loop ended could reach a motor device already disarmed (`StopUnconfirmed`); fixed on the simulator (the sensor device is disarmed first), hardware confirmation open |
-| ksk-y5oo | the Eddy USB's clock model is 2 to 5 times less certain than the SKR's |
+| ksk-y5oo | the Eddy USB's clock model is 2 to 5 times less certain than the SKR's (the old estimator's median-excess term inflated a wide round-trip spread; not re-measured with the ksk-23tv model) |
 | ksk-1afb | residual shutdown and halt races in `kiseki-printer` |
 | ksk-tx09 | unbounded clock waits inside Embassy's init can keep the link down on a chip fault |
 | ksk-k1u0 | the EBB36 image with the eddy probe bus no longer fits the Katapult region (60 B over) |

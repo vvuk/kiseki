@@ -323,17 +323,25 @@ groups}`.
   (time uncertainty x speed at that instant), the final position and the
   overshoot; per motor device the stop tick, cause and measured latency.
 * Clock model: least-squares fit of tick against round-trip midpoint over
-  the lower-RTT half of the last 64 samples (minimum-RTT filtering).
-  `ClockModel::uncertainty(at)` is a bound for symmetric base delay: the
-  fit is linear in the samples, `tick(at) = sum w_i(at) y_i`, and each
-  sample's midpoint error is at most its RTT excess over the best sample,
-  halved, plus an allowance for the best sample's own jitter (half the
-  median excess; this allowance is the heuristic part). The bound is
-  `sum |w_i(at)| E_i`, which grows with the distance from the sampled
-  interval. A unit test checks it over 600 seeds of injected symmetric
-  jitter with outliers, extrapolating and interpolating: worst ratio of
-  error to bound 0.74. It does not include a constant link asymmetry (see
-  "Key idea"; a test asserts that bias appears and is not covered).
+  the lowest-RTT samples of the last 128 (8 to 24 of them, the candidate
+  with the least bound; ksk-23tv, host-architecture.md "Clock
+  maintenance"), with every sample instant dithered by 0 to 1 ms.
+  `ClockModel::uncertainty(at)` is a high-confidence bound for symmetric
+  base delay, not a certain one: the fit is linear in the samples,
+  `tick(at) = sum w_i(at) y_i`, and each sample's midpoint error is at
+  most its RTT excess over the best kept sample, halved, plus the best
+  sample's own unseen wait (the larger of three residual standard
+  deviations and an order-statistic estimate set for a 1e-4 miss chance
+  per window) and one tick; a 3 ppm rate wander across the window is
+  added, and a break test restarts the fit after a rate step. The figure
+  is `sum |w_i(at)| E_i` plus the wander term, which grows with the
+  distance from the sampled interval. Unit tests check it on the review's
+  link models (frame grid, one-sided waits, heavy tails, rate steps of 2
+  to 20 ppm; none over), over 6000 seeds of symmetric jitter with
+  outliers (worst 0.58) and on recorded Trident traces (0.54); what it
+  does not cover is listed in host-architecture.md "Clock maintenance".
+  It does not include a constant link asymmetry (see "Key idea"; a test
+  asserts that bias appears and is not covered).
 * Root cause of the 300 to 390 µs errors in the first version: not the
   simulator. The model was fitted over 24 samples spanning about 120 ms and
   then extrapolated over the whole move (about 1 s) on two devices; a few

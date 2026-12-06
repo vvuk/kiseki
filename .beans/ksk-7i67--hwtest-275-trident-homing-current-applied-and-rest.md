@@ -5,10 +5,11 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T07:32:34Z
-updated_at: 2026-12-06T18:06:23Z
+updated_at: 2026-12-06T18:59:37Z
 parent: ksk-2l99
 blocked_by:
     - ksk-kd6v
+    - ksk-5bzs
 ---
 
 Implementation: ksk-9dz8

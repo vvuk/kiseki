@@ -871,7 +871,9 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
         let mut at = f64::NAN;
         for _ in 0..20_000 {
             // Once the first step has run, the probe device's link turns
-            // noisy: its model cannot stay under 100 us.
+            // noisy: its model cannot stay under 100 us (the clock model's
+            // break test drops the quiet samples within a second,
+            // ksk-23tv).
             if height(&sim) < start - 0.5 {
                 at = height(&sim);
                 jh.set(Duration::from_millis(2));
