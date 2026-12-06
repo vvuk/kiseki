@@ -647,7 +647,8 @@ Rules:
   (nozzle) inside the X/Y limits. The pivots and the probe X/Y (point +
   offset) each span a triangle of at least 100 mm² (else "on one line").
 * **Probe.** The Z endstop is a switch input (not `stall=`, and not
-  `eddy-probe=`: the eddy probe is refused for now), Z homes toward `min`
+  `eddy-probe=`: the eddy probe is refused for now; proposed rules for it:
+  [bed-probing-proposal.md](bed-probing-proposal.md)), Z homes toward `min`
   with an `xy-position`, and `probe-offset` is required (only on Z, only
   with such an endstop).
 * **`lift`** (of `probing`) is inside the Z limits and at least the larger

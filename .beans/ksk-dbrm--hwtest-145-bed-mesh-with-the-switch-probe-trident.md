@@ -1,11 +1,11 @@
 ---
 # ksk-dbrm
-title: "hwtest 145: Bed mesh with the switch probe (Trident)"
+title: 'hwtest 145: Bed mesh with the switch probe (Trident)'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T22:10:41Z
 parent: ksk-jnvq
 ---
 
@@ -72,3 +72,6 @@ Implementation: ksk-lddy
      clips.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+
+Note (2026-12-06): after ksk-owpg the measurement runs through Inner::measure_bed (docs/bed-probing-proposal.md); the procedure is unchanged.

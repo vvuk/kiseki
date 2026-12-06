@@ -1,11 +1,11 @@
 ---
 # ksk-kf9v
-title: "hwtest 143: Z tilt: convergence on the real bed, probe repeatability"
+title: 'hwtest 143: Z tilt: convergence on the real bed, probe repeatability'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T22:10:40Z
 parent: ksk-jnvq
 ---
 
@@ -31,3 +31,6 @@ Implementation: none named by a bean id (see "Closes" below)
   ("already level, nothing moved") or one small round.
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+
+Note (2026-12-06): after ksk-owpg the measurement runs through Inner::measure_bed (docs/bed-probing-proposal.md); the procedure is unchanged.

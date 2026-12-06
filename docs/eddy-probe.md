@@ -1043,6 +1043,12 @@ it: `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl -
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
+> Proposed (not built): [bed-probing-proposal.md](bed-probing-proposal.md)
+> makes these readings the eddy side of one bed measurement shared with
+> `probe-at` and Z tilt (Z tilt with the eddy probe). It also notes that
+> "Simulator" below is out of date: the coil's height follows the bed model
+> (`Bed::gap`: tilt, surface, Z motors at the pivots), not the toolhead Z.
+
 The bed mesh ([host-architecture.md](host-architecture.md), "Bed mesh";
 config `probing` and `bed-mesh`) with the eddy probe as the Z endstop
 measures each grid point without a descent and without a device trigger:

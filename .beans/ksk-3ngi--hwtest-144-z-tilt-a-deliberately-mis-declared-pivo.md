@@ -1,11 +1,11 @@
 ---
 # ksk-3ngi
-title: "hwtest 144: Z tilt: a deliberately mis-declared pivot"
+title: 'hwtest 144: Z tilt: a deliberately mis-declared pivot'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-06T22:10:41Z
 parent: ksk-jnvq
 ---
 
@@ -28,3 +28,6 @@ Implementation: none named by a bean id (see "Closes" below)
   the probe repeatability (the undo restored the bed).
 
 Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run since.
+
+
+Note (2026-12-06): after ksk-owpg the measurement runs through Inner::measure_bed (docs/bed-probing-proposal.md); the procedure is unchanged.

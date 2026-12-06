@@ -872,6 +872,11 @@ ksk-exc3 the firmware also allows socket-line reads during a move). Details: [tm
 tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`)
 and `Machine::probe_point(x, y)` (`kiseki-cli probe-at X Y`, API `probe.at`).
 
+> Proposed change (not built): [bed-probing-proposal.md](bed-probing-proposal.md)
+> moves probing at a point behind one interface for both probe kinds
+> (the mesh's two branches go), changes `probe.at`'s `z` to the bed surface
+> Z, and lets Z tilt run with the eddy probe.
+
 **Probe at a point** (the primitive the bed mesh reuses; settings from the
 shared `probing` node, config.md "Probing"): X, Y, Z
 homed; Z up to `lift`, then X/Y to the nozzle point at `speed`; the probe
