@@ -59,6 +59,7 @@ fn firmware_node_keys() {
         spare-pins "IO.1" "EXP1.3"
         unused-motors "MOTOR7"
         hardware-pwm #false
+        log #true
     }"#,
     )
     .unwrap();
@@ -71,6 +72,7 @@ fn firmware_node_keys() {
     assert_eq!(f.spare_pins.as_ref().unwrap().value, ["IO.1", "EXP1.3"]);
     assert_eq!(f.unused_motors.as_ref().unwrap().value, ["MOTOR7"]);
     assert!(!f.hardware_pwm.as_ref().unwrap().value);
+    assert!(f.log.as_ref().unwrap().value);
     assert_eq!(f.watchdog.as_ref().unwrap().origin.line, 5);
     assert_eq!(d.link.device_id.as_deref(), Some("abc-1"));
     assert_eq!(d.link.previous_id.as_deref(), Some("old-1"));
@@ -121,6 +123,11 @@ fn firmware_node_errors_have_hints() {
         e.contains("unknown node `fan-pwm`") && e.contains("renamed `hardware-pwm`"),
         "{e}"
     );
+    let e = view_err(
+        "log",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        log \"info\"\n    }",
+    );
+    assert!(e.contains("#true or #false"), "{e}");
     let e = view_err(
         "bool",
         "    link \"usb\" id=\"a\"\n    firmware {\n        watchdog \"yes\"\n    }",
@@ -398,4 +405,47 @@ fan "main" { pin "main:FAN0"; }
         "fan \"f\" { bogus 1 }",
     );
     PrinterConfig::load_firmware(write("skipok", &[("p.kdl", &ok)]), &opts()).unwrap();
+}
+
+/// `log`: always derived (the build hash says whether the image logs);
+/// the default follows the resolved flash size (off at 128 KiB or less,
+/// user decision 2026-12-05), and `firmware { log }` overrides it. The
+/// three images have three hashes where they differ.
+#[test]
+fn log_is_derived_by_flash_size_and_overridden_by_the_firmware_node() {
+    use kiseki_board::build_options::OptionKey;
+    let log_of = |test: &str, body: &str| {
+        let v = view(test, body).unwrap();
+        let d = kiseki_config::firmware_options::derive(&v, 0).unwrap();
+        let (_, val, from) = d
+            .options
+            .iter()
+            .find(|(k, _, _)| *k == OptionKey::Log)
+            .cloned()
+            .unwrap();
+        (
+            val,
+            from,
+            kiseki_config::firmware_options::expected_build(&v, 0).hash,
+        )
+    };
+    let (on, from, h_on) = log_of("log-default", r#"    link "usb" id="a""#);
+    assert_eq!(on, "on");
+    assert!(from.contains("default for 512 KiB flash"), "{from}");
+    let (off, from, h_small) = log_of("log-small", "    link \"usb\" id=\"a\"\n    flash-kib 128");
+    assert_eq!(off, "off");
+    assert!(from.contains("128 KiB"), "{from}");
+    let (on, from, h_small_on) = log_of(
+        "log-small-on",
+        "    link \"usb\" id=\"a\"\n    flash-kib 128\n    firmware {\n        log #true\n    }",
+    );
+    assert_eq!(on, "on");
+    assert!(from.contains("log of the firmware node"), "{from}");
+    assert_ne!(h_small, h_small_on);
+    let (off, _, h_off) = log_of(
+        "log-off",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        log #false\n    }",
+    );
+    assert_eq!(off, "off");
+    assert_ne!(h_on, h_off);
 }

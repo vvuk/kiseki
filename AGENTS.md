@@ -259,7 +259,7 @@ cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash -
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
-# one real image through the tool, the tightest (EBB36 CAN, inside its 90 % budget)
+# one real image through the tool, the tightest (EBB36 CAN, 72 % of its 85 % budget with logging off)
 cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool
 ```
 
@@ -271,15 +271,15 @@ chip family and profile, fmt, fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
   && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release \
   && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release \
-  && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
-  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
-  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
   && cargo clippy --release \
-  && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \

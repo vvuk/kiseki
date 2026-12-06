@@ -19,7 +19,7 @@ use kiseki_kdl::*;
 #[derive(Clone, Debug)]
 pub(crate) enum Top {
     Machine(RawMachine),
-    Device(RawDevice),
+    Device(Box<RawDevice>),
     Stepper(RawStepper),
     Kinematics(RawKinematics),
     Axis(RawAxis),
@@ -107,7 +107,7 @@ pub const DEVICE_CHILD_NAMES: &[&str] = &[
     "firmware",
 ];
 const FIRMWARE_CHILDREN: &str =
-    "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm";
+    "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm, log";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
@@ -242,7 +242,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             shape(ctx, node, 1, &["board"], true);
             let name = name_arg(ctx, node)?;
             let d = device(ctx, node, name.clone())?;
-            ("device", Some(name), Top::Device(d))
+            ("device", Some(name), Top::Device(Box::new(d)))
         }
         "stepper" => {
             shape(ctx, node, 1, &["motor"], true);
@@ -779,6 +779,7 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "hardware-pwm" => {
                 child_bool(ctx, c).map(|b| f.hardware_pwm = Some(Setting { value: b, origin }))
             }
+            "log" => child_bool(ctx, c).map(|b| f.log = Some(Setting { value: b, origin })),
             "fan-pwm" => {
                 ctx.err_help(
                     c.name().span().offset(),

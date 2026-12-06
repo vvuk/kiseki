@@ -36,7 +36,19 @@ mod hal;
 mod i2c_bus;
 #[cfg(eddy_probe_bus)]
 mod ldc1612;
+// The defmt logger over RTT, only with logging on (`cfg(log)`, build.rs;
+// off by default on boards of 128 KiB flash or less, fw/README.md
+// "Logging"). Off: no logger, no RTT control block; the panic and fault
+// handlers keep their safe-state order and drop only the message.
+#[cfg(log)]
 mod logger;
+#[cfg(not(log))]
+mod logger {
+    /// Logging off: there is no logger to take, the message is dropped.
+    pub fn enter_panic() -> bool {
+        false
+    }
+}
 mod motion;
 #[cfg(neopixel)]
 mod neopixel;

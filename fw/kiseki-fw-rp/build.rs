@@ -141,6 +141,8 @@ fn main() {
         ));
     }
 
+    log_cfg(&opts, &board.id, mcu.flash_kib, "cargo build-rp");
+
     // memory.x
     let flash_len = mcu
         .flash_kib
@@ -376,4 +378,21 @@ fn main() {
         );
     }
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
+}
+
+/// defmt logging (user decision 2026-12-05): off by default on boards with
+/// 128 KiB flash or less, on above; `KISEKI_LOG` overrides
+/// (`BuildOptions::check_log`, which also checks `DEFMT_LOG`). Emits
+/// `cfg(log)` when on: the logger, its drop report and the statistics line
+/// are compiled only then.
+fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32, command: &str) {
+    println!("cargo:rerun-if-env-changed=DEFMT_LOG");
+    println!("cargo::rustc-check-cfg=cfg(log)");
+    let env = std::env::var("DEFMT_LOG").ok();
+    if opts
+        .check_log(board, flash_kib, command, env.as_deref())
+        .unwrap_or_else(|e| fail(e))
+    {
+        println!("cargo::rustc-cfg=log");
+    }
 }

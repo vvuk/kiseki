@@ -58,7 +58,7 @@ fn ender3_skr_mini_main_hash_is_pinned() {
         "usb",
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"replace-with-your-id\"\n\
          eddy-probe \"EXP1.4,EXP1.5\"\n\
-         neopixel \"board\"\n",
+         neopixel \"board\"\nlog \"on\"\n",
     );
     assert_eq!(got, PIN_SKR, "{got:#018x}");
     assert_eq!(host_hash("ender3-skr-mini-test-fixture.kdl", "main"), got);
@@ -70,7 +70,7 @@ fn trident_tool_hash_is_pinned() {
         "btt-ebb36-v1.2",
         "can",
         "board \"btt-ebb36-v1.2\"\nlink \"can\"\ndevice-id \"trident-ebb36\"\n\
-         can-bitrate \"1000000\"\neddy-probe \"off\"\nneopixel \"off\"\n",
+         can-bitrate \"1000000\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"off\"\n",
     );
     assert_eq!(got, PIN_TOOL, "{got:#018x}");
     assert_eq!(host_hash("trident-octopus-ebb36.kdl", "tool"), got);
@@ -106,8 +106,8 @@ fn the_watchdog_on_default_hash_differs_from_the_old_default() {
     );
 }
 
-const PIN_SKR: u64 = 0x3dc9_4b92_9489_39e1;
-const PIN_TOOL: u64 = 0x9bf9_8839_368e_8f39;
+const PIN_SKR: u64 = 0x69a2_d34f_5191_51de;
+const PIN_TOOL: u64 = 0xdff0_6513_22b0_1d1d;
 
 /// `--print` shows the hash the image will report; a cargo feature changes it.
 #[test]
@@ -131,7 +131,7 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
     };
     let plain = line(&[]);
     assert_eq!(plain.build_hash, PIN_SKR);
-    assert!(plain.describe().contains("0x3dc94b92948939e1"));
+    assert!(plain.describe().contains("0x69a2d34f519151de"));
     let wd = line(&["--features", "watchdog-test"]);
     assert_ne!(wd.build_hash, PIN_SKR);
     let bench = line(&["--features", "bench-stream,panic-test"]);

@@ -175,6 +175,15 @@ fn removed_flags_name_their_config_node() {
     );
 }
 
+/// The `DEFMT_LOG` the plan sets for cargo.
+fn defmt_log(p: &kiseki_fwbuild::plan::Plan) -> &str {
+    p.env_set
+        .iter()
+        .find(|(k, _)| k == "DEFMT_LOG")
+        .map(|(_, v)| v.as_str())
+        .unwrap()
+}
+
 /// The images of the AGENTS.md check block, as the tool resolves them.
 #[test]
 fn resolution_of_the_check_block_images() {
@@ -185,8 +194,10 @@ fn resolution_of_the_check_block_images() {
     // the link, no probe bus, no LED chain driver
     assert_eq!(
         skr.options_text,
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"on\"\n"
     );
+    // logging on above 128 KiB: the tool sets DEFMT_LOG to match
+    assert_eq!(defmt_log(&skr), "info");
     assert_eq!(
         skr.cargo_args.join(" "),
         "build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi"
@@ -206,11 +217,19 @@ fn resolution_of_the_check_block_images() {
             .ends_with("--target thumbv6m-none-eabi")
     );
     assert!(can.options_text.contains("can-bitrate \"1000000\""));
+    // 128 KiB: logging off by default (user decision 2026-12-05)
+    assert!(can.options_text.contains("log \"off\""));
+    assert_eq!(defmt_log(&can), "off");
+    assert!(can.command_line().contains(" DEFMT_LOG=off cargo build"));
+    let can_log = plan_nodes("btt-ebb36-v1.2", &["firmware { log #true; }"], &[]).unwrap();
+    assert!(can_log.options_text.contains("log \"on\""));
+    assert_eq!(defmt_log(&can_log), "info");
+    assert_ne!(can_log.build_hash, can.build_hash);
     let usb = plan_nodes("btt-ebb36-v1.2", &[r#"link "usb""#], &[]).unwrap();
     assert_eq!(usb.link, "usb");
     assert_eq!(
         usb.options_text,
-        "board \"btt-ebb36-v1.2\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+        "board \"btt-ebb36-v1.2\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"off\"\n"
     );
 
     let h7 = plan_of("btt-octopus-v1.1-h723 --board").unwrap();
@@ -247,6 +266,9 @@ fn resolution_of_the_check_block_images() {
     // a flash override moves the profile
     let small = plan_nodes("btt-skr-mini-e3-v3.0", &["flash-kib 128"], &[]).unwrap();
     assert_eq!(small.profile, "release-small");
+    // and the logging default (the resolved flash size decides)
+    assert!(small.options_text.contains("log \"off\""));
+    assert_eq!(defmt_log(&small), "off");
 }
 
 #[test]
@@ -271,7 +293,7 @@ fn options_become_the_file_and_features_are_added() {
         p.options_text,
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"EXP1.8,EXP1.6\"\n\
          step-output \"timed\"\n\
-         neopixel \"off\"\nstep-mirror \"PB5,PB8,PB9\"\n"
+         neopixel \"off\"\nlog \"on\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
     assert!(
         p.cargo_args
@@ -280,10 +302,13 @@ fn options_become_the_file_and_features_are_added() {
     );
     assert_eq!(
         p.env_set,
-        [(
-            "KISEKI_BUILD_OPTIONS".to_string(),
-            p.options_path.display().to_string()
-        )]
+        [
+            (
+                "KISEKI_BUILD_OPTIONS".to_string(),
+                p.options_path.display().to_string()
+            ),
+            ("DEFMT_LOG".to_string(), "info".to_string())
+        ]
     );
     // the command line names the file; --print text names everything,
     // the config made included

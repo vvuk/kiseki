@@ -76,6 +76,7 @@ option_keys! {
     UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
     HardwarePwm, "KISEKI_HARDWARE_PWM", "hardware-pwm", false;
     Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
+    Log, "KISEKI_LOG", "log", false;
     TestPwmOutputs, "KISEKI_TEST_PWM_OUTPUTS", "test-pwm-outputs", true;
     TestNeopixel, "KISEKI_TEST_NEOPIXEL", "test-neopixel", true;
     BootMarker, "KISEKI_BOOT_MARKER", "boot-marker", true;
@@ -84,6 +85,24 @@ option_keys! {
     AllowPlaceholder, "KISEKI_ALLOW_PLACEHOLDER", "allow-placeholder", true;
     OptLevel, "KISEKI_OPT_LEVEL", "opt-level", true;
     SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
+}
+
+/// Boards with at most this much flash (KiB) are "small": the size profile
+/// (`cargo build-small`, opt-level `s`) and no defmt logging by default
+/// (user decision 2026-12-05).
+pub const SMALL_FLASH_KIB: u32 = 128;
+
+/// Whether an image logs over defmt when `log` is not set: not on a small
+/// board ([`SMALL_FLASH_KIB`]), yes on the others.
+pub fn log_default(flash_kib: u32) -> bool {
+    flash_kib > SMALL_FLASH_KIB
+}
+
+/// The `DEFMT_LOG` value an image with logging on or off is built with
+/// (defmt reads it in every crate at macro expansion; `cargo build-fw` sets
+/// it, a direct `fw/` build must match it: the build scripts check).
+pub fn defmt_log(on: bool) -> &'static str {
+    if on { "info" } else { "off" }
 }
 
 /// Build options that no longer exist: (options-file name, environment
@@ -194,6 +213,60 @@ impl BuildOptions {
     /// Set an option (a tool resolving options; tests).
     pub fn set(&mut self, key: OptionKey, value: impl Into<String>) {
         self.values.insert(key, value.into());
+    }
+
+    /// Whether the image logs over defmt: the `log` option (`on`, `off`),
+    /// else [`log_default`] for the board's resolved flash size.
+    pub fn log_on(&self, flash_kib: u32) -> Result<bool, String> {
+        match self.get(OptionKey::Log).map(str::trim) {
+            None => Ok(log_default(flash_kib)),
+            Some("on") => Ok(true),
+            Some("off") => Ok(false),
+            Some(v) => Err(format!("KISEKI_LOG={v}: expected on or off")),
+        }
+    }
+
+    /// A firmware build script's logging check: whether the image logs
+    /// ([`log_on`](Self::log_on)), and that `DEFMT_LOG` (`defmt_log_env`, as
+    /// the script sees it) fits. defmt reads `DEFMT_LOG` in every crate at
+    /// macro expansion and a build script cannot set it for them. Logging
+    /// off needs `off` exactly (anything else links the logger); logging
+    /// on needs any level but `off` (`info` is what `cargo build-fw` and
+    /// `fw/.cargo/config.toml` set). So logging-on images of different
+    /// levels share one build hash: accepted for debug and bench builds. `command` is the board's build command without variables
+    /// (`cargo build-small`); the error names the full command that fits.
+    pub fn check_log(
+        &self,
+        board: &str,
+        flash_kib: u32,
+        command: &str,
+        defmt_log_env: Option<&str>,
+    ) -> Result<bool, String> {
+        let on = self.log_on(flash_kib)?;
+        let got = defmt_log_env.unwrap_or("").trim();
+        let fits = if on {
+            !got.is_empty() && got != "off"
+        } else {
+            got == "off"
+        };
+        if fits {
+            return Ok(on);
+        }
+        let set = self.get(OptionKey::Log);
+        let why = match set {
+            Some(v) => format!("KISEKI_LOG={v}"),
+            None => format!("the default for {flash_kib} KiB flash"),
+        };
+        let log_var = set.map_or(String::new(), |v| format!(" KISEKI_LOG={v}"));
+        let (state, flip) = if on { ("on", "off") } else { ("off", "on") };
+        Err(format!(
+            "board {board}: defmt logging is {state} for this image ({why}) but DEFMT_LOG is `{got}`.\n\
+             Build it from fw/ with: DEFMT_LOG={} KISEKI_BOARD={board}{log_var} {command}\n\
+             (logging {flip} instead: KISEKI_LOG={flip} DEFMT_LOG={}; `cargo build-fw` sets both \
+             from the printer config's `firmware {{ log }}`)",
+            defmt_log(on),
+            defmt_log(!on),
+        ))
     }
 
     /// Whether any option other than the bench and test ones is set.

@@ -475,6 +475,9 @@ pub struct FirmwareConfig {
     /// `hardware-pwm #true|#false`: hardware PWM where a PWM output's pin
     /// has a timer channel (`#false`: every PWM output on software PWM).
     pub hardware_pwm: Option<Setting<bool>>,
+    /// `log #true|#false`: defmt logging over RTT in the image (default:
+    /// off on boards with 128 KiB flash or less, on above).
+    pub log: Option<Setting<bool>>,
     /// Where the `firmware` node is (`None`: the device has none).
     pub origin: Option<Origin>,
 }
@@ -489,6 +492,7 @@ impl FirmwareConfig {
             && self.spare_pins.is_none()
             && self.unused_motors.is_none()
             && self.hardware_pwm.is_none()
+            && self.log.is_none()
     }
 }
 
@@ -1504,7 +1508,7 @@ fn build_firmware(
     let mut raw_buses = Vec::new();
     for it in items {
         match it.top {
-            Top::Device(d) => raw_devices.push((d, it.origin)),
+            Top::Device(d) => raw_devices.push((*d, it.origin)),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
             Top::I2cBus(b) => raw_buses.push(b),
@@ -2003,7 +2007,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Sensor(s) => raw_sensors.push(s),
             Top::Led(l) => raw_leds.push(l),
             Top::Neopixel(n) => raw_neopixels.push(n),
-            Top::Device(d) => raw_devices.push((d, it.origin)),
+            Top::Device(d) => raw_devices.push((*d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
             Top::Axis(a) => raw_axes.push(a),

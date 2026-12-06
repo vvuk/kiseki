@@ -262,6 +262,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
                         }
                     }
                 }
+                #[cfg(log)]
                 if frames.is_multiple_of(10) {
                     log_stats();
                 }
@@ -304,6 +305,9 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
 /// lock, logged after it; the log lines are marked as the `log` site
 /// (kept for the hardware check that a line no longer delays the motion
 /// interrupt: `logger.rs` masks interrupts only for a few instructions).
+/// Compiled out when logging is off (`KISEKI_LOG=off`): nothing of it
+/// links and the motion state is not read just to format it.
+#[cfg(log)]
 fn log_stats() {
     // A fresh snapshot of the motion interrupt's statistics (it serves it
     // on its next tick, `hal::STATS`), the thread-mode maxima from the

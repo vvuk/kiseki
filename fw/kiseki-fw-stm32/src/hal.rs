@@ -17,7 +17,8 @@
 //!   `kiseki/motor/enable`); every driver starts released.
 //! * Driver register bus: `StepOutput::driver` reports the board file's
 //!   TMC2209 addresses; the bus itself runs in `driver_bus.rs`.
-//! * Sensors: none yet (`SensorError::NoSuchSensor`).
+//! * Sensors: none (`Sensors::SENSORS` false: `kiseki/sensor/cfg` is
+//!   answered as an unknown key).
 //! * Thermal (`Thermal`): ADC channel i = i-th board `thermistor` (values
 //!   from `adc.rs`), heater i = i-th board `heater`, PWM output j = j-th board
 //!   `pwm-output`; heater and PWM output pins are the ones held inactive since boot,
@@ -748,6 +749,7 @@ pub mod stat {
 
 /// A snapshot of the motion interrupt's statistics (device ticks).
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub struct Stats {
     /// Whole tick (max since the previous snapshot, running mean).
     pub tick: (u32, u32),
@@ -790,6 +792,7 @@ pub struct Stats {
 }
 
 impl Stats {
+    #[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
     fn from_words(w: &[u32; stat::WORDS]) -> Self {
         let g = |i: usize| w.get(i).copied().unwrap_or(0);
         let mut chores = [(0, 0); kiseki_fw_core::Chore::COUNT];
@@ -842,6 +845,7 @@ impl Stats {
 /// nothing the interrupt needs is held); without an answer (the
 /// interrupt tripped, locked out before start, or not running) the last
 /// snapshot served is returned again, marked [`Stats::stale`].
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub fn take_stats() -> Stats {
     let g = STATS.request();
     let t0 = TickTimer::now_raw();
@@ -1351,6 +1355,7 @@ impl BoardLink {
     }
 
     /// Take (and reset) the longest `LinkCtx::handle` (CAN).
+    #[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
     pub fn take_handle_hold(&mut self) -> u32 {
         core::mem::take(&mut self.handle_hold_max)
     }
@@ -1403,6 +1408,7 @@ impl BoardLink {
     /// The 10 s log's window since its last take (and reset), with the
     /// snapshot it ends with (means, counters).
     #[cfg(feature = "bench-stream")]
+    #[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
     pub fn take_log_window(&mut self) -> (Window, Stats) {
         self.fold();
         (core::mem::take(&mut self.windows.log), self.last)
@@ -1674,7 +1680,7 @@ impl StepOutput for BoardHal {
 }
 
 /// One LDC1612 eddy probe when the build has an eddy probe bus (`KISEKI_EDDY_PROBE`,
-/// `ldc1612.rs`); none otherwise (every eddy probe request is `NoSuchEddyProbe`).
+/// `ldc1612.rs`); none otherwise (the eddy probe endpoints answer `UnknownKey`).
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
 

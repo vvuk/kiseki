@@ -11,7 +11,7 @@
 
 use crate::eddy_probe::EddyProbeBusConfig;
 use crate::{FirmwareView, Setting};
-use kiseki_board::build_options::{BuildOptions, OptionKey};
+use kiseki_board::build_options::{BuildOptions, OptionKey, log_default};
 use kiseki_board::build_target::{ChipFamily, build_target};
 use kiseki_board::model::Bootloader;
 use kiseki_kdl::Origin;
@@ -244,6 +244,20 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             on_off(s.value).into(),
             &s.origin,
         );
+    }
+    // Logging: always stated, so the build hash says whether the image logs
+    // (the default depends on the flash size, like `neopixel off`).
+    let flash_kib = match d.board.resolve(&d.choices) {
+        Ok(r) => r.mcu.flash_kib,
+        Err(_) => d.choices.flash_kib.unwrap_or(d.board.mcu.flash_kib),
+    };
+    match &fw.log {
+        Some(s) => set_fw(&mut out, OptionKey::Log, on_off(s.value).into(), &s.origin),
+        None => out.set(
+            OptionKey::Log,
+            on_off(log_default(flash_kib)),
+            format!("default for {flash_kib} KiB flash (firmware node: `log #true` to log)"),
+        ),
     }
     Ok(out)
 }

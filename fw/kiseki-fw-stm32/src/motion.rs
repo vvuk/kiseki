@@ -366,6 +366,7 @@ pub fn all_off_masked(_cs: &cortex_m::interrupt::CriticalSection) {
 /// Accesses to the motion interrupt's state refused because another was
 /// in progress (`IrqCell::refusals`): a second user, a bug; reported by
 /// the supervisor.
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub fn cell_refusals() -> u8 {
     MOTION.refusals()
 }

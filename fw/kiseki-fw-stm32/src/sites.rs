@@ -74,6 +74,7 @@ pub enum Site {
 pub const SITES: usize = 10;
 
 /// Names for the log, by `Site as usize`.
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub const NAMES: [&str; SITES] = [
     "unmarked",
     "usb-handle",
@@ -134,11 +135,13 @@ pub fn current() -> u8 {
 }
 
 /// Name of site number `s`.
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub fn name(s: u8) -> &'static str {
     NAMES.get(usize::from(s)).copied().unwrap_or("?")
 }
 
 /// Take (and reset) the longest hold per site.
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub fn take_holds() -> [u32; SITES] {
     HOLDS.lock(|h| h.replace([0; SITES]))
 }
@@ -161,6 +164,7 @@ pub fn note_segment(held: u32, work: u32) {
 }
 
 /// Take (and reset) [`note_segment`]'s maxima: (hold, work).
+#[cfg_attr(not(log), allow(dead_code))] // read by the statistics line only
 pub fn take_segment() -> (u32, u32) {
     let [h, w] = SEGMENT.lock(|c| c.replace([0; 2]));
     (h, w)

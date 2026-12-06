@@ -71,7 +71,7 @@ fn a_device_with_nothing_special() {
     let p = plan_file(&f, "").unwrap();
     assert_eq!(
         text(&p),
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\neddy-probe \"off\"\nneopixel \"off\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"on\"\n"
     );
     assert_eq!(p.copy_name, "p-main");
     assert_eq!(p.profile, "release");

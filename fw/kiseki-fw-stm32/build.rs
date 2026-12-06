@@ -8,7 +8,7 @@
 //! file `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
-use kiseki_board::build_options::{BuildOptions, OptionKey, extra_features};
+use kiseki_board::build_options::{BuildOptions, OptionKey, SMALL_FLASH_KIB, extra_features};
 use kiseki_board::build_target::{chip_features, feature_fits};
 use kiseki_board::model::{Bootloader, LinkKind};
 use kiseki_board::{Board, DeviceChoices};
@@ -131,6 +131,12 @@ fn main() {
     }
 
     check_opt_level(&opts, &board.id, mcu.flash_kib);
+    let command = if mcu.flash_kib <= SMALL_FLASH_KIB {
+        "cargo build-small"
+    } else {
+        family.build_command()
+    };
+    log_cfg(&opts, &board.id, mcu.flash_kib, command);
 
     // memory.x
     let offset = mcu.app_offset();
@@ -681,7 +687,18 @@ fn main() {
         }
         Family::H7 => None,
     };
-    size_budget(&opts, &out, &board.id, eddy_probe.is_some(), flash_len);
+    // A logging image on a board that logs only when asked (`KISEKI_LOG=on`
+    // on 128 KiB or less) is a debug image: only the FLASH region limits it.
+    let debug_log = opts.get(OptionKey::Log).is_some_and(|v| v.trim() == "on")
+        && !kiseki_board::build_options::log_default(mcu.flash_kib);
+    size_budget(
+        &opts,
+        &out,
+        &board.id,
+        eddy_probe.is_some(),
+        debug_log,
+        flash_len,
+    );
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     match &eddy_probe {
         Some(pb) => {
@@ -950,9 +967,6 @@ fn write(path: &Path, text: &str) {
     }
 }
 
-/// Flash parts at or below this size build with the size profile.
-const SMALL_FLASH_KIB: u32 = 128;
-
 /// The optimisation level must fit the board's flash size (ksk-184d):
 /// level 2 (`--release`) above [`SMALL_FLASH_KIB`], `s` (`--profile
 /// release-small`, `cargo build-small`) at or below. `KISEKI_OPT_LEVEL`
@@ -1008,12 +1022,10 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // switched off for this image (100 = only the FLASH region limits
     // it; user decision 2026-11-29: leave its size alone for now, even to
     // the point of not fitting; sorted out later, bean ksk-01vg).
+    // 2026-12-05 (ksk-npum): 104 192 bytes (84.8 %) with logging off, the
+    // new default: inside 85 % by 256 bytes; whether this exception goes
+    // is open (bean ksk-k1u0).
     ("btt-ebb36-v1.2", true, 100),
-    // EBB36 without the probe: 90 % (user decision 2026-12-01: the 128 KiB
-    // board gets a larger budget than the others). 104 144 + 272 of
-    // 122 880 bytes (85.0 %) before the baked device id and the CAN
-    // image carrying one (ksk-sjg2).
-    ("btt-ebb36-v1.2", false, 90),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link
@@ -1120,11 +1132,22 @@ fn ramtext_sections(timed: bool) -> String {
     )
 }
 
-fn size_budget(opts: &BuildOptions, out: &Path, board: &str, eddy_probe: bool, flash_len: u32) {
+fn size_budget(
+    opts: &BuildOptions,
+    out: &Path,
+    board: &str,
+    eddy_probe: bool,
+    debug_log: bool,
+    flash_len: u32,
+) {
     let pct = SIZE_BUDGET_EXCEPTIONS
         .iter()
         .find(|(b, p, _)| *b == board && *p == eddy_probe)
         .map_or(SIZE_BUDGET_PCT, |e| e.2);
+    // Logging opted in on a small board (a debug image: the debug path of
+    // the user decision 2026-12-05): not held to the budget. PROPOSED in
+    // ksk-npum, not decided by the user.
+    let pct = if debug_log { 100 } else { pct };
     // Experiments only (an image to measure that is over its budget).
     let pct = match opts.get(OptionKey::SizeBudgetPct) {
         Some(v) => v
@@ -1141,4 +1164,21 @@ fn size_budget(opts: &BuildOptions, out: &Path, board: &str, eddy_probe: bool, f
          \"flash size budget: image above {pct} % of the FLASH region ({budget} of {flash_len} bytes; fw/kiseki-fw-stm32/build.rs SIZE_BUDGET_PCT, fw/README.md)\");\n"
     );
     write(&out.join("size_budget.x"), &x);
+}
+
+/// defmt logging (user decision 2026-12-05): off by default on boards with
+/// 128 KiB flash or less, on above; `KISEKI_LOG` overrides
+/// (`BuildOptions::check_log`, which also checks `DEFMT_LOG`). Emits
+/// `cfg(log)` when on: the logger, its drop report and the statistics line
+/// are compiled only then.
+fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32, command: &str) {
+    println!("cargo:rerun-if-env-changed=DEFMT_LOG");
+    println!("cargo::rustc-check-cfg=cfg(log)");
+    let env = std::env::var("DEFMT_LOG").ok();
+    if opts
+        .check_log(board, flash_kib, command, env.as_deref())
+        .unwrap_or_else(|e| fail(e))
+    {
+        println!("cargo::rustc-cfg=log");
+    }
 }

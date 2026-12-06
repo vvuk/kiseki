@@ -6,7 +6,7 @@
 //! arguments, the board file and the chip table (no cargo is run here).
 
 use crate::args::Args;
-use kiseki_board::build_options::{BUILD_OPTIONS_VAR, BuildOptions, OptionKey};
+use kiseki_board::build_options::{BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log};
 use kiseki_board::build_target::{BuildTarget, build_target};
 use kiseki_board::{Board, DeviceChoices, FILE_SUFFIX};
 use std::path::{Path, PathBuf};
@@ -364,10 +364,18 @@ pub fn assemble(
         cargo_args.push("--features".into());
         cargo_args.push(features.join(","));
     }
-    let env_set = vec![(
-        BUILD_OPTIONS_VAR.to_string(),
-        options_path.display().to_string(),
-    )];
+    // defmt reads DEFMT_LOG in every crate at macro expansion; the build
+    // scripts check it against the `log` option (fw/README.md, "Logging").
+    let log = options
+        .log_on(device.mcu.flash_kib)
+        .map_err(|e| format!("board {}: {e}", board.id))?;
+    let env_set = vec![
+        (
+            BUILD_OPTIONS_VAR.to_string(),
+            options_path.display().to_string(),
+        ),
+        ("DEFMT_LOG".to_string(), defmt_log(log).to_string()),
+    ];
     let elf = target_dir
         .join(target.target())
         .join(profile)

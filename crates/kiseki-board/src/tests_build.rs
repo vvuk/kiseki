@@ -89,8 +89,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_24_variables() {
-    assert_eq!(OptionKey::ALL.len(), 24);
+fn keys_are_the_25_variables() {
+    assert_eq!(OptionKey::ALL.len(), 25);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -286,8 +286,8 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        29,
-        "24 options + 4 removed + KISEKI_BUILD_OPTIONS"
+        30,
+        "25 options + 4 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
@@ -728,4 +728,62 @@ fn renamed_pwm_options_are_refused_with_the_new_name() {
         "KISEKI_TEST_PWM_OUTPUTS"
     );
     assert_eq!(OptionKey::TestPwmOutputs.file_name(), "test-pwm-outputs");
+}
+
+// ------------------------------------------------------------------ log
+
+/// Logging off by default at 128 KiB flash or less, on above (user
+/// decision 2026-12-05); `log` overrides; a bad value is an error.
+#[test]
+fn log_default_follows_the_flash_size_and_the_option_overrides_it() {
+    use crate::build_options::{SMALL_FLASH_KIB, defmt_log, log_default};
+    assert!(!log_default(SMALL_FLASH_KIB));
+    assert!(!log_default(64));
+    assert!(log_default(SMALL_FLASH_KIB + 1));
+    assert!(log_default(512));
+    let mut o = BuildOptions::empty();
+    assert_eq!(o.log_on(128), Ok(false));
+    assert_eq!(o.log_on(512), Ok(true));
+    o.set(OptionKey::Log, "on");
+    assert_eq!(o.log_on(128), Ok(true));
+    o.set(OptionKey::Log, "off");
+    assert_eq!(o.log_on(512), Ok(false));
+    o.set(OptionKey::Log, "info");
+    assert!(o.log_on(512).unwrap_err().contains("expected on or off"));
+    assert_eq!((defmt_log(true), defmt_log(false)), ("info", "off"));
+    // in the build hash, not folded (the default depends on the board)
+    assert!(OptionKey::Log.in_build_hash());
+    let mut on = BuildOptions::empty();
+    on.set(OptionKey::Log, "on");
+    let mut off = BuildOptions::empty();
+    off.set(OptionKey::Log, "off");
+    assert_ne!(on.build_hash(7), off.build_hash(7));
+    assert_ne!(BuildOptions::empty().build_hash(7), off.build_hash(7));
+}
+
+/// The build scripts' DEFMT_LOG check: off needs `off`, on any level but
+/// `off`; the error names the command that fits.
+#[test]
+fn check_log_wants_defmt_log_to_fit_and_names_the_command() {
+    let o = BuildOptions::empty();
+    let cmd = "cargo build-small";
+    assert_eq!(o.check_log("b", 128, cmd, Some("off")), Ok(false));
+    assert_eq!(o.check_log("b", 512, cmd, Some("info")), Ok(true));
+    assert_eq!(o.check_log("b", 512, cmd, Some("debug")), Ok(true));
+    let e = o.check_log("b", 128, cmd, Some("info")).unwrap_err();
+    assert!(
+        e.contains("logging is off")
+            && e.contains("default for 128 KiB flash")
+            && e.contains("DEFMT_LOG=off KISEKI_BOARD=b cargo build-small"),
+        "{e}"
+    );
+    assert!(o.check_log("b", 512, cmd, Some("off")).is_err());
+    assert!(o.check_log("b", 512, cmd, None).is_err());
+    let mut on = BuildOptions::empty();
+    on.set(OptionKey::Log, "on");
+    let e = on.check_log("b", 128, cmd, Some("off")).unwrap_err();
+    assert!(
+        e.contains("KISEKI_LOG=on") && e.contains("DEFMT_LOG=info KISEKI_BOARD=b KISEKI_LOG=on"),
+        "{e}"
+    );
 }

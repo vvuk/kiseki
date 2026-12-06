@@ -29,9 +29,19 @@ mod adc;
 mod hal;
 #[cfg(eddy_probe_bus)]
 mod ldc1612;
+// Only with logging on (`cfg(log)`, build.rs; on by default here, the
+// board has more than 128 KiB flash).
+#[cfg(log)]
 #[allow(dead_code)]
 #[path = "../../kiseki-fw-stm32/src/logger.rs"]
 mod logger;
+#[cfg(not(log))]
+mod logger {
+    /// Logging off: there is no logger to take, the message is dropped.
+    pub fn enter_panic() -> bool {
+        false
+    }
+}
 mod motion;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
@@ -51,7 +61,8 @@ mod board {
 
 /// What the shared logger and ADC task need from a chip module.
 mod chip {
-    /// Core clock.
+    /// Core clock (the logger's panic wait).
+    #[cfg(log)]
     pub const SYSCLK_HZ: u32 = crate::board::SYSCLK_HZ;
 
     /// The thermistor inputs on the RP2040's ADC (12-bit, ADC_AVDD as the
