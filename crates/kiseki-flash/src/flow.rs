@@ -81,14 +81,32 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     let name = p.name();
     let t = &p.target;
     let req = &p.request;
+    // The image file is read once, here: what is checked below is what
+    // every method writes (Katapult and the RP2040 ROM from these bytes,
+    // probe-rs from a private copy of them), whatever happens to the file
+    // afterwards. probe-rs with an image this run built reads the build
+    // output itself.
+    let elf = match (t.prebuilt, p.method) {
+        (true, _) | (_, Method::Katapult | Method::Rp2040Rom) => {
+            Some(env.read_image(&t.elf).map_err(|e| {
+                Failure::refused(format!("cannot read the image: {e}. Nothing was touched"))
+            })?)
+        }
+        _ => None,
+    };
+    let elf = elf.as_deref();
+    // A prebuilt image: its build identity before anything is touched.
+    if let Some(bytes) = elf.filter(|_| t.prebuilt) {
+        crate::check_prebuilt(t, bytes)?;
+    }
     // Katapult: the image is checked before anything is touched.
-    let image = match p.method {
-        Method::Katapult => Some(crate::katflow::load_image(p, env)?),
+    let image = match (p.method, elf) {
+        (Method::Katapult, Some(b)) => Some(crate::katflow::load_image(p, b)?),
         _ => None,
     };
     // RP2040: the flash pages (and the UF2 file) before anything is touched.
-    let rp = match p.method {
-        Method::Rp2040Rom => Some(crate::rpflow::load(p, env)?),
+    let rp = match (p.method, elf) {
+        (Method::Rp2040Rom, Some(b)) => Some(crate::rpflow::load(p, b)?),
         _ => None,
     };
     if let (Method::Katapult, crate::LinkClass::Can, Some(img)) = (p.method, t.link, &image) {
@@ -280,7 +298,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     match (p.method, image, rp) {
         (Method::Katapult, Some(img), _) => crate::katflow::run(p, env, pre, &img),
         (Method::Rp2040Rom, _, Some(img)) => crate::rpflow::run(p, env, pre, &img),
-        _ => probe_rest(p, env, pre),
+        _ => probe_rest(p, env, pre, elf.filter(|_| t.prebuilt)),
     }
 }
 
@@ -415,7 +433,15 @@ pub(crate) struct Pre {
     pub(crate) schema_ok: bool,
 }
 
-fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Failure> {
+/// `prebuilt`: a prebuilt image's checked bytes; probe-rs is given a
+/// private copy of them in place of the plan's ELF path, made just before
+/// the download (so no copy exists while the run waits at a confirmation).
+fn probe_rest(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    pre: Pre,
+    prebuilt: Option<&[u8]>,
+) -> Result<String, Failure> {
     let Pre {
         name,
         path,
@@ -613,7 +639,18 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
     }
 
     // Write and reset.
-    let dl = p.download_command(&sel);
+    let copy = prebuilt
+        .map(crate::private::PrivateCopy::new)
+        .transpose()
+        .map_err(|e| {
+            Failure::refused(format!(
+                "a private copy of the checked image for probe-rs: {e}. Nothing was written and {name} was not reset"
+            ))
+        })?;
+    let dl = match &copy {
+        Some(c) => probe::download_command(&p.target.chip, &sel, c.path()),
+        None => p.download_command(&sel),
+    };
     env.say(&format!("running: {}", dl.render()));
     match env.run(&dl, p.timeouts.download) {
         Ok(Some(0)) if env.interrupted() => {
@@ -643,6 +680,9 @@ fn probe_rest(p: &FlashPlan, env: &mut dyn Env, pre: Pre) -> Result<String, Fail
             )));
         }
     }
+    // The copy is not needed past the write: removed now, before the
+    // reset and the come-back wait.
+    drop(copy);
     let rs = p.reset_command(&sel);
     env.say(&format!("running: {}", rs.render()));
     match env.run(&rs, p.timeouts.short_tool) {

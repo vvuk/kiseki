@@ -25,13 +25,11 @@ pub(crate) fn in_bootloader(m: impl Into<String>) -> Failure {
 }
 
 /// The image as Katapult writes it, checked before anything is touched.
-pub(crate) fn load_image(p: &FlashPlan, env: &mut dyn Env) -> Result<Vec<u8>, Failure> {
+/// `elf`: the image file's bytes, read once by [`crate::flash`].
+pub(crate) fn load_image(p: &FlashPlan, elf: &[u8]) -> Result<Vec<u8>, Failure> {
     let t = &p.target;
-    let elf = env.read_image(&t.elf).map_err(|e| {
-        Failure::refused(format!("cannot read the image: {e}. Nothing was touched"))
-    })?;
     let end = katapult_end(&t.chip, t.flash_end);
-    let img = crate::image::flat_binary(&elf, t.app_start, end).map_err(|e| {
+    let img = crate::image::flat_binary(elf, t.app_start, end).map_err(|e| {
         let why = if end < t.flash_end {
             format!(
                 " (Katapult on {} writes only up to {end:#010x}, short of the chip's flash end {:#010x}: \

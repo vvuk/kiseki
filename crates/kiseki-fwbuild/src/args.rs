@@ -100,6 +100,7 @@ const KNOWN: &[&str] = &[
     "uf2-dir",
     "katapult-uuid",
     "can-interface",
+    "elf",
 ];
 
 /// The parsed command line.
@@ -134,6 +135,9 @@ pub struct Args {
     pub flash: Option<FlashArgs>,
     /// `--flash` itself was given.
     pub flash_on: bool,
+    /// `--elf FILE` (with `--flash`): flash this prebuilt image instead of
+    /// building one (relative to the caller's directory).
+    pub elf: Option<String>,
 }
 
 /// The flags of the flash step (`docs/firmware-flash-proposal.md` section 5).
@@ -193,7 +197,8 @@ common:
   --features F,..     cargo features passed through (bench-stream, panic-test, ...)
   --set KEY=VALUE     a bench/test option, repeatable: test-pwm-outputs, test-neopixel,
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
-                      opt-level, size-budget-pct
+                      opt-level, size-budget-pct. The first five change the image and
+                      enter its build hash (a printer config's bring-up refuses it)
   --board-dir DIR     printer-config mode: a directory searched for boards before the
                       config's own, ./boards and ../boards (repeatable, as kiseki-printer)
   --include-dir DIR   printer-config mode: a directory searched for `include` files not
@@ -201,16 +206,17 @@ common:
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --print             print the resolved options and the cargo command; build nothing
-                      (with --flash also the flash plan; nothing is touched)
+                      (with --flash also the flash plan; with --elf the ELF's build hash
+                      and whether it matches, no cargo command; nothing is touched)
 
 flash (docs/user/03-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
-  --flash             build, then write the image to the device and check that it comes
-                      back under its id with this build's hash. Refused while a daemon owns
-                      the device, while it moves, while a heater is on, while a driver is
-                      enabled (without --force-release) and while its state is unknown
-                      (without a confirmation or --accept-unknown-state). Before writing it
-                      reads the chip UID through the probe and compares it with the UID the
-                      board reported; a mismatch refuses
+  --flash             build (or take --elf), then write the image to the device and check
+                      that it comes back under its id with the image's build hash. Refused
+                      while a daemon owns the device, while it moves, while a heater is on,
+                      while a driver is enabled (without --force-release) and while its
+                      state is unknown (without a confirmation or --accept-unknown-state).
+                      Before writing it reads the chip UID through the probe and compares
+                      it with the UID the board reported; a mismatch refuses
   --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
                       and link)
   --port TTY          the board's serial device (instead of finding it by its id)
@@ -236,6 +242,15 @@ flash (docs/user/03-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       the target (--probe, --port, --usb-path, --uf2-dir, --katapult-uuid)
   --dead-board        the board need not answer on its link (blank or crashed image);
                       its state and identity are then unknown
+  --elf FILE          with --flash: flash this prebuilt ELF instead of building (on a printer
+                      host without fw/ or cargo: the binary, configs/ and the ELF suffice).
+                      The options are resolved from the config as for a build; before
+                      anything is touched the build hash the ELF carries must be the one
+                      they give (else refused, both hashes named), then the flash runs as
+                      above, refusals and come-back check included. --features and the
+                      --set options that change the image (test-pwm-outputs, test-neopixel,
+                      burst-limit, step-mirror, boot-marker) are in the hash: give the
+                      ones the ELF was built with
 
 No KISEKI_* variable may be set in the environment: the options come from the
 config (the variables are for building by hand in fw/)."#;
@@ -333,10 +348,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 a.flash_mut().katapult_uuid = Some(kiseki_flash::katapult::can::parse_uuid(&v)?);
             }
             "can-interface" => a.flash_mut().can_interface = Some(value("a CAN interface (can0)")?),
+            "elf" => a.elf = Some(value("a firmware ELF file")?),
             "uuid" | "flash-only" => {
                 return Err(match name {
                     "uuid" => "--uuid does not exist: a board waiting in Katapult on CAN is named by --katapult-uuid".into(),
-                    _ => "--flash-only does not exist: --flash always builds first, so the hash checked afterwards is this run's (user decision 2026-12-01)".to_string(),
+                    _ => "--flash-only does not exist: to flash an image built earlier (or on another machine) without building, give it with `--flash --elf FILE`; its build hash must be the one this config and device resolve to".to_string(),
                 });
             }
             "out" => a.out = Some(value("a directory")?),
@@ -407,6 +423,17 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         }
         if a.clippy {
             return Err("--flash and --clippy: clippy builds no image to flash".into());
+        }
+    }
+    if a.elf.is_some() {
+        if !a.flash_on {
+            return Err(
+                "--elf names a prebuilt image to flash: give --flash with it (`--flash --elf FILE`)"
+                    .into(),
+            );
+        }
+        if a.out.is_some() {
+            return Err("--elf builds nothing: --out has nothing to copy".into());
         }
     }
     a.input = input.ok_or(

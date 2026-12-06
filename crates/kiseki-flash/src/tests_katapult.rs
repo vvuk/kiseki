@@ -71,6 +71,10 @@ struct KFake {
     /// Build hash the board comes back with.
     back_hash: u64,
     image_elf: Vec<u8>,
+    /// What the image file holds after the first read (replaced after the
+    /// check), and how often it was read.
+    image_later: Option<Vec<u8>>,
+    reads: std::cell::Cell<usize>,
     interactive: bool,
     /// The answer to every question.
     answer: bool,
@@ -103,6 +107,8 @@ impl KFake {
             usb: Some("1-1.3".into()),
             back_hash: HASH,
             image_elf: crate::image::tests::elf(&[(START, &image())]),
+            image_later: None,
+            reads: std::cell::Cell::new(0),
             interactive: false,
             answer: true,
             comes_back: true,
@@ -272,7 +278,11 @@ impl Env for KFake {
         }))
     }
     fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
-        Ok(self.image_elf.clone())
+        let n = self.reads.replace(self.reads.get() + 1);
+        Ok(match (&self.image_later, n) {
+            (Some(later), 1..) => later.clone(),
+            _ => self.image_elf.clone(),
+        })
     }
     fn hold_interrupts(&mut self, on: bool) {
         self.s.borrow_mut().log.push(format!("hold {on}"));
@@ -294,6 +304,7 @@ fn target() -> Target {
         build_hash: HASH,
         can_interface: None,
         can_bitrate: None,
+        prebuilt: false,
         app_start: START,
         flash_end: 0x0808_0000,
     }
@@ -913,4 +924,119 @@ fn an_image_past_katapults_end_is_refused_on_the_h723() {
     assert_eq!(e.kind, ExitKind::Refused, "{e}");
     assert!(e.message.contains("writes only up to 0x08040000"), "{e}");
     assert!(!f.logged("enter"), "{:?}", f.log());
+}
+
+/// `cargo build-fw --flash --elf`: a prebuilt image is flashed exactly as a
+/// fresh one once its build identity matches.
+fn run_prebuilt(f: &mut KFake) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(
+        Target {
+            prebuilt: true,
+            ..target()
+        },
+        Request::default(),
+    )?;
+    p.timeouts.come_back = Duration::from_secs(2);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    flash(&p, f)
+}
+
+#[test]
+fn prebuilt_image_flashes_and_comes_back() {
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::firmware_elf(START, &image(), HASH);
+    let ok = run_prebuilt(&mut f).unwrap();
+    assert!(ok.contains("came back as a"), "{ok}");
+    let mut want = image();
+    want[16..24].copy_from_slice(&HASH.to_le_bytes());
+    assert_eq!(f.dev().image(3000), want.as_slice());
+    assert!(f.dev().completed);
+}
+
+#[test]
+fn prebuilt_image_of_another_build_is_refused_before_anything() {
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::firmware_elf(START, &image(), 0xdead_beef);
+    let e = run_prebuilt(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("0x00000000deadbeef"), "{e}");
+    assert!(e.message.contains("0x123456789abcdef0"), "{e}");
+    assert!(e.message.contains("device `mcu`"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    assert!(f.dev().commands.is_empty());
+}
+
+#[test]
+fn prebuilt_image_without_identity_is_refused_before_anything() {
+    let mut f = KFake::new();
+    // An image from before the identity static: no symbol table.
+    let e = run_prebuilt(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("carries no build identity"), "{e}");
+    assert!(e.message.contains("rebuild it"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    // The right hash at the wrong address (another bootloader offset).
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::firmware_elf(0x0800_0000, &image(), HASH);
+    let e = run_prebuilt(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("overwrite the bootloader"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+}
+
+/// The image file replaced after the check (another image of the same hash,
+/// other bytes): it is read once, and the checked bytes are the ones written
+/// (review of ksk-uxyw, finding 1).
+#[test]
+fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
+    let mut f = KFake::new();
+    f.image_elf = crate::image::tests::firmware_elf(START, &image(), HASH);
+    let other: Vec<u8> = image().iter().map(|b| b ^ 0x5a).collect();
+    f.image_later = Some(crate::image::tests::firmware_elf(START, &other, HASH));
+    let ok = run_prebuilt(&mut f).unwrap();
+    assert!(ok.contains("came back as a"), "{ok}");
+    assert_eq!(f.reads.get(), 1);
+    let mut want = image();
+    want[16..24].copy_from_slice(&HASH.to_le_bytes());
+    assert_eq!(f.dev().image(3000), want.as_slice());
+}
+
+/// A prebuilt ELF with two segments over the same flash bytes (the second
+/// with another hash where the static loads): refused before anything, as
+/// the bytes written would depend on which one wins (review of ksk-uxyw,
+/// finding 5).
+#[test]
+fn prebuilt_image_with_overlapping_segments_is_refused_before_anything() {
+    let mut f = KFake::new();
+    let mut b = image();
+    b[16..24].copy_from_slice(&HASH.to_le_bytes());
+    f.image_elf = crate::image::tests::elf_with_symbol(
+        &[(START, &b), (START + 16, &0xbadu64.to_le_bytes())],
+        "IMAGE_BUILD_HASH",
+        START + 16,
+    );
+    let e = run_prebuilt(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    assert!(f.dev().commands.is_empty());
+}
+
+/// A prebuilt ELF with a segment loaded at 0xFFFF_0000 (an image linked for
+/// another layout): refused before anything as not fitting, without
+/// flattening the 4 GB span (review of ksk-uxyw, delta finding 1).
+#[test]
+fn prebuilt_image_with_a_far_segment_is_refused_without_a_large_allocation() {
+    let mut f = KFake::new();
+    let mut b = image();
+    b[16..24].copy_from_slice(&HASH.to_le_bytes());
+    f.image_elf = crate::image::tests::elf_with_symbol(
+        &[(START, &b), (0xFFFF_0000, &[1u8; 16])],
+        "IMAGE_BUILD_HASH",
+        START + 16,
+    );
+    let e = run_prebuilt(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("past the end of flash"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
 }

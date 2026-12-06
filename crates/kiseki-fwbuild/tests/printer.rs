@@ -451,11 +451,15 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
     assert!(n >= 5 && full >= 4, "{n} devices, {full} from a full load");
 }
 
-/// Bench options (`--set`) do not enter the hash the options give; the
-/// build script folds its bench terms on top (`test_pwm_outputs_hash` ...), so a
-/// bench image never matches a config's expectation.
+/// Bench options (`--set`) do not enter the shaping text (a config never
+/// names them); each one that changes the image adds its own term on top
+/// (`BuildOptions::image_build_hash`), in the plan's hash as in the hash the
+/// build script computes from the options file the plan writes, so a bench
+/// image never matches a config's expectation and `--flash --elf` with the
+/// same `--set` expects exactly the hash the image carries (review of
+/// ksk-uxyw, finding 2).
 #[test]
-fn bench_options_stay_out_of_the_option_hash() {
+fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
     let f = skr("benchhash", "    link \"usb\" id=\"my-skr\"", "");
     let plain = plan_file(&f, "--device main").unwrap();
     let bench = plan_file(
@@ -468,6 +472,57 @@ fn bench_options_stay_out_of_the_option_hash() {
     assert!(!plain.options.shaping_text().contains("board"));
     assert!(!plain.options.shaping_text().contains("device-id"));
     assert!(!plain.options.shaping_text().contains("link"));
+    // What `fw/*/build.rs` computes: parse the options file, resolve the
+    // board with its link, `image_build_hash` with the extra features.
+    let script = |p: &Plan, features: &[&str]| {
+        let opts = kiseki_board::build_options::BuildOptions::parse(
+            Path::new("/options.kdl"),
+            &p.options.render(),
+        )
+        .unwrap();
+        let board = kiseki_board::Board::load(&p.board_file).unwrap();
+        let device = board
+            .resolve(&kiseki_board::DeviceChoices {
+                link: Some(p.link.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let features: Vec<String> = features.iter().map(|s| s.to_string()).collect();
+        opts.image_build_hash(device.build_hash(), &features)
+    };
+    assert_eq!(script(&plain, &[]), plain.build_hash);
+    let mut seen = vec![plain.build_hash];
+    for (set, features) in [
+        ("--set test-pwm-outputs=PB1", ""),
+        ("--set test-neopixel=PB1", ""),
+        ("--set burst-limit=12", ""),
+        ("--set boot-marker=PB1", ""),
+        (
+            "--set step-mirror=PB5,PB8,PB9 --features bench-stream",
+            "bench-stream",
+        ),
+        ("--set test-pwm-outputs=PB1 --set burst-limit=12", ""),
+    ] {
+        let p = plan_file(&f, &format!("--device main {set}")).unwrap();
+        let fs: Vec<&str> = features.split(',').filter(|s| !s.is_empty()).collect();
+        assert_eq!(script(&p, &fs), p.build_hash, "{set}");
+        assert!(!seen.contains(&p.build_hash), "{set}: hash not its own");
+        seen.push(p.build_hash);
+    }
+    // The bench options that change no byte of an image stay out.
+    for set in [
+        "--set allow-placeholder=1",
+        "--set opt-level=z",
+        "--set size-budget-pct=95",
+    ] {
+        let p = plan_file(&f, &format!("--device main {set}")).unwrap();
+        assert_eq!(p.build_hash, plain.build_hash, "{set}");
+    }
+    assert_eq!(
+        kiseki_board::build_options::IMAGE_BENCH_OPTIONS.len(),
+        5,
+        "a new bench option that changes the image: add it to the loop above"
+    );
 }
 
 /// `--board-dir DIR` finds a board the way `kiseki-printer --board-dir` does

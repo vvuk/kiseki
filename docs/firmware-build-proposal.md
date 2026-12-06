@@ -553,7 +553,11 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   a **bench image** with a test-pwm-outputs, test-neopixel or burst-limit term has another
   hash and is refused (as it was: its hash differed already); a bench image built
   with only `boot-marker`, `step-mirror`, `opt-level` or `size-budget-pct` changes
-  no hash term and is accepted if its other options match. Any other difference
+  no hash term and is accepted if its other options match. (Amended by the
+  review of ksk-uxyw: `boot-marker` and `step-mirror` add terms too, every
+  bench term is computed by `BuildOptions::image_build_hash` on both sides, and
+  `cargo build-fw --set` expects it; only `allow-placeholder`, `opt-level` and
+  `size-budget-pct`, which change no byte of an image, stay out.) Any other difference
   names both hashes and lists what the config asks for (a hash cannot say which
   option differs). A device the tool cannot build for (a simulated board, a
   `sim` link) expects the base hash; the simulator reports the hash the config

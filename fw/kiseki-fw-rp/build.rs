@@ -187,11 +187,13 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name + the firmware-shaping options), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's + a term per bench option that changes the image: `BuildOptions::image_build_hash`), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
+            // The function `cargo build-fw` computes the hash it expects
+            // with (a bench option set here adds its term, used or not).
             let chip_feats: Vec<&str> = chip_features("kiseki-fw-rp").collect();
             let features = extra_features(std::env::vars(), &chip_feats);
-            opts.build_hash_with_features(device.build_hash(), &features)
+            opts.image_build_hash(device.build_hash(), &features)
         }
     );
     let _ = writeln!(

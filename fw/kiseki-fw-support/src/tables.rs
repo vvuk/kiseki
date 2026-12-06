@@ -730,26 +730,6 @@ pub fn test_pwm_outputs(
     Ok(())
 }
 
-/// The device build hash of a test-PWM-output image: `base` (board + link) mixed
-/// with the `KISEKI_TEST_PWM_OUTPUTS` spec (FNV-1a 64), so a host never takes a
-/// test-PWM-output image, whose PWM output indices are the test pins, for the normal
-/// image of the board (the machine layer checks the hash at bring-up).
-pub fn test_pwm_outputs_hash(base: u64, spec: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    // The salt keeps the option's old name (`test-fans`, renamed 2026-12-04):
-    // changing it would change every test image's hash for no reason.
-    for b in base
-        .to_be_bytes()
-        .iter()
-        .chain(b"kiseki-test-fans\n")
-        .chain(spec.trim().as_bytes())
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 /// `board.rs` code for the PWM outputs' hardware PWM: `HW_PWM` (per PWM output:
 /// (timer, channel, AF, Hz) or `None`), `hw_pwm_init!` (sets every
 /// hardware-PWM timer up at 0 % and moves its pins to the timer; the PWM outputs'
@@ -999,23 +979,6 @@ pub fn test_neopixel(
         },
     );
     Ok(())
-}
-
-/// The device build hash of a test-chain image: `base` mixed with the
-/// `KISEKI_TEST_NEOPIXEL` spec (FNV-1a 64), as [`test_pwm_outputs_hash`]: a host
-/// never takes it for the board's normal image.
-pub fn test_neopixel_hash(base: u64, spec: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in base
-        .to_be_bytes()
-        .iter()
-        .chain(b"kiseki-test-neopixel\n")
-        .chain(spec.trim().as_bytes())
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
 }
 
 /// `board.rs` code for the addressable LED chain (after [`neopixel`]):
@@ -2264,13 +2227,6 @@ mod tests {
         let mut r = fresh();
         test_pwm_outputs(&d, &mut r, "PB9:TIM17_CH1", &[]).unwrap();
         assert!(test_neopixel(&d, &mut r, "PB9:TIM17_CH1", &[]).is_err());
-        // Hash.
-        let base = 0x1234_5678_9abc_def0;
-        let a = test_neopixel_hash(base, "PB9:TIM17_CH1");
-        assert_ne!(a, base);
-        assert_ne!(a, test_neopixel_hash(base, "PB8:TIM17_CH1"));
-        assert_ne!(a, test_pwm_outputs_hash(base, "PB9:TIM17_CH1"));
-        assert_eq!(a, test_neopixel_hash(base, " PB9:TIM17_CH1 "));
     }
 
     #[test]
@@ -2291,17 +2247,6 @@ mod tests {
             let e = boot_marker(&d, &mut r, pin, &["PA13"]).unwrap_err();
             assert!(e.contains("used by the board"), "{pin}: {e}");
         }
-    }
-
-    #[test]
-    fn test_pwm_outputs_change_the_build_hash() {
-        let base = 0x1234_5678_9abc_def0;
-        let a = test_pwm_outputs_hash(base, "PB9:TIM17_CH1,PB8");
-        let b = test_pwm_outputs_hash(base, "PB9:TIM17_CH1:25000,PB8");
-        assert_ne!(a, base);
-        assert_ne!(a, b);
-        assert_ne!(a, test_pwm_outputs_hash(base ^ 1, "PB9:TIM17_CH1,PB8"));
-        assert_eq!(a, test_pwm_outputs_hash(base, " PB9:TIM17_CH1,PB8 "));
     }
 
     #[test]

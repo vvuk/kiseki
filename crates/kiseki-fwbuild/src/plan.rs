@@ -52,6 +52,9 @@ pub struct Plan {
     pub flash: FlashFacts,
     /// Board mode: the config made in memory, as `--print` shows it.
     pub config: Option<String>,
+    /// `--elf`: `elf` is a prebuilt image given by the caller; nothing is
+    /// built and its build identity is checked before the flash.
+    pub prebuilt: bool,
 }
 
 /// What the flash step needs from the build: the chip, the resolved
@@ -197,6 +200,31 @@ pub fn target_directory(metadata: &str) -> Option<String> {
             c => out.push(c),
         }
     }
+}
+
+/// The root a flash-only run (`--elf`) uses in place of the checkout: the
+/// nearest directory, among the ancestors of each start in turn (the input
+/// file's directory, then the caller's), that holds a `configs/boards`
+/// directory. It matters for board mode (a board given by id is looked up in
+/// its `configs/boards`) and for the `board` option's text; a printer
+/// config's boards are found as for a build (beside the config, `boards/`,
+/// `../boards`, `--board-dir`). The build hash holds the board's content and
+/// link, never its name or path, so where the board file was found does not
+/// change it.
+pub fn find_root(starts: &[&Path]) -> Option<PathBuf> {
+    starts
+        .iter()
+        .flat_map(|s| s.ancestors())
+        .find(|d| d.join("configs/boards").is_dir())
+        .map(Path::to_path_buf)
+}
+
+/// Make `p` a plan of the prebuilt image `elf` (`--elf`): no build, no UF2.
+pub fn into_prebuilt(mut p: Plan, elf: PathBuf) -> Plan {
+    p.elf = elf;
+    p.uf2 = None;
+    p.prebuilt = true;
+    p
 }
 
 /// The ids of the board files in `configs/boards`.
@@ -387,7 +415,7 @@ pub fn assemble(
         .iter()
         .map(|f| f.to_ascii_lowercase().replace('_', "-"))
         .collect();
-    let build_hash = options.build_hash_with_features(device.build_hash(), &extra);
+    let build_hash = options.image_build_hash(device.build_hash(), &extra);
     let bootloader = match options.get(OptionKey::Bootloader) {
         Some(v) => v.split('@').next().unwrap_or(v).trim().to_string(),
         None => match &device.mcu.bootloader {
@@ -456,6 +484,7 @@ pub fn assemble(
         uf2,
         flash,
         config: None,
+        prebuilt: false,
     })
 }
 
@@ -503,6 +532,47 @@ impl Plan {
         if let Some(u) = &self.uf2 {
             s.push_str(&format!("uf2:      {}\n", u.display()));
         }
+        s
+    }
+
+    /// The text `--print` shows with `--elf`: the board, chip, options and
+    /// build hash the config resolves to, and the ELF; no build.
+    pub fn describe_prebuilt(&self) -> String {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "board:    {} ({}), link {}\n",
+            self.board_id,
+            self.board_file.display(),
+            self.link
+        ));
+        s.push_str(&format!(
+            "chip:     {} (target {}, profile {})\n",
+            self.target.chip,
+            self.target.target(),
+            self.profile
+        ));
+        s.push_str("options:  (resolved from the config; nothing is built)\n");
+        for l in self.options_text.lines() {
+            s.push_str(&format!("    {l}\n"));
+        }
+        s.push_str(&format!(
+            "hash:     {:#018x} (the build hash the image must carry)\n",
+            self.build_hash
+        ));
+        if let Some(c) = &self.config {
+            s.push_str("config:   made by board mode:\n");
+            s.push_str(c);
+        }
+        if !self.sources.is_empty() {
+            s.push_str("derived from the config:\n");
+            for l in &self.sources {
+                s.push_str(&format!("    {l}\n"));
+            }
+        }
+        s.push_str(&format!(
+            "elf:      {} (prebuilt, --elf)\n",
+            self.elf.display()
+        ));
         s
     }
 

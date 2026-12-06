@@ -787,3 +787,60 @@ fn check_log_wants_defmt_log_to_fit_and_names_the_command() {
         "{e}"
     );
 }
+
+/// The bench terms of `image_build_hash` (moved from `kiseki-fw-support`
+/// with their values kept: an existing bench image keeps its hash). Each
+/// differs from the base, from the other options and with the value; the
+/// spec is trimmed; no bench option is exactly the shaping hash.
+#[test]
+fn bench_options_that_change_the_image_add_their_terms() {
+    let base = 0x1234_5678_9abc_def0;
+    assert_eq!(
+        test_pwm_outputs_hash(base, " PB9:TIM17_CH1,PB8 "),
+        0x86bc_063f_b301_f355
+    );
+    assert_eq!(
+        test_neopixel_hash(base, "PB9:TIM17_CH1"),
+        0x3ea4_069c_84c2_b60f
+    );
+    assert_eq!(burst_limit_hash(base, 25), 0x9156_1324_f19a_3741);
+    let h: Vec<u64> = (1..=25).map(|n| burst_limit_hash(base, n)).collect();
+    for (i, a) in h.iter().enumerate() {
+        assert_ne!(*a, base);
+        assert!(h.iter().skip(i + 1).all(|b| b != a));
+    }
+    assert_ne!(
+        test_pwm_outputs_hash(base, "PB9:TIM17_CH1"),
+        test_neopixel_hash(base, "PB9:TIM17_CH1")
+    );
+    let plain = BuildOptions::empty();
+    assert_eq!(plain.image_build_hash(9, &[]), plain.build_hash(9));
+    let mut seen = vec![plain.build_hash(9)];
+    for k in IMAGE_BENCH_OPTIONS {
+        for v in ["PB5", "PB6"] {
+            let v = if *k == OptionKey::BurstLimit {
+                if v == "PB5" { "5" } else { "6" }
+            } else {
+                v
+            };
+            let mut o = BuildOptions::empty();
+            o.set(*k, v);
+            let h = o.image_build_hash(9, &[]);
+            assert!(!seen.contains(&h), "{k:?}={v}");
+            seen.push(h);
+            o.set(*k, format!(" {v} "));
+            if *k != OptionKey::BurstLimit {
+                assert_eq!(o.image_build_hash(9, &[]), h, "{k:?} trimmed");
+            }
+        }
+    }
+    for k in [
+        OptionKey::AllowPlaceholder,
+        OptionKey::OptLevel,
+        OptionKey::SizeBudgetPct,
+    ] {
+        let mut o = BuildOptions::empty();
+        o.set(k, "1");
+        assert_eq!(o.image_build_hash(9, &[]), plain.build_hash(9), "{k:?}");
+    }
+}

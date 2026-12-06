@@ -351,6 +351,38 @@ impl BuildOptions {
         u64::from_be_bytes(b)
     }
 
+    /// The build hash an image built with these options and `features`
+    /// reports: [`build_hash_with_features`](Self::build_hash_with_features)
+    /// with a term on top for each set bench option that changes the image
+    /// ([`IMAGE_BENCH_OPTIONS`]), so a bench image never passes as a config's
+    /// (bring-up, or `cargo build-fw --flash --elf`). The one function both
+    /// firmware build scripts and `cargo build-fw` compute it with. No bench
+    /// option set: exactly `build_hash_with_features`, so every image built
+    /// from a printer config keeps its hash.
+    pub fn image_build_hash(&self, base: u64, features: &[String]) -> u64 {
+        let mut h = self.build_hash_with_features(base, features);
+        if let Some(s) = self.get(OptionKey::TestPwmOutputs) {
+            h = test_pwm_outputs_hash(h, s);
+        }
+        if let Some(s) = self.get(OptionKey::TestNeopixel) {
+            h = test_neopixel_hash(h, s);
+        }
+        // An unparsable limit fails the firmware build; it adds nothing here.
+        if let Some(n) = self
+            .get(OptionKey::BurstLimit)
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            h = burst_limit_hash(h, n);
+        }
+        if let Some(s) = self.get(OptionKey::StepMirror) {
+            h = fnv_term(h, b"kiseki-step-mirror\n", s.trim().as_bytes());
+        }
+        if let Some(s) = self.get(OptionKey::BootMarker) {
+            h = fnv_term(h, b"kiseki-boot-marker\n", s.trim().as_bytes());
+        }
+        h
+    }
+
     /// Parse an options file's text (`file` names it in diagnostics).
     ///
     /// Strict: every node is a known option name with exactly one string
@@ -522,6 +554,53 @@ impl BuildOptions {
         }
         v
     }
+}
+
+/// The bench options that change the image and so add a term to
+/// [`BuildOptions::image_build_hash`]. The other bench options do not change
+/// the bytes of an image that builds: `allow-placeholder` only lets a board
+/// with placeholders build (the board's content, placeholders included, is in
+/// the base hash), `opt-level` only checks the Cargo profile's level,
+/// `size-budget-pct` only moves a link-time size assertion.
+pub const IMAGE_BENCH_OPTIONS: &[OptionKey] = &[
+    OptionKey::TestPwmOutputs,
+    OptionKey::TestNeopixel,
+    OptionKey::BurstLimit,
+    OptionKey::StepMirror,
+    OptionKey::BootMarker,
+];
+
+/// `base` mixed with `salt` and `value` (FNV-1a 64): one bench term.
+fn fnv_term(base: u64, salt: &[u8], value: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in base.to_be_bytes().iter().chain(salt).chain(value) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// The device build hash of a test-PWM-output image: `base` mixed with the
+/// `KISEKI_TEST_PWM_OUTPUTS` spec (FNV-1a 64), so a host never takes it,
+/// whose PWM output indices are the test pins, for the board's normal image.
+pub fn test_pwm_outputs_hash(base: u64, spec: &str) -> u64 {
+    // The salt keeps the option's old name (`test-fans`, renamed 2026-12-04):
+    // changing it would change every test image's hash for no reason.
+    fnv_term(base, b"kiseki-test-fans\n", spec.trim().as_bytes())
+}
+
+/// The device build hash of a test-chain image: `base` mixed with the
+/// `KISEKI_TEST_NEOPIXEL` spec, as [`test_pwm_outputs_hash`].
+pub fn test_neopixel_hash(base: u64, spec: &str) -> u64 {
+    fnv_term(base, b"kiseki-test-neopixel\n", spec.trim().as_bytes())
+}
+
+/// The device build hash of a bench image with a hand-set burst step limit
+/// (`KISEKI_BURST_LIMIT=n`): `base` mixed with `n`, so a printer config's
+/// bring-up refuses the image instead of planning to a limit the board may
+/// not sustain.
+pub fn burst_limit_hash(base: u64, n: u32) -> u64 {
+    fnv_term(base, b"kiseki-burst-limit\n", &n.to_be_bytes())
 }
 
 /// The cargo features of a firmware build that are not a chip feature and

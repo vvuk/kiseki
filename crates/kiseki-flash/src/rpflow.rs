@@ -35,18 +35,16 @@ fn in_bootloader(m: impl Into<String>) -> Failure {
 
 /// The image's flash pages, checked against the board file's flash before
 /// anything is touched.
-pub(crate) fn load(p: &FlashPlan, env: &mut dyn Env) -> Result<RpImage, Failure> {
+/// `elf`: the image file's bytes, read once by [`crate::flash`].
+pub(crate) fn load(p: &FlashPlan, elf: &[u8]) -> Result<RpImage, Failure> {
     let t = &p.target;
     let refuse =
         |e: String| Failure::refused(format!("{}: {e}. Nothing was touched", t.elf.display()));
-    let elf = env.read_image(&t.elf).map_err(|e| {
-        Failure::refused(format!("cannot read the image: {e}. Nothing was touched"))
-    })?;
-    let pages = kiseki_uf2::rp2040_pages(&elf).map_err(refuse)?;
+    let pages = kiseki_uf2::rp2040_pages(elf).map_err(refuse)?;
     let sectors = crate::picoboot::client::sectors(&pages, t.flash_end)
         .map_err(refuse)?
         .len();
-    let (uf2, _) = kiseki_uf2::rp2040_uf2(&elf).map_err(refuse)?;
+    let (uf2, _) = kiseki_uf2::rp2040_uf2(elf).map_err(refuse)?;
     Ok(RpImage {
         pages,
         uf2,

@@ -67,10 +67,13 @@ impl From<String> for Stop {
 fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let a = args::parse(argv)?;
     plan::check_env(std::env::vars())?;
+    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    if let Some(elf) = &a.elf {
+        return flash_only(&a, &cwd, elf);
+    }
     // The checkout this tool was built from holds fw/ and configs/.
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
-    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let removed = plan::shaping_removed(std::env::vars());
     if !removed.is_empty() {
         eprintln!(
@@ -101,4 +104,43 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     });
     run::run(&p, &repo, out.as_deref())?;
     Ok(fp)
+}
+
+/// `--flash --elf FILE`: no checkout, no cargo. Boards resolve against the
+/// nearest `configs/boards` above the input (then the caller's directory),
+/// the ELF's identity is checked before the flash plan is made.
+fn flash_only(
+    a: &args::Args,
+    cwd: &std::path::Path,
+    elf: &str,
+) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
+    let abs = |s: &str| {
+        let p = PathBuf::from(s);
+        if p.is_absolute() { p } else { cwd.join(p) }
+    };
+    let input = abs(&a.input);
+    let input_dir = input.parent().map(PathBuf::from).unwrap_or_default();
+    let root = plan::find_root(&[&input_dir, cwd]).unwrap_or_else(|| cwd.to_path_buf());
+    let at = plan::Where {
+        repo: std::fs::canonicalize(&root).unwrap_or(root),
+        cwd: cwd.to_path_buf(),
+        target_dir: None,
+    };
+    let p = plan::into_prebuilt(plan::plan(a, &at)?, abs(elf));
+    let identity = flash::check_elf(&p);
+    if a.print {
+        print!("{}", p.describe_prebuilt());
+    }
+    let line = identity.map_err(Stop::Flash)?;
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build("--elf needs --flash".into()));
+    };
+    let fp = flash::plan(&p, f).map_err(Stop::Flash)?;
+    if a.print {
+        print!("{line}");
+        print!("{}", fp.describe());
+        return Ok(None);
+    }
+    print!("{line}");
+    Ok(Some(fp))
 }

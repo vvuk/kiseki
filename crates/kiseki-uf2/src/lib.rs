@@ -41,13 +41,13 @@ pub const FAMILY_RP2040: u32 = 0xE48B_FF56;
 pub const RP2040_FLASH: (u32, u32) = (0x1000_0000, 16 * 1024 * 1024);
 
 fn u16_at(b: &[u8], o: usize) -> Result<u16, String> {
-    b.get(o..o + 2)
+    b.get(o..o.saturating_add(2))
         .map(|s| u16::from_le_bytes([s[0], s[1]]))
         .ok_or_else(|| format!("ELF truncated at {o}"))
 }
 
 fn u32_at(b: &[u8], o: usize) -> Result<u32, String> {
-    b.get(o..o + 4)
+    b.get(o..o.saturating_add(4))
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
         .ok_or_else(|| format!("ELF truncated at {o}"))
 }
@@ -75,23 +75,40 @@ pub fn load_segments(elf: &[u8]) -> Result<Vec<Segment>, String> {
     }
     let mut out = Vec::new();
     for i in 0..phnum {
-        let h = phoff + i * phentsize;
+        let h = i
+            .checked_mul(phentsize)
+            .and_then(|o| o.checked_add(phoff))
+            .ok_or_else(|| format!("program header {i} is outside the file"))?;
+        let field = |k: usize| u32_at(elf, h.saturating_add(k));
         let (ty, off, paddr, filesz) = (
-            u32_at(elf, h)?,
-            u32_at(elf, h + 4)? as usize,
-            u32_at(elf, h + 12)?,
-            u32_at(elf, h + 16)? as usize,
+            field(0)?,
+            field(4)? as usize,
+            field(12)?,
+            field(16)? as usize,
         );
         if ty != 1 || filesz == 0 {
             continue;
         }
         let bytes = elf
-            .get(off..off + filesz)
+            .get(off..off.saturating_add(filesz))
             .ok_or_else(|| format!("segment {i} runs past the end of the file"))?;
         out.push((paddr, bytes.to_vec()));
     }
     if out.is_empty() {
         return Err("no loadable segment".into());
+    }
+    // Two segments that would write the same flash bytes: which one wins
+    // would decide what is written, so neither is.
+    let mut spans: Vec<(u64, u64)> = out
+        .iter()
+        .map(|(a, b)| (u64::from(*a), u64::from(*a) + b.len() as u64))
+        .collect();
+    spans.sort_unstable();
+    if let Some(w) = spans.windows(2).find(|w| w[1].0 < w[0].1) {
+        return Err(format!(
+            "loadable segments overlap at physical address {:#010x} (bytes {:#x}..{:#x} and {:#x}..{:#x})",
+            w[1].0, w[0].0, w[0].1, w[1].0, w[1].1
+        ));
     }
     Ok(out)
 }
@@ -320,6 +337,24 @@ mod tests {
         e[h + 12..h + 16].copy_from_slice(&0x2000_0000u32.to_le_bytes());
         e.extend_from_slice(&data);
         e
+    }
+
+    /// Two segments over the same flash bytes are refused (which one wins
+    /// would decide what is written; review of ksk-uxyw, finding 5);
+    /// adjacent ones are fine; a header table past the end is an error.
+    #[test]
+    fn overlapping_segments_are_refused() {
+        let e = elf(&[(0x1000_0000, vec![1; 32]), (0x1000_0010, vec![2; 8])]);
+        let m = load_segments(&e).unwrap_err();
+        assert!(m.contains("overlap at physical address 0x10000010"), "{m}");
+        // Listed in the other order: the same.
+        let e = elf(&[(0x1000_0010, vec![2; 8]), (0x1000_0000, vec![1; 32])]);
+        assert!(load_segments(&e).unwrap_err().contains("overlap"));
+        let e = elf(&[(0x1000_0000, vec![1; 16]), (0x1000_0010, vec![2; 8])]);
+        assert_eq!(load_segments(&e).unwrap().len(), 2);
+        let mut e = elf(&[(0x1000_0000, vec![1; 16])]);
+        e[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(load_segments(&e).is_err());
     }
 
     #[test]

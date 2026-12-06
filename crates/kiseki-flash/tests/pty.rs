@@ -165,6 +165,7 @@ fn target(id: &str) -> Target {
         build_hash: NEW,
         can_interface: None,
         can_bitrate: None,
+        prebuilt: false,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,
     }

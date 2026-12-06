@@ -34,6 +34,7 @@ pub mod image;
 pub mod katapult;
 mod katflow;
 pub mod picoboot;
+mod private;
 pub mod probe;
 mod rpflow;
 pub mod usb;
@@ -164,6 +165,10 @@ pub struct Target {
     pub can_interface: Option<String>,
     /// The config's CAN bit rate (`bitrate=`), for discovery timeouts.
     pub can_bitrate: Option<u32>,
+    /// The image was not built by this run (`cargo build-fw --flash --elf`):
+    /// [`flash`] first reads its build identity and checks it against
+    /// `build_hash` ([`check_prebuilt`]), before anything is touched.
+    pub prebuilt: bool,
 }
 
 /// What the user asked for (the flags of the flash step).
@@ -263,6 +268,39 @@ pub enum Finding {
         /// Its CAN UUID, wire order.
         uuid: [u8; 6],
     },
+}
+
+/// The checks of a prebuilt image before anything is touched: the build
+/// identity in its bytes (its [`image::BUILD_HASH_SYMBOL`] static, read from
+/// the flat image from its lowest load address at the static's load address,
+/// [`image::build_hash`]) must be the build hash this config and device
+/// resolve to, and the image must start at the application start (so that
+/// flat image is the one written) and fit the flash. `Ok` is the ELF's hash.
+pub fn check_prebuilt(t: &Target, elf: &[u8]) -> Result<u64, Failure> {
+    let path = t.elf.display();
+    let who = match &t.device {
+        Some(d) => format!("device `{d}` (board {})", t.board),
+        None => format!("board {}", t.board),
+    };
+    let hash = image::build_hash(elf).map_err(|e| {
+        Failure::refused(format!(
+            "{path} carries no build identity: {e}. Only an image built by `cargo build-fw` \
+             with the build-identity static can be flashed with --elf; rebuild it. \
+             Nothing was sent to the board."
+        ))
+    })?;
+    if hash != t.build_hash {
+        return Err(Failure::refused(format!(
+            "{path} was built with build hash {hash:#018x}, but {who} resolves to build hash \
+             {:#018x} from this config: it is the image of another device, board or link, or \
+             was built from a different config or options. Build it for {who} from the same \
+             config (and flags) and copy that ELF. Nothing was sent to the board.",
+            t.build_hash
+        )));
+    }
+    image::flat_binary(elf, t.app_start, t.flash_end)
+        .map_err(|e| Failure::refused(format!("{path}: {e}. Nothing was sent to the board.")))?;
+    Ok(hash)
 }
 
 /// The resolved flash step: what [`flash`] will do. Printed by `--print`.
@@ -435,8 +473,13 @@ impl FlashPlan {
         }
         line("                (not checked: the confirmation is required; --yes answers it only with --probe)".into());
         line(format!(
-            "  write         {}",
-            self.download_command(&sel).render()
+            "  write         {}{}",
+            self.download_command(&sel).render(),
+            if t.prebuilt {
+                " (run on a private copy of the bytes checked at the start, not on this path)"
+            } else {
+                ""
+            }
         ));
         line(format!(
             "  reset         {}",

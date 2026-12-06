@@ -370,26 +370,16 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's, + `KISEKI_TEST_PWM_OUTPUTS` in a test-PWM-output image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image, + `KISEKI_BURST_LIMIT` in a bench image with a hand-set step limit), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's + a term per bench option that changes the image: `BuildOptions::image_build_hash`), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
         {
             // The base (board and link) with the firmware-shaping options
-            // folded in (`BuildOptions::build_hash`), then the bench terms.
-            // Cargo features other than the chip's (`watchdog-test`,
-            // `bench-stream`, ...) are folded in too: such an image is not
-            // the config's.
+            // and the cargo features other than the chip's (`watchdog-test`,
+            // `bench-stream`, ...) folded in, then the bench terms
+            // (`test-pwm-outputs`, `burst-limit`, `boot-marker`, ...): such
+            // an image is not the config's. The function `cargo build-fw`
+            // computes the hash it expects with.
             let features = extra_features(std::env::vars(), &chip_feats);
-            let base = opts.build_hash_with_features(device.build_hash(), &features);
-            let h = opt(OptionKey::TestPwmOutputs).map_or(base, |spec| {
-                kiseki_fw_support::tables::test_pwm_outputs_hash(base, &spec)
-            });
-            let h = opt(OptionKey::TestNeopixel).map_or(h, |spec| {
-                kiseki_fw_support::tables::test_neopixel_hash(h, &spec)
-            });
-            // Validated further down (bench images only, 1..=25); an
-            // unparsable value fails there.
-            opt(OptionKey::BurstLimit)
-                .and_then(|v| v.parse::<u32>().ok())
-                .map_or(h, |n| kiseki_fw_support::step::burst_limit_hash(h, n))
+            opts.image_build_hash(device.build_hash(), &features)
         }
     );
     let _ = writeln!(

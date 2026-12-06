@@ -243,6 +243,10 @@ history at revision `d90c92ab`.
     into it or the user named it; ambiguity refuses;
   - success only when the board answers under its new id with the build
     hash just built;
+  - `--flash` builds first; amended (user, 2026-12-05): `--flash --elf FILE`
+    flashes a prebuilt image, because the image carries its build hash
+    (`IMAGE_BUILD_HASH`), checked against the config's before anything is
+    touched and again at the come-back;
   - `uid_hash` is fasthash64 of the chip id, whose low 6 bytes are the
     chip's Katapult CAN UUID; Katapult's bus-wide clear is never sent;
   - USB access is through `nusb` (no C libusb).

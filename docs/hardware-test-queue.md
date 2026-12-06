@@ -90,7 +90,10 @@ the build-option check (it reports only the board and link): the first
 `--config` bring-up with it is refused ("predates build-option checking"); build
 and flash the config's image once with `cargo build-fw`. Cargo features
 (`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
-the hash too, so a config always refuses a test or bench image.
+the hash too, and so are the bench options that change the image
+(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+`boot-marker`; since the review of ksk-uxyw), so a config always refuses a test
+or bench image.
 
 **Escape hatch for tests that deliberately run a config against another image**
 (a test or bench image, or an image built for other options, as test 91 does to

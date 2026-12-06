@@ -212,6 +212,9 @@ struct CanEnv {
     /// Interrupted once the Kiseki device has left the bus (the bootloader request was sent).
     interrupt_after_reset: bool,
     elf: Vec<u8>,
+    /// What the image file holds after the first read, and the reads.
+    elf_later: Option<Vec<u8>>,
+    reads: std::cell::Cell<usize>,
 }
 
 impl CanEnv {
@@ -225,6 +228,8 @@ impl CanEnv {
             interrupt_after_blocks: None,
             interrupt_after_reset: false,
             elf: crate::image::tests::elf(&[(START, &image())]),
+            elf_later: None,
+            reads: std::cell::Cell::new(0),
         }
     }
     fn said(&self, p: &str) -> bool {
@@ -287,7 +292,11 @@ impl Env for CanEnv {
         }))
     }
     fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
-        Ok(self.elf.clone())
+        let n = self.reads.replace(self.reads.get() + 1);
+        Ok(match (&self.elf_later, n) {
+            (Some(later), 1..) => later.clone(),
+            _ => self.elf.clone(),
+        })
     }
 }
 
@@ -306,6 +315,7 @@ fn target(iface: &str) -> Target {
         build_hash: NEW,
         can_interface: Some(iface.into()),
         can_bitrate: None,
+        prebuilt: false,
         app_start: START,
         flash_end: 0x0802_0000,
     }
@@ -655,4 +665,75 @@ fn wait_timeout_names_computed_uuid() {
         r.message
     );
     assert!(r.message.contains("090909090909"), "{}", r.message);
+}
+
+/// `cargo build-fw --flash --elf` on CAN: the prebuilt image's identity is
+/// checked before the bus is touched; a matching one flashes as usual.
+fn run_prebuilt(e: &mut CanEnv) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(
+        Target {
+            prebuilt: true,
+            ..target("vcan-test0")
+        },
+        Request::default(),
+    )?;
+    p.timeouts.come_back = Duration::from_secs(3);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    flash(&p, e)
+}
+
+#[test]
+fn prebuilt_image_flashes_by_the_computed_uuid() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    e.elf = crate::image::tests::firmware_elf(START, &image(), NEW);
+    let r = run_prebuilt(&mut e);
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("came back as tool")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    let mut want = image();
+    want[16..24].copy_from_slice(&NEW.to_le_bytes());
+    let n = e.b.node.lock().unwrap();
+    assert_eq!(n.dev.image(want.len()), want.as_slice());
+    assert!(n.dev.completed);
+}
+
+#[test]
+fn prebuilt_image_of_another_device_is_refused_before_the_bus() {
+    // The `main` image (another hash) given for the `tool` device.
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    e.elf = crate::image::tests::firmware_elf(START, &image(), OLD);
+    let err = run_prebuilt(&mut e).unwrap_err();
+    assert_eq!(err.kind, ExitKind::Refused);
+    assert!(err.message.contains("0x000000000bad0001"), "{err}");
+    assert!(err.message.contains("0x00000000600d0002"), "{err}");
+    assert!(err.message.contains("device `tool`"), "{err}");
+    assert!(e.log.is_empty(), "{:#?}", e.log);
+    let n = e.b.node.lock().unwrap();
+    assert!(n.dev.commands.is_empty());
+    drop(n);
+    // The Kiseki device was never reset: it is still on the bus.
+    assert!(
+        !e.b.devices.lock().unwrap().first().unwrap().is_finished(),
+        "the device was reset"
+    );
+}
+
+/// The image file replaced after the check: read once, the checked bytes
+/// are what the CAN bootloader receives (review of ksk-uxyw, finding 1).
+#[test]
+fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    e.elf = crate::image::tests::firmware_elf(START, &image(), NEW);
+    let other: Vec<u8> = image().iter().map(|b| b ^ 0x5a).collect();
+    e.elf_later = Some(crate::image::tests::firmware_elf(START, &other, NEW));
+    let r = run_prebuilt(&mut e);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(e.reads.get(), 1);
+    let mut want = image();
+    want[16..24].copy_from_slice(&NEW.to_le_bytes());
+    let n = e.b.node.lock().unwrap();
+    assert_eq!(n.dev.image(want.len()), want.as_slice());
 }

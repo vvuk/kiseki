@@ -276,7 +276,7 @@ cargo build-fw <board> --board [build flags] --flash --port TTY|--uuid U|--usb-p
 
 | question | proposal |
 |---|---|
-| build-then-flash only? | yes: `--flash` always builds first (cargo is a no-op when nothing changed); the hash compared after the flash is the one this run computed. No `--flash-only IMAGE` (an image without its options cannot be checked). PROPOSED |
+| build-then-flash only? | yes: `--flash` always builds first (cargo is a no-op when nothing changed); the hash compared after the flash is the one this run computed. No `--flash-only IMAGE` (an image without its options cannot be checked). Amended 2026-12-05: `--flash --elf FILE` flashes a prebuilt image whose embedded build hash matches the config's (section 15) |
 | generic board | allowed, but only with an explicit selector (no config id to look for); success = the board answers Identify on that path with the image's build hash |
 | several devices | one device per run until slice 5; then `--device all` (or a list): devices flashed **one at a time**, CAN nodes first, then USB, each verified before the next, stop at the first failure; the safety check runs for all of them before the first is touched (as bring-up does) |
 | dry run | `--print` with `--flash`: the build plan plus the flash plan (device, how it will be found, method, selector, what will be checked), touches nothing; with `--probe-board` it also runs Identify and the state reads, still no reset |
@@ -363,6 +363,8 @@ tool).
 6. **Build-then-flash only.** (a) `--flash` always builds; (b) also
    `--flash-only IMAGE`. Recommend (a): the hash checked afterwards is the
    one this run computed; a bench `kiseki-cli flash ELF` can come later.
+   Amended by the user 2026-12-05: `--flash --elf FILE` is allowed, since
+   the image carries its build hash and keeps both checks (section 15).
 7. **First slice.** (a) probe-rs first (works today on the SKR + J-Link);
    (b) Katapult USB first (the user-facing path). Recommend (a): the
    framework, safety checks and verify land on a method already proven.
@@ -728,3 +730,104 @@ Not shown without hardware (tests 236 to 238): every CAN fact in
 GET_CANBUS_ID, questions 7 to 10), that the EBB36's Katapult runs FDCAN at
 1 Mbit/s (test 88), that `uid_hash`'s low 6 bytes are the UUID a real
 Katapult reports, timing of a flash over CAN.
+
+## 15. Flashing a prebuilt image (ksk-uxyw, simulator and fakes only, NOT on hardware)
+
+`cargo build-fw <printer.kdl> --device D --flash --elf FILE` (or
+`<board> --board ... --flash --elf FILE`) flashes an image built earlier,
+typically on another machine: the printer host that cannot build gets the
+`kiseki-fwbuild` binary, `configs/` and the ELF (user decision 2026-12-05,
+amending decision 6).
+
+**The image's identity.** Each firmware crate (`kiseki-fw-stm32`,
+`kiseki-fw-rp`, `main.rs`) has `static IMAGE_BUILD_HASH: u64 =
+board::BOARD_HASH`, and builds its `CoreConfig::board_hash` from
+`*core::hint::black_box(&IMAGE_BUILD_HASH)`, so the static stays in flash
+as 8 little-endian bytes with a symbol, without `unsafe`, and the value
+Identify reports is the one stored. Before this the hash was only an
+inline constant: split in literal pools on thumbv6m, `movw`/`movt`
+immediates on the H723, not readable. `kiseki_flash::image::build_hash`
+finds the symbol in the ELF symbol table (a defined `STT_OBJECT`: the
+plain name, or rustc's v0 or legacy mangling of `IMAGE_BUILD_HASH` at the
+root of `kiseki_fw_stm32` or `kiseki_fw_rp`; exactly one, 8 bytes), maps
+its address through the one `PT_LOAD` segment whose file bytes hold it to
+its load address, and reads the 8 bytes there in the flat image (the
+bytes written). `kiseki_uf2::load_segments` refuses segments whose load
+ranges overlap, so the flat image does not depend on segment order.
+Cost: 16 bytes of flash on the EBB36 `release-small` image (measured
+before logging was off by default: 107 312 -> 107 328 bytes of 131 072);
+with logging off (ksk-npum) the Trident `tool` image is 88 528 bytes of
+flash (text 88 360 + data 168). No wire or evaluator change.
+
+**The run.** `--elf` requires `--flash`; `--out` and `--clippy` are
+refused with it; `--features` and `--set` are taken: the cargo features
+are in the hash, and so is each `--set` option that changes the image
+(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+`boot-marker`; `BuildOptions::image_build_hash`, the function both build
+scripts use; `allow-placeholder`, `opt-level`, `size-budget-pct` change no
+byte and stay out). The `--elf` path never looks for the checkout, never
+runs cargo (no `cargo metadata`), and uses as its root the directory found
+by `plan::find_root`: the nearest ancestor of the input file's directory,
+then of the working directory, that holds `configs/boards` (else the
+working directory). The root serves board mode's lookup by id and the
+`board` option's text; a printer config's boards are found as for a build.
+The build hash holds the board's content and link, not its name or path,
+so where a board file lies never changes it. The plan
+is the build's (`plan::plan`) with the ELF in place of the build output
+and no UF2 (`plan::into_prebuilt`). `flash::check_elf` then reads the file
+and calls `kiseki_flash::check_prebuilt` (hash equal to the plan's, and
+`image::flat_binary`: starts at the application start, fits the flash);
+a failure is a refusal (exit 2) naming both hashes. That read is only the
+early refusal. The flash plan's own refusals follow, then the flow:
+`kiseki_flash::flash` reads the file once, first thing, and
+`Target::prebuilt` makes it run `check_prebuilt` on those bytes before the
+identity locks, the board, a probe or a bus is touched. Every method
+writes exactly those bytes: Katapult (USB and CAN) and `rp2040-rom` (the
+PICOBOOT pages and the `--uf2-dir` UF2) take the buffer, and probe-rs is
+given a private copy (`private::PrivateCopy`: a new mode-0700 directory
+under the temp directory, the file created exclusively with mode 0600),
+never the user's path, so replacing the file after the check changes
+nothing written. The copy is made just before `probe-rs download` (after
+Identify, the state checks and any confirmation) and removed right after
+it, before the reset: while probe-rs runs a signal is held until the tool
+is reaped, so the copy is removed then too. Only a kill that cannot be
+caught (SIGKILL, power loss) during the download leaves it behind, as
+`<temp dir>/kiseki-flash-<pid>-<random>/`. Everything after is
+unchanged, including the come-back check, whose hash is the plan's (equal
+to the ELF's). `--print --elf` prints the resolved board, options, expected
+hash, the ELF's hash and the flash plan (probe-rs's write line says it runs
+on the private copy); a mismatch prints the plan and exits 2.
+
+**Limitation: the device id.** The id (`device-id`) is not in the build
+hash (the host checks it on its own). Two devices on the same board file
+and link with the same options have equal hashes, so the image built for
+one passes `check_prebuilt` for the other; it is written, and the
+come-back check fails (no device answers under the expected id). Same
+board and options, so electrically harmless; not changed (no hash change
+for it).
+
+Tests: `image.rs` (symbol forms, longer or foreign identifiers that are
+not it, undefined/section/function symbols, no symbol table, outside every
+segment, in two segments, a load address other than the virtual one read
+from the flat image, overlapping segments, every truncation without a
+panic); `kiseki-uf2` (overlapping segments refused); `private.rs` (the
+copy's bytes, modes, removal); the `*_replaced_after_the_check_*` tests
+of Katapult USB, CAN, RP2040 and probe-rs (a file whose content changes
+after the first read: read once, the checked bytes written; probe-rs gets
+a removed private copy); `kiseki-fwbuild` `tests/printer.rs` (each bench
+option that changes the image: the plan's hash equals the build script's
+from the options file and is its own);
+`tests_katapult.rs`, `tests_can.rs`, `tests_rp2040.rs`, `tests.rs`
+(`prebuilt_*`: a matching image flashes and comes back over Katapult USB,
+Katapult CAN and the RP2040 ROM; another build's image, no identity, the
+wrong start address and a missing file are refused with nothing logged,
+no Katapult command, no reset, the CAN device still on the bus);
+`kiseki-fwbuild` `tests/elf.rs` (arguments, a deployed tree without `fw/`
+hashes as the checkout for both Trident devices and board mode by id, the
+check against the plan, the binary's `--print` from a deployed tree with
+`CARGO` pointing nowhere: a match exits 0, the `main` ELF for `tool`
+exits 2). Checked by hand: the real EBB36 (`release-small`) and Octopus
+H723 images built by `cargo build-fw --out` match from a copied `configs/`
+tree, and the `main` image is refused for `tool`.
+
+Not shown without hardware: flashing from the CM5 (hwtest 268).

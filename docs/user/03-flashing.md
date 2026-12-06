@@ -35,7 +35,8 @@ References: [`fw/README.md`](../../fw/README.md),
 4. **Warns** before the reset: the drivers release, and **an unbraked Z
    drops**.
 5. **Writes and verifies**, then succeeds only when the board answers
-   under its id with the build hash just built.
+   under its id with the build hash just built (with `--elf`, the
+   prebuilt image's).
 
 When the board's identity cannot be checked (a board already in its
 bootloader, a probe whose chip ID could not be read), the tool says so and
@@ -56,6 +57,7 @@ together with `--yes`, or a question on a terminal.
 | `--accept-unknown-state` | flash although the board's state could not be read |
 | `--yes` | answer the confirmation |
 | `--dead-board` | the board need not answer (blank or crashed image) |
+| `--elf FILE` | flash this prebuilt image instead of building ([below](#flashing-a-prebuilt-image-on-the-printer-host)) |
 
 Exit status: 0 flashed and checked; 1 failed after the board was touched
 (the message says in what state); 2 refused before anything was touched;
@@ -64,6 +66,60 @@ run again). Ctrl-C stops between blocks or sectors and leaves the board in
 its bootloader; with probe-rs the first Ctrl-C lets the running write
 finish and stops before the reset, a second stops it at once. The
 bootloader itself is never written.
+
+## Flashing a prebuilt image on the printer host
+
+A printer host that cannot build (the Trident's Pi) flashes an image built
+elsewhere with `--flash --elf FILE`. It needs only the `kiseki-fwbuild`
+binary (built for its CPU), the `configs/` tree and the ELF: no `fw/`, no
+cargo, no checkout.
+
+```sh
+# on the machine that builds: the image, copied as <config>-<device>.elf
+cargo build-fw configs/printers/trident-octopus-ebb36.kdl --device tool --out dist/
+cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36 -p kiseki-fwbuild
+# copy target/aarch64-unknown-linux-gnu/release/kiseki-fwbuild, configs/ and
+# dist/*.elf to the printer host; there:
+./kiseki-fwbuild configs/printers/trident-octopus-ebb36.kdl --device tool \
+    --flash --elf dist/trident-octopus-ebb36-tool.elf --print   # plan and the ELF's hash; touches nothing
+./kiseki-fwbuild configs/printers/trident-octopus-ebb36.kdl --device tool \
+    --flash --elf dist/trident-octopus-ebb36-tool.elf
+```
+
+The options are resolved from the config exactly as for a build, and
+before anything is touched the build hash the ELF carries must be the one
+they give. Another device's image (the `main` ELF given for `tool`), an
+image of another board or link, or one built from a changed config or with
+other `--features`, or other `--set` options that change the image
+(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+`boot-marker`), is refused (exit 2) with both hashes named.
+An ELF without a build identity (built before 2026-12-05, or not Kiseki's)
+is refused: rebuild it. An image built for another bootloader offset, or
+whose loadable segments overlap, is refused. Then the flash runs as above:
+the same locks, state checks, refusals, warning and come-back check against
+the ELF's hash. The file is read once, at the start: what was checked is
+what is written, even if the file is replaced while the run waits (probe-rs
+is given a private copy of those bytes). For the Eddy USB the UF2 is made
+from the ELF in memory.
+
+Logging on or off is in the hash, the `DEFMT_LOG` level is not: a
+logging-on image built by hand at `debug` passes the check for the `info`
+image `cargo build-fw` makes (see [building](02-building-firmware.md)).
+
+The device id is not in the build hash: two devices on the same board file
+and link with the same options (each with its own `id=`) have the same
+hash, so the image of one passes the check for the other. It is written,
+and the come-back check then fails (the board answers under the other id);
+flash the right ELF.
+
+What makes the hashes match is the board file's content, the link and the
+options the config gives: not the board's name or where its file lies.
+Boards are found as for a build: beside the config, in `boards/` or
+`../boards`, or with `--board-dir`. Board mode by id (`<board> --board`)
+looks the board up in the nearest `configs/boards` above the input, then
+above the current directory.
+
+`--elf` needs `--flash`; `--out` and `--clippy` do not go with it.
 
 ## Katapult over USB (SKR Mini, Octopus)
 

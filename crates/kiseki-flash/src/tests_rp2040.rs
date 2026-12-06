@@ -29,9 +29,11 @@ const OLD: u64 = 0x77;
 const BASE: u32 = 0x1000_0000;
 const FLASH: usize = 2 * 1024 * 1024;
 
+/// The image, with its build identity (a prebuilt run reads it; the other
+/// runs ignore it).
 fn elf() -> Vec<u8> {
     let d: Vec<u8> = (0..9000u32).map(|i| (i * 31 % 253) as u8).collect();
-    crate::image::tests::elf(&[(BASE, &d)])
+    crate::image::tests::firmware_elf(BASE, &d, HASH)
 }
 
 fn ident(id: &str, hash: u64, schema: u64) -> Identity {
@@ -89,6 +91,9 @@ struct RFake {
     uf2_vanish_after_write: bool,
     uf2_fail_mid_write: bool,
     entry: Result<BootloaderKind, String>,
+    /// What the image file holds after the first read, and the reads.
+    elf_later: Option<Vec<u8>>,
+    reads: std::cell::Cell<usize>,
 }
 
 impl RFake {
@@ -118,6 +123,8 @@ impl RFake {
             uf2_vanish_after_write: false,
             uf2_fail_mid_write: false,
             entry: Ok(BootloaderKind::RomUsb),
+            elf_later: None,
+            reads: std::cell::Cell::new(0),
         }
     }
     fn blank_in_bootsel() -> Self {
@@ -344,7 +351,11 @@ impl Env for RFake {
         Ok(())
     }
     fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
-        Ok(elf())
+        let n = self.reads.replace(self.reads.get() + 1);
+        Ok(match (&self.elf_later, n) {
+            (Some(later), 1..) => later.clone(),
+            _ => elf(),
+        })
     }
     fn hold_interrupts(&mut self, on: bool) {
         self.s.borrow_mut().log.push(format!("hold {on}"));
@@ -366,6 +377,7 @@ fn target() -> Target {
         build_hash: HASH,
         can_interface: None,
         can_bitrate: None,
+        prebuilt: false,
         app_start: BASE,
         flash_end: BASE + FLASH as u32,
     }
@@ -910,4 +922,64 @@ fn a_transfer_timeout_resets_the_interface_before_giving_up() {
     assert!(e.message.contains("PARTIAL"), "{e}");
     assert_eq!(f.rom().resets, 1);
     assert!(!f.rom().rebooted, "never rebooted after a failure");
+}
+
+/// `cargo build-fw --flash --elf` for the Eddy USB: a matching prebuilt image
+/// flashes as usual, the image of another build is refused before the
+/// bootloader request.
+#[test]
+fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = RFake::new();
+    let p = plan(
+        Target {
+            prebuilt: true,
+            ..target()
+        },
+        Request::default(),
+    )
+    .unwrap();
+    let ok = flash(&p, &mut f).unwrap();
+    assert!(ok.contains("came back"), "{ok}");
+    assert_eq!(f.running(), Some(HASH));
+
+    let mut f = RFake::new();
+    let p = plan(
+        Target {
+            prebuilt: true,
+            build_hash: 0x4242,
+            ..target()
+        },
+        Request::default(),
+    )
+    .unwrap();
+    let e = flash(&p, &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("0x123456789abcdef0"), "{e}");
+    assert!(e.message.contains("0x0000000000004242"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    assert!(f.rom().commands.is_empty());
+}
+
+/// The image file replaced after the check: read once, the checked bytes
+/// are the pages written (review of ksk-uxyw, finding 1).
+#[test]
+fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = RFake::new();
+    let d: Vec<u8> = (0..9000u32).map(|i| (i * 7 % 251) as u8).collect();
+    f.elf_later = Some(crate::image::tests::firmware_elf(BASE, &d, HASH));
+    let p = plan(
+        Target {
+            prebuilt: true,
+            ..target()
+        },
+        Request::default(),
+    )
+    .unwrap();
+    let ok = flash(&p, &mut f).unwrap();
+    assert!(ok.contains("came back"), "{ok}");
+    assert_eq!(f.reads.get(), 1);
+    // Every page of the checked image is in flash.
+    assert_eq!(f.running(), Some(HASH));
 }

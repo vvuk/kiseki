@@ -463,25 +463,6 @@ impl BurstCost {
     }
 }
 
-/// The device build hash of a bench image with a hand-set burst step limit
-/// (`KISEKI_BURST_LIMIT=n`): `base` mixed with `n` (FNV-1a 64), as
-/// `tables::test_pwm_outputs_hash`, so a printer config's bring-up refuses the image
-/// (`MachineError::BoardMismatch`) instead of planning to a limit the board may not
-/// sustain.
-pub fn burst_limit_hash(base: u64, n: u32) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in base
-        .to_be_bytes()
-        .iter()
-        .chain(b"kiseki-burst-limit\n")
-        .chain(n.to_be_bytes().iter())
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 /// Whether a motor's next sample (`steps`) joins its buffered `pending`
 /// steps in the same burst: nothing buffered, or the same direction. A
 /// sample in the other direction needs the buffered burst emitted first
@@ -1113,20 +1094,6 @@ mod tests {
         // SKR: 120 000 steps/s per motor = 1500 mm/s at 80 steps/mm.
         assert_eq!(max_step_rate(10_000, 12), 120_000);
         assert_eq!(c.sustained_pct(4, 14), 100);
-    }
-
-    /// A bench image with `KISEKI_BURST_LIMIT` reports a build hash of its
-    /// own (review of ksk-afus finding 7): a printer config's bring-up
-    /// refuses it; each limit differs from the others and from the base.
-    #[test]
-    fn burst_limit_image_has_its_own_hash() {
-        let base = 0x1234_5678_9abc_def0;
-        let h: Vec<u64> = (1..=25).map(|n| burst_limit_hash(base, n)).collect();
-        for (i, a) in h.iter().enumerate() {
-            assert_ne!(*a, base);
-            assert!(h.iter().skip(i + 1).all(|b| b != a));
-        }
-        assert_ne!(burst_limit_hash(base, 5), burst_limit_hash(base ^ 1, 5));
     }
 
     /// Run `samples` (motor, steps) through the shipped [`StepBuffer`] and

@@ -44,6 +44,7 @@ fn target(id: &str) -> Target {
         build_hash: HASH,
         can_interface: None,
         can_bitrate: None,
+        prebuilt: false,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,
     }
@@ -99,6 +100,14 @@ struct Fake {
     interactive: bool,
     answer: bool,
     log: Log,
+    /// At the first probe listing (after the check): this file gets these
+    /// bytes (the user replaces the image).
+    replace: Option<(PathBuf, Vec<u8>)>,
+    /// What the download's ELF argument held when probe-rs ran.
+    downloaded: Option<(PathBuf, Vec<u8>)>,
+    /// Private copies (this process's `kiseki-flash-<pid>-*` directories)
+    /// seen at each probe-rs call before the download, and at the reset.
+    copies_seen: Vec<(String, usize)>,
 }
 
 impl Fake {
@@ -118,6 +127,9 @@ impl Fake {
             interactive: false,
             answer: false,
             log: Rc::new(RefCell::new(Vec::new())),
+            replace: None,
+            downloaded: None,
+            copies_seen: Vec::new(),
         }
     }
     fn log(&self) -> Vec<String> {
@@ -191,7 +203,13 @@ impl Env for Fake {
     }
     fn run(&mut self, cmd: &ExtCommand, _t: std::time::Duration) -> Result<Option<i32>, String> {
         self.log.borrow_mut().push(format!("run {}", cmd.render()));
+        self.copies_seen
+            .push((cmd.args[0].clone(), private_copies()));
         if cmd.args[0] == "download" {
+            if let Some(a) = cmd.args.last() {
+                let path = PathBuf::from(a);
+                self.downloaded = Some((path.clone(), std::fs::read(&path).unwrap_or_default()));
+            }
             return Ok(Some(self.download));
         }
         if self.reset == 0 {
@@ -213,6 +231,11 @@ impl Env for Fake {
                 None => (Some(1), String::new()),
             });
         }
+        self.copies_seen
+            .push((cmd.args[0].clone(), private_copies()));
+        if let Some((path, bytes)) = self.replace.take() {
+            std::fs::write(path, bytes).unwrap();
+        }
         Ok((Some(0), self.probes.clone()))
     }
     fn interactive(&self) -> bool {
@@ -225,6 +248,20 @@ impl Env for Fake {
     fn say(&mut self, line: &str) {
         self.log.borrow_mut().push(format!("say {line}"));
     }
+}
+
+/// This process's private copy directories (`private::PrivateCopy`) that
+/// hold an `image.elf` now.
+fn private_copies() -> usize {
+    let tag = format!("kiseki-flash-{}-", std::process::id());
+    std::fs::read_dir(std::env::temp_dir())
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&tag))
+                .filter(|e| e.path().join("image.elf").exists())
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 fn run(t: Target, r: Request, f: &mut Fake) -> Result<String, Failure> {
@@ -1139,4 +1176,101 @@ fn identity_not_checked_shared_rule_matrix() {
             }
         }
     }
+}
+
+/// probe-rs with a prebuilt image (`--elf`): the ELF file is read and its
+/// identity checked before the board is opened or probe-rs runs.
+#[test]
+fn prebuilt_image_is_checked_before_probe_rs() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-prebuilt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("other.elf");
+    std::fs::write(
+        &path,
+        crate::image::tests::firmware_elf(0x0800_2000, &[3u8; 256], 0x99),
+    )
+    .unwrap();
+    let t = Target {
+        prebuilt: true,
+        elf: path.clone(),
+        ..target("a")
+    };
+    let mut f = Fake::new("a");
+    let e = run(t.clone(), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("0x0000000000000099"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    // A missing file: refused the same way.
+    let mut f = Fake::new("a");
+    let e = run(
+        Target {
+            elf: dir.join("missing.elf"),
+            ..t
+        },
+        probe_req(),
+        &mut f,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.contains("missing.elf"), "{e}");
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// probe-rs with a prebuilt image replaced after the check (while the run
+/// waits, before the write): probe-rs reads a private copy of the checked
+/// bytes, never the user's path, and the copy is gone afterwards (review of
+/// ksk-uxyw, finding 1).
+#[test]
+fn prebuilt_image_replaced_after_the_check_is_not_what_probe_rs_writes() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-replaced-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fw.elf");
+    let checked = crate::image::tests::firmware_elf(0x0800_2000, &[3u8; 256], HASH);
+    let other = crate::image::tests::firmware_elf(0x0800_2000, &[4u8; 256], 0x99);
+    std::fs::write(&path, &checked).unwrap();
+    let t = Target {
+        prebuilt: true,
+        elf: path.clone(),
+        ..target("a")
+    };
+    let mut f = Fake::new("a");
+    f.replace = Some((path.clone(), other.clone()));
+    let ok = run(t.clone(), probe_req(), &mut f).unwrap();
+    assert!(ok.contains("came back"), "{ok}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        other,
+        "the file was replaced"
+    );
+    let (written, bytes) = f.downloaded.clone().unwrap();
+    assert_ne!(written, path);
+    assert_eq!(bytes, checked);
+    assert!(!written.exists(), "the private copy is removed");
+    // Made just before the download, removed before the reset (review of
+    // ksk-uxyw, delta finding 2): none at the earlier probe-rs calls (probe
+    // list, UID read) nor at the reset; exactly one at the download.
+    let seen = f.copies_seen.clone();
+    assert!(
+        seen.iter().any(|(c, n)| c == "download" && *n == 1),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|(c, _)| c == "reset"), "{seen:?}");
+    assert!(
+        seen.iter().all(|(c, n)| c == "download" || *n == 0),
+        "{seen:?}"
+    );
+    // An image this run built: probe-rs is given the build output's path.
+    let mut f = Fake::new("a");
+    run(
+        Target {
+            prebuilt: false,
+            ..t
+        },
+        probe_req(),
+        &mut f,
+    )
+    .unwrap();
+    assert_eq!(f.downloaded.unwrap().0, path);
+    let _ = std::fs::remove_dir_all(&dir);
 }

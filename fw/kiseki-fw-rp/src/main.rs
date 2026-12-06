@@ -101,6 +101,13 @@ impl Led {
     }
 }
 
+/// The build hash as image metadata: a static the host's `cargo build-fw
+/// --flash --elf` finds by name in the ELF's symbol table and reads, so a
+/// prebuilt image is checked against the config it is flashed for before any
+/// board is touched (`docs/firmware-flash-proposal.md`, "Flashing a prebuilt
+/// image"). Read through `black_box` below so it stays in flash, no `unsafe`.
+static IMAGE_BUILD_HASH: u64 = board::BOARD_HASH;
+
 /// NVIC priority bits on the Cortex-M0+ (RP2040 datasheet 2.3.2: the two
 /// most significant bits of each 8-bit field, four levels).
 const PRIO_BITS: u8 = 2;
@@ -196,7 +203,7 @@ async fn main(_spawner: Spawner) {
     );
 
     let cfg = CoreConfig {
-        board_hash: board::BOARD_HASH,
+        board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
         link: kiseki_proto::LinkKind::Usb,
         tick_rate_hz: hal::TICK_HZ,
         motion_tick_ticks: motion::MOTION_TICK_TICKS,

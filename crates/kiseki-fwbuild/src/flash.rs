@@ -31,6 +31,7 @@ pub fn target(p: &Plan) -> Target {
         build_hash: p.build_hash,
         can_interface: f.can_interface.clone(),
         can_bitrate: f.can_bitrate,
+        prebuilt: p.prebuilt,
     }
 }
 
@@ -55,4 +56,18 @@ pub fn request(a: &FlashArgs) -> Request {
 /// before anything is built).
 pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
     kiseki_flash::plan(target(p), request(a))
+}
+
+/// `--elf`: the prebuilt image's identity against this plan, before anything
+/// is touched ([`kiseki_flash::check_prebuilt`]; the flash step checks it
+/// again). `Ok` is the line `--print` shows.
+pub fn check_elf(p: &Plan) -> Result<String, Failure> {
+    let bytes = std::fs::read(&p.elf).map_err(|e| Failure {
+        kind: kiseki_flash::ExitKind::Refused,
+        message: format!("{}: {e}. Nothing was sent to the board.", p.elf.display()),
+    })?;
+    let h = kiseki_flash::check_prebuilt(&target(p), &bytes)?;
+    Ok(format!(
+        "elf hash: {h:#018x}, the build hash this config resolves to: it may be flashed\n"
+    ))
 }

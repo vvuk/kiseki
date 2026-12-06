@@ -47,7 +47,7 @@ fn burst_limit_bench_image_is_refused() {
     // function): not the normal build's. A plain bench image (no
     // `KISEKI_BURST_LIMIT`) has the normal hash and brings up like a normal
     // one (hardware held off: drivers, heaters and fans off).
-    let sweep = kiseki_fw_support::step::burst_limit_hash(normal, 25);
+    let sweep = kiseki_board::build_options::burst_limit_hash(normal, 25);
     assert_ne!(sweep, normal);
     so.board_hash = vec![Some(sweep)];
     so.max_steps_per_tick = Some(25);

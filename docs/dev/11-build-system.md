@@ -92,10 +92,15 @@ file's hash combined with the name of the chosen link, because the input
 table and other indices depend on both. `kiseki-device board check FILE` prints
 the board hash and that base device build hash for each link. The hash an
 image reports folds the firmware-shaping build options on top
-(`BuildOptions::build_hash`, `docs/protocol.md`): the host computes the same
+(`BuildOptions::build_hash`, `docs/protocol.md`; a bench option that changes
+the image adds a term on top, `BuildOptions::image_build_hash`, which
+`cargo build-fw` uses too): the host computes the same
 value from the printer config with the function the tool derives its options
 with, so an image built with other options than the config asks for is refused
-at connect.
+at connect. The image also stores it as the static `IMAGE_BUILD_HASH` (the
+value Identify reports is read from it), which `cargo build-fw --flash --elf`
+reads from the ELF's symbol table to check a prebuilt image against the config
+before flashing (`docs/firmware-flash-proposal.md` section 15).
 
 ## Build options
 

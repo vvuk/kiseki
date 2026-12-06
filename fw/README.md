@@ -460,10 +460,14 @@ in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines
 **Build hash, features and the config check** (slice 4 and its fix round): the
 `BOARD_HASH` a build script writes folds in the board, the link, the firmware
 options (canonical values: spacing, offsets, defaults stated or not) and the
-sorted names of the cargo features other than the chip's. A printer config's
-bring-up accepts only the hash `cargo build-fw <config> --device D` gives (no
-features), so `--features watchdog-test|panic-test|bench-stream|tick-profile` images
-are refused by a config. To run a config against such an image on purpose, use
+sorted names of the cargo features other than the chip's, then a term for each
+bench option that changes the image (`test-pwm-outputs`, `test-neopixel`,
+`burst-limit`, `step-mirror`, `boot-marker`;
+`BuildOptions::image_build_hash`, the function `cargo build-fw` computes the
+hash it expects with). A printer config's bring-up accepts only the hash
+`cargo build-fw <config> --device D` gives (no features, no `--set`), so
+`--features watchdog-test|panic-test|bench-stream|tick-profile` images and
+every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
 `kiseki-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
 directories for boards and includes as `kiseki-printer` does. A direct `fw/` build matches a config only when its set
 options (and no extra features) equal the config's derived ones.
@@ -1007,7 +1011,8 @@ where in the boot another pin changes (`main.rs`): high at the first
 statement of `main`, low once `safe_outputs_early` has driven every power
 output inactive, high after `embassy_stm32::init`, low after the power
 outputs are held (`hold_power_outputs!`), high after the PWM timers are set
-up, then left high. Hardware test #174b:
+up, then left high. The pin enters the device build hash (a printer
+config's bring-up refuses the image). Hardware test #174b:
 
 ```sh
 KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5 cargo build --release
@@ -1519,13 +1524,14 @@ KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
 instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream` and with
 `KISEKI_STEP_OUTPUT=timed`. The image's build hash includes N
-(`step::burst_limit_hash`), so a printer config's bring-up refuses it
+(`kiseki_board::build_options::burst_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
 `kiseki-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
 4 motors and then profile c, each from 1 step per tick upward, and prints a
 table for the refit of the (unvalidated) cost model (hardware test #73).
 A plain bench image (`--features bench-stream`, no `KISEKI_BURST_LIMIT`)
-has the normal build hash and a printer config can bring it up; it holds
+has a hash of its own too (the feature is in it): a printer config brings it up
+only with `--allow-firmware-mismatch`; it holds
 drivers, heaters and PWM outputs off, so the host moves nothing and heat-ups time
 out (low hazard). The sweep image:
 

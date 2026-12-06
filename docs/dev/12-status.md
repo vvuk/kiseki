@@ -107,6 +107,7 @@ Everything else. In particular:
 | host daemon against real devices: a pulled cable and the retry after plugging in, reload, a daemon killed mid-print, eddy calibration session rules, `heater calibrate` | not run | 220, 221, 225, 241 to 244, 252 |
 | device ownership locks, host liveness, bring-up refusal making boards safe | not run | 224, 227, 228 |
 | `cargo build-fw --flash`: probe-rs, Katapult over USB and CAN (the Katapult client itself flashed the SKR in test 45) | not run | 229 to 232, 236 to 238 |
+| `cargo build-fw --flash --elf`: a prebuilt image flashed on the printer host, its embedded build hash checked against the config first | not run | 268 |
 | image's build options checked at connect | not run | 223 |
 | overrun guard, boot checks, lock-outs, logger flood on purpose-built test images | not run | 149, 154, 156, 157, 168 |
 
