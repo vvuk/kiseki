@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-01T05:43:26Z
-updated_at: 2026-12-01T21:30:16Z
+updated_at: 2026-12-06T21:46:26Z
 ---
 
 kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (real time over ptys) failed once in a full run while other agents' test runs loaded the machine (burstlimit review, 2026-11-30); alone it passed (14 s). Real-time, load-sensitive; not chased. If it recurs: find the wait or timeout that a loaded machine overruns and give it a margin or move the test to virtual time.
@@ -35,3 +35,5 @@ kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (
   Five runs under 8 busy loops: all 20 tests passed 5/5.
 - Remaining todo: `realtime::real_time_home_and_move_over_ptys` and the two
   triggered_links latency tests above under heavy load.
+
+2026-12-06 (exclude-object landing gate, load average 16-20 from other workspaces): kiseki-printer::real_device the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return failed once in the full cargo test-gate run (failure output not captured); passed alone twice (22.5 s) and in a second full gate run (1948/1948) on the same commit.
