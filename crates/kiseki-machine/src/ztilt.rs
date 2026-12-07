@@ -511,12 +511,15 @@ impl Inner {
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
                         // Switch: a descent that did not trigger; eddy: a
-                        // reading outside the calibrated range. Either can
-                        // be a tilt grown by mis-declared pivots (a sensor
-                        // error is a sensor error).
+                        // reading outside the calibrated range or a travel
+                        // guard stop. Either can be a tilt grown by
+                        // mis-declared pivots (a sensor error is a sensor
+                        // error).
                         let grown = match bp {
                             BedProbe::Switch { .. } => true,
-                            BedProbe::Eddy { .. } => out_of_window(&e),
+                            BedProbe::Eddy { .. } => {
+                                out_of_window(&e) || crate::guard::guard_stopped(&e)
+                            }
                         };
                         let m = probe_msg(e);
                         if total.iter().any(|d| *d != 0.0) {

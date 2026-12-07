@@ -1,10 +1,11 @@
 ---
 # ksk-3mdo
 title: 'Eddy travel guard slice 1: guarded X/Y travel in measure_bed (derived guard height, stop handling, sim tests)'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-07T04:19:04Z
-updated_at: 2026-12-07T04:19:04Z
+updated_at: 2026-12-07T04:20:28Z
 parent: ksk-qu3e
 ---
 

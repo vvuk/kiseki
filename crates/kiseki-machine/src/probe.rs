@@ -166,11 +166,17 @@ impl Inner {
     /// passes its own depth, the one config load checks it with: the bed
     /// mesh `max-range`, `probe.at` [`Self::default_probe_depth`]; Z tilt
     /// passes `None` and checks its own depth right after (`zt_depth`),
-    /// still before any motion. A switch probe
+    /// still before any motion. Clears the travel guard's last stop
+    /// ([`Inner::guard_stop`]). A switch probe
     /// is any switch endstop on Z (as Z tilt has always used it), offset
     /// by `probe-offset` (0, 0 when absent). Called before a
     /// procedure moves anything.
-    pub(crate) fn bed_probe(&self, window: Option<(f64, &str)>) -> Result<BedProbe, MachineError> {
+    pub(crate) fn bed_probe(
+        &mut self,
+        window: Option<(f64, &str)>,
+    ) -> Result<BedProbe, MachineError> {
+        // A new procedure: the travel guard's record of an earlier one goes.
+        self.guard_stop = None;
         let zc = self.cfg.axis(Axis::Z);
         let h = zc
             .homing
@@ -261,7 +267,7 @@ impl Inner {
 
     /// Abort check between stages (nothing moving): the fault path, as
     /// for homing.
-    fn probe_abort_point(&mut self, op: &str) -> Result<(), MachineError> {
+    pub(crate) fn probe_abort_point(&mut self, op: &str) -> Result<(), MachineError> {
         if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
             let r = self.abort_reason(format!("{op}: aborted"));
             self.fault(r.clone());
@@ -317,8 +323,12 @@ impl Inner {
 
     /// Measure the bed with the nozzle at `nozzle` (the probe at nozzle +
     /// its offset) with the `probing` settings; the toolhead ends at the
-    /// travel height ([`BedProbe::travel_z`]). `depth` (switch only): how far below the Z homing
-    /// trigger position a descent may go, plus `PROBE_DEPTH_MARGIN`. `op`
+    /// travel height ([`BedProbe::travel_z`]). `depth`: switch, how far below the Z homing
+    /// trigger position a descent may go, plus `PROBE_DEPTH_MARGIN`; eddy,
+    /// the half-width of the procedure's reading window, from which the
+    /// travel guard height follows ([`crate::guard::guard_height`]; the
+    /// X/Y travel is [`Inner::guarded_travel`]: a guard stop is a `Probe`
+    /// refusal containing `GUARD_STOPPED`, the machine Ready). `op`
     /// names the procedure in the abort fault. Requires X, Y, Z homed
     /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss
     /// or abort faults the machine (`Faulted`); every other failure is
@@ -378,9 +388,27 @@ impl Inner {
             self.probe_move_z(travel)?;
             self.probe_abort_point(op)?;
         }
-        let cur = self.toolhead();
-        let homed = self.homed;
-        self.move_toolhead(cur, [nozzle.0, nozzle.1, travel], t.speed, None, homed)?;
+        match *p {
+            // The eddy probe watches the bed under the coil on the way
+            // (`crate::guard`): a bed that comes within the guard height
+            // stops the travel.
+            BedProbe::Eddy {
+                offset,
+                scan_height,
+            } => self.guarded_travel(
+                op,
+                nozzle,
+                t.speed,
+                offset,
+                scan_height,
+                crate::guard::guard_height(scan_height, depth),
+            )?,
+            BedProbe::Switch { .. } => {
+                let cur = self.toolhead();
+                let homed = self.homed;
+                self.move_toolhead(cur, [nozzle.0, nozzle.1, travel], t.speed, None, homed)?;
+            }
+        }
         self.probe_abort_point(op)?;
         let samples = match *p {
             BedProbe::Switch { trigger, lift, .. } => {

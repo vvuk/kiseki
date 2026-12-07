@@ -1038,7 +1038,7 @@ impl Inner {
     /// cleanly, for the fault message: per motor where the trigger fell
     /// and where the motor ended, every stop the devices recorded, and the
     /// relay's own timestamps of the last stop it forwarded.
-    fn stop_path_detail(
+    pub(crate) fn stop_path_detail(
         &self,
         rep: &kiseki_host::trigger::TriggeredReport,
         members: &[usize],

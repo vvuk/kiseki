@@ -657,6 +657,9 @@ pub(crate) struct Inner {
     /// `None`: unknown (a correction or its undo stopped part way): every
     /// Z tilt run is refused until the motors are released.
     pub zt_skew: Option<Vec<f64>>,
+    /// The eddy travel guard's last stop (`crate::guard`); cleared when a
+    /// probing procedure starts ([`Inner::bed_probe`]).
+    pub guard_stop: Option<crate::GuardStop>,
     pub state: State,
     pub homed: [bool; 3],
     /// A sensorless homing could not restore a driver's run settings (run
@@ -1418,6 +1421,7 @@ impl Machine {
                 devs,
                 hub,
                 zt_skew: Some(vec![0.0; motors.len()]),
+                guard_stop: None,
                 mesh: None,
                 toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
@@ -2997,6 +3001,14 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.z_tilt_run(progress)
+    }
+
+    /// What the eddy travel guard recorded at its last stop
+    /// (`docs/eddy-travel-guard-proposal.md`): `None` when the last probing
+    /// procedure (`probe.at`, Z tilt, bed mesh) had no guard stop. Cleared
+    /// when the next one starts.
+    pub fn guard_stop(&self) -> Option<crate::GuardStop> {
+        lock(&self.inner).guard_stop.clone()
     }
 
     /// Measure the bed with the nozzle at X/Y (the Z endstop's probe at

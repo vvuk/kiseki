@@ -267,13 +267,6 @@ fn eddy_probe_point_value_and_never_below_the_lift() {
     sim.stop();
 }
 
-fn eddy_up(test: &str, tilt: [f64; 3]) -> (PrinterConfig, Machine, SimPrinter) {
-    let cfg = ender(test, |t| t);
-    let (m, sim) = bring_up(&cfg, &so([30.0, 25.0, 12.0], tilt, BedSurface::default()));
-    m.home(&[]).unwrap();
-    (cfg, m, sim)
-}
-
 fn assert_no_motion(sim: &SimPrinter, before: &[i64], what: &str) {
     assert_eq!(sim.motor_steps(), before, "{what}: moved");
 }
@@ -425,7 +418,15 @@ fn eddy_without_mesh_or_z_tilt_loads_and_probe_at_refuses_before_motion() {
 /// point and the coil, the machine stays Ready, the toolhead at the lift.
 #[test]
 fn eddy_probe_point_failures_at_the_point() {
-    let (cfg, m, sim) = eddy_up("fail", [0.0; 3]);
+    // A long settle: the faults are injected inside it, after the guarded
+    // travel (and its trigger's settle) has ended.
+    let cfg = ender("fail", |t| t.replace("settle-ms 50", "settle-ms 500"));
+    assert_eq!(cfg.probing.settle_ms, 500.0);
+    let (m, sim) = bring_up(
+        &cfg,
+        &so([30.0, 25.0, 12.0], [0.0; 3], BedSurface::default()),
+    );
+    m.home(&[]).unwrap();
     let lift = cfg.probing.height.z();
     let us = zus(&cfg);
     let cases: [(SimEddyProbeFault, &str); 3] = [
@@ -435,8 +436,31 @@ fn eddy_probe_point_failures_at_the_point() {
     ];
     for (k, (fault, why)) in cases.into_iter().enumerate() {
         let (x, y) = (60.0 + 30.0 * k as f64, 80.0);
-        sim.eddy_probe().unwrap().lock().unwrap().fault = fault;
-        let e = m.probe_point(x, y).unwrap_err();
+        // At the point: injected 250 ms after the guarded travel arrived
+        // (its trigger is disarmed 50 ms after the planned end; the 500 ms
+        // `settle-ms` before the first reading has begun). Injected
+        // before the travel an erroring or silent coil stops the travel and
+        // faults the machine (`eddy_guard.rs`).
+        let e = std::thread::scope(|s| {
+            let h = m
+                .clock()
+                .spawn_scoped(s, "probe", || m.probe_point(x, y))
+                .unwrap();
+            let mut arrived = false;
+            for _ in 0..5000 {
+                let t = sim.toolhead();
+                if (t[0] - x).abs() < 0.01 && (t[1] - y).abs() < 0.01 {
+                    arrived = true;
+                    break;
+                }
+                m.clock().sleep(Duration::from_millis(1));
+            }
+            assert!(arrived, "{fault:?}: never arrived");
+            m.clock().sleep(Duration::from_millis(250));
+            sim.eddy_probe().unwrap().lock().unwrap().fault = fault;
+            h.join().unwrap()
+        })
+        .unwrap_err();
         println!("{fault:?}: {e}");
         let s = e.to_string();
         assert!(matches!(e, MachineError::Probe(_)), "{e:?}");

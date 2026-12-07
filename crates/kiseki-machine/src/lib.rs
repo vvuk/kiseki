@@ -29,6 +29,7 @@ macro_rules! note {
 
 pub mod devices;
 mod error;
+mod guard;
 mod health;
 mod homing;
 pub mod kinematics;
@@ -63,6 +64,9 @@ pub use eddy_probe::{
     SweepEvent,
 };
 pub use error::MachineError;
+pub use guard::{
+    GUARD_HEIGHT_MAX, GUARD_LIFT_MARGIN, GuardReading, GuardStop, KEEP_HOMED_SPEED, guard_height,
+};
 pub use homing::{Approach, HomingReport};
 pub use kiseki_link::owner::Ownership;
 pub use machine::{

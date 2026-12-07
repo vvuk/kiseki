@@ -544,32 +544,32 @@ fn a_bed_beyond_the_reading_window_after_a_correction_is_undone() {
     sim.stop();
 }
 
-/// Sensor failures during a pass: before any correction refused with
+/// Sensor failures during a reading: before any correction refused with
 /// nothing corrected; after a correction refused with the corrections
 /// undone (no pivot hint: a sensor error is a sensor error). The machine
-/// stays Ready, Z homed.
+/// stays Ready, Z homed. Injected inside the first reading of the round:
+/// during the guarded travel to a point the same failure stops the travel
+/// and faults the machine (`eddy_guard.rs`).
 #[test]
 fn eddy_stream_stale_or_erroring_during_a_pass() {
     for (fault, want) in [
+        // Silent: the reading in progress keeps the samples before the
+        // silence; the next point's guarded travel is refused at arm (no
+        // fresh sample), nothing moved.
         (SimEddyProbeFault::Silent, "no eddy probe sample"),
-        (SimEddyProbeFault::Bus, "first Bus"),
-        (SimEddyProbeFault::Amplitude, "first Status"),
+        (SimEddyProbeFault::Bus, "(first Some(Bus))"),
+        (SimEddyProbeFault::Amplitude, "(first Some(Status"),
     ] {
         for after_correction in [false, true] {
-            let cfg = trident("stream", |t| t);
+            let cfg = trident("stream", long_readings);
             let (m, sim) = up(&cfg, &tilted(TILT));
             let probe = sim.eddy_probe().unwrap();
             let before = sim.motor_mm();
-            if !after_correction {
-                probe.lock().unwrap().fault = fault;
-            }
-            let mut ev = Vec::new();
-            let r = m.z_tilt_adjust(&mut |e| {
-                if after_correction && matches!(e, ZTiltEvent::Corrected { round: 1, .. }) {
+            let (r, ev, a, b) =
+                run_with_stop(&m, &sim, after_correction, IN_FIRST_READING_MS, &|| {
                     probe.lock().unwrap().fault = fault;
-                }
-                ev.push(e.clone());
-            });
+                });
+            assert_eq!(a, b, "not inside a reading");
             let e = r.unwrap_err();
             let s = e.to_string();
             println!("{fault:?} after correction {after_correction}: {s}");
@@ -967,8 +967,11 @@ fn no_path_after_a_correction_goes_below_the_homed_approach_floor() {
             }
             Err(_) => {
                 assert!(!m.homed()[2], "{inject:?} at {when:?}: {s}");
+                // "Z is no longer homed": a coil failure during the guarded
+                // travel to a point faults the run (`eddy_guard.rs`).
                 assert!(
-                    s.contains("stay applied") && s.contains("Z is not homed"),
+                    s.contains("stay applied")
+                        && (s.contains("Z is not homed") || s.contains("Z is no longer homed")),
                     "{inject:?} at {when:?}: {s}"
                 );
             }

@@ -248,6 +248,36 @@ fn schedule_plant(
     });
 }
 
+/// Interval of the nozzle-gap tracker's virtual-time events
+/// ([`SimPrinter::reset_min_nozzle_gap`]): one motion tick of the STM32G0
+/// (100 µs), so every burst of steps is seen (at 200 mm/s the nozzle moves
+/// 0.02 mm between two events).
+const NOZZLE_TRACK_NS: u64 = 100_000;
+
+/// The nozzle-gap tracker's event at world time `at`, then the next one,
+/// while `alive` exists.
+fn schedule_nozzle_track(
+    world: Arc<kiseki_time::World>,
+    alive: std::sync::Weak<()>,
+    bed: Bed,
+    phys: Arc<Phys>,
+    bed_z: f64,
+    min: Arc<Mutex<f64>>,
+    at: u64,
+) {
+    let w2 = world.clone();
+    world.schedule(at, move || {
+        if alive.upgrade().is_none() {
+            return;
+        }
+        let gap = bed.gap_at(&phys, (0.0, 0.0)) - bed_z;
+        if let Ok(mut m) = min.lock() {
+            *m = m.min(gap);
+        }
+        schedule_nozzle_track(w2, alive, bed, phys, bed_z, min, at + NOZZLE_TRACK_NS);
+    });
+}
+
 /// The physical endstop behind an axis's input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndstopWiring {
@@ -422,9 +452,15 @@ impl Bed {
     /// Nozzle-to-bed gap measured at the probe (toolhead X/Y + offset), in
     /// the frame where equal Z motors at height `z` give gap `z`.
     fn gap(&self, phys: &Phys) -> f64 {
+        self.gap_at(phys, self.offset)
+    }
+
+    /// The same gap at toolhead X/Y + `offset` (`(0, 0)`: under the
+    /// nozzle).
+    fn gap_at(&self, phys: &Phys, offset: (f64, f64)) -> f64 {
         let mm = phys.motor_mm();
         let p = phys.kin.toolhead_from_motors(&mm);
-        let (x, y) = (p[0] + self.offset.0, p[1] + self.offset.1);
+        let (x, y) = (p[0] + offset.0, p[1] + offset.1);
         let pts: Vec<(f64, f64, f64)> = self
             .pivots
             .iter()
@@ -455,6 +491,14 @@ pub struct SimPrinter {
     clock: kiseki_time::Clock,
     bus: Option<kiseki_link::membus::MemCanBus>,
     notes: Vec<String>,
+    /// Lowest nozzle-to-bed gap under the NOZZLE seen
+    /// ([`SimPrinter::min_nozzle_gap`]).
+    min_nozzle: Arc<Mutex<f64>>,
+    /// The token the nozzle-gap tracker's event chain runs while alive
+    /// (started by the first [`SimPrinter::reset_min_nozzle_gap`]).
+    nozzle_track: Mutex<Option<Arc<()>>>,
+    /// [`SimOptions::bed_z`].
+    bed_z: f64,
 }
 
 impl std::fmt::Debug for SimPrinter {
@@ -899,14 +943,28 @@ impl SimPrinter {
             handles[es.device].set_input(usize::from(es.index), source);
         }
         let mut eddy_probe = None;
+        let min_nozzle = Arc::new(Mutex::new(f64::INFINITY));
         if let Some(p) = &cfg.eddy_probe {
             let h = handles[p.device].eddy_probe();
             let (phys, bed_z) = (phys.clone(), opts.bed_z);
             let b = bed_cfg.clone();
+            let mn = min_nozzle.clone();
             if let Ok(mut g) = h.lock() {
-                g.height = Some(Arc::new(move || match &b {
-                    Some(b) => b.gap(&phys) - bed_z,
-                    None => phys.toolhead()[2] - bed_z,
+                g.height = Some(Arc::new(move || {
+                    // The nozzle's own gap (same bed, no coil offset),
+                    // tracked at every simulated sample: the crash check of
+                    // the travel guard's tests.
+                    let (coil, nozzle) = match &b {
+                        Some(b) => (b.gap(&phys) - bed_z, b.gap_at(&phys, (0.0, 0.0)) - bed_z),
+                        None => {
+                            let z = phys.toolhead()[2] - bed_z;
+                            (z, z)
+                        }
+                    };
+                    if let Ok(mut m) = mn.lock() {
+                        *m = m.min(nozzle);
+                    }
+                    coil
                 }));
             }
             eddy_probe = Some(h);
@@ -956,6 +1014,9 @@ impl SimPrinter {
                 clock,
                 bus,
                 notes,
+                min_nozzle,
+                nozzle_track: Mutex::new(None),
+                bed_z: opts.bed_z,
             },
             links,
         ))
@@ -1013,6 +1074,55 @@ impl SimPrinter {
     /// [`SimOptions::bed_tilt`] and [`SimOptions::bed_surface`] (no noise).
     pub fn bed_gap(&self) -> Option<f64> {
         self.bed.as_ref().map(|b| b.gap(&self.phys))
+    }
+
+    /// The physical gap between the NOZZLE and the bed under it now (the
+    /// same bed as [`SimPrinter::bed_gap`], at the toolhead's X/Y), minus
+    /// [`SimOptions::bed_z`]: 0 = the nozzle touches the bed.
+    pub fn nozzle_gap(&self) -> Option<f64> {
+        self.bed
+            .as_ref()
+            .map(|b| b.gap_at(&self.phys, (0.0, 0.0)) - self.bed_z)
+    }
+
+    /// Lowest [`SimPrinter::nozzle_gap`] seen since bring-up or
+    /// [`SimPrinter::reset_min_nozzle_gap`] (below 0: the nozzle went into
+    /// the bed); infinite before any sample or without an eddy probe.
+    ///
+    /// Sampled at every simulated eddy probe sample and, in virtual time
+    /// once [`SimPrinter::reset_min_nozzle_gap`] has been called, every
+    /// 100 µs of virtual time whatever the probe does (also while its
+    /// stream is silent). In real time only the probe's samples count, so
+    /// the figure can miss the lowest point between two of them.
+    pub fn min_nozzle_gap(&self) -> f64 {
+        self.min_nozzle.lock().map_or(f64::NAN, |m| *m)
+    }
+
+    /// Start [`SimPrinter::min_nozzle_gap`] afresh; in virtual time the
+    /// first call starts the 100 µs tracker.
+    pub fn reset_min_nozzle_gap(&self) {
+        if let Ok(mut m) = self.min_nozzle.lock() {
+            *m = f64::INFINITY;
+        }
+        let (Some(world), Some(bed), Ok(mut t)) =
+            (self.clock.world(), &self.bed, self.nozzle_track.lock())
+        else {
+            return;
+        };
+        if self.eddy_probe.is_none() || t.is_some() {
+            return;
+        }
+        let alive = Arc::new(());
+        schedule_nozzle_track(
+            world.clone(),
+            Arc::downgrade(&alive),
+            bed.clone(),
+            self.phys.clone(),
+            self.bed_z,
+            self.min_nozzle.clone(),
+            world.now_ns() + NOZZLE_TRACK_NS,
+        );
+        *t = Some(alive);
     }
 
     /// Replace the bed surface error ([`SimOptions::bed_tilt`]) under the

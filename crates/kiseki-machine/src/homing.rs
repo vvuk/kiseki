@@ -660,11 +660,28 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
-        mut sampler: Option<&mut crate::stall::SgSampler>,
+        sampler: Option<&mut crate::stall::SgSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let (motors, members) = self
             .plan_triggered(axis, d, speed, accel)
             .map_err(|m| TrigErr::Refused(MachineError::Refused(format!("homing {axis}: {m}"))))?;
+        self.run_triggered(motors, members, sensor, cond, min_us, sampler)
+    }
+
+    /// Run planned member streams as one triggered move in the homing
+    /// group slot (homing, probe descents, the eddy travel guard): the
+    /// trigger on device `sensor`, thermal control and the periodic host
+    /// tasks serviced during the wait. Returns the report and, per report
+    /// motor, the machine motor index (`members`).
+    pub(crate) fn run_triggered(
+        &mut self,
+        motors: Vec<MotorMove>,
+        members: Vec<usize>,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
+        mut sampler: Option<&mut crate::stall::SgSampler>,
+    ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let cond = match cond {
             TriggerCondition::Digital { input, level, .. } => {
                 let rate = self.devs[sensor].clock.rate.max(1.0);
