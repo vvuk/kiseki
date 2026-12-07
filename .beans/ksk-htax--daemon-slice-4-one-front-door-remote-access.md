@@ -1,11 +1,11 @@
 ---
 # ksk-htax
 title: 'Daemon slice 4: one front door, remote access'
-status: todo
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-30T22:18:01Z
-updated_at: 2026-12-07T06:41:27Z
+updated_at: 2026-12-07T22:36:08Z
 parent: ksk-a7ay
 ---
 
