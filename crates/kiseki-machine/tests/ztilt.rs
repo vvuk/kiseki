@@ -267,6 +267,7 @@ fn sample_spread_too_large() {
 fn correction_beyond_the_maximum_is_refused() {
     let cfg = trident("maxcorr", |t| {
         t.replace("max-correction 2 ", "max-correction 0.8 ")
+            .replace("max-skew 4 ", "max-skew 4\n    coarse #false ")
     });
     assert_eq!(cfg.z_tilt.as_ref().unwrap().max_correction, 0.8);
     let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
@@ -275,6 +276,11 @@ fn correction_beyond_the_maximum_is_refused() {
     let s = r.unwrap_err().to_string();
     println!("{s}");
     assert!(s.contains("more than max-correction 0.8"), "{s}");
+    assert!(
+        s.contains("or a bed far off level (level it by hand first); with the motors released (M84) turn the screws by hand:"),
+        "{s}"
+    );
+    assert!(!s.contains("coarse"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     let after = sim.motor_mm();
     assert!((after[2] - after[4] - (before[2] - before[4])).abs() < 1e-9);

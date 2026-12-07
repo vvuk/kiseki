@@ -359,7 +359,23 @@ impl Inner {
         nozzle: (f64, f64),
         depth: f64,
     ) -> Result<PointProbe, MachineError> {
-        let t = self.cfg.probing.clone();
+        self.measure_bed_with(p, op, nozzle, depth, None)
+    }
+
+    /// [`Inner::measure_bed`] with the travel at `speed` instead of
+    /// `probing { speed }` when given (Z tilt after a coarse step).
+    pub(crate) fn measure_bed_with(
+        &mut self,
+        p: &BedProbe,
+        op: &str,
+        nozzle: (f64, f64),
+        depth: f64,
+        speed: Option<f64>,
+    ) -> Result<PointProbe, MachineError> {
+        let mut t = self.cfg.probing.clone();
+        if let Some(v) = speed {
+            t.speed = v;
+        }
         let r = self.measure_bed_run(p, op, &t, nozzle, depth);
         if let Err(e) = &r
             && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
@@ -399,74 +415,7 @@ impl Inner {
                 .collect();
             return Err(MachineError::NotHomed { axes });
         }
-        // Up first, then across: the probe never travels low.
-        let travel = p.travel_z();
-        let z_now = self.toolhead()[2];
-        if (z_now - travel).abs() > 1e-9 {
-            match *p {
-                // The eddy probe watches the bed under the coil on the way
-                // down (`crate::guard`; nothing to watch going up).
-                BedProbe::Eddy {
-                    offset,
-                    scan_height,
-                } if z_now > travel => {
-                    let vz = self.guard_speeds().descent;
-                    match self.travel_guard_height(GuardNeed::z_descent(offset, vz), depth) {
-                        Some(g) => {
-                            let cur = self.toolhead();
-                            self.guarded_travel(
-                                op,
-                                GuardedTravel::Descent,
-                                [cur[0], cur[1], travel],
-                                vz,
-                                offset,
-                                g,
-                                GuardLift {
-                                    by: scan_height - g + GUARD_LIFT_MARGIN,
-                                    z_known: true,
-                                },
-                            )?;
-                        }
-                        None => self.probe_move_z(travel)?,
-                    }
-                }
-                _ => self.probe_move_z(travel)?,
-            }
-            self.probe_abort_point(op)?;
-        }
-        let cur = self.toolhead();
-        let to = [nozzle.0, nozzle.1, travel];
-        // The eddy probe watches the bed under the coil on the way
-        // (`crate::guard`): a bed that comes within the guard height stops
-        // the travel. With `guard-height "off"`, and for a switch probe, a
-        // plain move.
-        let guarded = match *p {
-            BedProbe::Eddy {
-                offset,
-                scan_height,
-            } => self
-                .travel_guard_height(GuardNeed::xy_travel(offset, t.speed), depth)
-                .map(|g| (offset, scan_height, g)),
-            BedProbe::Switch { .. } => None,
-        };
-        match guarded {
-            Some((offset, scan_height, g)) => self.guarded_travel(
-                op,
-                GuardedTravel::Travel,
-                [nozzle.0, nozzle.1, cur[2]],
-                t.speed,
-                offset,
-                g,
-                GuardLift {
-                    by: scan_height - g + GUARD_LIFT_MARGIN,
-                    z_known: true,
-                },
-            )?,
-            None => {
-                let homed = self.homed;
-                self.move_toolhead(cur, to, t.speed, None, homed)?;
-            }
-        }
+        self.probe_travel(p, op, t, nozzle, depth, None)?;
         self.probe_abort_point(op)?;
         let samples = match *p {
             BedProbe::Switch { trigger, lift, .. } => {
@@ -499,6 +448,98 @@ impl Inner {
             spread: s,
             kind: p.kind(),
         })
+    }
+
+    /// The travel of a bed measurement: Z to the travel height (the eddy
+    /// probe's descent watched by the travel guard), then across to
+    /// `nozzle` at that height (guarded with the eddy probe unless the
+    /// guard is off), at `t.speed`. With `up_to: Some(z)` (Z tilt's travel
+    /// to where coarse steps park, `crate::ztilt`) Z only goes up, to `z`
+    /// when lower, and the travel runs at the Z that leaves. Errors as
+    /// [`Inner::measure_bed`]'s, without its "probing at" prefix and lift.
+    pub(crate) fn probe_travel(
+        &mut self,
+        p: &BedProbe,
+        op: &str,
+        t: &kiseki_config::probing::ProbingConfig,
+        nozzle: (f64, f64),
+        depth: f64,
+        up_to: Option<f64>,
+    ) -> Result<(), MachineError> {
+        // Up first, then across: the probe never travels low.
+        let travel = p.travel_z();
+        let z_now = self.toolhead()[2];
+        if let Some(z) = up_to {
+            if z > z_now + 1e-9 {
+                self.probe_move_z(z)?;
+                self.probe_abort_point(op)?;
+            }
+        } else if (z_now - travel).abs() > 1e-9 {
+            match *p {
+                // The eddy probe watches the bed under the coil on the way
+                // down (`crate::guard`; nothing to watch going up).
+                BedProbe::Eddy {
+                    offset,
+                    scan_height,
+                } if z_now > travel => {
+                    let vz = self.guard_speeds().descent;
+                    match self.travel_guard_height(GuardNeed::z_descent(offset, vz), depth) {
+                        Some(g) => {
+                            let cur = self.toolhead();
+                            self.guarded_travel(
+                                op,
+                                GuardedTravel::Descent,
+                                [cur[0], cur[1], travel],
+                                vz,
+                                offset,
+                                g,
+                                GuardLift {
+                                    by: scan_height - g + GUARD_LIFT_MARGIN,
+                                    z_known: true,
+                                },
+                            )?;
+                        }
+                        None => self.probe_move_z(travel)?,
+                    }
+                }
+                _ => self.probe_move_z(travel)?,
+            }
+            self.probe_abort_point(op)?;
+        }
+        let cur = self.toolhead();
+        let to = [nozzle.0, nozzle.1, cur[2]];
+        // The eddy probe watches the bed under the coil on the way
+        // (`crate::guard`): a bed that comes within the guard height stops
+        // the travel. With `guard-height "off"`, and for a switch probe, a
+        // plain move.
+        let guarded = match *p {
+            BedProbe::Eddy {
+                offset,
+                scan_height,
+            } => self
+                .travel_guard_height(GuardNeed::xy_travel(offset, t.speed), depth)
+                .map(|g| (offset, scan_height, g)),
+            BedProbe::Switch { .. } => None,
+        };
+        match guarded {
+            Some((offset, scan_height, g)) => self.guarded_travel(
+                op,
+                GuardedTravel::Travel,
+                [nozzle.0, nozzle.1, cur[2]],
+                t.speed,
+                offset,
+                g,
+                GuardLift {
+                    by: scan_height - g + GUARD_LIFT_MARGIN,
+                    z_known: true,
+                },
+            )?,
+            None => {
+                let homed = self.homed;
+                self.move_toolhead(cur, to, t.speed, None, homed)?;
+            }
+        }
+        Ok(())
     }
 
     /// `samples` triggered descents with `sample-retract` between, back to

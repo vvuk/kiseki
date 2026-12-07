@@ -121,6 +121,50 @@ fn trident_eddy_home_z_tilt_mesh_and_a_heated_print() {
     assert!(!r.state.contains("fault"), "{}", r.state);
 }
 
+/// Z_TILT_ADJUST on the switch Trident with a bed needing 2.6 mm at the
+/// rear screw (more than max-correction 2, within the caps): the console
+/// shows the coarse step, its check, the hand-over and the summary
+/// (`docs/ztilt-coarse-level-proposal.md`).
+#[test]
+fn trident_z_tilt_coarse_step_on_the_console() {
+    let cfg = load("trident-manta-ebb36.kdl");
+    let so = SimOptions {
+        seed: 5,
+        start: Some([150.0, 150.0, 30.0]),
+        // The bed rising toward the rear: 2.6 mm at the rear screw
+        // (251.16 mm behind the pivots' centre).
+        bed_tilt: [0.0, 0.0, -2.6 / 251.16],
+        ..SimOptions::default()
+    };
+    let r = kiseki_gcode::sim::run(&cfg, &so, b"G28\nZ_TILT_ADJUST\nM114\n".as_slice()).unwrap();
+    let out = r.output.join("\n");
+    println!("{out}");
+    assert!(r.stats.error.is_none(), "{:?}", r.stats.error);
+    assert!(
+        out.contains(
+            "z-tilt: coarse step 1 (77 % of the need, more than max-correction): z-front-left"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("z-tilt: probe pass after coarse step 1 (switch probe)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("z-tilt: coarse step 1 check: the bed moved as the pivots predict within"),
+        "{out}"
+    );
+    assert!(
+        out.contains("z-tilt: within max-correction after 1 coarse step(s); Z homed again"),
+        "{out}"
+    );
+    assert!(
+        out.contains("z-tilt: done after 1 coarse step(s) and 1 round(s)"),
+        "{out}"
+    );
+    assert!(!r.state.contains("fault"), "{}", r.state);
+}
+
 #[test]
 fn ender_home_mesh_and_a_heated_print() {
     let cfg = load("ender3-skr-mini-test-fixture.kdl");

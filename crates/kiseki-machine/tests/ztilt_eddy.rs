@@ -357,11 +357,15 @@ fn abort_during_the_undo_says_what_is_left() {
     sim.stop();
 }
 
-/// max-correction: a round needing more is refused before anything moves.
+/// max-correction with coarse steps off (`coarse #false`): a round needing
+/// more is refused before anything moves, in the words of a run without
+/// coarse steps plus the turn by hand at each screw (with coarse steps on,
+/// `tests/ztilt_coarse.rs`).
 #[test]
 fn correction_beyond_max_correction_is_refused() {
     let cfg = trident("maxcorr", |t| {
         t.replace("max-correction 1\n", "max-correction 0.5\n")
+            .replace("max-skew 2\n", "max-skew 2\n    coarse #false\n")
     });
     assert_eq!(cfg.z_tilt.as_ref().unwrap().max_correction, 0.5);
     let (m, sim) = up(&cfg, &tilted(TILT));
@@ -370,6 +374,17 @@ fn correction_beyond_max_correction_is_refused() {
     let s = r.unwrap_err().to_string();
     println!("{s}");
     assert!(s.contains("more than max-correction 0.5"), "{s}");
+    // The message of a run without coarse steps, plus the screw turns
+    // (user, 2026-12-07).
+    assert!(
+        s.contains("more than max-correction 0.5: likely a geometry or wiring error (pivots, probe-offset, a motor's direction), or a bed far off level (level it by hand first); with the motors released (M84) turn the screws by hand: `z-front-left` "),
+        "{s}"
+    );
+    assert!(
+        s.contains(", then home (G28) and run again; nothing was corrected, Z stays homed"),
+        "{s}"
+    );
+    assert!(!s.contains("coarse"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     assert_eq!(corrections(&ev), 0);
     assert_undone(&cfg, &before, &sim.motor_mm());

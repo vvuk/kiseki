@@ -1095,12 +1095,12 @@ impl SimPrinter {
 
     /// Lowest [`SimPrinter::nozzle_gap`] seen since bring-up or
     /// [`SimPrinter::reset_min_nozzle_gap`] (below 0: the nozzle went into
-    /// the bed); infinite before any sample or without an eddy probe.
+    /// the bed); infinite before any sample.
     ///
     /// Sampled at every simulated eddy probe sample and, in virtual time
     /// once [`SimPrinter::reset_min_nozzle_gap`] has been called, every
     /// 100 µs of virtual time whatever the probe does (also while its
-    /// stream is silent). In real time only the probe's samples count, so
+    /// stream is silent, and with a switch probe or none). In real time only the probe's samples count, so
     /// the figure can miss the lowest point between two of them.
     pub fn min_nozzle_gap(&self) -> f64 {
         self.min_nozzle.lock().map_or(f64::NAN, |m| *m)
@@ -1117,7 +1117,7 @@ impl SimPrinter {
         else {
             return;
         };
-        if self.eddy_probe.is_none() || t.is_some() {
+        if t.is_some() {
             return;
         }
         let alive = Arc::new(());

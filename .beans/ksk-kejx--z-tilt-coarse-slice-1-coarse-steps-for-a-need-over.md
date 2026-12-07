@@ -1,11 +1,11 @@
 ---
 # ksk-kejx
 title: 'Z tilt coarse slice 1: coarse steps for a need over max-correction within the caps (both probe kinds)'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T18:02:15Z
-updated_at: 2026-12-07T22:28:04Z
+updated_at: 2026-12-07T22:28:55Z
 parent: ksk-dscn
 ---
 

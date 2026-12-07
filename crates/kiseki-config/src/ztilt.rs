@@ -14,7 +14,7 @@ use crate::{AxisConfig, Errs, Origin, Role, StepperConfig};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew \
+const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew, coarse \
      (travel, lift or scan-height, speeds and samples are in `probing`)";
 
 /// Smallest triangle the pivots and the probe points must span, mm²: a
@@ -51,6 +51,7 @@ pub(crate) struct RawZTilt {
     max_correction: f64,
     max_total_correction: f64,
     max_skew: Option<f64>,
+    coarse: bool,
     origin: Origin,
 }
 
@@ -80,6 +81,16 @@ pub struct ZTiltConfig {
     /// beyond `position-min`..`position-max` (docs/config.md "Z tilt").
     /// Default: `max-total-correction` (PROPOSED).
     pub max_skew: f64,
+    /// Coarse steps for a need over `max-correction` within the caps
+    /// (`docs/ztilt-coarse-level-proposal.md`): `None` when on (the
+    /// default), else why they are off: `coarse #false`, or the nozzle
+    /// cannot reach the pivots' centre where the steps park it.
+    pub coarse_off: Option<String>,
+    /// Set when a bed within the caps can lie beyond what one probing pass
+    /// reads ([`ZTiltConfig::cap_depth`] against the reading window or the
+    /// switch descent floor): such a bed is refused at run time. Shown in
+    /// the config's description, not refused.
+    pub cap_note: Option<String>,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -108,6 +119,28 @@ impl ZTiltConfig {
             .collect();
         max_probe_depth(&pv, home_probe, &pts, self.max_correction)
             .max(self.corrected_level(home_probe))
+    }
+
+    /// How far the bed at a probe point (point + `offset`) can lie above
+    /// or below the bed at `home_probe` for every bed Z tilt may correct
+    /// from freshly enabled motors, mm: every plane whose screw corrections
+    /// `c_i` satisfy `|c_i| <= max-total-correction` and `max - min of c_i
+    /// <= max-skew` (`D_cap`, `docs/ztilt-coarse-level-proposal.md`
+    /// section 2). The allowed gradients form a convex polygon, so the
+    /// maximum is at one of its vertices.
+    pub fn cap_depth(&self, home_probe: (f64, f64), offset: (f64, f64)) -> f64 {
+        let pts: Vec<(f64, f64)> = self
+            .points
+            .iter()
+            .map(|&(x, y)| (x + offset.0, y + offset.1))
+            .collect();
+        cap_depth(
+            &self.pivot_xy(),
+            home_probe,
+            &pts,
+            self.max_total_correction,
+            self.max_skew,
+        )
     }
 
     fn pivot_xy(&self) -> Vec<(f64, f64)> {
@@ -309,6 +342,7 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
         max_correction: 1.0,
         max_total_correction: 2.0,
         max_skew: None,
+        coarse: true,
         origin: ctx.origin(off),
     };
     let mut seen = Vec::new();
@@ -341,6 +375,11 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
                     z.max_total_correction = ranged_nonzero(ctx, c, 0.0, 50.0)?
                 }
                 "max-skew" => z.max_skew = Some(ranged_nonzero(ctx, c, 0.0, 50.0)?),
+                "coarse" => {
+                    shape(ctx, c, 1, &[], false);
+                    let e = arg(ctx, c, 0, "#true or #false")?;
+                    z.coarse = v_bool(ctx, e)?;
+                }
                 _ => {
                     unknown_child(ctx, "z-tilt", c, ZTILT_CHILDREN);
                     return None;
@@ -491,6 +530,10 @@ pub(crate) fn resolve(
         .map(|&(x, y)| (x + off.0, y + off.1))
         .collect();
     let probe_word = if is_eddy { "coil" } else { "probe" };
+    // Coarse steps: off by the setting, or (below) where the nozzle cannot
+    // park over the pivots' centre.
+    let mut coarse_off = (!r.coarse).then(|| "`coarse #false`".to_string());
+    let mut cap_note = None;
     if r.points.len() >= 3 {
         let a = span_area(&probe_xy);
         if a < MIN_SPAN_AREA {
@@ -547,6 +590,15 @@ pub(crate) fn resolve(
                     ),
                     Some("move the point so that point + the eddy-probe `offset` lies over the bed".into()),
                 );
+            }
+        }
+        if pivots.len() >= 3 && coarse_off.is_none() {
+            let g = centre(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>());
+            if !inside(g) {
+                coarse_off = Some(format!(
+                    "the nozzle cannot reach the pivots' centre X{:.1} Y{:.1} (outside the X/Y limits X{}..{} Y{}..{}), where coarse steps park it",
+                    g.0, g.1, x.min, x.max, y.min, y.max
+                ));
             }
         }
         if is_eddy {
@@ -703,6 +755,44 @@ pub(crate) fn resolve(
                         (home_xy.0 + off.0, home_xy.1 + off.1)
                     };
                     let depth = max_probe_depth(&pv, home_probe, &probe_xy, r.max_correction);
+                    // What one pass reads, against what the caps allow
+                    // (the coarse proposal's load note).
+                    let d_cap = cap_depth(&pv, home_probe, &probe_xy, r.max_total_correction, skew);
+                    let reach = match eddy.filter(|_| is_eddy) {
+                        Some(p) => {
+                            let d = depth.max(max_probe_depth(
+                                &pv,
+                                home_probe,
+                                &[centre(&pv)],
+                                r.max_correction,
+                            ));
+                            let near = probing
+                                .guard
+                                .height_for(
+                                    lift,
+                                    d,
+                                    crate::probing::GuardNeed::xy_travel(p.offset, probing.speed),
+                                )
+                                .map_or(lift - crate::probing::EDDY_MIN_CLEARANCE, |g| lift - g);
+                            Some((
+                                near.min(p.calibrate.height - lift),
+                                "the eddy reading window and the travel guard",
+                            ))
+                        }
+                        None if is_eddy => None,
+                        None => Some((
+                            r.max_correction + PROBE_DEPTH_MARGIN,
+                            "the probe's descent floor",
+                        )),
+                    };
+                    if let Some((reach, what)) = reach
+                        && d_cap > reach + 1e-9
+                    {
+                        cap_note = Some(format!(
+                            "a bed within max-total-correction {} and max-skew {skew} can lie up to {d_cap:.2} mm from the homing point's at a {probe_word} point, beyond the {reach:.2} mm one probing pass reads ({what}): such a bed is refused at run time (level it by hand)",
+                            r.max_total_correction
+                        ));
+                    }
                     if is_eddy {
                         if let Some(p) = eddy {
                             let t = ZTiltConfig {
@@ -713,6 +803,8 @@ pub(crate) fn resolve(
                                 max_correction: r.max_correction,
                                 max_total_correction: r.max_total_correction,
                                 max_skew: skew,
+                                coarse_off: None,
+                                cap_note: None,
                                 origin: r.origin.clone(),
                             };
                             // Later rounds read the bed at the level every
@@ -835,6 +927,8 @@ pub(crate) fn resolve(
         max_correction: r.max_correction,
         max_total_correction: r.max_total_correction,
         max_skew: skew,
+        coarse_off,
+        cap_note,
         origin: r.origin,
     })
 }
@@ -890,36 +984,64 @@ impl ZTiltConfig {
 
 /// Deepest a probe point can lie below the homing probe position, mm, for
 /// every bed plane whose screw corrections (height at each pivot minus the
-/// mean) are within `+-max_correction`. The depth is linear in the plane's
-/// gradient and the allowed gradients form a convex polygon, so the maximum
-/// is at a vertex: the crossing of two of the bounds `|g . (p_i - c)| = m`.
+/// mean) are within `+-max_correction`: [`max_depth`] over those bounds.
 fn max_probe_depth(
     pivots: &[(f64, f64)],
     homing: (f64, f64),
     points: &[(f64, f64)],
     max_correction: f64,
 ) -> f64 {
-    let n = pivots.len() as f64;
-    let c = (
-        pivots.iter().map(|p| p.0).sum::<f64>() / n,
-        pivots.iter().map(|p| p.1).sum::<f64>() / n,
-    );
-    let a: Vec<(f64, f64)> = pivots.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect();
-    let m = max_correction;
-    let mut vertices: Vec<(f64, f64)> = Vec::new();
+    let a = centred(pivots);
+    let bounds: Vec<((f64, f64), f64)> = a.iter().map(|&v| (v, max_correction)).collect();
+    max_depth(&bounds, homing, points)
+}
+
+/// `D_cap` ([`ZTiltConfig::cap_depth`]): [`max_depth`] over the planes whose
+/// screw corrections are within `+-total` and whose spread (max - min) is at
+/// most `skew`.
+pub fn cap_depth(
+    pivots: &[(f64, f64)],
+    homing: (f64, f64),
+    points: &[(f64, f64)],
+    total: f64,
+    skew: f64,
+) -> f64 {
+    let a = centred(pivots);
+    let mut bounds: Vec<((f64, f64), f64)> = a.iter().map(|&v| (v, total)).collect();
     for i in 0..a.len() {
         for j in i + 1..a.len() {
-            let det = a[i].0 * a[j].1 - a[i].1 * a[j].0;
+            bounds.push(((a[i].0 - a[j].0, a[i].1 - a[j].1), skew));
+        }
+    }
+    max_depth(&bounds, homing, points)
+}
+
+/// The pivots relative to their centre: a correction of gradient `g` is
+/// `g . a_i` at pivot `i`.
+fn centred(pivots: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let c = centre(pivots);
+    pivots.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect()
+}
+
+/// Largest `g . (homing - p)` over the points `p` and every gradient `g`
+/// with `|g . v| <= b` for each bound `(v, b)`. The depth is linear in the
+/// gradient and the allowed gradients form a convex polygon (symmetric
+/// about 0), so the maximum is at a vertex: the crossing of two of the
+/// bounds.
+fn max_depth(bounds: &[((f64, f64), f64)], homing: (f64, f64), points: &[(f64, f64)]) -> f64 {
+    let mut vertices: Vec<(f64, f64)> = Vec::new();
+    for i in 0..bounds.len() {
+        for j in i + 1..bounds.len() {
+            let ((a, bi), (b, bj)) = (bounds[i], bounds[j]);
+            let det = a.0 * b.1 - a.1 * b.0;
             if det.abs() < 1e-9 {
                 continue;
             }
-            for (si, sj) in [(m, m), (m, -m), (-m, m), (-m, -m)] {
-                let g = (
-                    (si * a[j].1 - sj * a[i].1) / det,
-                    (a[i].0 * sj - a[j].0 * si) / det,
-                );
-                if a.iter()
-                    .all(|q| (g.0 * q.0 + g.1 * q.1).abs() <= m * (1.0 + 1e-9) + 1e-9)
+            for (si, sj) in [(bi, bj), (bi, -bj), (-bi, bj), (-bi, -bj)] {
+                let g = ((si * b.1 - sj * a.1) / det, (a.0 * sj - b.0 * si) / det);
+                if bounds
+                    .iter()
+                    .all(|&(q, m)| (g.0 * q.0 + g.1 * q.1).abs() <= m * (1.0 + 1e-9) + 1e-9)
                 {
                     vertices.push(g);
                 }

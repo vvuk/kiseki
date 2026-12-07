@@ -1353,6 +1353,17 @@ impl PrinterConfig {
                 t.max_correction,
                 t.max_total_correction
             );
+            let _ = writeln!(
+                s,
+                "z-tilt: coarse steps for a need over max-correction within max-total-correction and max-skew {}: {}",
+                t.max_skew,
+                t.coarse_off
+                    .as_deref()
+                    .map_or("on".to_string(), |r| format!("off ({r})"))
+            );
+            if let Some(n) = &t.cap_note {
+                let _ = writeln!(s, "z-tilt: note: {n}");
+            }
         }
         if let Some(m) = &self.bed_mesh {
             let _ = writeln!(

@@ -49,8 +49,12 @@ use kiseki_config::Axis;
 pub enum ZTiltEvent {
     /// A probing pass finished (`round` 0 is before any correction).
     Probed {
-        /// Probing pass.
+        /// Probing pass: the normal round it follows (0 before any normal
+        /// correction, and again after the coarse steps' hand-over).
         round: usize,
+        /// `Some(n)`: the pass checks coarse step `n` (before the
+        /// hand-over).
+        coarse_step: Option<usize>,
         /// The points.
         points: Vec<PointProbe>,
         /// Max - min of the points' heights, mm.
@@ -63,18 +67,49 @@ pub enum ZTiltEvent {
         /// Per Z stepper: name, correction this round.
         corrections: Vec<(String, f64)>,
     },
+    /// A coarse step applied (`docs/ztilt-coarse-level-proposal.md`): the
+    /// plane's need scaled by `alpha` to at most `max-correction`.
+    CoarseCorrected {
+        /// Coarse step (1-based).
+        step: usize,
+        /// The scale of the need, at most 1.
+        alpha: f64,
+        /// Per Z stepper: name, what it moved, mm.
+        corrections: Vec<(String, f64)>,
+    },
+    /// The prediction check after a coarse step: the largest difference
+    /// at a point between the measured change and the one the declared
+    /// pivots predict, mm, against its limit.
+    CoarseChecked {
+        /// Coarse step (1-based).
+        step: usize,
+        /// Largest residual, mm.
+        residual: f64,
+        /// Limit, mm (a quarter of the step plus twice sample-tolerance).
+        limit: f64,
+    },
+    /// The coarse steps are done: Z homed again, the normal rounds start
+    /// from a fresh round 0.
+    CoarseHandover {
+        /// Coarse steps taken.
+        steps: usize,
+        /// The re-homing's correction of the predicted reference, mm.
+        rehome_correction: f64,
+    },
 }
 
 /// Result of a successful Z tilt run.
 #[derive(Debug, Clone)]
 pub struct ZTiltReport {
-    /// Correction rounds applied.
+    /// Correction rounds applied (after the coarse steps, if any).
     pub rounds: usize,
+    /// Coarse steps applied before the rounds.
+    pub coarse_steps: usize,
     /// Spread of every probing pass, mm.
     pub spreads: Vec<f64>,
     /// Per Z stepper: name, total correction of the run, mm.
     pub total: Vec<(String, f64)>,
-    /// Re-homing of Z afterwards (`None`: nothing was corrected).
+    /// The last re-homing of Z (`None`: nothing was corrected).
     pub rehome: Option<crate::HomingReport>,
 }
 
@@ -277,28 +312,21 @@ impl Inner {
             .bed_probe(None)
             .map_err(|e| Self::zt_err(probe_msg(e)))?;
         let depth = self.zt_depth(&t, &bp)?;
-        let mut total = vec![0.0f64; motors.len()];
-        let mut spreads: Vec<f64> = Vec::new();
-        let mut round = 0usize;
-        // Set when the error already says all there is (a faulted undo).
-        let mut complete = false;
-        let r = self.z_tilt_rounds(
-            &t,
-            &bp,
+        let mut run = Run::new(motors.len());
+        let g = Geometry {
+            t: &t,
+            bp,
             depth,
-            &motors,
-            &names,
-            &pivots,
-            progress,
-            &mut total,
-            &mut spreads,
-            &mut round,
-            &mut complete,
-        );
+            motors: &motors,
+            names: &names,
+            pivots: &pivots,
+        };
+        let r = self.z_tilt_rounds(&g, progress, &mut run);
         match r {
             Ok(()) => {}
             Err(MachineError::Faulted(m))
-                if !complete && (total.iter().any(|d| *d != 0.0) || self.zt_skew.is_none()) =>
+                if !run.complete
+                    && (run.total.iter().any(|d| *d != 0.0) || self.zt_skew.is_none()) =>
             {
                 let left = if self.zt_skew.is_none() {
                     "; the last motion stopped part way: what the Z motors kept is unknown, so Z tilt is refused until the motors are released"
@@ -307,73 +335,76 @@ impl Inner {
                 };
                 return Err(MachineError::Faulted(format!(
                     "{m}; z-tilt corrections applied before the fault stay applied ({}){left}; Z is no longer homed",
-                    applied_list(&names, &total)
+                    applied_list(&names, &run.total)
                 )));
             }
             Err(e) => return Err(e),
         }
-        let rehome = if total.iter().any(|d| *d != 0.0) {
+        let rehome = if run.phase.iter().any(|d| *d != 0.0) {
             // The bed moved under the homing point: Z again (PROPOSED).
-            let levelled = |total: &[f64]| {
-                format!(
-                    "levelled (spread {:.4} mm, corrections {} stay applied)",
-                    spreads.last().copied().unwrap_or(0.0),
-                    applied_list(&names, total)
-                )
-            };
-            if bp.kind() == ProbeKind::Eddy {
-                // Z stays homed, its reference shifted by what the
-                // corrections did to the bed under the coil's homing point
-                // (decision 3 (b) of docs/bed-probing-proposal.md), so the
-                // re-homing is an ordinary homed eddy homing whose approach
-                // floor bounds every motion toward the bed.
-                let Some(shift) = self.zt_home_shift(&pivots, &total) else {
-                    self.homed[2] = false;
-                    return Err(Self::zt_err(format!(
-                        "{}, but the bed shift at the homing point cannot be predicted (the pivots do not define a plane), so Z was not homed again; Z is not homed: home Z (G28 Z) before printing",
-                        levelled(&total)
-                    )));
-                };
-                let z = self.toolhead()[2];
-                self.set_axis_here(Axis::Z, z + shift);
-            }
-            // Z tilt keeps its own failure handling (only Z unhomed, or
-            // every axis after a fault): not the G28 rule of
-            // `Machine::home`.
-            match self.home_axis(Axis::Z, &mut false) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    // Whatever stage failed (a refusal before any motion
-                    // leaves the shifted, never measured reference; a
-                    // failure in the final retract a measured one): Z is
-                    // not trusted afterwards.
-                    self.homed[2] = false;
-                    let advice = if crate::guard::guard_stopped(&e) {
-                        // The travel back to the homing point met a bed
-                        // that rose toward it (the travel guard).
-                        "level the bed by hand first, then home Z (G28 Z) before printing"
-                    } else {
-                        "check the eddy probe near the bed first (an unhomed approach is the long one), then home Z (G28 Z) before printing"
-                    };
-                    let m = format!(
-                        "{}, but re-homing Z failed: {e}; Z is not homed: {advice}",
-                        levelled(&total)
-                    );
-                    return Err(if matches!(e, MachineError::Faulted(_)) {
-                        MachineError::Faulted(format!("z-tilt: {m}"))
-                    } else {
-                        Self::zt_err(m)
-                    });
-                }
-            }
+            let what = format!(
+                "levelled (spread {:.4} mm, corrections {} stay applied)",
+                run.spreads.last().copied().unwrap_or(0.0),
+                applied_list(&names, &run.total)
+            );
+            Some(self.zt_rehome(&bp, &pivots, &run.phase, &what)?)
         } else {
-            None
+            // Nothing since the hand-over (or nothing at all).
+            run.handover.take()
         };
         Ok(ZTiltReport {
-            rounds: round,
-            spreads,
-            total: names.into_iter().zip(total).collect(),
+            rounds: run.round,
+            coarse_steps: run.coarse,
+            spreads: run.spreads,
+            total: names.into_iter().zip(run.total).collect(),
             rehome,
+        })
+    }
+
+    /// Home Z again after corrections `moved` (whole microsteps, since Z
+    /// was last homed) changed the bed under the homing point. With the
+    /// eddy probe Z stays homed and its reference is first shifted by the
+    /// predicted bed shift (decision 3 (b) of
+    /// docs/bed-probing-proposal.md), so the re-homing is an ordinary homed
+    /// eddy homing whose approach floor bounds every motion toward the bed.
+    /// On failure Z is not homed and the error starts with `what`.
+    fn zt_rehome(
+        &mut self,
+        bp: &BedProbe,
+        pivots: &[(f64, f64)],
+        moved: &[f64],
+        what: &str,
+    ) -> Result<crate::HomingReport, MachineError> {
+        if bp.kind() == ProbeKind::Eddy {
+            let Some(shift) = self.zt_home_shift(pivots, moved) else {
+                self.homed[2] = false;
+                return Err(Self::zt_err(format!(
+                    "{what}, but the bed shift at the homing point cannot be predicted (the pivots do not define a plane), so Z was not homed again; Z is not homed: home Z (G28 Z) before printing"
+                )));
+            };
+            let z = self.toolhead()[2];
+            self.set_axis_here(Axis::Z, z + shift);
+        }
+        // Z tilt keeps its own failure handling (only Z unhomed, or every
+        // axis after a fault): not the G28 rule of `Machine::home`.
+        self.home_axis(Axis::Z, &mut false).map_err(|e| {
+            // Whatever stage failed (a refusal before any motion leaves the
+            // shifted, never measured reference; a failure in the final
+            // retract a measured one): Z is not trusted afterwards.
+            self.homed[2] = false;
+            let advice = if crate::guard::guard_stopped(&e) {
+                // The travel back to the homing point met a bed that rose
+                // toward it (the travel guard).
+                "level the bed by hand first, then home Z (G28 Z) before printing"
+            } else {
+                "check the eddy probe near the bed first (an unhomed approach is the long one), then home Z (G28 Z) before printing"
+            };
+            let m = format!("{what}, but re-homing Z failed: {e}; Z is not homed: {advice}");
+            if matches!(e, MachineError::Faulted(_)) {
+                MachineError::Faulted(format!("z-tilt: {m}"))
+            } else {
+                Self::zt_err(m)
+            }
         })
     }
 
@@ -461,46 +492,141 @@ impl Inner {
         Ok(d)
     }
 
-    /// Undo every correction this run made (exact: whole microsteps back,
-    /// so the Z reference is valid again) and build the error for `why`.
-    /// When the undo itself fails, say what stays applied and unhome Z.
-    fn zt_undo_run(
-        &mut self,
-        motors: &[usize],
-        total: &[f64],
-        speed: f64,
-        why: String,
-        complete: &mut bool,
-    ) -> MachineError {
-        let names: Vec<String> = motors
+    /// Park for a coarse step or its undo
+    /// (`docs/ztilt-coarse-level-proposal.md` section 4): the procedure's
+    /// travel (guarded with the eddy probe) to the nozzle over the pivots'
+    /// centre `G`, then Z up to `z` if it is higher. Inside the pivots' hull
+    /// the bed under the nozzle changes by a convex combination of the
+    /// motors' moves, so a park height of the bed there plus the largest
+    /// rise plus [`kiseki_config::ztilt::LIFT_MARGIN`] clears it even with
+    /// the pivots declared a few cm off.
+    ///
+    /// Z goes up first (to `z`, or stays where it is when higher: after a
+    /// guard stop it was lifted), then across at that height: a park never
+    /// lowers Z before the travel. At `speed` (see [`Inner::zt_speed`]).
+    fn zt_park(&mut self, g: &Geometry<'_>, z: f64, speed: f64) -> Result<(), MachineError> {
+        let c = g.t.pivot_centre();
+        let at = |e: MachineError| match e {
+            e @ MachineError::Faulted(_) => e,
+            e => MachineError::Probe(format!(
+                "parking over the pivots' centre X{:.1} Y{:.1} at Z{z:.2} failed: {}",
+                c.0,
+                c.1,
+                probe_msg(e)
+            )),
+        };
+        if !(self.homed[0] && self.homed[1] && self.homed[2]) {
+            return Err(at(MachineError::Refused(
+                "X, Y and Z must be homed (a travel guard stop can unhome X and Y)".into(),
+            )));
+        }
+        let mut probing = self.cfg.probing.clone();
+        probing.speed = speed;
+        self.probe_travel(&g.bp, "z-tilt", &probing, c, g.depth, Some(z))
+            .map_err(at)?;
+        self.zt_abort_point()?;
+        Ok(())
+    }
+
+    /// The travel speed of Z tilt's passes and parks: `probing { speed }`,
+    /// but with the eddy probe at most [`crate::guard::KEEP_HOMED_SPEED`]
+    /// once a coarse step is applied and until the hand-over. A coarse step
+    /// with mis-declared pivots can tilt the bed past the travel guard's
+    /// height; a guard stop at that speed keeps X and Y homed, so the undo
+    /// can park over the pivots' centre and restore the start.
+    fn zt_speed(&self, g: &Geometry<'_>, run: &Run) -> f64 {
+        let v = self.cfg.probing.speed;
+        if g.bp.kind() == ProbeKind::Eddy && !run.handed_over && run.coarse > 0 {
+            v.min(crate::guard::KEEP_HOMED_SPEED)
+        } else {
+            v
+        }
+    }
+
+    /// The park height of a correction or undo whose largest rise of the
+    /// bed under the nozzle over `G` is `rise`: `max(travel height, b(G) +
+    /// rise + LIFT_MARGIN)`, `b(G)` the bound the run keeps.
+    fn zt_park_z(g: &Geometry<'_>, run: &Run, rise: f64) -> f64 {
+        g.bp.travel_z()
+            .max(run.bed_g + rise.max(0.0) + kiseki_config::ztilt::LIFT_MARGIN)
+    }
+
+    /// Undo every correction made since Z was last homed (exact: whole
+    /// microsteps back, so the Z reference is valid again) and build the
+    /// error for `why`. In the coarse phase the toolhead parks over the
+    /// pivots' centre first ([`Inner::zt_park`]); after the hand-over the
+    /// corrections since are within `max-correction` and the undo runs where
+    /// the toolhead stands, as before coarse steps existed. When the undo
+    /// itself fails, say what stays applied and unhome Z.
+    fn zt_undo_run(&mut self, g: &Geometry<'_>, run: &mut Run, why: String) -> MachineError {
+        let speed = self.cfg.probing.probe_speed;
+        let undo: Vec<(usize, f64)> = g
+            .motors
             .iter()
-            .map(|&i| self.motors[i].stepper.clone())
-            .collect();
-        let undo: Vec<(usize, f64)> = motors
-            .iter()
-            .zip(total.iter())
+            .zip(run.phase.iter())
             .map(|(&i, &d)| (i, -d))
             .collect();
-        match self.apply_corrections(&undo, speed) {
-            Ok(_) => Self::zt_err(format!(
-                "{why}; every correction of this run was undone ({}), Z stays homed",
-                applied_list(&names, total)
-            )),
+        let list = applied_list(g.names, &run.phase);
+        let coarse: Vec<f64> = run
+            .total
+            .iter()
+            .zip(&run.phase)
+            .map(|(t, p)| t - p)
+            .collect();
+        let kept = if run.handed_over {
+            format!(
+                "; the coarse steps' corrections ({}) stay applied",
+                applied_list(g.names, &coarse)
+            )
+        } else {
+            String::new()
+        };
+        let mut r = Ok(());
+        if !run.handed_over && run.coarse > 0 {
+            // The bed under the nozzle over G rises by at most the largest
+            // pivot total (+ = the bed was lowered there).
+            let rise = run.phase.iter().copied().fold(0.0, f64::max);
+            let z = Self::zt_park_z(g, run, rise);
+            let v = self.zt_speed(g, run);
+            r = self.zt_park(g, z, v);
+            // A guard stop on the way (eddy): Z was lifted and, at the
+            // speed after a step, X and Y stay homed; park once more from
+            // there.
+            if r.as_ref().is_err_and(crate::guard::guard_stopped) {
+                r = self.zt_park(g, z, v);
+            }
+        }
+        let r = r.and_then(|()| self.apply_corrections(&undo, speed));
+        match r {
+            Ok(_) => {
+                for (k, d) in run.phase.iter_mut().enumerate() {
+                    run.total[k] -= *d;
+                    *d = 0.0;
+                }
+                let which = if run.handed_over {
+                    "every correction since the coarse steps' re-homing"
+                } else {
+                    "every correction of this run"
+                };
+                Self::zt_err(format!(
+                    "{why}; {which} was undone ({list}){kept}, Z stays homed"
+                ))
+            }
             Err(e) => {
                 self.homed[2] = false;
-                let m = format!(
-                    "{why}; undoing the corrections ({}) FAILED: {e}",
-                    applied_list(&names, total)
-                );
+                let all = applied_list(g.names, &run.total);
+                let m = format!("{why}; undoing the corrections ({list}) FAILED: {e}");
                 let state = if self.zt_skew.is_none() {
-                    "the undo stopped part way: what remains applied is unknown (at most the corrections listed)"
+                    format!(
+                        "the undo stopped part way: what remains applied is unknown (at most the corrections listed: {all})"
+                    )
                 } else {
-                    "the undo did not move: the corrections listed stay applied"
+                    format!("the undo did not move: the corrections ({all}) stay applied")
                 };
                 if let MachineError::Faulted(_) = e {
                     // Keep the fault kind; the message is complete: the
                     // caller adds nothing.
-                    *complete = true;
+                    run.complete = true;
                     MachineError::Faulted(format!("z-tilt: {m}; {state}; Z is no longer homed"))
                 } else {
                     Self::zt_err(format!(
@@ -511,44 +637,52 @@ impl Inner {
         }
     }
 
-    /// The probe-and-correct rounds of [`Inner::z_tilt_run`]; `total`,
-    /// `spreads` and `round` are kept current for the caller's fault
-    /// message.
-    #[allow(clippy::too_many_arguments)]
+    /// A failure that undoes nothing: what stays applied and whether Z is
+    /// still homed (it is not once the bed moved under the homing point
+    /// since Z was last homed).
+    fn zt_fail(&mut self, g: &Geometry<'_>, run: &Run, msg: String) -> MachineError {
+        if run.phase.iter().any(|d| *d != 0.0) {
+            // The bed moved at the homing point too: the Z reference is
+            // stale.
+            self.homed[2] = false;
+            Self::zt_err(format!(
+                "{msg}; corrections applied so far stay applied ({}); Z is no longer homed: home Z (G28 Z) before printing",
+                applied_list(g.names, &run.total)
+            ))
+        } else if run.total.iter().any(|d| *d != 0.0) {
+            Self::zt_err(format!(
+                "{msg}; the coarse steps' corrections stay applied ({}), Z stays homed",
+                applied_list(g.names, &run.total)
+            ))
+        } else {
+            Self::zt_err(format!("{msg}; nothing was corrected, Z stays homed"))
+        }
+    }
+
+    /// The probe-and-correct rounds of [`Inner::z_tilt_run`], with coarse
+    /// steps first when the bed needs more than `max-correction`
+    /// (`docs/ztilt-coarse-level-proposal.md`); `run` is kept current for
+    /// the caller's fault message.
     fn z_tilt_rounds(
         &mut self,
-        t: &kiseki_config::ztilt::ZTiltConfig,
-        bp: &BedProbe,
-        depth: f64,
-        motors: &[usize],
-        names: &[String],
-        pivots: &[(f64, f64)],
+        g: &Geometry<'_>,
         progress: &mut dyn FnMut(&ZTiltEvent),
-        total: &mut [f64],
-        spreads: &mut Vec<f64>,
-        round: &mut usize,
-        complete: &mut bool,
+        run: &mut Run,
     ) -> Result<(), MachineError> {
+        let t = g.t;
         let corr_speed = self.cfg.probing.probe_speed;
         let sample_tolerance = self.cfg.probing.sample_tolerance;
-        let applied = |total: &[f64]| applied_list(names, total);
-        let fail = |this: &mut Self, total: &[f64], msg: String| -> MachineError {
-            if total.iter().any(|d| *d != 0.0) {
-                // The bed moved at the homing point too: the Z reference
-                // is stale.
-                this.homed[2] = false;
-                Self::zt_err(format!(
-                    "{msg}; corrections applied so far stay applied ({}); Z is no longer homed: home Z (G28 Z) before printing",
-                    applied(total)
-                ))
-            } else {
-                Self::zt_err(format!("{msg}; nothing was corrected, Z stays homed"))
-            }
-        };
+        let centre = t.pivot_centre();
+        let step_cap = coarse_step_cap(t.max_total_correction, t.max_correction);
+        // The pass before the last coarse step and what that step moved:
+        // the prediction check's inputs.
+        let mut stepped: Option<(Vec<PointProbe>, Vec<f64>)> = None;
         loop {
             let mut points = Vec::new();
+            let v = self.zt_speed(g, run);
+            let speed = (v != self.cfg.probing.speed).then_some(v);
             for &(x, y) in &t.points {
-                match self.measure_bed(bp, "z-tilt", (x, y), depth) {
+                match self.measure_bed_with(&g.bp, "z-tilt", (x, y), g.depth, speed) {
                     Ok(p) => points.push(p),
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
@@ -557,19 +691,19 @@ impl Inner {
                         // guard stop. Either can be a tilt grown by
                         // mis-declared pivots (a sensor error is a sensor
                         // error).
-                        let grown = match bp {
+                        let grown = match g.bp {
                             BedProbe::Switch { .. } => true,
                             BedProbe::Eddy { .. } => {
                                 out_of_window(&e) || crate::guard::guard_stopped(&e)
                             }
                         };
                         let m = probe_msg(e);
-                        if total.iter().any(|d| *d != 0.0) {
+                        if run.phase.iter().any(|d| *d != 0.0) {
                             // Probing failed after a correction: with
                             // swapped or wrong pivots a big first tilt is
                             // doubled and the next point lies below the
                             // descent floor or outside the eddy reading
-                            // window. Undo the run's corrections the way a
+                            // window. Undo the corrections the way a
                             // detected divergence does (for any failure:
                             // the run cannot finish).
                             let why = if grown {
@@ -579,132 +713,467 @@ impl Inner {
                             } else {
                                 m
                             };
-                            return Err(self.zt_undo_run(motors, total, corr_speed, why, complete));
+                            return Err(self.zt_undo_run(g, run, why));
                         }
-                        return Err(fail(self, total, m));
+                        return Err(self.zt_fail(g, run, m));
                     }
                 }
             }
             let s = spread(points.iter().map(|p| p.z));
+            let coarse_step = (!run.handed_over && run.coarse > 0).then_some(run.coarse);
             progress(&ZTiltEvent::Probed {
-                round: *round,
+                round: run.round,
+                coarse_step,
                 points: points.clone(),
                 spread: s,
             });
-            spreads.push(s);
+            run.spreads.push(s);
+            let pts: Vec<(f64, f64, f64)> =
+                points.iter().map(|p| (p.probe.0, p.probe.1, p.z)).collect();
+            let plane = fit_plane(&pts);
+            if let Some(pl) = plane {
+                run.bed_g = pl[0] + pl[1] * centre.0 + pl[2] * centre.1;
+            }
+            // The prediction check of a coarse step (decision 5).
+            if let Some((before, moved)) = stepped.take() {
+                let step = moved.iter().map(|d| d.abs()).fold(0.0, f64::max);
+                let limit = 0.25 * step + 2.0 * sample_tolerance;
+                let mut worst = (0.0f64, 0usize, 0.0, 0.0);
+                for (k, (a, b)) in before.iter().zip(&points).enumerate() {
+                    let measured = b.z - a.z;
+                    let predicted = -home_shift(g.pivots, &moved, b.probe).unwrap_or(0.0);
+                    let r = (measured - predicted).abs();
+                    if r > worst.0 {
+                        worst = (r, k, measured, predicted);
+                    }
+                }
+                progress(&ZTiltEvent::CoarseChecked {
+                    step: run.coarse,
+                    residual: worst.0,
+                    limit,
+                });
+                if worst.0 > limit {
+                    let p = &points[worst.1];
+                    let why = format!(
+                        "coarse step {}: at the probe point X{:.1} Y{:.1} the bed moved by {:+.4} mm where the declared pivots predict {:+.4} mm (off by {:.4} mm, more than {limit:.4}: a quarter of the step plus twice sample-tolerance); the pivots are probably mis-declared (order of the Z motors swapped, wrong coordinates) or a motor runs the wrong way",
+                        run.coarse, p.probe.0, p.probe.1, worst.2, worst.3, worst.0
+                    );
+                    return Err(self.zt_undo_run(g, run, why));
+                }
+            }
             if s <= t.tolerance {
                 return Ok(());
             }
-            let best = spreads[..spreads.len() - 1]
+            let best = run.spreads[run.phase_start..run.spreads.len() - 1]
                 .iter()
                 .copied()
                 .fold(f64::INFINITY, f64::min);
             if diverging(best, s, t.tolerance, sample_tolerance) {
                 // Corrections made it worse by more than probe noise can
                 // explain: a wrong pivot order or sign. Undo everything
-                // this run did (exact: whole microsteps back), so the Z
-                // reference is valid again.
+                // since Z was homed (exact: whole microsteps back), so the
+                // Z reference is valid again.
                 let why = format!(
                     "diverging: the spread grew from {best:.4} to {s:.4} mm after a correction, more than probe noise explains; the pivots are probably mis-declared (order of the Z motors swapped, wrong coordinates) or a motor runs the wrong way"
                 );
-                return Err(self.zt_undo_run(motors, total, corr_speed, why, complete));
+                return Err(self.zt_undo_run(g, run, why));
             }
-            if *round >= t.max_iterations as usize {
-                return Err(fail(
-                    self,
-                    total,
-                    format!(
-                        "could not reach the tolerance in {round} rounds (max-iterations): spread {s:.4} mm, tolerance {} mm (spreads {}); {}",
-                        t.tolerance,
-                        spreads
-                            .iter()
-                            .map(|v| format!("{v:.4}"))
-                            .collect::<Vec<_>>()
-                            .join(" -> "),
-                        if *round >= 2 && s > 0.7 * best {
-                            "the spread is not shrinking: the pivot coordinates (position or scale) are probably wrong, besides a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
-                        } else {
-                            "a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
-                        }
-                    ),
-                ));
+            if run.round >= t.max_iterations as usize {
+                let sp = &run.spreads[run.phase_start..];
+                let m = format!(
+                    "could not reach the tolerance in {} rounds (max-iterations): spread {s:.4} mm, tolerance {} mm (spreads {}); {}",
+                    run.round,
+                    t.tolerance,
+                    sp.iter()
+                        .map(|v| format!("{v:.4}"))
+                        .collect::<Vec<_>>()
+                        .join(" -> "),
+                    if run.round >= 2 && s > 0.7 * best {
+                        "the spread is not shrinking: the pivot coordinates (position or scale) are probably wrong, besides a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
+                    } else {
+                        "a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
+                    }
+                );
+                return Err(self.zt_fail(g, run, m));
             }
-            let pts: Vec<(f64, f64, f64)> =
-                points.iter().map(|p| (p.probe.0, p.probe.1, p.z)).collect();
-            let Some(plane) = fit_plane(&pts) else {
-                return Err(fail(
-                    self,
-                    total,
-                    "the probe points do not define a plane".into(),
-                ));
+            let Some(plane) = plane else {
+                return Err(self.zt_fail(g, run, "the probe points do not define a plane".into()));
             };
-            let c = corrections(plane, pivots);
-            for (k, d) in c.iter().enumerate() {
-                if d.abs() > t.max_correction {
-                    return Err(fail(
-                        self,
-                        total,
-                        format!(
-                            "stepper `{}` needs {d:+.4} mm in one round, more than max-correction {}: likely a geometry or wiring error (pivots, probe-offset, a motor's direction), or a bed far off level (level it by hand first)",
-                            names[k], t.max_correction
-                        ),
-                    ));
-                }
-                if (total[k] + d).abs() > t.max_total_correction {
-                    return Err(fail(
-                        self,
-                        total,
-                        format!(
-                            "stepper `{}` would reach {:+.4} mm in total, more than max-total-correction {}",
-                            names[k],
-                            total[k] + d,
-                            t.max_total_correction
-                        ),
-                    ));
-                }
-            }
-            // Racking across runs (max-skew): refuse before moving.
-            let acc = self.zt_skew.clone().unwrap_or_default();
-            let after: Vec<f64> = motors
+            let c = corrections(plane, g.pivots);
+            let (worst, need) = c
                 .iter()
-                .zip(&c)
-                .map(|(&i, d)| acc.get(i).copied().unwrap_or(0.0) + d)
-                .collect();
-            let skew = spread(after.iter().copied());
-            if skew > t.max_skew {
-                return Err(fail(
-                    self,
-                    total,
-                    format!(
-                        "the Z motors would differ by {skew:.4} mm in corrections accumulated since they were last released ({}), more than max-skew {}: repeated runs are walking the motors apart (wrong probe-offset or pivots, a bed that is not flat); {RESET}",
-                        names
-                            .iter()
-                            .zip(&after)
-                            .map(|(n, d)| format!("{n} {d:+.4}"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        t.max_skew
-                    ),
-                ));
+                .enumerate()
+                .map(|(k, d)| (k, d.abs()))
+                .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+            // Coarse steps may still be taken: on, before the hand-over and
+            // before any normal round.
+            let coarse_on = t.coarse_off.is_none() && !run.handed_over && run.round == 0;
+            if !coarse_on {
+                // The checks of a run without coarse steps, in their order
+                // and words: per stepper max-correction then the run's
+                // total, then the racking.
+                if let Some(m) = self.zt_round_caps(g, run, &c) {
+                    return Err(self.zt_fail(g, run, m));
+                }
+            } else if let Some(m) = self.zt_caps(g, run, &c) {
+                // The caps with the whole need, before anything moves
+                // (decision 2): a run whose need is within them is never
+                // stopped part way by a cap. After a step the need can
+                // still reach a cap when the bed did not follow the steps
+                // exactly (each check passes up to a quarter of the step
+                // plus twice sample-tolerance): undo, parked, so the run
+                // ends where it started.
+                if run.coarse > 0 {
+                    // What the next step would have done, not the advice of
+                    // a refusal before moving: the undo puts the motors
+                    // back where the run found them.
+                    let m = self.zt_cap_after_step(g, run, &c).unwrap_or(m);
+                    let why = format!(
+                        "after {} coarse step(s): {m}; the bed did not follow the steps as the pivots predict (a bed that moved, pivots a little off, a noisy probe)",
+                        run.coarse
+                    );
+                    return Err(self.zt_undo_run(g, run, why));
+                }
+                return Err(self.zt_fail(g, run, m));
+            }
+            if coarse_on && need > t.max_correction {
+                // Reached only by steps that change direction: while they
+                // point the same way the worst screw's total grows by
+                // max-correction per step, so max-total-correction (above)
+                // stops the run first. A backstop.
+                if run.coarse >= step_cap {
+                    let m = format!(
+                        "the bed still needs {:+.4} mm at `{}` after {} coarse steps (at most ceil(max-total-correction / max-correction) + 1 = {step_cap}): not a plane? (a bed that is not flat, a wrong probe-offset)",
+                        c[worst], g.names[worst], run.coarse
+                    );
+                    // Undone with the toolhead parked, Z homed, like every
+                    // other cap of the coarse phase (user, 2026-12-07).
+                    return Err(self.zt_undo_run(g, run, m));
+                }
+                // A coarse step: the plane's own direction scaled to
+                // max-correction, so no point is driven past level.
+                let alpha = (t.max_correction / need).min(1.0);
+                let step: Vec<f64> = c.iter().map(|d| d * alpha).collect();
+                // The bed under the nozzle over G rises by at most the
+                // largest pivot lowering (- = the bed raised there).
+                let rise = step.iter().copied().fold(0.0, |a: f64, d| a.max(-d));
+                let z = Self::zt_park_z(g, run, rise);
+                let v = self.zt_speed(g, run);
+                if let Err(e) = self.zt_park(g, z, v) {
+                    if matches!(e, MachineError::Faulted(_)) {
+                        return Err(e);
+                    }
+                    let grown = crate::guard::guard_stopped(&e);
+                    let m = probe_msg(e);
+                    if run.phase.iter().any(|d| *d != 0.0) {
+                        let why = if grown {
+                            format!(
+                                "{m}; after a correction this can also mean the pivots are mis-declared (order of the Z motors swapped, wrong coordinates) so the tilt grew"
+                            )
+                        } else {
+                            m
+                        };
+                        return Err(self.zt_undo_run(g, run, why));
+                    }
+                    return Err(self.zt_fail(g, run, m));
+                }
+                self.zt_abort_point()?;
+                let corr: Vec<(usize, f64)> =
+                    g.motors.iter().copied().zip(step.iter().copied()).collect();
+                let moved = match self.apply_corrections(&corr, corr_speed) {
+                    Ok(m) => m,
+                    Err(e @ MachineError::Faulted(_)) => return Err(e),
+                    Err(e) => {
+                        return Err(self.zt_fail(g, run, format!("correction refused: {e}")));
+                    }
+                };
+                run.coarse += 1;
+                run.bed_g += rise;
+                for (k, d) in moved.iter().enumerate() {
+                    run.total[k] += d;
+                    run.phase[k] += d;
+                }
+                progress(&ZTiltEvent::CoarseCorrected {
+                    step: run.coarse,
+                    alpha,
+                    corrections: g.names.iter().cloned().zip(moved.iter().copied()).collect(),
+                });
+                stepped = Some((points, moved));
+                self.zt_abort_point()?;
+                continue;
+            }
+            if coarse_on && run.coarse > 0 {
+                // The hand-over (decision 6): Z homed again with the
+                // shifted reference, then the normal rounds from a fresh
+                // round 0, where every rule they rely on holds again.
+                let what = format!(
+                    "coarse steps applied ({}), the bed within max-correction",
+                    applied_list(g.names, &run.total)
+                );
+                let h = match self.zt_rehome(&g.bp, g.pivots, &run.phase, &what) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        // The message lists the corrections and says Z is
+                        // not homed: the caller adds nothing.
+                        run.complete = true;
+                        return Err(e);
+                    }
+                };
+                progress(&ZTiltEvent::CoarseHandover {
+                    steps: run.coarse,
+                    rehome_correction: h.correction,
+                });
+                run.handover = Some(h);
+                run.handed_over = true;
+                run.phase.iter_mut().for_each(|d| *d = 0.0);
+                run.phase_start = run.spreads.len();
+                self.zt_abort_point()?;
+                continue;
             }
             self.zt_abort_point()?;
-            let corr: Vec<(usize, f64)> = motors.iter().copied().zip(c.iter().copied()).collect();
+            let corr: Vec<(usize, f64)> = g.motors.iter().copied().zip(c.iter().copied()).collect();
             let moved = match self.apply_corrections(&corr, corr_speed) {
                 Ok(m) => m,
                 Err(e @ MachineError::Faulted(_)) => return Err(e),
-                Err(e) => return Err(fail(self, total, format!("correction refused: {e}"))),
+                Err(e) => return Err(self.zt_fail(g, run, format!("correction refused: {e}"))),
             };
-            *round += 1;
+            run.round += 1;
             for (k, d) in moved.iter().enumerate() {
-                total[k] += d;
+                run.total[k] += d;
+                run.phase[k] += d;
             }
             progress(&ZTiltEvent::Corrected {
-                round: *round,
-                corrections: names.iter().cloned().zip(moved).collect(),
+                round: run.round,
+                corrections: g.names.iter().cloned().zip(moved).collect(),
             });
             self.zt_abort_point()?;
         }
     }
+
+    /// The cap a need `c` reaches after a coarse step, said as what the
+    /// steps would do (the caller undoes them): the run's total at a
+    /// screw, or how far apart the Z motors would be.
+    fn zt_cap_after_step(&self, g: &Geometry<'_>, run: &Run, c: &[f64]) -> Option<String> {
+        let t = g.t;
+        for (k, d) in c.iter().enumerate() {
+            if (run.total[k] + d).abs() > t.max_total_correction {
+                return Some(format!(
+                    "the steps would take `{}` to {:+.4} mm in total, more than max-total-correction {}",
+                    g.names[k],
+                    run.total[k] + d,
+                    t.max_total_correction
+                ));
+            }
+        }
+        let acc = self.zt_skew.clone().unwrap_or_default();
+        let skew = spread(
+            g.motors
+                .iter()
+                .zip(c)
+                .map(|(&i, d)| acc.get(i).copied().unwrap_or(0.0) + d),
+        );
+        (skew > t.max_skew).then(|| {
+            format!(
+                "the steps would take the Z motors {skew:.4} mm apart, more than max-skew {}",
+                t.max_skew
+            )
+        })
+    }
+
+    /// The checks of one round without coarse steps (`coarse #false`, the
+    /// pivots' centre out of reach, after the hand-over or a normal
+    /// round), in the order and words they had before coarse steps: per
+    /// stepper `max-correction`, then the run's total; then the racking.
+    fn zt_round_caps(&self, g: &Geometry<'_>, run: &Run, c: &[f64]) -> Option<String> {
+        let t = g.t;
+        for (k, d) in c.iter().enumerate() {
+            if d.abs() > t.max_correction {
+                let why = match t.coarse_off.as_deref() {
+                    // Off for a reason other than the setting: say it.
+                    Some(r) if r != "`coarse #false`" => {
+                        format!(" (coarse steps are off: {r})")
+                    }
+                    _ => String::new(),
+                };
+                // With coarse steps off and nothing of the run moved, the
+                // turn by hand at each screw too (user, 2026-12-07).
+                let turns = if t.coarse_off.is_some() && run.total.iter().all(|d| *d == 0.0) {
+                    format!("; {}", screw_turns(g.names, c))
+                } else {
+                    String::new()
+                };
+                return Some(format!(
+                    "stepper `{}` needs {d:+.4} mm in one round, more than max-correction {}{why}: likely a geometry or wiring error (pivots, probe-offset, a motor's direction), or a bed far off level (level it by hand first){turns}",
+                    g.names[k], t.max_correction
+                ));
+            }
+            if (run.total[k] + d).abs() > t.max_total_correction {
+                return Some(format!(
+                    "stepper `{}` would reach {:+.4} mm in total, more than max-total-correction {}",
+                    g.names[k],
+                    run.total[k] + d,
+                    t.max_total_correction
+                ));
+            }
+        }
+        self.zt_skew_cap(g, c, false)
+    }
+
+    /// `max-total-correction` and the racking `max-skew` with the whole
+    /// need `c` (per pivot), or why not. Before anything of the run moved
+    /// the refusal names the turn by hand at each screw.
+    fn zt_caps(&self, g: &Geometry<'_>, run: &Run, c: &[f64]) -> Option<String> {
+        let t = g.t;
+        let fresh = run.total.iter().all(|d| *d == 0.0);
+        let turns = || format!("; {}", screw_turns(g.names, c));
+        for (k, d) in c.iter().enumerate() {
+            if (run.total[k] + d).abs() > t.max_total_correction {
+                return Some(if fresh {
+                    format!(
+                        "refused before moving: `{}` needs {d:+.4} mm, more than max-total-correction {} allows{}",
+                        g.names[k],
+                        t.max_total_correction,
+                        turns()
+                    )
+                } else {
+                    format!(
+                        "stepper `{}` would reach {:+.4} mm in total, more than max-total-correction {}",
+                        g.names[k],
+                        run.total[k] + d,
+                        t.max_total_correction
+                    )
+                });
+            }
+        }
+        self.zt_skew_cap(g, c, fresh)
+    }
+
+    /// The racking `max-skew` with the need `c`, or why not; `turns`: the
+    /// refusal of a run that moved nothing names the screw turns (when no
+    /// earlier run racked the motors either).
+    fn zt_skew_cap(&self, g: &Geometry<'_>, c: &[f64], turns: bool) -> Option<String> {
+        let t = g.t;
+        // Racking across runs (max-skew).
+        let acc = self.zt_skew.clone().unwrap_or_default();
+        let after: Vec<f64> = g
+            .motors
+            .iter()
+            .zip(c)
+            .map(|(&i, d)| acc.get(i).copied().unwrap_or(0.0) + d)
+            .collect();
+        let skew = spread(after.iter().copied());
+        if skew > t.max_skew {
+            let earlier = g
+                .motors
+                .iter()
+                .any(|&i| acc.get(i).copied().unwrap_or(0.0) != 0.0);
+            return Some(if turns && !earlier {
+                format!(
+                    "refused before moving: the Z motors would differ by {skew:.4} mm ({}), more than max-skew {} allows; {}",
+                    g.names
+                        .iter()
+                        .zip(c)
+                        .map(|(n, d)| format!("{n} {d:+.4}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    t.max_skew,
+                    screw_turns(g.names, c)
+                )
+            } else {
+                format!(
+                    "the Z motors would differ by {skew:.4} mm in corrections accumulated since they were last released ({}), more than max-skew {}: repeated runs are walking the motors apart (wrong probe-offset or pivots, a bed that is not flat); {RESET}",
+                    g.names
+                        .iter()
+                        .zip(&after)
+                        .map(|(n, d)| format!("{n} {d:+.4}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    t.max_skew
+                )
+            });
+        }
+        None
+    }
+}
+
+/// The fixed inputs of a run.
+struct Geometry<'a> {
+    t: &'a kiseki_config::ztilt::ZTiltConfig,
+    bp: BedProbe,
+    depth: f64,
+    motors: &'a [usize],
+    names: &'a [String],
+    pivots: &'a [(f64, f64)],
+}
+
+/// A run's state, kept current for the caller's fault message.
+struct Run {
+    /// Per pivot: every correction of the run (the caps), whole
+    /// microsteps moved.
+    total: Vec<f64>,
+    /// Per pivot: the corrections since Z was last homed (undo, re-homing).
+    phase: Vec<f64>,
+    /// Spread of every pass.
+    spreads: Vec<f64>,
+    /// Index in `spreads` of this phase's round 0.
+    phase_start: usize,
+    /// Normal rounds since the hand-over (or the start).
+    round: usize,
+    /// Coarse steps taken.
+    coarse: usize,
+    /// The re-homing of the hand-over, until a later one replaces it.
+    handover: Option<crate::HomingReport>,
+    /// Past the coarse steps' hand-over.
+    handed_over: bool,
+    /// Set when the error already says all there is (a faulted undo).
+    complete: bool,
+    /// The bed under the nozzle over the pivots' centre, at most, mm (the
+    /// last pass's plane there, plus the rise of a coarse step since).
+    bed_g: f64,
+}
+
+impl Run {
+    fn new(n: usize) -> Self {
+        Run {
+            total: vec![0.0; n],
+            phase: vec![0.0; n],
+            spreads: Vec::new(),
+            phase_start: 0,
+            round: 0,
+            coarse: 0,
+            handover: None,
+            handed_over: false,
+            complete: false,
+            bed_g: 0.0,
+        }
+    }
+}
+
+/// Most coarse steps of a run: `ceil(max-total-correction /
+/// max-correction) + 1` (decision 2).
+pub fn coarse_step_cap(max_total_correction: f64, max_correction: f64) -> usize {
+    (max_total_correction / max_correction - 1e-9)
+        .ceil()
+        .max(0.0) as usize
+        + 1
+}
+
+/// What to turn by hand, per screw, for the need `c` (+ = the motor would
+/// move away from the nozzle: the bed is too high there).
+fn screw_turns(names: &[String], c: &[f64]) -> String {
+    format!(
+        "with the motors released (M84) turn the screws by hand: {}, then home (G28) and run again",
+        names
+            .iter()
+            .zip(c)
+            .map(|(n, d)| format!(
+                "`{n}` {} the bed there by about {:.2} mm",
+                if *d >= 0.0 { "lower" } else { "raise" },
+                d.abs()
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 #[cfg(test)]

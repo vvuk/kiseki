@@ -377,10 +377,15 @@ pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
     match ev {
         kiseki_machine::ZTiltEvent::Probed {
             round,
+            coarse_step,
             points,
             spread,
         } => format!(
-            "z-tilt: probe pass {round} ({} probe): {} -> spread {spread:.4} mm",
+            "z-tilt: probe pass {} ({} probe): {} -> spread {spread:.4} mm",
+            match coarse_step {
+                Some(n) => format!("after coarse step {n}"),
+                None => round.to_string(),
+            },
             points.first().map_or("no", |p| p.kind.as_str()),
             points
                 .iter()
@@ -395,6 +400,40 @@ pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
                 .map(|(n, d)| format!("{n} {d:+.4} mm"))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ),
+        kiseki_machine::ZTiltEvent::CoarseCorrected {
+            step,
+            alpha,
+            corrections,
+        } => format!(
+            "z-tilt: coarse step {step} ({:.0} % of the need, more than max-correction): {}",
+            alpha * 100.0,
+            corrections
+                .iter()
+                .map(|(n, d)| format!("{n} {d:+.4} mm"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        kiseki_machine::ZTiltEvent::CoarseChecked {
+            step,
+            residual,
+            limit,
+        } => {
+            if residual > limit {
+                format!(
+                    "z-tilt: coarse step {step} check FAILED: the bed moved unlike the pivots' prediction, off by {residual:.4} mm (limit {limit:.4} mm)"
+                )
+            } else {
+                format!(
+                    "z-tilt: coarse step {step} check: the bed moved as the pivots predict within {residual:.4} mm (limit {limit:.4} mm)"
+                )
+            }
+        }
+        kiseki_machine::ZTiltEvent::CoarseHandover {
+            steps,
+            rehome_correction,
+        } => format!(
+            "z-tilt: within max-correction after {steps} coarse step(s); Z homed again (reference corrected by {rehome_correction:+.4} mm); normal rounds from pass 0"
         ),
     }
 }
@@ -454,7 +493,12 @@ pub fn format_mesh_event(ev: &kiseki_machine::MeshEvent) -> String {
 /// The summary line of a Z tilt run.
 pub fn format_ztilt_report(r: &kiseki_machine::ZTiltReport) -> String {
     format!(
-        "z-tilt: done after {} round(s), spread {:.4} mm; total {}; {}",
+        "z-tilt: done after {}{} round(s), spread {:.4} mm; total {}; {}",
+        if r.coarse_steps > 0 {
+            format!("{} coarse step(s) and ", r.coarse_steps)
+        } else {
+            String::new()
+        },
         r.rounds,
         r.spreads.last().copied().unwrap_or(0.0),
         r.total
@@ -3153,6 +3197,23 @@ impl Interpreter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coarse_check_lines_say_passed_or_failed() {
+        let ev = |residual| kiseki_machine::ZTiltEvent::CoarseChecked {
+            step: 1,
+            residual,
+            limit: 0.27,
+        };
+        assert_eq!(
+            format_ztilt_event(&ev(0.0004)),
+            "z-tilt: coarse step 1 check: the bed moved as the pivots predict within 0.0004 mm (limit 0.2700 mm)"
+        );
+        assert_eq!(
+            format_ztilt_event(&ev(1.002)),
+            "z-tilt: coarse step 1 check FAILED: the bed moved unlike the pivots' prediction, off by 1.0020 mm (limit 0.2700 mm)"
+        );
+    }
 
     #[test]
     fn set_fan_parses() {
