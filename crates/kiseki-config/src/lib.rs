@@ -1538,6 +1538,8 @@ pub struct FirmwareView {
     pub eddy_probe: Option<FirmwareProbe>,
     /// Addressable LED chains.
     pub neopixels: Vec<FirmwareNeopixel>,
+    /// Accelerometers (each device's image reads the one it carries).
+    pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
 }
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
@@ -1573,12 +1575,14 @@ fn build_firmware(
     };
     let (mut raw_devices, mut raw_neopixels, mut raw_probes) = (Vec::new(), Vec::new(), Vec::new());
     let mut raw_buses = Vec::new();
+    let mut raw_accels = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
             Top::I2cBus(b) => raw_buses.push(b),
+            Top::Accelerometer(a) => raw_accels.push(a),
             _ => {}
         }
     }
@@ -1646,12 +1650,14 @@ fn build_firmware(
             });
         }
     }
+    let accelerometers = accelerometer::resolve_sensors(&devices, &mut find, raw_accels, &mut e);
     if e.0.is_empty() {
         Ok(FirmwareView {
             file: path.to_path_buf(),
             devices,
             eddy_probe: eddy,
             neopixels,
+            accelerometers,
         })
     } else {
         Err(Error(e.0))

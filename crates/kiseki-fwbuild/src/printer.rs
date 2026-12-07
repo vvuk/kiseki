@@ -154,6 +154,10 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             tables::eddy_probe_bus(&device, Some(spec), &mut res)
                 .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
         }
+        if let Some((_, spec, from)) = get(OptionKey::Accelerometer) {
+            tables::accelerometer(&device, spec, &mut res)
+                .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
+        }
     }
     Ok(())
 }

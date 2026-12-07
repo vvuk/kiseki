@@ -117,6 +117,43 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
 }
 
 #[test]
+fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
+    let cfg = "format-version 1\n\
+        device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"m\"\n}\n\
+        device \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"t\"\n}\n\
+        accelerometer \"toolhead\" from=\"tool:ADXL345\"\n";
+    let f = write("accel", cfg);
+    let p = plan_file(&f, "--device tool").unwrap();
+    assert_eq!(opt(&p, OptionKey::Accelerometer), Some("ADXL345"));
+    assert!(text_has(&p, "accelerometer \"ADXL345\"\n"), "{}", text(&p));
+    assert!(
+        p.sources
+            .iter()
+            .any(|s| s.starts_with("accelerometer") && s.contains("accelerometer \"toolhead\"")),
+        "{:?}",
+        p.sources
+    );
+    let p = plan_file(&f, "--device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::Accelerometer), None);
+    // Board mode: the same option from a --config-node.
+    let v: Vec<String> = [
+        "btt-ebb36-v1.2",
+        "--board",
+        "--config-node",
+        "accelerometer \"a\" from=\"main:ADXL345\"",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    assert_eq!(opt(&p, OptionKey::Accelerometer), Some("ADXL345"));
+}
+
+fn text_has(p: &Plan, s: &str) -> bool {
+    p.options_text.contains(s)
+}
+
+#[test]
 fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys",

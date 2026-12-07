@@ -180,6 +180,29 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // The bus's clock and pull-ups are not build options: the device sets
     // them at run time from the configuration (user decision 2026-12-02).
 
+    // Accelerometer: its driver is built only into the image of the device
+    // that carries it (user decision 5 of the resonance measurement). No
+    // option for a device without one: its build hash stays what it was.
+    if let Some(a) = view.accelerometers.iter().find(|a| a.device == index) {
+        let node = format!("accelerometer \"{}\" ({})", a.name, at(&a.origin));
+        match family {
+            ChipFamily::G0 => out.set(
+                OptionKey::Accelerometer,
+                a.resource.clone(),
+                format!("from= of {node}"),
+            ),
+            ChipFamily::H7 | ChipFamily::Rp2040 => {
+                return Err(format!(
+                    "device `{}`: {node} is on an {} device: the accelerometer is read by the STM32G0 \
+                     firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
+                     an image would claim a sensor it cannot read",
+                    d.name,
+                    if rp { "RP2040" } else { "STM32H723" }
+                ));
+            }
+        }
+    }
+
     if !rp {
         // The LED chain driver is built only when a `neopixel` is on the device.
         let neo = view.neopixels.iter().find(|n| n.device == index);
@@ -391,6 +414,7 @@ impl crate::PrinterConfig {
                     origin: n.origin.clone(),
                 })
                 .collect(),
+            accelerometers: self.accelerometers.clone(),
         }
     }
 

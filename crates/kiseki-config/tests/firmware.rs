@@ -452,3 +452,124 @@ fn log_is_derived_by_flash_size_and_overridden_by_the_firmware_node() {
     assert_eq!(off, "off");
     assert_ne!(h_on, h_off);
 }
+
+/// `accelerometer`: the option names the board resource on the device that
+/// carries it and on no other; a device without one keeps the hash it had
+/// (no `off`). The full load's firmware view derives the same.
+#[test]
+fn the_accelerometer_is_built_into_its_device_only() {
+    use kiseki_board::build_options::OptionKey;
+    use kiseki_config::firmware_options::{derive, expected_build};
+    let two = |accel: &str| {
+        format!(
+            "format-version 1\n\
+             device \"main\" board=\"btt-skr-mini-e3-v3.0\" {{\n    link \"usb\" id=\"m\"\n}}\n\
+             device \"tool\" board=\"btt-ebb36-v1.2\" {{\n    link \"can\" interface=\"can0\" id=\"t\"\n}}\n{accel}"
+        )
+    };
+    let with = PrinterConfig::load_firmware(
+        write(
+            "accel-with",
+            &[(
+                "p.kdl",
+                &two("accelerometer \"toolhead\" from=\"tool:ADXL345\"\n"),
+            )],
+        ),
+        &opts(),
+    )
+    .unwrap();
+    let without =
+        PrinterConfig::load_firmware(write("accel-without", &[("p.kdl", &two(""))]), &opts())
+            .unwrap();
+    assert_eq!(with.accelerometers.len(), 1);
+    assert_eq!(with.accelerometers[0].device, 1);
+    let opt = |v: &FirmwareView, i: usize| {
+        derive(v, i)
+            .unwrap()
+            .options
+            .into_iter()
+            .find(|(k, _, _)| *k == OptionKey::Accelerometer)
+    };
+    let (_, val, from) = opt(&with, 1).unwrap();
+    assert_eq!(val, "ADXL345");
+    assert!(
+        from.starts_with("from= of accelerometer \"toolhead\" (") && from.ends_with("p.kdl:8)"),
+        "{from}"
+    );
+    assert!(opt(&with, 0).is_none());
+    assert!(opt(&without, 1).is_none());
+    // The main board's image is unchanged; the tool's is another image.
+    assert_eq!(
+        expected_build(&with, 0).hash,
+        expected_build(&without, 0).hash
+    );
+    assert_ne!(
+        expected_build(&with, 1).hash,
+        expected_build(&without, 1).hash
+    );
+    assert!(
+        expected_build(&with, 1)
+            .options
+            .contains("accelerometer \"ADXL345\""),
+        "{}",
+        expected_build(&with, 1).options
+    );
+    // The simulator example: full load and firmware view agree.
+    let p = root().join("configs/sim/corexy-accel-ebb36.kdl");
+    let full = PrinterConfig::load(&p, &opts()).unwrap();
+    let view = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    let t = view.devices.iter().position(|d| d.name == "tool").unwrap();
+    assert_eq!(derive(&full.firmware_view(), t), derive(&view, t));
+    assert_eq!(opt(&view, t).unwrap().1, "ADXL345");
+}
+
+/// An accelerometer on a chip family whose firmware cannot read one yet
+/// (STM32H723, RP2040) is refused with the reason, not built into an image
+/// that would claim it.
+#[test]
+fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
+    let boards = root().join("configs/boards");
+    let board = |id: &str, extra: &str| {
+        let t = std::fs::read_to_string(boards.join(format!("{id}.board.kdl"))).unwrap();
+        format!("{t}\n{extra}\n")
+    };
+    for (id, extra, link, chip) in [
+        (
+            "btt-octopus-v1.1-h723",
+            "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI1\" cs=\"PD9\"",
+            "link \"usb\" id=\"m\"",
+            "STM32H723",
+        ),
+        (
+            "btt-eddy-usb",
+            "spi-bus \"S\" {\n    spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\"\n}\naccelerometer \"A\" kind=\"adxl345\" spi-bus=\"S\" cs=\"GPIO5\"",
+            "link \"usb\" id=\"m\"",
+            "RP2040",
+        ),
+    ] {
+        let text = format!(
+            "format-version 1\ndevice \"main\" board=\"accel-{id}\" {{\n    {link}\n}}\naccelerometer \"a\" from=\"main:A\"\n"
+        );
+        // The Octopus H723 file extends the Octopus V1.1 file: copied too.
+        let base = std::fs::read_to_string(boards.join("btt-octopus-v1.1.board.kdl")).unwrap();
+        let p = write(
+            &format!("accel-{id}"),
+            &[
+                ("p.kdl", &text),
+                (&format!("accel-{id}.board.kdl"), &board(id, extra)),
+                ("btt-octopus-v1.1.board.kdl", &base),
+            ],
+        );
+        let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+        let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
+        assert!(
+            e.contains(&format!("is on an {chip} device"))
+                && e.contains("STM32G0 firmware only")
+                && e.contains("accelerometer \"a\""),
+            "{e}"
+        );
+        let b = kiseki_config::firmware_options::expected_build(&v, 0);
+        assert!(!b.derived);
+        assert!(b.error.is_some());
+    }
+}

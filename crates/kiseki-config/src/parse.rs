@@ -134,7 +134,13 @@ pub(crate) enum Mode {
 }
 
 /// Top-level node types a firmware build reads.
-const FIRMWARE_TYPES: &[&str] = &["device", "i2c-bus", "eddy-probe", "neopixel"];
+const FIRMWARE_TYPES: &[&str] = &[
+    "device",
+    "i2c-bus",
+    "eddy-probe",
+    "neopixel",
+    "accelerometer",
+];
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
     parse_file_with(ctx, mode, true)

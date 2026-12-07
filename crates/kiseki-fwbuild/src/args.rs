@@ -174,7 +174,8 @@ pub const USAGE: &str = r#"usage: cargo build-fw <printer.kdl> --device NAME [co
 printer-config mode (the usual way): the options come from the config
   <printer.kdl> a printer config (configs/printers/...); its `device` NAME is built:
                 board, link, bootloader, flash size, device id (`link id=`), CAN bit rate,
-                the eddy probe bus, the LED driver and the device's `firmware { }` node.
+                the eddy probe bus, the accelerometer, the LED driver and the device's
+                `firmware { }` node.
                 --config-node is not taken here; edit the config.
   --device NAME the device (may be left out when the config has exactly one)
 
@@ -191,6 +192,7 @@ board mode: a board with no printer config (an in-memory config with one device
                   --config-node 'firmware { step-output "timed"; watchdog #false }'
                   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
                   --config-node 'eddy-probe "p" bus="b" {}'
+                  --config-node 'accelerometer "a" from="main:ADXL345"'
                 (`--print` shows the config made)
 
 common:

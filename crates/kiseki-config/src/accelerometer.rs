@@ -5,7 +5,8 @@
 //! `accelerometer` and `resonance-test`: the sensors of the resonance
 //! measurement and its limits (`docs/resonance-measurement-proposal.md`
 //! 3.7, decisions 3 and 4). Parsed and bounded here; the measurement itself
-//! is not built yet (slice 4), and no firmware option is derived (slice 5).
+//! is not built yet (slice 4). The device carrying an accelerometer gets the
+//! firmware option `accelerometer` (`crate::firmware_options`, slice 5).
 
 use crate::{Axis, Errs, LinkClass, Origin, Ref, Transport, parse};
 use kiseki_board::model::ResourceKind;
@@ -252,6 +253,19 @@ pub(crate) fn resolve(
     warnings: &mut Vec<Diagnostic>,
     e: &mut Errs,
 ) -> (Vec<AccelerometerConfig>, ResonanceTestConfig) {
+    let out = resolve_sensors(devices, find_dev, raw, e);
+    resolve_test(devices, out, raw_rt, kin_max_accel, warnings, e)
+}
+
+/// The `accelerometer` nodes alone, against the boards (what a firmware
+/// image needs: which device carries which board resource; the firmware
+/// view, `crate::PrinterConfig::load_firmware`).
+pub(crate) fn resolve_sensors(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    raw: Vec<RawAccelerometer>,
+    e: &mut Errs,
+) -> Vec<AccelerometerConfig> {
     let mut out: Vec<AccelerometerConfig> = Vec::new();
     for a in raw {
         let Some(o) = &a.from else { continue };
@@ -352,6 +366,18 @@ pub(crate) fn resolve(
             origin: a.origin.clone(),
         });
     }
+    out
+}
+
+/// `resonance-test` and the links' check, over the resolved sensors.
+fn resolve_test(
+    devices: &[crate::DeviceConfig],
+    out: Vec<AccelerometerConfig>,
+    raw_rt: Option<RawResonanceTest>,
+    kin_max_accel: f64,
+    warnings: &mut Vec<Diagnostic>,
+    e: &mut Errs,
+) -> (Vec<AccelerometerConfig>, ResonanceTestConfig) {
     let mut rt = ResonanceTestConfig {
         accels: Vec::new(),
         max_accel: kin_max_accel,
