@@ -3,8 +3,9 @@
 title: Object model follow-ups from the ehyq/ibis review
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-07T22:36:08Z
-updated_at: 2026-12-07T22:36:08Z
+updated_at: 2026-12-07T22:57:23Z
 parent: ksk-htax
 ---
 
@@ -16,4 +17,4 @@ Findings of ~/proj/kiseki-docs/reviews/ksk-ehyq-ibis-review.md (review of ksk-eh
 - [ ] M4: docs/handoff/ksk-ehyq.md: non-urgent fields are coalesced to STATE_INTERVAL (250 ms), not one delta per change; a short command can leave no delta
 - [ ] M5: stale 'state topic' sentences: docs/eddy-calibration-daemon-proposal.md:148-150, docs/binaries-proposal.md:118
 - [ ] N3: console replay budget comment in core.rs ignores the 500-event replay of the same subscribe; bound an event's message or count both
-- [ ] N1 (user choice): the Resonance page now discards a passed check on any other command (config.reload, a refused measure, resonance.apply of the other axis). Safe side; ask the user whether apply of the other axis should count as harmless
+- [ ] N1 (decided by the user 2026-12-07): resonance.apply of one axis is harmless to a passed check of the other axis (it no longer discards it); apply of the same axis, config.reload and every other command still discard it. Web test for both cases
