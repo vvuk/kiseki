@@ -1769,11 +1769,11 @@ of `main.rs`.
   |---|---|---|---|---|
   | EBB36 CAN | 88 572 / 168 / 13 232 | 99 516 / 168 / 14 160 | +10 944 | 17 052 |
   | EBB36 USB | 85 652 / 80 / 12 128 | 97 300 / 80 / 13 056 | +11 648 | 19 356 |
-  | EBB36 CAN, eddy probe I2C.3/I2C.4 | 103 968 / 168 / 14 072 | 114 252 / 168 / 14 848 | +10 284 | **2 136 bytes left (114 600 of 116 736) when slice 5 landed** |
+  | EBB36 CAN, eddy probe I2C.3/I2C.4 | 103 968 / 168 / 14 072 | 114 252 / 168 / 14 848 (at `9393620a`, before the rebase) | +10 284 | **2 136 bytes left (114 600 of 116 736) when slice 5 landed** |
 
   Through `cargo build-fw btt-ebb36-v1.2 --board --config-node
   'accelerometer "toolhead" from="main:ADXL345"'`: 99 516 / 168 / 14 160;
-  with the eddy probe on I2C.3/I2C.4 as well: 114 252 / 168 / 14 848
+  with the eddy probe on I2C.3/I2C.4 as well: 114 252 / 168 / 14 848 (at `9393620a`, before the rebase)
   (2 136 bytes left (114 600 of 116 736) when slice 5 landed). RAM: +928 bytes (+776 beside the probe):
   fw-core's stream state (`AccelPort`, a static) and the task.
 

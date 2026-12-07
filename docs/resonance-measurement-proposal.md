@@ -1,6 +1,6 @@
-# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2, 3, 4 and 5 built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a to 6 built; ksk-2xzs)
 
-Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12), 3 (section 13), 4 (section 15) and 5 (section 14) built, the rest not built.** The user took the recommended option
+Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12), 3 (section 13), 4 (section 15), 5 (section 14) and 6 (section 16) built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
@@ -12,7 +12,11 @@ module, the host client, the simulated ADXL345 and the plant, section 13) is
 built on the simulator. Slice 4 (the excitation generator, the measurement
 run, the daemon methods and the CLI words, section 15) is built on the
 simulator. Slice 5 (the STM32G0B1 firmware, section 14) is built and never
-run on hardware. The web section is not built.
+run on hardware. Slice 6 (the web section on `#/calibration`, section 16)
+is built and tested against the simulator. Every slice is built: 1a to 4
+and 6 on the simulator, 5 never run on hardware; the hardware tests
+(hwtests 287, 288, 301 to 311) are outstanding. Slice 7 is built only if
+decided later.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -1864,10 +1868,10 @@ measure it.
 |---|---|---|---|
 | CAN | 88 740 | 99 684 (+10 944) | 17 052 |
 | USB | 85 732 | 97 380 (+11 648) | 19 356 |
-| CAN + eddy probe | 104 136 | 114 420 (+10 284) | 2 136 bytes left (114 600 of 116 736) when slice 5 landed |
+| CAN + eddy probe | 104 136 | 114 420 (+10 284), at `9393620a` before the rebase | 2 136 bytes left (114 600 of 116 736) when slice 5 landed |
 
 (text + data, `DEFMT_LOG=off ... cargo build-small`, 2026-12-07, built in
-one directory; the `cargo build-fw` images are 99 684 and 114 420.) The estimate
+one directory; the `cargo build-fw` images are 99 684 and 114 420; the columns "without" and "with" were measured at `9393620a`, before slice 5's rebase.) The estimate
 of section 6 (6 to 10 KiB) was low by about 0.9 KiB on the CAN image. The
 images without the option are byte for byte those of the base, built in the
 same directory.
@@ -2297,3 +2301,71 @@ Untested:
 * the queue's clock fault inside a measurement;
 * daemon restart beyond "nothing is kept";
 * everything on hardware: hwtests 308 to 311.
+
+## 16. As built: slice 6 (ksk-qgcu, simulator only)
+
+The "Resonance" section of the web calibration page (`#/calibration`, a
+second tab beside the eddy probe): a front end to `resonance.check`,
+`.measure`, `.last` and `.apply` as section 15 describes them. No daemon,
+API or machine change.
+
+| piece | what it does |
+|---|---|
+| `web/src/lib/calibration/resonance.svelte.ts` | the view: one request per click, never re-sent; a running measurement is `queue.running == "resonance.measure"` from any client; progress is the `resonance` progress events, shown verbatim; `resonance.last` read on every connection, when a measurement or other command ends, when the session, machine state or summary changes, on a reload or session-end event and after a refused apply |
+| `Resonance.svelte` | the section: sweep form, check and measure per axis, the running card with its stops, one result card per axis, config text with copy, apply now per candidate |
+| `ResonancePlot.svelte`, `resonance-plot.ts` | uPlot: the measured gain, the predicted gain after each candidate (`plot.shaped`), the coherence on its own axis, the fitted modes as labelled lines; a text legend |
+| `scripts/record-resonance.mjs`, `resonance-recorded.json` | the exchanges the tests replay, recorded from `--sim` daemons (`corexy-accel-ebb36.kdl`, and `corexy-4z-ebb36.kdl` for the no-accelerometer refusal) |
+
+Rules the page keeps:
+
+* **Measure** is offered only after a passing check of the same axis and
+  values; the page then states the check's duration and acceleration
+  before the button. Nothing starts on load, reconnect or a changed value;
+  every start button waits while a request is in flight, and after a new
+  connection until a state has arrived.
+* **A check is a snapshot.** It is discarded after 60 s, on a new
+  connection, a reload or session-end event, a state without a ready
+  machine, a print, any other queued command, a changed position or homing,
+  a `console` entry, or results newly `cleared`. A check answered across
+  one of these is discarded too.
+* **Measure sends the check's range and acceleration** (`f_min`, `f_max`,
+  `max_accel`), so a config that now allows more still runs what was
+  announced and one that allows less refuses. The daemon computes travel
+  and duration again: where its pre-flight progress line or its reply
+  differ from the check, the page says so in an alert.
+* **Parameters** only narrow: From, To, Acceleration; empty fields are the
+  config's values. They are text fields: digits with an optional dot, and
+  anything else (a comma, an exponent) is an error that blocks Check. The
+  config's cap and range, from a check sent without those values, are shown
+  and the form refuses what is outside them; before they are known the
+  daemon's refusal is shown.
+* **The daemon's text is shown in full**: every refusal (check, measure,
+  apply), the stop message, the progress lines, apply's output (applied,
+  above the target). The page's own words explain the numbers, from the
+  user guide.
+* **Latest run only is applied**: when `resonance.last` holds an error for
+  an axis, the card shows it first, in the CLI's words, and below it the
+  earlier result the daemon still holds (labelled, config text copyable,
+  no apply). `cleared` and "never measured" are told apart; a cleared
+  result shows no table, config text or apply.
+* **Copy** says "Copied." only when the browser reports success; else the
+  text is left selected with "press Ctrl+C to copy".
+* **Unresolved** results show no remaining, worst or target figures ("not
+  known") and no apply button; **flagged** results are stated and can be
+  applied.
+* **Blocked states**: disconnected, no machine, a job running or paused,
+  a measurement running: nothing that would be refused is offered and the
+  reason is shown. A machine that is not ready blocks check and measure
+  only.
+
+**Not in the API, not drawn:** the fitted model's curve. The result's plot
+carries the measured response, the coherence, the bins used and the
+response after each candidate (section 3.6); the page marks the fitted
+modes' frequencies and does not compute a model curve itself (bean
+ksk-s1bm).
+
+**Not built:** an end-to-end test of the built page against a `--sim`
+daemon in the suite (the repo has no such path; the section was walked
+through by hand against `--sim --pace 2`, handoff
+`docs/handoff/ksk-2xzs-slice6.md`).
+

@@ -5,13 +5,14 @@ Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 `kiseki-monitor --web`; `docs/monitor.md`, "Web UI"), the control page
 (`#/control`, fed by `kiseki-printer`; `docs/user/06-running-kiseki.md`) and the
 calibration page (`#/calibration`, fed by `kiseki-printer`: one section per
-procedure in `src/lib/calibration/procedures.ts`, the eddy probe first;
-`docs/eddy-calibration-daemon-proposal.md` section 15). Each page
+procedure in `src/lib/calibration/procedures.ts`: the eddy probe
+(`docs/eddy-calibration-daemon-proposal.md` section 15) and the resonance
+measurement (`docs/resonance-measurement-proposal.md` section 16)). Each page
 talks to the server that served it: open the monitor on the monitor's
 port and the control page on the daemon's. A configuration front end is
 meant to grow here as a further route.
 
-The control and calibration pages read the daemon's object model
+The control page and the eddy calibration read the daemon's object model
 (`docs/api-object-model-proposal.md`) through one store per connection,
 `src/lib/api/objects.ts`: each part of a page says which objects it wants
 (`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
@@ -22,7 +23,8 @@ values and then the deltas of topic `objects`, and subscribes again when
 the wants change, on a new `generation` and after a reconnect. A page
 keeps the store's immutable `Objects` look in `$state.raw` and reads
 `objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
-No page uses the `state` topic.
+Only the resonance section (`src/lib/calibration/resonance.svelte.ts`) still
+uses the `state` topic (bean ksk-ehyq ports it).
 
 ## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
@@ -87,6 +89,11 @@ one request per click, the step from `calibration.eddy`, nothing re-sent after a
 reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the
 page (jsdom, a dev dependency) to pin which buttons exist and are
 disabled on each step.
+The resonance section's tests (`resonance-view.test.ts`,
+`Resonance.test.ts`) replay exchanges recorded from `--sim` daemons
+(`src/lib/calibration/resonance-recorded.json`); after a change to the
+`resonance.*` answers, record them again with
+`scripts/record-resonance.mjs` (its header gives the daemons to start).
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

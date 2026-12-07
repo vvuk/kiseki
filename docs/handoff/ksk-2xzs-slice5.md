@@ -222,7 +222,7 @@ half its rate with correct registers now ends the stream as `Bus`.
 |---|---|---|---|
 | CAN | 99 348 | 99 684 | 17 052 |
 | USB | 96 924 | 97 380 | 19 356 |
-| CAN + eddy probe | 114 016 | 114 420 | 2 316 |
+| CAN + eddy probe | 114 016 | 114 420 (at `9393620a`, before the rebase) | 2 316 then; 2 136 (114 600 of 116 736) on `main` when slice 5 landed |
 
 Without the sensor, against `9393620a` in the same directory: EBB36 CAN,
 USB, eddy and RP2040 byte-identical; SKR default differs in the same 2

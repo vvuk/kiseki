@@ -670,6 +670,47 @@ X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test
 High acceleration can make a motor skip steps without Kiseki noticing:
 home again after the first run at a new value.
 
+### On the web page
+
+The same steps are on the daemon's web page: open **Calibration** and the
+**Resonance** tab (`#/calibration`). Enter **From**, **To** and
+**Acceleration** to narrow the range or lower the acceleration. An empty
+field uses the config's value. Write numbers with digits and a decimal
+point; a comma or anything else is refused with a message and **Check** is
+disabled. Press **Check X** (or **Check Y**) and read the figures: the
+sensor and its chip id, the range, the acceleration, the travel and the
+speed with a stop at any moment included. After a passing check with empty
+fields the page also shows the config's cap and range and does not accept
+values outside them.
+
+**Measure X** is offered once a check of X with the same values has passed;
+the page says how long the axis will shake and at what acceleration before
+you press it, and sends that range and acceleration. A check is a snapshot:
+it is discarded after 60 s, and sooner when the page sees the machine
+change (a config reload or reconnect, the machine leaving ready, a print,
+another command or G-code, the toolhead moving). Check again then. The page
+cannot see everything, so if the daemon's figures for a run differ from the
+announced ones (the toolhead was somewhere else, say), it says so in a red
+box while the run goes on and with the result. If the config now allows
+less than was checked, the daemon refuses and nothing moves.
+
+While it runs the page shows the daemon's progress lines (one per 10 Hz),
+with **Stop the measurement** (the same as `kiseki-cli abort`, below) and
+the **Emergency stop**. The measurement belongs to the daemon: closing or
+reloading the page, or losing the connection, does not stop it, and a
+second browser or the CLI sees it too.
+
+Each axis then gets a result card: the resonances, a plot of the measured
+response with the predicted response after each shaper and the fitted
+resonances marked, the table below with a text mark for the 10 % target,
+the config text with a **Copy** button, and **Apply now** per shaper (the
+same as `resonance apply`, with the daemon's answer shown in full). If the
+latest run of an axis gave no result, the card shows its message first and,
+below it, the result of an earlier run if there is one: its config text can
+be copied, but it cannot be applied. After a config reload or reconnect the
+card says the measurement was cleared. Nothing on the page writes your
+config.
+
 ### Reading the result
 
 ```text
