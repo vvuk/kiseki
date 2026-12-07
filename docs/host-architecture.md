@@ -946,7 +946,10 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   reads within `g + 0.25`; a stop is a homing failure after motion: in
   `Machine::home` every axis is then unhomed and the record and message
   say so; with Z not homed the guard lifts Z blind at most once until Z
-  homes, `Inner::guard_blind_lift`). `bed_probe` and `zt_depth` refuse,
+  homes or the daemon restarts, `Inner::guard_blind_lift`, counted before
+  the lift runs; a homing that would need a second one is `Refused`, "Z
+  did not move"; where a stop did not lift Z the advice raises Z before
+  any homing). `bed_probe` and `zt_depth` refuse,
   before any motion, a guard height above `scan-height - D - 0.25` for
   any of the three moves (the config load check, `guard_problem`). The stop is relayed by the host when
   the coil is on another device (keepalive 50 ms). A guard stop (trigger,

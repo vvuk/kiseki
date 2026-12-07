@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-12-07T04:19:16Z
-updated_at: 2026-12-07T09:31:19Z
+updated_at: 2026-12-07T09:58:19Z
 parent: ksk-qu3e
 blocked_by:
     - ksk-3mdo
@@ -39,3 +39,6 @@ Built on the simulator (handoff docs/handoff/ksk-hmok.md; proposal 'As built: sl
 ## Fix round 1 (review of slice 2)
 
 Rebased onto main 03c74c31 (the approach-bound conflict resolved to main's whole-microstep line; hwtest 296 renumbered to 299). Finding 1 (blocker): the slope's guard height of an X/Y move no longer depends on the travel direction: lead |offset| + v x 11 ms for every X/Y move (re-derived in the proposal, 'The slope rule and coverage'); GuardSpeeds (probing speed, Z travel speed, kinematics max-velocity) shared by the load check and the run time (finding 4); a guard stop in G28 / G28 Z unhomes every axis and the record and message say so (finding 2); at most one blind lift of an unhomed Z by the guard until Z homes (finding 3); the approach-floor test (finding 5); wording and doc notes (6, 7, 8). Ender covered up to 2.5 % in every direction (g 1.145 on X/Y moves, 1.186 descent), Trident eddy fixture 3.86 %. Tests: oblique-slope tests (both kinematics, both offset signs), the homing move at max-velocity (config and machine), G28 after a guard stop with Z unhomed, the floor test. Handoff docs/handoff/ksk-hmok.md 'Fix round 1'.
+
+
+Delta review (review2) minors 1-4 fixed with ksk-ipvt (branch eddy-guard-s3, 'ksk-hmok follow-up' commit).

@@ -1,10 +1,10 @@
 # Eddy travel guard: watch the coil during X/Y travel (proposal)
 
-Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Slices 1 and 2 are
+Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Slices 1, 2 and 3 are
 built on the simulator on the recommendations below and the user's
-direction for the setting (beans ksk-3mdo and ksk-hmok, "As built: slice
-1" and "As built: slice 2"); nothing has run on hardware (hwtests 292 to
-295, 299); slice 3 is not built.
+direction for the setting (beans ksk-3mdo, ksk-hmok and ksk-ipvt, "As
+built: slice 1", "As built: slice 2", "As built: slice 3"); nothing has
+run on hardware (hwtests 292 to 295, 299, 300).
 Every choice below is PROPOSED; points the user decides are listed at the
 end and marked OPEN where they appear. Older text this changes:
 `docs/bed-probing-proposal.md` (travel protected by the clearance rule
@@ -169,7 +169,7 @@ so a move is protected with clearance `c` (0.1 mm) when
 |---|---|---|---|
 | X/Y travel of a bed measurement | probing `speed` | 0 | rising from the coil toward the nozzle (`-offset`), turned toward the travel by the stop path's share |
 | eddy Z homing's move to `xy-position` (also Z tilt's travel back) | kinematics `max-velocity` | 0 | as the X/Y travel |
-| Z descent to `scan-height` | 0 | Z travel speed (Z homing speed) | rising from the coil toward the nozzle |
+| Z descent to `scan-height` | 0 | Z travel speed (the Z homing `speed`, else Z's `max-velocity`) | rising from the coil toward the nozzle |
 
 Two consequences:
 
@@ -219,6 +219,18 @@ So the Ender is covered up to 2.5 % on every move and in every direction
 nozzle against any realistic slope. On the Ender the guard height of
 every X/Y move went from 0.75 mm (slice 1; and slice 2 as first built,
 except toward +X: 1.114) to 1.145 mm.
+
+**The false-stop margin** is the other side of the guard height: the
+closest a measurement accepts the bed under the coil is `scan-height -
+D`, so a bed accepted at the window's edge trips the guard only where it
+rises a further `scan-height - D - g` (at least 0.25 mm, `GUARD_MARGIN`)
+between two points. On the Ender (`scan-height 2.5`, `D` 1) that is
+1.5 - 1.145 = **0.355 mm** on the X/Y travels and 1.5 - 1.186 = 0.314 mm
+on the descent (hwtest 294 checks the Ender's bed features against it);
+on the Trident fixture (`D` 0.69 for Z tilt) 3 - 0.69 - 1.0 = 1.31 mm.
+Such a stop names a bed about `scan-height - g` above the homing point
+(more than `D`) at a coil X/Y between points; `docs/config.md` "False
+stops" and user guide chapter 6 say what to change.
 
 **In the simulator** (`tests/eddy_guard.rs`; the simulator's relayed stop
 latency is 3.7 ms, so its stop path is shorter than the rule assumes):
@@ -363,11 +375,17 @@ it ends in a refusal, not a crash, for the eddy probe: the rule can go for
 the eddy path (slice 3, decision 8, OPEN); the reading-window rule
 (`eddy_window_problem`) stays. Racking slopes are small (2 mm over 380 mm:
 0.5 %, `slope x offset` 0.1 mm on the Trident fixture), inside what the
-guard covers. **ksk-yieg**: its eddy half (amplification outside the pivot
-triangle, the doubled tilt after a divergence) becomes a guard stop and is
-closed by slice 3; its switch half stays open (a switch triggers on contact
-or on its pin, not before). Recommendation: narrow ksk-yieg to the switch
-path when slice 3 lands.
+guard covers. **ksk-yieg**: on its eddy half the travels (amplification
+outside the pivot triangle, the doubled tilt after a divergence) become a
+guard stop; its switch half stays open (a switch triggers on contact or on
+its pin, not before). As built (slice 3): the rule goes only where
+`guard-slope` covers the racking's slope; the analysis is in "As built:
+slice 3". The review of slice 3 found that the old rule also bounded Z
+tilt's **correction move**, which is not a travel and which the guard does
+not watch, and that the amplification outside the pivot triangle matters
+there; the eddy path now has its own load-time rule for it ("As built:
+slice 3", "The correction move"), so ksk-yieg is narrowed to the switch
+path and to mis-declared pivots.
 
 ## Config surface (slice 2; slice 1 has no new setting)
 
@@ -471,8 +489,10 @@ The guard sits below the travel at `scan-height` and is derived from it and
 the procedure's depth; lowering `scan-height` lowers the default guard.
 `scan-height` stays the coil Z of travel and readings. The reading window
 rule is unchanged. Slice 3 removes the racking clearance as a floor on
-`scan-height` for the eddy probe, so `scan-height` can go down to the window
-rule's `0.5 + D` (closer readings, better resolution).
+`scan-height` for the eddy probe where the guard covers the racking, so
+`scan-height` can go down to what the window rule (`0.5 + D`) and the
+guard rule (`g + D + 0.25`) allow (closer readings, better resolution;
+1.94 on the Trident fixture, was 3).
 
 ## Switch probe
 
@@ -516,7 +536,7 @@ PROPOSED: not built now; a draft bean (decision 7, OPEN).
 |---|---|---|---|
 | **1** | `guard.rs` in kiseki-machine: `Inner::guarded_travel(to, speed, cond)` (vector triggered move with exact targets, idle motors left out, `trigger::run_with_idle`, outcome mapping, clock retries); measure_bed's X/Y leg for `BedProbe::Eddy` uses it with the derived default `g` (no config knob); stop handling (reading, lift, keep-homed rule with a 50 mm/s constant, `GuardStop`, message, `guard_stopped`); Z tilt treats it as "grown", mesh and probe-at messages; sim `min_nozzle_gap`; the tests of question 5; docs (host-architecture "Probe at a point", eddy-probe, user 06, dev 08, 12-status) | kiseki-machine (src, sim.rs, tests) | one session |
 | 2 | `probing { guard-height <mm> \| "off" }` with load/run-time validation; guard on the Z descent to `scan-height` (triggered Z move, as homing), Z tilt's re-home travel and eddy homing's move to `xy-position` (Z unhomed is fine: the reading is absolute; `Far` ignored); config.md, user 03 | kiseki-config, kiseki-machine | about 300 lines + tests |
-| 3 | drop the racking travel clearance for the eddy path while the guard is on; narrow ksk-yieg to the switch path | kiseki-config (`ztilt.rs`), docs | about 100 lines |
+| 3 (built) | drop the racking travel clearance for the eddy path while the guard is on and covers the racking; narrow ksk-yieg to the switch path | kiseki-config (`ztilt.rs`), docs | about 100 lines |
 | (4) | switch probe guard, only if decision 7 says so | kiseki-machine | small |
 
 ksk-dscn builds on slice 1's `GuardStop`.
@@ -764,6 +784,269 @@ evaluator or API change (`SCHEMA_HASH` unchanged).
   Z tilt's travel back 0.977 mm; guard off on the 3.5 % bed -0.499 mm;
   stop latency relayed 3.7 ms, stop path 0.73 mm at 200 mm/s
   (unchanged).
+- **Follow-up to the delta review** (built with slice 3, ksk-ipvt):
+  where a stop did not lift Z (the blind lift already used, Z at its
+  `position-max`, the lift failed) the advice raises Z before it homes:
+  "... home X Y" becomes "raise Z first (Z was not lifted) until `eddy
+  probe` reads well above the bed, then home X Y", and the sentence a
+  failed `G28` gets says "... and Z was not lifted: raise Z first
+  (`FORCE_MOVE Z=<mm>`, or by hand ...) ..., then home all axes (G28)"
+  (`GUARD_HOMING_UNHOMED_Z_LOW`): homing X/Y is not guarded and the
+  nozzle may be about 0.1 mm over the bed. The blind lift before the
+  homing move is counted before it runs, so an abort or fault part way
+  uses it up (as the lift after a stop already was). Its refusal is a
+  `Refused` saying "Z did not move": in a bare `G28` after X and Y homed,
+  `Machine::home` turns it into a homing failure that says every axis is
+  unhomed. The count lives in the daemon (`Inner`): a fault and `M999`
+  keep it; a daemon restart or a new connection (a new `Machine`) starts
+  it afresh and so allows one more blind lift, which takes a deliberate
+  restart. Tests: `guard::tests::advice_raises_z_first_when_z_was_not_lifted`,
+  `an_aborted_blind_lift_before_the_homing_move_still_counts` (fails with
+  the old order), steps 2, 3 and 3b of
+  `guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once`.
+
+## As built: slice 3 (ksk-ipvt, simulator only)
+
+Built in `kiseki-config` (`ztilt.rs`), with the correction-move rule
+also checked at run time in `kiseki-machine` (`ztilt.rs` `zt_depth`, for a
+config built in code); no firmware, wire or API change.
+
+**The question.** Z tilt's travel clearance, `scan-height >= max(max-skew,
+max-total-correction) + 1` above Z 0, exists so the travel at
+`scan-height` clears the largest tilt the firmware itself may have
+applied. The guard covers a bed sloped up to `guard-slope` (2.5 % by
+default) in any direction ("The slope rule and coverage"). Does it cover
+every racking the config allows?
+
+**Racking as a slope.** The Z motors' accumulated corrections differ by
+at most `max-skew` at any time (checked before every correction move,
+`kiseki-machine` `ztilt.rs`; the travel happens only between moves), and
+the corrections of every round are one plane through the pivots, so their
+sum is one plane too. A plane whose heights at the pivots differ by at
+most `R` has slope at most `R / w`, `w` the pivots' narrowest width (for
+three pivots the triangle's smallest altitude), reached when it rises
+across that width. A plane's slope is the same everywhere: at the probe
+points, the coil points, the bed's corners, inside or outside the pivot
+triangle. What grows outside the triangle is the **height** relative to
+the homing point (ksk-yieg's amplification), and the guard does not
+depend on it: it trips on the coil's reading and protects the nozzle for
+any bed within its slope. So "at the worst point of the travel" the slope
+is the same `R / w`; the check uses `R = max(max-skew,
+max-total-correction)`, the same racking the old rule used (conservative
+when `max-total-correction` is larger).
+
+| config (three Z) | pivots' narrowest width | racking `R` | slope `R / w` | `guard-slope` | covered |
+|---|---|---|---|---|---|
+| `configs/sim/trident-eddy.kdl` (eddy) | 355.53 mm (onto front-left to rear, 427.38 mm) | 2 mm | **0.563 %** | 2.5 % (default) | yes, 4.4x |
+| the same pivots with the real Trident's limits (`2 / 4 / 4`) | 355.53 mm | 4 mm | **1.125 %** | 2.5 % | yes, 2.2x |
+| `configs/printers/trident-manta-ebb36.kdl` (switch probe) | 355.53 mm | 4 mm | 1.125 % | no guard | rule unchanged |
+
+A diverging first correction (swapped pivots) about doubles the tilt
+(ksk-yieg): the bed's own slope before it (at most 0.50 % on the
+fixture for a first round within `max-correction 1`, 0.99 % with the real
+limits) plus the racking applied, at most 0.56 % or 1.13 %: 1.06 % and
+2.12 %, both inside 2.5 %. In general the guard does **not** always
+cover: `max-skew 10` on the fixture's pivots is 2.81 %, and narrower
+pivots or larger limits load today. Hence the conservative form.
+
+**The rule as built.** With an eddy probe as the Z endstop, the guard on
+and `racking_slope_pct = R / w x 100 <= guard-slope`, the clearance is
+not checked; the reading window, the guard rule (`g <= scan-height - D -
+0.25` for every guarded move) and `scan-height + max-skew <=
+position-max` stay. Otherwise the old rule applies unchanged, and its
+message adds why (the guard off; or "the travel guard covers a bed sloped
+up to guard-slope 2.5 %, less than the 2.81 % this racking can tilt it:
+10 mm over 355.5 mm, the narrowest width of the pivots") and every way
+out: the `scan-height` the old rule needs, the `guard-slope` that covers
+the racking, the racking `guard-slope` covers. The comparison uses the
+configured `guard-slope`, not the larger slope the distance default may
+cover on some moves (the Trident fixture covers 3.86 % at `scan-height
+3`, exactly 2.5 % at 2): the setting is what the user states, and it is
+the lower bound on every move. The switch probe is unchanged (ksk-yieg,
+narrowed to it).
+
+What the guard's cover means here: the guard protects the nozzle for a
+bed whose **total** slope (what the hand left plus what the firmware
+racked) is within its cover. The check makes sure the firmware's own
+share alone never exceeds it; the rest of the cover (2.5 - 0.56 = 1.94
+points on the fixture) is for the bed's own out-of-level, as for every
+guarded travel. Before slice 3 neither rule covered a hand-tilted bed.
+
+**The correction move** (fix round 1, review finding 1). Between two
+probing passes the toolhead stays parked at `scan-height` over the last
+point while the Z motors move together (one move, one profile); the
+guard watches travels, not this. The corrections of a round are the fitted plane at each pivot minus
+their mean: they sum to zero, so the bed's height over the pivots' centre
+`G` never changes during a run, and with the pivots as declared every
+correction leaves the bed level at that height, `L = b0(G)` above the
+homing point's bed (`b0` the bed before the run, in the run's Z frame:
+Z 0 at the homing point). The motors move with one profile, so under the
+parked nozzle at `q` the bed goes linearly from where it stood to `L`;
+an undo takes it back to `b0(q)`. The bound relies on that shared move
+(a comment on `apply_corrections` says so): moved one at a time, the bed
+outside the pivots' triangle can pass above both its start and its end
+(barycentric weights (2, -0.5, -0.5) with corrections (1, -2, 1) times
+`m` give partial sums 2m, 3m, then 2.5m), and sequencing the motors
+would need a different bound. Only the first round constrains `b0`:
+its corrections must be within `max-correction` `m` at every screw, i.e.
+the bed's gradient `g` satisfies `|g . (P_i - G)| <= m` for every pivot
+`P_i` (the polygon `max_probe_depth` already walks). `max-total-correction`
+and `max-skew` bound the later rounds' corrections and the racking across
+runs, but neither changes `L` (every correction ends at it) nor `b0`
+(Z is homed again after every run that corrected), so they add nothing
+here. The highest bed under the parked nozzle is therefore
+
+    H = max over g in the polygon, over x in {G} + {every nozzle point}
+        + {the homing point's nozzle position} of g . (x - home)
+
+(`home` the coil's homing point; a stop between two points lies between
+their heights; `ZTiltConfig::correction_height`). The rule:
+`scan-height >= H + 1` (the old rule's `LIFT_MARGIN`: `H` is exact for a
+plane, the margin is for the fit's noise and a bed that is not flat). It
+applies on the whole eddy path, the guard on, covering or not (with the
+travel clearance kept it is the stricter of the two where `H > R`). The
+later rounds read the bed at `L` and travel over it: the Z tilt depth `D`
+of the reading window and the guard rule is now the larger of `D` and the
+most `|L|` can be (`ZTiltConfig::probe_depth`, also at run time, where it
+sets the guard distance's default), so a correct geometry is not undone
+for a reading outside the window or a guard stop "already within g" at
+the next travel.
+
+On the fixture `G` (149.9, 92.9) is next to the homing point (150, 100):
+`L` at most 0.03 mm and `H` 0.695 mm at a probe point, `scan-height` at
+least 1.70 for this rule (its lowest 1.94 is unchanged, set by the mesh);
+with the real Trident's limits `H` 1.39, at least 2.40. The review's
+layout (pivots (50,0) (150,200) (250,0), homing and points in the far
+corner, `max-correction 2`) has `L` up to 4.75 mm: refused below
+`scan-height` 5.75 (with a 10.5 mm calibration). At its `scan-height 2`
+the nozzle went 0.43 mm into the simulated bed; the old rule's 3 would
+not have cleared the worst case either (a pre-existing gap of main,
+ksk-yieg's amplification). The message names the `scan-height` (and the
+calibration it needs), the `max-correction` that fits (every term is
+linear in it) and what to move: the homing point toward `G` where `H` is
+the level `L`, the probe point toward the homing point where `H` peaks
+under a point. Each value named loads on its own (fix round 2, review 2
+finding 4): the named `scan-height` is the largest of this rule's, the
+reading window's, the guard rule's (`TravelGuard::floor` + `D` +
+`GUARD_MARGIN`) and, where the guard does not cover the racking, the
+travel clearance's; the named `max-correction` also keeps the window and
+the guard rule at the current `scan-height`. Homing near `G` with the
+points far (pivots (50,0) (150,200) (250,0), coil homing X150 Y70, nozzle
+points X10 Y250, X290 Y250, X290 Y10, `max-correction 1`): `H` 2.05 at
+X10 Y250, this rule alone 3.05 / 5.25, named 3.14 / 5.34 (the slope
+rule's). Tests: `every_value_the_correction_rule_names_loads`, and
+`the_correction_bound_matches_a_brute_force_over_the_tilts` (a grid over
+the gradient, three and four pivots).
+Mis-declared pivots move the real bed by another plane; no config rule
+bounds that (ksk-yieg), the divergence check undoes it.
+
+Every place the Z motors move with the head low: the
+corrections (bounded by `H`); the undo after a divergence or a failed
+measurement (back to `b0` at a parked point or on a travel between two:
+bounded by `H`); nothing else (the re-homing moves the Z motors together,
+its travel to the homing point is guarded over the bed at `L`, its
+descents bounded by the homed approach floor).
+
+**When a legitimately racked bed meets the guard in Z tilt.** It does
+not, by the window: every travel of Z tilt starts at the homing point
+(after `G28`, the bed there is Z 0), at the last measured point of the
+first pass (its bed inside the window, `D`) or, after a correction, over
+the level bed at `L`, and ends at a point whose bed the procedure accepts
+only inside the window. The bed under the coil along a straight travel
+over a plane lies between its ends, so the coil stays at least
+`scan-height` less the larger of `D` and `|L|` over the bed, and the guard
+height is at most that less 0.25: no stop. A stop therefore means a bed
+outside what the config lets Z tilt correct:
+
+- **in the first round** (a bed racked by hand beyond the config): the
+  travel stops, nothing is corrected, the machine stays Ready, X/Y are
+  unhomed after a stop above 50 mm/s, and the message ("travel stopped by
+  the eddy travel guard: the bed came within 0.66 mm ... 1.34 mm higher
+  than at the homing point ... Level the bed by hand first ...; nothing
+  was corrected, Z stays homed") says to level by hand. Z tilt cannot
+  converge from there by itself, exactly as for a reading outside the
+  window: it does not correct from points it could not measure. Levelled
+  by hand (motors released) and homed, it converges (tested);
+- **after a correction** (a diverging one: wrong pivots or motor
+  direction): the stop is handled as "the tilt grew" (slice 1): the run's
+  corrections are undone and the message points at the pivots;
+- **a start far from the points** (the toolhead moved to a bed corner
+  before `Z_TILT_ADJUST`, the bed there outside the window): the
+  descent or the first travel can stop before anything is corrected;
+  `G28` first and run again.
+
+For the travels this is a refusal, never a crash, for any slope within
+the cover. It was not for the correction move: slice 3 as first built
+dropped the only bound on it, and the review found a config that loaded
+and drove the nozzle into the bed (review finding 1, fixed by the rule
+above).
+
+**Lower bound of `scan-height` now** (eddy, guard on and covering): the
+reading window `0.5 + D` and the guard rule `g + D + 0.25` per procedure,
+and Z tilt's correction move `H + 1`.
+Trident fixture: 1.94 (was 3), set by its bed mesh (`max-range 1`: guard
+need 0.68 mm for the homing move at 300 mm/s, + 1 + 0.25); Z tilt alone
+(`D` 0.69) would allow 1.63. Checked with `kiseki-printer check`: 1.94
+loads, 1.9 is refused naming 1.94. With the real Trident's limits and the 5 mm
+calibration: `scan-height 3` fits Z tilt (`D` 1.39; `H` 1.39, so at
+least 2.40) and `probe-at` without a mesh (`D` 2, guard 0.68 below 0.75),
+where the old rule wanted `scan-height 5` and a 6.4 to 7 mm calibration.
+
+**Code.** `kiseki_config::ztilt::pivot_width` (least width over the
+normals of every pivot pair; the minimum lies across a hull side),
+`racking_slope_pct(pivots, rack)`, `ZTiltConfig::racking_slope_pct()`; the
+check in `ztilt::resolve`. `LIFT_MARGIN` and `DEFAULT_SCAN_HEIGHT` doc
+comments say where the clearance still applies. The correction move:
+`ZTiltConfig::{pivot_centre, corrected_level, correction_height}`,
+`ztilt::correction_clearance_problem` (load time, and at run time in
+`zt_depth`), and `probe_depth` the larger of the points' depth and
+`corrected_level`. A not-covered message's `guard-slope` remedy says what
+the slope rule then also needs at this `scan-height` (review finding 5).
+
+**Tests.** `kiseki-config/tests/travel_guard.rs`: the width and slope
+(Trident pivots 355.53 mm and 0.5625 %, a rectangle, a right triangle);
+covered: `scan-height 2` loads, up to `max-skew 8.88` (2.498 %), the
+window still refuses 1.1; not covered (`max-skew 10`): refused with the
+three remedies, each of which then loads (`guard-slope 2.82`, `max-skew
+8.88`, `scan-height 11` with a 15 mm calibration), and `guard-slope 0.5`
+at `scan-height 2` refused; off: the old rule with its hint, and
+`scan-height 3` loads; the switch Trident unchanged; the real Trident's
+limits load at `scan-height 3` with the 5 mm calibration and `probe-at`'s
+run-time window and guard hold, and need 5 with the guard off.
+`kiseki-config/tests/config.rs` `z_tilt_with_the_eddy_probe`: `max-skew
+2.5` now loads with the guard on and is refused with it off. Every repo
+config loads unchanged. `kiseki-machine/tests/ztilt_eddy.rs` (virtual
+time, the fixture at `scan-height 2`):
+`a_scan_height_below_the_old_clearance_converges_with_the_nozzle_clear`
+(first round 0.944 mm at a screw, near `max-correction 1`; one round to
+0.0003 mm; no guard stop; lowest nozzle gap 1.651 mm);
+`a_racking_beyond_the_config_stops_cleanly_and_z_tilt_converges_after_levelling`
+(1.5 % toward the rear, the rear coil point 2.4 mm higher than the homing
+point, more than `scan-height`: stopped at coil Y190 with the bed 1.34 mm
+up, stop latency 3.7 ms, lowest nozzle gap 0.941 mm, nothing corrected,
+Ready; after levelling it converges with the nozzle over 1 mm clear).
+Fix round 1: `travel_guard.rs`
+`z_tilt_correction_move_must_clear_the_bed_under_the_parked_nozzle` (the
+review's layout refused; the named `scan-height` 5.75 with a 10.5 mm
+calibration loads and 5.74 does not; the named `max-correction 0.42`
+loads), `the_correction_bound_peaks_where_the_bed_under_the_nozzle_is_highest`
+(fixture: 0.695 at a probe point, 1.94 loads, 1.68 refused naming 1.7;
+the real limits 1.39), `a_guard_slope_remedy_names_what_the_slope_rule_also_needs`;
+`ztilt_eddy.rs`
+`the_correction_move_clears_the_bed_where_the_homing_point_is_far_from_the_pivots`
+(the review's layout with `max-correction 1`: `scan-height 2` refused
+naming 3.38 and a 5.76 mm calibration; there 97 % of the worst allowed
+first-round tilt, 0.97 mm at a screw, converges in one round, no guard
+stop, lowest nozzle gap 1.083 mm against the predicted 3.38 - 0.97 x 2.375
+= 1.076; at `scan-height 2` without the rule the same tilt put the nozzle
+0.295 mm into the bed and the correct geometry was undone with a message
+blaming the pivots).
+
+Not covered by a test: a racking past the guard's cover. Beyond the
+cover nothing is promised (slice 2's oblique tests show the nozzle going
+into the bed just past it); the config check keeps the firmware's own
+racking inside it, and a bed tilted by hand beyond it is the guard's
+documented limit. Hardware: hwtest 300.
 
 
 ## Decisions needed from the user
@@ -826,6 +1109,12 @@ record.
    path (slice 3), close ksk-yieg's eddy half; (b) keep it as a second line
    of defence. **Recommend (a):** the guard covers what it protected, and
    lower scan heights read better. *Does not block slices 1-2.*
+   As built in slice 3: (a) in its conservative form, dropped only where
+   `guard-slope` covers the racking's slope over the pivots (the guard
+   does not cover every racking a config can allow); the user confirms
+   the form ("As built: slice 3"). Fix round 1 adds a load-time bound on
+   Z tilt's correction move for the whole eddy path ("The correction
+   move"); the alternative, a Z lift before correcting, is not built.
 
 None blocks slice 1: it is built on recommendations 1, 3, 5 and 6 as
 constants and fixed behaviour that later slices or a one-line change

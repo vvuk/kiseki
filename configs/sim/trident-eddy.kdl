@@ -50,8 +50,10 @@ eddy-probe "probe" bus="probe-bus" {
 
 // Eddy readings are stationary at `scan-height` (no descent): it must keep
 // every Z tilt and mesh reading inside the calibrated heights (config.md
-// "Eddy reading window") and clear a racked bed while travelling
-// (scan-height >= max-skew + 1 mm).
+// "Eddy reading window"). Clearing a racked bed while travelling
+// (scan-height >= max-skew + 1 mm) is needed only with the travel guard off
+// or not covering the racking (max-skew 2 here is 0.56 % over the pivots,
+// inside the guard's default 2.5 %; config.md "Z tilt").
 probing {
     speed 200                       // travel between points, mm/s
     scan-height 3                   // coil height of the readings and of travel, mm

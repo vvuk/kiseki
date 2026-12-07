@@ -1,11 +1,11 @@
 ---
 # ksk-qu3e
 title: 'Eddy probe: watch the coil during X/Y travel and stop before the bed gets too close'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-07T02:02:41Z
-updated_at: 2026-12-07T04:45:01Z
+updated_at: 2026-12-07T10:25:52Z
 parent: ksk-ppoi
 ---
 
@@ -71,6 +71,20 @@ Handoff: docs/handoff/ksk-qu3e-design.md.
 
 - [x] slice 1: guarded X/Y travel in measure_bed, derived guard height, stop handling, sim tests (ksk-3mdo; built on the simulator, docs/handoff/ksk-3mdo.md)
 - [x] slice 2: probing { guard-height | "off"; guard-slope }, guard on the Z descent, Z tilt re-home travel, eddy homing's xy move (ksk-hmok; built on the simulator, docs/handoff/ksk-hmok.md)
-- [ ] slice 3: drop the racking travel clearance for the eddy path with the guard on; narrow ksk-yieg (ksk-ipvt)
+- [x] slice 3: drop the racking travel clearance for the eddy path with the guard on; narrow ksk-yieg (ksk-ipvt; built on the simulator in its conservative form, only where guard-slope covers the racking; docs/handoff/ksk-ipvt.md)
 - [x] hwtest beans from the proposal created (by slice 1): hwtest 292 to 295 (ksk-9zmt, ksk-zz6r, ksk-84k5, ksk-yo7z)
 - optional, draft: switch probe guard (ksk-rzdb)
+
+## Summary of Changes
+
+All three slices are built and run on the simulator only (proposal docs/eddy-travel-guard-proposal.md, "As built: slice 1/2/3"; handoffs docs/handoff/ksk-3mdo.md, ksk-hmok.md, ksk-ipvt.md).
+
+- Slice 1 (ksk-3mdo): every X/Y travel of a bed measurement (Z tilt, bed mesh, probe-at) runs as a triggered move on the eddy reading (host-relayed when the coil is on another device); a bed closer than the guard height stops it, the machine stays Ready, Z lifts if it can, the message says where and how close; an erroring or stale stream faults.
+- Slice 2 (ksk-hmok): `probing { guard-height <mm> | "off"; guard-slope <percent> }`, following the user's direction of 2026-12-06 (the guard is settable in two forms, a slope in percent it must cover and a distance; a slope the geometry cannot cover at the configured `scan-height` is refused at load naming the `scan-height` that would; with both, the larger height wins); the guard also on the Z descent to `scan-height`, Z tilt's travel back to the homing point and eddy Z homing's move to its `xy-position`; at most one blind Z lift until Z homes; the delta-review minors (raise-Z-first advice, the blind lift counted before it runs, its refusal).
+- Slice 3 (ksk-ipvt): Z tilt's travel clearance `scan-height >= max(max-skew, max-total-correction) + 1` dropped for the eddy path where the guard is on and `guard-slope` covers the racking's slope over the pivots; its review found that the old rule also bounded the unguarded correction move, now bounded by its own eddy rule (`scan-height >= H + 1`, H the highest bed under the parked nozzle; the level a correction leaves widens the reading window). ksk-yieg narrowed to the switch path and mis-declared pivots.
+
+Not run on hardware: hwtests 292 to 295 (ksk-9zmt, ksk-zz6r, ksk-84k5, ksk-yo7z), 299 (ksk-r40a) and 300 (ksk-37yz); hwtests 290 and 291 (ksk-oxkf, ksk-2q32) and coarse pre-levelling (ksk-dscn) were waiting for this bean.
+
+Still the user's to confirm: the names `guard-height` / `guard-slope` and the 2.5 % `guard-slope` default (decisions 2 and 3 of the proposal), and the conservative form of slice 3 with its correction-move rule (decision 8).
+
+Moved to ksk-ppoi (todo, not slices): ksk-od7d (per-travel overhead), ksk-rych (naming the device fault); the draft ksk-rzdb (switch probe guard) too.

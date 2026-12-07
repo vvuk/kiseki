@@ -389,17 +389,30 @@ measures at point + the probe's `offset`. Z must home at an
 `xy-position` (where the coil goes), and the config checks that every
 reading of a bed tilted by up to `max-correction` stays inside the
 calibration (`scan-height` plus or minus a depth worked out from the pivots must
-stay within 0.5 mm .. `calibrate { height }`), and that `scan-height` clears a
-racked bed while travelling (`scan-height` at least `max-skew` + 1 mm). If it
-refuses, the message gives the `scan-height` range that fits. A small `scan-height`
-(3 mm on the simulated Trident) with a modest `max-correction` (1) is
-what fits a 5 mm calibration ([config reference](../config.md#z-tilt)).
-The real Trident's limits (`max-correction 2`, `max-total-correction 4`,
-`max-skew 4`) do not fit a 5 mm calibration: they need `scan-height 5` and a
-calibration to about 6.4 mm (7 mm without a `bed-mesh`). Either lower
-the limits (for example 1.5 / 3 / 3 with `scan-height 4` and a 5 mm
-calibration) or calibrate the coil higher, if it reads usefully that
-far.
+stay within 0.5 mm .. `calibrate { height }`). If it refuses, the message
+gives the `scan-height` range that fits. With the travel guard on (the
+default) a racked bed meeting the probe during a travel is a guard stop,
+not a crash, so `scan-height` need not clear the racking, as long as
+`guard-slope` covers the slope that racking gives the bed (`max-skew`, or
+`max-total-correction` if larger, divided by the narrowest width of the
+pivots: 0.56 % for the simulated
+Trident, 1.13 % with the real Trident's `max-skew 4`, both inside the
+default 2.5 %). If it does not cover it, or with `guard-height "off"`,
+`scan-height` must also be at least `max-skew` + 1 mm, and the message
+says which `guard-slope` or `max-skew` would avoid that
+([config reference](../config.md#z-tilt)). One move is not watched by the
+guard: while Z tilt turns its Z motors (all together, in one move) the toolhead waits at
+`scan-height` over a probe point, and each correction leaves the bed level
+at its height over the middle of the pivots. With the Z homing
+`xy-position` far from the middle of the pivots that can be well above the
+bed at the homing point, so the config also checks that `scan-height`
+clears it by 1 mm (with the guard on or off), and says which
+`scan-height`, `max-correction`, homing position or probe point would
+fit. The real
+Trident's limits (`max-correction 2`, `max-total-correction 4`, `max-skew
+4`) fit a 5 mm calibration at `scan-height 3` with the guard on (the
+correction move needs at least 2.4); with it off they need `scan-height 5`
+and a calibration to about 6.4 mm (7 mm without a `bed-mesh`).
 
 With the eddy probe, measure each Z stepper's `pivot` X/Y to within a few
 mm (move the coil over each screw and read the position). After the

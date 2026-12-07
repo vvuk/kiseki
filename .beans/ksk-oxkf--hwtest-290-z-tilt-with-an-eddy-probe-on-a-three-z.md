@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-06T22:10:31Z
-updated_at: 2026-12-07T02:02:41Z
+updated_at: 2026-12-07T09:58:48Z
 parent: ksk-jnvq
 blocked_by:
     - ksk-61mc

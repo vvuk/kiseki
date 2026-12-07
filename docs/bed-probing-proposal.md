@@ -266,7 +266,7 @@ refused before any motion left the stale reference homed).
 | Z homing `direction "min"` with `xy-position` (required, as for the mesh) | the zero of `z` and the re-homing place; homing in place would re-zero wherever the toolhead stopped |
 | no `probe-offset` (already refused with an eddy endstop); probe X/Y = point + eddy `offset` everywhere (span check, reachability) | the coil has its own offset (ksk-1aom) |
 | every coil point (point + offset) inside the X/Y limits | the only bed geometry known; a coil off the bed reads far and refuses, but not over a clip |
-| `lift >= max(max-skew, max-total-correction) + LIFT_MARGIN` above Z 0 | travel clearance over a racked bed, as for the switch (whose reference is the trigger `position`). PROPOSED change: with the eddy travel guard on, this rule would go for the eddy path ([eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), slice 3) |
+| `lift >= max(max-skew, max-total-correction) + LIFT_MARGIN` above Z 0 | travel clearance over a racked bed, as for the switch (whose reference is the trigger `position`). Since eddy travel guard slice 3 (ksk-ipvt): skipped for the eddy path when the guard is on and `guard-slope` covers the racking's slope over the pivots (racking / narrowest pivot width); kept with the guard off or not covering ([eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), "As built: slice 3"). The correction move has its own eddy rule since that slice's review: `scan-height >= H + 1`, `H` the highest bed under the parked nozzle (the level a correction leaves over the pivots' centre, or a first-round point), and `D` includes that level ("The correction move" there) |
 | reading window: `lift - D >= EDDY_MIN_CLEARANCE` (0.5 mm) and `lift + D <= calibrate { height }`, `D` = `max_probe_depth` of the points for `max-correction` (the existing function; the bound is symmetric) | every reading of a bed within one round's `max-correction` lies inside the calibration; a bed beyond it is refused at run time as "level by hand", the eddy analogue of the descent floor check |
 | `tolerance >= sample-tolerance`, `max-correction <= max-skew`, `<= max-total-correction` | unchanged |
 | the descent-floor check (`max_probe_depth >= max-correction + 0.5`) | switch only |
@@ -571,7 +571,10 @@ Departures and limits:
 - A reading below the calibrated range is not tested: it needs a bed more
   than `lift - h_lo` (about 3 mm) above the homing point's, which the
   travel clearance rule keeps away from the nozzle. Covered by the text
-  path only.
+  path only. (Since eddy travel guard slice 3 the clearance may be
+  dropped for the eddy path; the travel guard then stops such a bed
+  before the reading, and the correction-move rule keeps the level a
+  correction leaves inside the reading window.)
 - "No Z motion during readings" is shown for the abort and fault tests
   (motor steps unchanged over the 500 ms before the stop) and by the
   toolhead at `lift` after a refusal, not by sampling every reading.

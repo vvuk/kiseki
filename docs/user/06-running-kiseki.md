@@ -436,10 +436,19 @@ has moved, so X, Y and Z are all not homed afterwards (the message says
 so): home all axes (`G28`) once the bed is level. With Z not homed the
 guard lifts Z blind (it cannot check the top) at most once until Z homes
 again; after that a stop leaves Z where it stopped, and a homing whose
-coil already reads near the bed is refused before it moves. Raise Z
-yourself then (`FORCE_MOVE Z=<mm>`, or by hand with the motors released)
-until `eddy probe` reads well above the bed. Repeated homing attempts
-therefore cannot walk an unhomed Z into its top.
+coil already reads near the bed is refused before it moves ("Z did not
+move"). Raise Z yourself then (`FORCE_MOVE Z=<mm>`, or by hand with the
+motors released) until `eddy probe` reads well above the bed. Repeated
+homing attempts therefore cannot walk an unhomed Z into its top. The
+count lives in the running daemon: a restart of `kiseki-printer` (or a
+new connection to the printer) allows one more blind lift.
+
+**Raise Z first when it was not lifted.** Whenever a stop could not lift
+Z (the blind lift already used, Z at its `position-max`, or the lift
+failed), the nozzle may be only a fraction of a millimetre above the bed,
+and homing X and Y is not watched by the guard. The message then says to
+raise Z first, then home ("raise Z first ... then home all axes (G28)",
+or "... then home X Y"): do it in that order.
 
 The guard sees only the bed under the coil, not under the nozzle: a clip
 or anything that is not metal is not seen. On a tilted bed the bed under
@@ -456,7 +465,17 @@ the larger counts. With the defaults:
   caught before the nozzle reaches it on every guarded move (guard height
   1.15 mm, 1.19 mm on the way down to the scan height). Above that the
   nozzle can reach the bed before the guard stops it: level by hand
-  first, or raise `guard-slope` (3 % needs `scan-height 2.65`).
+  first, or raise `guard-slope` (3 % needs `scan-height 2.65`). The other
+  side of it: a probing travel stops when the bed under the coil comes
+  within 1.145 mm, only 0.355 mm closer than the 1.5 mm a measurement
+  still accepts (`scan-height 2.5` less the depth 1). A bed at the edge of
+  what probing accepts, with a bump, clip or screw head between two points
+  more than that higher, stops the travel although both points would
+  measure. Such a stop says the bed came within 1.15 mm, about 1.36 mm
+  higher than at the homing point, somewhere between two points. Level the
+  bed better by hand (the usual fix), remove what is raised, or raise
+  `scan-height` (each 0.1 mm adds 0.1 mm of margin);
+  [config reference](../config.md#probing), "False stops".
 - **Trident eddy test configuration** (coil 20 mm behind the nozzle,
   200 mm/s, homing moves at 300 mm/s): up to 3.8 % in any direction.
 

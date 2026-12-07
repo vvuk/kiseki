@@ -734,10 +734,54 @@ z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-sk
 * Z homes toward `min` on the eddy probe at an `xy-position` (required:
   the heights are relative to the bed there, and Z is homed there again
   after the corrections). Homing in place is refused for Z tilt.
-* **Clearance:** `scan-height` at least the larger of `max-skew` and
-  `max-total-correction` plus 1 mm above Z 0 (the bed at the homing
-  point), and `scan-height + max-skew` at most `position-max`, as for the
-  switch probe's `lift` with Z 0 for the trigger position.
+* **Clearance:** `scan-height + max-skew` at most `position-max`. With
+  the travel guard on (the default; "Eddy travel guard" under "Probing")
+  and the racking covered by it, the travels need no more: a bed that
+  comes close during a travel is a guard stop, not a crash (the
+  correction move is not a travel: next bullet). The racking is covered
+  when `guard-slope` is at least the slope the largest racking (`max-skew`,
+  or `max-total-correction` if larger) gives the bed over the pivots: that
+  racking divided by the pivots' narrowest width (for three pivots the
+  triangle's smallest altitude), the same slope everywhere on the bed,
+  inside or outside the pivot triangle. Otherwise (the guard off, or
+  `guard-slope` below that slope) `scan-height` must also be at least the
+  larger of `max-skew` and `max-total-correction` plus 1 mm above Z 0
+  (the bed at the homing point), as for the switch probe's `lift` with Z
+  0 for the trigger position; the message then names the `guard-slope`
+  that would cover the racking and the racking `guard-slope` covers.
+  Simulated eddy Trident: 2 mm over 355.5 mm is 0.56 %, inside the
+  default 2.5 %, so `scan-height` may go down to what the reading window
+  and the guard rule allow (1.94, set by its bed mesh; eddy travel guard
+  slice 3, [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md)).
+* **The correction move** (every eddy config, the guard on or off): while
+  the Z motors move together (one move, one profile) the toolhead stays
+  parked at `scan-height` over a probe point, and the travel guard does
+  not watch it. Every
+  correction leaves the bed level at its height over the pivots' centre
+  (the corrections sum to zero), which lies further from the homing
+  point's the further the homing point is from that centre. So
+  `scan-height` must be at least `H + 1` mm, `H` the highest the bed can
+  stand under the parked nozzle for a first-round tilt of up to
+  `max-correction` at every screw: at that level, or under the nozzle at
+  a probe point or at the homing point before the correction
+  (`max-total-correction` and `max-skew` do not change it). The same
+  level widens `D` of the reading window and the guard rule (next
+  bullet) when it is the larger, so the rounds after a correction read and
+  travel inside them. Simulated eddy Trident: `H` 0.69 mm at a probe point
+  (the homing point is next to the pivots' centre), `scan-height` at least
+  1.70; with the real Trident's limits 1.39, at least 2.40. A homing point
+  in a bed corner far from close-set pivots can need much more; the
+  message names the `scan-height` (and the calibration it needs), the
+  `max-correction` that fits, and what to move: the homing point toward
+  the pivots' centre where the peak is the level after a correction, the
+  probe point toward the homing point where the peak is at that point.
+  Each value it names loads on its own: the `scan-height` is also what
+  the reading window, the guard rule and (where it applies) the travel
+  clearance need, the `max-correction` also keeps the window and the guard
+  rule at the current `scan-height`. The bound relies on the motors
+  moving together: moved one at a time, the bed outside the pivots'
+  triangle could pass above both its start and its end. The bound takes the pivots as declared
+  (bean ksk-yieg).
 * **Reading window:** `scan-height - D >= 0.5` and `scan-height + D <= calibrate {
   height }`, with `D` the worst case of the descent-floor check above (how
   far a probe point's bed can lie from the homing point's for a first-round
@@ -753,16 +797,18 @@ z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-sk
   sets the calibration height); with a mesh it is `max-range`.
 * **The real Trident's limits** (`max-correction 2`, `max-total-correction
   4`, `max-skew 4`) with an eddy coil (numbers for the fixture's geometry,
-  coil 20 mm behind the nozzle, homing at X150 Y100): the clearance needs
-  `scan-height >= 5`; Z tilt's `D` is 1.39 mm, so `calibrate { height }` must be
-  at least 6.39 mm (scan-height 5 with height 6 is refused, 6.4 loads), and
-  without a `bed-mesh` the probe-at window (`D` = `max-correction` 2) needs
-  at least 7 mm (6 with a mesh of `max-range 1`). Two ways out: lower the
-  limits (`1.5 / 3 / 3`: scan-height 4, `D` 1.04, height at least 5.04, or 5 with
-  the mesh; the fixture's `1 / 2 / 2`: scan-height 3, height 4 with the mesh), or
-  calibrate the coil higher (to about 6.4..7 mm; whether a real coil reads
-  usefully that far is a hardware question: in the simulator's model the
-  sensitivity at 6.4 mm is about a fifth of that at 3 mm).
+  coil 20 mm behind the nozzle, homing at X150 Y100): their racking, 4 mm
+  over 355.5 mm, is 1.13 %, inside the guard's default 2.5 %, so with the
+  guard on no clearance applies: Z tilt's `D` is 1.39 mm and the
+  `probe-at` window without a `bed-mesh` has `D` = `max-correction` 2, so
+  `scan-height 3` with the 5 mm calibration fits both (the guard heights,
+  0.81 and 0.68 mm, stay below 1.36 and 0.75). With `guard-height "off"`
+  the clearance needs `scan-height >= 5`, and then `calibrate { height }`
+  at least 6.39 mm, 7 mm without a `bed-mesh` (6 with a mesh of
+  `max-range 1`): lower the limits (`1.5 / 3 / 3`: scan-height 4) or
+  calibrate the coil higher (whether a real coil reads usefully that far
+  is a hardware question: in the simulator's model the sensitivity at
+  6.4 mm is about a fifth of that at 3 mm).
 * **Re-homing after the corrections:** Z stays homed and its reference is
   shifted by the bed shift the corrections predict under the coil's homing
   point (the plane through the pivots' applied corrections there); the
@@ -808,7 +854,9 @@ probe that is the Z endstop.
   readings; nothing lifts or descends. Default 3: inside the reading
   window of the default calibration (`calibrate { height 5 }`) for the
   default depth of 1 mm (1.5..4), and the smallest height that keeps Z
-  tilt's travel clearance with the default `max-total-correction` 2.
+  tilt's travel clearance with the default `max-total-correction` 2 (which
+  applies only with the travel guard off or not covering the racking:
+  "Z tilt" above).
 * Both in one `probing` node is an error. `lift` with an eddy Z endstop
   is an error (use `scan-height`), `scan-height` without one is an error
   (use `lift`). A message about the default `scan-height` says that it
@@ -854,10 +902,31 @@ guard height is the larger of two figures:
   coil (the eddy probe's `offset`), `v` the move's speed (the probing
   `speed` for a bed measurement's travel, the kinematics' `max-velocity`
   for eddy Z homing's move); for the Z descent `slope x |offset| + v_z x
-  0.011 + 0.1`, `v_z` the Z homing speed. The same in every direction
+  0.011 + 0.1`, `v_z` the speed Z moves down at: the Z homing `speed`,
+  else Z's `max-velocity` (an eddy Z endstop always has a `homing` block,
+  so in practice its `speed`). The same in every direction
   (`docs/eddy-travel-guard-proposal.md`, "The slope rule and coverage").
   Ender 3 with the Eddy USB (41.2 mm, 50 mm/s): 1.145 mm on every X/Y
   move, 1.186 on the descent.
+
+**False stops.** The guard height also sets how much a bed may rise
+between two points before a travel stops although every point would be
+accepted. The closest a measurement accepts the bed under the coil is
+`scan-height - D`; the guard stops at `g`; the difference, `scan-height -
+D - g` (at least 0.25 mm, the rule above), is the margin. A bed accepted
+right at the edge of the window (`D` above the homing point) with a bump,
+clip or raised screw head more than the margin higher somewhere on the
+way to the next point stops the travel there. Such a stop names a bed
+about `scan-height - g` higher than at the homing point, more than `D`,
+at a coil X/Y between two points. The Ender 3 with the Eddy USB
+(`scan-height 2.5`, `D` 1): the X/Y travels stop at 1.145 mm, 0.355 mm
+below the closest accepted reading of 1.5 mm (the descent at 1.186 mm,
+0.314 mm). What to change: level the bed by hand so it is not near the
+edge of the window (the usual cause); remove the raised part; raise
+`scan-height` (every 0.1 mm adds 0.1 mm of margin, within the
+calibration); or lower `guard-slope`, which lowers `g` where the slope
+decides it, at the cost of less cover; `guard-height "off"` only for
+flush metal that reads as raised.
 
 Setting one replaces only its own default. The guard height must stay at
 or below `scan-height - D - 0.25` (else it would stop over a bed the

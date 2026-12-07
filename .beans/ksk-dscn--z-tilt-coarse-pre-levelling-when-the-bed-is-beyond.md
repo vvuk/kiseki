@@ -3,8 +3,9 @@
 title: 'Z tilt: coarse pre-levelling when the bed is beyond the eddy reading range'
 status: todo
 type: feature
+priority: normal
 created_at: 2026-12-07T02:02:41Z
-updated_at: 2026-12-07T02:02:41Z
+updated_at: 2026-12-07T09:58:47Z
 parent: ksk-ppoi
 blocked_by:
     - ksk-qu3e

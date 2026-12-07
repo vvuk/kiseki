@@ -680,9 +680,11 @@ within the guard height under the coil on the way stops the move, and Z
 homing fails with the guard's message after motion: in `G28` every axis
 is then unhomed. With Z not homed the guard lifts Z blind at most once
 until Z homes (the lift before the move and the one after a stop
-together); after that a homing that would need the lift is refused
-before it moves, and a stop leaves Z where it stopped (the proposal's
-"As built: slice 2").
+together, each counted before it runs; a daemon restart starts the count
+afresh); after that a homing that would need the lift is refused before
+it moves ("Z did not move"), and a stop leaves Z where it stopped, its
+message then saying to raise Z before homing (the proposal's "As built:
+slice 2" and its follow-up).
 
 **Already past the trigger at arm** (the reading was far a moment ago):
 one bounded lift, then a fresh stationary reading that must be far, then
