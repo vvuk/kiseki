@@ -5,7 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../api/fixture.json';
 import { ApiClient, type SocketLike } from '../api/client';
-import { ControlView, type Put } from './view.svelte';
+import { ALL, delta, LIST, serve } from '../api/objects-testkit';
+import type { DaemonObj, GcodeOffsetObj, ToolheadObj } from '../api/types';
+import { ControlView, CONTROL_WANT, type Put } from './view.svelte';
 
 class FakeSocket implements SocketLike {
   onopen: (() => void) | null = null;
@@ -40,19 +42,35 @@ function rig(putFile?: Put) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('control view', () => {
-  it('subscribes, loads the files and follows the state', async () => {
+  it('subscribes, loads the files and follows the objects', async () => {
     const { view, s } = rig();
     expect(view.link).toBe('open');
     expect(view.hello?.printer).toBe('trident');
     expect(view.problem).toBeNull();
-    expect(s.last('subscribe').params).toEqual({ topics: ['state', 'event', 'console'] });
+    // The state topic is not used: the objects come from objects.subscribe.
+    expect(s.last('subscribe').params).toEqual({ topics: ['event', 'console'] });
     s.push({ id: s.last('files.list').id, result: fixture.results['files.list'] });
     await tick();
     expect(view.files.map((f) => f.name)).toEqual(['benchy.gcode']);
-    expect(view.state).toBeNull();
-    s.push(fixture.notifications.state);
-    expect(view.state?.summary).toBe('printing');
-    expect(view.state?.machine?.position).toEqual([10.5, 20.5, 0.5]);
+    expect(view.objs.generation).toBeNull();
+    await serve(s);
+    expect((s.last('objects.subscribe').params as { select: unknown }).select).toEqual({
+      daemon: null,
+      config: null,
+      machine: null,
+      toolhead: null,
+      'heaters.bed': null,
+      'fans.part': null,
+      job: null,
+      last_job: null,
+      gcode_offset: null,
+    });
+    expect(Object.keys(CONTROL_WANT)).toContain('heaters.*');
+    expect(view.objs.get<DaemonObj>('daemon')?.summary).toBe('printing');
+    expect(view.objs.get<ToolheadObj>('toolhead')?.live_position).toEqual((ALL.toolhead as unknown as ToolheadObj).live_position);
+    expect(view.job?.name).toBe('benchy.gcode');
+    s.push(delta({ daemon: { summary: 'idle' } }));
+    expect(view.objs.get<DaemonObj>('daemon')?.summary).toBe('idle');
     // The event log is replayed on every connection: no duplicates.
     s.push(fixture.notifications.event);
     s.push(fixture.notifications.event);
@@ -99,6 +117,26 @@ describe('control view', () => {
     view.stop();
   });
 
+  it('marks the values as not live while a re-subscribe is refused', async () => {
+    const { view, s } = rig();
+    await serve(s);
+    expect(view.live).toBe(true);
+    expect(view.staleWhy).toBeNull();
+    // A reload changes the generation: the store lists and re-subscribes.
+    s.push(delta({ 'heaters.bed': { target: 0 } }, { generation: LIST.generation + 1 }));
+    await tick();
+    s.push({ id: s.last('objects.list').id, result: { ...LIST, generation: LIST.generation + 1 } });
+    await tick();
+    expect(view.live).toBe(false);
+    expect(view.staleWhy).toBe('waiting for the current values');
+    // The subscribe is refused (the id went away in a second reload).
+    s.push({ id: s.last('objects.subscribe').id, error: { code: 'bad-request', message: 'unknown object', summary: null } });
+    await tick();
+    expect(view.live).toBe(false);
+    expect(view.staleWhy).toMatch(/unknown object/);
+    view.stop();
+  });
+
   it('reports a refused button and a newer API', async () => {
     const { view, s } = rig();
     const r = view.run('job.start', { file: 'benchy.gcode' });
@@ -133,8 +171,9 @@ describe('control view', () => {
     expect(s.last('gcode_offset.set').params).toEqual({ x: 0.2 });
     s.push({ id: s.last('gcode_offset.set').id, result: fixture.results['gcode_offset.set'] });
     await x;
-    s.push(fixture.notifications.state);
-    expect(view.state?.gcode_offset).toEqual({ x: 0.1, y: -0.2, z: -0.05 });
+    await serve(s);
+    s.push(delta({ gcode_offset: { x: 0.2 } }));
+    expect(view.objs.get<GcodeOffsetObj>('gcode_offset')).toEqual({ ...(ALL.gcode_offset as unknown as GcodeOffsetObj), x: 0.2 });
     view.stop();
   });
 

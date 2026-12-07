@@ -7,13 +7,16 @@
 // with force-move buttons, confirm; the calibration moves run and the
 // result is shown.
 //
-// The step comes from the daemon's state document, never from this page's
-// history, so a reloaded page or a second browser lands on the right step.
-// Every click sends one request and the page never sends it again (not
-// after a lost connection): the page reads the state again and the user
-// presses again.
+// The step comes from the daemon's objects (`calibration.eddy`), never
+// from this page's history, so a reloaded page or a second browser lands
+// on the right step. Every click sends one request and the page never
+// sends it again (not after a lost connection): the new connection
+// subscribes again and the user presses again. An answer never comes
+// before the objects it changed (the daemon sends this connection's delta
+// first), so nothing is read again after a request.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
-import type { EddyAcceptResult, EddyState, Hello, Method, Methods, Notification, StateDoc } from '../api/types';
+import { NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
+import type { DaemonObj, EddyAcceptResult, EddyCalibrationObj, Hello, MachineObj, Method, Methods, Notification, ToolheadObj } from '../api/types';
 
 /** The steps of the procedure. */
 export type EddyStep =
@@ -37,9 +40,12 @@ export function zLabel(mm: number): string {
   return `${mm > 0 ? '+' : '-'}${Math.abs(mm)}`;
 }
 
-/** The step for a state document's `eddy` object. `resultDone`: the user
- *  dismissed the result shown. */
-export function eddyStep(e: EddyState | null | undefined, resultDone: boolean): EddyStep {
+/** The objects the eddy procedure follows. */
+export const EDDY_WANT: Want = { daemon: null, machine: null, toolhead: null, 'calibration.eddy': null };
+
+/** The step for the `calibration.eddy` object (null without an eddy probe
+ *  or a machine). `resultDone`: the user dismissed the result shown. */
+export function eddyStep(e: Pick<EddyCalibrationObj, 'session' | 'last_result'> | null | undefined, resultDone: boolean): EddyStep {
   if (!e) return 'none';
   const s = e.session;
   if (s) return s.step === 'sweeping' ? 'sweeping' : 'lower';
@@ -59,7 +65,14 @@ export class EddyCalView {
   attempt = $state(0);
   hello = $state.raw<Hello | null>(null);
   problem = $state<string | null>(null);
-  state = $state.raw<StateDoc | null>(null);
+  /** The objects followed (replaced on every change). */
+  objs = $state.raw<Objects>(NO_OBJECTS);
+  store: ObjectStore;
+  /** Page time (ms) of the last change of the objects. */
+  changedAt = $state(0);
+  /** Page time (ms) the shown reading arrived; null when it was there
+   *  before this page subscribed (its age is not known). */
+  readingAt = $state<number | null>(null);
   /** A request other than a Z move is in flight: the buttons wait. */
   pending = $state<Method | null>(null);
   /** Z moves sent and not yet answered (each click is one queued move). */
@@ -71,28 +84,61 @@ export class EddyCalView {
   accepted = $state.raw<EddyAcceptResult | null>(null);
   resultDone = $state(false);
 
-  constructor(make: (h: Handlers) => ApiClient = (h) => new ApiClient(h)) {
+  constructor(
+    make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
+    private now: () => number = () => Date.now(),
+  ) {
     this.client = make({
       hello: (h) => this.onHello(h),
       note: (n) => this.onNote(n),
       change: () => {
         this.link = this.client.link;
         this.attempt = this.client.attempt;
+        if (this.link !== 'open') this.store.disconnect();
       },
     });
+    this.store = new ObjectStore(
+      (m, p) => this.client.call(m, p),
+      () => this.onObjects(),
+    );
+    this.store.want('eddy', EDDY_WANT);
   }
 
   start(): void {
-    this.client.subscribe(['state']);
     this.client.start();
   }
 
   stop(): void {
     this.client.stop();
+    this.store.disconnect();
   }
 
-  get eddy(): EddyState | null {
-    return this.state?.eddy ?? null;
+  /** The eddy calibration object; null without an eddy probe or a
+   *  machine. */
+  get eddy(): EddyCalibrationObj | null {
+    const e = this.objs.get<EddyCalibrationObj>('calibration.eddy');
+    return e?.probe != null ? e : null;
+  }
+
+  get daemon(): DaemonObj | null {
+    return this.objs.get<DaemonObj>('daemon');
+  }
+
+  /** The machine; null while none is up. */
+  get machine(): MachineObj | null {
+    const m = this.objs.get<MachineObj>('machine');
+    return m?.state != null ? m : null;
+  }
+
+  get toolhead(): ToolheadObj | null {
+    return this.objs.get<ToolheadObj>('toolhead');
+  }
+
+  /** Seconds between the reading's arrival and the last change seen;
+   *  null when not known. */
+  get readingAge(): number | null {
+    if (this.readingAt === null || this.eddy?.last_reading_t_s == null) return null;
+    return (this.changedAt - this.readingAt) / 1000;
   }
 
   get step(): EddyStep {
@@ -109,37 +155,51 @@ export class EddyCalView {
     return this.linked && this.pending === null;
   }
 
+  /** The values shown are current: the connection is open and the
+   *  store's subscription is live and not refused. */
+  get live(): boolean {
+    return this.link === 'open' && this.store.live && this.store.error === null;
+  }
+
+  /** Why the values are not current (`null` when they are): reconnecting,
+   *  updating after a re-subscribe, or the subscription refused. */
+  get staleWhy(): string | null {
+    if (this.live) return null;
+    if (this.link !== 'open') return 'reconnecting to the daemon';
+    if (this.store.error) return this.store.error;
+    return 'waiting for the current values';
+  }
+
   onHello(h: Hello): void {
-    // A new connection: whatever was on screen may be old. Read the state;
-    // never re-send anything.
+    // A new connection: whatever was on screen may be old. Subscribe
+    // again (the buttons wait for the values); never re-send anything.
     this.hello = h;
     this.problem = apiProblem(h);
-    if (this.pending === null) this.pending = 'state.get';
-    void this.reread().finally(() => {
-      if (this.pending === 'state.get') this.pending = null;
-    });
+    if (this.pending === null) this.pending = 'objects.subscribe';
+    this.store.connect();
   }
 
   onNote(n: Notification): void {
-    if (n.topic === 'state') this.setState(n.data);
+    if (n.topic === 'objects') this.store.onDelta(n.data);
   }
 
-  private setState(d: StateDoc): void {
-    const prev = this.state?.eddy?.session ?? null;
-    this.state = d;
-    const s = d.eddy?.session ?? null;
+  private onObjects(): void {
+    if (this.store.live && this.pending === 'objects.subscribe') this.pending = null;
+    if (this.store.view === this.objs) return;
+    // A snapshot (a subscribe answer) never tells a reading's age: the
+    // reading was already there when the page subscribed.
+    const first = this.objs.generation === null || this.store.view.snapshot;
+    const prev = this.eddy;
+    this.objs = this.store.view;
+    this.changedAt = this.now();
+    const e = this.eddy;
+    if (e?.last_reading_t_s !== prev?.last_reading_t_s) this.readingAt = first || e?.last_reading_t_s == null ? null : this.changedAt;
+    const s = e?.session ?? null;
+    const p = prev?.session ?? null;
     // A new session (here or elsewhere) shows its own result later.
-    if (s && (!prev || prev.id !== s.id)) {
+    if (s && (!p || p.id !== s.id)) {
       this.resultDone = false;
       this.accepted = null;
-    }
-  }
-
-  async reread(): Promise<void> {
-    try {
-      this.setState(await this.client.call('state.get', {}));
-    } catch {
-      // The subscription brings it when the link is back.
     }
   }
 
@@ -149,19 +209,17 @@ export class EddyCalView {
     else this.failure = `${method}: ${describe(e)}`;
   }
 
-  /** Send `method` once; the buttons wait for the answer and a fresh state. */
+  /** Send `method` once; the buttons wait for the answer (the objects it
+   *  changed arrive before it). */
   private async act<M extends Method>(method: M, params: Methods[M]['params']): Promise<Methods[M]['result'] | null> {
     if (this.pending !== null) return null;
     this.pending = method;
     this.note = null;
     this.failure = null;
     try {
-      const r = await this.client.call(method, params);
-      await this.reread();
-      return r;
+      return await this.client.call(method, params);
     } catch (e) {
       this.fail(method, e);
-      await this.reread();
       return null;
     } finally {
       this.pending = null;
@@ -218,10 +276,8 @@ export class EddyCalView {
     this.note = null;
     try {
       await this.client.call('eddy.abort', {});
-      await this.reread();
     } catch (e) {
       this.failure = `eddy.abort: ${describe(e)}`;
-      if (this.linked) await this.reread();
     }
   }
 

@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Test helpers for the calibration view tests: a fake socket, state
-// documents and a connected view.
+// Test helpers for the calibration view tests: a fake socket, the
+// objects the eddy page follows, and a connected view.
 import fixture from '../api/fixture.json';
 import { ApiClient, type SocketLike } from '../api/client';
-import type { EddyState, StateDoc } from '../api/types';
+import { ALL, delta, serve } from '../api/objects-testkit';
+import type { AxesBool, EddyCalibrationObj, MachineObj, ObjectValue, Summary, ToolheadObj } from '../api/types';
 import { EddyCalView } from './eddy.svelte';
 
 export { fixture };
@@ -40,17 +41,26 @@ export class FakeSocket implements SocketLike {
   }
 }
 
-const base = fixture.notifications.state.data as unknown as StateDoc;
-export const eddyBase = base.eddy as EddyState;
+export const eddyBase = ALL['calibration.eddy'] as unknown as EddyCalibrationObj;
+const toolhead = ALL.toolhead as unknown as ToolheadObj;
 
-/** A state document with `eddy` changed. */
-export function doc(eddy: Partial<EddyState> | null, over: Partial<StateDoc> = {}): StateDoc {
-  return { ...base, summary: 'idle', ...over, eddy: eddy === null ? null : { ...eddyBase, ...eddy } };
+/** The objects the eddy page follows, `calibration.eddy` changed (null:
+ *  no probe in force); the daemon idle unless `over` says otherwise. */
+export function doc(
+  eddy: Partial<EddyCalibrationObj> | null,
+  over: { summary?: Summary; machine?: Partial<MachineObj>; homed?: Partial<AxesBool> } = {},
+): Record<string, ObjectValue> {
+  return {
+    daemon: { ...ALL.daemon, summary: over.summary ?? 'idle' },
+    machine: { ...ALL.machine, ...over.machine },
+    toolhead: { ...ALL.toolhead, homed: { ...toolhead.homed, ...over.homed } },
+    'calibration.eddy': (eddy === null ? { ...eddyBase, probe: null } : { ...eddyBase, ...eddy }) as unknown as ObjectValue,
+  };
 }
 export const session = (step = 'open') => ({ id: 77, started_by: 2, step });
 export const tick = () => new Promise((r) => setTimeout(r, 0));
 
-export function rig() {
+export function rig(now?: () => number) {
   const sockets: FakeSocket[] = [];
   const view = new EddyCalView(
     (h) =>
@@ -59,6 +69,7 @@ export function rig() {
         sockets.push(s);
         return s;
       }),
+    now,
   );
   view.start();
   const s = sockets[0];
@@ -67,9 +78,17 @@ export function rig() {
   return { view, s, sockets };
 }
 
-/** Answer the state read the view asks for after an answer. */
-export async function reread(s: FakeSocket, d: StateDoc) {
+const served = new WeakSet<FakeSocket>();
+
+/** The daemon's objects become `d`: the first time on a socket the
+ *  answer to the page's subscription, then a delta. */
+export async function reread(s: FakeSocket, d: Record<string, ObjectValue>) {
+  if (!served.has(s)) {
+    served.add(s);
+    await serve(s, d);
+    return;
+  }
   await tick();
-  s.answer('state.get', d);
+  s.push(delta(d));
   await tick();
 }

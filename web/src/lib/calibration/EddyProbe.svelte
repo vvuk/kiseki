@@ -7,7 +7,7 @@
 <script lang="ts">
   // Eddy-probe calibration (user decision 2026-12-02, ksk-nbu7): start,
   // move the nozzle down to the bed, confirm. Every step is taken from the
-  // daemon's state document.
+  // daemon's objects.
   import { onDestroy, onMount } from 'svelte';
   import { clock, dash, fmt } from '../monitor/format';
   import { EddyCalView, Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
@@ -20,17 +20,18 @@
     if (autostart) view.stop();
   });
 
-  const d = $derived(view.state);
+  const daemon = $derived(view.daemon);
   const e = $derived(view.eddy);
   const step = $derived<EddyStep>(view.step);
   const ok = $derived(view.ready);
   const linked = $derived(view.linked);
-  const idle = $derived(d?.summary === 'idle');
-  const m = $derived(d?.machine ?? null);
-  const xyHomed = $derived(!!m && m.homed[0] && m.homed[1]);
+  const idle = $derived(daemon?.summary === 'idle');
+  const m = $derived(view.machine);
+  const th = $derived(view.toolhead);
+  const xyHomed = $derived(!!m && !!th && th.homed.x && th.homed.y);
   const ready = $derived(m?.state === 'ready');
   const zOk = $derived(ok && idle);
-  const readingAge = $derived(d && e?.last_reading_t_s != null ? d.t_s - e.last_reading_t_s : null);
+  const readingAge = $derived(view.readingAge);
   const result = $derived(e?.last_result ?? null);
   const cal = $derived(view.accepted?.calibration ?? result?.calibration ?? null);
   const sweep = $derived(e?.sweep ?? null);
@@ -39,8 +40,9 @@
 <div class="head">
   <div class="who">
     <span class="chip {view.link === 'open' ? 'ok' : 'warn'}">{view.link === 'open' ? 'connected' : view.link === 'connecting' ? 'connecting' : `daemon away (attempt ${view.attempt})`}</span>
-    {#if d}<span class="chip">{d.summary}</span>{/if}
+    {#if daemon}<span class="chip">{daemon.summary}</span>{/if}
     {#if m}<span class="chip">{m.state}</span>{/if}
+    {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
   <button class="stop" disabled={view.link !== 'open'} data-testid="estop" onclick={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
     Emergency stop
@@ -56,7 +58,7 @@
 
 {#if step === 'none'}
   <p class="muted">
-    {#if !d}Waiting for the daemon's state.{:else if !d.machine}No machine: the daemon is {d.summary}.{:else}This printer has no eddy probe in its config.{/if}
+    {#if !daemon}Waiting for the daemon's state.{:else if !m}No machine: the daemon is {daemon.summary}.{:else}This printer has no eddy probe in its config.{/if}
   </p>
 {:else if e}
   {#if e.problem}<p class="banner warn" role="status">Probe: {e.problem}</p>{/if}
@@ -66,7 +68,7 @@
     <section class="card" aria-labelledby="h-start">
       <h3 id="h-start">Step 1: start</h3>
       <p>Move the sensor over the bed, then start.</p>
-      {#if !idle}<p class="muted">The daemon is {d?.summary}: calibration needs it idle.</p>{/if}
+      {#if !idle}<p class="muted">The daemon is {daemon?.summary}: calibration needs it idle.</p>{/if}
       {#if !xyHomed}
         <div class="row secondary">
           <span class="muted">Start needs X and Y homed.</span>

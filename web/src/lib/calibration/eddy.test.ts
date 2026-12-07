@@ -3,15 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe, expect, it, vi } from 'vitest';
-import type { EddyState } from '../api/types';
+import type { EddyCalibrationObj } from '../api/types';
 import { BUSY_NOTE, LOST_NOTE, Z_DOWN, Z_UP, eddyStep, zLabel } from './eddy.svelte';
-import { doc, eddyBase, fixture, reread, rig, session, tick } from './testkit';
+import { doc, eddyBase, fixture, reread, rig, session } from './testkit';
 
 describe('eddy step from the state', () => {
   it('follows the state document for every step', () => {
     expect(eddyStep(null, false)).toBe('none');
     expect(eddyStep(undefined, false)).toBe('none');
-    const e = (x: Partial<EddyState>) => ({ ...eddyBase, ...x });
+    const e = (x: Partial<EddyCalibrationObj>) => ({ ...eddyBase, ...x });
     expect(eddyStep(e({ session: null, last_result: null, closed: null }), false)).toBe('start');
     expect(eddyStep(e({ session: session() }), false)).toBe('lower');
     expect(eddyStep(e({ session: session('sweeping') }), false)).toBe('sweeping');
@@ -19,13 +19,47 @@ describe('eddy step from the state', () => {
     expect(eddyStep(e({ session: null }), true)).toBe('start');
   });
 
-  it('goes back to the start with the reason when a session closes', () => {
+  it('goes back to the start with the reason when a session closes', async () => {
     const { view, s } = rig();
-    s.push({ topic: 'state', data: doc({ session: session(), last_result: null, closed: null }) });
+    await reread(s, doc({ session: session(), last_result: null, closed: null }));
     expect(view.step).toBe('lower');
-    s.push({ topic: 'state', data: doc({ session: null, last_result: null, closed: 'machine.disable: the motors were released' }) });
+    await reread(s, doc({ session: null, last_result: null, closed: 'machine.disable: the motors were released' }));
     expect(view.step).toBe('start');
     expect(view.eddy?.closed).toMatch(/motors were released/);
+    view.stop();
+  });
+
+  it('the reading age: unknown for one there before the page subscribed, then counted on the page', async () => {
+    let t = 1_000;
+    const { view, s } = rig(() => t);
+    await reread(s, doc({ session: session(), closed: null }));
+    expect(view.eddy?.last_reading_t_s).not.toBeNull();
+    expect(view.readingAge).toBeNull();
+    t = 5_000;
+    await reread(s, doc({ session: session(), closed: null, last_reading_t_s: 99 }));
+    expect(view.readingAge).toBe(0);
+    // Counted to the last change the page saw.
+    t = 8_500;
+    await reread(s, doc({ session: session(), closed: null, last_reading_t_s: 99 }, { homed: { z: true } }));
+    expect(view.readingAge).toBe(3.5);
+    view.stop();
+  });
+
+  it('a reading of unknown age after a reconnect shows no age', async () => {
+    let t = 1_000;
+    const { view, s, sockets } = rig(() => t);
+    await reread(s, doc({ session: session(), closed: null, last_reading_t_s: 10 }));
+    expect(view.readingAge).toBeNull();
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    s.close();
+    vi.advanceTimersByTime(600);
+    vi.useRealTimers();
+    const s2 = sockets[1];
+    s2.onopen?.();
+    s2.push(fixture.hello);
+    t = 600_000; // ten minutes later on the page's clock
+    await reread(s2, doc({ session: session(), closed: null, last_reading_t_s: 20 }));
+    expect(view.readingAge).toBeNull(); // its age is not known: it was already there
     view.stop();
   });
 
@@ -106,10 +140,10 @@ describe('eddy calibration requests', () => {
     expect(s2).toBeDefined();
     s2.onopen?.();
     s2.push(fixture.hello);
-    await tick();
-    expect(s2.of('state.get').length).toBe(1);
-    s2.answer('state.get', doc({ session: session(), closed: null }));
-    await tick();
+    // The new connection subscribes again; the buttons wait for it.
+    expect(view.ready).toBe(false);
+    await reread(s2, doc({ session: session(), closed: null }));
+    expect(s2.of('objects.subscribe').length).toBe(1);
     expect(view.ready).toBe(true);
     expect(s2.of('machine.force_move').length).toBe(0);
     view.stop();
@@ -128,7 +162,7 @@ describe('eddy calibration requests', () => {
     const { view, s } = rig();
     await reread(s, doc({ session: session(), closed: null, last_result: null }));
     const a = view.accept();
-    s.push({ topic: 'state', data: doc({ session: session('sweeping'), sweep: { index: 12, total: 51, z: 3.75 }, last_result: null }) });
+    await reread(s, doc({ session: session('sweeping'), sweep: { index: 12, total: 51, z: 3.75 }, last_result: null }));
     expect(view.step).toBe('sweeping');
     void view.stopSweep();
     expect(s.of('machine.abort').length).toBe(1);

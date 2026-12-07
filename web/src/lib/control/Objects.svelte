@@ -16,7 +16,7 @@
 
   // What the panel reads of the status, as primitives: a push that changes
   // none of them re-renders nothing here.
-  const job = $derived(view.state?.job ?? null);
+  const job = $derived(view.job);
   const jobId = $derived(job?.id ?? null);
   const count = $derived(job?.object_count ?? 0);
   const jobState = $derived(job?.state ?? null);

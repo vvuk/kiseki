@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// State of the control page: the daemon's state document, the shared
-// console, the event log and the job, fed by the API client.
+// State of the control page: the daemon's objects (the object model,
+// `../api/objects`), the shared console, the event log and the job, fed by
+// the API client.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
+import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
-import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObjectsResult, Method, Methods, Notification, StateDoc, UploadResult } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, Method, Methods, Notification, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
 export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -15,6 +17,19 @@ const put: Put = (url, body) => fetch(url, { method: 'PUT', body });
 
 /** Console lines and events kept on the page. */
 export const KEPT = 200;
+
+/** The objects the control page shows. */
+export const CONTROL_WANT: Want = {
+  daemon: null,
+  config: null,
+  machine: null,
+  toolhead: null,
+  'heaters.*': null,
+  'fans.*': null,
+  job: null,
+  last_job: null,
+  gcode_offset: null,
+};
 
 /** A console row: a line with its outcome, or a refusal that never ran. */
 export interface ConsoleRow {
@@ -33,7 +48,9 @@ export class ControlView {
   attempt = $state(0);
   hello = $state.raw<Hello | null>(null);
   problem = $state<string | null>(null);
-  state = $state.raw<StateDoc | null>(null);
+  /** The objects followed (replaced on every change). */
+  objs = $state.raw<Objects>(NO_OBJECTS);
+  store: ObjectStore;
   events = $state.raw<Event[]>([]);
   console = $state.raw<ConsoleRow[]>([]);
   files = $state.raw<FileInfo[]>([]);
@@ -46,7 +63,7 @@ export class ControlView {
   uploading = $state<string | null>(null);
   /** The running job's objects (outlines, bed) as `job.objects` last
    *  answered; null with no job or no labels. The excluded set and the
-   *  current object come from `state.job`, not from here. */
+   *  current object come from the `job` object, not from here. */
   objects = $state.raw<JobObjectsResult | null>(null);
   /** The object picked on the plate or in the list, with the job
    *  identifier of the `job.objects` reply it was picked from: the pair
@@ -76,20 +93,54 @@ export class ControlView {
       note: (n) => this.onNote(n),
       change: () => this.onChange(),
     });
+    this.store = new ObjectStore(
+      (m, p) => this.client.call(m, p),
+      () => this.onObjects(),
+    );
+    this.store.want('control', CONTROL_WANT);
   }
 
   start(): void {
-    this.client.subscribe(['state', 'event', 'console']);
+    this.client.subscribe(['event', 'console']);
     this.client.start();
   }
 
   stop(): void {
     this.client.stop();
+    this.store.disconnect();
   }
 
   onChange(): void {
     this.link = this.client.link;
     this.attempt = this.client.attempt;
+    if (this.link !== 'open') this.store.disconnect();
+  }
+
+  /** The job as the pages show it (null: no job). */
+  get job(): JobStatus | null {
+    return jobStatus(this.objs.get<JobObj>('job'));
+  }
+
+  /** The values shown are current: the connection is open and the
+   *  store's subscription is live and not refused. */
+  get live(): boolean {
+    return this.link === 'open' && this.store.live && this.store.error === null;
+  }
+
+  /** Why the values are not current (`null` when they are): reconnecting,
+   *  updating after a reload/re-subscribe, or the subscription refused. */
+  get staleWhy(): string | null {
+    if (this.live) return null;
+    if (this.link !== 'open') return 'reconnecting to the daemon';
+    if (this.store.error) return this.store.error;
+    return 'waiting for the current values';
+  }
+
+  private onObjects(): void {
+    if (this.store.view === this.objs) return;
+    this.objs = this.store.view;
+    this.followObjects(this.job);
+    this.dropExcludedPick(this.job);
   }
 
   onHello(h: Hello): void {
@@ -99,8 +150,9 @@ export class ControlView {
     this.hello = h;
     this.problem = apiProblem(h);
     this.events = [];
-    // The state that follows says what to fetch again.
+    // The objects that follow say what to fetch again.
     this.objectsKey = null;
+    this.store.connect();
     void this.loadFiles();
   }
 
@@ -113,7 +165,7 @@ export class ControlView {
 
   /** The job identifier of the pushed status (null without one). */
   private get stateJob(): string | null {
-    return this.state?.job?.id ?? null;
+    return this.job?.id ?? null;
   }
 
   /** Fetch `job.objects` when a job with labels starts or its job
@@ -122,8 +174,7 @@ export class ControlView {
    *  A change of job identifier clears the list, the pick and the notices
    *  at once, before the new reply: the old plate is never shown with the
    *  new job's flags. */
-  private followObjects(d: StateDoc): void {
-    const j = d.job;
+  private followObjects(j: JobStatus | null): void {
     const key = j && j.object_count > 0 ? `${j.id ?? ''}|${j.object_count}` : null;
     if (key === this.objectsKey) return;
     const jobChanged = key === null || this.objectsKey === null || key.split('|')[0] !== this.objectsKey.split('|')[0];
@@ -144,10 +195,10 @@ export class ControlView {
   }
 
   /** Another client excluded the picked object: drop the pick. */
-  private dropExcludedPick(d: StateDoc): void {
+  private dropExcludedPick(j: JobStatus | null): void {
     const p = this.pick;
     if (!p || p === this.inflight) return;
-    if (d.job?.excluded_objects.includes(p.name)) {
+    if (j?.excluded_objects.includes(p.name)) {
       this.pick = null;
       this.objectsNotice = `${p.name} was excluded meanwhile: nothing to confirm.`;
     }
@@ -164,7 +215,7 @@ export class ControlView {
       const p = this.pick;
       if (p && p !== this.inflight) {
         const gone = p.job !== r.job || !r.objects.some((o) => o.name === p.name);
-        const out = this.state?.job?.excluded_objects.includes(p.name);
+        const out = this.job?.excluded_objects.includes(p.name);
         if (gone || out) {
           this.pick = null;
           this.objectsNotice = `${p.name} is no longer on the plate: nothing to confirm.`;
@@ -189,7 +240,7 @@ export class ControlView {
     const list = this.objects;
     if (!list || list.job !== this.stateJob) return;
     if (!list.objects.some((o) => o.name === name)) return;
-    if (this.state?.job?.excluded_objects.includes(name)) return;
+    if (this.job?.excluded_objects.includes(name)) return;
     this.objectsNotice = null;
     this.pick = { name, job: list.job };
   }
@@ -219,10 +270,8 @@ export class ControlView {
 
   onNote(n: Notification): void {
     switch (n.topic) {
-      case 'state':
-        this.state = n.data;
-        this.followObjects(n.data);
-        this.dropExcludedPick(n.data);
+      case 'objects':
+        this.store.onDelta(n.data);
         break;
       case 'event':
         if (!this.events.some((e) => e.seq === n.data.seq)) {
@@ -270,8 +319,8 @@ export class ControlView {
   }
 
   /** Live G-code offset: add `mm` to one axis. One request per call,
-   * never re-sent (a lost answer is not retried: the state shows the
-   * value in force). */
+   * never re-sent (a lost answer is not retried: the `gcode_offset`
+   * object shows the value in force). */
   adjustOffset(axis: 'x' | 'y' | 'z', mm: number): Promise<GcodeOffsetState | null> {
     return this.run('gcode_offset.adjust', { [axis]: mm });
   }
@@ -359,7 +408,7 @@ export class ControlView {
 
   /** The running (or queued) job's file: not deletable, not replaceable. */
   get jobFile(): string | null {
-    return this.state?.job?.name ?? null;
+    return this.job?.name ?? null;
   }
 
   private forget(line: string): boolean {

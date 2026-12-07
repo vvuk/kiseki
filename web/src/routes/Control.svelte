@@ -10,17 +10,30 @@
   import Objects from '../lib/control/Objects.svelte';
   import { clock, dash, fmt, pct } from '../lib/monitor/format';
   import { ControlView } from '../lib/control/view.svelte';
-  import type { Summary } from '../lib/api/types';
+  import type { ConfigObj, DaemonObj, FanObj, GcodeOffsetObj, HeaterObj, JobReportObj, MachineObj, Summary, ToolheadObj } from '../lib/api/types';
 
   const view = new ControlView();
   onMount(() => view.start());
   onDestroy(() => view.stop());
 
-  const d = $derived(view.state);
-  const summary = $derived<Summary | null>(d?.summary ?? null);
+  const o = $derived(view.objs);
+  const daemon = $derived(o.get<DaemonObj>('daemon'));
+  const config = $derived(o.get<ConfigObj>('config'));
+  // The machine's fields are null while no machine is up.
+  const machine = $derived.by(() => {
+    const m = o.get<MachineObj>('machine');
+    return m?.state != null ? m : null;
+  });
+  const toolhead = $derived(o.get<ToolheadObj>('toolhead'));
+  const heaters = $derived(o.members<HeaterObj>('heaters'));
+  const fans = $derived(o.members<FanObj>('fans'));
+  const offset = $derived(o.get<GcodeOffsetObj>('gcode_offset'));
+  const lastJob = $derived(o.get<JobReportObj>('last_job')?.status ?? null);
+  const pos = $derived(toolhead ? [toolhead.live_position.x, toolhead.live_position.y, toolhead.live_position.z] : [null, null, null]);
+  const summary = $derived<Summary | null>(daemon?.summary ?? null);
   const open = $derived(view.link === 'open' && !view.problem);
   const idle = $derived(open && summary === 'idle');
-  const job = $derived(d?.job ?? null);
+  const job = $derived(view.job);
   // X/Y offset entry (blank: that axis stays).
   let offX = $state<number | null>(null);
   let offY = $state<number | null>(null);
@@ -71,8 +84,9 @@
   <div class="who">
     <h1>{view.hello?.printer ?? 'Kiseki'}</h1>
     <span class="chip {tone}" title="The daemon's state">{summary ?? 'no state yet'}</span>
-    {#if d?.machine}<span class="chip">{d.machine.state}</span>{/if}
+    {#if machine}<span class="chip">{machine.state}</span>{/if}
     <span class="chip {conn.tone}">{conn.label}</span>
+    {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
   <button class="stop" disabled={view.link !== 'open'} onclick={() => view.run('estop', {})} title="Heaters off, every device halted; the motors stay enabled">
     Emergency stop
@@ -89,49 +103,49 @@
 {/if}
 {#if summary === 'faulted'}
   <p class="banner" role="alert">
-    Faulted: {d?.machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
-    {#if d?.machine?.release_in_s != null}The motors are released in {clock(d.machine.release_in_s)}.{/if}
-    {#if d?.machine?.fault_released}The motors are released.{/if}
+    Faulted: {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
+    {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
+    {#if machine?.fault_released}The motors are released.{/if}
     Nothing recovers by itself: fix the cause, then Recover.
   </p>
 {/if}
-{#if d && !d.config.ok}
+{#if config && !config.ok}
   <div class="banner" role="alert">
-    The config does not load ({d.config.file}):
-    <ul>{#each d.config.errors as e, i (i)}<li>{e}</li>{/each}</ul>
+    The config does not load ({config.file}):
+    <ul>{#each config.errors as e, i (i)}<li>{e}</li>{/each}</ul>
   </div>
 {/if}
-{#if d?.last_error}<p class="banner warn" role="status">{d.last_error}</p>{/if}
+{#if daemon?.last_error}<p class="banner warn" role="status">{daemon.last_error}</p>{/if}
 {#if view.failure}<p class="banner warn" role="status">{view.failure}</p>{/if}
 
 <div class="grid">
   <Panel title="Machine" span={5}>
     {#snippet aside()}
-      {#if d?.queue.running}<span>running {d.queue.running}{d.queue.pending ? `, ${d.queue.pending} waiting` : ''}</span>{/if}
-      {#if d && d.machine_age_s >= 1}<span title="The machine is busy with one operation; these values are from before it">values {fmt(d.machine_age_s, 0, 's')} old</span>{/if}
+      {#if daemon?.queue_running}<span>running {daemon.queue_running}{daemon.queue_pending ? `, ${daemon.queue_pending} waiting` : ''}</span>{/if}
+      {#if machine && machine.age_s >= 1}<span title="The machine is busy with one operation; these values are from before it">values {fmt(machine.age_s, 0, 's')} old</span>{/if}
     {/snippet}
-    {#if d?.machine}
+    {#if machine}
       <dl class="pos">
         {#each axes as a, i (a)}
           <div>
             <dt>{a}</dt>
-            <dd class="num">{d.machine.position[i] == null ? 'not homed' : fmt(d.machine.position[i], 2, 'mm')}</dd>
+            <dd class="num">{pos[i] == null ? 'not homed' : fmt(pos[i], 2, 'mm')}</dd>
           </div>
         {/each}
       </dl>
       <table>
         <thead><tr><th>Heater</th><th class="num">Now</th><th class="num">Target</th><th class="num">Power</th></tr></thead>
         <tbody>
-          {#each d.heaters as h (h.name)}
+          {#each heaters as { name, value: h } (name)}
             <tr>
-              <td>{h.name}</td>
+              <td>{name}</td>
               <td class="num">{fmt(h.temp, 1, '°C')}</td>
-              <td class="num">{h.target > 0 ? fmt(h.target, 0, '°C') : 'off'}</td>
-              <td class="num">{pct(h.duty)}</td>
+              <td class="num">{h.target != null && h.target > 0 ? fmt(h.target, 0, '°C') : 'off'}</td>
+              <td class="num">{pct(h.duty ?? 0)}</td>
             </tr>
           {/each}
-          {#each d.fans as f (f.name)}
-            <tr><td>fan {f.name}</td><td class="num">{pct(f.duty)}</td><td></td><td></td></tr>
+          {#each fans as { name, value: f } (name)}
+            <tr><td>fan {name}</td><td class="num">{pct(f.duty ?? 0)}</td><td></td><td></td></tr>
           {/each}
         </tbody>
       </table>
@@ -144,7 +158,7 @@
       <button disabled={!idle || view.isBusy('machine.disable')} onclick={() => view.run('machine.disable', {})}>Release motors</button>
       <button class:primary={summary === 'faulted'} disabled={!open || (summary !== 'faulted' && summary !== 'idle') || view.isBusy('machine.recover')} onclick={() => view.run('machine.recover', {})}>Recover</button>
       <button title="End the session (motors released, heaters off) and bring the machine up again" disabled={!open || !['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('session.reconnect')} onclick={() => view.run('session.reconnect', {})}>Reconnect</button>
-      <button title="Ask the running console or typed command to end (no latch; motion faults the machine; emergency stop is the reliable stop)" disabled={!open || !d?.queue.running || summary === 'printing' || summary === 'paused'} onclick={() => confirm('Ask the running command to end? A move or homing in progress faults the machine (homing lost, no latch). Not guaranteed: a dwell does not end. Emergency stop is the reliable stop.') && view.run('machine.abort', {})}>Abort</button>
+      <button title="Ask the running console or typed command to end (no latch; motion faults the machine; emergency stop is the reliable stop)" disabled={!open || !daemon?.queue_running || summary === 'printing' || summary === 'paused'} onclick={() => confirm('Ask the running command to end? A move or homing in progress faults the machine (homing lost, no latch). Not guaranteed: a dwell does not end. Emergency stop is the reliable stop.') && view.run('machine.abort', {})}>Abort</button>
       <button title="Load the config file again; if it changed, the session is ended (motors released, heaters off) and brought up with it" disabled={!open || !['config-error', 'no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('config.reload')} onclick={() => confirm('Load the config file again? If it changed, the session ends: heaters off, motors released, homing lost.') && view.run('config.reload', {})}>Reload config</button>
     </div>
   </Panel>
@@ -162,8 +176,8 @@
       </p>
     {:else}
       <p class="muted">No job. Start one from the files below.</p>
-      {#if d?.last_job}
-        {@const l = d.last_job.status}
+      {#if lastJob}
+        {@const l = lastJob}
         <p class="jobline">
           Last: <b>{l.name}</b> <span class="chip" class:fault={l.state === 'failed'} class:warn={l.state === 'cancelled' || l.state === 'interrupted'}>{l.state}</span>
           <span class="num">line {l.line} of {l.total_lines ?? dash}{#if l.layer != null}, layer {l.layer}{/if}{#if l.z_mm != null}, Z {fmt(l.z_mm, 2)}{/if}, {clock(l.elapsed_s)}</span>
@@ -179,7 +193,7 @@
     </div>
     <div class="row offset">
       <span title="Live G-code offset: applies at the next planned move, also while printing (one request per click, never re-sent)">
-        G-code offset <span class="num">X {fmt(d?.gcode_offset.x, 3)} Y {fmt(d?.gcode_offset.y, 3)} Z {fmt(d?.gcode_offset.z, 3)}</span>
+        G-code offset <span class="num">X {fmt(offset?.x, 3)} Y {fmt(offset?.y, 3)} Z {fmt(offset?.z, 3)}</span>
       </span>
     </div>
     <div class="row">

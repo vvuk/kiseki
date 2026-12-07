@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
 import { ApiClient } from '../api/client';
-import type { JobObject, JobObjectsResult, StateDoc } from '../api/types';
+import { delta, jobObj, serve } from '../api/objects-testkit';
+import type { JobObject, JobObjectsResult, JobStatus, StateDoc } from '../api/types';
 import { FakeSocket } from '../calibration/testkit';
 import Objects from './Objects.svelte';
 import { ControlView } from './view.svelte';
@@ -26,12 +27,13 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-function page() {
+async function page() {
   const s = new FakeSocket();
   const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
   view.start();
   s.onopen?.();
   s.push(fixture.hello);
+  await serve(s, { job: jobObj(null) });
   const target = document.createElement('div');
   document.body.appendChild(target);
   const c = mount(Objects, { target, props: { view } });
@@ -41,7 +43,7 @@ function page() {
   return { s, view, target, q, qa };
 }
 
-type P = ReturnType<typeof page>;
+type P = Awaited<ReturnType<typeof page>>;
 
 const ob = (name: string, polygon: [number, number][], center: [number, number] | null): JobObject => ({ name, polygon, center, excluded: false, current: false });
 const SQUARE: [number, number][] = [[10, 10], [30, 10], [30, 30], [10, 30]];
@@ -53,9 +55,12 @@ const list = (job = 'i-1', objects: JobObject[] = [ob('a', SQUARE, [20, 20]), ob
 const stateWith = (over: Record<string, unknown> | null): StateDoc =>
   ({ ...base, job: over === null ? null : { ...jobBase, id: 'i-1', object_count: 3, current_object: 'b', excluded_objects: [], state: 'running', ...over } }) as unknown as StateDoc;
 
+/** The `job` object of `stateWith(over)`. */
+const jobWith = (over: Record<string, unknown> | null) => jobObj(stateWith(over).job as JobStatus | null);
+
 /** Push a state with a job; answer the `job.objects` it asks for. */
 async function show(p: P, over: Record<string, unknown> = {}, l: JobObjectsResult = list()) {
-  p.s.push({ topic: 'state', data: stateWith(over) });
+  p.s.push(delta({ job: jobWith(over) }));
   await tick();
   p.s.push({ id: p.s.last('job.objects').id, result: l });
   await tick();
@@ -71,13 +76,13 @@ const shape = (p: P, name: string) => p.qa('shape').find((g) => g.dataset.name =
 
 describe('objects panel: when it shows', () => {
   it('is absent with no job, with no labels, and asks for nothing', async () => {
-    const p = page();
-    p.s.push({ topic: 'state', data: stateWith(null) });
+    const p = await page();
+    p.s.push(delta({ job: jobWith(null) }));
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
     expect(p.target.textContent).toBe('');
-    p.s.push({ topic: 'state', data: stateWith({ object_count: 0, current_object: null }) });
+    p.s.push(delta({ job: jobWith({ object_count: 0, current_object: null }) }));
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
@@ -86,11 +91,11 @@ describe('objects panel: when it shows', () => {
   });
 
   it('shows with labelled objects and hides again when the job ends', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     expect(p.q('plate')).not.toBeNull();
     expect(items(p).length).toBe(3);
-    p.s.push({ topic: 'state', data: stateWith(null) });
+    p.s.push(delta({ job: jobWith(null) }));
     flushSync();
     expect(p.target.textContent).toBe('');
     expect(p.view.objects).toBeNull();
@@ -99,7 +104,7 @@ describe('objects panel: when it shows', () => {
 
 describe('objects panel: the plate', () => {
   it('draws an outline, a dot, and lists the bare object only', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     expect(p.qa('shape').map((g) => g.dataset.name)).toEqual(['a', 'b']);
     expect(shape(p, 'a').querySelector('polygon')).not.toBeNull();
@@ -109,7 +114,7 @@ describe('objects panel: the plate', () => {
   });
 
   it('puts the bed corner at the SVG corner with Y up', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const svg = p.q('plate')!;
     expect(svg.getAttribute('viewBox')).toBe('0 0 200 100');
@@ -123,7 +128,7 @@ describe('objects panel: the plate', () => {
   });
 
   it('marks the current object and hatches the excluded ones from the job status', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a'], current_object: 'b' });
     expect(shape(p, 'b').classList.contains('current')).toBe(true);
     expect(shape(p, 'a').classList.contains('excluded')).toBe(true);
@@ -131,7 +136,7 @@ describe('objects panel: the plate', () => {
     expect(shape(p, 'b').querySelector('.hatched')).toBeNull();
     // A later state moves them without another job.objects.
     const n = p.s.sent.filter((r) => r.method === 'job.objects').length;
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a', 'b'], current_object: 'b' }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a', 'b'], current_object: 'b' }) }));
     flushSync();
     expect(shape(p, 'b').classList.contains('excluded')).toBe(true);
     expect(p.s.sent.filter((r) => r.method === 'job.objects').length).toBe(n);
@@ -140,13 +145,13 @@ describe('objects panel: the plate', () => {
   });
 
   it('says nothing about skipping when the current object is not excluded', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a'], current_object: 'b' });
     expect(p.q('skipping')).toBeNull();
   });
 
   it('copes with 100 objects', async () => {
-    const p = page();
+    const p = await page();
     const many = Array.from({ length: 100 }, (_, i) => ob(`o${i}`, [], [5 + (i % 10) * 19, 5 + Math.floor(i / 10) * 9]));
     await show(p, { object_count: 100, current_object: 'o3' }, list('i-1', many));
     expect(p.qa('shape').length).toBe(100);
@@ -156,7 +161,7 @@ describe('objects panel: the plate', () => {
 
 describe('objects panel: select and confirm', () => {
   it('select then confirm sends one call with the name and the job of the list', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { id: 'i-9' }, list('i-9'));
     click(shape(p, 'a'));
     expect(p.q('confirm')!.textContent).toContain('Exclude a?');
@@ -172,7 +177,7 @@ describe('objects panel: select and confirm', () => {
   });
 
   it('works from the list and the keyboard', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(pickBtn(p, 'b'));
     expect(p.q('confirm')!.textContent).toContain('Exclude b?');
@@ -184,7 +189,7 @@ describe('objects panel: select and confirm', () => {
   });
 
   it('cancel sends nothing', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'b'));
     click(p.q('confirm-no'));
@@ -193,7 +198,7 @@ describe('objects panel: select and confirm', () => {
   });
 
   it('an excluded object cannot be selected', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a'] });
     click(shape(p, 'a'));
     shape(p, 'a').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
@@ -205,7 +210,7 @@ describe('objects panel: select and confirm', () => {
   });
 
   it('the last object cannot be confirmed', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a', 'b'] });
     click(pickBtn(p, 'c'));
     expect((p.q('confirm-yes') as HTMLButtonElement).disabled).toBe(true);
@@ -214,7 +219,7 @@ describe('objects panel: select and confirm', () => {
   });
 
   it('shows the daemon refusal and reads the list again', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
     click(p.q('confirm-yes'));
@@ -230,10 +235,10 @@ describe('objects panel: select and confirm', () => {
 
 describe('objects panel: refresh', () => {
   it('fetches the list again for a new job identifier and clears a pick', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
-    p.s.push({ topic: 'state', data: stateWith({ id: 'i-2' }) });
+    p.s.push(delta({ job: jobWith({ id: 'i-2' }) }));
     await tick();
     expect(p.s.of('job.objects').length).toBe(2);
     expect(p.view.selected).toBeNull();
@@ -244,22 +249,22 @@ describe('objects panel: refresh', () => {
   });
 
   it('fetches again when the object count grows, keeping a pick', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
-    p.s.push({ topic: 'state', data: stateWith({ object_count: 4 }) });
+    p.s.push(delta({ job: jobWith({ object_count: 4 }) }));
     await tick();
     expect(p.s.of('job.objects').length).toBe(2);
     expect(p.view.selected).toBe('a');
     // The same state again does not fetch.
-    p.s.push({ topic: 'state', data: stateWith({ object_count: 4 }) });
+    p.s.push(delta({ job: jobWith({ object_count: 4 }) }));
     await tick();
     expect(p.s.of('job.objects').length).toBe(2);
   });
 
   it('a job.objects refused after the job ended shows an error, not a panel', async () => {
-    const p = page();
-    p.s.push({ topic: 'state', data: stateWith({}) });
+    const p = await page();
+    p.s.push(delta({ job: jobWith({}) }));
     await tick();
     p.s.refuse('job.objects', 'state', 'no job');
     await tick();
@@ -282,12 +287,12 @@ const plate2 = (job: string, at: [number, number]) => list(job, [ob('part', [[at
 
 describe('objects panel: a pick is bound to the list it was made on', () => {
   it('a pick made on the old plate in the gap after a job change cannot go out with the new id', async () => {
-    const p = page();
+    const p = await page();
     await show(p, {}, plate2('i-1', [10, 10]));
     click(shape(p, 'part'));
     expect(p.q('confirm')).not.toBeNull();
     // The next job starts: same object names. Everything is gone at once.
-    p.s.push({ topic: 'state', data: stateWith({ id: 'i-2', object_count: 2, current_object: null }) });
+    p.s.push(delta({ job: jobWith({ id: 'i-2', object_count: 2, current_object: null }) }));
     flushSync();
     expect(p.view.objects).toBeNull();
     expect(p.view.selected).toBeNull();
@@ -309,11 +314,11 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
   });
 
   it('a late job.objects reply for the old job is never shown', async () => {
-    const p = page();
-    p.s.push({ topic: 'state', data: stateWith({}) });
+    const p = await page();
+    p.s.push(delta({ job: jobWith({}) }));
     await tick();
     const old = p.s.last('job.objects').id;
-    p.s.push({ topic: 'state', data: stateWith({ id: 'i-2' }) });
+    p.s.push(delta({ job: jobWith({ id: 'i-2' }) }));
     await tick();
     p.s.push({ id: old, result: plate2('i-1', [10, 10]) });
     await tick();
@@ -323,7 +328,7 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
     await answerList(p, plate2('i-2', [150, 60]));
     expect(p.view.objects?.job).toBe('i-2');
     // A reply for a job the status no longer names is dropped even when it is the newest read.
-    p.s.push({ topic: 'state', data: stateWith({ id: 'i-3' }) });
+    p.s.push(delta({ job: jobWith({ id: 'i-3' }) }));
     await tick();
     p.s.push({ id: p.s.last('job.objects').id, result: plate2('i-2', [1, 1]) });
     await tick();
@@ -331,12 +336,12 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
   });
 
   it('an old request answered after the next job started does not clear the next job pick', async () => {
-    const p = page();
+    const p = await page();
     await show(p, {}, plate2('i-1', [10, 10]));
     click(shape(p, 'part'));
     click(p.q('confirm-yes'));
     expect(sentExclusions(p)).toEqual([{ name: 'part', job: 'i-1' }]);
-    p.s.push({ topic: 'state', data: stateWith({ id: 'i-2', object_count: 2 }) });
+    p.s.push(delta({ job: jobWith({ id: 'i-2', object_count: 2 }) }));
     await tick();
     await answerList(p, plate2('i-2', [150, 60]));
     click(shape(p, 'other'));
@@ -350,21 +355,21 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
   });
 
   it('a reconnect reads the list again', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const n = p.s.of('job.objects').length;
     p.s.push(fixture.hello);
-    p.s.push({ topic: 'state', data: stateWith({}) });
+    p.s.push(delta({ job: jobWith({}) }));
     await tick();
     expect(p.s.of('job.objects').length).toBe(n + 1);
   });
 
   it('a late reply to a superseded read is ignored', async () => {
-    const p = page();
-    p.s.push({ topic: 'state', data: stateWith({}) });
+    const p = await page();
+    p.s.push(delta({ job: jobWith({}) }));
     await tick();
     const first = p.s.last('job.objects').id;
-    p.s.push({ topic: 'state', data: stateWith({ object_count: 4 }) });
+    p.s.push(delta({ job: jobWith({ object_count: 4 }) }));
     await tick();
     await answerList(p, list('i-1', [ob('n1', [], [1, 1]), ob('n2', [], [2, 2])]));
     p.s.push({ id: first, result: list('i-1', [ob('old', [], [1, 1]), ob('old2', [], [2, 2])]) });
@@ -375,10 +380,10 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
 
 describe('objects panel: excluded elsewhere', () => {
   it('drops the pick and the confirm, with a notice', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a'] }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a'] }) }));
     flushSync();
     expect(p.view.selected).toBeNull();
     expect(p.q('confirm')).toBeNull();
@@ -390,11 +395,11 @@ describe('objects panel: excluded elsewhere', () => {
   });
 
   it('is not a notice when this page excluded it', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
     click(p.q('confirm-yes'));
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a'] }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a'] }) }));
     flushSync();
     expect(p.q('objects-notice')).toBeNull();
     p.s.answer('job.exclude_object', {});
@@ -404,10 +409,10 @@ describe('objects panel: excluded elsewhere', () => {
   });
 
   it('a pick whose object is gone from a re-read list is dropped', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
-    p.s.push({ topic: 'state', data: stateWith({ object_count: 4 }) });
+    p.s.push(delta({ job: jobWith({ object_count: 4 }) }));
     await tick();
     await answerList(p, list('i-1', [ob('b', [], [100, 50]), ob('c', [], null)]));
     expect(p.view.selected).toBeNull();
@@ -417,7 +422,7 @@ describe('objects panel: excluded elsewhere', () => {
 
 describe('objects panel: keyboard and focus', () => {
   it('moves focus into the confirm, Escape cancels, focus returns to the opener', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const opener = pickBtn(p, 'b');
     opener.focus();
@@ -437,13 +442,13 @@ describe('objects panel: keyboard and focus', () => {
   });
 
   it('returns focus to the panel when the opener is gone or after an Exclude', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const g = shape(p, 'a');
     g.focus();
     key(g, 'Enter');
     // Another client excludes it: the shape can no longer take focus.
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a'] }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a'] }) }));
     flushSync();
     expect(p.q('confirm')).toBeNull();
     expect(document.activeElement).toBe(p.q('wrap'));
@@ -458,7 +463,7 @@ describe('objects panel: keyboard and focus', () => {
   });
 
   it('a held Enter picks once and sends nothing', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const g = shape(p, 'a');
     key(g, 'Enter');
@@ -470,7 +475,7 @@ describe('objects panel: keyboard and focus', () => {
   });
 
   it('Exclude is one request however often it is pressed', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
     for (let i = 0; i < 5; i++) click(p.q('confirm-yes'));
@@ -480,7 +485,7 @@ describe('objects panel: keyboard and focus', () => {
 
 describe('objects panel: when Exclude is refused up front', () => {
   it('is disabled in a job that is done, and says why', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { state: 'done' });
     click(shape(p, 'a'));
     expect((p.q('confirm-yes') as HTMLButtonElement).disabled).toBe(true);
@@ -489,7 +494,7 @@ describe('objects panel: when Exclude is refused up front', () => {
 
   it('is enabled while running, pausing and paused', async () => {
     for (const state of ['running', 'pausing', 'paused']) {
-      const p = page();
+      const p = await page();
       await show(p, { state });
       click(shape(p, 'a'));
       expect((p.q('confirm-yes') as HTMLButtonElement).disabled, state).toBe(false);
@@ -498,7 +503,7 @@ describe('objects panel: when Exclude is refused up front', () => {
   });
 
   it('names every reason at once', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { state: 'cancelling', excluded_objects: ['a', 'b'] });
     click(pickBtn(p, 'c'));
     p.view.link = 'reconnecting';
@@ -511,7 +516,7 @@ describe('objects panel: when Exclude is refused up front', () => {
   });
 
   it('names a request in flight', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     click(shape(p, 'a'));
     click(p.q('confirm-yes'));
@@ -521,7 +526,7 @@ describe('objects panel: when Exclude is refused up front', () => {
 
 describe('objects panel: overlap, names and view', () => {
   it('draws larger outlines first, so the smaller shape is above and takes the click', async () => {
-    const p = page();
+    const p = await page();
     const big: [number, number][] = [[0, 0], [100, 0], [100, 80], [0, 80]];
     await show(p, { object_count: 3 }, list('i-1', [ob('small', SQUARE, null), ob('big', big, null), ob('dot', [], [20, 20])]));
     expect(p.qa('shape').map((g) => g.dataset.name)).toEqual(['big', 'small', 'dot']);
@@ -530,7 +535,7 @@ describe('objects panel: overlap, names and view', () => {
   });
 
   it('an excluded shape is marked so it takes no pointer events, and cannot be picked', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a'] });
     expect(shape(p, 'a').classList.contains('excluded')).toBe(true);
     click(shape(p, 'a'));
@@ -538,7 +543,7 @@ describe('objects panel: overlap, names and view', () => {
   });
 
   it('a long name wraps, and is in full in the title of its list button and in the confirm', async () => {
-    const p = page();
+    const p = await page();
     const name = 'x'.repeat(128);
     await show(p, { object_count: 2 }, list('i-1', [ob(name, [], [10, 10]), ob('y', [], [20, 20])]));
     click(pickBtn(p, name));
@@ -549,7 +554,7 @@ describe('objects panel: overlap, names and view', () => {
   });
 
   it('shows objects outside the bed in the default view', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { object_count: 2 }, list('i-1', [ob('in', [], [100, 50]), ob('out', [], [250, 120])]));
     const vb = p.q('plate')!.getAttribute('viewBox')!.split(' ').map(Number);
     expect(vb[2]).toBeGreaterThanOrEqual(250);
@@ -557,7 +562,7 @@ describe('objects panel: overlap, names and view', () => {
   });
 
   it('falls back to the objects when the bed has no size', async () => {
-    const p = page();
+    const p = await page();
     await show(p, {}, { ...list(), bed: { x: [0, 0], y: [0, 0] } });
     const vb = p.q('plate')!.getAttribute('viewBox')!.split(' ').map(Number);
     expect(vb[2]).toBeGreaterThan(1);
@@ -574,19 +579,19 @@ describe('objects panel: what a state push touches', () => {
   };
 
   it('a push that changes nothing the panel shows touches no DOM node', async () => {
-    const p = page();
+    const p = await page();
     await show(p, { excluded_objects: ['a'], current_object: 'b' });
     const mo = watch(p);
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a'], current_object: 'b', line: 77, read_line: 80 }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a'], current_object: 'b', line: 77, read_line: 80 }) }));
     flushSync();
     expect(mo.takeRecords().length).toBe(0);
   });
 
   it('an exclusion changes that object only: no shape geometry is rewritten', async () => {
-    const p = page();
+    const p = await page();
     await show(p);
     const mo = watch(p);
-    p.s.push({ topic: 'state', data: stateWith({ excluded_objects: ['a'] }) });
+    p.s.push(delta({ job: jobWith({ excluded_objects: ['a'] }) }));
     flushSync();
     const rec = mo.takeRecords();
     expect(rec.length).toBeGreaterThan(0);
@@ -596,7 +601,7 @@ describe('objects panel: what a state push touches', () => {
   });
 
   it('cost of a push with 1024 objects of 64 points (logged, not asserted)', async () => {
-    const p = page();
+    const p = await page();
     const poly = (i: number): [number, number][] => Array.from({ length: 64 }, (_, k) => [(i % 32) * 6 + 2 + 2 * Math.cos(k / 10), Math.floor(i / 32) * 3 + 1 + Math.sin(k / 10)] as [number, number]);
     const many = Array.from({ length: 1024 }, (_, i) => ob(`o${i}`, poly(i), null));
     let t = performance.now();
@@ -605,7 +610,7 @@ describe('objects panel: what a state push touches', () => {
     const ms: number[] = [];
     for (let k = 1; k < 6; k++) {
       t = performance.now();
-      p.s.push({ topic: 'state', data: stateWith({ object_count: 1024, current_object: 'o0', line: k }) });
+      p.s.push(delta({ job: jobWith({ object_count: 1024, current_object: 'o0', line: k }) }));
       flushSync();
       ms.push(performance.now() - t);
     }

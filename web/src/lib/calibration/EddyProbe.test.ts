@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import EddyProbe from './EddyProbe.svelte';
 import type { EddyCalView } from './eddy.svelte';
-import { doc, fixture, reread, rig, session } from './testkit';
+import { doc, reread, rig, session } from './testkit';
 
 const mounted: { c: object; view: EddyCalView }[] = [];
 function page(r: ReturnType<typeof rig>) {
@@ -27,12 +27,11 @@ afterEach(() => {
   }
   document.body.innerHTML = '';
 });
-const homedXY = { ...(fixture.notifications.state.data.machine as object), homed: [true, true, false], state: 'ready (motors enabled)' };
 
 describe('eddy page markup', () => {
   it('step 1: the instruction and the start button, nothing else to move', async () => {
     const p = page(rig());
-    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: homedXY as never }));
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: { state: 'ready (motors enabled)' }, homed: { x: true, y: true, z: false } }));
     flushSync();
     expect(p.target.textContent).toContain('Move the sensor over the bed, then start');
     const b = p.q('start')!;
