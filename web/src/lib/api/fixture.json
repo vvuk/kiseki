@@ -125,7 +125,11 @@
       "objects.schema",
       "objects.get",
       "objects.subscribe",
-      "objects.unsubscribe"
+      "objects.unsubscribe",
+      "resonance.check",
+      "resonance.measure",
+      "resonance.last",
+      "resonance.apply"
     ],
     "printer": "trident",
     "type": "hello"
@@ -1077,6 +1081,41 @@
       "id": 21,
       "method": "queue.clear",
       "params": {}
+    },
+    "resonance.apply": {
+      "id": 45,
+      "method": "resonance.apply",
+      "params": {
+        "axis": "x",
+        "shaper": "zv"
+      }
+    },
+    "resonance.check": {
+      "id": 42,
+      "method": "resonance.check",
+      "params": {
+        "accel": "toolhead",
+        "axis": "x",
+        "f_max": 70.0,
+        "f_min": 20.0,
+        "max_accel": 4000.0
+      }
+    },
+    "resonance.last": {
+      "id": 44,
+      "method": "resonance.last",
+      "params": {}
+    },
+    "resonance.measure": {
+      "id": 43,
+      "method": "resonance.measure",
+      "params": {
+        "accel": "toolhead",
+        "axis": "y",
+        "f_max": 130.0,
+        "f_min": 5.0,
+        "max_accel": 6000.0
+      }
     },
     "session.reconnect": {
       "id": 10,
@@ -4914,6 +4953,332 @@
     },
     "queue.clear": {
       "dropped": 3
+    },
+    "resonance.apply": {
+      "axis": "x",
+      "output": [
+        "X: zv 47.9 Hz damping 0.08 in force until restart"
+      ],
+      "shaper": {
+        "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
+        "corner_cut_mm": 0.05,
+        "damping": 0.08,
+        "frequency": 47.9,
+        "length_ms": 10.5,
+        "passes": true,
+        "remaining": 0.002,
+        "shaper": "zv",
+        "worst": 0.07
+      }
+    },
+    "resonance.check": {
+      "accel": "toolhead",
+      "axis": "x",
+      "band": [
+        5.0,
+        130.0
+      ],
+      "chip_id": 229,
+      "device": "tool",
+      "duration_s": 62.5,
+      "max_accel": 6000.0,
+      "min_lobe_usteps": 1.18,
+      "peak_velocity": 25.0,
+      "sample_rate": 1600,
+      "segment_capacity": 384.0,
+      "segment_rate": 260.0,
+      "start": 150.0,
+      "stream_s": 69,
+      "travel": [
+        -0.9,
+        1.6
+      ]
+    },
+    "resonance.last": {
+      "x": {
+        "cleared": false,
+        "error": "resonance measurement: aborted",
+        "result": {
+          "alignment_ms": 1.45,
+          "axis": "x",
+          "candidates": [
+            {
+              "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
+              "corner_cut_mm": 0.05,
+              "damping": 0.08,
+              "frequency": 47.9,
+              "length_ms": 10.5,
+              "passes": true,
+              "remaining": 0.002,
+              "shaper": "zv",
+              "worst": 0.07
+            }
+          ],
+          "check": {
+            "accel": "toolhead",
+            "axis": "x",
+            "band": [
+              5.0,
+              130.0
+            ],
+            "chip_id": 229,
+            "device": "tool",
+            "duration_s": 62.5,
+            "max_accel": 6000.0,
+            "min_lobe_usteps": 1.18,
+            "peak_velocity": 25.0,
+            "sample_rate": 1600,
+            "segment_capacity": 384.0,
+            "segment_rate": 260.0,
+            "start": 150.0,
+            "stream_s": 69,
+            "travel": [
+              -0.9,
+              1.6
+            ]
+          },
+          "config_text": "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }",
+          "direction": [
+            0.87,
+            -0.5,
+            0.0
+          ],
+          "flagged": false,
+          "gain": 1.02,
+          "lost": 0,
+          "modes": [
+            {
+              "damping": 0.081,
+              "damping_unresolved": false,
+              "frequency": 47.96,
+              "peak_gain": 6.35,
+              "poorly_resolved": false
+            }
+          ],
+          "output": [
+            "X: 47.96 Hz damping 0.081"
+          ],
+          "overflows": 0,
+          "plot": {
+            "coherence": [
+              0.99,
+              0.99
+            ],
+            "frequency": [
+              47.0,
+              47.8
+            ],
+            "gain": [
+              6.0,
+              6.3
+            ],
+            "shaped": [
+              [
+                0.1,
+                0.05
+              ]
+            ],
+            "used": [
+              true,
+              true
+            ]
+          },
+          "samples": 100000,
+          "scale": 1.0,
+          "suggested": 0,
+          "t_s": 812.5,
+          "tolerance": 0.05,
+          "unresolved": false
+        }
+      },
+      "y": {
+        "cleared": false,
+        "error": "resonance measurement: aborted",
+        "result": {
+          "alignment_ms": 1.45,
+          "axis": "x",
+          "candidates": [
+            {
+              "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
+              "corner_cut_mm": 0.05,
+              "damping": 0.08,
+              "frequency": 47.9,
+              "length_ms": 10.5,
+              "passes": true,
+              "remaining": 0.002,
+              "shaper": "zv",
+              "worst": 0.07
+            }
+          ],
+          "check": {
+            "accel": "toolhead",
+            "axis": "x",
+            "band": [
+              5.0,
+              130.0
+            ],
+            "chip_id": 229,
+            "device": "tool",
+            "duration_s": 62.5,
+            "max_accel": 6000.0,
+            "min_lobe_usteps": 1.18,
+            "peak_velocity": 25.0,
+            "sample_rate": 1600,
+            "segment_capacity": 384.0,
+            "segment_rate": 260.0,
+            "start": 150.0,
+            "stream_s": 69,
+            "travel": [
+              -0.9,
+              1.6
+            ]
+          },
+          "config_text": "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }",
+          "direction": [
+            0.87,
+            -0.5,
+            0.0
+          ],
+          "flagged": false,
+          "gain": 1.02,
+          "lost": 0,
+          "modes": [
+            {
+              "damping": 0.081,
+              "damping_unresolved": false,
+              "frequency": 47.96,
+              "peak_gain": 6.35,
+              "poorly_resolved": false
+            }
+          ],
+          "output": [
+            "X: 47.96 Hz damping 0.081"
+          ],
+          "overflows": 0,
+          "plot": {
+            "coherence": [
+              0.99,
+              0.99
+            ],
+            "frequency": [
+              47.0,
+              47.8
+            ],
+            "gain": [
+              6.0,
+              6.3
+            ],
+            "shaped": [
+              [
+                0.1,
+                0.05
+              ]
+            ],
+            "used": [
+              true,
+              true
+            ]
+          },
+          "samples": 100000,
+          "scale": 1.0,
+          "suggested": 0,
+          "t_s": 812.5,
+          "tolerance": 0.05,
+          "unresolved": false
+        }
+      }
+    },
+    "resonance.measure": {
+      "alignment_ms": 1.45,
+      "axis": "x",
+      "candidates": [
+        {
+          "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
+          "corner_cut_mm": 0.05,
+          "damping": 0.08,
+          "frequency": 47.9,
+          "length_ms": 10.5,
+          "passes": true,
+          "remaining": 0.002,
+          "shaper": "zv",
+          "worst": 0.07
+        }
+      ],
+      "check": {
+        "accel": "toolhead",
+        "axis": "x",
+        "band": [
+          5.0,
+          130.0
+        ],
+        "chip_id": 229,
+        "device": "tool",
+        "duration_s": 62.5,
+        "max_accel": 6000.0,
+        "min_lobe_usteps": 1.18,
+        "peak_velocity": 25.0,
+        "sample_rate": 1600,
+        "segment_capacity": 384.0,
+        "segment_rate": 260.0,
+        "start": 150.0,
+        "stream_s": 69,
+        "travel": [
+          -0.9,
+          1.6
+        ]
+      },
+      "config_text": "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }",
+      "direction": [
+        0.87,
+        -0.5,
+        0.0
+      ],
+      "flagged": false,
+      "gain": 1.02,
+      "lost": 0,
+      "modes": [
+        {
+          "damping": 0.081,
+          "damping_unresolved": false,
+          "frequency": 47.96,
+          "peak_gain": 6.35,
+          "poorly_resolved": false
+        }
+      ],
+      "output": [
+        "X: 47.96 Hz damping 0.081"
+      ],
+      "overflows": 0,
+      "plot": {
+        "coherence": [
+          0.99,
+          0.99
+        ],
+        "frequency": [
+          47.0,
+          47.8
+        ],
+        "gain": [
+          6.0,
+          6.3
+        ],
+        "shaped": [
+          [
+            0.1,
+            0.05
+          ]
+        ],
+        "used": [
+          true,
+          true
+        ]
+      },
+      "samples": 100000,
+      "scale": 1.0,
+      "suggested": 0,
+      "t_s": 812.5,
+      "tolerance": 0.05,
+      "unresolved": false
     },
     "session.reconnect": {
       "machine": "ready (motors enabled)",

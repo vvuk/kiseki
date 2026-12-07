@@ -320,6 +320,43 @@ pub struct HeaterCalibrateParams {
     pub fan: Option<String>,
 }
 
+/// `resonance.check` / `resonance.measure` parameters
+/// (`docs/resonance-measurement-proposal.md` 3.8): the axis, and values that
+/// may only narrow the config's `resonance-test` (anything else is refused).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResonanceParams {
+    /// `x` or `y`.
+    pub axis: String,
+    /// The accelerometer's config name (default: the one `resonance-test`
+    /// names for the axis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel: Option<String>,
+    /// Lowest frequency, Hz (at least the config's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_min: Option<f64>,
+    /// Highest frequency, Hz (at most the config's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_max: Option<f64>,
+    /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_accel: Option<f64>,
+}
+
+/// `resonance.apply` parameters: set one shaper of the axis's last result
+/// now, at run time (decision 6: never written to the config; lost at
+/// restart).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResonanceApplyParams {
+    /// `x` or `y`.
+    pub axis: String,
+    /// `zv`, `mzv` or `zvd` from the result's candidates (default: the
+    /// suggestion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shaper: Option<String>,
+}
+
 /// `probe.at` parameters: the nozzle X/Y, mm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeAtParams {
@@ -493,11 +530,28 @@ pub enum Call {
     ObjectsSubscribe(objects::ObjectsSubscribeParams),
     /// `objects.unsubscribe` -> [`Ack`]: end the selection.
     ObjectsUnsubscribe,
+    /// `resonance.check` -> [`ResonanceCheckResult`]: whether a measurement
+    /// could start now and with what figures (pre-flight only: moves
+    /// nothing, sends nothing).
+    ResonanceCheck(ResonanceParams),
+    /// `resonance.measure` -> [`ResonanceResult`]: measure one axis's
+    /// resonances (about a minute; progress as `progress` events). Owned by
+    /// the daemon: a client that disconnects does not stop it;
+    /// `machine.abort` stops the excitation at rest, `estop` halts. Refused
+    /// while a job prints or is paused. Kept for `resonance.last`.
+    ResonanceMeasure(ResonanceParams),
+    /// `resonance.last` -> [`ResonanceLastResult`]: the last measurement of
+    /// each axis on the machine now up.
+    ResonanceLast,
+    /// `resonance.apply` -> [`ResonanceApplyResult`]: set a shaper of the
+    /// axis's last result at run time (as `SET_INPUT_SHAPER`). Refused while
+    /// a job prints or is paused; never written to the config.
+    ResonanceApply(ResonanceApplyParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 41] = [
+pub const METHODS: [(&str, Class); 45] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -539,6 +593,10 @@ pub const METHODS: [(&str, Class); 41] = [
     ("objects.get", Class::Read),
     ("objects.subscribe", Class::Read),
     ("objects.unsubscribe", Class::Read),
+    ("resonance.check", Class::Queued),
+    ("resonance.measure", Class::Queued),
+    ("resonance.last", Class::Read),
+    ("resonance.apply", Class::Queued),
 ];
 
 impl Call {
@@ -586,6 +644,10 @@ impl Call {
             Self::ObjectsGet(_) => "objects.get",
             Self::ObjectsSubscribe(_) => "objects.subscribe",
             Self::ObjectsUnsubscribe => "objects.unsubscribe",
+            Self::ResonanceCheck(_) => "resonance.check",
+            Self::ResonanceMeasure(_) => "resonance.measure",
+            Self::ResonanceLast => "resonance.last",
+            Self::ResonanceApply(_) => "resonance.apply",
         }
     }
 
@@ -617,6 +679,8 @@ impl Call {
             Self::ObjectsSchema(p) => serde_json::to_value(p),
             Self::ObjectsGet(p) => serde_json::to_value(p),
             Self::ObjectsSubscribe(p) => serde_json::to_value(p),
+            Self::ResonanceCheck(p) | Self::ResonanceMeasure(p) => serde_json::to_value(p),
+            Self::ResonanceApply(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -677,6 +741,10 @@ impl Call {
             "objects.get" => Self::ObjectsGet(p(method, params)?),
             "objects.subscribe" => Self::ObjectsSubscribe(p(method, params)?),
             "objects.unsubscribe" => Self::ObjectsUnsubscribe,
+            "resonance.check" => Self::ResonanceCheck(p(method, params)?),
+            "resonance.measure" => Self::ResonanceMeasure(p(method, params)?),
+            "resonance.last" => Self::ResonanceLast,
+            "resonance.apply" => Self::ResonanceApply(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -1189,6 +1257,179 @@ pub struct HeaterCalibrateResult {
     /// The `control "model" { ... }` text to put in the heater's config.
     pub config_text: String,
     /// For people.
+    pub output: Vec<String>,
+}
+
+/// Result of `resonance.check` (and the start of a measurement's result):
+/// the pre-flight's figures. Nothing moved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceCheckResult {
+    /// `x` or `y`.
+    pub axis: String,
+    /// The accelerometer's config name.
+    pub accel: String,
+    /// Its device.
+    pub device: String,
+    /// Sample rate, Hz.
+    pub sample_rate: u16,
+    /// Band swept, Hz: lowest, highest.
+    pub band: [f64; 2],
+    /// The run's acceleration cap, mm/s².
+    pub max_accel: f64,
+    /// Peak velocity, mm/s, a stop at any moment of the sweep included.
+    pub peak_velocity: f64,
+    /// Travel from the start: lowest, highest, mm, a stop at any moment of
+    /// the sweep included (the sweep itself returns to the start; a stop
+    /// leaves the head where it ends).
+    pub travel: [f64; 2],
+    /// The start position on the axis, mm (the sweep returns there).
+    pub start: f64,
+    /// The excitation's duration, s.
+    pub duration_s: f64,
+    /// Segments per second per moving motor at the busiest moment.
+    pub segment_rate: f64,
+    /// What the devices carry with the queued-time guarantee, segments/s.
+    pub segment_capacity: f64,
+    /// The smallest half-period travel, microsteps (at least 1).
+    pub min_lobe_usteps: f64,
+    /// The stream's duration asked of the device, s.
+    pub stream_s: u16,
+    /// The accelerometer's chip id (DEVID) as it answered its
+    /// configuration: `resonance.check` contacts the sensor (no stream, no
+    /// motion). Absent when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_id: Option<u8>,
+}
+
+/// One resonance found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceMode {
+    /// Natural frequency, Hz.
+    pub frequency: f64,
+    /// Damping ratio.
+    pub damping: f64,
+    /// Peak of the measured gain near it.
+    pub peak_gain: f64,
+    /// Below the resolution of the measurement (reported as at most 0.02).
+    pub damping_unresolved: bool,
+    /// The fit and the half-power width disagree, or the fit is poor.
+    pub poorly_resolved: bool,
+}
+
+/// One shaper type scored on the measured resonances.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceCandidate {
+    /// `zv`, `mzv` or `zvd`.
+    pub shaper: String,
+    /// Hz (as in the config line).
+    pub frequency: f64,
+    /// Damping ratio (as in the config line).
+    pub damping: f64,
+    /// Predicted remaining vibration after a corner, fraction of unshaped.
+    pub remaining: f64,
+    /// Its worst case with the resonances up to `tolerance` off.
+    pub worst: f64,
+    /// Both at most 10 %.
+    pub passes: bool,
+    /// Shaper duration, ms.
+    pub length_ms: f64,
+    /// The corner it cuts at the config's square-corner velocity, mm.
+    pub corner_cut_mm: f64,
+    /// The config line for this shaper.
+    pub config_line: String,
+}
+
+/// Plot data per frequency bin of the band.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResonancePlot {
+    /// Hz.
+    pub frequency: Vec<f64>,
+    /// Measured gain |H|.
+    pub gain: Vec<f64>,
+    /// Coherence, 0 to 1.
+    pub coherence: Vec<f64>,
+    /// Whether the bin was used in the fit.
+    pub used: Vec<bool>,
+    /// |H| times each candidate's residual, in `candidates` order.
+    pub shaped: Vec<Vec<f64>>,
+}
+
+/// Result of `resonance.measure`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceResult {
+    /// `x` or `y`.
+    pub axis: String,
+    /// When it ended: daemon time, s (the state's `t_s` clock).
+    pub t_s: f64,
+    /// The pre-flight's figures.
+    pub check: ResonanceCheckResult,
+    /// Strongest first.
+    pub modes: Vec<ResonanceMode>,
+    /// `zv`, `mzv`, `zvd`.
+    pub candidates: Vec<ResonanceCandidate>,
+    /// Index of the suggestion in `candidates`.
+    pub suggested: usize,
+    /// Nothing passes the 10 % target (the least worst case is suggested).
+    pub flagged: bool,
+    /// The resonances are poorly resolved: the remaining vibration is not
+    /// known.
+    pub unresolved: bool,
+    /// The frequency tolerance of `worst` (0.05).
+    pub tolerance: f64,
+    /// The text to paste into the config (the axis node with the shaper).
+    pub config_text: String,
+    /// Sensor direction of the axis (unit vector in the sensor's frame).
+    pub direction: [f64; 3],
+    /// Measured gain over the orientation band.
+    pub gain: f64,
+    /// Measured scale against the fitted model (0.8 to 1.25 accepted).
+    pub scale: f64,
+    /// Samples analysed.
+    pub samples: u64,
+    /// Samples lost.
+    pub lost: u64,
+    /// Chip FIFO overflows.
+    pub overflows: u64,
+    /// Bound on the alignment of the samples with the motion, ms.
+    pub alignment_ms: f64,
+    /// Plot data.
+    pub plot: ResonancePlot,
+    /// For people.
+    pub output: Vec<String>,
+}
+
+/// One axis in `resonance.last`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceAxisLast {
+    /// The last result (kept when a later run gives none).
+    pub result: Option<ResonanceResult>,
+    /// Why the latest run of this axis gave no result (`null` when it
+    /// gave the one in `result`).
+    pub error: Option<String>,
+    /// This axis was measured, and that was cleared with its machine (a
+    /// config reload that changed the config, a reconnect): measure again.
+    #[serde(default)]
+    pub cleared: bool,
+}
+
+/// Result of `resonance.last`: kept while the machine it was measured on is
+/// up (not saved).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceLastResult {
+    /// X.
+    pub x: ResonanceAxisLast,
+    /// Y.
+    pub y: ResonanceAxisLast,
+}
+
+/// Result of `resonance.apply`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceApplyResult {
+    /// `x` or `y`.
+    pub axis: String,
+    /// The shaper now in force.
+    pub shaper: ResonanceCandidate,
+    /// For people (says it is not in the config).
     pub output: Vec<String>,
 }
 
@@ -2193,6 +2434,22 @@ mod tests {
                 min_interval_s: Some(1.0),
             }),
             Call::ObjectsUnsubscribe,
+            Call::ResonanceCheck(ResonanceParams {
+                axis: "x".into(),
+                ..ResonanceParams::default()
+            }),
+            Call::ResonanceMeasure(ResonanceParams {
+                axis: "y".into(),
+                accel: Some("toolhead".into()),
+                f_min: Some(20.0),
+                f_max: Some(70.0),
+                max_accel: Some(4000.0),
+            }),
+            Call::ResonanceLast,
+            Call::ResonanceApply(ResonanceApplyParams {
+                axis: "x".into(),
+                shaper: Some("mzv".into()),
+            }),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

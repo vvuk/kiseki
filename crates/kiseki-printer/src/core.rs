@@ -488,6 +488,9 @@ struct Shared {
     /// Eddy-probe calibration ([`crate::eddy`]); never held across a
     /// machine call or another lock's wait.
     eddy: Mutex<EddyLive>,
+    /// The last resonance measurement per axis (`resonance.last`): kept in
+    /// memory from the daemon's start; never held across a machine call.
+    resonance: Mutex<kiseki_api::ResonanceLastResult>,
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
     next_client: AtomicU64,
@@ -1391,6 +1394,7 @@ impl Daemon {
                     .cloned(),
             }),
             eddy: Mutex::new(EddyLive::default()),
+            resonance: Mutex::new(kiseki_api::ResonanceLastResult::default()),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
                 snap: None,
@@ -1763,6 +1767,15 @@ impl DaemonHandle {
     #[cfg(feature = "test-hooks")]
     pub fn inject_abort_in_window(&self) {
         self.shared.abort_in_window.store(true, Ordering::SeqCst);
+    }
+
+    /// Test hook (feature `test-hooks`): change the kept resonance results
+    /// (`resonance.last`), as a measurement whose analysis flagged its
+    /// result or could not resolve it would have left them.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn edit_resonance_last(&self, f: impl FnOnce(&mut kiseki_api::ResonanceLastResult)) {
+        f(&mut lock(&self.shared.resonance));
     }
 
     /// Test hook (feature `test-hooks`): whether the machine's abort flag
@@ -2617,6 +2630,7 @@ fn is_abortable(method: &str) -> bool {
             | "machine.force_move"
             | "eddy.accept"
             | "heater.calibrate"
+            | "resonance.measure"
             | "probe.at"
             | "machine.endstops"
     )
@@ -2732,6 +2746,24 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 return s.respond(c, Some(id), Err(e));
             }
         },
+        // A measurement or a run-time shaper change is refused during a
+        // job (decision 6; a job's shapers are its own, decision 9).
+        call @ (Call::ResonanceMeasure(_) | Call::ResonanceApply(_)) => {
+            let summary = s.quick_summary();
+            if matches!(summary, Summary::Printing | Summary::Paused) {
+                let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
+                return s.respond(c, Some(id), Err(e));
+            }
+            call
+        }
+        // A job does not wait behind a running measurement: refused.
+        Call::JobStart(_) if s.queue.lock().running == Some("resonance.measure") => {
+            let e = ApiError::new(
+                ErrorCode::Refused,
+                "job.start: a resonance measurement is running (machine.abort ends it)",
+            );
+            return s.respond(c, Some(id), Err(e));
+        }
         call => call,
     };
     match call {
@@ -2792,6 +2824,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 e.objects = None;
             }
             s.respond_ok(c, id, &Ack {});
+        }
+        Call::ResonanceLast => {
+            let r = lock(&s.resonance).clone();
+            s.respond_ok(c, id, &r);
         }
         Call::Subscribe(p) => {
             let (topics, new) = {
@@ -3567,6 +3603,7 @@ impl CommandThread {
         // machine visible, so a stop either finds the machine (and halts
         // it itself) or is acted on here.
         let estop = {
+            clear_resonance(&s.resonance);
             let mut l = lock(&s.live);
             l.machine = Some(m.clone());
             l.sim = sim;
@@ -3599,6 +3636,9 @@ impl CommandThread {
             l.sim = None;
             l.machine.take()
         };
+        // Kept resonance results belong to the machine (and config) they
+        // were measured on: gone with it.
+        clear_resonance(&s.resonance);
         if let Some(t) = self.tap.take() {
             self.bound = t.detach();
         }
@@ -3902,6 +3942,30 @@ impl CommandThread {
             }
             Call::HeaterCalibrate(p) => {
                 let r = self.calibrate(&m, &p, estop_seq);
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::ResonanceCheck(p) => {
+                let r = resonance_request(&p).and_then(|q| {
+                    m.resonance_check(&q)
+                        .map_err(|e| machine_error(&m, &e))
+                        .and_then(|c| to_value(&convert::resonance_check(&c)))
+                });
+                s.respond(client, Some(id), r);
+            }
+            Call::ResonanceMeasure(p) => {
+                let r = self.resonance(&m, &p, estop_seq);
+                // An abort meant for the measurement ends with it: the
+                // machine's flag would otherwise stay raised until an
+                // operation that starts afresh drops it, and a console
+                // `TEMPERATURE_WAIT` before one would be refused as
+                // aborted and turn every heater off.
+                self.end_console_abort(&m);
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::ResonanceApply(p) => {
+                let r = self.resonance_apply(&m, &p);
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
@@ -4717,6 +4781,217 @@ impl CommandThread {
         }
     }
 
+    /// `resonance.measure`: the machine's measurement with its progress as
+    /// `progress` events (`resonance`). Runs on the command thread, owned by
+    /// the daemon: a client that disconnects does not stop it.
+    /// `machine.abort` (and an `estop`, which also halts) is passed to the
+    /// machine from the progress callback as well as by the intake, so an
+    /// abort that lands before the run cleared the machine's flag is not
+    /// lost. The result, or the refusal, is kept for `resonance.last`.
+    fn resonance(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::ResonanceParams,
+        estop_seq: u64,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let q = resonance_request(p)?;
+        if s.queue.lock().aborted {
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "resonance.measure: aborted (machine.abort) before it started",
+            ));
+        }
+        let axis = p.axis.to_ascii_uppercase();
+        let mut started = false;
+        let mut step = -1.0f64;
+        let r = m.resonance_measure(&q, &mut |pr| {
+            if s.queue.lock().aborted || s.estopped_since(estop_seq) {
+                m.abort();
+            }
+            match pr {
+                kiseki_machine::MeasureProgress::Started(c) => {
+                    started = true;
+                    let lines =
+                        kiseki_api::text::resonance_check_lines(&convert::resonance_check(&c));
+                    s.progress_event("resonance", &lines.join("; "));
+                }
+                kiseki_machine::MeasureProgress::Frequency(f) => {
+                    // One line per 10 Hz of the sweep.
+                    let k = (f / 10.0).floor();
+                    if k > step {
+                        step = k;
+                        s.progress_event("resonance", &format!("{axis}: {f:.0} Hz"));
+                    }
+                }
+                kiseki_machine::MeasureProgress::Analysing { samples, lost } => {
+                    s.progress_event(
+                        "resonance",
+                        &format!("{axis}: analysing {samples} samples ({lost} lost)"),
+                    );
+                }
+            }
+        });
+        fn slot(
+            l: &mut kiseki_api::ResonanceLastResult,
+            axis: Option<kiseki_config::Axis>,
+        ) -> Option<&mut kiseki_api::ResonanceAxisLast> {
+            match axis {
+                Some(kiseki_config::Axis::X) => Some(&mut l.x),
+                Some(kiseki_config::Axis::Y) => Some(&mut l.y),
+                _ => None,
+            }
+        }
+        match r {
+            Ok(res) => {
+                let scv = m.config().kinematics.square_corner_velocity;
+                let out = convert::resonance_result(&res, s.t_s(), scv);
+                if let Some(a) = slot(&mut lock(&s.resonance), q.axis) {
+                    a.result = Some(out.clone());
+                    a.error = None;
+                    a.cleared = false;
+                }
+                to_value(&out)
+            }
+            Err(e) => {
+                let err = machine_error(m, &e);
+                // A refusal before the run started (pre-flight) changes
+                // nothing kept; a run that started and gave no result is
+                // recorded as the axis's latest.
+                if started {
+                    s.progress_event("resonance", &format!("ended: {e}"));
+                    if let Some(a) = slot(&mut lock(&s.resonance), q.axis) {
+                        a.error = Some(e.to_string());
+                        a.cleared = false;
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// `resonance.apply`: one shaper of the axis's last result, set at run
+    /// time through the machine's shaper path (as `SET_INPUT_SHAPER`); the
+    /// config is never written (decision 6).
+    fn resonance_apply(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::ResonanceApplyParams,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let summary = s.quick_summary();
+        if matches!(summary, Summary::Printing | Summary::Paused) {
+            return Err(ApiError::state(
+                summary,
+                format!("resonance.apply: not while {summary}"),
+            ));
+        }
+        let axis = parse_axis(&p.axis, "resonance.apply")?;
+        let name = p.axis.to_uppercase();
+        let last = {
+            let l = lock(&s.resonance);
+            match axis {
+                kiseki_config::Axis::X => l.x.clone(),
+                _ => l.y.clone(),
+            }
+        };
+        // The latest run decides: one that gave no result is not replaced
+        // by an older result.
+        if let Some(e) = &last.error {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!(
+                    "resonance.apply: the latest measurement of {name} gave no result ({e}); measure again (an older result is not applied)"
+                ),
+            ));
+        }
+        let Some(r) = last.result else {
+            let why = if last.cleared {
+                format!(
+                    "the measurement of {name} was cleared by a config reload or reconnect; measure again"
+                )
+            } else {
+                format!(
+                    "no measurement of {name} since the daemon started (resonance.measure first)"
+                )
+            };
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!("resonance.apply: {why}"),
+            ));
+        };
+        if r.unresolved {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!(
+                    "resonance.apply: the resonances of {name} were poorly resolved, so no figure backs a shaper; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
+                    p.axis.to_lowercase()
+                ),
+            ));
+        }
+        let c = match &p.shaper {
+            None => r.candidates.get(r.suggested).cloned(),
+            Some(k) => r.candidates.iter().find(|c| c.shaper == *k).cloned(),
+        }
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                format!(
+                    "resonance.apply: shaper `{}`: the result has zv, mzv and zvd",
+                    p.shaper.as_deref().unwrap_or("")
+                ),
+            )
+        })?;
+        let kind = kiseki_config::ShaperKind::ALL
+            .iter()
+            .find(|(_, n)| *n == c.shaper)
+            .map(|(k, _)| *k)
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::BadRequest, "resonance.apply: unknown shaper")
+            })?;
+        m.set_input_shaper(
+            axis,
+            Some(kiseki_config::ShaperConfig {
+                kind,
+                frequency: c.frequency,
+                damping: c.damping,
+            }),
+        )
+        .map_err(|e| machine_error(m, &e))?;
+        s.event(
+            Level::Info,
+            format!(
+                "resonance.apply: {} {} in force until restart (not in the config)",
+                p.axis.to_uppercase(),
+                c.config_line
+            ),
+        );
+        let mut output = vec![format!(
+            "{name}: {} in force now, until restart or config reload; it is not in the config: paste `{}` into axis \"{}\" to keep it",
+            c.config_line,
+            c.config_line,
+            p.axis.to_lowercase()
+        )];
+        if !c.passes {
+            output.push(format!(
+                "{name}: above the 10 % target: this shaper leaves {:.0} % of the vibration predicted ({:.0} % at worst within ±{:.0} % of the frequency){}",
+                c.remaining * 100.0,
+                c.worst * 100.0,
+                r.tolerance * 100.0,
+                if r.flagged {
+                    "; no candidate reaches the target, this is the best"
+                } else {
+                    ""
+                }
+            ));
+        }
+        to_value(&kiseki_api::ResonanceApplyResult {
+            axis: p.axis.to_lowercase(),
+            shaper: c,
+            output,
+        })
+    }
+
     /// A typed machine call: the same path as its G-code.
     fn typed(&mut self, m: &Machine, c: Command) -> Result<Value, ApiError> {
         let out = self.it.execute(m, c).map_err(|e| machine_error(m, &e))?;
@@ -4936,6 +5211,55 @@ impl CommandThread {
         self.it = report.interpreter;
         s.refresh(true, Some(client));
     }
+}
+
+/// The kept resonance results belong to the machine (and config) they were
+/// measured on: forget them with it, remembering which axes had some.
+fn clear_resonance(kept: &Mutex<kiseki_api::ResonanceLastResult>) {
+    let mut l = lock(kept);
+    let l = &mut *l;
+    for a in [&mut l.x, &mut l.y] {
+        *a = kiseki_api::ResonanceAxisLast {
+            cleared: a.cleared || a.result.is_some() || a.error.is_some(),
+            ..Default::default()
+        };
+    }
+}
+
+/// An axis parameter of a `resonance.*` call: `x` or `y`.
+fn parse_axis(a: &str, method: &str) -> Result<kiseki_config::Axis, ApiError> {
+    match a.to_ascii_lowercase().as_str() {
+        "x" => Ok(kiseki_config::Axis::X),
+        "y" => Ok(kiseki_config::Axis::Y),
+        _ => Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!("{method}: axis `{a}`: x or y"),
+        )),
+    }
+}
+
+/// `resonance.*` parameters as the machine's request; numbers must be
+/// finite (the machine refuses what does not narrow the config).
+fn resonance_request(
+    p: &kiseki_api::ResonanceParams,
+) -> Result<kiseki_machine::MeasureRequest, ApiError> {
+    let axis = parse_axis(&p.axis, "resonance")?;
+    for v in [p.f_min, p.f_max, p.max_accel].into_iter().flatten() {
+        if !v.is_finite() {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "resonance: f_min, f_max and max_accel must be numbers",
+            ));
+        }
+    }
+    Ok(kiseki_machine::MeasureRequest {
+        axis: Some(axis),
+        accel: p.accel.clone(),
+        f_min: p.f_min,
+        f_max: p.f_max,
+        max_accel: p.max_accel,
+        ..kiseki_machine::MeasureRequest::default()
+    })
 }
 
 /// A machine error as an API error: `fault` when the machine is faulted

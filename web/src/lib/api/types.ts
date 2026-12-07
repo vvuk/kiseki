@@ -592,6 +592,103 @@ export interface HeaterModel {
   fan_loss: number;
   ambient: number;
 }
+/** `resonance.check` / `resonance.measure` parameters: values that only narrow the config's `resonance-test`. */
+export interface ResonanceParams {
+  axis: string;
+  accel?: string;
+  f_min?: number;
+  f_max?: number;
+  max_accel?: number;
+}
+
+/** The pre-flight's figures (nothing moved). */
+export interface ResonanceCheckResult {
+  axis: string;
+  accel: string;
+  device: string;
+  sample_rate: number;
+  band: [number, number];
+  max_accel: number;
+  peak_velocity: number;
+  travel: [number, number];
+  start: number;
+  duration_s: number;
+  segment_rate: number;
+  segment_capacity: number;
+  min_lobe_usteps: number;
+  stream_s: number;
+  chip_id?: number;
+}
+
+export interface ResonanceMode {
+  frequency: number;
+  damping: number;
+  peak_gain: number;
+  damping_unresolved: boolean;
+  poorly_resolved: boolean;
+}
+
+export interface ResonanceCandidate {
+  shaper: string;
+  frequency: number;
+  damping: number;
+  remaining: number;
+  worst: number;
+  passes: boolean;
+  length_ms: number;
+  corner_cut_mm: number;
+  config_line: string;
+}
+
+export interface ResonancePlot {
+  frequency: number[];
+  gain: number[];
+  coherence: number[];
+  used: boolean[];
+  shaped: number[][];
+}
+
+export interface ResonanceResult {
+  axis: string;
+  t_s: number;
+  check: ResonanceCheckResult;
+  modes: ResonanceMode[];
+  candidates: ResonanceCandidate[];
+  suggested: number;
+  flagged: boolean;
+  unresolved: boolean;
+  tolerance: number;
+  config_text: string;
+  direction: [number, number, number];
+  gain: number;
+  scale: number;
+  samples: number;
+  lost: number;
+  overflows: number;
+  alignment_ms: number;
+  plot: ResonancePlot;
+  output: string[];
+}
+
+export interface ResonanceAxisLast {
+  result: ResonanceResult | null;
+  error: string | null;
+  /** Measured, then cleared by a config reload or reconnect. */
+  cleared: boolean;
+}
+
+/** The last measurement per axis on the machine now up. */
+export interface ResonanceLastResult {
+  x: ResonanceAxisLast;
+  y: ResonanceAxisLast;
+}
+
+export interface ResonanceApplyResult {
+  axis: string;
+  shaper: ResonanceCandidate;
+  output: string[];
+}
+
 export interface HeaterCalibrateResult {
   heater: string;
   model: HeaterModel;
@@ -928,6 +1025,13 @@ export interface Methods {
   /** Replaces this connection's selection; deltas follow on topic `objects`. */
   'objects.subscribe': { params: { select: Selection; min_interval_s?: number }; result: ObjectsGetResult };
   'objects.unsubscribe': { params: Empty; result: Ack };
+  /** Pre-flight of a resonance measurement: moves nothing. */
+  'resonance.check': { params: ResonanceParams; result: ResonanceCheckResult };
+  /** About a minute; progress as `progress` events; machine.abort stops it at rest; refused during a job. */
+  'resonance.measure': { params: ResonanceParams; result: ResonanceResult };
+  'resonance.last': { params: Empty; result: ResonanceLastResult };
+  /** Set a shaper of the axis's last result now (run time only; refused during a job). */
+  'resonance.apply': { params: { axis: string; shaper?: string }; result: ResonanceApplyResult };
 }
 export type Method = keyof Methods;
 

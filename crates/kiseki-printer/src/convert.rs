@@ -468,6 +468,161 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
     v
 }
 
+fn axis_name(a: kiseki_config::Axis) -> String {
+    a.name().to_string()
+}
+
+/// `resonance.check`'s figures.
+pub(crate) fn resonance_check(
+    c: &kiseki_machine::MeasureCheck,
+) -> kiseki_api::ResonanceCheckResult {
+    kiseki_api::ResonanceCheckResult {
+        axis: axis_name(c.axis),
+        accel: c.accel.clone(),
+        device: c.device.clone(),
+        sample_rate: c.sample_rate,
+        band: [c.band.0, c.band.1],
+        max_accel: c.max_accel,
+        peak_velocity: c.peak_velocity,
+        travel: [c.travel.0, c.travel.1],
+        start: c.start,
+        duration_s: c.duration,
+        segment_rate: c.segment_rate.0,
+        segment_capacity: c.segment_rate.1,
+        min_lobe_usteps: c.min_lobe_usteps,
+        stream_s: c.stream_seconds,
+        chip_id: c.chip_id,
+    }
+}
+
+fn candidate(c: &kiseki_machine::resonance::Candidate, scv: f64) -> kiseki_api::ResonanceCandidate {
+    kiseki_api::ResonanceCandidate {
+        shaper: c.shaper.kind.name().to_string(),
+        frequency: c.shaper.frequency,
+        damping: c.shaper.damping,
+        remaining: c.remaining,
+        worst: c.worst,
+        passes: c.passes,
+        length_ms: c.length * 1e3,
+        corner_cut_mm: c.corner_cut(scv),
+        config_line: kiseki_machine::resonance::shaper_line(&c.shaper),
+    }
+}
+
+fn pct(v: f64) -> String {
+    if v < 0.01 {
+        "<1 %".into()
+    } else {
+        format!("{:.0} %", v * 100.0)
+    }
+}
+
+/// A finished measurement as the API gives it; `t_s` is when it ended,
+/// `scv` the config's square-corner velocity, `date` the config comment's.
+pub(crate) fn resonance_result(
+    r: &kiseki_machine::MeasureResult,
+    t_s: f64,
+    scv: f64,
+) -> kiseki_api::ResonanceResult {
+    let a = &r.result;
+    let axis = axis_name(a.axis);
+    let candidates: Vec<_> = a.candidates.iter().map(|c| candidate(c, scv)).collect();
+    let config_text = a.config_text(None);
+    let mut output = Vec::new();
+    for m in &a.modes {
+        let damping = if m.damping_unresolved() {
+            "at most 0.02".to_string()
+        } else {
+            format!("{:.3}", m.damping)
+        };
+        output.push(format!(
+            "{}: resonance {:.1} Hz, damping {damping}, peak gain {:.1}{}",
+            axis.to_uppercase(),
+            m.frequency,
+            m.peak_gain,
+            if m.poorly_resolved {
+                " (poorly resolved)"
+            } else {
+                ""
+            }
+        ));
+    }
+    output.push(format!(
+        "{:<4} {:>8} {:>8} {:>10} {:>10} {:>9} {:>9}",
+        "type", "Hz", "damping", "remaining", "worst ±5%", "length", "corner"
+    ));
+    for (i, c) in candidates.iter().enumerate() {
+        output.push(format!(
+            "{:<4} {:>8.1} {:>8.2} {:>10} {:>10} {:>6.1} ms {:>6.3} mm{}",
+            c.shaper,
+            c.frequency,
+            c.damping,
+            pct(c.remaining),
+            pct(c.worst),
+            c.length_ms,
+            c.corner_cut_mm,
+            if i == a.suggested {
+                "  <- suggested"
+            } else {
+                ""
+            }
+        ));
+    }
+    if a.unresolved {
+        output.push(
+            "the resonances are poorly resolved: the remaining vibration is not known; check with a test print"
+                .into(),
+        );
+    } else if a.flagged {
+        output.push(
+            "no shaper reaches the 10 % target: the one with the least worst case is suggested"
+                .into(),
+        );
+    }
+    output.push(format!(
+        "{} samples, {} lost, {} FIFO overflows, alignment within {:.1} ms, scale {:.2}",
+        r.samples, r.lost, r.overflows, r.alignment_ms, a.orientation.scale
+    ));
+    output.push("put this in the config (or `resonance apply` to try it until restart):".into());
+    kiseki_api::ResonanceResult {
+        axis,
+        t_s,
+        check: resonance_check(&r.check),
+        modes: a
+            .modes
+            .iter()
+            .map(|m| kiseki_api::ResonanceMode {
+                frequency: m.frequency,
+                damping: m.damping,
+                peak_gain: m.peak_gain,
+                damping_unresolved: m.damping_unresolved(),
+                poorly_resolved: m.poorly_resolved,
+            })
+            .collect(),
+        candidates,
+        suggested: a.suggested,
+        flagged: a.flagged,
+        unresolved: a.unresolved,
+        tolerance: a.tolerance,
+        config_text,
+        direction: a.orientation.direction,
+        gain: a.orientation.gain,
+        scale: a.orientation.scale,
+        samples: r.samples as u64,
+        lost: r.lost,
+        overflows: r.overflows as u64,
+        alignment_ms: r.alignment_ms,
+        plot: kiseki_api::ResonancePlot {
+            frequency: a.plot.frequency.clone(),
+            gain: a.plot.gain.clone(),
+            coherence: a.plot.coherence.clone(),
+            used: a.plot.used.clone(),
+            shaped: a.plot.shaped.clone(),
+        },
+        output,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::machine_state_word;

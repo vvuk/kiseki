@@ -760,6 +760,25 @@ fn fixture() -> Value {
             min_interval_s: Some(1.0),
         }),
         Call::ObjectsUnsubscribe,
+        Call::ResonanceCheck(ResonanceParams {
+            axis: "x".into(),
+            accel: Some("toolhead".into()),
+            f_min: Some(20.0),
+            f_max: Some(70.0),
+            max_accel: Some(4000.0),
+        }),
+        Call::ResonanceMeasure(ResonanceParams {
+            axis: "y".into(),
+            accel: Some("toolhead".into()),
+            f_min: Some(5.0),
+            f_max: Some(130.0),
+            max_accel: Some(6000.0),
+        }),
+        Call::ResonanceLast,
+        Call::ResonanceApply(ResonanceApplyParams {
+            axis: "x".into(),
+            shaper: Some("zv".into()),
+        }),
     ];
     let model = model();
     let output = OutputResult {
@@ -914,6 +933,25 @@ fn fixture() -> Value {
                 samples: 1600,
                 config_text: "control \"model\" { gain 300; }".into(),
                 output: vec!["done in 420 s".into()],
+            }),
+            Call::ResonanceCheck(_) => serde_json::to_value(res_check()),
+            Call::ResonanceMeasure(_) => serde_json::to_value(res_result()),
+            Call::ResonanceLast => serde_json::to_value(ResonanceLastResult {
+                x: ResonanceAxisLast {
+                    result: Some(res_result()),
+                    error: Some("resonance measurement: aborted".into()),
+                    cleared: false,
+                },
+                y: ResonanceAxisLast {
+                    result: Some(res_result()),
+                    error: Some("resonance measurement: aborted".into()),
+                    cleared: false,
+                },
+            }),
+            Call::ResonanceApply(_) => serde_json::to_value(ResonanceApplyResult {
+                axis: "x".into(),
+                shaper: res_candidate(),
+                output: vec!["X: zv 47.9 Hz damping 0.08 in force until restart".into()],
             }),
             Call::ProbeAt(_) => serde_json::to_value(ProbeAtResult {
                 nozzle: [100.0, 120.5],
@@ -1262,4 +1300,74 @@ fn every_macro_name_is_a_model_path_of_the_same_type() {
         assert!(words.contains(&w.to_string()), "{w}");
     }
     assert!(!words.contains(&"printing".to_string()));
+}
+
+fn res_check() -> ResonanceCheckResult {
+    ResonanceCheckResult {
+        axis: "x".into(),
+        accel: "toolhead".into(),
+        device: "tool".into(),
+        sample_rate: 1600,
+        band: [5.0, 130.0],
+        max_accel: 6000.0,
+        peak_velocity: 25.0,
+        travel: [-0.9, 1.6],
+        start: 150.0,
+        duration_s: 62.5,
+        segment_rate: 260.0,
+        segment_capacity: 384.0,
+        min_lobe_usteps: 1.18,
+        stream_s: 69,
+        chip_id: Some(0xe5),
+    }
+}
+
+fn res_candidate() -> ResonanceCandidate {
+    ResonanceCandidate {
+        shaper: "zv".into(),
+        frequency: 47.9,
+        damping: 0.08,
+        remaining: 0.002,
+        worst: 0.07,
+        passes: true,
+        length_ms: 10.5,
+        corner_cut_mm: 0.05,
+        config_line: "input-shaper \"zv\" frequency=47.9 damping=0.08".into(),
+    }
+}
+
+fn res_result() -> ResonanceResult {
+    ResonanceResult {
+        axis: "x".into(),
+        t_s: 812.5,
+        check: res_check(),
+        modes: vec![ResonanceMode {
+            frequency: 47.96,
+            damping: 0.081,
+            peak_gain: 6.35,
+            damping_unresolved: false,
+            poorly_resolved: false,
+        }],
+        candidates: vec![res_candidate()],
+        suggested: 0,
+        flagged: false,
+        unresolved: false,
+        tolerance: 0.05,
+        config_text: "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }".into(),
+        direction: [0.87, -0.5, 0.0],
+        gain: 1.02,
+        scale: 1.0,
+        samples: 100_000,
+        lost: 0,
+        overflows: 0,
+        alignment_ms: 1.45,
+        plot: ResonancePlot {
+            frequency: vec![47.0, 47.8],
+            gain: vec![6.0, 6.3],
+            coherence: vec![0.99, 0.99],
+            used: vec![true, true],
+            shaped: vec![vec![0.1, 0.05]],
+        },
+        output: vec!["X: 47.96 Hz damping 0.081".into()],
+    }
 }

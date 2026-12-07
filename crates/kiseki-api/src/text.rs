@@ -507,6 +507,37 @@ pub fn batch_failure_line(f: &BatchFailure) -> String {
     )
 }
 
+/// `resonance.check`'s figures as lines for people.
+pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
+    vec![
+        format!(
+            "{}: sweep {:.0} to {:.0} Hz in {:.1} s at up to {:.0} mm/s², accelerometer `{}` on `{}` at {} Hz{}",
+            c.axis.to_uppercase(),
+            c.band[0],
+            c.band[1],
+            c.duration_s,
+            c.max_accel,
+            c.accel,
+            c.device,
+            c.sample_rate,
+            match c.chip_id {
+                Some(id) => format!(" (answered, chip id 0x{id:02x})"),
+                None => " (not contacted)".to_string(),
+            }
+        ),
+        format!(
+            "travel {:+.2} to {:+.2} mm from {:.2} and peak {:.1} mm/s (a stop at any moment included), {:.0} of {:.0} segments/s, smallest lobe {:.2} microsteps",
+            c.travel[0],
+            c.travel[1],
+            c.start,
+            c.peak_velocity,
+            c.segment_rate,
+            c.segment_capacity,
+            c.min_lobe_usteps
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
