@@ -86,3 +86,7 @@ Same test as the one that stormed within seconds (Manta-only config, `kiseki-dev
 ## 2026-12-07 15:48-15:50: new, shorter USB cable on the adapter: still storms
 
 The user replaced the adapter's USB cable (the old one long and coiled under the Manta) with a shorter one routed away from everything. Same test (Manta-only, CAN clock loop about 520 frames/s, homing, stall runs, no capture): storm during Y #6 (about 21 stalls, 103 s). The cable and its routing are not the cause. Storm points so far: X #15, Y #11, Y return #13, Y #3, Y #6, and once right after homing. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/90-newcable-rep1.txt.
+
+## 2026-12-07 15:51-15:57: plain moves (no homing switch, no stall) with CAN traffic: storms too
+
+Manta-only config, X/Y homed before the CAN loop started, then G0 moves across the bed at 150 mm/s in SpreadCycle at run current (9 moves + M400 per batch), with the `kiseki-device --can` clock loop (about 540 CAN frames/s): storm during batch 27 at 15:57:14, after 320 s (with stall runs: 90-103 s). The homing current switch, StealthChop and the stall impact are not needed; motion plus traffic through the candleLight is. Not the J-Link, the adapter's firmware, nor its cable and routing. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/92-freemoves-cantraffic.txt.
