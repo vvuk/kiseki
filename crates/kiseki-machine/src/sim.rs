@@ -13,6 +13,8 @@
 //! microsteps through the same kinematics, and closes at the axis's homing
 //! position. The simulated toolhead starts in the middle of every axis.
 
+pub mod plant;
+
 use crate::MachineLink;
 use crate::kinematics::Kinematics;
 use kiseki_config::{Axis, Direction, LinkClass, PrinterConfig};
@@ -142,6 +144,14 @@ pub struct SimOptions {
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
     pub step_output: kiseki_sim::SimStepOutput,
+    /// The simulated ADXL345's model, for a config with an `accelerometer`
+    /// (default [`kiseki_sim::SimAccelSpec::default`]).
+    pub accel_spec: Option<kiseki_sim::SimAccelSpec>,
+    /// The mechanical plant the accelerometer reads ([`plant`]; default
+    /// [`plant::SimPlantSpec::default`]). It runs only in virtual time and
+    /// only for a config with an `accelerometer`; otherwise the toolhead is
+    /// where the motors put it and nothing here runs.
+    pub plant: Option<plant::SimPlantSpec>,
 }
 
 /// A non-planar simulated bed surface: the gap it adds at X/Y (mm, + =
@@ -194,6 +204,48 @@ impl BedSurface {
         }
         g
     }
+}
+
+/// The accelerometer's view of the plant.
+struct PlantSource {
+    plant: Arc<Mutex<plant::SimPlant>>,
+    world: Arc<kiseki_time::World>,
+}
+
+impl kiseki_sim::AccelSource for PlantSource {
+    fn latest(&self) -> Option<Instant> {
+        let ns = self.plant.lock().ok()?.latest_ns()?;
+        Some(self.world.instant(ns))
+    }
+    fn velocity(&self, t: Instant) -> Option<[f64; 3]> {
+        let ns = self.world.ns_of(t);
+        self.plant.lock().ok()?.velocity_at(ns)
+    }
+}
+
+/// The plant's step at world time `at`, then the next one, while the
+/// printer (`alive`) and the plant exist.
+fn schedule_plant(
+    world: Arc<kiseki_time::World>,
+    plant: std::sync::Weak<Mutex<plant::SimPlant>>,
+    alive: std::sync::Weak<()>,
+    phys: Arc<Phys>,
+    at: u64,
+) {
+    let w2 = world.clone();
+    world.schedule(at, move || {
+        if alive.upgrade().is_none() {
+            return;
+        }
+        let Some(p) = plant.upgrade() else { return };
+        let next = {
+            let Ok(mut g) = p.lock() else { return };
+            g.step(at, phys.toolhead());
+            at + g.step_ns()
+        };
+        drop(p);
+        schedule_plant(w2, plant, alive, phys, next);
+    });
 }
 
 /// The physical endstop behind an axis's input.
@@ -296,6 +348,8 @@ impl Default for SimOptions {
             tx: None,
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
+            accel_spec: None,
+            plant: None,
             boot_lock_out: Vec::new(),
             device_id: Vec::new(),
             chip_suffix: Vec::new(),
@@ -384,6 +438,10 @@ impl Bed {
 
 /// A running simulated printer.
 pub struct SimPrinter {
+    /// The plant (config with an accelerometer, virtual time) and the
+    /// token its event chain runs while alive.
+    plant: Option<(Arc<Mutex<plant::SimPlant>>, Arc<()>)>,
+    accel: Option<Arc<Mutex<kiseki_sim::SimAccel>>>,
     bed: Option<Bed>,
     eddy_probe: Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>>,
     sims: Vec<SimHandle>,
@@ -528,6 +586,10 @@ impl SimPrinter {
                     LinkClass::Can => LinkKind::Can,
                     LinkClass::Uart => LinkKind::Uart,
                 },
+                // The image's KISEKI_CAN_BITRATE is the config's bitrate=
+                // (`cargo build-fw` derives it), so the simulated device
+                // bounds an accelerometer stream's share with it.
+                link_bit_rate: d.can_bitrate.unwrap_or(0),
                 resources: res,
                 max_steps_per_tick,
                 record_steps: opts.record_steps,
@@ -556,6 +618,11 @@ impl SimPrinter {
                         None => Default::default(),
                     })
                 }),
+                accel: cfg
+                    .accelerometers
+                    .iter()
+                    .any(|a| a.device == i)
+                    .then(|| opts.accel_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
@@ -844,9 +911,40 @@ impl SimPrinter {
             }
             eddy_probe = Some(h);
         }
+        // The accelerometer and, in virtual time, the plant it reads.
+        let mut accel = None;
+        let mut plant = None;
+        if let Some(a) = cfg.accelerometers.first()
+            && let Some(h) = handles.get(a.device).and_then(|h| h.accel())
+        {
+            if let Some(world) = clock.world().cloned() {
+                let spec = opts.plant.unwrap_or_default();
+                let now = world.now_ns();
+                let p = Arc::new(Mutex::new(plant::SimPlant::new(spec, now, phys.toolhead())));
+                let alive = Arc::new(());
+                let step = p.lock().map_or(50_000, |g| g.step_ns());
+                schedule_plant(
+                    world.clone(),
+                    Arc::downgrade(&p),
+                    Arc::downgrade(&alive),
+                    phys.clone(),
+                    now + step,
+                );
+                if let Ok(mut g) = h.lock() {
+                    g.source = Some(Arc::new(PlantSource {
+                        plant: p.clone(),
+                        world,
+                    }));
+                }
+                plant = Some((p, alive));
+            }
+            accel = Some(h);
+        }
         let bed = bed_cfg;
         Ok((
             SimPrinter {
+                plant,
+                accel,
                 bed,
                 eddy_probe,
                 sims,
@@ -941,6 +1039,18 @@ impl SimPrinter {
     /// injection, `min_height` (the crash check).
     pub fn eddy_probe(&self) -> Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>> {
         self.eddy_probe.clone()
+    }
+
+    /// The simulated accelerometer (config with an `accelerometer`): fault
+    /// injection, truth log.
+    pub fn accel(&self) -> Option<Arc<Mutex<kiseki_sim::SimAccel>>> {
+        self.accel.clone()
+    }
+
+    /// The mechanical plant (config with an `accelerometer`, virtual time):
+    /// its true modes, its recorded steps.
+    pub fn plant(&self) -> Option<Arc<Mutex<plant::SimPlant>>> {
+        self.plant.as_ref().map(|p| p.0.clone())
     }
 
     /// Every endstop closing so far.
