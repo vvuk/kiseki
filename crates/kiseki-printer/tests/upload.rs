@@ -40,6 +40,8 @@ fn rig(tag: &str) -> (Daemon, Server, PathBuf, PathBuf) {
             tcp: Some("127.0.0.1:0".into()),
             allow_origins: vec![],
             static_dir: None,
+            tokens: None,
+            require_token: false,
         },
     )
     .unwrap();

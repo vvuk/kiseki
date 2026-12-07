@@ -17,11 +17,14 @@
 //!   Its threads never take part in a virtual world and never touch the
 //!   machine: they hand requests to [`DaemonHandle::submit_text`] and
 //!   write what their [`Sink`] collected.
+//! * [`auth`]: the API tokens of the TCP port (the token file, its
+//!   verbs, the server's constant-time check and reload).
 //!
 //! The wire types are `kiseki-api`'s.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod auth;
 mod convert;
 pub mod core;
 mod eddy;

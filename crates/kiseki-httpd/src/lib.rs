@@ -187,6 +187,141 @@ impl Request {
     }
 }
 
+/// A whole request head (request line and headers), read without
+/// consuming it: [`PeekedHead::peek`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeekedHead {
+    /// The request line's method, path and query.
+    pub request: Request,
+    /// The headers in order, names lower case, values trimmed.
+    pub headers: Vec<(String, String)>,
+    /// The blank line ending the head arrived within the bounds; when
+    /// `false` the headers are whatever arrived (possibly none).
+    pub complete: bool,
+}
+
+/// Least time one `peek` waits: a zero read timeout means "no timeout"
+/// to the kernel.
+const MIN_PEEK: Duration = Duration::from_millis(1);
+
+impl PeekedHead {
+    /// Look at the head of `s` without consuming it: at most [`MAX_HEAD`]
+    /// bytes, waiting at most `budget` in all for the blank line. One
+    /// buffer of [`MAX_HEAD`] bytes per call, whatever the client sends;
+    /// each wait only peeks the bytes not looked at yet, so a partial head
+    /// is not copied again every step.
+    pub fn peek(s: &TcpStream, budget: Duration) -> std::io::Result<PeekedHead> {
+        let end = std::time::Instant::now() + budget;
+        let old = s.read_timeout()?;
+        let mut buf = vec![0u8; MAX_HEAD];
+        let mut n = 0;
+        loop {
+            // The read timeout is the budget left: one deadline, not a
+            // 10 ms poll that a blocking peek could overrun.
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let _ = s.set_read_timeout(Some(left.max(MIN_PEEK)));
+            match s.peek(&mut buf[n..]) {
+                Ok(0) => break,
+                Ok(m) => {
+                    n += m;
+                    if n == buf.len() || head_end(&buf[..n]).is_some() {
+                        break;
+                    }
+                }
+                // The budget passed: judged on what arrived.
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                Err(e) => {
+                    let _ = s.set_read_timeout(old);
+                    return Err(e);
+                }
+            }
+        }
+        let _ = s.set_read_timeout(old);
+        Ok(Self::parse(&buf[..n]))
+    }
+
+    /// Parse a head from `bytes` (anything after the blank line is
+    /// ignored).
+    pub fn parse(bytes: &[u8]) -> PeekedHead {
+        let (head, complete) = match head_end(bytes) {
+            Some(e) => (&bytes[..e], true),
+            None => (bytes, false),
+        };
+        let text = String::from_utf8_lossy(head);
+        let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
+        let first = lines.next().unwrap_or("");
+        let mut parts = first.split_whitespace();
+        let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let mut headers = Vec::new();
+        let mut rest: Vec<&str> = lines.collect();
+        if !complete {
+            // The last line may be cut short: not a header.
+            rest.pop();
+        }
+        for l in rest {
+            if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+            }
+        }
+        PeekedHead {
+            request: Request {
+                method: method.into(),
+                path: path.into(),
+                query: query.into(),
+            },
+            headers,
+            complete,
+        }
+    }
+
+    /// Every value of header `name` (lower case), in order.
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.headers
+            .iter()
+            .filter(move |(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The first value of header `name` (lower case).
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The value of cookie `name` (the first one sent).
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.all("cookie")
+            .flat_map(|v| v.split(';'))
+            .filter_map(|c| c.trim().split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.trim().trim_matches('"'))
+    }
+
+    /// The credentials of `Authorization: Bearer <token>`.
+    pub fn bearer(&self) -> Option<&str> {
+        let v = self.get("authorization")?;
+        let (scheme, rest) = v.split_once(' ')?;
+        scheme
+            .eq_ignore_ascii_case("bearer")
+            .then(|| rest.trim())
+            .filter(|t| !t.is_empty())
+    }
+}
+
+/// The length of the head in `b` up to and including its blank line
+/// (`\r\n\r\n` or a bare-LF `\n\n`), if it is there.
+fn head_end(b: &[u8]) -> Option<usize> {
+    let crlf = b.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+    let lf = b.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The query string of a request.
 #[derive(Debug, Clone, Copy)]
 pub struct Query<'a>(pub &'a str);
@@ -313,10 +448,31 @@ pub fn reply_cached(
     cache: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n",
+    reply_with(s, method, code, ctype, cache, &[], body)
+}
+
+/// [`reply_cached`] with further headers (`Set-Cookie`,
+/// `WWW-Authenticate`); names and values are written as given.
+pub fn reply_with(
+    s: &mut TcpStream,
+    method: &str,
+    code: &str,
+    ctype: &str,
+    cache: &str,
+    extra: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n",
         body.len()
     );
+    for (k, v) in extra {
+        head.push_str(k);
+        head.push_str(": ");
+        head.push_str(v);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
     s.write_all(head.as_bytes())?;
     if method != "HEAD" {
         s.write_all(body)?;
@@ -528,6 +684,31 @@ mod tests {
             resolve(d, "/app.js"),
             Some(PathBuf::from("/srv/web/app.js"))
         );
+    }
+
+    #[test]
+    fn peeked_head_parses_headers_cookies_and_bearer() {
+        let h = PeekedHead::parse(
+            b"GET /api/ws?x=1 HTTP/1.1\r\nHost: a\r\nCookie: a=1; kiseki_token=abc\r\n\
+              Cookie: b=2\r\nAuthorization: Bearer  t0k \r\n\r\nBODY",
+        );
+        assert!(h.complete);
+        assert_eq!(h.request.method, "GET");
+        assert_eq!(h.request.path, "/api/ws");
+        assert_eq!(h.request.query, "x=1");
+        assert_eq!(h.get("host"), Some("a"));
+        assert_eq!(h.cookie("kiseki_token"), Some("abc"));
+        assert_eq!(h.cookie("b"), Some("2"));
+        assert_eq!(h.cookie("c"), None);
+        assert_eq!(h.bearer(), Some("t0k"));
+        let basic = PeekedHead::parse(b"GET / HTTP/1.1\nAuthorization: Basic eA==\n\n");
+        assert!(basic.complete);
+        assert_eq!(basic.bearer(), None);
+        // Cut short: the partial last line is not a header.
+        let cut = PeekedHead::parse(b"GET / HTTP/1.1\r\nCookie: kiseki_token=ab");
+        assert!(!cut.complete);
+        assert_eq!(cut.cookie("kiseki_token"), None);
+        assert_eq!(PeekedHead::parse(b"").request.method, "");
     }
 
     #[test]

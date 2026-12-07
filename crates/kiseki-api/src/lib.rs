@@ -47,6 +47,37 @@ pub const WS_PATH: &str = "/api/ws";
 /// the file as the body (the name percent-encoded) answers an
 /// [`UploadResult`], or an [`ApiError`] with an HTTP error status.
 pub const FILES_PATH: &str = "/api/files/";
+/// `GET`: whether this TCP port needs a token and whether the request had a
+/// valid one, an [`AuthStatus`]. Open without a token.
+pub const AUTH_PATH: &str = "/api/auth";
+/// `POST` with a [`LoginRequest`] body: a valid token answers `204` and
+/// sets the [`TOKEN_COOKIE`] cookie (`HttpOnly`, `SameSite=Strict`); a
+/// wrong one `401`. Open without a token.
+pub const LOGIN_PATH: &str = "/api/login";
+/// `POST`: `204`, the cookie cleared. Open without a token.
+pub const LOGOUT_PATH: &str = "/api/logout";
+/// The cookie a browser holds after a login: the token itself.
+pub const TOKEN_COOKIE: &str = "kiseki_token";
+
+/// The answer of `GET` [`AUTH_PATH`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AuthStatus {
+    /// This port needs a token on every request but the three auth paths
+    /// and the web app's files.
+    pub required: bool,
+    /// The request may use the API: it carried a valid token, or none is
+    /// required.
+    pub ok: bool,
+    /// The name of the valid token it carried, if any.
+    pub name: Option<String>,
+}
+
+/// The body of `POST` [`LOGIN_PATH`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LoginRequest {
+    /// The token as `kiseki-printer token add` printed it.
+    pub token: String,
+}
 /// Largest upload accepted, bytes (256 MiB; a bigger body is refused
 /// `too-large` before any of it is written).
 pub const MAX_UPLOAD: u64 = 256 << 20;
@@ -104,6 +135,9 @@ pub enum ErrorCode {
     Io,
     /// An upload larger than [`MAX_UPLOAD`].
     TooLarge,
+    /// A TCP request without a valid API token where one is required
+    /// (HTTP `401`; never on the Unix socket). See [`AUTH_PATH`].
+    Unauthorized,
 }
 
 /// The client-facing summary of the daemon state (section 2).

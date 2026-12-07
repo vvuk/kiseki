@@ -218,6 +218,7 @@ fn enums() -> Value {
         ErrorCode::NotFound,
         ErrorCode::Io,
         ErrorCode::TooLarge,
+        ErrorCode::Unauthorized,
     ];
     for v in &error_code {
         match v {
@@ -230,7 +231,8 @@ fn enums() -> Value {
             | ErrorCode::Cancelled
             | ErrorCode::NotFound
             | ErrorCode::Io
-            | ErrorCode::TooLarge => {}
+            | ErrorCode::TooLarge
+            | ErrorCode::Unauthorized => {}
         }
     }
     for v in &TOPICS {
@@ -1019,6 +1021,14 @@ fn fixture() -> Value {
             name: "benchy.gcode".into(),
             size: 300_000,
             replaced: true,
+        },
+        "auth": AuthStatus {
+            required: true,
+            ok: true,
+            name: Some("phone".into()),
+        },
+        "login": LoginRequest {
+            token: "0123456789abcdef".into(),
         },
         "results": results,
         "response": ServerMessage::Response(Response {

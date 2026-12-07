@@ -23,6 +23,23 @@
 //! page open in a browser on the same machine could drive the printer
 //! through the loopback port.
 //!
+//! API tokens (`docs/daemon-front-door-proposal.md` section 3, module
+//! [`crate::auth`]): on a TCP port bound to an address that is not
+//! loopback, or with [`ServerOptions::require_token`], every request under
+//! `/api/` needs a valid token, as `Authorization: Bearer TOKEN` or the
+//! [`kiseki_api::TOKEN_COOKIE`] cookie a browser gets from `POST
+//! /api/login`. Open without one: the web app's files and
+//! [`kiseki_api::AUTH_PATH`], [`kiseki_api::LOGIN_PATH`],
+//! [`kiseki_api::LOGOUT_PATH`]. Anything else answers a fixed `401` after
+//! reading at most the request head: no WebSocket upgrade, no upload body.
+//! The check runs once per connection, at its head; the messages of an
+//! open WebSocket (an `estop` among them) are not checked again. A watcher
+//! thread reads the token file again when it changes (looked at once a
+//! second) or on [`crate::auth::Tokens::request_reload`] (SIGHUP), and
+//! closes every connection opened with a token that is gone. Refusals are
+//! logged at most once a minute, never with the value presented. The Unix
+//! socket never needs a token.
+//!
 //! Uploads (slice 3a): `PUT /api/files/NAME` on the TCP port, under the
 //! same `Origin` rule as the WebSocket, with a `Content-Length` of at most
 //! [`kiseki_api::MAX_UPLOAD`]; written by [`crate::files::store`] on the
@@ -40,8 +57,12 @@
 // clock (the core never blocks on anything here).
 #![allow(clippy::disallowed_methods)]
 
+use crate::auth::Tokens;
 use crate::core::{ClientId, DaemonHandle, Sink};
-use kiseki_api::{ApiError, ErrorCode, FILES_PATH, Level, Notification, ServerMessage, WS_PATH};
+use kiseki_api::{
+    AUTH_PATH, ApiError, ErrorCode, FILES_PATH, LOGIN_PATH, LOGOUT_PATH, Level, Notification,
+    ServerMessage, TOKEN_COOKIE, WS_PATH,
+};
 use kiseki_httpd::tungstenite::{self, Message};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -51,7 +72,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bytes a connection may have queued before it is disconnected.
 pub const MAX_BACKLOG: usize = 1 << 20;
@@ -252,6 +273,12 @@ pub struct ServerOptions {
     pub allow_origins: Vec<String>,
     /// The built web app; `None`: a placeholder page.
     pub static_dir: Option<PathBuf>,
+    /// The API tokens (`None`: no token file; a port that needs a token
+    /// then refuses to start).
+    pub tokens: Option<Arc<Tokens>>,
+    /// Require a token on a loopback port too (`--require-token`); a port
+    /// bound to any other address always requires one.
+    pub require_token: bool,
 }
 
 /// The running server. [`Server::shutdown`] or a drop stops it: no new
@@ -263,6 +290,9 @@ pub struct Server {
     /// Device and inode of the socket as bound.
     unix_id: Option<(u64, u64)>,
     tcp: Option<SocketAddr>,
+    /// The TCP port needs a token.
+    token_required: bool,
+    tokens: Option<Arc<Tokens>>,
     limit: Arc<kiseki_httpd::Limit>,
     ctl: Arc<Ctl>,
     acceptors: Vec<JoinHandle<()>>,
@@ -273,7 +303,9 @@ type Closer = Box<dyn Fn() + Send>;
 #[derive(Default)]
 struct CtlState {
     threads: Vec<JoinHandle<()>>,
-    closers: std::collections::BTreeMap<u64, Closer>,
+    /// Each open connection's closer, with the name of the token it was
+    /// opened with.
+    closers: std::collections::BTreeMap<u64, (Option<String>, Closer)>,
     next: u64,
 }
 
@@ -315,6 +347,12 @@ impl Ctl {
     /// outbox closed) until the returned guard drops. Registered after
     /// the shutdown began: closed at once.
     fn register(self: &Arc<Self>, close: Closer) -> Reg {
+        self.register_named(close, None)
+    }
+
+    /// [`Ctl::register`] for a connection opened with token `name`
+    /// ([`Ctl::close_named`] closes it).
+    fn register_named(self: &Arc<Self>, close: Closer, name: Option<String>) -> Reg {
         let mut g = self.lock();
         if self.stopping() {
             drop(g);
@@ -323,8 +361,22 @@ impl Ctl {
         }
         let id = g.next;
         g.next += 1;
-        g.closers.insert(id, close);
+        g.closers.insert(id, (name, close));
         Reg(self.clone(), Some(id))
+    }
+
+    /// Close every connection opened with one of the tokens `names`;
+    /// returns how many.
+    fn close_named(&self, names: &[String]) -> usize {
+        let g = self.lock();
+        let mut n = 0;
+        for (name, close) in g.closers.values() {
+            if name.as_ref().is_some_and(|x| names.contains(x)) {
+                close();
+                n += 1;
+            }
+        }
+        n
     }
 }
 
@@ -362,6 +414,11 @@ impl Server {
         self.unix.as_deref()
     }
 
+    /// Whether the TCP port needs a token.
+    pub fn token_required(&self) -> bool {
+        self.token_required
+    }
+
     /// Connections being served now.
     pub fn connections(&self) -> usize {
         self.limit.live()
@@ -378,6 +435,9 @@ impl Server {
     fn stop(&mut self) {
         if self.ctl.stop.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if let Some(t) = &self.tokens {
+            t.wake();
         }
         // Wake the acceptors (each looks at `stop` after every accept).
         if let Some(p) = &self.unix {
@@ -405,7 +465,7 @@ impl Server {
                 std::mem::take(&mut g.threads),
             )
         };
-        for c in closers.values() {
+        for (_, c) in closers.values() {
             c();
         }
         drop(closers);
@@ -493,6 +553,8 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         unix: None,
         unix_id: None,
         tcp: None,
+        token_required: false,
+        tokens: opts.tokens.clone(),
         limit: limit.clone(),
         ctl: ctl.clone(),
         acceptors: Vec::new(),
@@ -554,7 +616,34 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         // On an error `server` is dropped: the socket bound above is
         // removed and its acceptor joined.
         let l = TcpListener::bind(addr)?;
-        server.tcp = Some(l.local_addr()?);
+        let bound = l.local_addr()?;
+        server.tcp = Some(bound);
+        // A port others can reach needs a token, and one to exist.
+        let required = opts.require_token || is_exposed(&bound);
+        server.token_required = required;
+        if required {
+            let usable = match &opts.tokens {
+                Some(t) => t.usable(),
+                None => Err(crate::auth::NO_TOKENS.to_string()),
+            };
+            if let Err(e) = usable {
+                return Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!("{bound}: an API token is required here: {e}"),
+                ));
+            }
+        }
+        let auth = Arc::new(HttpAuth {
+            tokens: opts.tokens.clone(),
+            required,
+            cookie: format!("{TOKEN_COOKIE}_{}", bound.port()),
+            refusals: Refusals::default(),
+        });
+        if let (true, Some(tokens)) = (required, &opts.tokens) {
+            server
+                .acceptors
+                .push(spawn_token_watch(handle, &ctl, tokens.clone())?);
+        }
         let (h, dir) = (handle.clone(), opts.static_dir.clone());
         let extra = Arc::new(opts.allow_origins.clone());
         let ctl = ctl.clone();
@@ -602,13 +691,14 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
                         continue;
                     };
                     let (h, dir, extra, c) = (h.clone(), dir.clone(), extra.clone(), ctl.clone());
+                    let auth = auth.clone();
                     ctl.spawn("api-http-conn", move || {
                         let _guard = h.fatal_guard("api-http-conn");
                         let _permit = permit;
                         let _ = s
                             .set_read_timeout(Some(kiseki_httpd::REQUEST_TIMEOUT))
                             .and_then(|()| s.set_write_timeout(Some(kiseki_httpd::WRITE_TIMEOUT)))
-                            .and_then(|()| http_conn(&h, &c, s, &extra, dir.as_deref()));
+                            .and_then(|()| http_conn(&h, &c, s, &extra, dir.as_deref(), &auth));
                     });
                 }
             })?;
@@ -870,23 +960,209 @@ fn read_lines(h: &DaemonHandle, id: ClientId, s: &UnixStream) -> Option<u64> {
     }
 }
 
+/// The token rule of a TCP port.
+struct HttpAuth {
+    tokens: Option<Arc<Tokens>>,
+    /// Every `/api/` request needs a valid token.
+    required: bool,
+    /// The cookie's name: [`TOKEN_COOKIE`] and the bound port, so two
+    /// daemons on one host do not overwrite each other's cookie (a browser
+    /// scopes a cookie by host, not port).
+    cookie: String,
+    refusals: Refusals,
+}
+
+impl HttpAuth {
+    /// The name of the valid token `head` carries (`Authorization: Bearer`
+    /// first, then the cookie).
+    fn name(&self, head: &kiseki_httpd::PeekedHead) -> Option<String> {
+        let t = self.tokens.as_ref()?;
+        let presented = head.bearer().or_else(|| head.cookie(&self.cookie))?;
+        t.check(presented)
+    }
+}
+
+/// How often a refused token is logged at most.
+pub const REFUSAL_NOTE_EVERY: Duration = Duration::from_secs(60);
+
+/// Refused requests, for a log line at most every [`REFUSAL_NOTE_EVERY`].
+#[derive(Default)]
+struct Refusals {
+    st: Mutex<(Option<std::time::Instant>, u64)>,
+}
+
+impl Refusals {
+    /// Count one refusal from `peer`; log when the last note is old enough
+    /// (never the value presented).
+    fn note(&self, h: &DaemonHandle, peer: Option<SocketAddr>, what: &str) {
+        let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        g.1 += 1;
+        let now = std::time::Instant::now();
+        if g.0
+            .is_some_and(|t| now.duration_since(t) < REFUSAL_NOTE_EVERY)
+        {
+            return;
+        }
+        let n = std::mem::take(&mut g.1);
+        g.0 = Some(now);
+        drop(g);
+        let from = peer.map_or_else(|| "?".to_string(), |p| p.to_string());
+        h.note(
+            Level::Warn,
+            format!(
+                "api: refused {what} from {from} ({n} refused since the last note; at most one note a minute)"
+            ),
+        );
+    }
+}
+
+/// The body of every `401`.
+const UNAUTHORIZED_BODY: &[u8] = br#"{"code":"unauthorized","message":"an API token is needed: log in (POST /api/login) or send Authorization: Bearer TOKEN","summary":null}"#;
+/// How long the request head may take to arrive in full before the
+/// connection is judged on what came.
+const HEAD_WAIT: Duration = Duration::from_secs(2);
+/// Longest login body, bytes.
+pub const MAX_LOGIN_BODY: u64 = 1024;
+/// The cookie's lifetime, seconds (a year).
+const COOKIE_MAX_AGE: u32 = 31_536_000;
+
+/// The least time a head read may still take after the peek: a zero read
+/// timeout would mean "no timeout" to the kernel.
+const MIN_HEAD_READ: Duration = Duration::from_millis(10);
+
+/// Bound the rest of a head read to what is left of [`HEAD_WAIT`]: a
+/// silent or trickling client cannot hold the connection past the budget
+/// (the socket's own 5 s timeout would otherwise apply to the read).
+fn set_head_timeout(s: &TcpStream, left: Duration) -> Duration {
+    let left = left.max(MIN_HEAD_READ);
+    let _ = s.set_read_timeout(Some(left));
+    left
+}
+
+/// `401`, after reading at most the request head (no body).
+fn unauthorized(mut s: TcpStream, method: &str, left: Duration) -> std::io::Result<()> {
+    let within = set_head_timeout(&s, left);
+    kiseki_httpd::consume_request(&mut s, within);
+    let r = kiseki_httpd::reply_with(
+        &mut s,
+        method,
+        "401 Unauthorized",
+        "application/json",
+        kiseki_httpd::NO_STORE,
+        &[("WWW-Authenticate", "Bearer realm=\"kiseki\"")],
+        UNAUTHORIZED_BODY,
+    );
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    r
+}
+
+/// One line to the daemon's stderr (the journal under systemd). Never
+/// panics on a closed pipe.
+fn errln(args: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{args}");
+}
+
+/// The watcher of the token file: reads it again when it changes (looked
+/// at every [`crate::auth::POLL`]) or when a reload is asked for, logs the
+/// change, and closes the connections of every token that is gone.
+fn spawn_token_watch(
+    h: &DaemonHandle,
+    ctl: &Arc<Ctl>,
+    tokens: Arc<Tokens>,
+) -> std::io::Result<JoinHandle<()>> {
+    let (h, ctl) = (h.clone(), ctl.clone());
+    std::thread::Builder::new()
+        .name("api-tokens".into())
+        .spawn(move || {
+            let _guard = h.fatal_guard("api-tokens");
+            while !ctl.stopping() {
+                let forced = tokens.wait(crate::auth::POLL);
+                if ctl.stopping() {
+                    break;
+                }
+                let Some(c) = tokens.refresh(forced) else {
+                    continue;
+                };
+                let closed = ctl.close_named(&c.removed);
+                let gone = if c.removed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; no longer valid: {} ({closed} connections closed)",
+                        c.removed.join(", ")
+                    )
+                };
+                match &c.error {
+                    Some(e) => {
+                        // The people who need to see this are logged out of
+                        // the web page (the only place events show), so it
+                        // also goes to stderr once per change.
+                        errln(format_args!("kiseki-printer: api tokens: {e}{gone}"));
+                        h.note(Level::Error, format!("api tokens: {e}{gone}"));
+                    }
+                    None => h.note(Level::Info, format!("api tokens: {} usable{gone}", c.count)),
+                }
+            }
+        })
+}
+
 fn http_conn(
     h: &DaemonHandle,
     ctl: &Arc<Ctl>,
     s: TcpStream,
     extra_origins: &[String],
     dir: Option<&Path>,
+    auth: &HttpAuth,
 ) -> std::io::Result<()> {
     let _reg = ctl.register(closer_tcp(&s, None));
-    let req = kiseki_httpd::Request::peek(&s)?;
+    let t0 = Instant::now();
+    let head = kiseki_httpd::PeekedHead::peek(&s, HEAD_WAIT)?;
+    // One deadline for the whole head read: what the peek used is taken
+    // off what the rest of the head may wait for, so a refused or
+    // incomplete request frees its connection place within the head wait.
+    let left = HEAD_WAIT.saturating_sub(t0.elapsed());
+    let req = &head.request;
     // The page this daemon serves has the origin of the address the
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
+    match req.path.as_str() {
+        AUTH_PATH => return auth_status(s, &head, auth, left),
+        LOGIN_PATH => return login(h, s, &allowed, auth, left),
+        LOGOUT_PATH => return logout(s, &allowed, &auth.cookie),
+        _ => {}
+    }
+    // Every other `/api/` path needs a token where one is required; the
+    // web app's files never do.
+    let api = req.path.starts_with("/api/");
+    let mut name = None;
+    if api && auth.required {
+        match auth.name(&head) {
+            Some(n) => name = Some(n),
+            None => {
+                auth.refusals
+                    .note(h, s.peer_addr().ok(), "a request without a valid API token");
+                return unauthorized(s, &req.method, left);
+            }
+        }
+    }
+    // Tagged with the token's name, then checked once more: a reload
+    // between the check above and the tag either sees this connection or
+    // is seen here.
+    let _reg_named = name
+        .clone()
+        .map(|n| ctl.register_named(closer_tcp(&s, None), Some(n)));
+    if name.is_some() && auth.name(&head) != name {
+        return unauthorized(s, &req.method, left);
+    }
     if req.path.strip_prefix(FILES_PATH).is_some() {
         return upload(h, s, &allowed);
     }
     if req.path != WS_PATH {
+        // The rest of the head read keeps the same deadline (a client that
+        // sent nothing is not served for 5 s either).
+        let _ = set_head_timeout(&s, left);
         return kiseki_httpd::static_file(s, &req.method, &req.path, dir, PLACEHOLDER);
     }
     let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_REQUEST, |o| {
@@ -894,6 +1170,9 @@ fn http_conn(
     })?;
     s.set_read_timeout(Some(WS_READ_POLL))?;
     let out = Arc::new(Outbox::default());
+    // The socket's closer is the named one above; this one adds the
+    // outbox. Registered unnamed, so one socket is one connection in the
+    // revocation log (the tag is what a revocation matches).
     let _reg_out = ctl.register(closer_tcp(&s, Some(out.clone())));
     let id = h.connect(out.clone());
     let r = ws_loop(h, id, &mut ws, &out);
@@ -1005,6 +1284,7 @@ fn http_status(code: ErrorCode) -> &'static str {
         ErrorCode::NotFound => "404 Not Found",
         ErrorCode::TooLarge => "413 Content Too Large",
         ErrorCode::Refused => "403 Forbidden",
+        ErrorCode::Unauthorized => "401 Unauthorized",
         ErrorCode::Fault | ErrorCode::Cancelled | ErrorCode::Io => "500 Internal Server Error",
     }
 }
@@ -1012,6 +1292,144 @@ fn http_status(code: ErrorCode) -> &'static str {
 fn reply_error(s: &mut TcpStream, method: &str, e: &ApiError) -> std::io::Result<()> {
     let body = serde_json::to_vec(e).unwrap_or_default();
     kiseki_httpd::reply(s, method, http_status(e.code), "application/json", &body)
+}
+
+/// `GET /api/auth`: an [`kiseki_api::AuthStatus`] for this request.
+fn auth_status(
+    mut s: TcpStream,
+    head: &kiseki_httpd::PeekedHead,
+    auth: &HttpAuth,
+    left: Duration,
+) -> std::io::Result<()> {
+    let within = set_head_timeout(&s, left);
+    kiseki_httpd::consume_request(&mut s, within);
+    let method = head.request.method.as_str();
+    if kiseki_httpd::refuse_non_get(&mut s, method)? {
+        return Ok(());
+    }
+    let name = auth.name(head);
+    let st = kiseki_api::AuthStatus {
+        required: auth.required,
+        ok: !auth.required || name.is_some(),
+        name,
+    };
+    let body = serde_json::to_vec(&st).unwrap_or_default();
+    kiseki_httpd::reply(&mut s, method, "200 OK", "application/json", &body)
+}
+
+/// `POST /api/login` with a [`kiseki_api::LoginRequest`] of at most
+/// [`MAX_LOGIN_BODY`] bytes, under the Origin rule: a valid token answers
+/// `204` with the cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`, a year;
+/// no `Secure`: there is no TLS), a wrong one `401`.
+fn login(
+    h: &DaemonHandle,
+    mut s: TcpStream,
+    allowed: &[String],
+    auth: &HttpAuth,
+    left: Duration,
+) -> std::io::Result<()> {
+    let left = set_head_timeout(&s, left);
+    let mut r = BufReader::new(s.try_clone()?);
+    let head = match read_head(&mut r) {
+        Ok(hd) => hd,
+        Err(e) => return reply_error(&mut s, "POST", &e),
+    };
+    let result = (|| {
+        if head.method != "POST" {
+            return Err(ApiError::new(ErrorCode::BadRequest, "log in with POST"));
+        }
+        if !origin_allowed(head.get("origin"), allowed) {
+            return Err(ApiError::new(ErrorCode::Refused, "origin not allowed"));
+        }
+        let len: u64 = head
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "a Content-Length is needed"))?;
+        if len > MAX_LOGIN_BODY || head.get("transfer-encoding").is_some() {
+            return Err(ApiError::new(
+                ErrorCode::TooLarge,
+                format!("a login body is at most {MAX_LOGIN_BODY} bytes, with a Content-Length"),
+            ));
+        }
+        let mut body = Vec::new();
+        Deadline::new(&mut r, left)
+            .take(len)
+            .read_to_end(&mut body)
+            .map_err(|e| ApiError::new(ErrorCode::Io, format!("request: {e}")))?;
+        let req: kiseki_api::LoginRequest = serde_json::from_slice(&body).map_err(|_| {
+            ApiError::new(ErrorCode::BadRequest, "the body is {\"token\": \"...\"}")
+        })?;
+        Ok(req.token)
+    })();
+    let token = match result {
+        Ok(t) => t,
+        Err(e) => {
+            let r = reply_error(&mut s, &head.method, &e);
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            return r;
+        }
+    };
+    let peer = s.peer_addr().ok();
+    let Some(name) = auth.tokens.as_ref().and_then(|t| t.check(&token)) else {
+        auth.refusals.note(h, peer, "a login with an unknown token");
+        let r = kiseki_httpd::reply(
+            &mut s,
+            "POST",
+            "401 Unauthorized",
+            "application/json",
+            UNAUTHORIZED_BODY,
+        );
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        return r;
+    };
+    let from = peer.map_or_else(|| "?".to_string(), |p| p.ip().to_string());
+    h.note(Level::Info, format!("token {name} logged in from {from}"));
+    let cookie = format!(
+        "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}",
+        auth.cookie
+    );
+    kiseki_httpd::reply_with(
+        &mut s,
+        "POST",
+        "204 No Content",
+        "text/plain",
+        kiseki_httpd::NO_STORE,
+        &[("Set-Cookie", &cookie)],
+        b"",
+    )
+}
+
+/// `POST /api/logout`, under the Origin rule: `204`, the cookie cleared.
+fn logout(mut s: TcpStream, allowed: &[String], cookie: &str) -> std::io::Result<()> {
+    let mut r = BufReader::new(s.try_clone()?);
+    let head = match read_head(&mut r) {
+        Ok(hd) => hd,
+        Err(e) => return reply_error(&mut s, "POST", &e),
+    };
+    let refused = if head.method != "POST" {
+        Some(ApiError::new(ErrorCode::BadRequest, "log out with POST"))
+    } else if !origin_allowed(head.get("origin"), allowed) {
+        Some(ApiError::new(ErrorCode::Refused, "origin not allowed"))
+    } else {
+        None
+    };
+    let r = match refused {
+        Some(e) => reply_error(&mut s, &head.method, &e),
+        None => kiseki_httpd::reply_with(
+            &mut s,
+            "POST",
+            "204 No Content",
+            "text/plain",
+            kiseki_httpd::NO_STORE,
+            &[(
+                "Set-Cookie",
+                &format!("{cookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+            )],
+            b"",
+        ),
+    };
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    r
 }
 
 /// The time an upload body may take: [`UPLOAD_TIME_BASE`] plus its length

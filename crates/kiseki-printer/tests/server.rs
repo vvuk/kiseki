@@ -37,6 +37,15 @@ fn config_error_daemon(name: &str) -> (Daemon, Server, PathBuf) {
 }
 
 fn config_error_daemon_on(name: &str, tcp: &str) -> (Daemon, Server, PathBuf) {
+    config_error_daemon_with(name, tcp, None)
+}
+
+/// With the API tokens of `tokens` (a port bound off loopback needs one).
+fn config_error_daemon_with(
+    name: &str,
+    tcp: &str,
+    tokens: Option<std::sync::Arc<kiseki_printer::auth::Tokens>>,
+) -> (Daemon, Server, PathBuf) {
     let clock = kiseki_time::Clock::real();
     let (source, _) = kiseki_printer::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
@@ -54,6 +63,8 @@ fn config_error_daemon_on(name: &str, tcp: &str) -> (Daemon, Server, PathBuf) {
             tcp: Some(tcp.into()),
             allow_origins: vec!["http://localhost:5173".into()],
             static_dir: None,
+            tokens,
+            require_token: false,
         },
     )
     .unwrap();
@@ -180,9 +191,22 @@ fn ws_connect(
     addr: std::net::SocketAddr,
     origin: Option<&str>,
 ) -> Result<tungstenite::WebSocket<TcpStream>, tungstenite::Error> {
+    ws_connect_as(addr, origin, None)
+}
+
+/// [`ws_connect`] with `Authorization: Bearer TOKEN`.
+fn ws_connect_as(
+    addr: std::net::SocketAddr,
+    origin: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<tungstenite::WebSocket<TcpStream>, tungstenite::Error> {
     let mut req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
     if let Some(o) = origin {
         req.headers_mut().insert("Origin", o.parse().unwrap());
+    }
+    if let Some(t) = bearer {
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {t}").parse().unwrap());
     }
     let s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -248,10 +272,17 @@ fn websocket_checks_the_origin() {
 }
 
 /// A daemon bound to every address serves its own page through whichever
-/// address the browser used, and still refuses every other origin.
+/// address the browser used, and still refuses every other origin (with a
+/// valid token: a wildcard bind needs one).
 #[test]
 fn a_wildcard_bind_accepts_the_origin_of_the_address_reached() {
-    let (daemon, srv, _path) = config_error_daemon_on("wild", "0.0.0.0:0");
+    let data = std::env::temp_dir().join(format!("kiseki-wild-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let file = kiseki_printer::auth::token_file(&data);
+    let token = kiseki_printer::auth::add(&file, "t").unwrap();
+    let tokens = kiseki_printer::auth::Tokens::open(&file);
+    let (daemon, srv, _path) = config_error_daemon_with("wild", "0.0.0.0:0", Some(tokens));
+    let tok = Some(token.as_str());
     let port = srv.tcp_addr().unwrap().port();
     assert!(server::is_exposed(&srv.tcp_addr().unwrap()));
     let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -264,7 +295,7 @@ fn a_wildcard_bind_accepts_the_origin_of_the_address_reached() {
         format!("http://192.0.2.7:{port}"),
         format!("http://printer.local:{port}"),
     ] {
-        match ws_connect(addr, Some(&bad)) {
+        match ws_connect_as(addr, Some(&bad), tok) {
             Err(tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403, "{bad}"),
             Ok(_) => panic!("origin {bad} was accepted"),
             Err(e) => panic!("origin {bad}: {e}"),
@@ -275,13 +306,14 @@ fn a_wildcard_bind_accepts_the_origin_of_the_address_reached() {
         format!("http://localhost:{port}"),
         "http://localhost:5173".to_string(),
     ] {
-        let mut ws = ws_connect(addr, Some(&ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        let mut ws = ws_connect_as(addr, Some(&ok), tok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         let hello: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(hello["type"], "hello", "{ok}");
         let _ = ws.close(None);
     }
     drop(srv);
     daemon.shutdown();
+    std::fs::remove_dir_all(&data).unwrap();
 }
 
 /// A frame declared longer than the request cap ends the connection when

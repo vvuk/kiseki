@@ -1,4 +1,9 @@
 {
+  "auth": {
+    "name": "phone",
+    "ok": true,
+    "required": true
+  },
   "enums": {
     "abort_effect": [
       "nothing",
@@ -15,7 +20,8 @@
       "cancelled",
       "not-found",
       "io",
-      "too-large"
+      "too-large",
+      "unauthorized"
     ],
     "field_class": [
       "live",
@@ -484,6 +490,9 @@
         "z": 3.0
       }
     }
+  },
+  "login": {
+    "token": "0123456789abcdef"
   },
   "notifications": {
     "console": {

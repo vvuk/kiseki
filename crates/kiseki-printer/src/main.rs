@@ -11,9 +11,10 @@
 //! kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
-//!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
-//!               [--telemetry[=PATH|ADDR:PORT]]
+//!               [--allow-origin ORIGIN]... [--require-token] [--static DIR]
+//!               [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
 //! kiseki-printer --config FILE [COMMON] check
+//! kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
 //! kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
 //!               [--data DIR] [--quiet] run FILE | print FILE | exec LINE...
 //! ```
@@ -43,8 +44,15 @@
 //! * `--listen ADDR:PORT`: the WebSocket (`/api/ws`) and the web app
 //!   (default `127.0.0.1:8780`). Any process of any local user can open
 //!   the loopback port (`--no-listen`: the owner-only socket alone). An
-//!   address that is not loopback is reachable from the network and has
-//!   no authentication.
+//!   address that is not loopback is reachable from the network: every
+//!   `/api/` request there needs an API token, and the daemon refuses to
+//!   start without one (`docs/daemon-front-door-proposal.md` section 3).
+//! * `--require-token`: the same on a loopback port (behind a local proxy).
+//! * `token add NAME | list | remove NAME`: the token file
+//!   `<data>/tokens` (mode 0600), whether or not the daemon runs; `add`
+//!   prints the new token once. A running daemon reads the file again
+//!   within a second (or at SIGHUP) and closes the connections of a
+//!   removed token.
 //! * `--allow-origin ORIGIN`: a further origin a browser page may connect
 //!   from (the Vite dev server: `http://localhost:5173`; a host name the
 //!   daemon is reached by).
@@ -66,7 +74,8 @@
 //! Works when no client can connect. Repeated signals are harmless.
 //!
 //! SIGHUP: a `config.reload`, queued exactly as the API's (refused in the
-//! same states); its outcome is an event in the log.
+//! same states); its outcome is an event in the log. The token file is
+//! read again at the same time.
 
 // Output never panics (review finding 1): `println!` panics on a closed
 // pipe, and in a one-shot that panic on the main thread would skip the
@@ -119,6 +128,16 @@ enum Cmd {
     Exec(Vec<String>),
     /// `exec --file FILE [--stats]` (`-`: stdin): one `gcode.batch`.
     ExecFile(PathBuf, bool),
+    /// `token add NAME | list | remove NAME`.
+    Token(TokenCmd),
+}
+
+/// The `token` verbs.
+#[derive(Debug, Clone, PartialEq)]
+enum TokenCmd {
+    Add(String),
+    List,
+    Remove(String),
 }
 
 impl Cmd {
@@ -140,6 +159,7 @@ struct Opts {
     socket: Option<PathBuf>,
     listen: Option<String>,
     allow_origins: Vec<String>,
+    require_token: bool,
     static_dir: Option<PathBuf>,
     data: Option<PathBuf>,
     telemetry: Option<Listen>,
@@ -175,8 +195,9 @@ const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pa
 [--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
+[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
        kiseki-printer --config FILE [COMMON] check
+       kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
        kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
 run FILE | print FILE | exec LINE... | exec --file FILE [--stats]";
 
@@ -190,7 +211,7 @@ struct Usage {
 fn parse(args: &[String]) -> Result<Opts, Usage> {
     let sub = args
         .iter()
-        .any(|a| matches!(a.as_str(), "check" | "run" | "print" | "exec"));
+        .any(|a| matches!(a.as_str(), "check" | "run" | "print" | "exec" | "token"));
     let code = if sub {
         kiseki_printer::oneshot::EXIT_USAGE
     } else {
@@ -212,6 +233,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         socket: None,
         listen: None,
         allow_origins: Vec::new(),
+        require_token: false,
         static_dir: None,
         data: None,
         telemetry: None,
@@ -312,6 +334,10 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 o.allow_origins.push(val("--allow-origin")?);
                 daemon_only = Some("--allow-origin");
             }
+            "--require-token" => {
+                o.require_token = true;
+                daemon_only = Some("--require-token");
+            }
             "--static" => {
                 o.static_dir = Some(val("--static")?.into());
                 daemon_only = Some("--static");
@@ -320,6 +346,21 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             "--telemetry" => o.telemetry = Some(Listen::default_unix()),
             "-h" | "--help" => return Err(USAGE.into()),
             // A subcommand ends the options.
+            "token" => {
+                let verb = it.next().map(String::as_str);
+                let name = it.next().cloned();
+                let more = it.next();
+                o.cmd = Cmd::Token(match (verb, name, more) {
+                    (Some("add"), Some(n), None) => TokenCmd::Add(n),
+                    (Some("remove"), Some(n), None) => TokenCmd::Remove(n),
+                    (Some("list"), None, None) => TokenCmd::List,
+                    _ => {
+                        return Err(format!(
+                            "token takes add NAME, list or remove NAME\n{USAGE}"
+                        ));
+                    }
+                });
+            }
             "check" => {
                 o.cmd = Cmd::Check;
                 if let Some(x) = it.next() {
@@ -445,9 +486,83 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 }
             }
         }
+        Cmd::Token(_) => {
+            for (given, f) in [
+                (o.socket.is_some(), "--socket"),
+                (o.listen.is_some(), "--listen"),
+                (o.telemetry.is_some(), "--telemetry"),
+                (o.quiet, "--quiet"),
+                (o.sim, "--sim"),
+            ] {
+                if given {
+                    return Err(format!("{f} does not apply to token\n{USAGE}"));
+                }
+            }
+        }
         Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..) => {}
     }
     Ok(o)
+}
+
+/// The printer's name: the config file's stem.
+fn printer_name(config: &std::path::Path) -> String {
+    config
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("printer")
+        .to_string()
+}
+
+/// `token add|list|remove`: on `<data>/tokens`, the daemon's data
+/// directory (`--data`, else the default for the config's printer). The
+/// config itself is not loaded.
+fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
+    use kiseki_printer::auth;
+    let data = o
+        .data
+        .clone()
+        .unwrap_or_else(|| default_data(&printer_name(&o.config)));
+    let path = auth::token_file(&data);
+    let r = match verb {
+        TokenCmd::Add(name) => auth::add(&path, name).map(|t| {
+            // The token alone on stdout (for a script); how to use it on
+            // stderr.
+            outln!("{t}");
+            errln!(
+                "token `{name}` added to {} (shown only now: keep it). A browser logs in with it; other clients send `Authorization: Bearer TOKEN`. A running daemon takes it within a second.",
+                path.display()
+            );
+        }),
+        TokenCmd::List => auth::list(&path).map(|names| {
+            for n in names {
+                outln!("{n}");
+            }
+        }),
+        TokenCmd::Remove(name) => auth::remove(&path, name).map(|()| {
+            errln!(
+                "token `{name}` removed from {}; a running daemon closes its connections within a second",
+                path.display()
+            );
+        }),
+    };
+    match r {
+        Ok(()) => oneshot::EXIT_OK,
+        Err(e) => {
+            errln!("kiseki-printer: {e}");
+            oneshot::EXIT_FAILED
+        }
+    }
+}
+
+/// Whether the TCP address `listen` (as given) needs a token: one of its
+/// addresses is not loopback, or `--require-token`. An address that does
+/// not resolve is left to the bind to report.
+fn token_required(listen: &str, require: bool) -> bool {
+    use std::net::ToSocketAddrs;
+    require
+        || listen
+            .to_socket_addrs()
+            .is_ok_and(|mut a| a.any(|a| server::is_exposed(&a)))
 }
 
 /// `$XDG_DATA_HOME/kiseki/<printer>` (else `~/.local/share/...`, else the
@@ -504,12 +619,7 @@ fn load_config(
 /// The daemon, or a one-shot: `Ok(code)` is the exit code.
 fn run(o: Opts) -> Result<i32, String> {
     let oneshot = o.cmd.oneshot();
-    let printer = o
-        .config
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("printer")
-        .to_string();
+    let printer = printer_name(&o.config);
     let (boards, includes) = (o.board_dirs.clone(), o.include_dirs.clone());
     // A config that does not load leaves the daemon up in `config-error`
     // with the diagnostics in the state. The same loader serves
@@ -556,6 +666,16 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     let gcode_dir = data.join("gcode");
     std::fs::create_dir_all(&gcode_dir).map_err(|e| format!("{}: {e}", gcode_dir.display()))?;
+    // The API tokens: checked before anything runs, so a port that needs
+    // one and has none never starts a bring-up.
+    let tokens = kiseki_printer::auth::Tokens::open(&kiseki_printer::auth::token_file(&data));
+    if let Some(l) = &o.listen
+        && token_required(l, o.require_token)
+    {
+        tokens
+            .usable()
+            .map_err(|e| format!("--listen {l}: an API token is required here: {e}"))?;
+    }
 
     // The creator of a virtual world is one of its participants: this
     // thread, which from here on waits only through the clock.
@@ -722,6 +842,7 @@ fn run(o: Opts) -> Result<i32, String> {
     {
         let (stop, slot, early) = (stop.clone(), estop_slot.clone(), early_estop.clone());
         let sigs = sigs.clone();
+        let tokens = tokens.clone();
         // A real-time thread outside any virtual world: it only hands the
         // stop to the daemon's intake, which never blocks.
         #[allow(clippy::disallowed_methods)] // a plain OS thread blocking on the signal pipe
@@ -736,7 +857,8 @@ fn run(o: Opts) -> Result<i32, String> {
                     if sig == signal_hook::consts::SIGHUP {
                         // Queued as an API `config.reload`; before the
                         // daemon exists the config is being loaded anyway.
-                        errln!("signal: SIGHUP, config reload");
+                        errln!("signal: SIGHUP, config reload and token file");
+                        tokens.request_reload();
                         if let Some(h) = slot.get() {
                             h.reload_from_signal();
                         }
@@ -833,6 +955,8 @@ fn run(o: Opts) -> Result<i32, String> {
                     tcp: o.listen.clone(),
                     allow_origins: Vec::new(),
                     static_dir: None,
+                    tokens: Some(tokens.clone()),
+                    require_token: false,
                 },
             ) {
                 Ok(s) => {
@@ -891,6 +1015,8 @@ fn run(o: Opts) -> Result<i32, String> {
             tcp: o.listen.clone(),
             allow_origins: o.allow_origins.clone(),
             static_dir: static_dir.clone(),
+            tokens: Some(tokens.clone()),
+            require_token: o.require_token,
         },
     )
     .map_err(|e| format!("listen: {e}"));
@@ -910,10 +1036,14 @@ fn run(o: Opts) -> Result<i32, String> {
         errln!("api: unix socket {} (mode 0600)", p.display());
     }
     if let Some(a) = srv.tcp_addr() {
-        if server::is_exposed(&a) {
+        if srv.token_required() {
             errln!(
-                "warning: the API on {a} is reachable from the network and has no authentication"
+                "api: every /api/ request on {a} needs an API token ({} in {}; no TLS: keep it on a trusted network)",
+                tokens.count(),
+                tokens.path().display()
             );
+        }
+        if server::is_exposed(&a) {
             errln!(
                 "note: a browser page may connect when it was opened at the address it reaches this daemon on (http://<address>:{}); a host name or a forwarded port needs --allow-origin http://NAME:PORT",
                 a.port()
@@ -1091,6 +1221,9 @@ fn main() -> std::process::ExitCode {
     };
     if o.cmd == Cmd::Check {
         return code(check(&o));
+    }
+    if let Cmd::Token(v) = &o.cmd {
+        return code(token_cmd(&o, v));
     }
     let r = run(o);
     cleanup();
@@ -1309,7 +1442,7 @@ fn run_oneshot(
             };
             oneshot::exec_batch(&c, lines, *stats, sigs, &mut out)
         }
-        Cmd::Daemon | Cmd::Check => oneshot::EXIT_USAGE,
+        Cmd::Daemon | Cmd::Check | Cmd::Token(_) => oneshot::EXIT_USAGE,
     };
     tty::restore();
     if o.sim && !quiet {
@@ -1395,6 +1528,54 @@ mod tty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(a: &str) -> Vec<String> {
+        a.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn token_verbs_parse() {
+        let p = |a: &str| parse(&args(a));
+        assert_eq!(
+            p("--config c.kdl token add phone").ok().map(|o| o.cmd),
+            Some(Cmd::Token(TokenCmd::Add("phone".into())))
+        );
+        assert_eq!(
+            p("--config c.kdl --data /d token list").ok().map(|o| o.cmd),
+            Some(Cmd::Token(TokenCmd::List))
+        );
+        assert_eq!(
+            p("--config c.kdl token remove phone").ok().map(|o| o.cmd),
+            Some(Cmd::Token(TokenCmd::Remove("phone".into())))
+        );
+        for bad in [
+            "--config c.kdl token",
+            "--config c.kdl token add",
+            "--config c.kdl token list x",
+            "--config c.kdl token add a b",
+            "--config c.kdl token drop a",
+            "--config c.kdl --listen 0.0.0.0:1 token list",
+            "--config c.kdl --require-token token list",
+        ] {
+            let e = p(bad).err().map(|u| u.code);
+            assert_eq!(e, Some(oneshot::EXIT_USAGE), "{bad}");
+        }
+        assert!(
+            p("--config c.kdl --require-token")
+                .ok()
+                .is_some_and(|o| o.require_token)
+        );
+    }
+
+    #[test]
+    fn a_token_is_required_off_loopback_or_when_asked() {
+        assert!(!token_required("127.0.0.1:8780", false));
+        assert!(!token_required("[::1]:8780", false));
+        assert!(token_required("127.0.0.1:8780", true));
+        assert!(token_required("0.0.0.0:8780", false));
+        assert!(token_required("[::]:8780", false));
+        assert!(token_required("192.168.1.20:8780", false));
+    }
 
     #[test]
     fn the_simulator_has_its_own_latch_file() {

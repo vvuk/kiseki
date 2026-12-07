@@ -1,11 +1,11 @@
 ---
 # ksk-a8pp
 title: 'Slice 4: API token for non-loopback binds'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T04:19:12Z
-updated_at: 2026-12-07T04:19:12Z
+updated_at: 2026-12-07T19:47:12Z
 parent: ksk-htax
 blocked_by:
     - ksk-zj0g
