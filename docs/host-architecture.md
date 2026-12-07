@@ -1439,6 +1439,11 @@ Ender).
 Printer state is a tree of named objects (motors, heaters, sensors,
 extension objects). Object state is published generically to the API layer.
 
+> Designed for the remote API in
+> [api-object-model-proposal.md](api-object-model-proposal.md) (accepted,
+> 2026-12-06): typed objects keyed by config name, built from the
+> publisher's look; the state document becomes a view of them.
+
 ## Supervisor and faults
 
 - A supervisor owns device lifecycles and receives typed faults (from

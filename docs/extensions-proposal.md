@@ -361,6 +361,11 @@ reading).
 
 ### 4.4 Printer state names
 
+> The names as built differ from this table, and
+> [api-object-model-proposal.md](api-object-model-proposal.md) section 7
+> (accepted 2026-12-06) reconciles them with the API's objects: a name
+> `printer.<id>.<field>` is that object's field, with the same data.
+
 One root, `printer.`; parameters and locals can then never collide with
 state. The values are read **when the expression is evaluated**, on the
 thread running the macro, from the machine and the loaded config (not

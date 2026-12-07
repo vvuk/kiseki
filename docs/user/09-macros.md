@@ -173,6 +173,12 @@ built-in command or a G-code command. It cannot be a control word such as
 
 ## Printer state
 
+> Planned, not built: some of these names are to change so that they
+> match the API's objects (`printer.homed.z` becomes
+> `printer.toolhead.homed.z`, `printer.job.state` reads `running` instead
+> of `printing`, ...). See
+> [the object model proposal](../api-object-model-proposal.md), section 7.2.
+
 | name | type | meaning |
 |---|---|---|
 | `printer.position.x` `.y` `.z` `.e` | number | Where the queued moves end, in G-code coordinates. An error if the axis is not homed. |

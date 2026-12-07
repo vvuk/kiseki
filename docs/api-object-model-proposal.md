@@ -1,0 +1,762 @@
+# Remote API object model: proposal
+
+Status: **design accepted, not built.** Decisions 1 to 6 were DECIDED
+by the user on 2026-12-06 (section 11). The same day the user decided
+the naming rule between macros and the model (section 7.1) and asked for
+the model to be shaped for more than one toolhead (section 3.2). The
+three choices of section 7.7 were DECIDED (a) by the user the same day. Feature ksk-htax, daemon slice 4,
+epic ksk-a7ay.
+
+This **revisits decision 3 of [daemon-proposal.md](daemon-proposal.md)**
+(2026-11-30: typed state document first, generic object model deferred
+to the extension work). The user decided on 2026-12-06 to have the
+object model now (decision 1 below).
+
+The token, the monitor stream through the daemon's port and the control
+page gaps are in [daemon-front-door-proposal.md](daemon-front-door-proposal.md).
+They build on this model and come after it in the slice plan (section 10).
+
+Sources: `crates/kiseki-api/src/lib.rs` (the state document, methods,
+fixture), `crates/kiseki-printer/src/core.rs` and `convert.rs`
+(`Shared::refresh`, the publisher, `same_but_time`, the state words),
+`crates/kiseki-config/src/macros/expr.rs` (`StateRef`) and `mod.rs`
+(the `printer.` name resolver), `crates/kiseki-gcode/src/macros.rs`
+(`StateView::read`), `docs/user/09-macros.md`, the shipped configs in
+`configs/printers/`, [daemon-proposal.md](daemon-proposal.md) sections
+4, 12 and 17, [extensions-proposal.md](extensions-proposal.md) section 3,
+`web/src/lib/api/`, `web/src/lib/control/view.svelte.ts`.
+
+## 1. What it is and is not
+
+**Is:** a way to read all published daemon state as a set of named
+**objects**: one per configured thing, plus a few singletons. A client
+can list the objects and their schema at run time, read any subset, and
+subscribe to any subset with change-only deltas. One model serves the
+web pages, the CLI, extensions, macros and any generic client.
+
+**Design goal in its own right:** a generic client with no compiled-in
+knowledge of Kiseki can:
+
+1. discover every object and every field, with its type and unit;
+2. read all of it;
+3. follow it with deltas;
+4. find the methods that act on an object.
+
+Whatever a page shows, a generic client can show too.
+
+**Is not:**
+
+* A write model. Changes stay typed methods (`namespace.verb`, queued or
+  immediate, as in section 3 of daemon-proposal.md). There is no "set
+  field X": a field has no single meaning for queued versus immediate,
+  for refusals, or for the units an action takes.
+* A history store. The monitor keeps history.
+* A change to the device protocol, the machine layer, or the publisher's
+  rate and lock rules.
+
+## 2. What exists today
+
+| piece | as built | gap for a generic model |
+|---|---|---|
+| state document `StateDoc` | one typed struct (`summary`, `config`, `session`, `machine`, `heaters[]`, `fans[]`, `sensors[]`, `leds[]`, `job`, `last_job`, `queue`, `gcode_offset`, `eddy`, `diagnostics`, `ext`). It is rebuilt on every publisher look (250 ms, `Machine::try_status`) and sent whole on change, at most every 250 ms | per-thing data sits in arrays (by index, not name); no subset reads; every send is the whole document, and while heaters are on that means every 250 ms |
+| topics | `state` (whole document; the newest replaces a queued one), `event` (500 replayed), `console` (not replayed), `job` | no per-object subscription; no console history |
+| discovery | `hello.methods` (method names) | no object list, no field schema, no units at run time |
+| schema check | a `kiseki-api` test writes `web/src/lib/api/fixture.json` (one instance of everything); `schema-check.ts` compares its shapes with the hand-written `types.ts`; `schema.test.ts` checks enum values | instance shapes only; nothing a client can ask for at run time |
+| diagnostics (section 17) | a `diagnostics` object that never causes a push by itself (user, 2026-12-03) | must stay true, per field, in any delta scheme |
+| macro state names | a closed list (`StateRef`), resolved at config load, read live on the command thread (`StateView`); section 7.2 lists every name | names and values differ from the document in places (section 7) |
+| extensions | the `printer` object in Python reads "the last state document" (extensions-proposal 3.2); `ext` map reserved | needs the same names as remote clients |
+
+## 3. The model
+
+### 3.1 Objects and names (DECIDED 2026-12-06, decision 2; the macro rule is section 7)
+
+An object has an **id**, a **kind** and a fixed set of **fields**.
+
+* **Collections** of configured things are plural and keyed by the
+  config name: `heaters.bed`, `fans.part`, `sensors.chamber`,
+  `leds.status`, `devices.main`, `steppers.stepper_z1`, `probes.eddy`.
+  Toolheads are keyed by tool number: `toolheads.t0`, `toolheads.t1`
+  (section 3.2).
+* **Singletons** are a bare word: `daemon`, `config`, `machine`,
+  `motion`, `shaper`, `gcode_offset`, `job`, `last_job`, `files`,
+  `mesh`, `calibration.eddy`. `toolhead` is the view of the active
+  toolhead (section 3.2).
+* **Extensions** publish under `ext.<extension>`.
+* The id is the collection plus the name, joined by one `.`.
+* A **field path** is the field name, then member names for structured
+  fields. Axes are named members (`.x`, `.y`, `.z`, `.e`), never array
+  indices, so the model's JSON carries `{"x": .., "y": .., "z": ..}`
+  where today's document has arrays.
+* **Relations** between objects are by id, never by nesting: a toolhead
+  names its heater as `"heaters.hotend"`.
+* A config name must not contain `.`, `"` or control characters. It is
+  **unverified** whether `kiseki-config` already refuses them. Slice OM1
+  adds the check if not; it is a config error, caught at load.
+* Ids are stable across reconnects and daemon restarts while the config
+  names the same things. The model carries a **`generation`**: it
+  changes when the set of objects changes (a config reload with a
+  different config). A session ending or starting changes values, not
+  the set.
+
+### 3.2 Toolheads: a collection, the active one and toolhead 0
+
+Nothing multi-toolhead is built, and nothing multi-toolhead is built in
+these slices. Today every printer has one toolhead:
+
+* `kiseki-config` has a single, unnamed `extruder` node (filament and
+  nozzle diameters, `heater`);
+* `M106` defaults to the fan named `part`;
+* `T<n>` is not supported;
+* the Trident config says "two toolheads (a tool changer); only toolhead
+  0 is configured".
+
+The model takes the shape that will hold for tool changers and IDEX, so
+that adding them adds objects and values, not new names.
+
+**Ids: `toolheads.t<n>`, where `n` is the tool number** (DECIDED,
+user, 2026-12-06, choice 3 in section 7.7). The reasons:
+
+* G-code selects a tool by number (`T0`, `T1`), and slicers emit those
+  numbers. The id maps one to one onto the G-code word.
+* `toolheads.t0` exists on every printer, whatever the config calls
+  things, so a client or a macro can always name toolhead 0.
+* `t0` is an identifier, so the macro language needs no brackets
+  (`printer.toolheads.t0.homed.x`). A bare `0` would need
+  `printer.toolheads["0"]`.
+* The config has no toolhead names today. A future toolhead node (a tool
+  changer's `tool0` device, an IDEX "left" and "right") can give one; it
+  goes into the reserved field `name`, not into the id, so ids stay
+  predictable.
+
+**The active toolhead** is the singleton `toolhead`: a view of one member
+of the collection, of the same kind, whose `id` field says which one it
+is (`"toolheads.t0"`).
+
+* **Which one:** the tool selected by the last tool selection. At start,
+  and on every printer without tool changing, that is `t0`. In IDEX copy
+  or mirror mode both carriages are `active`; the active toolhead is the
+  selected (primary) one, the carriage whose coordinates the G-code
+  positions refer to. It is always one whose `active` is true.
+* **Nothing selected** happens only on a tool changer with every tool
+  docked. Then every `active` is false, `toolhead.id` is `null` and
+  every field of `toolhead` is `null`. A macro reading
+  `printer.toolhead.<field>` gets the error "no toolhead is active".
+  On a printer without tool changing, `t0` is always active: `active`
+  means selection, not readiness, so it stays true while the motors are
+  released or the machine is faulted.
+* **Subscribers when the active toolhead changes:** a subscriber to
+  `toolhead` gets **one delta carrying every selected field of
+  `toolhead` with its full value** (not only the fields that differ),
+  `id` included. A client therefore never holds fields of two different
+  toolheads under `toolhead`. Subscribers to `toolheads.t<n>` see that
+  toolhead's own changes, its `active` flag among them.
+* A client that subscribes to both `toolhead` and the active
+  `toolheads.t<n>` receives the same values twice. That follows from one
+  selection per connection (DECIDED 2026-12-06): the client chooses what
+  it wants.
+
+**What belongs to a toolhead and what is machine-wide.** Four machines
+were considered: the Ender (one toolhead), the Trident (a tool changer,
+one used), a tool changer with several tools, and IDEX (two X carriages,
+shared Y and Z).
+
+| quantity | where | why |
+|---|---|---|
+| position: queued end (G-code coordinates), live nozzle position (machine coordinates) | per toolhead (`position`, `live_position`) | IDEX carriages have their own X; on a tool changer the nozzle position is the carriage plus that tool's offset. `null` for a toolhead that is not carried or not homed |
+| homed flags | per toolhead (`homed`): the axes that move this toolhead | equal to the machine's X/Y/Z on one toolhead or a tool changer; an IDEX carriage has its own X |
+| limits in force (`SET_VELOCITY_LIMIT`), the last queued move | machine-wide, `motion` | one planner and one queue serve every toolhead |
+| extruder: filament and nozzle diameters | per toolhead (static) | each tool has its own extruder and nozzle; today's single `extruder` node is toolhead 0's |
+| the extruder's heater | per toolhead, relation `heater` -> `heaters.<n>` | today the extruder's `heater` (default `hotend`) |
+| part fan | per toolhead, relation `part_fan` -> `fans.<n>` | today the fan named `part`, if any (the `M106` default) |
+| tool offset | per toolhead `offset`, **reserved** (0 for every toolhead until tool changing exists) | only multi-toolhead machines fill it |
+| the G-code offset | machine-wide, `gcode_offset` | one interpreter |
+| input shaper | machine-wide, `shaper` (per axis) | the axes are shared; a per-carriage X shaper on IDEX is OPEN |
+| probe | machine-wide, `probes.<name>` | one probe per machine today; a per-tool probe on a tool changer is OPEN (no field reserved) |
+| axis limits, kinematics limits | machine-wide, `config` | from the config |
+
+### 3.3 Kinds and fields
+
+Every field is always present on the wire. "No value" is `null`; object
+types use no `skip_serializing_if`. So a delta can carry a null as a
+value, and a client never has to tell "absent" from "null".
+
+Each field has a **class**:
+
+* `live`: changes during operation;
+* `static`: fixed for a generation (config values);
+* `diagnostic`: never causes a send by itself (section 4.3);
+* `macro-only`: a macro can read it, but the published look lacks it
+  (section 7.5); in the schema with type and unit, `null` on the wire;
+* `reserved`: exists for machines not supported yet, with a stated value
+  until then (section 3.2).
+
+**M** marks a field a macro reads, after the renames of section 7.2.
+
+| id | kind | fields (class) | from today |
+|---|---|---|---|
+| `daemon` | daemon | `summary`, `session`, `last_error`, `queue_running`, `queue_pending`, `estop_latched` (live); `instance`, `version`, `started_wall` (static) | `summary`, `session`, `last_error`, `queue`. New: `estop_latched` and `started_wall` (UNIX seconds) |
+| `config` | config | `ok`, `file`, `errors` (live); `axes.<x/y/z>.min`, `.max` **M**; `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` **M** (static) | `config`; the static parts are new to the API |
+| `machine` | machine | `state` **M** (`disconnected`, `connected`, `configured`, `ready`, `faulted`, `shutdown`), `reason`, `release_in_s`, `fault_released`, `age_s` (live); `lock_hold_max_s`, `motor_position.<x/y/z>`, `mesh_correction` (diagnostic) | `machine.*` minus position, homed, devices; `machine_age_s`; `diagnostics.motor_position`, `diagnostics.mesh` |
+| `motion` | motion | `velocity`, `accel`, `square_corner_velocity` **M** (the limits in force: the config's, or lower ones set by `SET_VELOCITY_LIMIT`) (live); `last_move.cruise` **M** (macro-only) | new (`Machine::toolhead_limits`) |
+| `toolheads.t<n>` | toolhead | `id` (static); `name` (reserved: `null`); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan` (relations, `null` without one) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
+| `toolhead` | toolhead | the same fields as the active `toolheads.t<n>`; `id` names it (live) | view (section 3.2) |
+| `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
+| `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
+| `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target` (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
+| `fans.<name>` | fan | `duty` **M**, `forced` (live) | `fans[]` |
+| `sensors.<name>` | sensor | `temp` **M**, `fault` (live) | `sensors[]` |
+| `leds.<name>` | led | `kind` (static); `brightness`, `colors` (live) | `leds[]` |
+| `devices.<name>` | device | `board` (static); `link_failed`, `drivers_unreleased` (live); `clock_ppm`, `clock_uncertainty_us`, `clock_samples`, `link` (diagnostic) | `machine.devices[]`, `diagnostics.devices[]` |
+| `steppers.<name>` | stepper | `device`, `index` (static); `usteps`, `mm` (diagnostic) | `diagnostics.motors[]` |
+| `job` | job | `state` **M** (`none` without a job, else `idle`, `running`, `pausing`, `paused`, `cancelling`, `done`, `cancelled`, `failed`), then the other `JobStatus` fields, `null` without a job (live) | `job` |
+| `last_job` | job_report | `status`, `output`, `heaters` (live) | `last_job` |
+| `files` | files | `dir` (static); `files` (live: the list as of the daemon's last look; refreshed on its own upload or delete and on `files.list`) | `files.list` result |
+| `mesh` | mesh | `mesh`, `age_s` (live) | `mesh.get` |
+| `calibration.eddy` | eddy_calibration | the `EddyState` fields (live) | `eddy` |
+| `probes.<name>` | probe | `kind` (static); readings later (OPEN) | new |
+| `sim` | sim | `toolhead.<x/y/z>`, `can_bus_frames` (diagnostic; only with `--sim`) | `diagnostics.sim_toolhead`, `diagnostics.can_bus` |
+| `ext.<extension>` | ext | whatever the extension declares (section 7.6) | `ext` map |
+
+How a delta treats structured values:
+
+* The unit of change is a leaf path (`toolhead.live_position.x`). The
+  exception is the active-toolhead change of section 3.2, which sends
+  every selected field in full.
+* Arrays (`colors`, `output`, `files`, `errors`) are replaced whole.
+* Large, rarely read values (`mesh.mesh`, `last_job.output`) live in
+  objects a client subscribes to only on purpose.
+* `job.objects` stays a method: its polygons are large and fixed per job.
+
+### 3.4 Typed objects, generic wire; the document becomes a view
+
+The Rust side stays typed. There is one struct per kind in `kiseki-api`
+(module `objects`): `ToolheadObj`, `HeaterObj`, ..., reusing today's
+`HeaterState` etc. without the `name`, which moves into the id. An
+`Object` enum covers them all.
+
+There is **one builder function per kind**, for example
+`fn heater(&Status, name) -> HeaterObj`. The publisher calls it on its
+look. The macro reader calls it too (section 7.4), so the two paths
+produce the same data by construction. The `toolhead` view is the
+active member's object with its `id`; there is no separate builder.
+
+The publisher builds a `Model` (an ordered map from id to `Object`) from
+**the same look** it builds the document from today. Then:
+
+* **The model is primary; the state document is a view of it**
+  (decision 6). `StateDoc` is assembled from the model: collections back
+  into arrays, `toolhead` back into `machine.position` and
+  `machine.homed`, axes back into arrays. `state.get` and the `state`
+  topic keep working bit for bit while clients move over (section 9).
+* On the wire every object is plain JSON keyed by id. A generic client
+  needs only the schema (section 5). A typed client has types per kind,
+  checked against the fixture as today.
+
+The publisher's look gains three short readings: the limits in force
+(`Machine::toolhead_limits`), the input shapers (`Machine::shapers`) and
+the live G-code offset. It is unverified whether the first two can be
+taken under the lock `try_status` already holds; OM1 checks this and
+measures it.
+
+## 4. Reads
+
+### 4.1 Methods and topic
+
+| method | class | params | result |
+|---|---|---|---|
+| `objects.list` | read | `{}` | `{generation, objects: [{id, kind}]}` |
+| `objects.schema` | read | `{kinds?: [kind]}` | `{kinds: {kind: Schema}}` (section 5) |
+| `objects.get` | read | `{select}` | `{seq, generation, objects: {id: {...}}}` |
+| `objects.subscribe` | read | `{select, min_interval_s?}` | same as `objects.get`: the full current values of the selection, then deltas follow |
+| `objects.unsubscribe` | read | `{}` | `{}` |
+
+How `select` works:
+
+* It has the form `{id: null | [field path]}`.
+* The id `"*"` means every object, including ones added later in the
+  generation. `null` means every field.
+* An unknown id or field path is refused with `bad-request` naming it,
+  so a typo is never a silent empty subscription.
+* **One selection per connection** (DECIDED 2026-12-06: no duplicates on
+  the wire; a client multiplexes for itself). A new `objects.subscribe`
+  replaces the old one and answers with the full values of the new
+  selection.
+
+Notification, topic `objects`:
+
+```
+{"topic":"objects","data":{"seq":1234,"generation":3,
+  "changed":{"heaters.bed":{"temp":59.8,"duty":0.41},
+             "toolhead":{"live_position":{"x":120.0}},
+             "daemon":{"summary":"printing"}},
+  "added":[], "removed":[]}}
+```
+
+In `changed`, a structured field carries only its changed members. A
+leaf can be `null`, meaning the value is null now.
+
+* Objects in `added` arrive with all their selected fields in `changed`.
+* `removed` lists the ids that are gone (after a config reload).
+* A `generation` change always comes with the full `added` and
+  `removed` lists.
+
+### 4.2 Rates and coalescing
+
+* Deltas are computed on the publisher's existing pass (every 250 ms
+  and on a kick). Each connection is compared against what it was last
+  sent, per selected leaf. Nothing is added to the intake path or in
+  front of an `estop`.
+* A connection gets at most one delta per `max(0.25 s, min_interval_s)`.
+  The exception is a change of `daemon.summary`, `machine.state` or
+  `job.state`, which goes out at once (the rule the `state` topic has
+  today).
+* If a delta is still queued in the connection's outbox when the next
+  one is made, the two are **merged** (later values win), never dropped.
+  The outbox stays bounded (today's 1 MiB rule, unchanged) and no
+  change is lost; only intermediate values are.
+
+### 4.3 Diagnostics never cause a send (user decision 2026-12-03, kept)
+
+A field of class `diagnostic` is compared and remembered like the
+others, but a delta is **not** sent because of it alone. When a delta
+goes out for another reason, it carries the changed diagnostic fields of
+the same look. `objects.get` always returns them as of the last look.
+This is `same_but_time` applied per field instead of per document.
+
+### 4.4 First snapshot and ordering
+
+* `objects.subscribe` answers with the full selected values at model
+  sequence `seq`. Every later delta has a larger `seq`. On one
+  connection there is no gap and no overlap.
+* **An answer never precedes the state it caused** (today's rule):
+  1. the command thread refreshes with a waiting look before it answers;
+  2. the refresh queues the delta on every subscribed connection;
+  3. the response is queued after it, on the same outbox.
+
+  Every response carries the `seq` of the model at the moment it was
+  sent (a new optional field on `Response`), so a client can tell which
+  state it was answered in.
+* On reconnect there is no resume from a `seq`: the client subscribes
+  again and gets full values. A new `daemon.instance` (the `hello` has
+  it) means a restarted daemon. Events and the console start afresh;
+  ids stay.
+
+### 4.5 Streams stay streams
+
+Events and console lines are not state, so the `event` and `console`
+topics stay as they are. One addition, so that a client connecting late
+sees what happened: `console` replays its last 200 entries to a new
+subscriber, as `event` replays 500 (`log.get` pages the events). Both
+carry `seq`.
+
+## 5. Discovery and the single schema source (DECIDED 2026-12-06, decision 3)
+
+**The schema of each kind** (`objects.schema`) describes every field
+with:
+
+* `path`: the field path;
+* `type`: `number`, `integer`, `string`, `boolean`, `array` or `object`,
+  each nullable or not; the item type for arrays; the enum values for
+  closed strings;
+* `unit`: `mm`, `mm/s`, `mm/s^2`, `degC`, `fraction`, `s`, `Hz`, `ppm`,
+  `us`, and so on, or none;
+* `class`: as in section 3.3;
+* `doc`: one line.
+
+Each kind also lists `methods`: the methods that act on an object of
+that kind, and the parameter that names it (heater ->
+`heater.set_target {heater}`, job -> `job.pause`, ...).
+
+**Where it comes from:** the Rust types. `schemars` (MIT OR Apache-2.0)
+generates JSON Schema from the serde types, with the doc comments as
+descriptions. Unit and class are attributes on the fields. The daemon
+serves the schema it was built with; nothing is written twice by hand.
+The macro resolver walks the same schema (section 7.4).
+
+**The TypeScript check keeps working.** The fixture test also writes one
+instance of every kind, and every kind's schema, into `fixture.json`:
+
+* `schema-check.ts` compares the hand-written per-kind types with the
+  instances, as it does for `StateDoc` now;
+* `schema.test.ts` checks enum values against the schema's enums;
+* a Rust test checks that every kind has a schema, that every field has
+  a unit or an explicit "none", and that the schema's fields are the
+  struct's.
+
+## 6. Behaviour on fault, stop, host loss and restart
+
+| event | what clients see |
+|---|---|
+| machine fault, `estop` | a delta at once: `machine.state`, `daemon.summary`, `daemon.estop_latched`, the heaters' targets at 0 |
+| the publisher cannot take the machine lock (during homing) | machine-sourced fields keep their last values and `machine.age_s` grows (today's rule); daemon-sourced fields stay current |
+| device link lost, `no-device` | `devices.<name>.link_failed` is set; machine-sourced fields keep the last look with its age; the objects stay (same generation) |
+| the active toolhead changes (only once tool changing exists) | one delta with every selected field of `toolhead` in full, `id` included (section 3.2); each `toolheads.t<n>.active` that changed |
+| `session.reconnect` | values reset as the new machine comes up; same ids, same generation |
+| `config.reload` with a different config | a new `generation`; `added` and `removed` in the next delta; things whose names did not change keep their ids |
+| daemon restart | connections close; on reconnect there is a new `instance`; ids are unchanged for the same config |
+| slow client | its deltas merge in its outbox; more than 1 MiB behind, it is disconnected (today's rule) |
+
+The model adds no fault kinds. It reads nothing the publisher does not
+read today, apart from the three readings of section 3.4.
+
+## 7. One model for remote clients, extensions and macros
+
+### 7.1 The rule (DECIDED, user, 2026-12-06)
+
+> Macro names and object paths are the same wherever possible: a macro
+> name `printer.<id>.<field path>` is that object's field. Where the path
+> is the same, the data is the same: meaning, unit, type and enum values.
+> A macro name differs from the model only where a stated reason requires
+> it, and each such exception is listed with its reason (section 7.3).
+> Avoiding a rename of built macro names, or of a few dozen config lines,
+> is not such a reason.
+
+The only permitted difference is the **sampling moment**:
+
+* a macro reads live, on the command thread, when its expression is
+  evaluated;
+* the API reads the publisher's last look (at most 250 ms old while the
+  machine lock is free);
+* `config` values are folded into the macro at load.
+
+A field that is `null` in the model is an error when a macro reads it,
+with the reason as today ("the axis is not homed", "has no reading",
+"no input shaper on X", "no toolhead is active"). Arrays and whole
+structures are not macro values; only leaves are.
+
+Macro names for toolheads (section 3.2):
+
+* `printer.toolhead.<field>`: the active toolhead;
+* `printer.toolheads.t0.<field>`: toolhead 0;
+* `printer.toolheads.t<n>.<field>`: a toolhead by id.
+
+### 7.2 Every built macro name, renamed to the model's path
+
+The built names come from the code: `StateRef`
+(`kiseki-config/src/macros/expr.rs`), the resolver
+(`kiseki-config/src/macros/mod.rs`) and `StateView::read`
+(`kiseki-gcode/src/macros.rs`); `docs/user/09-macros.md` lists the same
+set. The new names follow from the toolhead shape of section 3.2.
+**R** marks a rename and **V** a value change. Both are user-visible:
+macros are built and documented, though nothing is promised
+(decision 5).
+
+| built macro name | new macro name = object path | change | why |
+|---|---|---|---|
+| `printer.position.<x/y/z/e>` | `printer.toolhead.position.<axis>` (macro-only) | **R** | the queued end is the active toolhead's |
+| `printer.now.position.<x/y/z>` | `printer.toolhead.live_position.<axis>` | **R** | live nozzle position, per toolhead |
+| `printer.homed.<x/y/z>` | `printer.toolhead.homed.<axis>` | **R** | homed flags, per toolhead |
+| `printer.state` | `printer.machine.state` | **R** | a bare root scalar cannot be an object field; values are the same six words (checked against `convert.rs`) |
+| `printer.job.state` | `printer.job.state` | **V**: `printing` becomes `running`; a console macro run during a paused job reads `paused`, not `none` | same path, so it must carry the model's data (choice 1, DECIDED (a), user, 2026-12-06) |
+| `printer.toolhead.velocity`, `.accel`, `.square_corner_velocity` | `printer.motion.velocity`, `.accel`, `.square_corner_velocity` | **R** | the limits are the planner's, machine-wide; under `toolhead` they would claim to be per toolhead |
+| `printer.last_move.cruise` | `printer.motion.last_move.cruise` (macro-only) | **R** | one planner queue, machine-wide |
+| `printer.config.extruder.filament_diameter`, `.nozzle_diameter` | `printer.toolhead.filament_diameter`, `.nozzle_diameter` | **R** | the extruder belongs to a toolhead; today's single extruder is toolhead 0's, so the values are equal; read at evaluation, no longer folded at load, because the active toolhead can change |
+| `printer.gcode_offset.<x/y/z>` | same | none | machine-wide, matches |
+| `printer.heaters.<n>.temp`, `.target` | same | none | |
+| `printer.fans.<n>.duty` | same | none | |
+| `printer.sensors.<n>.temp` | same | none | |
+| `printer.shaper.<x/y>.type`, `.frequency`, `.damping` | same | none; newly published | |
+| `printer.config.axes.<axis>.min`, `.max` | same | none | |
+| `printer.config.kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` | same | none | |
+
+New names that follow from the model, needing no rename: every field
+of `toolheads.t<n>` and `toolhead` (`printer.toolheads.t0.homed.z`,
+`printer.toolhead.active`, `printer.toolhead.heater`, ...), and, under
+choice 2, every other object field.
+
+**Where the renames land** (counted in the shipped configs
+`trident-manta-ebb36.kdl` and `ender3-skr-mini-eddy.kdl`):
+
+| old name | uses |
+|---|---|
+| `printer.homed.*` | 12 |
+| `printer.toolhead.velocity` | 12 |
+| `printer.toolhead.accel` | 4 |
+| `printer.last_move.cruise` | 4 |
+| `printer.job.state != "printing"` | 4 |
+| `printer.config.extruder.filament_diameter` | 5 |
+
+That is about 40 lines. `printer.state`, `printer.position`,
+`printer.now.position` and the rest appear only in docs and tests. Also
+touched: `docs/user/09-macros.md` and the tests of `kiseki-config` and
+`kiseki-gcode`.
+
+An old name gets a **load error naming the new one** ("`printer.homed.z`
+is now `printer.toolhead.homed.z`"). There are no aliases.
+
+### 7.3 Exceptions: macro names that differ from the model
+
+**None proposed.** Every built name maps onto an object path. Cases
+considered and rejected:
+
+* keeping `printer.homed.x` or `printer.state` as shorthands: no reason
+  beyond avoiding renames;
+* keeping the limits under `toolhead`: wrong for more than one
+  toolhead.
+
+Values that exist only on the macro side (`toolhead.position`,
+`motion.last_move.cruise`) are **not** exceptions. They keep the model's
+path, are reserved in the schema, and are `null` in the API
+(section 7.5). A future exception needs a row in this section with its
+reason.
+
+### 7.4 The reverse direction: every object field is readable from a macro (choice 2, DECIDED (a), user, 2026-12-06)
+
+Name resolution becomes generic:
+
+* At config load, the resolver checks `printer.<id>.<path>` against the
+  schema of the object's kind (section 5) instead of the closed
+  `StateRef` list. It knows a collection's ids from the config (the
+  toolheads: `t0` today).
+* The type of the expression comes from the schema. Enums are strings;
+  a nullable leaf can error at run time.
+* At evaluation, the macro reader calls the kind's builder (section 3.4)
+  on a live status and takes the leaf. `config` leaves are folded at
+  load as today.
+
+So every field of every kind is readable (`printer.heaters.bed.duty`,
+`printer.toolheads.t0.active`, `printer.daemon.estop_latched`, ...).
+
+The objects come from two places:
+
+* **The machine, interpreter and config**: built in `kiseki-gcode`.
+* **The daemon**: `daemon`, `files`, `last_job`, `calibration.eddy`,
+  the job's fields beyond `state`. These come through an `ObjectSource`
+  trait that `kiseki-printer` gives the command thread. It is read under
+  the daemon's own short state lock, never across a machine call. The
+  daemon is the only runner (one-shots use the same core), so this
+  source always exists.
+
+Dependencies: the object kinds live in `kiseki-api` (serde only, no
+I/O). `kiseki-config` gains a dependency on `kiseki-api` for the schema
+walk. That is a new edge, light, with no cycle: `kiseki-api` depends on
+no kiseki crate.
+
+**What is left of resolution order without shorthands.** A name has
+exactly one reading:
+
+* the first segment is a singleton id (`toolhead`, `motion`, `job`,
+  ...) or a collection word (`toolheads`, `heaters`, ...). The two sets
+  are disjoint by construction (singular `toolhead` against plural
+  `toolheads`), and a Rust test checks it;
+* after a collection word comes a name, which the config supplies;
+  after an id, a field path from the schema. A config name equal to a
+  field name is harmless, because the position decides;
+* `ext.<name>.<key>` is resolved at run time (section 7.6);
+* the old names of section 7.2 are a list of load errors, consulted
+  only when nothing else matched.
+
+Cost of choice 2: one trait and a schema walk in the resolver, about 400
+of OM1b's lines. With choice (b), only machine, interpreter and config
+objects; the daemon objects and `ObjectSource` are dropped (about 150
+lines less).
+
+### 7.5 Queued and macro-only values
+
+The publisher's look sees executed state. These come from the command
+thread's interpreter and queue, which the publisher cannot read
+consistently:
+
+| field | why macro-only | when published |
+|---|---|---|
+| `toolheads.t<n>.position.<x/y/z/e>` (and `toolhead.position`) | queued end in G-code coordinates: needs the running interpreter (the console's or the job's) | OPEN: when the command thread hands its interpreter's pose to the publisher after each command (no slice planned) |
+| `motion.last_move.cruise` | per interpreter (in a job, "no move yet" until the job's first move) | OPEN, as above |
+
+Both are in the schema with class `macro-only`, so the names are
+reserved and consistent, and the API returns `null` for them.
+
+### 7.6 Extensions
+
+* The Python `printer` object (extensions-proposal section 3) reads the
+  same objects through `objects.subscribe`:
+  `p.objects["heaters.bed"].temp`, with `p.heaters["bed"]` and
+  `p.toolhead` as sugar for the same ids (DECIDED 2026-12-06,
+  decision 4).
+* Each extension publishes one object, `ext.<name>`. Its fields are set
+  with `ext.state.set {key: value}` (extensions-proposal 5.3).
+  `ext.register` may declare a schema for them (type, unit, class);
+  without one the fields are `untyped` in the schema.
+* **From a macro**, `printer.ext.<name>.<key>` cannot be checked at
+  config load, because extensions register after the config loads. It
+  is resolved at evaluation:
+  * a number, string or boolean value is returned;
+  * an unknown extension or key, `null`, or an array or object value is
+    a run-time error;
+  * a declared schema's type is enforced.
+
+### 7.7 User choices (DECIDED (a) on all three, user, 2026-12-06)
+
+1. **The job state words.** (a) The macro takes the model's words:
+   `running` instead of `printing`, and a console macro sees the job's
+   real state (`paused`, ...). (b) The model takes the macro's
+   `printing` in `job.state`; that changes the API, the web page and the
+   journal file's stored states. **DECIDED (a)** (user, 2026-12-06): four config lines
+   change instead of a wire value and a file format, and macros learn
+   about `paused`.
+2. **Macro reach.** (a) Every field of every object is readable from a
+   macro, resolved through the schema; the daemon supplies its objects
+   through `ObjectSource`. (b) Only the machine, interpreter and config
+   objects (the toolheads included). **DECIDED (a)** (user, 2026-12-06): the rule then
+   holds both ways with no exceptions to remember, for one trait.
+3. **Toolhead ids.** (a) `toolheads.t<n>` by tool number, with a config
+   name (when one exists) in the field `name`. (b) Keyed by a config
+   name, which the config cannot give today, so toolhead 0 would have no
+   predictable id. (c) A bare index (`toolheads.0`), which needs
+   brackets in macros. **DECIDED (a)** (user, 2026-12-06): it matches `T<n>`, is
+   predictable on every printer and is an identifier.
+
+### 7.8 The test that enforces the rule
+
+The full test is in OM1b, after the generic resolver. Until then OM1
+has a weaker form: every name the closed resolver accepts is a schema
+path of the same type, and `printer.job.state` gives the model's words.
+The full test is in `kiseki-printer/tests`, virtual time, generated from
+the types, with no hand-kept table:
+
+1. Walk the schema of every kind and list every leaf path, for a
+   simulated printer whose config has every kind (Trident on `--sim`
+   with a chamber sensor, an LED and input shapers). Include
+   `toolheads.t0` and `toolhead`.
+2. For each leaf, build `printer.<id>.<path>`. It must resolve through
+   the config loader with the schema's type.
+3. With the machine idle (so live and published values agree), evaluate
+   it in a macro. It must equal the same leaf in `objects.get` of that
+   moment, or both must be null/error. Enum values must be in the
+   schema's list.
+4. `macro-only` leaves must resolve and evaluate, and be `null` in
+   `objects.get`. `reserved` leaves must have their stated value.
+5. `printer.toolhead.<leaf>` equals `printer.toolheads.t0.<leaf>`
+   (`t0` is the active one).
+6. In `kiseki-config`: any `printer.` name that is not a schema path is
+   a load error, and each old name's error names its new name.
+7. A Rust test: singleton ids and collection words are disjoint.
+
+The active-toolhead switch (one full delta) cannot be driven on a real
+config yet. It is tested on the model builder with a synthetic status
+holding two toolheads: switching the active one gives one delta with
+every selected field of `toolhead`, and `active` is true on the one
+named by `toolhead.id`.
+
+## 8. Versioning (DECIDED 2026-12-06, decision 5: option b)
+
+`api` is 0 and **nothing is promised** until a test version is tagged,
+as for `PROTOCOL_VERSION`. Clients ignore kinds, fields, enum values and
+methods they do not know. `objects.schema` describes what this build
+serves; `daemon.version` names the build.
+
+## 9. Migration without a flag day
+
+| step | what moves | what keeps working |
+|---|---|---|
+| OM0 | the macro renames and the job state words of section 7.2 (`kiseki-config`, `kiseki-gcode`, shipped configs, `docs/user/09-macros.md`); old names are load errors naming the new ones | everything else; the API is untouched |
+| OM1 | the model (toolheads included), `objects.*`, topic `objects`, console replay, `seq` on responses, the new readings and static fields | `state.get` and topic `state` (built from the model), every existing method |
+| OM1b | macros resolve through the model's schema (`printer.toolheads.t0.*` and every other field); `ObjectSource`; the rule test | macro names as renamed in OM0 |
+| OM2 | the `web/` control and calibration pages, `kiseki-cli status` and `tui` read objects | the `state` topic, for anything not moved |
+| later | the `state` topic is retired once no client in the repo subscribes to it (a bean then; decision 6); `state.get` stays as a one-shot snapshot | |
+
+Methods that return parts of the state today (`files.list`, `mesh.get`)
+stay; their objects are the subscribable form.
+
+## 10. Testing, costs, slices
+
+**Tests (virtual time, `kiseki-printer/tests`, through `LocalClient`):**
+
+* **consistency:** at 40 instants of a heated print with homing, a
+  fault and a recover, the subscription's snapshot with every delta
+  applied equals `objects.get "*"` of the same look. The model's view
+  of `StateDoc` equals the document the old code built; the old code is
+  kept as a test oracle for one slice.
+* **ordering:** for `gcode.run M104`, `machine.home` and `estop`, the
+  delta carrying the change arrives before the response, and the
+  response's `seq` is at least the delta's.
+* **diagnostics:** idle for 10 s, no delta is sent for diagnostic fields
+  alone, while `objects.get` shows them growing.
+* **generation:** a config reload that renames a fan gives `removed` and
+  `added`; one that changes only a speed keeps the ids and the
+  generation.
+* **selection:** an unknown id or path is refused; `"*"` picks up added
+  objects; `min_interval_s` thins; a slow client's deltas merge and its
+  outbox stays bounded.
+* **toolheads:** `toolhead.id` is `"toolheads.t0"`, and
+  `toolheads.t0.active` is true also while faulted and released. The
+  synthetic two-toolhead switch is in section 7.8.
+* **macro rule:** section 7.8.
+* **determinism:** the same seed gives the same sequence of deltas.
+
+Other tests:
+
+* `kiseki-api`: round trips, and the fixture with every kind and its
+  schema.
+* `web/`: a vitest unit test of the delta store (snapshot plus deltas
+  gives the expected values, including a full active-toolhead delta),
+  and `npm run check` on the per-kind types.
+
+**Costs (unmeasured unless stated):** host only; nothing on the
+devices.
+
+* Per publisher pass: building the model (about the allocations of
+  today's document; `toolhead` is a copy of one small object) plus a
+  leaf-by-leaf compare for each subscribed connection. Estimated at tens
+  of microseconds on a Pi 5 with a handful of clients. To be measured by
+  an hwtest bean with OM1 (publisher pass time with 4 subscribers
+  during a print).
+* RAM: the last-sent values per connection, a few KB each, at most 64
+  connections.
+* Wire: a heater-only change is about 100 bytes instead of the whole
+  document (several KB) every 250 ms.
+* Build: `schemars` adds compile time; not measured.
+
+**Slices** (each lands on its own; the order of all of slice 4 is in
+the front-door proposal, section 9):
+
+| slice | content | crates | size |
+|---|---|---|---|
+| **OM0** macro renames | the renames and value change of 7.2; load errors naming the new names; the shipped configs; user guide 09 | `kiseki-config` (80), `kiseki-gcode` (60), configs (about 40 lines), docs, tests (120) | about 300 |
+| **OM1** model and reads | object types (axes as members, toolheads and the `toolhead` view, `motion`), one builder per kind, `Model` from the same look plus the three new readings, the document as a view, `objects.list/get/schema/subscribe/unsubscribe`, topic `objects` with leaf deltas and the full active-toolhead delta, the diagnostics rule per field, console replay, `seq` on responses, `started_wall`, static config fields and `max_target`, the config name check, the schema via `schemars` in the fixture, the weak rule test | `kiseki-api` (800), `kiseki-printer` core (700), `kiseki-machine` (look readings, 40), `kiseki-config` (30) | about 1600 with tests |
+| **OM1b** macros through the model | the generic resolver over the schema, macro reads through the builders, `ObjectSource` from the daemon, `printer.ext.*` at run time, the rule test of 7.8 | `kiseki-config` (200), `kiseki-gcode` (200), `kiseki-printer` (100), tests (250) | about 750 |
+| **OM2** clients move | a delta store in `web/src/lib/api`; the control and calibration pages on objects; per-kind TS types checked against the fixture; `kiseki-cli` status and tui on objects | `web/` (600), `kiseki-cli` (200) | about 800 |
+| **OM3** extensions publish | `ext.<name>` objects from `ext.state.set`, declared schemas; the Python `printer` object on `objects.subscribe` | with the extension host slices of extensions-proposal | own bean when that work starts |
+
+Hardware: the multi-toolhead shape has nothing to test on hardware until
+tool changing exists. The Trident's second toolhead would be its first
+case (no bean now).
+
+## 11. Decisions (DECIDED by the user, 2026-12-06)
+
+Numbers 7 and 8 are in
+[daemon-front-door-proposal.md](daemon-front-door-proposal.md),
+section 10.
+
+1. **Reopen decision 3: build an object model now.** DECIDED (a):
+   typed objects keyed by config name, built from the same look as
+   today's document; the document becomes a view of the model;
+   per-object subscriptions with field deltas.
+2. **Object naming.** DECIDED (a): plural collections plus the config
+   name (`heaters.bed`), singletons bare, extensions under `ext.<name>`.
+   The macro language follows the rule of section 7.1 (DECIDED,
+   2026-12-06): the same names wherever possible, the same data
+   wherever the path is the same, exceptions only with a stated reason.
+3. **Schema source and discovery.** DECIDED (a): JSON Schema derived
+   from the Rust types (`schemars`), served by `objects.schema` and
+   written into the fixture.
+4. **One model for extensions and remote clients.** DECIDED (a): the
+   same objects and ids; extensions publish `ext.<name>`; macros follow
+   section 7.
+5. **Stability while `api` is 0.** DECIDED (b): nothing is promised
+   until a test version is tagged.
+6. **The state document's future.** DECIDED (a): `state.get` stays as a
+   snapshot built from the model; the `state` topic is retired once no
+   client in the repo uses it.
+
+One selection per connection is accepted as designed (user, 2026-12-06).
+The model is shaped for more than one toolhead (user, 2026-12-06;
+section 3.2): a toolhead collection, the active toolhead and toolhead 0
+in the model and the macro language, and `active` on every toolhead.
+
+OPEN:
+
+* the modal G-code state (a later `gcode` object);
+* publishing `toolhead.position` and `motion.last_move.cruise`;
+* probe readings; a per-tool probe and a per-carriage shaper on
+  multi-toolhead machines;
+* whether `files` should rescan the directory on a timer.

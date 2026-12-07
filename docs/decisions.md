@@ -315,8 +315,26 @@ history at revision `d90c92ab`.
 - OS threads on `kiseki-time` with synchronous sockets; no async runtime
   (user, 2026-11-30).
 - Own JSON envelope over a Unix socket and a loopback WebSocket; typed
-  methods and one typed state document; a generic object model waits for
-  the extension work (user, 2026-11-30).
+  methods (user, 2026-11-30).
+- State is published as an object model: typed objects named by collection
+  and config name (`heaters.bed`), per-object subscriptions with field
+  deltas, one selection per connection, a schema derived from the Rust
+  types and served at run time. The state document is a view of it. This
+  replaces the 2026-11-30 deferral of the object model (user, 2026-12-06;
+  `docs/api-object-model-proposal.md`).
+- One model for remote clients, extensions and macros: macro names and
+  object paths are the same wherever possible (`printer.<id>.<field>` is
+  that object's field), and where the path is the same the data is the same
+  (meaning, unit, type, values; only the sampling moment may differ). A
+  macro name differs only where a stated reason requires it; each exception
+  is listed with its reason in `docs/api-object-model-proposal.md`, and
+  avoiding a rename of built names is not such a reason (user, 2026-12-06).
+- The model and the macro names are shaped for more than one toolhead: a
+  toolhead collection, the active toolhead and toolhead 0 both exposed, and
+  an `active` flag on every toolhead, of which several may be true (user,
+  2026-12-06).
+- No API stability promise while `api` is 0, until a test version is
+  tagged (user, 2026-12-06).
 - One serialised command queue for everything that changes the machine;
   the emergency stop runs outside it.
 - Nothing is re-energised or released without the user: `recover` and
@@ -330,6 +348,11 @@ history at revision `d90c92ab`.
 - Network: Unix socket by file mode, loopback TCP with a WebSocket `Origin`
   check, no authentication yet; a non-loopback bind only on purpose (user,
   2026-11-30).
+- Remote access assumes a trusted intranet: no TLS; a non-loopback bind
+  requires a token (named tokens in a file), loopback may, the Unix socket
+  never does. The monitor stays a separate tool; the daemon reverse-proxies
+  its web feed on its own port (user, 2026-12-06;
+  `docs/daemon-front-door-proposal.md`).
 - Console lines during a print run between job lines under an allow-list
   (heater and fan changes, reads, feed and flow factors, LEDs, the G-code
   offset); moves, homing, modal changes and waits are refused (user,

@@ -270,7 +270,8 @@ and, for the monitor page, `kiseki-monitor --web` (`/ws`, `/history`).
 The daemon serves the app's files; the monitor page takes the monitor's
 address from a setting (default: same host, port 8765). The HTTP and
 static-file code moves from `kiseki-monitor/src/web.rs` into a small
-shared crate, `kiseki-httpd`. One front door for both is slice 4.
+shared crate, `kiseki-httpd`. One front door for both is slice 4
+(designed, accepted 2026-12-06: [daemon-front-door-proposal.md](daemon-front-door-proposal.md)).
 
 ## 5. Jobs
 
@@ -371,7 +372,7 @@ including tests.
 | **1. Smallest daemon, simulator** | core (session, command queue, intake, publisher), state document, `gcode.run`, `machine.home/enable/disable/recover`, `job.start/pause/resume/cancel` from a file in the data directory, `estop`, topics `state`/`event`/`console`/`job`; Unix socket and WebSocket servers with the Origin check; the tap started as today; `kiseki-cli --daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop`; web route `#/control` (state, console, start/pause/cancel, stop button); virtual-time tests | new `kiseki-api` (600), `kiseki-daemon` (2800), `kiseki-httpd` (400, mostly moved); `kiseki-machine` telemetry (tap across sessions, 80); `kiseki-monitor` (uses `kiseki-httpd`); `kiseki-cli` (350); `web/` (900) | about 5000 |
 | **2. Real devices and lifecycle** | bring-up retry in `no-device`, `session.reconnect`, config reload and `SIGHUP`, signals, real-time priority as the CLI, longest machine-lock hold counter, estop latency test; systemd unit example; hardware test entries (bring-up, estop latency, unplug and reconnect, daemon kill) | `kiseki-daemon` (900), `kiseki-machine` (100), docs, `docs/hardware-test-queue.md` | about 1200 |
 | **3. Files and console during a print** | upload/delete, job journal and `interrupted`, `Job` line injection (console lines between job lines and while paused), immediate heater and fan changes during a print | `kiseki-daemon` (700), `kiseki-gcode` job (300), `kiseki-api` (150), `web/` (500) | about 1700 |
-| **4. One front door, remote access** | token authentication for non-loopback binds, the monitor's stream reachable through the daemon's port (proxy or attach, to be designed then), full control page (jog, temperatures, homing, files) | `kiseki-daemon`, `kiseki-httpd`, `kiseki-monitor`, `web/` | about 2500 |
+| **4. One front door, remote access** | token authentication for non-loopback binds, the monitor's stream reachable through the daemon's port (proxy or attach, to be designed then), full control page (jog, temperatures, homing, files); re-planned 2026-12-06 with the API object model first: [api-object-model-proposal.md](api-object-model-proposal.md), [daemon-front-door-proposal.md](daemon-front-door-proposal.md) (design accepted 2026-12-06, not built) | `kiseki-daemon`, `kiseki-httpd`, `kiseki-monitor`, `web/` | about 2500 |
 | **5. Seams made real** | G-code dispatch table (first user: G-code macros once the expression language is decided), `ext` state, API namespace registration, host-written config overlays for calibration results | `kiseki-daemon`, `kiseki-gcode`, `kiseki-config` | own proposal first |
 
 Slice 1 lands as two branches to keep them small: `kiseki-httpd` moved out
@@ -398,6 +399,9 @@ All eight were decided on 2026-11-30 as recommended: (a) in every case.
    work; (b) the generic object tree first. **Recommend (a):** nothing
    needs the tree until extensions publish state; a reserved `ext` map
    keeps the door open.
+   (Revisited 2026-12-06 at the user's request:
+   [api-object-model-proposal.md](api-object-model-proposal.md) proposes
+   the object model now; DECIDED by the user 2026-12-06, its decision 1.)
 4. **Files and the single job in the daemon core.** (a) a minimal flat
    file store and one job at a time are core; job queue, history and
    webcams stay out; (b) keep all of it out of core as the older design

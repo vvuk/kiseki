@@ -45,6 +45,8 @@ declared API instead.
    Extensions can declare front-end commands.
 
 - Object state is published generically (object model), not per-feature.
+  (Designed: [api-object-model-proposal.md](api-object-model-proposal.md),
+  accepted 2026-12-06, not built.)
 - Clean break from Moonraker; a compatibility shim is possible later.
 - Front-end wire format: OPEN.
 - Web and touchscreen front ends are separate programs using the front-end
