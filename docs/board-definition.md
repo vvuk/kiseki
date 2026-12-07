@@ -65,7 +65,8 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | `chip`, `reference-clock` (each once) | an eddy-current probe fitted to the board, at most one; "On-board eddy probe" below |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
 
-Names may not contain `.`, `:` or `@`.
+Names may not be empty or contain `.`, `:`, `@`, `"` or a control
+character (the same rule as a printer config's names).
 
 Unknown nodes and properties are errors, not warnings, so that typos are
 caught. A newer `format-version` is how the vocabulary grows.

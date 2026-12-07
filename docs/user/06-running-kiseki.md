@@ -649,9 +649,29 @@ echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
 ```text
 {"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini-test-fixture","instance":"...","methods":[...]}
 > {"id":1,"method":"gcode.run","params":{"line":"M114"}}
-{"id":1,"result":{"output":["X:50.0000 Y:50.0000 Z:3.9991 E:0.0000"],"machine":"ready (motors enabled)"}}
+{"id":1,"result":{"output":["X:50.0000 Y:50.0000 Z:3.9991 E:0.0000"],"machine":"ready (motors enabled)"},"seq":412}
 > {"id":2,"method":"subscribe","params":{"topics":["state"]}}
 ```
+
+The published state is also a set of named objects: one per configured
+thing (`heaters.bed`, `fans.part`, `toolheads.t0`) and a few singletons
+(`daemon`, `machine`, `motion`, `toolhead` for the active toolhead, `job`,
+...). `objects.list` lists them, `objects.schema` describes every field
+with its type, unit and class, and `objects.get` reads a selection: an
+object id with `null` for every field or a list of field paths.
+`objects.subscribe` answers with the selection's values and then sends
+only what changed, on the `objects` topic (at most every 0.25 s, or
+`min_interval_s`; diagnostic figures such as clock samples never cause a
+message by themselves):
+
+```text
+> {"id":3,"method":"objects.subscribe","params":{"select":{"heaters.bed":["temp","target"],"toolhead":["live_position"]}}}
+{"id":3,"result":{"seq":413,"generation":1,"objects":{"heaters.bed":{"target":0.0,"temp":22.0},"toolhead":{"live_position":{"x":50.0,"y":50.0,"z":3.9991}}}},"seq":413}
+{"topic":"objects","data":{"seq":415,"generation":1,"changed":{"heaters.bed":{"temp":22.4}},"added":[],"removed":[]}}
+```
+
+Every answer carries `seq`, the state it was given in. A new `generation`
+means a reloaded config changed the set of objects (`added`, `removed`).
 
 The API is not stable yet (`"api":0`). The message types are defined in
 `crates/kiseki-api` and described in

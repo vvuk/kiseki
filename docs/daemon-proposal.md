@@ -457,6 +457,11 @@ The older text is left in place; this list says what would change.
 
 ## 12. Slice 1 as built (2026-11-30, ksk-7chf)
 
+(Since slice 4's OM1, 2026-12-07, the publisher builds an object model
+first and the state document is a view of it; `objects.*` and the
+`objects` topic read the model:
+[api-object-model-proposal.md](api-object-model-proposal.md) section 9.)
+
 Crates: `kiseki-api` (wire types, fixture), `kiseki-daemon` (`core`,
 `server`, `files`, the `kiseki-daemon` binary), `kiseki-httpd` (moved out
 of the monitor). Clients: `kiseki-cli --daemon [SOCK] ...`

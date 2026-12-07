@@ -266,7 +266,7 @@ struct ObjSub {
 
 /// The object model of the last build. `values` (every object as JSON) is
 /// computed lazily: a pass with no object subscriber or reader never pays
-/// for it (`docs/api-object-model-proposal.md` note 11 / hwtest 301).
+/// for it (`docs/api-object-model-proposal.md` note 11 / hwtest 307).
 struct Built {
     model: Model,
     values: OnceLock<BTreeMap<String, Value>>,

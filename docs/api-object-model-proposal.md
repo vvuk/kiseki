@@ -1,6 +1,7 @@
 # Remote API object model: proposal
 
-Status: **design accepted, not built.** Decisions 1 to 6 were DECIDED
+Status: **design accepted; OM0 and OM1 built on the simulator** (section
+9, "As built"); OM1b, OM2 and OM3 not built. Decisions 1 to 6 were DECIDED
 by the user on 2026-12-06 (section 11). The same day the user decided
 the naming rule between macros and the model (section 7.1) and asked for
 the model to be shaped for more than one toolhead (section 3.2). The
@@ -297,8 +298,11 @@ leaf can be `null`, meaning the value is null now.
 
 * Objects in `added` arrive with all their selected fields in `changed`.
 * `removed` lists the ids that are gone (after a config reload).
-* A `generation` change always comes with the full `added` and
-  `removed` lists.
+* A `generation` change comes with the full `added` and `removed` lists,
+  for the connection's selection: a connection whose selection does not
+  touch an id that came or went gets no delta, and does not learn the new
+  generation until its next change (per-selection lists, not a global
+  rebroadcast).
 
 ### 4.2 Rates and coalescing
 
@@ -388,7 +392,7 @@ instance of every kind, and every kind's schema, into `fixture.json`:
 | event | what clients see |
 |---|---|
 | machine fault, `estop` | a delta at once: `machine.state`, `daemon.summary`, `daemon.estop_latched`, the heaters' targets at 0 |
-| the publisher cannot take the machine lock (during homing) | machine-sourced fields keep their last values and `machine.age_s` grows (today's rule); daemon-sourced fields stay current |
+| the publisher cannot take the machine lock (during homing) | machine-sourced fields keep their last values and `machine.age_s` grows (today's rule); daemon-sourced fields stay current. A subscriber does not see `machine.age_s` grow while homing holds the machine lock, because it is `diagnostic` (it never sends alone); anything machine-sourced is unchanged at the same time, so nothing else sends either. A stale-reading client should use `objects.get` or its own timer. |
 | device link lost, `no-device` | `devices.<name>.link_failed` is set; machine-sourced fields keep the last look with its age; the objects stay (same generation) |
 | the active toolhead changes (only once tool changing exists) | one delta with every selected field of `toolhead` in full, `id` included (section 3.2); each `toolheads.t<n>.active` that changed |
 | `session.reconnect` | values reset as the new machine comes up; same ids, same generation |
@@ -683,6 +687,115 @@ section 7.2 are in, nothing else:
   OM1b with the generic resolver.
 * A macro that still compares `printer.job.state` with `"printing"`
   loads and is then always unequal; nothing warns about the literal.
+
+**As built: OM1** (bean ksk-sg3o). The model, its reads and the topic
+are in; the state document is a view of the model. Where it differs from
+the design above, and why:
+
+* **Where things are.** `kiseki-api/src/objects.rs`: one struct per kind
+  (`DaemonObj`, `ToolheadObj`, `HeaterObj`, ...), the `Object` enum,
+  `Model` with `Model::state_doc` (the document as a view), the schema
+  walk, and the pure delta functions (`project`, `diff`, `merge`,
+  `compute_delta`, `ObjectsDelta::absorb`). `kiseki-printer/src/model.rs`:
+  one builder per kind from the publisher's look (`Statics` holds what the
+  config fixes: names, `max_target`, axis and kinematics limits, the
+  toolhead statics). `core.rs`: `Shared::refresh` builds the model, then
+  the document from it, then the deltas (`push_objects`).
+* **The three readings** (section 3.4). `Machine::toolhead_limits` and
+  `Machine::shapers` read fields of the machine's inner state, the same
+  lock `try_status` takes. `Status` gained `limits` and `shapers`, filled
+  inside `status_of` under that one lock: no extra lock, nothing added to
+  the intake path or in front of an emergency stop. The live G-code offset
+  was already read by the publisher (`GcodeOffset::get`, its own short
+  lock). The cost of the pass is not measured (hwtest 307).
+* **The config name check** (section 3.1). `kiseki-config` refused `.`,
+  `:` and `@` in names (through `kiseki_kdl::name_arg`) but not `"` or
+  control characters. `name_arg` now refuses those too; it is shared by
+  printer configs and board files, so a board name follows the same rule.
+* **Which objects.** Every kind of section 3.3 except `ext.<name>` (no
+  extensions yet). `probes.<name>` exists for the eddy probe only (the
+  switch probe has no config name). `calibration.eddy` exists when the
+  config has an eddy probe. **`sim` always exists**, every field `null`
+  without `--sim`: a set that changed with the session would change the
+  generation on every bring-up, which section 3.1 rules out.
+* **Nullability.** Values that come from the machine are `null` while no
+  machine is up (and before its first look): `machine.state`, heater
+  `target`/`duty`, `fans.*.duty`, `motion.*`, `shaper.*.type`, ... The
+  document view takes "no machine" from `machine.state == null`.
+* **Classes that differ from section 3.3.** `machine.age_s` and
+  `mesh.age_s` are `diagnostic`, not `live`: they change on every pass and
+  would otherwise send a delta every 250 ms (the `state` topic ignores
+  `machine_age_s` the same way). `machine.clock_samples` (the
+  document's `diagnostics.clock_samples`) is a `machine` field.
+  `toolhead.id` is `static` (one `ToolheadObj` struct is shared by the
+  view and the collection, and the id is fixed for a generation), where
+  section 3.3 called the view's `id` live; a `static` field still counts
+  as non-diagnostic, and the active-toolhead switch sends the whole view
+  (`id` included), so nothing is lost.
+* **Units.** Every field and member has `x-unit` (`none` included);
+  `mixed` is allowed only on a structured value whose members carry their
+  own (checked by a test). Members of an array's items are not listed in
+  the schema (an array is replaced whole).
+* **Rates.** Deltas go out on the publisher's pass, at most one per
+  `max(0.25 s, min_interval_s)` (`min_interval_s` 0 to 86400), at once on
+  a new generation or a change of `daemon.summary`, `machine.state` or
+  `job.state`, and a refresh made to answer a command forces the delta of
+  **the connection being answered** (`refresh(wait, client)`: the command
+  thread after its operation, the intake after a halt or `queue.clear`),
+  so that answer's delta is queued before the answer that follows it.
+  Other subscribers keep their interval: a script streaming one client's
+  commands no longer feeds every subscriber. Urgent changes (a new
+  generation, `daemon.summary`, `machine.state`, `job.state`) still go to
+  everyone at once.
+* **`seq` on responses** is the sequence number of the last model stored
+  (written atomically with it in `store_model`: an answer built from a
+  newer model can never read an older `seq`, and one connection's `seq`
+  never goes backwards); the answer to `objects.subscribe` carries its
+  snapshot's. A response made outside the core (the server's "too many
+  connections") has none.
+* **Answers from the intake.** `estop` and `queue.clear` refresh before
+  answering, so their answer never precedes the `daemon.estop_latched` or
+  `daemon.queue_pending` delta (the latch and the queue are daemon-sourced,
+  so `queue.clear` needs no machine look and nothing waits on the machine
+  lock; an `estop` with no machine has no lock to wait for, and after a
+  halt the abort flag has released it). Job pause/resume/cancel answer
+  "the request is taken" on the intake before the runner acts; the
+  `job.state` delta follows the runner's next look (up to its interval
+  later), which is the state the request actually caused, so an answer
+  ahead of that async change is not an ordering violation.
+* **The outbox** (`server.rs`) merges a new delta into the last queued one
+  unless a response was queued after it (so a delta never overtakes an
+  answer, and never folds into a snapshot that an `objects.subscribe`
+  answer has replaced). The in-process `LocalClient` does not merge.
+* **`subscribe {topics: ["objects"]}`** is refused (`bad-request`): the
+  topic is started by `objects.subscribe`.
+* **The toolhead view with nothing selected** (all fields `null`) is in
+  the builder but cannot happen yet; the switch of the active toolhead is
+  tested on a synthetic two-toolhead config in `model.rs`.
+* **`files`** is listed when the files thread starts, after every
+  `files.list` and `files.delete`, and after an upload.
+  `daemon.started_wall` is set by the `kiseki-printer` binary
+  (`DaemonOptions::started_wall`), `null` in tests.
+* **Not in OM1** (beans): the `console` topic's replay of its last 200
+  entries (section 4.5) and the publisher pass measurement. The old
+  document assembly is kept as a test-only oracle
+  (`Shared::doc_direct`, feature `test-hooks`): every refresh compares the
+  view with it from the same inputs; it is to be removed after one slice.
+* **Tests.** `kiseki-api`: schema per kind with unit and class, schema
+  paths equal to each struct's fields, the weak macro rule (every name the
+  closed resolver accepts is a model path of the same type), delta and
+  merge functions, the fixture with every kind and its schema.
+  `kiseki-printer/tests/objects.rs` (virtual time, simulator): snapshot
+  plus deltas equals `objects.get "*"` through homing, moves, limits, the
+  offset, a fan, an emergency stop and a recover, with the document view
+  equal to the oracle; the answer never before its delta (`M104`,
+  `machine.home`, `estop`); diagnostics alone send nothing for 10 s; a
+  reload renaming a fan is a new generation with `added`/`removed`, one
+  changing a speed is not; selection refusals, replace, unsubscribe and
+  `min_interval_s`; the toolhead view while faulted and released; the
+  same seed gives the same deltas. `server.rs`: the outbox merge. Web:
+  per-kind TypeScript types against the fixture's instances, the schemas
+  in `schema.test.ts`.
 
 ## 10. Testing, costs, slices
 

@@ -503,6 +503,12 @@ an extended G-code macro ("Macros" below).
 
 Decided by the user 2026-12-02 (ksk-xnrj).
 
+A name is not empty and contains no `.`, `:`, `@`, `"` or control
+character: the reference syntax uses the first three, and a name becomes
+part of an API object id (`heaters.bed`) and of a macro name
+(`printer.heaters.bed.temp`; `docs/api-object-model-proposal.md` section
+3.1). Anything else is refused at load.
+
 Every named top-level node of a printer config shares one namespace, so
 a name alone says which object it is. After include/replace/remove
 layering (a node of the same type and name in a later layer replaces the

@@ -344,7 +344,7 @@ it runs in virtual time in the tests. It has five threads:
 |---|---|
 | command | Everything that changes the machine: console lines, typed calls and the print job, one at a time. |
 | intake | Takes requests from the server. Answers reads and the immediate commands itself and queues the rest for the command thread. |
-| publisher | Rebuilds the state document and pushes it and the events to subscribers. |
+| publisher | Rebuilds the object model and the state document (a view of the model) and pushes them, as deltas and as the document, and the events to subscribers. |
 | files | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
 | journal writer | Writes the job journal to disk. |
 
@@ -384,13 +384,26 @@ the commands that are waiting.
 
 ### State and sessions
 
-**State.** There is one typed state document. It is rebuilt at least every
-250 ms and after every command, and pushed to the subscribers of the
-`state` topic. Events, the shared console and job progress are further
-topics. The publisher never waits for the machine lock
-(`Machine::try_status`). During a long operation such as a homing approach
-the document still advances, and `machine_age_s` gives the age of its
-machine part.
+**State.** Everything published is an **object model**: one object per
+configured thing (`heaters.bed`, `fans.part`, `toolheads.t0`, ...) plus
+singletons (`daemon`, `machine`, `motion`, `toolhead`, `job`, ...), each
+of a kind with a fixed set of fields
+([`docs/api-object-model-proposal.md`](../api-object-model-proposal.md)).
+The kinds are structs in `kiseki-api` (`objects.rs`); the model is built
+from the publisher's look by one builder per kind (`model.rs`) at least
+every 250 ms and after every command. The typed state document is a view
+of the model (`Model::state_doc`) and goes to the subscribers of the
+`state` topic as before. `objects.get` reads any subset by id and field
+path; `objects.subscribe` sends the full values once and then per
+connection only what changed (topic `objects`), never for diagnostic
+fields alone, and queued before the answer to the command that caused it.
+`objects.schema` describes every field with type, unit and class, derived
+from the Rust types with `schemars`. Events, the shared console and job
+progress are further topics. The publisher never waits for the machine
+lock (`Machine::try_status`, which also returns the limits in force and
+the input shapers). During a long operation such as a homing approach the
+model still advances, and `machine.age_s` (the document's
+`machine_age_s`) gives the age of its machine part.
 
 **Sessions.** The command thread brings the machine up through a *link
 source*, either simulated or real. With no session it tries again every
