@@ -7,11 +7,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod accel;
 pub mod can;
 pub mod eddy_probe;
 pub mod thermal;
 pub mod timed;
 pub mod tmc;
+pub use accel::{AccelSource, AccelTruth, SimAccel, SimAccelFault, SimAccelSpec};
 pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
@@ -257,6 +259,12 @@ pub struct SimConfig {
     pub time_scale: f64,
     /// Link kind reported at Identify.
     pub link: LinkKind,
+    /// Bit rate of the device's CAN bus (as the firmware's
+    /// `KISEKI_CAN_BITRATE`), bit/s; 0 (the default): a point-to-point
+    /// link. fw-core bounds the accelerometer stream's bus share with it
+    /// (`kiseki_fw_core::Accelerometers::accel_bus_bit_rate`; on a CAN link
+    /// 0 refuses every rate).
+    pub link_bit_rate: u32,
     /// Motors, inputs, pins and board hash.
     pub resources: SimResources,
     /// Step limit per motor per motion tick (reported and enforced).
@@ -292,6 +300,9 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
     pub eddy_probe: Option<SimEddyProbeSpec>,
+    /// A simulated ADXL345 (accelerometer 0, [`accel`]), or none: the
+    /// device then reports no accelerometer and holds no stream state.
+    pub accel: Option<SimAccelSpec>,
     /// Latched with `MotionCtx::lock_out` right after start, in order, as
     /// the firmware does for a failed priority or boot check (the last
     /// one is the fault the device holds).
@@ -342,7 +353,19 @@ pub struct SimTx {
     /// waits, the host's writes back up); `false`: handled on arrival and
     /// its reply dropped (counted) when the queue is full.
     pub backpressure: bool,
+    /// 0: `per_tick` datagrams per motion tick. Otherwise the queue drains
+    /// as the firmware's CAN transmit path does on a bus of this bit rate
+    /// (`docs/protocol.md` "CAN firmware duties"): one frame in flight, so
+    /// each frame of a datagram takes its own time on the bus (135 bits,
+    /// the worst-case 8-byte frame, for every frame) plus one more frame
+    /// time before the completion poll hands over the next. An idle bus is
+    /// assumed (no other node's traffic).
+    pub can_bit_rate: u32,
 }
+
+/// Worst-case bits of a classic 8-byte CAN frame with an 11-bit id: 44
+/// fixed + 64 data + 24 stuff bits + 3 intermission (`docs/protocol.md`).
+pub const CAN_FRAME_BITS_WORST: u32 = 135;
 
 impl SimTx {
     /// The firmware's USB transmit path (`TX_SLOTS` 8, reserve
@@ -353,7 +376,25 @@ impl SimTx {
         per_tick: 1,
         reply_reserve: kiseki_fw_core::REPLY_RESERVE,
         backpressure: true,
+        can_bit_rate: 0,
     };
+
+    /// The firmware's transmit queue (as [`SimTx::FIRMWARE`]) drained by
+    /// its CAN path on a bus of `bit_rate` bit/s.
+    pub const fn firmware_can(bit_rate: u32) -> SimTx {
+        SimTx {
+            can_bit_rate: bit_rate,
+            ..SimTx::FIRMWARE
+        }
+    }
+
+    /// Device ticks the CAN path needs for a datagram of `len` bytes at
+    /// `tick_rate_hz` ([`SimTx::can_bit_rate`]).
+    fn can_ticks(&self, len: usize, tick_rate_hz: u32) -> u64 {
+        let frames = kiseki_link::can::frames_for(len) as u64;
+        let bits = frames * 2 * u64::from(CAN_FRAME_BITS_WORST);
+        (bits * u64::from(tick_rate_hz)).div_ceil(u64::from(self.can_bit_rate.max(1)))
+    }
 }
 
 /// How the simulated device runs its cores (motion M, housekeeping H,
@@ -427,6 +468,7 @@ impl Default for SimConfig {
             motion_tick_ticks: 500,
             time_scale: 1.0,
             link: LinkKind::Virtual,
+            link_bit_rate: 0,
             resources: SimResources::default(),
             max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
             record_steps: false,
@@ -440,6 +482,7 @@ impl Default for SimConfig {
             watchdog: true,
             heat_without_watchdog: false,
             eddy_probe: None,
+            accel: None,
             boot_lock_out: Vec::new(),
             boot_fault: Vec::new(),
             schedule: SimSchedule::Firmware,
@@ -495,6 +538,12 @@ impl SimClock {
     /// True tick rate (nominal x drift x time scale), ticks per real second.
     pub fn true_rate(&self) -> f64 {
         self.rate
+    }
+
+    /// The world's instant now (the time source the clock runs on): what a
+    /// chip with its own oscillator, like the accelerometer, lives in.
+    pub fn world_now(&self) -> Instant {
+        self.time.now()
     }
 
     fn running_now(&self) -> Tick {
@@ -690,6 +739,11 @@ pub struct SimHal {
     heat_without_watchdog: bool,
     eddy_probes: u8,
     accels: u8,
+    /// fw-core's accelerometer stream state, held by the board (only with
+    /// an accelerometer, as the firmware will).
+    accel_port: Option<kiseki_fw_core::AccelPort>,
+    /// [`SimConfig::link_bit_rate`].
+    link_bit_rate: u32,
     /// Bench image ([`SimConfig::bench`]).
     bench: bool,
     therm_last: Tick,
@@ -916,11 +970,18 @@ impl kiseki_fw_core::EddyProbes for SimHal {
 }
 
 /// The simulator is one "image" for every config: the accelerometer code is
-/// always in it, and the count follows the config ([`SimConfig::accel`]).
+/// always in it, and the count and the stream state follow the config
+/// ([`SimConfig::accel`]).
 impl kiseki_fw_core::Accelerometers for SimHal {
     const ACCEL: bool = true;
     fn accel_count(&self) -> u8 {
         self.accels
+    }
+    fn accel_port(&mut self) -> Option<&mut kiseki_fw_core::AccelPort> {
+        self.accel_port.as_mut()
+    }
+    fn accel_bus_bit_rate(&self) -> u32 {
+        self.link_bit_rate
     }
 }
 
@@ -1179,6 +1240,7 @@ pub enum SimError {
 pub struct SimHandle {
     stop: Arc<AtomicBool>,
     halt: Arc<AtomicBool>,
+    reboot: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
@@ -1188,6 +1250,7 @@ pub struct SimHandle {
     tmc: Arc<Mutex<SimTmcBus>>,
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
+    accel: Option<Arc<Mutex<SimAccel>>>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -1297,6 +1360,23 @@ impl SimHandle {
         self.eddy_probe.clone()
     }
 
+    /// Test hook: the chip resets (a watchdog reset, a brown-out) and boots
+    /// the same image again at its next run: every fw-core context starts
+    /// afresh (streams off, configurations and queues gone, drivers off),
+    /// on the same link. Simplified: the device tick counter keeps counting
+    /// (a real reset restarts it), and the peripheral chips (TMC2209,
+    /// accelerometer, eddy probe) keep their state, as chips with their own
+    /// supply do.
+    pub fn reboot(&self) {
+        self.reboot.store(true, Ordering::Relaxed);
+    }
+
+    /// The simulated accelerometer ([`SimConfig::accel`]): motion source,
+    /// fault injection, truth log.
+    pub fn accel(&self) -> Option<Arc<Mutex<SimAccel>>> {
+        self.accel.clone()
+    }
+
     /// Test hook: the device vanishes from the link (`true`): everything it
     /// would send and everything it receives is dropped, while it keeps
     /// running (its motors, triggers and timeouts). `false` reconnects.
@@ -1393,6 +1473,7 @@ where
 {
     let hooks = Hooks {
         halt: Arc::default(),
+        reboot: Arc::default(),
         mute: Arc::default(),
         disconnect: Arc::default(),
         overrun: Arc::default(),
@@ -1403,12 +1484,16 @@ where
         identity: Arc::default(),
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
         eddy_probe: new_eddy_probe(&cfg),
+        accel: new_accel(&cfg),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
 
+#[derive(Clone)]
 struct Hooks {
     halt: Arc<AtomicBool>,
+    /// [`SimHandle::reboot`]: the next run starts a fresh device core.
+    reboot: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
@@ -1423,6 +1508,11 @@ struct Hooks {
     identity: Arc<Mutex<Vec<u8>>>,
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
+    accel: Option<Arc<Mutex<SimAccel>>>,
+}
+
+fn new_accel(cfg: &SimConfig) -> Option<Arc<Mutex<SimAccel>>> {
+    cfg.accel.map(|s| Arc::new(Mutex::new(SimAccel::new(s))))
 }
 
 fn new_eddy_probe(cfg: &SimConfig) -> Arc<Mutex<SimEddyProbe>> {
@@ -1472,12 +1562,19 @@ struct CoreN<const M: usize> {
     cfg: SimConfig,
     eddy_probe_last: Tick,
     eddy_probe_secs: f64,
+    /// The accelerometer task: the stream run it serves and the device
+    /// tick of its next poll.
+    accel_run: Option<u32>,
+    accel_poll: Tick,
     /// [`SimSchedule::Interleaved`] state.
     inter: Option<Interleave>,
     /// Requests waiting for a free transmit slot ([`SimTx::backpressure`]).
     backlog: std::collections::VecDeque<Vec<u8>>,
     /// Device tick up to which the transmit queue's drain is accounted.
     tx_last: Tick,
+    /// CAN drain ([`SimTx::can_bit_rate`]): device ticks of transmit time
+    /// available to the queue's head.
+    tx_credit: u64,
     /// The firmware's `heard` count last logged ([`SimConfig::record_host_heard`]).
     heard_seen: u32,
     /// The overrun guard tripped (`tick_overrun`): as the firmware's
@@ -1579,7 +1676,9 @@ impl<const M: usize> CoreN<M> {
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
             eddy_probes: u8::from(cfg.eddy_probe.is_some()),
-            accels: 0,
+            accels: u8::from(cfg.accel.is_some()),
+            accel_port: cfg.accel.map(|_| kiseki_fw_core::AccelPort::new()),
+            link_bit_rate: cfg.link_bit_rate,
             bench: cfg.bench,
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
@@ -1647,11 +1746,14 @@ impl<const M: usize> CoreN<M> {
             },
             backlog: std::collections::VecDeque::new(),
             tx_last: hooks.clock.now(),
+            tx_credit: 0,
             heard_seen: 0,
             tripped: false,
             hooks,
             eddy_probe_last,
             eddy_probe_secs: 0.0,
+            accel_run: None,
+            accel_poll: 0,
             inter: match cfg.schedule {
                 SimSchedule::Firmware => None,
                 SimSchedule::Interleaved { seed, max_lag } => Some(Interleave {
@@ -1726,6 +1828,9 @@ impl<const M: usize> Core for CoreN<M> {
                     let done = m.tick(hal);
                     if done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
                         l.flush_eddy_probe_batches(done.now, out);
+                        if hal.accels > 0 {
+                            l.flush_accel_batches(hal, done.now, out);
+                        }
                     }
                 }
                 Some(i) => interleaved_tick(m, l, hal, out, i),
@@ -1829,6 +1934,19 @@ impl<const M: usize> Core for CoreN<M> {
                 }
             }
         }
+        // The accelerometer task (thread mode, outside `handle`).
+        if let Some(a) = &hooks.accel
+            && let Ok(mut a) = a.lock()
+        {
+            accel_task(
+                l,
+                hal,
+                out,
+                &mut a,
+                &mut self.accel_run,
+                &mut self.accel_poll,
+            );
+        }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
             self.backlog.clear();
@@ -1837,6 +1955,29 @@ impl<const M: usize> Core for CoreN<M> {
             None => {
                 for m in out.0.drain(..) {
                     send(&m)?;
+                }
+                self.drain_backlog();
+            }
+            Some(t) if t.can_bit_rate > 0 => {
+                // The CAN path: the head datagram leaves once its frames'
+                // time has passed; time with nothing queued is not banked.
+                let now = self.hal.clock.now();
+                self.tx_credit = self
+                    .tx_credit
+                    .saturating_add(u64::from(now.wrapping_sub(self.tx_last)));
+                self.tx_last = now;
+                let rate = self.cfg.tick_rate_hz;
+                while let Some(m) = self.out.0.first() {
+                    let cost = t.can_ticks(m.len(), rate);
+                    if self.tx_credit < cost {
+                        break;
+                    }
+                    self.tx_credit -= cost;
+                    let m = self.out.0.remove(0);
+                    send(&m)?;
+                }
+                if self.out.0.is_empty() {
+                    self.tx_credit = 0;
                 }
                 self.drain_backlog();
             }
@@ -1899,6 +2040,57 @@ impl<const M: usize> CoreN<M> {
     }
 }
 
+/// The accelerometer task, as the firmware's will run it: a configuration
+/// job on the bus; while the stream runs, the FIFO emptied at every new run
+/// and then read every `poll_samples` nominal periods, each entry pushed
+/// with its read tick and the entries left; an overflow or a bus error
+/// reported.
+fn accel_task<const M: usize>(
+    l: &mut SimL<M>,
+    hal: &mut SimHal,
+    out: &mut VecOut,
+    a: &mut SimAccel,
+    seen: &mut Option<u32>,
+    next_poll: &mut Tick,
+) {
+    let world = hal.clock.world_now();
+    if let Some(job) = l.take_accel_job(hal) {
+        let r = a.configure(job.cfg, world);
+        l.finish_accel_job(hal, r, out);
+    }
+    let Some(run) = l.accel_run(hal, 0) else {
+        *seen = None;
+        return;
+    };
+    let now = hal.clock.now();
+    let poll_ticks = (f64::from(a.spec.poll_samples.max(1)) * hal.tick_rate
+        / f64::from(run.cfg.rate.hz().max(1)))
+    .round() as u32;
+    if *seen != Some(run.run) {
+        *seen = Some(run.run);
+        a.start_run(world);
+        *next_poll = now.wrapping_add(poll_ticks);
+        return;
+    }
+    if kiseki_proto::tick_diff(now, *next_poll) < 0 || a.stall_until.is_some_and(|t| world < t) {
+        return;
+    }
+    *next_poll = now.wrapping_add(poll_ticks);
+    match a.poll(world) {
+        Ok((entries, overflow)) => {
+            if overflow {
+                l.accel_event(hal, 0, kiseki_proto::AccelStatus::Overflow);
+            }
+            let read = (a.spec.read_us * 1e-6 * hal.tick_rate).round() as u32;
+            for (i, (raw, left)) in entries.into_iter().enumerate() {
+                let t = now.wrapping_add(read.wrapping_mul(i as u32));
+                l.accel_push(hal, 0, t, left, raw);
+            }
+        }
+        Err(_) => l.accel_event(hal, 0, kiseki_proto::AccelStatus::Bus),
+    }
+}
+
 /// One motion tick of [`SimSchedule::Interleaved`]: M runs on time; L's
 /// requests land before M, between M and H, or after H (each once L is
 /// ready for it, as the firmware's receive loop); H's chores and L's
@@ -1932,6 +2124,9 @@ fn interleaved_tick<const M: usize>(
             m.chore(hal, c, t);
             if c == kiseki_fw_core::Chore::EddyProbeFlush {
                 l.flush_eddy_probe_batches(t, out);
+                if hal.accels > 0 {
+                    l.flush_accel_batches(hal, t, out);
+                }
             }
         }
         i.h_late = i.lag();
@@ -1959,9 +2154,14 @@ fn run_with<L: BlockingLink>(
 where
     L::Error: std::fmt::Debug,
 {
+    let remake = (cfg.clone(), outputs.clone(), hooks.clone(), link.mtu());
     let mut core = make_core(cfg, outputs, hooks, link.mtu());
     let mut buf = vec![0u8; link.mtu()];
     while !stop.load(Ordering::Relaxed) {
+        if remake.2.reboot.swap(false, Ordering::Relaxed) {
+            let (c, o, h, mtu) = remake.clone();
+            core = make_core(c, o, h, mtu);
+        }
         match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
             Ok(Some(n)) => core.handle(buf.get(..n).unwrap_or(&[])),
             Ok(None) => {}
@@ -1988,6 +2188,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let outputs = Arc::new(Mutex::new(SimOutputs::new(cfg.resources.motors.len())));
     let clock = SimClock::new(cfg, time);
     let halt = Arc::new(AtomicBool::new(false));
+    let reboot = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
     let overrun = Arc::new(AtomicBool::new(false));
@@ -1995,8 +2196,10 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
     let eddy_probe = new_eddy_probe(cfg);
+    let accel = new_accel(cfg);
     let hooks = Hooks {
         halt: halt.clone(),
+        reboot: reboot.clone(),
         mute: mute.clone(),
         disconnect: disconnect.clone(),
         overrun: overrun.clone(),
@@ -2007,11 +2210,13 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         identity: Arc::default(),
         thermal: thermal.clone(),
         eddy_probe: eddy_probe.clone(),
+        accel: accel.clone(),
     };
     Parts {
         handle: SimHandle {
             stop: stop.clone(),
             halt,
+            reboot,
             mute,
             disconnect,
             overrun,
@@ -2021,6 +2226,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             tmc,
             thermal,
             eddy_probe,
+            accel,
             join: None,
             ended: Arc::default(),
         },
@@ -2128,6 +2334,8 @@ where
 /// A device driven by virtual-time events instead of a thread.
 struct Virt<L> {
     core: Box<dyn Core>,
+    /// What a fresh core is built from ([`SimHandle::reboot`]).
+    remake: (SimConfig, Arc<Mutex<SimOutputs>>, Hooks, usize),
     link: L,
     buf: Vec<u8>,
     /// Device ticks since boot of the next motion-tick poll.
@@ -2148,6 +2356,10 @@ where
     fn run(&mut self) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return self.end(None);
+        }
+        if self.remake.2.reboot.swap(false, Ordering::Relaxed) {
+            let (c, o, h, mtu) = self.remake.clone();
+            self.core = make_core(c, o, h, mtu);
         }
         loop {
             match kiseki_link::Link::try_recv(&mut self.link, &mut self.buf) {
@@ -2237,9 +2449,11 @@ where
     let ended: Arc<Mutex<Option<String>>> = Arc::default();
     handle.ended = ended.clone();
     let origin_ns = world.ns_of(handle.clock.origin);
+    let remake = (cfg.clone(), handle.outputs.clone(), hooks.clone(), mtu);
     let core = make_core(cfg, handle.outputs.clone(), hooks, mtu);
     let v = Arc::new(Mutex::new(Virt {
         core,
+        remake,
         link,
         buf: vec![0; mtu],
         next: mt,

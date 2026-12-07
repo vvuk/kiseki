@@ -56,6 +56,7 @@ fn dropped_replies_fail_the_queue_with_the_cause() {
         per_tick: 1,
         reply_reserve: 0,
         backpressure: false,
+        can_bit_rate: 0,
     };
     let e = run(old).expect_err("replies were dropped");
     let s = format!("{e}");

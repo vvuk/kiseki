@@ -1780,6 +1780,7 @@ mod tests {
         per_tick: 1,
         reply_reserve: 0,
         backpressure: false,
+        can_bit_rate: 0,
     };
 
     fn opts(p: &str) -> Opts {
