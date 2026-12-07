@@ -37,8 +37,7 @@ A halt or a motion fault **keeps the drivers enabled**, so Z keeps holding.
 Only commands and the printer's own keep-alive restart the host-loss
 timer. A program that merely reads, such as a monitor, does not.
 
-**A released Z axis without a brake drops.** Nothing parks it, so support
-it yourself. Motors are released:
+Motors are released:
 
 * at the end of every one-shot `kiseki-printer` run,
 * on `disable` or `M84`,
@@ -54,9 +53,8 @@ hold until the next host connects. Any bring-up then releases them.
 
 Only one Kiseki program can own a board at a time. Ownership is tracked
 with lock files in `$XDG_RUNTIME_DIR/kiseki` (`/run/lock/kiseki` for root,
-or `KISEKI_LOCK_DIR`). Two limits apply: programs run by different users,
-`sudo` included, do not see each other's locks, and a second computer on
-the same CAN bus is not stopped.
+or `KISEKI_LOCK_DIR`). (This won't catch multiple users trying to run
+Kiseki at the same time.)
 
 ### Heat
 
@@ -86,15 +84,10 @@ A hardware watchdog resets a chip that hangs for 500 ms. It is on in every
 image. `firmware { watchdog #false }` on a device builds an image without
 it, for bench work only.
 
-Without a watchdog the firmware refuses to configure any heater. To heat
-anyway you must also set `heat-without-watchdog #true` on the device, and
-accept that nothing then covers a complete firmware hang. **Never leave
-such a machine unattended.**
-
-The watchdog must not fire while Katapult is flashing. On the SKR Mini E3
-V3.0 the reset into Katapult stops it, which was measured. On the EBB36
-and the H723 boards this is not measured yet. If a flash there is
-interrupted by a reset, power-cycle the board and flash again.
+By default, a watchdog is required to enable any heater, as a safety precaution.
+To enable heaters anyway, you can set `heat-without-watchdog #true` on the device.
+**Never leave such a machine unattended, as a firmware hang may result in a
+runaway heater.**
 
 ### Recovery
 
@@ -103,7 +96,7 @@ error, keeps its outputs safe and its link up. It can still be identified
 and reflashed.
 
 If the firmware does not start at all, double-press reset to enter
-Katapult, or use the chip's ROM bootloader. See [Flashing](05-flashing.md).
+Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-flashing.md).
 
 ## What is not protected against
 
@@ -118,19 +111,15 @@ Katapult, or use the chip's ROM bootloader. See [Flashing](05-flashing.md).
 * **A wrong Z direction or rotation distance.** Every probing bound is in
   the millimetres the config believes in. Check both before the first
   probe homing.
-* **A probe that never triggers**, for example with no metal under the
+* **An eddy probe that never triggers**, for example with no metal under the
   coil. Z homing then stops only at the end of the Z travel, and only the
   motor current limits the force. On a new setup, check that `eddy status`
   reads a plausible height and watch the first homings.
-* **Probe temperature drift.** Nothing compensates for it.
 * **A motion tick that never returns.** Only the watchdog catches it.
 * **A stack overflow in the firmware.** It is not detected.
 * **Access from the network.** The daemon's port and the telemetry socket
   have no authentication. Keep them on loopback; see
   [Running Kiseki](06-running-kiseki.md#access).
-
-Also note that steps are emitted back to back at the start of each motion
-tick and are not spread evenly across it.
 
 ## Limits
 

@@ -247,7 +247,7 @@ the end. It may not exceed the motors' `run-current`. However homing ends,
 `run-current` is restored. If the restore fails the machine faults; after
 `recover` it then needs a `reload` before the motors can be enabled.
 
-Z homes sensorlessly like X and Y, in either `driver-mode` and with or
+Z can also homes sensorlessly like X and Y, in either `driver-mode` and with or
 without `current=`: the current and the chopper change with the motors
 kept on. Only if a driver write fails part way is that motor switched off
 at once, and the machine faults, so a Z axis without a brake can drop in

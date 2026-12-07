@@ -148,8 +148,9 @@ binary first:
 arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
-The build fails if an image is larger than 85 % of the flash available to
+ The build fails if an image is larger than 85 % of the flash available to
 it (EBB36: 95 %).
+it.
 
 ## Checking a board file
 
